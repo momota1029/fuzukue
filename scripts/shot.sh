@@ -164,7 +164,10 @@ cleanup() {
             grep -E "^(tab_transport|store_access|toryo_call) " "$run/server.log" >&2 || true
         fi
         if (( result != 0 )); then cat "$run/server.log" >&2; fi
-        if (( result != 0 )) && [[ -s "$run/ui-actions.log" ]]; then tail -n 32 "$run/ui-actions.log" >&2; fi
+        if [[ -s "$run/ui-actions.log" ]]; then
+            cp "$run/ui-actions.log" "$out/ui-actions.log"
+            if (( result != 0 )); then tail -n 32 "$run/ui-actions.log" >&2; fi
+        fi
     fi
     if (( result != 0 )) && [[ -s $run/xvfb.log ]]; then tail -n 20 "$run/xvfb.log" >&2; fi
     if [[ -n $pinned_client ]]; then rm -f -- "$pinned_client"; fi
@@ -305,12 +308,23 @@ if [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_RELEASE:-} == 1 ]]; then
     profile=release
     build_flags+=(--release)
 fi
-RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-    bash scripts/worker-cargo.sh build --locked "${build_flags[@]}" --manifest-path "$root/crates/fuzukue/Cargo.toml" \
-        --features headless-shot,fuzukue-client --bin fuzukue-client >&2
-client=$client_target/$profile/fuzukue-client
+# The MCP audit and prompt profiles use the exact binaries pinned by the parent shot.
+mcp_bins=
+if [[ $rename_fixture == true && ${FUZUKUE_SHOT_FOLDER_ACTIONS:-} == 1 && ${FUZUKUE_SHOT_MCP:-} == 1 ]]; then
+    mcp_bins=${FUZUKUE_SHOT_MCP_BINS:-}
+fi
+reuse_mcp=false
+if [[ -n $mcp_bins && ( -n ${FUZUKUE_SHOT_MCP_PROMPT:-} || -n ${FUZUKUE_SHOT_MCP_AUDIT:-} ) ]]; then
+    reuse_mcp=true
+    client=$mcp_bins/fuzukue-client
+else
+    RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+        bash scripts/worker-cargo.sh build --locked "${build_flags[@]}" --manifest-path "$root/crates/fuzukue/Cargo.toml" \
+            --features headless-shot,fuzukue-client --bin fuzukue-client >&2
+    client=$client_target/$profile/fuzukue-client
+fi
 # Another Toryo job can replace the shared client while we build the fixture server.
-if [[ ( $stem == fuzukue-client || $editor_fixture == true ) && $client_target == /build/target && -z $attachment_address ]]; then
+if [[ ( $stem == fuzukue-client || $editor_fixture == true || $rename_fixture == true ) && $client_target == /build/target && -z $attachment_address ]]; then
     pinned_client=$(mktemp "$client_target/shot-client.XXXXXXXX")
     ln -f -- "$client" "$pinned_client"
     client=$pinned_client
@@ -330,11 +344,17 @@ elif [[ $restart_fixture == true ]]; then
     # The scenario starts and restarts its own servers; this address stays unused.
     address=127.0.0.1:9
 elif [[ $rename_fixture == true ]]; then
-    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
-        -p fuzukue-server -p toryo-core --bins >&2
+    if [[ $reuse_mcp == false ]]; then
+        bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
+            -p fuzukue-server -p toryo-core --bins >&2
+        if [[ -n $mcp_bins ]]; then
+            ln -- "$client" "$mcp_bins/fuzukue-client"
+            ln -- "$client_target/debug/"{fuzukue-server,toryo-server,toryo} "$mcp_bins/"
+        fi
+    fi
     launcher=(setsid)
     if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then launcher=(); fi
-    "${launcher[@]}" python3 "$root/tests/shots/document-rename-fixture.py" "$client_target/debug" "$run" >"$run/server.log" 2>&1 &
+    "${launcher[@]}" python3 "$root/tests/shots/document-rename-fixture.py" "${mcp_bins:-$client_target/debug}" "$run" >"$run/server.log" 2>&1 &
     server=$!
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
 elif [[ $mode == fuzukue-client ]]; then

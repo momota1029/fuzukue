@@ -14,6 +14,16 @@ use crate::{
     window_options,
 };
 
+impl Viewer {
+    pub(crate) fn shot_reader_jump(&mut self, w: &gpui_kit::Window, cx: &mut Context<Self>) {
+        self.jump("expansion", Some(0), w, cx);
+    }
+
+    pub(crate) fn shot_reader_position(&self) -> (gpui_kit::Pixels, gpui_kit::Pixels, bool) {
+        (self.body.offset().y, self.body.max_offset().y, self.return_point.is_some())
+    }
+}
+
 pub(crate) fn arrow_fixture() -> (Viewer, gpui_kit::ScrollHandle) {
     let text = (1..=80).map(|i| format!("Reading note {i} — Observations and references.\n\n")).collect();
     let mut viewer = Viewer::from_source("notes.md".into(), px(0.), text);

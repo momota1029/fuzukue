@@ -24,6 +24,11 @@ pub(super) struct History {
 }
 
 impl History {
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(super) fn shot_count(&self) -> Option<usize> {
+        (!self.loading).then_some(self.commits.len())
+    }
+
     pub(super) fn new(view: WeakEntity<Client>) -> Self {
         let git = ListState::new(0, ListAlignment::Top, px(64.));
         git.set_scroll_handler(move |event, _, cx| {
@@ -44,8 +49,20 @@ impl History {
 
 impl Client {
     pub(super) fn load_commits(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        if self.history.loading || (!refresh && !self.history.more_commits) {
-            return;
+        self.desk_load_commits(refresh, cx);
+    }
+
+    pub(super) fn desk_load_commits(
+        &mut self,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::Status;
+        if self.history.loading {
+            return Status::Busy;
+        }
+        if !refresh && !self.history.more_commits {
+            return Status::OutOfRange;
         }
         self.history.loading = true;
         let skip = if refresh {
@@ -115,6 +132,7 @@ impl Client {
             });
         })
         .detach();
+        Status::Queued
     }
 
     pub(super) fn history_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {

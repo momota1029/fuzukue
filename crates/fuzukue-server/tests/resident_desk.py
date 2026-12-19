@@ -285,6 +285,24 @@ def codex_fixture():
                     answer(parent, current, json.dumps(advice))
                 threading.Thread(target=consult, args=(thread, turn, original)).start()
                 continue
+            if original.startswith("Fixture audit ") and sys.argv[3:] == ["--live-ui"]:
+                import desktop_mcp
+                scene = original.split()[-1]
+                try:
+                    desktop_mcp.run(scene, Path(sys.argv[2]),
+                                    lambda name, **args: call_tool(thread, name, **args))
+                except Exception as error:
+                    import traceback
+                    where = traceback.extract_tb(error.__traceback__)
+                    lines = [frame.lineno for frame in where if frame.filename.endswith("desktop_mcp.py")]
+                    (Path(sys.argv[2]).parent / f"failed-{scene}").write_text(f"{type(error).__name__} at {lines}")
+                # Leave enough real transcript rows for line scrolling on the
+                # next turn, even on the largest headless viewport.
+                if scene == "reading":
+                    answer(thread, turn, "\n".join(f"Observation {i}" for i in range(80)))
+                else:
+                    answer(thread, turn, "Desktop fixture completed.")
+                continue
             if original.startswith("Fixture modal "):
                 # Exercise every catalog entry on the real connection with a modal active.
                 # Partition the catalog across turns to respect the normal request limit.
@@ -294,7 +312,23 @@ def codex_fixture():
                 if group==0:
                     assert call_tool(thread,"open_paper",path="observations.pdf")["requested"]
                     call_tool(thread,"open_paper",path="observations.pdf",expect_error=True)
-                opened=call_tool(thread,"open_file",path="model.rs")
+                # After the previous modal closes, wait for the sending tab to
+                # finish activating before asking for a new document handle.
+                for attempt in range(40):
+                    state = call_tool(thread, "ui_state")
+                    if not state["blocked"] and (group == 0 or any(
+                            tab["source"] and tab["active"] for tab in state["tabs"])):
+                        try:
+                            opened = call_tool(thread, "open_file", path="model.rs",
+                                               request_id=f"modal-doc-{attempt}")
+                            break
+                        except AssertionError as error:
+                            receipt = json.loads(error.args[0]["content"][0]["text"])
+                            if receipt["status"] != "busy":
+                                raise
+                    time.sleep(.05)
+                else:
+                    raise AssertionError("Modal setup stayed busy")
                 doc=next(t["tab"] for t in opened["tabs"] if t["active"] and t["kind"]=="document")
                 state=call_tool(thread,"ui_action",action="settings_open",request_id="modal")
                 assert state["status"]=="confirmation" and state["blocked"]
@@ -321,8 +355,28 @@ def codex_fixture():
                         sleep(0.04)
                     raise AssertionError(value)
 
+                def live_request(tool, **args):
+                    # A tab refresh can start between ui_state and the next call.
+                    # Only a definite busy receipt permits a new request. Reuse
+                    # the successful open's exact arguments for the replay check.
+                    for attempt in range(5):
+                        try:
+                            receipt = call_tool(thread, tool, **args)
+                        except AssertionError as error:
+                            if original != "Fixture live UI" or attempt == 4:
+                                raise
+                            rejected = json.loads(error.args[0]["content"][0]["text"])
+                            if rejected["status"] != "busy":
+                                raise
+                            settled(lambda _: True)
+                            args["request_id"] = f"after-busy-{rejected['sequence']}"
+                        else:
+                            if tool == "open_file":
+                                assert call_tool(thread, tool, **args) == receipt
+                            return receipt
+
                 def act(action, key=None, **args):
-                    return call_tool(thread, "ui_action", request_id=key or action, action=action, **args)
+                    return live_request("ui_action", request_id=key or action, action=action, **args)
 
                 source = next(t["tab"] for t in state["tabs"] if t["source"])
                 def ready(action, **args):
@@ -480,6 +534,12 @@ def codex_fixture():
                     assert act("memo_focus",tab=memo)["status"]=="applied"
                     assert act("memo_append",tab=memo,text="Fixture memo")["status"]=="queued"
                     settled(lambda v:any(t["tab"]==memo and not t["dirty"] for t in v["tabs"]))
+                    [saved] = call_tool(thread, "memo_search", query="Fixture memo")["memos"]
+                    memo_id = saved["id"]
+                    act("tab_focus", "leave-memo", tab=source)
+                    settled(lambda v:any(t["source"] and t["active"] for t in v["tabs"]))
+                    act("memo_open", query=memo_id)
+                    settled(lambda v:any(t["tab"]==memo and t["active"] for t in v["tabs"]))
                     act("tab_focus","return-from-memo",tab=source)
                     settled(lambda v:any(t["source"] and t["active"] for t in v["tabs"]))
                     assert act("research_questions")["window"]["research"]
@@ -525,7 +585,7 @@ def codex_fixture():
                 for action, right in [("work_open", "progress"), ("desk_activity", "progress"), ("pane_close", None),
                                       ("history_open", "history"), ("references_open", "references"),
                                       ("pane_close", None)]:
-                    receipt = call_tool(thread, "ui_action", action=action, request_id=action+str(state["sequence"]))
+                    receipt = act(action, action+str(state["sequence"]))
                     assert receipt["status"] == "applied" and receipt["window"]["right"] == right, receipt
                     state = receipt
                 call_tool(thread, "ui_action", action="tab_close", request_id="source-close",
@@ -543,9 +603,8 @@ def codex_fixture():
                     settled(lambda v: any(t["source"] and t["active"] for t in v["tabs"]))
                 for path, options in [("model.rs", dict(line=1)), ("figure.png", {}),
                                       ("observations.pdf", dict(page=1)), ("観測.yu", dict(line=9, column=2))]:
-                    receipt = call_tool(thread, "open_file", path=path, **options)
+                    receipt = live_request("open_file", path=path, **options)
                     assert receipt["status"] == "applied", receipt
-                    assert call_tool(thread, "open_file", path=path, **options) == receipt
                     if path == "model.rs":
                         source_tab = next(t["tab"] for t in receipt["tabs"] if t["active"])
                         assert act("file_folder", tab=source_tab)["status"] == "queued"
@@ -574,7 +633,9 @@ def codex_fixture():
                         assert act("reading_term",query="算術平均",tab=reader)["status"]=="applied"
                         assert act("reading_panel",tab=reader)["status"]=="applied"
                         hidden=act("files_close_preview",tab=reader)
+                        assert hidden["status"] == "applied"
                         browser=next(t["tab"] for t in hidden["tabs"] if t["kind"]=="files" and t["active"])
+                        assert browser != reader
                         assert ready("files_enter",tab=browser,query="Notes")["status"]=="queued"
                         assert act("files_crumb",tab=browser,line=1)["status"]=="queued"
                         assert act("files_back",tab=browser)["status"]=="queued"
@@ -595,8 +656,10 @@ def codex_fixture():
                                   tab=image, expect_error=True)
                     if path.endswith(".pdf"):
                         pdf = next(t["tab"] for t in receipt["tabs"] if t["active"])
-                        for action in ["pdf_zoom_in", "pdf_zoom_out", "pdf_reset", "pdf_fit_width", "pdf_fit_page"]:
-                            result = call_tool(thread, "ui_action", request_id=action, tab=pdf, action=action)
+                        # Finish at 100% so the two-page fixture has an unambiguous
+                        # topmost page when the next/previous checks run.
+                        for action in ["pdf_zoom_in", "pdf_zoom_out", "pdf_fit_width", "pdf_fit_page", "pdf_reset"]:
+                            result = act(action, tab=pdf)
                             assert result["status"] == "applied", result
                         for action in ["pdf_search_toggle", "pdf_select_toggle", "pdf_area_toggle"]:
                             assert act(action, tab=pdf)["status"] == "applied"
@@ -615,7 +678,7 @@ def codex_fixture():
                                       ("editor_find", dict(query="明るさ")), ("editor_next", {}), ("editor_previous", {}), ("editor_search_close", {}),
                                       ("editor_select", dict(line=9, column=1, end_line=9, end_column=4)),
                                       ("tab_pin", {})]:
-                    receipt = call_tool(thread, "ui_action", request_id=action, action=action, tab=current, **extra)
+                    receipt = act(action, tab=current, **extra)
                     assert receipt["status"] == ("queued" if action == "tab_pin" else "applied"), receipt
                 for _ in range(100):
                     state = call_tool(thread, "ui_state")

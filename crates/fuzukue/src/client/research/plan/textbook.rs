@@ -607,7 +607,6 @@ impl Client {
         let s = self.research.plan.as_mut().unwrap();
         let plan = s.plan.clone();
         let address = self.address;
-        let key = s.key.clone();
         if plan.stale || plan.book.is_none() || !s.materials_pinned(&self.research.pins) {
             s.error = Some("plan-changed-help");
             return;
@@ -639,6 +638,11 @@ impl Client {
             s.search = SearchStatus::default();
             SearchStatus::default()
         };
+        // Invalidate previous callbacks before starting. This gives the initiating
+        // post the new generation immediately. Navigation and cancellation still
+        // invalidate it, and editing actions are blocked throughout the search.
+        s.invalidate_reads();
+        let key = s.key.clone();
         s.busy = true;
         cx.spawn(async move |view, cx| {
             let result = if let Some((i, search)) = query {
@@ -722,8 +726,8 @@ impl Client {
                     } else {
                         s.scroll.set_offset(Default::default());
                         s.page = page;
+                        s.invalidate_reads();
                     }
-                    s.invalidate_reads();
                 } else if let Err(error) = result {
                     s.error = Some(passage_error(&error).unwrap_or("book-search-error"));
                 }

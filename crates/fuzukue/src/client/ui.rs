@@ -1070,8 +1070,7 @@ impl Session {
                 Applied
             }
             HistoryMore | HistoryRefresh if c.right_area == Some(RightArea::History) => {
-                c.load_commits(action == HistoryRefresh, cx);
-                Queued
+                c.desk_load_commits(action == HistoryRefresh, cx)
             }
             ThemeDark | ThemeLight => {
                 use crate::appearance::{self, Appearance};
@@ -1148,17 +1147,52 @@ impl Client {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Status {
+        use fuzukue_server_protocol::{Request, Response};
         let address = self.address;
         cx.spawn_in(w, async move |view, cx| {
-            let reply = crate::wire::command(address, &request).await;
+            // A tab refresh reuses loaded viewers and skips their metadata.
+            // Fetch the confirmed parent so the next command can use its ID
+            // without reopening the viewer or disturbing a local edit.
+            let result: anyhow::Result<_> = async {
+                let reply = crate::wire::command(address, &request).await?;
+                match (&opening.target, reply) {
+                    (
+                        EditorTabTarget::Document { document_id },
+                        Response::DocumentParentChanged { document_id: id, thread_id },
+                    ) if document_id == &id => {
+                        let request = Request::GetDocument { document_id: id };
+                        let Response::Document { document } = crate::wire::command(address, &request).await?
+                        else {
+                            anyhow::bail!("Missing document after conversation change");
+                        };
+                        anyhow::ensure!(&document.id == document_id
+                            && document.parent.as_ref().is_some_and(|p| p.thread_id == thread_id));
+                        Ok(Some(document))
+                    }
+                    (EditorTabTarget::Conversation { thread_id }, Response::Accepted { thread_id: id, .. })
+                        if thread_id == &id => Ok(None),
+                    _ => anyhow::bail!("Unexpected tab change receipt"),
+                }
+            }.await;
             let _ = view.update_in(cx, |client, w, cx| {
-                if !client.tabs.iter().any(|t| t.opening == opening) {
+                if client.address != address {
                     return;
                 }
-                if matches!(reply, Ok(crate::Response::Error { .. }) | Err(_)) {
+                let Some(tab) = client.tabs.iter_mut().find(|t| t.opening == opening) else {
+                    return;
+                };
+                if let Ok(updated) = result {
+                    if let Some(document) = updated {
+                        let Some(current) = tab.document.as_mut().filter(|d| {
+                            d.id == document.id && d.locator == document.locator
+                        }) else {
+                            return;
+                        };
+                        current.parent = document.parent;
+                    }
+                    client.load_threads(None, w, cx);
+                } else {
                     client.document_error = Some(client.locale.text("research-unavailable").into());
-                } else if client.tabs_available() {
-                    client.refresh_tabs(w, cx);
                 }
                 cx.notify();
             });

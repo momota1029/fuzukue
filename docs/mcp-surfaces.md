@@ -317,7 +317,7 @@
 | [github.rs:113](../crates/fuzukue/src/client/github.rs#L113) | github_account | on_click | open_report | 不具合を報告 | github_report_dialog |
 | [github.rs:125](../crates/fuzukue/src/client/github.rs#L125) | github_account | on_click | github-issue-threads | GitHub Issue スレッド | github_issues（アカウント・報告は本人） |
 | [github.rs:139](../crates/fuzukue/src/client/github.rs#L139) | github_account | on_click | github-profile-settings | プロフィール設定を開く | github_issues（アカウント・報告は本人） |
-| [history.rs:177](../crates/fuzukue/src/client/history.rs#L177) | history_panel | on_click | close_right_area_button | GitHub で開く | pane_close |
+| [history.rs:195](../crates/fuzukue/src/client/history.rs#L195) | history_panel | on_click | close_right_area_button | GitHub で開く | pane_close |
 | [history_pages.rs:224](../crates/fuzukue/src/client/history_pages.rs#L224) | install_history_page | on_next_frame | load_history_for_right_area | — | history_more |
 | [inline_progress.rs:163](../crates/fuzukue/src/client/inline_progress.rs#L163) | progress_toggle | on_click | break-peek | ひと息・進捗を表示 | desk_activity（引用・詳細操作は本人） |
 | [inline_progress.rs:293](../crates/fuzukue/src/client/inline_progress.rs#L293) | inline_progress | on_click | — | — | desk_activity（引用・詳細操作は本人） |
@@ -538,9 +538,9 @@
 | [rich_document/reader.rs:820](../crates/fuzukue/src/client/rich_document/reader.rs#L820) | reader_filter_controls | on_click | reader-comparison-show-{key} | 比較セットを表示 | 手動（読者向け表示、比較、コメント） |
 | [rich_document/reader.rs:902](../crates/fuzukue/src/client/rich_document/reader.rs#L902) | reader_outline_button | on_click | reader_review_toolbar | 目次 | 手動（読者向け表示、比較、コメント） |
 | [rich_document/reader.rs:979](../crates/fuzukue/src/client/rich_document/reader.rs#L979) | reader_outline_panel | on_click | — | — | 手動（読者向け表示、比較、コメント） |
-| [rich_document/remote/conflict.rs:225](../crates/fuzukue/src/client/rich_document/remote/conflict.rs#L225) | conflict_actions | on_click | compare_draft | document-compare | editor_compare |
-| [rich_document/remote/conflict.rs:232](../crates/fuzukue/src/client/rich_document/remote/conflict.rs#L232) | conflict_actions | on_click | copy_draft | 手元にコピーを保存 | editor_compare（コピー・再読込は本人） |
-| [rich_document/remote/conflict.rs:239](../crates/fuzukue/src/client/rich_document/remote/conflict.rs#L239) | conflict_actions | on_click | reload_conflict | 下書きを破棄して再読み込み | editor_compare（コピー・再読込は本人） |
+| [rich_document/remote/conflict.rs:237](../crates/fuzukue/src/client/rich_document/remote/conflict.rs#L237) | conflict_actions | on_click | compare_draft | document-compare | editor_compare |
+| [rich_document/remote/conflict.rs:244](../crates/fuzukue/src/client/rich_document/remote/conflict.rs#L244) | conflict_actions | on_click | copy_draft | 手元にコピーを保存 | editor_compare（コピー・再読込は本人） |
+| [rich_document/remote/conflict.rs:251](../crates/fuzukue/src/client/rich_document/remote/conflict.rs#L251) | conflict_actions | on_click | reload_conflict | 下書きを破棄して再読み込み | editor_compare（コピー・再読込は本人） |
 | [rich_document/remote.rs:376](../crates/fuzukue/src/client/rich_document/remote.rs#L376) | receive_content | on_remote_pdf_event | restore_desk_position | — | 内部（表示・スクロール位置） |
 | [rich_document/remote.rs:521](../crates/fuzukue/src/client/rich_document/remote.rs#L521) | remote_body | on_key_down | scroll_body_line | original-text | preview_scroll_up / preview_scroll_down |
 | [rich_document/synctex_navigation.rs:621](../crates/fuzukue/src/client/rich_document/synctex_navigation.rs#L621) | located_source | on_click | edit_focus | 原稿に戻る | tex_inverse |

@@ -360,7 +360,7 @@ pub(super) async fn prepare(
     Ok(batch)
 }
 
-fn instruction(brief: &str) -> String {
+pub(super) fn instruction(brief: &str) -> String {
     format!("Draft for review\n{brief}\nReturn the draft (up to 8192 UTF-8 bytes) as the outcome summary. Include one evidence reference of kind brief_sha256 with this ID\n{}",digest(brief))
 }
 

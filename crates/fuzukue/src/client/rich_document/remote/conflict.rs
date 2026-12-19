@@ -39,6 +39,18 @@ impl Conflict {
 }
 
 impl Viewer {
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_conflict(&mut self, cx: &mut Context<Self>) {
+        let file = self.remote.as_ref().unwrap().file.clone();
+        let disk = DocumentSnapshot::new("fn concurrent_change() {}\n".into());
+        self.child_conflict(&file, Some(&disk), cx);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_diff(&self) -> Option<&str> {
+        self.conflict()?.diff.as_deref()
+    }
+
     fn conflict(&self) -> Option<&Conflict> {
         match self.remote.as_ref()?.save_notice.as_ref()? {
             SaveNotice::Conflict(conflict) => Some(conflict),

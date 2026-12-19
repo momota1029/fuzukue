@@ -273,7 +273,7 @@ impl Client {
                 )
             }
             (PlanSearch, Page::Draft(..)) => A::Search(None),
-            (PlanContinue, Page::Draft(..)) => A::ContinueSearch,
+            (PlanContinue, Page::Draft(..)) if s.search.more() => A::ContinueSearch,
             (PlanStructure, Page::Summary) if index < p.materials.len() => A::Search(Some(index)),
             (PlanRead, Page::Draft(..)) if s.pdf_source.is_some() && s.inputs.len() > 2 => {
                 A::ReadPage(match query {
