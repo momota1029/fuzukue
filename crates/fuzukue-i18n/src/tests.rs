@@ -400,6 +400,11 @@ fn ui_source_has_no_new_japanese_literals() {
                 | "cjk_emphasis_tests.rs"
                 | "shot.rs" // Japanese fixture text for headless scenarios.
                 | "client/shot.rs" // Japanese IME fixture for fuzukue-client.
+                | "client/shot/desktop_mcp/yumark_app.rs" // Workspace contents returned through MCP.
+                | "client/shot/editor/yumark_app.rs" // Yulang sample, edit inputs and expected app results.
+                | "client/shot/editor/yumark/mode.rs" // Document and slide captions.
+                | "client/shot/editor/yumark/picture.rs" // Dropped file names.
+                | "v3/paper/ime_tests.rs" // Marked input on a synthetic page.
                 | "client/shot/editor.rs" // Japanese document fixture and edits.
                 | "client/shot/editor/comments.rs" // Manuscript selections and IME input.
                 | "client/shot/editor/wrapped.rs" // Wrapped Japanese paragraphs.
@@ -438,6 +443,7 @@ fn ui_source_has_no_new_japanese_literals() {
                 ("appearance/font_picker.rs", "游ゴシック UI" | "メイリオ" | "游明朝" | "BIZ UD明朝" | "BIZ UDゴシック")
                 | ("paper.rs", "主張" | "証明") // Source document headings.
                 | ("client/rich_document/citations/tests/editor.rs", "復習に適した間隔は、テストまでの期間によって変わる。") // Synthetic claim in the citation shot.
+                | ("client/shot/desk_home/navigation.rs", "名前解決の検証結果とスコープごとのテストケースを見直すための調査ノート") // Long document name in a navigation fixture.
                 | ("client/shot/arrows.rs", "あ") // IME preedit fixture.
                 | ("client/shot/tabs.rs", "# Generated draft\n\n猫のメモ\n") // Multibyte edit fixture.
                 | ("thread_info.rs", "情報欄からの見直し依頼") // Planner input.

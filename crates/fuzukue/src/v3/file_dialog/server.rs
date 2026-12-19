@@ -26,15 +26,9 @@ fn resolve(roots: &[String], address: &str, name: Option<&str>) -> Result<String
         None if address.is_empty() => return Ok(String::new()),
         None => address.to_owned(),
     };
-    ensure!(
-        path.split('/').all(component),
-        "サーバーのパスには公開フォルダ名と / 区切りの名前を入力してください。"
-    );
+    ensure!(path.split('/').all(component), tr!("v3-server-path"));
     let root = path.split('/').next().unwrap_or_default();
-    ensure!(
-        roots.iter().any(|r| r == root),
-        "公開フォルダを選んでください。"
-    );
+    ensure!(roots.iter().any(|r| r == root), tr!("v3-choose-folder"));
     Ok(path)
 }
 
@@ -59,7 +53,7 @@ pub(super) fn submit(
     let mut path = resolve(roots, address, name)?;
     if path.is_empty() {
         let Reply::Roots { roots } = remote.call(Request::Roots)? else {
-            bail!("公開フォルダを取得できません。")
+            bail!(tr!("v3-folders-error"))
         };
         let entries = roots
             .into_iter()
@@ -76,38 +70,32 @@ pub(super) fn submit(
                 path: parent.to_owned(),
             })?
             else {
-                bail!("フォルダを取得できません。")
+                bail!(tr!("v3-folder-error"))
             };
             let target = entries.iter().find(|e| e.name == leaf);
             if !target.is_some_and(|e| e.folder) {
                 if let Some(ext) = purpose.extension() {
-                    ensure!(
-                        !leaf.ends_with(['.', ' ']),
-                        "ファイル名の末尾を確認してください。"
-                    );
+                    ensure!(!leaf.ends_with(['.', ' ']), tr!("v3-check-extension"));
                     if std::path::Path::new(leaf).extension().is_none() {
                         path.push('.');
                         path.push_str(ext);
                     }
                 } else {
-                    target.context("ファイルが見つかりません。")?;
+                    target.context(tr!("v3-not-found"))?;
                 }
                 ensure!(
                     purpose.filter() != Some("yu") || path.ends_with(".yu"),
-                    "原稿には .yu を指定してください。"
+                    tr!("v3-manuscript-extension")
                 );
                 purpose.check_name(&path)?;
                 let base = if purpose.extension().is_some() {
                     let Reply::Destination { current } =
                         remote.call(Request::CheckDestination { path: path.clone() })?
                     else {
-                        bail!("保存先を確認できません。")
+                        bail!(tr!("v3-destination-error"))
                     };
                     if matches!(purpose, Purpose::NameDraft(origin) if origin == server) {
-                        ensure!(
-                            current.is_none(),
-                            "同名の原稿があります。下書きには新しい名前を指定してください。"
-                        );
+                        ensure!(current.is_none(), tr!("v3-draft-exists"));
                     }
                     current
                 } else {
@@ -119,7 +107,7 @@ pub(super) fn submit(
     }
     let Reply::Entries { mut entries } = remote.call(Request::Browse { path: path.clone() })?
     else {
-        bail!("フォルダを取得できません。")
+        bail!(tr!("v3-folder-error"))
     };
     entries.retain(|e| component(&e.name) && (e.folder || allowed(purpose, &e.name, all)));
     entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));

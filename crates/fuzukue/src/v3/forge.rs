@@ -43,21 +43,18 @@ impl Github<'_> {
                 && !title
                     .chars()
                     .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
-            "件名は改行を含まない1〜128文字で入力してください"
+            tr!("v3-subject-limit")
         );
         ensure!(
             body.len() <= 60_000 && !body.contains('\0'),
-            "本文は60,000バイト以内で入力してください"
+            tr!("v3-description-limit")
         );
         let repo = self.get("")?;
-        ensure!(
-            named(&repo, &self.origin.slug),
-            "リポジトリ名が変わっています。取得元を確認してください"
-        );
+        ensure!(named(&repo, &self.origin.slug), tr!("v3-repo-changed"));
         if let Some(fork) = &self.origin.fork {
             ensure!(
                 id(&repo)? == fork.parent_id && public(&repo),
-                "取得元が変更されています"
+                tr!("v3-source-moved")
             );
         }
         Ok(repo)
@@ -68,33 +65,26 @@ impl Github<'_> {
         let slug = &self.origin.slug;
         self.post("/issues", json!({"title": title, "body": body}))
             .and_then(|issue| self.url("issues", &issue))
-            .with_context(|| {
-                format!(
-                    "Issue の作成を確認できません。再送前に {slug} の Issues を確認してください"
-                )
-            })
+            .with_context(|| tr!("v3-issue-unconfirmed", slug = slug))
     }
 
     fn draft(&self, source: &str, title: &str, body: &str) -> Result<String> {
         let base = self.origin;
         ensure!(
             !source.trim().is_empty() && source.len() <= MAX_APP && !source.contains('\0'),
-            "変更後のアプリは空でない256 KiB以内の原稿にしてください"
+            tr!("v3-proposal-size")
         );
-        ensure!(
-            stamp(source) != base.digest,
-            "取得時の版から変更がありません"
-        );
+        ensure!(stamp(source) != base.digest, tr!("v3-app-unchanged"));
         let repo = self.check(title, body)?;
         ensure!(
             repo["default_branch"] == base.branch,
-            "既定のブランチが変わっています。アプリを再取得してください"
+            tr!("v3-branch-renamed")
         );
         let encoded = branch_path(&base.branch);
         let head = self.get(&format!("/branches/{encoded}"))?;
         ensure!(
             head["name"] == base.branch && head["commit"]["sha"] == base.commit,
-            "既定のブランチが更新されています。アプリを再取得してください"
+            tr!("v3-branch-updated")
         );
         let tree = oid(&head["commit"]["commit"]["tree"])?;
         let mode = self.check_file(tree)?;
@@ -115,14 +105,14 @@ impl Github<'_> {
                 "tree": [{"path": base.file, "mode": mode, "type": "blob", "content": source}]
             }),
         )
-        .context("変更案の送信に失敗しました。リポジトリへの書き込み権限を確認してください")?;
+        .context(tr!("v3-proposal-error"))?;
         let commit = upload(
             "/git/commits",
             json!({
                 "message": title, "tree": oid(&updated)?, "parents": [&base.commit]
             }),
         )
-        .context("GitHub に変更案を送信しましたが、コミットの作成を確認できません")?;
+        .context(tr!("v3-commit-unconfirmed"))?;
         let sha = oid(&commit)?;
         let branch = format!("fuzukue/app-{:032x}", rand::random::<u128>());
         let reference = format!("refs/heads/{branch}");
@@ -130,12 +120,17 @@ impl Github<'_> {
             .and_then(|created| {
                 ensure!(
                     created["ref"] == reference && created["object"]["sha"] == sha,
-                    "新規ブランチの応答が一致しません"
+                    tr!("v3-branch-response")
                 );
                 Ok(())
             })
             .with_context(|| {
-                format!("コミット {sha} を作成しました。{slug} の {branch} の作成結果は未確認です")
+                tr!(
+                    "v3-branch-unconfirmed",
+                    sha = sha,
+                    slug = slug,
+                    branch = branch
+                )
             })?;
         // Never force-update or delete a ref on failure. If the response was
         // lost, a pull request may already be open for this branch.
@@ -143,17 +138,13 @@ impl Github<'_> {
             "head": branch, "base": base.branch, "draft": true, "title": title, "body": body
         });
         if let Some(fork) = &base.fork {
-            let (owner, repo) = fork.slug.split_once('/').context("Fork 名が不正です")?;
+            let (owner, repo) = fork.slug.split_once('/').context(tr!("v3-fork-invalid"))?;
             pr["head"] = json!(format!("{owner}:{branch}"));
             pr["head_repo"] = json!(repo);
         }
         self.post("/pulls", pr)
             .and_then(|pr| self.url("pull", &pr))
-            .with_context(|| {
-                format!(
-                    "{slug} に {branch} を作成しました。再送前に Draft PR の有無を確認してください"
-                )
-            })
+            .with_context(|| tr!("v3-pr-unconfirmed", slug = slug, branch = branch))
     }
 
     fn check_file(&self, tree: &str) -> Result<&'static str> {
@@ -161,21 +152,18 @@ impl Github<'_> {
         let entry = listing["tree"]
             .as_array()
             .and_then(|list| list.iter().find(|e| e["path"] == self.origin.file))
-            .context("取得元のツリーから対象のファイルを確認できません")?;
+            .context(tr!("v3-tree-missing"))?;
         let mode = match (entry["type"].as_str(), entry["mode"].as_str()) {
             (Some("blob"), Some("100644")) => "100644",
             (Some("blob"), Some("100755")) => "100755",
-            _ => bail!("通常のファイルだけを変更できます"),
+            _ => bail!(tr!("v3-regular-only")),
         };
         ensure!(
             entry["size"].as_u64().is_some_and(|n| n <= MAX_APP as u64),
-            "元ファイルのサイズが不正です"
+            tr!("v3-original-size")
         );
         let original = read_blob(self.cli, &self.origin.slug, oid(entry)?)?;
-        ensure!(
-            stamp(original) == self.origin.digest,
-            "取得時のアプリと一致しません。アプリを再取得してください"
-        );
+        ensure!(stamp(original) == self.origin.digest, tr!("v3-app-changed"));
         Ok(mode)
     }
 
@@ -183,7 +171,7 @@ impl Github<'_> {
         let number = result["number"]
             .as_u64()
             .filter(|n| *n > 0)
-            .context("投稿番号がありません")?;
+            .context(tr!("v3-missing-number"))?;
         Ok(format!(
             "https://github.com/{}/{section}/{number}",
             self.origin.slug
@@ -242,68 +230,55 @@ fn api(cli: &Path, path: &str, data: Option<Value>) -> Result<Value> {
     let mut child = cmd
         .stdout(output.try_clone()?)
         .spawn()
-        .context("GitHub CLI (gh) を起動できません")?;
+        .context(tr!("v3-gh-start"))?;
     let start = Instant::now();
     const LIMIT: u64 = 8 * 1024 * 1024;
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "gh が失敗しました。接続・ログイン・リポジトリへの権限を確認してください"
-            );
+            ensure!(status.success(), tr!("v3-gh-failed"));
             break;
         }
         if start.elapsed() > Duration::from_secs(45) || output.metadata()?.len() > LIMIT {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("GitHub の応答が時間またはサイズの上限を超えました");
+            bail!(tr!("v3-gh-limit"));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    ensure!(
-        output.metadata()?.len() <= LIMIT,
-        "GitHub の応答が8 MiBを超えました"
-    );
+    ensure!(output.metadata()?.len() <= LIMIT, tr!("v3-gh-size"));
     output.rewind()?;
     let mut bytes = Vec::new();
     output.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    serde_json::from_slice(&bytes).context("GitHub の応答を読み取れません")
+    serde_json::from_slice(&bytes).context(tr!("v3-gh-response"))
 }
 
 fn oid(object: &Value) -> Result<&str> {
     object["sha"]
         .as_str()
         .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .context("GitHub のオブジェクトIDが不正です")
+        .context(tr!("v3-gh-object"))
 }
 
 fn id(object: &Value) -> Result<u64> {
     object["id"]
         .as_u64()
         .filter(|id| *id > 0)
-        .context("GitHub の ID が不正です")
+        .context(tr!("v3-gh-id"))
 }
 
 fn account(cli: &Path) -> Result<(String, u64)> {
-    let user = api(cli, "/user", None).context("GitHub CLI (gh) でログインしてください")?;
-    let login = user["login"]
-        .as_str()
-        .context("GitHub のユーザー名がありません")?;
+    let user = api(cli, "/user", None).context(tr!("v3-gh-login"))?;
+    let login = user["login"].as_str().context(tr!("v3-gh-username"))?;
     catalog::validate_slug(&format!("{login}/app"))?;
     Ok((login.to_owned(), id(&user)?))
 }
 
 fn read_blob(cli: &Path, slug: &str, sha: &str) -> Result<Vec<u8>> {
     let blob = api(cli, &format!("/repos/{slug}/git/blobs/{sha}"), None)?;
-    ensure!(blob["encoding"] == "base64", "取得元の本文を照合できません");
-    let text = blob["content"]
-        .as_str()
-        .context("取得元の本文がありません")?;
+    ensure!(blob["encoding"] == "base64", tr!("v3-source-verify"));
+    let text = blob["content"].as_str().context(tr!("v3-source-empty"))?;
     let bytes = STANDARD.decode(text.replace(['\r', '\n'], ""))?;
-    ensure!(
-        bytes.len() <= MAX_APP,
-        "アプリは 256 KiB 以内にしてください"
-    );
+    ensure!(bytes.len() <= MAX_APP, tr!("v3-source-limit"));
     Ok(bytes)
 }
 
@@ -330,7 +305,7 @@ fn verify_fork(cli: &Path, fork: &Fork, parent: &str, login: &str, owner: u64) -
                 .slug
                 .split_once('/')
                 .is_some_and(|(who, _)| who.eq_ignore_ascii_case(login)),
-        "Fork の所有者とログイン中のアカウントが異なります"
+        tr!("v3-fork-account")
     );
     catalog::validate_slug(&fork.slug)?;
     let info = api(cli, &format!("/repos/{}", fork.slug), None)?;
@@ -342,7 +317,7 @@ fn verify_fork(cli: &Path, fork: &Fork, parent: &str, login: &str, owner: u64) -
             && public(&info)
             && id(&info["parent"])? == fork.parent_id
             && named(&info["parent"], parent),
-        "Fork の所有者または取得元が異なります。送信を中止しました"
+        tr!("v3-fork-changed")
     );
     Ok(())
 }
@@ -362,11 +337,8 @@ impl Destination {
     fn inspect(cli: &Path, slug: &str, allow_owner: bool) -> Result<(Self, Value)> {
         let (login, owner) = account(cli)?;
         let repo = api(cli, &format!("/repos/{slug}"), None)?;
-        ensure!(
-            named(&repo, slug) && public(&repo),
-            "取得元の公開リポジトリを確認できません"
-        );
-        let (upstream, name) = slug.split_once('/').context("リポジトリ名が不正です")?;
+        ensure!(named(&repo, slug) && public(&repo), tr!("v3-source-repo"));
+        let (upstream, name) = slug.split_once('/').context(tr!("v3-repo-invalid"))?;
         let mut target = Self {
             slug: format!("{login}/{name}"),
             login,
@@ -377,13 +349,10 @@ impl Destination {
         };
         ensure!(
             upstream.eq_ignore_ascii_case(&target.login) == (target.upstream_owner == owner),
-            "取得元の所有者を確認できません"
+            tr!("v3-source-owner")
         );
         if target.upstream_owner == owner {
-            ensure!(
-                allow_owner,
-                "自分のリポジトリです。「取得」から直接 Draft PR を作成できます"
-            );
+            ensure!(allow_owner, tr!("v3-own-repo"));
             return Ok((target, repo));
         }
         // Do not mistake a truncated list or a network failure for "no fork".
@@ -393,14 +362,14 @@ impl Destination {
                 &format!("/repos/{slug}/forks?per_page=100&page={page}"),
                 None,
             )?;
-            let list = result.as_array().context("Fork 一覧を取得できません")?;
+            let list = result.as_array().context(tr!("v3-fork-list"))?;
             if let Some(found) = list
                 .iter()
                 .find(|item| item["owner"]["id"].as_u64() == Some(owner))
             {
                 target.slug = found["full_name"]
                     .as_str()
-                    .context("Fork 名が不明です")?
+                    .context(tr!("v3-fork-unknown"))?
                     .to_owned();
                 let fork_id = id(found)?;
                 target.existing = Some(fork_id);
@@ -411,7 +380,7 @@ impl Destination {
                 return Ok((target, repo));
             }
         }
-        bail!("Fork が多く既存の Fork を確認できません。「取得」を利用してください")
+        bail!(tr!("v3-many-forks"))
     }
     fn fork(&self, id: u64) -> Fork {
         Fork {
@@ -446,20 +415,17 @@ impl ForkPlan {
         let get = |route: &str| api(cli, &format!("/repos/{slug}{route}"), None);
         let branch = repo["default_branch"]
             .as_str()
-            .context("既定のブランチがありません")?;
+            .context(tr!("v3-branch-missing"))?;
         let latest = get(&format!("/branches/{}", branch_path(branch)))?;
         let commit = oid(&latest["commit"])?;
         catalog::validate_revision(branch, commit)?;
-        ensure!(latest["name"] == branch, "既定のブランチが変わりました");
+        ensure!(latest["name"] == branch, tr!("v3-branch-changed"));
         let tree = oid(&latest["commit"]["commit"]["tree"])?;
         let list = get(&format!("/git/trees/{tree}?recursive=1"))?;
-        ensure!(list["truncated"] == false, "ファイル一覧が大きすぎます");
+        ensure!(list["truncated"] == false, tr!("v3-tree-limit"));
         let mut entries = BTreeMap::new();
         let mut total = 0;
-        for item in list["tree"]
-            .as_array()
-            .context("ファイル一覧がありません")?
-        {
+        for item in list["tree"].as_array().context(tr!("v3-no-files"))? {
             let Some(file) = item["path"].as_str() else {
                 continue;
             };
@@ -472,11 +438,11 @@ impl ForkPlan {
             let len = item["size"]
                 .as_u64()
                 .filter(|n| *n <= MAX_APP as u64)
-                .context("256 KiB を超えるアプリがあります")?;
+                .context(tr!("v3-app-large"))?;
             total += len;
             ensure!(
                 entries.len() < catalog::MAX_APPS && total <= catalog::MAX_CATALOG as u64,
-                "アプリの一覧が大きすぎます"
+                tr!("v3-app-list")
             );
             entries.insert(file.to_owned(), (oid(item)?.to_owned(), len));
         }
@@ -503,19 +469,13 @@ impl ForkPlan {
         self.preview_with(Path::new("gh"), path)
     }
     fn preview_with(&self, cli: &Path, path: &str) -> Result<Selection> {
-        let (sha, size) = self
-            .entries
-            .get(path)
-            .context("選択したアプリがありません")?;
+        let (sha, size) = self.entries.get(path).context(tr!("v3-no-selection"))?;
         let bytes = read_blob(cli, &self.upstream, sha)?;
-        ensure!(
-            bytes.len() as u64 == *size,
-            "ファイルのサイズが取得元と一致しません"
-        );
+        ensure!(bytes.len() as u64 == *size, tr!("v3-size-mismatch"));
         let source = String::from_utf8(bytes)?;
         ensure!(
             !source.trim().is_empty() && !source.contains('\0'),
-            "アプリのソースが不正です"
+            tr!("v3-source-invalid")
         );
         let origin = Origin {
             slug: self.upstream.clone(),
@@ -533,18 +493,14 @@ impl ForkPlan {
     /// and revision because the gh login or repository could have changed.
     pub fn enable(&self, profile: &Path, selected: &Selection) -> Result<std::path::PathBuf> {
         let app = self.confirm(Path::new("gh"), selected)?;
-        app.enable(profile).with_context(|| {
-            format!(
-                "{} の Fork は確認済みです。端末への保存に失敗しました",
-                self.destination()
-            )
-        })
+        app.enable(profile)
+            .with_context(|| tr!("v3-fork-unsaved", repo = self.destination()))
     }
     fn confirm(&self, cli: &Path, selected: &Selection) -> Result<Selection> {
         let mut app = self.preview_with(cli, &selected.origin.file)?;
         ensure!(
             app.origin == selected.origin && app.source == selected.source,
-            "確認した版から変更があります"
+            tr!("v3-changed-since-review")
         );
         app.origin.fork = self.confirm_target(cli)?;
         Ok(app)
@@ -559,7 +515,7 @@ impl ForkPlan {
                 && self.commit == fresh.commit
                 && self.branch == fresh.branch
                 && self.entries == fresh.entries,
-            "ログイン先・Fork・取得元のいずれかが変わりました。再確認してください"
+            tr!("v3-account-changed")
         );
         if direct {
             return Ok(None);
@@ -571,7 +527,7 @@ impl ForkPlan {
             .target
             .slug
             .split_once('/')
-            .context("Fork 名が不正です")?;
+            .context(tr!("v3-fork-invalid"))?;
         let verify = || -> Result<_> {
             let created = api(
                 cli,
@@ -580,18 +536,13 @@ impl ForkPlan {
             )?;
             ensure!(
                 named(&created, &self.target.slug),
-                "Fork の作成先が一致しません"
+                tr!("v3-fork-destination")
             );
             let fork = self.target.fork(id(&created)?);
             verify_fork(cli, &fork, &self.upstream, login, self.target.owner)?;
             Ok(Some(fork))
         };
-        verify().with_context(|| {
-            format!(
-                "Fork 作成を確認できません。準備中の可能性があります。{} を GitHub で確認してから「Fork を確認」をやり直してください",
-                self.destination()
-            )
-        })
+        verify().with_context(|| tr!("v3-fork-pending", repo = self.destination()))
     }
 }
 
@@ -635,11 +586,11 @@ impl StarterPlan {
             let app = self
                 .0
                 .preview_with(cli, &file)
-                .with_context(|| format!("公開版の {file} を確認できません"))?;
+                .with_context(|| tr!("v3-published-error", file = file))?;
             // Digest, future diffs and PR base checks all use the exact bytes.
             ensure!(
                 app.source == source,
-                "公開版の {file} と同梱版が一致しません。アプリを更新して再確認してください"
+                tr!("v3-published-mismatch", file = file)
             );
             origins.push(app.origin);
         }
@@ -651,7 +602,8 @@ impl StarterPlan {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};

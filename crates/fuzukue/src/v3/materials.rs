@@ -60,13 +60,13 @@ impl Shelf {
     fn add(&mut self, name: String, text: String) -> Result<()> {
         ensure!(
             self.text(&name).is_none() && !self.pins.contains_key(&name),
-            "同じ名前の資料があります。"
+            tr!("v3-material-exists")
         );
         ensure!(
             self.local.len() < 64
                 && self.local.values().map(|s| s.source.len()).sum::<usize>() + text.len()
                     <= MAX_TOTAL,
-            "開いた資料は合計 4 MiB、64 件までです。"
+            tr!("v3-open-limit")
         );
         self.local.insert(name, Text::new(text));
         Ok(())
@@ -74,7 +74,7 @@ impl Shelf {
     fn resolve<'a>(&'a self, name: &str, pin: &Pin) -> Result<&'a str> {
         ensure!(
             !pin.local || !self.folder.contains_key(name),
-            "同名の資料が原稿フォルダにあります。"
+            tr!("v3-material-in-folder")
         );
         let doc = if pin.local {
             self.local.get(name)
@@ -83,17 +83,14 @@ impl Shelf {
         };
         let text = doc
             .filter(|doc| doc.sha == pin.sha)
-            .context("版が変わりました。資料を選び直してください。")?;
+            .context(tr!("v3-source-changed"))?;
         let excerpt = match pin.bytes {
-            Some([a, b]) => text
-                .source
-                .get(a..b)
-                .context("選択範囲が正しくありません。")?,
+            Some([a, b]) => text.source.get(a..b).context(tr!("v3-selection-invalid"))?,
             None => text.source.as_str(),
         };
         ensure!(
             !excerpt.is_empty() && excerpt.len() <= MAX_FILE,
-            "空でない 1 MiB 以内の範囲を選んでください。"
+            tr!("v3-selection-limit")
         );
         Ok(excerpt)
     }
@@ -102,7 +99,7 @@ impl Shelf {
             local: self.local.contains_key(name),
             sha: self
                 .text(name)
-                .context("資料が見つかりません。")?
+                .context(tr!("v3-source-missing"))?
                 .sha
                 .clone(),
             bytes,
@@ -112,7 +109,7 @@ impl Shelf {
         Ok(())
     }
     fn selection(&self) -> Result<Vec<Selection>> {
-        ensure!(self.pins.len() <= 64, "選択できる資料は 64 件までです。");
+        ensure!(self.pins.len() <= 64, tr!("v3-count-limit"));
         let mut total = 0;
         self.pins
             .iter()
@@ -121,7 +118,7 @@ impl Shelf {
                     .resolve(name, pin)
                     .map_err(|e| anyhow::anyhow!("「{name}」　{e}"))?;
                 total += text.len();
-                ensure!(total <= MAX_TOTAL, "資料の合計が 4 MiB を超えています。");
+                ensure!(total <= MAX_TOTAL, tr!("v3-total-limit"));
                 // Never send a local path or unselected bytes. The remote resolver
                 // hashes the actual attachment, which is the excerpt in this case.
                 let (sha256, bytes, attachment) = if pin.local {
@@ -155,7 +152,7 @@ async fn pdf_text(bytes: Vec<u8>) -> Result<Vec<u8>> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .context("PDF の読み取りには pdftotext が必要です。")?;
+        .context(tr!("v3-pdf-tool"))?;
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let convert = async move {
@@ -169,19 +166,13 @@ async fn pdf_text(bytes: Vec<u8>) -> Result<Vec<u8>> {
             output.take(MAX_FILE as u64 + 1).read_to_end(&mut data),
         )
         .await?;
-        ensure!(
-            data.len() <= MAX_FILE,
-            "抽出テキストが 1 MiB を超えています。"
-        );
-        ensure!(
-            child.status().await?.success(),
-            "PDF の読み取りに失敗しました。"
-        );
+        ensure!(data.len() <= MAX_FILE, tr!("v3-extract-limit"));
+        ensure!(child.status().await?.success(), tr!("v3-pdf-error"));
         Ok(data)
     };
     smol::future::race(convert, async {
         smol::Timer::after(Duration::from_secs(15)).await;
-        bail!("PDF の読み取りを時間切れで中止しました。")
+        bail!(tr!("v3-pdf-timeout"))
     })
     .await
 }
@@ -190,10 +181,7 @@ async fn pdf_text(bytes: Vec<u8>) -> Result<Vec<u8>> {
 // Keep the markers in the preview so a quoted range is sent byte for byte.
 fn numbered_pages(text: &str) -> Result<String> {
     use std::fmt::Write;
-    ensure!(
-        !text.trim().is_empty(),
-        "PDF に読み取れるテキストがありません。"
-    );
+    ensure!(!text.trim().is_empty(), tr!("v3-pdf-empty"));
     let mut pages = String::new();
     for (i, page) in text.split_terminator('\x0c').enumerate() {
         if i != 0 {
@@ -201,10 +189,7 @@ fn numbered_pages(text: &str) -> Result<String> {
         }
         writeln!(pages, "[PDF p. {}]", i + 1)?;
         pages.push_str(page.trim_end_matches(['\r', '\n']));
-        ensure!(
-            pages.len() <= MAX_FILE,
-            "ページ番号を含めた抽出テキストが 1 MiB を超えています。"
-        );
+        ensure!(pages.len() <= MAX_FILE, tr!("v3-page-limit"));
     }
     Ok(pages)
 }
@@ -213,15 +198,15 @@ async fn read_file(path: PathBuf) -> Result<(String, String)> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .context("資料名を読み取れません。")?
+        .context(tr!("v3-source-name-error"))?
         .to_owned();
     let is_pdf = name.to_ascii_lowercase().ends_with(".pdf");
     let limit = if is_pdf { MAX_PDF } else { MAX_FILE };
     let bytes = smol::unblock(move || -> Result<Vec<u8>> {
         use std::io::Read;
         let meta = path.metadata()?;
-        ensure!(meta.is_file(), "資料のファイルを選んでください。");
-        let too_large = "PDF は 32 MiB、テキストは 1 MiB までです。";
+        ensure!(meta.is_file(), tr!("v3-choose-source"));
+        let too_large = tr!("v3-source-limits");
         ensure!(meta.len() <= limit as u64, too_large);
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -245,17 +230,14 @@ async fn read_import(choice: Choice, servers: Servers) -> Result<(String, String
                     .connection()
                     .call(Request::ReadMaterial { path })?
                 else {
-                    bail!("サーバーから資料を読み取れません。")
+                    bail!(tr!("v3-source-read"))
                 };
                 ensure!(
                     bytes.len() <= MAX_SHARED.div_ceil(3) * 4,
-                    "サーバーの資料は 20 MiB までです。"
+                    tr!("v3-source-server-limit")
                 );
                 let data = STANDARD.decode(bytes)?;
-                ensure!(
-                    data.len() <= MAX_SHARED,
-                    "サーバーの資料は 20 MiB までです。"
-                );
+                ensure!(data.len() <= MAX_SHARED, tr!("v3-source-server-limit"));
                 Ok(data)
             })
             .await?;
@@ -267,22 +249,19 @@ async fn read_import(choice: Choice, servers: Servers) -> Result<(String, String
 async fn imported(name: String, bytes: Vec<u8>) -> Result<(String, String)> {
     ensure!(
         name.len() <= 512 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control),
-        "資料名に使えない文字があります。"
+        tr!("v3-source-name-invalid")
     );
     let is_pdf = name.to_ascii_lowercase().ends_with(".pdf");
-    ensure!(
-        is_pdf || bytes.len() <= MAX_FILE,
-        "テキストは 1 MiB までです。"
-    );
+    ensure!(is_pdf || bytes.len() <= MAX_FILE, tr!("v3-text-limit"));
     let data = if is_pdf {
         pdf_text(bytes).await?
     } else {
         bytes
     };
-    let text = String::from_utf8(data).context("UTF-8 のテキストか PDF を選んでください。")?;
+    let text = String::from_utf8(data).context(tr!("v3-source-type"))?;
     ensure!(
         !text.trim().is_empty() && !text.contains('\0'),
-        "読み取れるテキストがありません。"
+        tr!("v3-empty-text")
     );
     Ok((name, if is_pdf { numbered_pages(&text)? } else { text }))
 }
@@ -316,7 +295,7 @@ impl Materials {
                 .is_none_or(|doc| e.read(cx).text() != doc.source.as_str())
         }) {
             self.opened = None;
-            self.error = Some("開いていた資料が更新されました。もう一度開いてください。".into());
+            self.error = Some(tr!("v3-open-changed").into());
         }
         cx.notify()
     }
@@ -366,7 +345,7 @@ impl Materials {
             .text(name)
             .is_none_or(|t| editor.read(cx).text() != t.source.as_str())
         {
-            self.error = Some("資料本文が一致しません。開き直してください。".into());
+            self.error = Some(tr!("v3-reopen").into());
             cx.notify();
             return;
         }
@@ -390,10 +369,10 @@ impl Materials {
                 .read_from_clipboard()
                 .and_then(|item| item.text())
                 .filter(|s| !s.trim().is_empty())
-                .context("貼り付けるテキストがありません。")?;
-            ensure!(text.len() <= MAX_FILE, "貼り付ける資料は 1 MiB までです。");
+                .context(tr!("v3-clipboard-empty"))?;
+            ensure!(text.len() <= MAX_FILE, tr!("v3-paste-limit"));
             let name = (1..)
-                .map(|i| format!("引用-{i}.txt"))
+                .map(|i| tr!("v3-quote-name", i = i))
                 .find(|n| self.shelf.text(n).is_none() && !self.shelf.pins.contains_key(n))
                 .unwrap();
             self.shelf.add(name.clone(), text)?;
@@ -447,16 +426,16 @@ impl Materials {
         let range = editor.read(cx).selected_range();
         let local = self.shelf.local.contains_key(name);
         let origin = if local {
-            "端末のコピー"
+            tr!("v3-local-copy")
         } else {
-            "原稿フォルダ"
+            tr!("v3-manuscript-folder")
         };
         let edition = format!("{origin}　·　{:.12}", doc.sha);
         let remove = name.to_owned();
         let hint = if range.is_empty() {
-            "引用するテキストを選択できます。".to_owned()
+            tr!("v3-select-quote").to_owned()
         } else {
-            format!("選択中　{} バイト", range.len())
+            tr!("v3-selected-size", bytes = range.len())
         };
         v_flex()
             .flex_1()
@@ -469,7 +448,7 @@ impl Materials {
                     .child(
                         Button::new("v3-material-back")
                             .ghost()
-                            .label("‹ 一覧")
+                            .label(tr!("v3-back-list"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.opened = None;
                                 this.error = None;
@@ -480,7 +459,7 @@ impl Materials {
                         d.child(
                             Button::new("v3-material-remove")
                                 .ghost()
-                                .label("一覧から削除")
+                                .label(tr!("v3-remove-list"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.shelf.local.remove(&remove);
                                     this.shelf.pins.remove(&remove);
@@ -512,7 +491,7 @@ impl Materials {
                     .child(
                         Editor::new(editor)
                             .readonly(true)
-                            .aria_label("引用する資料")
+                            .aria_label(tr!("v3-quote-source"))
                             .h_full()
                             .w_full(),
                     ),
@@ -524,13 +503,13 @@ impl Materials {
                     .flex_none()
                     .child(
                         Button::new("v3-material-all")
-                            .label("全文を追加")
+                            .label(tr!("v3-add-full"))
                             .flex_1()
                             .on_click(cx.listener(|this, _, _, cx| this.include(false, cx))),
                     )
                     .child(
                         Button::new("v3-material-part")
-                            .label("選択範囲を追加")
+                            .label(tr!("v3-add-selection"))
                             .flex_1()
                             .disabled(range.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.include(true, cx))),
@@ -550,13 +529,13 @@ impl Materials {
             div()
                 .text_color(rgb(GREEN))
                 .font_semibold()
-                .child(format!("依頼に含める資料　{} 件", self.count())),
+                .child(tr!("v3-included", count = self.count())),
         );
         if self.shelf.pins.is_empty() {
             let hint = if self.shelf.local.is_empty() && self.shelf.folder.is_empty() {
-                "この端末かサーバーのテキストや PDF を開けます。"
+                tr!("v3-source-hint")
             } else {
-                "資料を開き、全文または選択範囲を追加できます。"
+                tr!("v3-add-source")
             };
             rows = rows.child(div().whitespace_normal().text_color(rgb(MUTED)).child(hint));
         }
@@ -564,16 +543,16 @@ impl Materials {
             let resolved = self.shelf.resolve(name, pin);
             let stale = resolved.is_err();
             let detail = match resolved {
-                Ok(text) => format!(
-                    "{}　·　{} バイト",
-                    if pin.bytes.is_some() {
-                        "抜粋"
+                Ok(text) => tr!(
+                    "v3-source-size",
+                    name = if pin.bytes.is_some() {
+                        tr!("v3-excerpt")
                     } else {
-                        "全文"
+                        tr!("v3-full")
                     },
-                    text.len()
+                    bytes = text.len()
                 ),
-                Err(_) => "変更あり　選び直してください".to_owned(),
+                Err(_) => tr!("v3-reselect").to_owned(),
             };
             let remove = name.clone();
             let open = name.clone();
@@ -602,8 +581,8 @@ impl Materials {
                     .child(
                         Button::new(format!("v3-material-unpin-{i}"))
                             .ghost()
-                            .label("外す")
-                            .accessibility_label(format!("{name} を外す"))
+                            .label(tr!("v3-remove"))
+                            .accessibility_label(tr!("v3-remove-named", name = name))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.shelf.pins.remove(&remove);
                                 this.error = None;
@@ -613,8 +592,8 @@ impl Materials {
             );
         }
         for (key, group, items) in [
-            ("local", "開いた資料", &self.shelf.local),
-            ("folder", "原稿フォルダ", &self.shelf.folder),
+            ("local", tr!("v3-opened"), &self.shelf.local),
+            ("folder", tr!("v3-manuscript-folder"), &self.shelf.folder),
         ] {
             if items.is_empty() {
                 continue;
@@ -639,7 +618,7 @@ impl Materials {
                     .truncate()
                     .child(name.clone());
                 if collision {
-                    row = row.text_color(rgb(MUTED)).child("（同名の資料あり）");
+                    row = row.text_color(rgb(MUTED)).child(tr!("v3-duplicate"));
                 } else {
                     row = row
                         .cursor_pointer()
@@ -681,15 +660,14 @@ impl Render for Materials {
                     .w_full()
                     .disabled(self.loading)
                     .label(if self.loading {
-                        "読み込み中…"
+                        tr!("v3-loading")
                     } else {
-                        "＋ テキスト・PDF を開く"
+                        tr!("v3-add-file")
                     })
                     .on_click(cx.listener(|this, _, w, cx| this.pick(w, cx))),
             );
         }
-        let note =
-            "PDF は端末 32 MiB、サーバー 20 MiB、抽出後の本文とテキストは 1 MiB まで。依頼時に資料名と選んだ本文を送ります。";
+        let note = tr!("v3-source-info");
         body.child(
             div()
                 .flex_none()

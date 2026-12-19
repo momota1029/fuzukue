@@ -47,10 +47,12 @@ impl Servers {
         self.items
             .get(server)
             .map(|(_, endpoint)| endpoint)
-            .ok_or_else(|| anyhow::anyhow!("接続先を選んでください。"))
+            .ok_or_else(|| anyhow::anyhow!(tr!("v3-choose-server")))
     }
     pub(super) fn name(&self, server: usize) -> &str {
-        self.items.get(server).map_or("サーバー", |(name, _)| name)
+        self.items
+            .get(server)
+            .map_or(tr!("v3-server"), |(name, _)| name)
     }
 }
 
@@ -150,10 +152,10 @@ fn choose(
             }
         });
         cx.on_release(move |_, _| drop(keys)).detach();
-        let address = cx.new(|cx| InputState::new(w, cx).placeholder("フォルダのパス"));
+        let address = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-folder-path")));
         let name = cx.new(|cx| {
             InputState::new(w, cx)
-                .placeholder("ファイル名またはパス")
+                .placeholder(tr!("v3-name-or-path"))
                 .default_value(suggested.to_owned())
         });
         for (field, location) in [(&address, true), (&name, false)] {
@@ -206,12 +208,12 @@ fn choose(
         }
     });
     let title = match purpose {
-        Purpose::Save("pdf") => "PDF を保存",
-        Purpose::Save("tex") => "TeX を保存",
-        Purpose::Save(_) => "原稿を保存",
-        Purpose::NameDraft(_) => "下書きに名前を付けて保存",
-        Purpose::Manuscript => "原稿を開く",
-        Purpose::Material => "資料を開く",
+        Purpose::Save("pdf") => tr!("v3-save-pdf"),
+        Purpose::Save("tex") => tr!("v3-save-tex"),
+        Purpose::Save(_) => tr!("v3-save-manuscript"),
+        Purpose::NameDraft(_) => tr!("v3-save-draft-as"),
+        Purpose::Manuscript => tr!("v3-open-manuscript"),
+        Purpose::Material => tr!("v3-open-material"),
     };
     let dialog = picker.clone();
     w.open_dialog(cx, move |d, w, _| {
@@ -261,7 +263,7 @@ impl Picker {
         Folder::Local(
             self.places
                 .iter()
-                .find(|(name, _)| name == "ドキュメント")
+                .find(|(name, _)| name == tr!("v3-documents"))
                 .or_else(|| self.places.first())
                 .map(|(_, p)| p.clone())
                 .unwrap_or_else(std::env::temp_dir),
@@ -403,11 +405,11 @@ impl Picker {
                 .p_3()
                 .text_color(rgb(MUTED))
                 .child(if self.pending.is_some() {
-                    "読み込み中…"
+                    tr!("v3-loading")
                 } else if matches!(&self.folder, Folder::Server(path) if path.is_empty()) {
-                    "公開フォルダがありません。"
+                    tr!("v3-no-shares")
                 } else {
-                    "該当するファイルはありません。"
+                    tr!("v3-no-match")
                 })
                 .into_any_element();
         }
@@ -483,11 +485,7 @@ impl Render for Picker {
             return v_flex()
                 .track_focus(&self.confirm_focus)
                 .gap_3()
-                .child(
-                    div()
-                        .font_semibold()
-                        .child("同じ名前のファイルがあります。上書きしますか？"),
-                )
+                .child(div().font_semibold().child(tr!("v3-overwrite-confirm")))
                 .child(
                     div()
                         .text_color(rgb(MUTED))
@@ -498,22 +496,22 @@ impl Render for Picker {
                     h_flex()
                         .justify_end()
                         .gap_2()
-                        .child(
-                            Button::new("files-back")
-                                .label("戻る")
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.overwrite = None;
-                                    this.name.read(cx).focus_handle(cx).focus(w, cx);
-                                    cx.notify()
-                                })),
-                        )
-                        .child(Button::new("files-replace").label("上書き保存").on_click(
+                        .child(Button::new("files-back").label(tr!("v3-back")).on_click(
                             cx.listener(|this, _, w, cx| {
-                                if let Some(file) = this.overwrite.take() {
-                                    this.done(file, w, cx)
-                                }
+                                this.overwrite = None;
+                                this.name.read(cx).focus_handle(cx).focus(w, cx);
+                                cx.notify()
                             }),
-                        )),
+                        ))
+                        .child(
+                            Button::new("files-replace")
+                                .label(tr!("v3-overwrite"))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    if let Some(file) = this.overwrite.take() {
+                                        this.done(file, w, cx)
+                                    }
+                                })),
+                        ),
                 )
                 .into_any_element();
         }
@@ -531,7 +529,7 @@ impl Render for Picker {
             places = places.child(
                 Button::new("files-device")
                     .ghost()
-                    .label("この端末")
+                    .label(tr!("v3-device"))
                     .justify_start()
                     .flex_none()
                     .when(!server, |b| b.bg(rgb(ACTIVE)))
@@ -560,9 +558,9 @@ impl Render for Picker {
                 .text_size(px(12.))
                 .text_color(rgb(MUTED))
                 .child(if server {
-                    "公開フォルダ"
+                    tr!("v3-shared")
                 } else {
-                    "場所"
+                    tr!("v3-location")
                 }),
         );
         let locations: Vec<_> = if server {
@@ -594,21 +592,21 @@ impl Render for Picker {
             );
         }
         let hint = if self.pending.is_some() {
-            "読み込み中…".into()
+            tr!("v3-loading").into()
         } else if let Some(e) = self.error.as_ref() {
             e.clone()
         } else if matches!(&self.folder, Folder::Server(path) if path.is_empty()) {
-            "公開フォルダを選ぶか、フォルダ名から / 区切りで入力".into()
+            tr!("v3-shared-hint").into()
         } else {
-            format!("{} 件", self.entries.len())
+            tr!("v3-file-count", count = self.entries.len())
         };
         let height = (w.viewport_size().height - px(312.)).clamp(px(88.), px(344.));
         let filter = match self.purpose.filter() {
-            Some("yu") => "原稿（.yu）",
+            Some("yu") => tr!("v3-yu-file"),
             Some("pdf") => "PDF（.pdf）",
             Some(_) => "TeX（.tex）",
-            None if self.all => "すべてのファイル",
-            None => "テキスト・PDF",
+            None if self.all => tr!("v3-all-files"),
+            None => tr!("v3-text-pdf"),
         };
         v_flex()
             .gap_3()
@@ -626,13 +624,13 @@ impl Render for Picker {
                             .child(if server {
                                 self.servers.name(self.servers.current).to_owned()
                             } else {
-                                "この端末".into()
+                                tr!("v3-device").into()
                             }),
                     )
                     .child(
                         Button::new("files-up")
                             .ghost()
-                            .label("上へ")
+                            .label(tr!("v3-up"))
                             .disabled(self.folder.parent().is_none())
                             .on_click(cx.listener(|this, _, w, cx| {
                                 if let Some(dir) = this.folder.parent() {
@@ -644,12 +642,12 @@ impl Render for Picker {
                         div().min_w_0().flex_1().child(
                             Input::new(&self.address)
                                 .id("files-path")
-                                .aria_label("フォルダのパス"),
+                                .aria_label(tr!("v3-folder-path")),
                         ),
                     )
                     .child(
                         Button::new("files-go")
-                            .label("移動")
+                            .label(tr!("v3-go"))
                             .on_click(cx.listener(|this, _, w, cx| this.submit(true, w, cx))),
                     ),
             )
@@ -667,7 +665,7 @@ impl Render for Picker {
                         div().min_w_0().flex_1().child(
                             Input::new(&self.name)
                                 .id("files-name")
-                                .aria_label("ファイル名"),
+                                .aria_label(tr!("v3-filename")),
                         ),
                     )
                     .when(matches!(self.purpose, Purpose::Material), |d| {
@@ -675,9 +673,9 @@ impl Render for Picker {
                             Button::new("files-filter")
                                 .ghost()
                                 .label(if self.all {
-                                    "テキスト・PDF のみ"
+                                    tr!("v3-text-pdf-only")
                                 } else {
-                                    "すべて表示"
+                                    tr!("v3-show-all")
                                 })
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     this.all = !this.all;
@@ -705,7 +703,7 @@ impl Render for Picker {
                     .child(
                         Button::new("files-cancel")
                             .ghost()
-                            .label("キャンセル")
+                            .label(tr!("v3-cancel"))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.cancel();
                                 w.close_dialog(cx)
@@ -714,9 +712,9 @@ impl Render for Picker {
                     .child(
                         Button::new("files-choose")
                             .label(if self.purpose.extension().is_some() {
-                                "保存"
+                                tr!("v3-save")
                             } else {
-                                "開く"
+                                tr!("v3-open")
                             })
                             .disabled(self.pending.is_some())
                             .on_click(cx.listener(|this, _, w, cx| this.submit(false, w, cx))),

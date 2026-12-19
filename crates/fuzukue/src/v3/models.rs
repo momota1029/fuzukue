@@ -20,8 +20,6 @@ const GREEN: u32 = 0x126759;
 const MUTED: u32 = 0x657876;
 const LINE: u32 = 0xdfe6e3;
 const ERROR: u32 = 0xa2372b;
-const DEFAULT_HINT: &str = "空欄なら CLI の既定";
-const EXPLANATION: &str = "対象に合う候補があるときだけ、選択のために既定のモデルを 1 回追加で呼び出します。該当する条件がなければ既定のモデルで応答します。";
 
 struct Row {
     app: String,
@@ -58,14 +56,14 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        apps.insert(0, (String::new(), "全体".to_owned()));
+        apps.insert(0, (String::new(), tr!("v3-global").to_owned()));
         let mut panel = Self {
             endpoint,
             demo,
             apps: Rc::new(apps),
             revision: None,
             stored: Models::default(),
-            default: Self::field("", DEFAULT_HINT, w, cx),
+            default: Self::field("", tr!("v3-cli-default"), w, cx),
             rows: vec![],
             scroll: ScrollHandle::new(),
             status: Status::Ready,
@@ -97,8 +95,8 @@ impl Panel {
     fn row(rule: &ModelRule, w: &mut Window, cx: &mut Context<Self>) -> Row {
         Row {
             app: rule.app.clone(),
-            condition: Self::field(&rule.condition, "例　数式の導出を検証するとき", w, cx),
-            model: Self::field(&rule.model, "モデル名", w, cx),
+            condition: Self::field(&rule.condition, tr!("v3-condition-example"), w, cx),
+            model: Self::field(&rule.model, tr!("v3-model-name"), w, cx),
         }
     }
 
@@ -139,7 +137,8 @@ impl Panel {
                 this.status = match reply {
                     Ok(Reply::Models { revision, models }) => {
                         if !save {
-                            this.default = Self::field(&models.default, DEFAULT_HINT, w, cx);
+                            this.default =
+                                Self::field(&models.default, tr!("v3-cli-default"), w, cx);
                             this.rows = models.rules.iter().map(|r| Self::row(r, w, cx)).collect();
                             this.scroll = ScrollHandle::new();
                         }
@@ -155,10 +154,8 @@ impl Panel {
                         this.revision = None;
                         Status::Conflict
                     }
-                    Ok(_) => Status::Failed("このサーバーではモデルを設定できません。".into()),
-                    Err(error) => {
-                        Status::Failed(format!("サーバーとの通信を確認してください。{error}"))
-                    }
+                    Ok(_) => Status::Failed(tr!("v3-models-unsupported").into()),
+                    Err(error) => Status::Failed(tr!("v3-connection-error", error = error)),
                 };
                 cx.notify();
             });
@@ -264,7 +261,7 @@ impl Panel {
                 div().min_w_0().flex_1().child(
                     Input::new(&r.condition)
                         .id(format!("models-condition-{i}"))
-                        .aria_label("使い分けの条件")
+                        .aria_label(tr!("v3-condition"))
                         .disabled(disabled),
                 ),
             )
@@ -272,14 +269,14 @@ impl Panel {
                 div().w(relative(0.25)).max_w(px(165.)).flex_none().child(
                     Input::new(&r.model)
                         .id(format!("models-name-{i}"))
-                        .aria_label("条件に合うモデル")
+                        .aria_label(tr!("v3-matched-model"))
                         .disabled(disabled),
                 ),
             )
             .child(
                 Button::new(format!("models-remove-{i}"))
                     .ghost()
-                    .label("削除")
+                    .label(tr!("v3-delete"))
                     .w(px(52.))
                     .flex_none()
                     .text_color(rgb(ERROR))
@@ -304,23 +301,19 @@ impl Render for Panel {
         let changed = self.stored != draft;
         let invalid = draft.validate().err();
         let (status, color) = match &self.status {
-            Status::Loading => ("読み込み中…".to_owned(), MUTED),
-            Status::Saving => ("保存中…".to_owned(), MUTED),
+            Status::Loading => (tr!("v3-loading").to_owned(), MUTED),
+            Status::Saving => (tr!("v3-saving").to_owned(), MUTED),
             Status::Failed(message) => (message.clone(), ERROR),
-            Status::Conflict => (
-                "別の端末で変更されました。必要な入力をコピーしてから再読込してください。"
-                    .to_owned(),
-                ERROR,
-            ),
+            Status::Conflict => (tr!("v3-settings-conflict").to_owned(), ERROR),
             _ if let Some(problem) = &invalid => (problem.to_string(), ERROR),
-            _ if changed => ("未保存の変更があります".to_owned(), MUTED),
-            Status::Saved => ("サーバーに保存しました".to_owned(), GREEN),
+            _ if changed => (tr!("v3-unsaved").to_owned(), MUTED),
+            Status::Saved => (tr!("v3-saved-server").to_owned(), GREEN),
             _ => ("".to_owned(), MUTED),
         };
         let note = if self.demo {
-            "設定はサーバーの全端末で共通です。デモでは設定の保存のみ行い、モデルは呼び出しません。"
+            tr!("v3-model-demo")
         } else {
-            "このサーバーを使うすべての端末に適用します。"
+            tr!("v3-models-shared")
         };
         let mut form = v_flex()
             .id("models-form")
@@ -337,12 +330,12 @@ impl Render for Panel {
                     .flex_none()
                     .gap_3()
                     .py_2()
-                    .child(div().font_semibold().child("既定のモデル"))
+                    .child(div().font_semibold().child(tr!("v3-default-model")))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.default)
                                 .id("models-default")
-                                .aria_label("既定のモデル")
+                                .aria_label(tr!("v3-default-model"))
                                 .disabled(disabled),
                         ),
                     ),
@@ -354,7 +347,7 @@ impl Render for Panel {
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .gap_3()
-                    .child(div().font_semibold().child("条件ごとの使い分け"))
+                    .child(div().font_semibold().child(tr!("v3-routing-rules")))
                     .child(
                         div()
                             .flex_1()
@@ -363,7 +356,7 @@ impl Render for Panel {
                     )
                     .child(
                         Button::new("models-add")
-                            .label("＋ 条件を追加")
+                            .label(tr!("v3-add-rule"))
                             .disabled(disabled || self.revision.is_none() || self.rows.len() >= 32)
                             .on_click(cx.listener(|this, _, w, cx| this.add(w, cx))),
                     ),
@@ -374,22 +367,19 @@ impl Render for Panel {
                     .whitespace_normal()
                     .text_size(px(13.))
                     .text_color(rgb(MUTED))
-                    .child(EXPLANATION),
+                    .child(tr!("v3-routing")),
             );
         if self.rows.is_empty() {
-            form =
-                form.child(
-                    v_flex()
-                        .flex_none()
-                        .gap_2()
-                        .p_4()
-                        .bg(rgb(0xf5f8f7))
-                        .rounded_md()
-                        .child(div().font_semibold().child("条件の例"))
-                        .child(div().whitespace_normal().child(
-                            "「本」で文章を校正するときだけ、推敲に使うモデルに切り替える。",
-                        )),
-                );
+            form = form.child(
+                v_flex()
+                    .flex_none()
+                    .gap_2()
+                    .p_4()
+                    .bg(rgb(0xf5f8f7))
+                    .rounded_md()
+                    .child(div().font_semibold().child(tr!("v3-rule-example")))
+                    .child(div().whitespace_normal().child(tr!("v3-model-book"))),
+            );
         } else {
             form = form.child(
                 h_flex()
@@ -397,9 +387,19 @@ impl Render for Panel {
                     .gap_2()
                     .text_color(rgb(MUTED))
                     .text_size(px(12.))
-                    .child(div().w(relative(0.22)).max_w(px(118.)).child("対象"))
-                    .child(div().flex_1().child("条件（256 文字まで）"))
-                    .child(div().w(relative(0.25)).max_w(px(165.)).child("モデル名"))
+                    .child(
+                        div()
+                            .w(relative(0.22))
+                            .max_w(px(118.))
+                            .child(tr!("v3-scope")),
+                    )
+                    .child(div().flex_1().child(tr!("v3-rule-length")))
+                    .child(
+                        div()
+                            .w(relative(0.25))
+                            .max_w(px(165.))
+                            .child(tr!("v3-model-name")),
+                    )
                     .child(div().w(px(52.))),
             );
             for (i, r) in self.rows.iter().enumerate() {
@@ -434,9 +434,9 @@ impl Render for Panel {
                         Button::new("models-reload")
                             .ghost()
                             .label(if changed {
-                                "変更を破棄して再読込"
+                                tr!("v3-discard")
                             } else {
-                                "再読込"
+                                tr!("v3-reload")
                             })
                             .disabled(self.busy())
                             .on_click(
@@ -446,7 +446,7 @@ impl Render for Panel {
                     .child(
                         Button::new("models-save")
                             .primary()
-                            .label("保存")
+                            .label(tr!("v3-save"))
                             .disabled(
                                 disabled
                                     || self.revision.is_none()

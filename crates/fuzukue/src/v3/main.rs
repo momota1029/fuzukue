@@ -1,4 +1,15 @@
 //! fuzukue v3. GPUI owns the editors and the local application VM.
+macro_rules! tr {
+    ($key:literal) => {
+        $crate::i18n::current().text($key)
+    };
+    ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {{
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        $(args.set(stringify!($name), ($value).to_string());)+
+        $crate::i18n::current().format($key, &args)
+    }};
+}
+
 mod catalog;
 #[path = "../client/chat_input.rs"]
 mod chat_input;
@@ -6,7 +17,6 @@ mod chat_input;
 #[allow(dead_code)]
 mod chat_ui;
 mod forge;
-#[cfg(test)]
 #[path = "../i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
@@ -80,10 +90,10 @@ struct Application {
     origin: Option<catalog::Origin>,
 }
 const STARTERS: [(&str, &str, &str); 4] = [
-    ("studio", "執筆", include_str!("studio.yu")),
-    ("reading", "読解", include_str!("apps/reading.yu")),
-    ("book", "本", include_str!("apps/book.yu")),
-    ("research", "研究", include_str!("apps/research.yu")),
+    ("studio", "v3-writing", include_str!("studio.yu")),
+    ("reading", "v3-reading", include_str!("apps/reading.yu")),
+    ("book", "v3-book", include_str!("apps/book.yu")),
+    ("research", "v3-research", include_str!("apps/research.yu")),
 ];
 
 impl Application {
@@ -91,7 +101,7 @@ impl Application {
         let source = std::fs::read_to_string(path)?;
         let name = path
             .file_stem()
-            .context("アプリ名が不明です")?
+            .context(tr!("v3-unknown-app"))?
             .to_string_lossy()
             .into_owned();
         let origin = catalog::origin(profile, path)?;
@@ -118,6 +128,9 @@ impl Application {
     }
 }
 fn main() -> Result<()> {
+    if let Ok(tag) = std::env::var("FUZUKUE_V3_LANGUAGE") {
+        i18n::apply(&tag);
+    }
     let mut args = std::env::args().skip(1);
     let mut addr = "127.0.0.1:39741".parse()?;
     let (mut tls, mut app, mut file, mut local) = (None, None, String::new(), false);
@@ -320,16 +333,14 @@ impl Desk {
             .iter()
             .map(|&(key, name, source)| Application {
                 key: key.into(),
-                name: name.into(),
+                name: i18n::current().text(name).into(),
                 source: source.into(),
                 origin: None,
             })
             .collect();
         let mut status = String::new();
         if let Err(e) = starter::restore(&config.profile, &mut apps) {
-            status = format!(
-                "標準アプリの連携を読み込めません。設定の GitHub で再確認してください。{e}"
-            );
+            status = tr!("v3-links-error", e = e);
         }
         for path in catalog::list(&config.profile)
             .unwrap_or_default()
@@ -407,11 +418,11 @@ impl Desk {
                                 ));
                                 cx.notify();
                             }
-                            format!("記憶  {n} 件")
+                            tr!("v3-memory-count", n = n)
                         }
                         Err(e) => {
                             eprintln!("memory sync: {e:#}");
-                            "記憶  未同期".into()
+                            tr!("v3-memory-offline").into()
                         }
                     };
                     if s.memory_status != current {
@@ -512,7 +523,7 @@ impl Desk {
             || self.app_event.is_some()
             || self.vm.is_none()
         {
-            self.status = "未保存の変更あり。同期を待つか競合を解決してください".into();
+            self.status = tr!("v3-pending-changes").into();
             cx.notify();
             false
         } else {
@@ -548,7 +559,7 @@ impl Desk {
             || !self.conflicts.is_empty()
             || w.has_marked_text(cx)
         {
-            self.status = "変更を保存してから切り替えてください".into();
+            self.status = tr!("v3-save-before-switch").into();
             cx.notify();
             return;
         }
@@ -637,7 +648,7 @@ impl Desk {
             self.status.clear();
             cx.notify()
         } else {
-            self.status = "前の操作を処理中です。完了してからもう一度お試しください".into();
+            self.status = tr!("v3-busy").into();
             cx.notify()
         }
     }
@@ -690,7 +701,7 @@ impl Desk {
                 .any(|t| t.id == *id && t.base == origin.digest)
                 || stamp(&app.source) != origin.digest
             {
-                self.status = "このアプリの取得版と変更元が異なります".into();
+                self.status = tr!("v3-app-revision").into();
                 return;
             }
             Some((app.source.clone(), text(proposal, cx)))
@@ -711,7 +722,7 @@ impl Desk {
             || self.known.source.is_empty()
             || self.chat.last().is_some_and(|t| t.phase.active())
         {
-            self.status = "接続または返答を待っています。下書きは残っています".into();
+            self.status = tr!("v3-waiting").into();
             cx.notify();
             return;
         }
@@ -779,7 +790,7 @@ impl Desk {
                             s.replace_range_atomically(at..at, &code, w, cx);
                         });
                     }
-                    Ok(_) => this.status = "原稿が変わったため画像だけ保存しました".into(),
+                    Ok(_) => this.status = tr!("v3-image-only").into(),
                     Err(e) => this.status = e.to_string(),
                 }
                 cx.notify();

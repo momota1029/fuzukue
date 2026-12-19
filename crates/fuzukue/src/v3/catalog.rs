@@ -203,7 +203,7 @@ impl Selection {
         base.validate()?;
         ensure!(
             stamp(&self.source) == base.digest,
-            "確認した版と一致しません"
+            tr!("v3-revision-mismatch")
         );
         let enabled = save(profile, &base.stem(), &self.source, true)?;
         let sidecar = enabled.with_extension("origin.json");

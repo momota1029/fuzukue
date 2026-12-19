@@ -108,9 +108,9 @@ pub fn conversation<T: 'static>(
                         .text_color(rgb(MUTED))
                         .text_size(px(13.))
                         .child(if turn.document_edit {
-                            "差分を確認して、原稿に反映するか選べます。"
+                            tr!("v3-review-apply")
                         } else {
-                            "内容を確認して、この端末で使うか選べます。"
+                            tr!("v3-review-local")
                         }),
                 )
                 .child(
@@ -122,8 +122,8 @@ pub fn conversation<T: 'static>(
                             Icon::default()
                                 .data(include_bytes!("../../assets/icons/file-diff.svg")),
                         )
-                        .label("変更案を見る")
-                        .accessibility_label("変更案を見る")
+                        .label(tr!("v3-review-proposal"))
+                        .accessibility_label(tr!("v3-review-proposal"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             proposal(this, id.clone(), window, cx);
                         })),
@@ -148,11 +148,11 @@ pub fn conversation<T: 'static>(
 
 fn empty(key: &str, demo: bool, writing: bool) -> Div {
     let (title, prompt) = if fuzukue_v3::is_dialogue(key) {
-        ("新しい対話", "予定の整理、メールの下書き、雑談、アプリ作り。\n左上の ＋ から話題ごとにスレッドを分けられます。")
+        (tr!("v3-new-chat"), tr!("v3-chat-hint"))
     } else if writing {
-        ("原稿について話す", "論調の相談や資料を使った推敲、執筆アプリの改善、雑談も。\n繰り返し使う文体や用語は［執筆方針］に残せます。")
+        (tr!("v3-discuss"), tr!("v3-writing-hint"))
     } else {
-        ("原稿について話す", "開いている原稿や選んだ材料について相談できます。\n変更案は差分を確認してから反映できます。")
+        (tr!("v3-discuss"), tr!("v3-document-hint"))
     };
     v_flex()
         .w_full()
@@ -188,12 +188,12 @@ fn empty(key: &str, demo: bool, writing: bool) -> Div {
         .when(demo, |d| {
             d.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(
                 if fuzukue_v3::is_dialogue(key) {
-                    "デモ例　予定を整理 ／ メールの下書き ／ 読書記録アプリを作って"
+                    tr!("v3-demo-chat")
                 } else {
                     if writing {
-                        "デモ例　執筆方針を確認 ／ 「旧表記」を「新表記」に置換"
+                        tr!("v3-demo-write")
                     } else {
-                        "デモ例　「旧表記」を「新表記」に置換"
+                        tr!("v3-demo-replace")
                     }
                 },
             ))
@@ -202,16 +202,16 @@ fn empty(key: &str, demo: bool, writing: bool) -> Div {
 
 fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
     let status = match turn.phase {
-        Phase::Planning => "依頼を確認中".into(),
-        Phase::Running if turn.tasks.is_empty() => "返答を準備中".into(),
+        Phase::Planning => tr!("v3-review-request").into(),
+        Phase::Running if turn.tasks.is_empty() => tr!("v3-preparing").into(),
         Phase::Running => {
             let finished = turn.tasks.iter().filter(|t| t.report.is_some()).count();
-            format!("作業中  {finished} / {}", turn.tasks.len())
+            tr!("v3-progress", finished = finished, total = turn.tasks.len())
         }
-        Phase::Synthesizing => "結果を整理中".into(),
+        Phase::Synthesizing => tr!("v3-summarizing").into(),
         Phase::Done => String::new(),
-        Phase::Proposed => "提案あり".into(),
-        Phase::Failed => "処理に失敗".into(),
+        Phase::Proposed => tr!("v3-proposed").into(),
+        Phase::Failed => tr!("v3-failed").into(),
     };
     h_flex()
         .w_full()
@@ -219,7 +219,7 @@ fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
         .text_size(px(13.))
         .line_height(px(18.))
         .child(div().font_semibold().text_color(rgb(GREEN)).child(if demo {
-            "デモ"
+            tr!("v3-demo")
         } else {
             "fuzukue"
         }))
@@ -242,8 +242,8 @@ fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
             row.child(
                 Button::new(format!("copy-v3-reply-{}", turn.id))
                     .icon(Icon::default().data(include_bytes!("../../assets/icons/copy.svg")))
-                    .tooltip("返答をコピー")
-                    .accessibility_label("返答をコピー")
+                    .tooltip(tr!("v3-copy-response"))
+                    .accessibility_label(tr!("v3-copy-response"))
                     .small()
                     .ghost()
                     .on_click(move |_, _, cx| {
@@ -255,13 +255,13 @@ fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
 
 fn task(id: String, worker: &Worker, phase: Phase) -> Div {
     let (status, color) = if worker.report.is_some() {
-        ("完了", GREEN)
+        (tr!("v3-done"), GREEN)
     } else if phase == Phase::Failed {
-        ("中断", MUTED)
+        (tr!("v3-stop"), MUTED)
     } else if worker.started {
-        ("作業中", GREEN)
+        (tr!("v3-working"), GREEN)
     } else {
-        ("待機中", MUTED)
+        (tr!("v3-idle"), MUTED)
     };
     v_flex()
         .min_w_0()

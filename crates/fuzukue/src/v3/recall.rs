@@ -32,10 +32,10 @@ struct Hit {
 
 fn label(file: Option<&str>) -> String {
     match file {
-        None => "メモ".into(),
-        Some("") => "会話".into(),
-        Some(name) if fuzukue_v3::is_dialogue(name) => "対話".into(),
-        Some(name) => format!("会話　{name}"),
+        None => tr!("v3-memo").into(),
+        Some("") => tr!("v3-conversation").into(),
+        Some(name) if fuzukue_v3::is_dialogue(name) => tr!("v3-dialogue").into(),
+        Some(name) => tr!("v3-named-conversation", name = name),
     }
 }
 
@@ -147,9 +147,9 @@ fn primary(id: &'static str, label: &'static str, cx: &App) -> Button {
 
 impl Recall {
     pub fn new(home: PathBuf, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(w, cx).placeholder("会話とメモを検索"));
-        let title = cx.new(|cx| InputState::new(w, cx).placeholder("タイトル（任意）"));
-        let body = cx.new(|cx| TextareaState::new(w, cx).placeholder("覚えておくこと"));
+        let query = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-search-all")));
+        let title = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-optional-title")));
+        let body = cx.new(|cx| TextareaState::new(w, cx).placeholder(tr!("v3-remember")));
         cx.subscribe_in(&query, w, |this, _, event, w, cx| match event {
             InputEvent::PressEnter { .. } if matches!(this.mode, Mode::Find) => this.search(w, cx),
             InputEvent::Change => {
@@ -211,7 +211,7 @@ impl Recall {
                         saved,
                     }) => {
                         if saved {
-                            caption = "メモを保存しました".into();
+                            caption = tr!("v3-memo-saved").into();
                             this.title
                                 .update(cx, |input, cx| input.set_value("", w, cx));
                             this.body.update(cx, |input, cx| input.set_value("", w, cx));
@@ -224,7 +224,7 @@ impl Recall {
                         };
                     }
                     Err(error) => {
-                        this.error = Some(format!("記憶の処理に失敗しました。\n{error:#}"))
+                        this.error = Some(tr!("v3-memory-error", error = format!("{error:#}")))
                     }
                 }
                 cx.notify();
@@ -238,11 +238,11 @@ impl Recall {
         let query = query.trim();
         let too_long = query.len() > 512;
         let hint = match &self.results {
-            _ if too_long => "検索語は 512 バイト以内にしてください。".into(),
-            None => "この端末に届いた記憶を検索します。複数の語は空白で区切ります。".into(),
-            Some(items) if items.is_empty() => "該当する記憶がありません。".into(),
-            Some(items) if items.len() == 20 => "上位 20 件を表示しています。".into(),
-            Some(items) => format!("検索結果　{} 件", items.len()),
+            _ if too_long => tr!("v3-query-limit").into(),
+            None => tr!("v3-memory-hint").into(),
+            Some(items) if items.is_empty() => tr!("v3-no-memory").into(),
+            Some(items) if items.len() == 20 => tr!("v3-top-results").into(),
+            Some(items) => tr!("v3-results", count = items.len()),
         };
         let mut list = v_flex()
             .id("v3-recall-results")
@@ -301,13 +301,13 @@ impl Recall {
                         div().flex_1().min_w_0().child(
                             Input::new(&self.query)
                                 .id("v3-recall-query")
-                                .aria_label("会話とメモを検索")
+                                .aria_label(tr!("v3-search-all"))
                                 .h(px(34.))
                                 .disabled(self.busy),
                         ),
                     )
                     .child(
-                        primary("v3-recall-search", "検索", cx)
+                        primary("v3-recall-search", tr!("v3-search"), cx)
                             .disabled(self.busy || query.is_empty() || too_long)
                             .on_click(cx.listener(|this, _, w, cx| this.search(w, cx))),
                     ),
@@ -319,9 +319,9 @@ impl Recall {
     fn compose(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.body.read(cx).value();
         let too_long = body.len() > 16384 || self.title.read(cx).value().len() > 256;
-        let notice = "メモはサーバーと接続先の端末に同期されます。機密情報や原稿、コードは含めないでください。";
-        let limit = "タイトルは 256 バイト、本文は 16,384 バイト以内にしてください。";
-        let save = primary("v3-recall-save", "メモを保存", cx)
+        let notice = tr!("v3-memo-sync");
+        let limit = tr!("v3-memo-limit");
+        let save = primary("v3-recall-save", tr!("v3-save-memo"), cx)
             .disabled(self.busy || body.trim().is_empty() || too_long)
             .on_click(cx.listener(|this, _, w, cx| {
                 let title = this.title.read(cx).value().to_string();
@@ -338,14 +338,14 @@ impl Recall {
             .child(
                 Input::new(&self.title)
                     .id("v3-recall-title")
-                    .aria_label("メモのタイトル")
+                    .aria_label(tr!("v3-memo-title"))
                     .disabled(self.busy)
                     .h(px(34.)),
             )
             .child(
                 div().id("v3-recall-body").flex_1().min_h(px(100.)).child(
                     Textarea::new(&self.body)
-                        .aria_label("メモの本文")
+                        .aria_label(tr!("v3-memo-text"))
                         .disabled(self.busy)
                         .h_full(),
                 ),
@@ -365,7 +365,7 @@ impl Render for Recall {
             header = header.child(
                 Button::new("v3-recall-back")
                     .ghost()
-                    .label("‹ 検索へ")
+                    .label(tr!("v3-back-search"))
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.mode = Mode::Find;
@@ -379,15 +379,20 @@ impl Render for Recall {
                 let draft = !self.title.read(cx).value().is_empty()
                     || !self.body.read(cx).value().is_empty();
                 header = header
-                    .child(div().text_size(px(16.)).font_semibold().child("記憶"))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_semibold()
+                            .child(tr!("v3-memory")),
+                    )
                     .child(
                         Button::new("v3-recall-new")
                             .ghost()
                             .disabled(self.busy)
                             .label(if draft {
-                                "メモの続き"
+                                tr!("v3-memo-more")
                             } else {
-                                "＋ メモ"
+                                tr!("v3-add-memo")
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.mode = Mode::Compose;
@@ -407,9 +412,9 @@ impl Render for Recall {
                     Button::new("v3-recall-copy")
                         .ghost()
                         .label(if *copied {
-                            "コピー済み"
+                            tr!("v3-copied")
                         } else {
-                            "全文をコピー"
+                            tr!("v3-copy-all")
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Mode::Detail { text, copied, .. } = &mut this.mode {
@@ -449,7 +454,7 @@ impl Render for Recall {
             .line_height(px(21.))
             .child(header)
             .when(self.busy, |d| {
-                d.child(div().text_color(rgb(MUTED)).child("処理中…"))
+                d.child(div().text_color(rgb(MUTED)).child(tr!("v3-processing")))
             })
             .when_some(self.error.clone(), |d, err| {
                 d.child(div().text_color(rgb(0xa2372b)).child(err))

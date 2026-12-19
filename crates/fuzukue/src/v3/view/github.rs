@@ -66,33 +66,45 @@ impl Desk {
         let linked = self.apps[0].origin.as_ref();
         let mut panel = v_flex()
             .id("starter-apps-panel")
-            .flex_1().min_h_0().overflow_y_scroll().gap_3()
-            .child(div().text_size(px(19.)).font_semibold().child("標準アプリと GitHub"))
-            .child("執筆・読解・本・研究の4つをまとめて連携できます。原稿、ノート、アプリの中身はそのまま残ります。")
-            .child(label(format!("公開元　{UPSTREAM}")));
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .font_semibold()
+                    .child(tr!("v3-starters")),
+            )
+            .child(tr!("v3-link-info"))
+            .child(label(tr!("v3-upstream", upstream = UPSTREAM)));
         if let Some(origin) = linked {
             let destination = origin.fork.as_ref().map_or(&origin.slug, |f| &f.slug);
             panel = panel.child(
-                v_flex().p_3().rounded_md().bg(rgb(SOFT)).gap_1()
-                    .child(div().text_color(rgb(GREEN)).font_semibold().child(format!("連携中　{destination}")))
-                    .child(label("改善案は各アプリの［＋ Issue］、変更案は差分画面の［Draft PR］から送れます。"))
+                v_flex()
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(SOFT))
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(rgb(GREEN))
+                            .font_semibold()
+                            .child(tr!("v3-linked", destination = destination)),
+                    )
+                    .child(label(tr!("v3-feedback-info"))),
             );
         }
         match &self.github.state {
-            State::Checking => {
-                panel = panel.child(label("ログイン先と標準アプリの公開版を確認しています…"))
-            }
-            State::Saving => panel = panel.child(label("標準アプリの連携を更新しています…")),
+            State::Checking => panel = panel.child(label(tr!("v3-checking-starters"))),
+            State::Saving => panel = panel.child(label(tr!("v3-linking"))),
             State::Review(plan) => {
                 let (action, detail) = if plan.owner() {
-                    ("公開元と連携", "公開元の所有者です。Draft PR 用のブランチを自分のリポジトリに作成できます。")
+                    (tr!("v3-link-upstream"), tr!("v3-owner"))
                 } else if plan.existing() {
-                    (
-                        "既存の Fork と連携",
-                        "自分の公開 Fork を使います。連携時に既存ブランチは変更しません。",
-                    )
+                    (tr!("v3-link-existing"), tr!("v3-use-fork"))
                 } else {
-                    ("公開 Fork を作成して連携", "ボタンを押すと自分の GitHub に公開 Fork が作られます。原稿やノートは送りません。")
+                    (tr!("v3-link-fork"), tr!("v3-fork-warning"))
                 };
                 let action = if linked.is_some_and(|origin| {
                     plan.owner() && origin.fork.is_none()
@@ -102,34 +114,59 @@ impl Desk {
                                 .as_ref()
                                 .is_some_and(|f| f.slug == plan.destination())
                 }) {
-                    "連携する版を更新"
+                    tr!("v3-refresh-link")
                 } else {
                     action
                 };
                 panel = panel.child(
-                    v_flex().rounded_md().border_1().border_color(rgb(LINE)).p_4().gap_2()
-                        .child(label(format!("ログイン中　@{}", plan.login())))
+                    v_flex()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .p_4()
+                        .gap_2()
+                        .child(label(tr!("v3-signed-in", account = plan.login())))
                         .child(div().font_semibold().child(plan.destination().to_owned()))
                         .child(detail)
-                        .child(label("変更案は差分と送り先を確認し、送信ボタンを押したときだけ公開されます。"))
-                        .child(h_flex().flex_wrap().gap_2()
-                            .child(btn("link-starters", action, true, cx, |s,_,cx| s.link_starters(false,cx)))
-                            .child(btn("skip-starters", if linked.is_some() { "変更しない" } else { "今は連携しない" }, false, cx, |s,_,_| {
-                                s.github.state = State::Idle;
-                                s.settings = false;
-                            })))
+                        .child(label(tr!("v3-send-info")))
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(btn("link-starters", action, true, cx, |s, _, cx| {
+                                    s.link_starters(false, cx)
+                                }))
+                                .child(btn(
+                                    "skip-starters",
+                                    if linked.is_some() {
+                                        tr!("v3-keep-link")
+                                    } else {
+                                        tr!("v3-skip-link")
+                                    },
+                                    false,
+                                    cx,
+                                    |s, _, _| {
+                                        s.github.state = State::Idle;
+                                        s.settings = false;
+                                    },
+                                )),
+                        ),
                 );
             }
             State::Error(reason) => {
                 panel = panel
                     .child(div().text_color(rgb(0x9a462a)).child(reason.clone()))
-                    .child("この端末で GitHub CLI を使います。未ログインならターミナルで次を実行し、ログイン後に再確認してください。")
-                    .child(div().p_3().rounded_md().bg(rgb(SOFT)).child("fuzukue --github-login"))
-                    .child(label("インストール前は gh auth login --hostname github.com --web を使えます。"));
+                    .child(tr!("v3-github-info"))
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .bg(rgb(SOFT))
+                            .child("fuzukue --github-login"),
+                    )
+                    .child(label(tr!("v3-login-hint")));
             }
-            State::Idle if linked.is_none() => {
-                panel = panel.child("標準アプリをこの端末だけで使っています。")
-            }
+            State::Idle if linked.is_none() => panel = panel.child(tr!("v3-local-only")),
             State::Idle => {}
         }
         if !self.github.busy() {
@@ -138,7 +175,7 @@ impl Desk {
                 .gap_2()
                 .child(btn(
                     "check-starters",
-                    "ログイン先を再確認",
+                    tr!("v3-check-account"),
                     false,
                     cx,
                     |s, w, cx| s.open_github(w, cx),
@@ -146,7 +183,7 @@ impl Desk {
                 .when(linked.is_some(), |a| {
                     a.child(btn(
                         "unlink-starters",
-                        "この端末の連携を解除",
+                        tr!("v3-unlink"),
                         false,
                         cx,
                         |s, _, cx| s.link_starters(true, cx),
@@ -154,7 +191,7 @@ impl Desk {
                 });
             panel = panel.child(actions);
             if linked.is_some() {
-                panel = panel.child(label("連携を解除しても GitHub の Fork や提案は残ります。"));
+                panel = panel.child(label(tr!("v3-unlink-info")));
             }
         }
         panel.into_any_element()

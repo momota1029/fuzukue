@@ -88,7 +88,7 @@ impl Market {
         self.clear();
         let slug = self.repo.read(cx).value().trim().to_owned();
         if catalog::validate_slug(&slug).is_err() {
-            self.error = Some("公開リポジトリを owner/repo の形で入力してください。".into());
+            self.error = Some(tr!("v3-repo-format").into());
             cx.notify();
             return;
         }
@@ -118,8 +118,10 @@ impl Market {
                             this.loaded = Some(slug);
                             this.files = files;
                         }
-                        Err(e) if fork => this.error = Some(format!("Fork を確認できません。{e:#}")),
-                        Err(_) => this.error = Some("取得できません。公開リポジトリ名、ネット接続、端末の Git を確認してください。".into()),
+                        Err(e) if fork => {
+                            this.error = Some(tr!("v3-fork-error", e = format!("{e:#}")))
+                        }
+                        Err(_) => this.error = Some(tr!("v3-fetch-error").into()),
                     }
                 }
                 cx.notify();
@@ -160,11 +162,7 @@ impl Market {
                         this.selected = Some((Arc::new(app), code));
                     }
                     Ok(_) => {}
-                    Err(_) => {
-                        this.error = Some(
-                            "ファイルを読み込めません。リポジトリを取得し直してください。".into(),
-                        )
-                    }
+                    Err(_) => this.error = Some(tr!("v3-file-error").into()),
                 }
                 cx.notify();
             });
@@ -200,11 +198,9 @@ impl Market {
                     this.state = State::Ready;
                     if this.fork.is_some() {
                         this.clear();
-                        this.error = Some(format!("有効化を中止しました。{error:#}"));
+                        this.error = Some(tr!("v3-enable-stopped", error = format!("{error:#}")));
                     } else {
-                        this.error = Some(
-                            "有効化できません。原稿の内容と端末の保存先を確認してください。".into(),
-                        );
+                        this.error = Some(tr!("v3-enable-error").into());
                     }
                     cx.notify();
                 }
@@ -215,25 +211,25 @@ impl Market {
 
     fn status(&self) -> &'static str {
         match self.state {
-            State::Fetching => "GitHub から取得しています…",
-            State::Inspecting => "ログイン中のアカウントと既存の Fork を確認しています…",
-            State::Enabling if self.fork.is_some() => "Fork を確認して端末に保存しています…",
-            State::Reading => "ファイルを開いています…",
-            State::Enabling => "この端末に保存しています…",
+            State::Fetching => tr!("v3-fetching"),
+            State::Inspecting => tr!("v3-checking-fork"),
+            State::Enabling if self.fork.is_some() => tr!("v3-saving-fork"),
+            State::Reading => tr!("v3-opening-file"),
+            State::Enabling => tr!("v3-saving-local"),
             State::Ready if self.selected.is_some() && self.fork.is_some() => {
-                "上記の公開先とアプリの内容を確認してください。"
+                tr!("v3-review-fork")
             }
             State::Ready if self.selected.is_some() => {
-                "表示中のファイルだけをこの端末で有効にします。"
+                tr!("v3-enable-one")
             }
             State::Ready if self.loaded.is_some() && self.files.is_empty() => {
-                "既定ブランチに .yu ファイルがありません。"
+                tr!("v3-no-yu")
             }
             State::Ready if self.loaded.is_some() => {
-                "一覧からファイルを選んで内容を確認してください。"
+                tr!("v3-review-file")
             }
             State::Ready => {
-                "取得や Fork の確認だけではアプリの実行や GitHub への書き込みは行いません。"
+                tr!("v3-fetch-info")
             }
         }
     }
@@ -243,9 +239,9 @@ impl Render for Market {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.state != State::Ready;
         let enable_label = match &self.fork {
-            Some(plan) if plan.existing() => "既存の Fork で有効化",
-            Some(_) => "公開 Fork を作成して有効化",
-            None => "この端末で有効化",
+            Some(plan) if plan.existing() => tr!("v3-enable-existing"),
+            Some(_) => tr!("v3-enable-fork"),
+            None => tr!("v3-enable"),
         };
         let can_fetch = !busy && !self.repo.read(cx).value().trim().is_empty();
         let green = ButtonCustomVariant::new(cx)
@@ -279,7 +275,7 @@ impl Render for Market {
                         .py_1()
                         .text_size(px(12.))
                         .text_color(rgb(MUTED))
-                        .child(format!("ファイル　{}", self.files.len())),
+                        .child(tr!("v3-file-total", count = self.files.len())),
                 );
             for (index, file) in self.files.iter().enumerate() {
                 let chosen = self
@@ -346,19 +342,19 @@ impl Render for Market {
                             .overflow_hidden()
                             .child(
                                 Editor::new(code)
-                                    .aria_label("アプリのソース")
+                                    .aria_label(tr!("v3-source"))
                                     .readonly(true),
                             ),
                     ),
             );
         } else {
             let message = match self.state {
-                State::Fetching => "公開リポジトリを取得中…",
-                State::Inspecting => "公開先を確認中…",
-                State::Reading => "ファイルを読込中…",
-                _ if !self.files.is_empty() => "確認するファイルを選択",
-                _ if self.loaded.is_some() => "アプリが見つかりません",
-                _ => "GitHub からアプリを追加",
+                State::Fetching => tr!("v3-fetching-repo"),
+                State::Inspecting => tr!("v3-checking-target"),
+                State::Reading => tr!("v3-reading-file"),
+                _ if !self.files.is_empty() => tr!("v3-choose-app"),
+                _ if self.loaded.is_some() => tr!("v3-app-missing"),
+                _ => tr!("v3-add-github"),
             };
             body = body.child(
                 v_flex()
@@ -382,11 +378,7 @@ impl Render for Market {
                     )
                     .child(div().font_semibold().text_size(px(16.)).child(message))
                     .when(self.loaded.is_none() && !busy, |panel| {
-                        panel.child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .child("公開リポジトリの .yu ファイルを一覧から選べます。"),
-                        )
+                        panel.child(div().text_color(rgb(MUTED)).child(tr!("v3-select-app")))
                     }),
             );
         }
@@ -410,12 +402,12 @@ impl Render for Market {
                         div()
                             .text_size(px(18.))
                             .font_semibold()
-                            .child("アプリを追加"),
+                            .child(tr!("v3-add-app")),
                     )
                     .child(
                         Button::new("v3-market-close")
                             .ghost()
-                            .label("閉じる")
+                            .label(tr!("v3-close"))
                             .disabled(self.state == State::Enabling)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.state != State::Enabling {
@@ -431,7 +423,7 @@ impl Render for Market {
                     .min_w_0()
                     .gap_3()
                     .p(px(22.))
-                    .child(div().font_semibold().child("GitHub の公開リポジトリ"))
+                    .child(div().font_semibold().child(tr!("v3-public-repo")))
                     .child(
                         h_flex()
                             .flex_none()
@@ -441,35 +433,40 @@ impl Render for Market {
                                 div().flex_1().min_w_0().child(
                                     Input::new(&self.repo)
                                         .id("v3-market-repo")
-                                        .aria_label("GitHub リポジトリ")
+                                        .aria_label(tr!("v3-repository"))
                                         .disabled(busy)
                                         .h(px(36.)),
                                 ),
                             )
                             .child(
                                 Button::new("v3-market-fetch")
-                                    .label("取得")
+                                    .label(tr!("v3-fetch"))
                                     .h(px(36.))
                                     .disabled(!can_fetch)
-                                    .on_click(cx.listener(|this, _, w, cx| this.fetch(false, w, cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.fetch(false, w, cx)),
+                                    ),
                             )
                             .child(
                                 Button::new("v3-market-fork")
-                                    .label("Fork を確認")
+                                    .label(tr!("v3-check-fork"))
                                     .h(px(36.))
                                     .disabled(!can_fetch)
-                                    .on_click(cx.listener(|this, _, w, cx| this.fetch(true, w, cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.fetch(true, w, cx)),
+                                    ),
                             ),
                     )
                     .when_some(self.fork.as_ref(), |pane, plan| {
                         let note = if plan.existing() {
-                            "既存の公開 Fork を再利用します。今あるブランチには変更を加えません。"
+                            tr!("v3-reuse-fork")
                         } else {
-                            "有効化すると自分の GitHub に既定ブランチ全体の公開 Fork を作成します。"
+                            tr!("v3-enable-warning")
                         };
-                        let target = format!(
-                            "取得元　{}　→　自分の Fork　{}",
-                            plan.upstream, plan.destination()
+                        let target = tr!(
+                            "v3-fork-target",
+                            source = plan.upstream,
+                            fork = plan.destination()
                         );
                         pane.child(
                             v_flex()
@@ -478,13 +475,19 @@ impl Render for Market {
                                 .rounded_md()
                                 .p_3()
                                 .gap_1()
-                                .child(div().font_semibold().whitespace_normal().text_color(rgb(GREEN)).child(target))
+                                .child(
+                                    div()
+                                        .font_semibold()
+                                        .whitespace_normal()
+                                        .text_color(rgb(GREEN))
+                                        .child(target),
+                                )
                                 .child(div().whitespace_normal().child(note))
                                 .child(
                                     div()
                                         .whitespace_normal()
                                         .text_color(rgb(MUTED))
-                                        .child("アプリは取得元の表示版を使います。Draft PR は後で確認して送信できます。"),
+                                        .child(tr!("v3-app-version")),
                                 ),
                         )
                     })
@@ -508,7 +511,11 @@ impl Render for Market {
                             } else {
                                 MUTED
                             }))
-                            .child(self.error.clone().unwrap_or_else(|| self.status().to_owned())),
+                            .child(
+                                self.error
+                                    .clone()
+                                    .unwrap_or_else(|| self.status().to_owned()),
+                            ),
                     )
                     .child(
                         Button::new("v3-market-enable")

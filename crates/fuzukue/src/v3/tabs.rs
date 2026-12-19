@@ -89,7 +89,7 @@ impl Desk {
                 && self.submission.is_none()
             {
                 self.tabs.close_after_save = Some(self.editing);
-                self.status = "保存してからタブを閉じます".into();
+                self.status = tr!("v3-close-saving").into();
                 self.next_sync = Instant::now();
                 cx.notify();
                 return;

@@ -197,8 +197,7 @@ impl Desk {
             && self.unconfirmed.is_none()
         {
             if !self.online || (!self.app_error.is_empty() && self.app_dirty(cx).is_some()) {
-                self.status =
-                    "送信を保留しました。接続とノートの保存を確認して再送してください".into();
+                self.status = tr!("v3-send-held").into();
                 self.pending = None;
                 cx.notify();
                 return;
@@ -349,7 +348,7 @@ impl Desk {
                                     (Operation::Save(_), Reply::Conflict) => {
                                         this.unconfirmed = None;
                                         this.online = false;
-                                        this.status = "他の端末の変更を取得中".into();
+                                        this.status = tr!("v3-receiving").into();
                                     }
                                     (Operation::Ask { message, .. }, Reply::Accepted) => {
                                         if is_dialogue(&this.file) {
@@ -395,7 +394,7 @@ impl Desk {
                                         this.tabs.saved.insert(0, file.clone());
                                         this.switch(file, this.active, w, cx);
                                     }
-                                    _ => this.status = "操作を完了できませんでした".into(),
+                                    _ => this.status = tr!("v3-action-failed").into(),
                                 }
                                 this.next_sync = Instant::now();
                                 cx.notify()
@@ -651,12 +650,9 @@ impl Desk {
                             app_id,
                             state: frame.state.clone(),
                         })?;
-                        ensure!(
-                            !matches!(r, Reply::Conflict),
-                            "別の端末でノートが変わりました。下書きを残しています"
-                        );
+                        ensure!(!matches!(r, Reply::Conflict), tr!("v3-note-conflict"));
                         let Reply::Saved { revision } = r else {
-                            bail!("保存に失敗")
+                            bail!(tr!("v3-save-failed"))
                         };
                         rev = revision;
                     }

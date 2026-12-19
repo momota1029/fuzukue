@@ -46,9 +46,9 @@ impl Change {
 
     pub(super) fn new(digest: &str, old: String, source: String) -> Self {
         let problem = if fuzukue_v3::stamp(&old) != digest {
-            Some("取得時の版を確認できません。アプリを再取得してください。")
+            Some(tr!("v3-refresh-app"))
         } else if old == source {
-            Some("送信する変更がありません。")
+            Some(tr!("v3-no-changes"))
         } else {
             None
         };
@@ -96,11 +96,11 @@ pub struct Submission {
 
 fn problem(title: &str, body: &str) -> Option<&'static str> {
     if title.trim().is_empty() || body.trim().is_empty() {
-        Some("タイトルと本文を入力してください。")
+        Some(tr!("v3-title-required"))
     } else if title.chars().count() > 128 || title.chars().any(char::is_control) {
-        Some("タイトルは改行や制御文字を含めず、128 文字以内にしてください。")
+        Some(tr!("v3-title-limit"))
     } else if body.len() > 60_000 {
-        Some("本文は 60,000 バイト以内にしてください。")
+        Some(tr!("v3-body-limit"))
     } else {
         None
     }
@@ -113,12 +113,12 @@ impl Submission {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = cx.new(|cx| InputState::new(w, cx).placeholder("要点を一行で"));
+        let title = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-summary")));
         let body = cx.new(|cx| {
             TextareaState::new(w, cx).placeholder(if change.is_some() {
-                "変更の理由と確認したこと"
+                tr!("v3-pr-description")
             } else {
-                "改善したい点と、期待する動作"
+                tr!("v3-issue-description")
             })
         });
         cx.subscribe(&title, |_, _, event, cx| {
@@ -186,26 +186,15 @@ impl Render for Submission {
             .and_then(|c| c.problem)
             .or_else(|| problem(&self.title.read(cx).value(), &self.body.read(cx).value()));
         let (label, description) = if draft {
-            (
-                "Draft PR を作成",
-                "変更後のファイル全文を公開し、タイトルをコミットの件名にも使います。",
-            )
+            (tr!("v3-create-pr"), tr!("v3-pr-warning"))
         } else {
-            ("Issue を作成", "タイトルと本文だけを GitHub に送信します。")
+            (tr!("v3-create-issue"), tr!("v3-issue-info"))
         };
         let (color, message) = match &self.status {
-            Status::Ready => (
-                MUTED,
-                invalid
-                    .unwrap_or("送信先と内容を確認してください。")
-                    .to_string(),
-            ),
-            Status::Sending => (GREEN, "GitHub に送信中…".to_owned()),
-            Status::Sent(url) => (GREEN, format!("作成しました　{url}")),
-            Status::Failed(error) => (
-                RED,
-                format!("作成を確認できません。再送前に GitHub を確認してください。\n{error}"),
-            ),
+            Status::Ready => (MUTED, invalid.unwrap_or(tr!("v3-review")).to_string()),
+            Status::Sending => (GREEN, tr!("v3-submitting").to_owned()),
+            Status::Sent(url) => (GREEN, tr!("v3-created", url = url)),
+            Status::Failed(error) => (RED, tr!("v3-submit-unconfirmed", error = error)),
         };
         let mut form = v_flex()
             .flex_none()
@@ -239,30 +228,31 @@ impl Render for Submission {
                         .child(
                             div()
                                 .whitespace_normal()
-                                .child(format!("新規ブランチ　{branch} / fuzukue/app-…")),
+                                .child(tr!("v3-pr-branch", branch = branch)),
                         )
-                        .child(div().whitespace_normal().child(format!(
-                            "Draft PR の宛先　{} / {}",
-                            self.origin.slug, self.origin.branch
+                        .child(div().whitespace_normal().child(tr!(
+                            "v3-pr-target",
+                            repo = self.origin.slug,
+                            branch = self.origin.branch
                         ))),
                 )
             })
-            .child(div().mt(px(8.)).font_semibold().child("タイトル"))
+            .child(div().mt(px(8.)).font_semibold().child(tr!("v3-title")))
             .child(
                 Input::new(&self.title)
                     .id("v3-submit-title")
-                    .aria_label("タイトル")
+                    .aria_label(tr!("v3-title"))
                     .disabled(locked)
                     .h(px(36.)),
             )
-            .child(div().mt(px(4.)).font_semibold().child("本文"))
+            .child(div().mt(px(4.)).font_semibold().child(tr!("v3-body")))
             .child(
                 div()
                     .id("v3-submit-body")
                     .h(px(if draft { 112. } else { 210. }))
                     .child(
                         Textarea::new(&self.body)
-                            .aria_label("本文")
+                            .aria_label(tr!("v3-body"))
                             .disabled(locked)
                             .h_full(),
                     ),
@@ -274,17 +264,13 @@ impl Render for Submission {
                     div()
                         .mt(px(10.))
                         .font_semibold()
-                        .child(format!("変更差分　{}", origin.file)),
+                        .child(tr!("v3-changes", path = origin.file)),
                 )
-                .child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .whitespace_normal()
-                        .child(format!(
-                            "マージ先　{}　·　取得時のコミット {:.12}",
-                            origin.branch, origin.commit
-                        )),
-                )
+                .child(div().text_color(rgb(MUTED)).whitespace_normal().child(tr!(
+                    "v3-pr-base",
+                    base = origin.branch,
+                    sha = format!("{:.12}", origin.commit)
+                )))
                 .child(
                     div()
                         .rounded(px(6.))
@@ -320,14 +306,14 @@ impl Render for Submission {
                     .px(px(22.))
                     .py(px(14.))
                     .child(div().text_size(px(18.)).font_semibold().child(if draft {
-                        "Draft PR の確認"
+                        tr!("v3-pr-review")
                     } else {
-                        "Issue の確認"
+                        tr!("v3-issue-review")
                     }))
                     .child(
                         Button::new("v3-submit-close")
                             .ghost()
-                            .label("閉じる")
+                            .label(tr!("v3-close"))
                             .disabled(sending)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !matches!(this.status, Status::Sending) {

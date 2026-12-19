@@ -23,7 +23,7 @@ impl Choice {
             Choice::Server { path, .. } => path.rsplit('/').next(),
         }
         .map(str::to_owned)
-        .context("ファイル名を読み取れません。")
+        .context(tr!("v3-name-unreadable"))
     }
 
     pub(super) fn exists(&self) -> bool {
@@ -35,7 +35,7 @@ impl Choice {
 
     pub(super) fn label(&self, servers: &Servers) -> String {
         match self {
-            Choice::Local(file) => format!("この端末　{}", file.path.display()),
+            Choice::Local(file) => tr!("v3-device-path", path = file.path.display()),
             Choice::Server { server, path, .. } => format!("{}　{path}", servers.name(*server)),
         }
     }
@@ -45,7 +45,7 @@ impl Choice {
         match self {
             Choice::Local(file) => {
                 let mut tmp = tempfile::NamedTempFile::new_in(
-                    file.path.parent().context("保存先が不明です。")?,
+                    file.path.parent().context(tr!("v3-destination-unknown"))?,
                 )?;
                 tmp.write_all(bytes)?;
                 tmp.flush()?;
@@ -60,7 +60,7 @@ impl Choice {
                 };
                 ensure!(
                     bytes.len() <= limit * 1024 * 1024,
-                    "サーバーには {limit} MiB まで保存できます。"
+                    tr!("v3-server-limit", limit = limit)
                 );
                 let result = endpoint.connection().call(Request::WriteFile {
                     path,
@@ -70,9 +70,9 @@ impl Choice {
                 match result {
                     Reply::Saved { .. } => {}
                     Reply::Conflict => {
-                        anyhow::bail!("保存先のファイルが変更されました。もう一度選んでください。")
+                        anyhow::bail!(tr!("v3-destination-changed"))
                     }
-                    _ => anyhow::bail!("サーバーに保存できませんでした。"),
+                    _ => anyhow::bail!(tr!("v3-server-save-error")),
                 }
             }
         }
@@ -111,7 +111,7 @@ impl Purpose {
         if let Some(ext) = self.filter() {
             ensure!(
                 paths::matches(name, Some(ext), false),
-                ".{ext} ファイルを指定してください。"
+                tr!("v3-extension", ext = ext)
             );
         }
         Ok(())

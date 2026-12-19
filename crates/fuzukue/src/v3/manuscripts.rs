@@ -14,7 +14,7 @@ pub(super) fn servers(
 ) -> Result<Servers> {
     let name = name.unwrap_or_else(|| {
         if endpoint.address().ip().is_loopback() {
-            "手元".to_owned()
+            tr!("v3-local").to_owned()
         } else {
             endpoint.address().to_string()
         }
@@ -25,29 +25,26 @@ pub(super) fn servers(
             && name.chars().count() <= 64
             && !name.chars().any(char::is_control)
     };
-    ensure!(valid(&name), "接続先の名前を確認してください");
+    ensure!(valid(&name), tr!("v3-endpoint-name"));
     let mut items = vec![(name, endpoint)];
     let mut certs = HashMap::new();
     for pair in &tls {
         let (name, dir) = pair.split_once('=').context("--server-tls NAME=DIR")?;
         ensure!(
             certs.insert(name, std::path::Path::new(dir)).is_none(),
-            "証明書の指定が重複しています"
+            tr!("v3-duplicate-cert")
         );
     }
     for pair in names {
         let (name, target) = pair.split_once('=').context("--server NAME=IP:PORT")?;
         ensure!(
             valid(name) && !items.iter().any(|(n, _)| n == name),
-            "接続先の名前が無効か重複しています"
+            tr!("v3-endpoint-invalid")
         );
         let endpoint = Endpoint::new(target.parse()?, certs.remove(name))?;
         items.push((name.to_owned(), endpoint));
     }
-    ensure!(
-        certs.is_empty(),
-        "--server-tls に対応する接続先がありません"
-    );
+    ensure!(certs.is_empty(), tr!("v3-tls-endpoint"));
     Ok(Servers { items, current: 0 })
 }
 
@@ -58,7 +55,7 @@ impl Desk {
         }
         if save && (self.known.source.is_empty() || self.file.is_empty() || is_dialogue(&self.file))
         {
-            self.status = "原稿の読み込みを待っています".into();
+            self.status = tr!("v3-await-load").into();
             return;
         }
         self.new_open = false;
@@ -86,7 +83,7 @@ impl Desk {
                     server, ref path, ..
                 } = choice
                 else {
-                    bail!("原稿のサーバーを選んでください")
+                    bail!(tr!("v3-select-host"))
                 };
                 let file = document_key(path).to_string();
                 let endpoint = servers.endpoint(server)?.clone();
@@ -98,7 +95,7 @@ impl Desk {
                                 && !this.dirty(cx)
                                 && !this.paper.read(cx).composing()
                                 && !w.has_marked_text(cx),
-                            "原稿が変わりました。もう一度保存してください"
+                            tr!("v3-save-retry")
                         );
                         Ok::<_, anyhow::Error>(this.base.clone())
                     })??;
@@ -111,10 +108,8 @@ impl Desk {
                                 destination,
                             })? {
                                 Reply::Saved { .. } => Ok(()),
-                                Reply::Conflict => bail!(
-                                    "原稿が更新されました。内容を確認して再度保存してください"
-                                ),
-                                _ => bail!("下書きに名前を付けられませんでした"),
+                                Reply::Conflict => bail!(tr!("v3-review-retry")),
+                                _ => bail!(tr!("v3-draft-name")),
                             }
                         })
                         .await?;
@@ -132,13 +127,13 @@ impl Desk {
                         known: Default::default(),
                     })?
                     else {
-                        bail!("原稿を開けません")
+                        bail!(tr!("v3-open-error"))
                     };
                     Ok::<_, anyhow::Error>(())
                 })
                 .await;
                 if save {
-                    opened.context("保存は完了しましたが、保存先を開けませんでした")?;
+                    opened.context(tr!("v3-open-after-save"))?;
                 } else {
                     opened?;
                 }

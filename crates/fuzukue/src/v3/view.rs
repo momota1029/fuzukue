@@ -192,7 +192,7 @@ impl Desk {
                             .find(|t| t.key == *key)
                             .map(|t| t.title.as_str())
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("新しい対話")
+                            .unwrap_or(tr!("v3-new-chat"))
                     } else {
                         key.as_str()
                     };
@@ -207,7 +207,7 @@ impl Desk {
                     (
                         &t.key,
                         if t.title.is_empty() {
-                            "新しい対話"
+                            tr!("v3-new-chat")
                         } else {
                             t.title.as_str()
                         },
@@ -220,9 +220,9 @@ impl Desk {
         if history && entries.is_empty() {
             files = files.child(
                 label(if global {
-                    "閉じた対話はありません"
+                    tr!("v3-no-closed-chat")
                 } else {
-                    "下書き・閉じたタブはありません"
+                    tr!("v3-no-closed")
                 })
                 .p_2(),
             );
@@ -287,7 +287,7 @@ impl Desk {
             .child(
                 bar()
                     .child(div().font_semibold().child(if is_dialogue(&self.file) {
-                        "対話".to_string()
+                        tr!("v3-dialogue").to_string()
                     } else {
                         self.apps[self.active].name.clone()
                     }))
@@ -295,7 +295,7 @@ impl Desk {
                     .when(!global, |row| {
                         row.child(symbol(
                             "open-manuscript",
-                            "原稿を開く",
+                            tr!("v3-open-manuscript"),
                             icon!("folder"),
                             false,
                             cx,
@@ -305,9 +305,9 @@ impl Desk {
                     .child(symbol(
                         "new",
                         if global {
-                            "新しい対話"
+                            tr!("v3-new-chat")
                         } else {
-                            "文書・スライドを作成"
+                            tr!("v3-new")
                         },
                         icon!("plus"),
                         self.new_open,
@@ -332,19 +332,19 @@ impl Desk {
                     .pr_3()
                     .justify_between()
                     .child(label(match (history, global) {
-                        (true, true) => "閉じた対話",
-                        (true, false) => "下書き・閉じたタブ",
-                        (false, true) => "スレッド",
-                        (false, false) => "ワークスペース",
+                        (true, true) => tr!("v3-closed-chat"),
+                        (true, false) => tr!("v3-closed"),
+                        (false, true) => tr!("v3-thread"),
+                        (false, false) => tr!("v3-workspace"),
                     }))
                     .child(symbol(
                         "tab-history",
                         if history {
-                            "タブに戻る"
+                            tr!("v3-return-tab")
                         } else if global {
-                            "閉じた対話"
+                            tr!("v3-closed-chat")
                         } else {
-                            "下書き・閉じたタブ"
+                            tr!("v3-closed")
                         },
                         icon!("archive"),
                         history,
@@ -365,10 +365,10 @@ impl Desk {
                     h_flex()
                         .px_3()
                         .pb_2()
-                        .child(btn("document", "文書", true, cx, |s, _, cx| {
+                        .child(btn("document", tr!("v3-document"), true, cx, |s, _, cx| {
                             s.create(false, cx)
                         }))
-                        .child(btn("slide", "スライド", true, cx, |s, _, cx| {
+                        .child(btn("slide", tr!("v3-slides"), true, cx, |s, _, cx| {
                             s.create(true, cx)
                         })),
                 )
@@ -392,14 +392,14 @@ impl Desk {
             }
             menu = menu.child(btn(
                 "starter-apps",
-                "標準アプリの連携",
+                tr!("v3-link-starters"),
                 false,
                 cx,
                 |s, w, cx| s.open_github(w, cx),
             ));
             pane = pane.child(line()).child(menu.child(btn(
                 "acquire",
-                "＋ GitHub から追加",
+                tr!("v3-github"),
                 false,
                 cx,
                 |s, w, cx| s.acquire(w, cx),
@@ -412,7 +412,7 @@ impl Desk {
             .flex_none()
             .child(symbol(
                 "dialogue",
-                "対話",
+                tr!("v3-dialogue"),
                 icon!("message-square"),
                 is_dialogue(&self.file),
                 cx,
@@ -444,7 +444,7 @@ impl Desk {
         .child(line())
         .child(tabs.child(symbol(
             "apps",
-            "アプリ一覧・GitHub から追加",
+            tr!("v3-library"),
             icon!("panels-top-left"),
             self.apps_open || self.active >= 4,
             cx,
@@ -538,7 +538,7 @@ impl Desk {
         let mut section = "TODO";
         for (key, title, pic) in [
             ("todo", "TODO", icon!("v3-todo")),
-            ("materials", "材料", icon!("folder")),
+            ("materials", tr!("v3-materials"), icon!("folder")),
         ]
         .into_iter()
         .filter(|(key, ..)| !is_dialogue(&self.file) || *key == "todo")
@@ -614,7 +614,7 @@ impl Desk {
                 )
                 .child(btn(
                     "retry",
-                    "下書きをコピーして再読込",
+                    tr!("v3-copy-reload"),
                     true,
                     cx,
                     |s, w, cx| {
@@ -645,7 +645,12 @@ impl Desk {
                     && matches!(self.active, 1..=3)
                     && self.sheet.0 <= self.sheet.1,
                 |d| {
-                    let request = ["", "解説を生成", "本を生成", "研究ノートを生成"][self.active];
+                    let request = [
+                        "",
+                        tr!("v3-explain"),
+                        tr!("v3-make-book"),
+                        tr!("v3-make-notes"),
+                    ][self.active];
                     d.child(h_flex().p_2().child(btn(
                         "generate",
                         request,
@@ -716,7 +721,7 @@ impl Desk {
             );
         }
         if self.pages == 0 && self.layout_error.is_empty() {
-            canvas = canvas.child(div().pt_12().child(label("紙面を組んでいます…")));
+            canvas = canvas.child(div().pt_12().child(label(tr!("v3-typesetting"))));
         }
         canvas = canvas.child(
             div()
@@ -740,7 +745,7 @@ impl Desk {
                 || self.known.source != *base
                 || stamp(&old) != *base
             {
-                self.status = "原稿が更新されました。変更案は会話に残っています".into();
+                self.status = tr!("v3-proposal-stale").into();
                 return;
             }
             self.review = None;
@@ -751,7 +756,7 @@ impl Desk {
             });
             return;
         }
-        let result = catalog::install(&self.config.profile, "アプリ", &code)
+        let result = catalog::install(&self.config.profile, tr!("v3-app"), &code)
             .and_then(|path| Application::load(&self.config.profile, &path));
         match result {
             Ok(app) => {
@@ -790,11 +795,11 @@ impl Desk {
                 .overflow_y_scroll()
                 .p_6()
                 .gap_3()
-                .child("重なった編集を選択")
-                .child(label("ほかの箇所は両方の変更を残します。"));
+                .child(tr!("v3-conflict"))
+                .child(label(tr!("v3-keep-both")));
             for (side, value) in [(false, local), (true, remote)] {
                 let value = if value.is_empty() {
-                    "（削除）"
+                    tr!("v3-deleted")
                 } else {
                     value.as_str()
                 };
@@ -822,9 +827,9 @@ impl Desk {
                             "local-choice"
                         },
                         if side {
-                            "サーバー側を使う"
+                            tr!("v3-use-server")
                         } else {
-                            "手元の変更を使う"
+                            tr!("v3-use-local")
                         },
                         true,
                         cx,
@@ -870,16 +875,16 @@ impl Desk {
                 .size_full()
                 .child(
                     bar()
-                        .child("変更案")
+                        .child(tr!("v3-proposal"))
                         .when(diff.is_some(), |d| {
-                            d.child(btn("patch", "差分", !*full, cx, |s, _, _| {
+                            d.child(btn("patch", tr!("v3-diff"), !*full, cx, |s, _, _| {
                                 if let Some(r) = &mut s.review {
                                     r.full = false
                                 }
                             }))
                             .child(btn(
                                 "full",
-                                "全文",
+                                tr!("v3-full"),
                                 *full,
                                 cx,
                                 |s, _, _| {
@@ -889,7 +894,7 @@ impl Desk {
                                 },
                             ))
                         })
-                        .when(diff.is_none(), |d| d.child(label("別の版からの提案・全文")))
+                        .when(diff.is_none(), |d| d.child(label(tr!("v3-older-proposal"))))
                         .child(div().flex_1())
                         .when(
                             manuscript.is_none() && self.apps[self.active].origin.is_some(),
@@ -907,9 +912,9 @@ impl Desk {
                                 d.child(btn(
                                     "install",
                                     if manuscript.is_some() {
-                                        "原稿に反映"
+                                        tr!("v3-apply")
                                     } else {
-                                        "この端末で有効化"
+                                        tr!("v3-enable")
                                     },
                                     true,
                                     cx,
@@ -917,7 +922,9 @@ impl Desk {
                                 ))
                             },
                         )
-                        .child(btn("back", "戻る", false, cx, |s, _, _| s.review = None)),
+                        .child(btn("back", tr!("v3-back"), false, cx, |s, _, _| {
+                            s.review = None
+                        })),
                 )
                 .child(body)
                 .into_any_element();
@@ -932,35 +939,37 @@ impl Desk {
                     div()
                         .text_size(px(19.))
                         .font_semibold()
-                        .child("作業を始める"),
+                        .child(tr!("v3-start")),
                 )
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(btn("blank-doc", "新しい文書", true, cx, |s, _, cx| {
-                            s.create(false, cx)
-                        }))
+                        .child(btn(
+                            "blank-doc",
+                            tr!("v3-new-document"),
+                            true,
+                            cx,
+                            |s, _, cx| s.create(false, cx),
+                        ))
                         .child(btn(
                             "blank-slide",
-                            "新しいスライド",
+                            tr!("v3-new-slides"),
                             true,
                             cx,
                             |s, _, cx| s.create(true, cx),
                         ))
                         .child(btn(
                             "open-file",
-                            "原稿を開く",
+                            tr!("v3-open-manuscript"),
                             false,
                             cx,
                             |s, w, cx| s.choose_manuscript(false, w, cx),
                         )),
                 )
-                .child(label(
-                    "名前を付けるまでは、このサーバーの下書きに保存します。",
-                ))
+                .child(label(tr!("v3-auto-save")))
                 .child(btn(
                     "restore-tabs",
-                    "下書き・閉じたタブ",
+                    tr!("v3-closed"),
                     false,
                     cx,
                     |s, _, _| s.tabs.show_history = true,
@@ -1024,9 +1033,9 @@ impl Desk {
                 list = list.child(btn(
                     &format!("task-{id}"),
                     if turn.document_edit {
-                        "原稿の変更案"
+                        tr!("v3-manuscript-proposal")
                     } else {
-                        "アプリの変更案"
+                        tr!("v3-app-proposal")
                     },
                     true,
                     cx,
@@ -1044,12 +1053,9 @@ impl Desk {
                         .gap_2()
                         .text_color(rgb(MUTED))
                         .child(icon!("v3-todo"))
-                        .child("進行中の作業はありません"),
+                        .child(tr!("v3-no-tasks")),
                 )
-                .child(
-                    label("対話から依頼した作業の進捗と変更案がここに並びます。")
-                        .whitespace_normal(),
-                );
+                .child(label(tr!("v3-tasks-hint")).whitespace_normal());
         }
         list.into_any_element()
     }
@@ -1077,11 +1083,15 @@ impl Desk {
     fn toolbar(&self, cx: &Cx) -> AnyElement {
         if self.settings {
             return bar()
-                .child("設定")
+                .child(tr!("v3-settings"))
                 .child(div().flex_1())
-                .child(btn("back-settings", "閉じる", false, cx, |s, _, _| {
-                    s.settings = false
-                }))
+                .child(btn(
+                    "back-settings",
+                    tr!("v3-close"),
+                    false,
+                    cx,
+                    |s, _, _| s.settings = false,
+                ))
                 .into_any_element();
         }
         let dialogue = self.dialogue() && !self.special();
@@ -1095,42 +1105,54 @@ impl Desk {
                             Editor::new(editor)
                                 .w_full()
                                 .h_full()
-                                .aria_label("スレッド名"),
+                                .aria_label(tr!("v3-thread-name")),
                         ),
                     )
-                    .child(btn("save-title", "保存", true, cx, move |s, w, cx| {
-                        if !w.has_marked_text(cx) {
-                            s.schedule(
-                                sync::Operation::RenameThread {
-                                    previous: original.clone(),
-                                    title: text(&title, cx),
-                                },
-                                cx,
-                            )
-                        }
-                    }))
-                    .child(btn("cancel-title", "取消", false, cx, |s, w, cx| {
-                        s.rename = None;
-                        w.blur(cx)
-                    }))
+                    .child(btn(
+                        "save-title",
+                        tr!("v3-save"),
+                        true,
+                        cx,
+                        move |s, w, cx| {
+                            if !w.has_marked_text(cx) {
+                                s.schedule(
+                                    sync::Operation::RenameThread {
+                                        previous: original.clone(),
+                                        title: text(&title, cx),
+                                    },
+                                    cx,
+                                )
+                            }
+                        },
+                    ))
+                    .child(btn(
+                        "cancel-title",
+                        tr!("v3-dismiss"),
+                        false,
+                        cx,
+                        |s, w, cx| {
+                            s.rename = None;
+                            w.blur(cx)
+                        },
+                    ))
                     .into_any_element();
             }
         }
         let saving = if !self.conflicts.is_empty() {
-            "選択待ち"
+            tr!("v3-await-choice")
         } else if self.exporting {
-            "書き出し中"
+            tr!("v3-exporting")
         } else if !self.online {
-            "再接続中"
+            tr!("v3-reconnecting")
         } else if self.file.is_empty() {
             ""
         } else if self.known.source.is_empty() {
-            "同期中"
+            tr!("v3-syncing")
         } else if is_draft(&self.file) {
             if self.dirty(cx) || self.unconfirmed.is_some() {
-                "下書き保存中"
+                tr!("v3-saving-draft")
             } else {
-                "下書き"
+                tr!("v3-draft")
             }
         } else {
             ""
@@ -1139,9 +1161,9 @@ impl Desk {
             .when(dialogue, |d| {
                 d.child(icon!("message-square"))
                     .child(if is_dialogue(&self.file) {
-                        "対話"
+                        tr!("v3-dialogue")
                     } else {
-                        "原稿の対話"
+                        tr!("v3-manuscript-chat")
                     })
             })
             .when(dialogue && is_dialogue(&self.file), |d| {
@@ -1158,7 +1180,7 @@ impl Desk {
                 )
                 .child(btn(
                     "rename",
-                    "名前を変更",
+                    tr!("v3-rename"),
                     false,
                     cx,
                     move |s, w, cx| {
@@ -1184,11 +1206,15 @@ impl Desk {
             .child(label(saving))
             .child(div().flex_1())
             .when(dialogue, |d| {
-                d.child(label(if self.demo { "デモ" } else { "Codex" }))
+                d.child(label(if self.demo { tr!("v3-demo") } else { "Codex" }))
                     .when(!is_dialogue(&self.file) || !self.files.is_empty(), |d| {
-                        d.child(btn("exit-chat", "原稿に戻る", true, cx, |s, w, cx| {
-                            s.close_chat(w, cx)
-                        }))
+                        d.child(btn(
+                            "exit-chat",
+                            tr!("v3-back-manuscript"),
+                            true,
+                            cx,
+                            |s, w, cx| s.close_chat(w, cx),
+                        ))
                     })
             })
             .when(!dialogue && !self.file.is_empty() && !self.special(), |d| {
@@ -1205,7 +1231,7 @@ impl Desk {
                 })
                 .child(symbol(
                     "save-manuscript",
-                    "原稿に名前を付けて保存",
+                    tr!("v3-save-as"),
                     icon!("v3-save"),
                     false,
                     cx,
@@ -1214,9 +1240,9 @@ impl Desk {
                 .child(symbol(
                     "preview",
                     if self.panes.paper() {
-                        "紙面を隠す"
+                        tr!("v3-hide-paper")
                     } else {
-                        "紙面を表示"
+                        tr!("v3-show-paper")
                     },
                     icon!("file-text"),
                     self.panes.paper(),
@@ -1226,9 +1252,9 @@ impl Desk {
                 .child(symbol(
                     "source",
                     if self.panes.code() {
-                        "コードを隠す"
+                        tr!("v3-hide-code")
                     } else {
-                        "コードを表示"
+                        tr!("v3-show-code")
                     },
                     icon!("v3-code"),
                     self.panes.code(),
@@ -1285,9 +1311,11 @@ impl Desk {
                                         s.ask(w, cx)
                                     }
                                 }))
-                                .child(sizes::touch_textarea(&self.prompt, "メッセージを入力")),
+                                .child(sizes::touch_textarea(&self.prompt, tr!("v3-compose"))),
                         )
-                        .child(btn("send", "送信 ↑", true, cx, |s, w, cx| s.ask(w, cx))),
+                        .child(btn("send", tr!("v3-send"), true, cx, |s, w, cx| {
+                            s.ask(w, cx)
+                        })),
                 )
                 .child(
                     h_flex()
@@ -1296,7 +1324,7 @@ impl Desk {
                         .when(!is_dialogue(&self.file), |d| {
                             d.child(btn(
                                 "attach",
-                                "＋ 資料を開く",
+                                tr!("v3-add-material"),
                                 false,
                                 cx,
                                 |s, w, cx| {
@@ -1306,7 +1334,7 @@ impl Desk {
                             ))
                             .child(btn(
                                 "paste-material",
-                                "資料を貼り付け",
+                                tr!("v3-paste"),
                                 false,
                                 cx,
                                 |s, w, cx| {
@@ -1317,7 +1345,7 @@ impl Desk {
                             .when(self.active == 0, |d| {
                                 d.child(btn(
                                     "policy",
-                                    "執筆方針",
+                                    tr!("v3-guidelines"),
                                     self.inbox == "policy",
                                     cx,
                                     |s, _, _| s.inbox = "policy".into(),
@@ -1327,7 +1355,7 @@ impl Desk {
                         .when(count > 0, |d| {
                             d.child(btn(
                                 "unpin",
-                                format!("材料 {count} 件 ×"),
+                                tr!("v3-material-count", count = count),
                                 false,
                                 cx,
                                 |s, _, cx| s.materials.update(cx, |m, cx| m.clear(cx)),
@@ -1351,9 +1379,9 @@ impl Desk {
                         .text_color(rgb(MUTED))
                         .child(icon!("message-square"))
                         .child(if self.prompt.read(cx).text() == "" {
-                            "この原稿について話す"
+                            tr!("v3-chat-manuscript")
                         } else {
-                            "下書きを続ける"
+                            tr!("v3-resume")
                         })
                         .child(div().flex_1())
                         .child(label("Ctrl + L"))
@@ -1366,7 +1394,7 @@ impl Desk {
         use gpui_kit::{assets::IconName, MouseButton, WindowControlArea as Area};
         let drag = w.use_keyed_state("v3-title-drag", cx, |_, _| std::cell::Cell::new(false));
         let title = if is_dialogue(&self.file) {
-            "対話".to_owned()
+            tr!("v3-dialogue").to_owned()
         } else {
             self.apps[self.active].name.clone()
         };
@@ -1420,7 +1448,7 @@ impl Desk {
             )
             .child(symbol(
                 "settings",
-                "設定・共通の記憶",
+                tr!("v3-common-settings"),
                 icon!("settings"),
                 self.settings,
                 cx,
@@ -1445,7 +1473,7 @@ impl Desk {
                 Area::Min,
                 symbol(
                     "min",
-                    "最小化",
+                    tr!("v3-minimize"),
                     Icon::new(IconName::WindowMinimize),
                     false,
                     cx,
@@ -1459,9 +1487,9 @@ impl Desk {
                 symbol(
                     "max",
                     if w.is_maximized() {
-                        "元に戻す"
+                        tr!("v3-undo")
                     } else {
-                        "最大化"
+                        tr!("v3-maximize")
                     },
                     Icon::new(if w.is_maximized() {
                         IconName::WindowRestore
@@ -1478,7 +1506,7 @@ impl Desk {
             Area::Close,
             symbol(
                 "close",
-                "閉じる",
+                tr!("v3-close"),
                 Icon::new(IconName::WindowClose),
                 false,
                 cx,
@@ -1539,7 +1567,7 @@ impl Render for Desk {
                         .child(label(self.config.addr.to_string()))
                         .child(btn(
                             "memory-settings",
-                            "記憶",
+                            tr!("v3-memory"),
                             self.models.is_none() && !self.github.open,
                             cx,
                             |s, _, _| {
@@ -1549,20 +1577,18 @@ impl Render for Desk {
                         ))
                         .child(btn(
                             "model-settings",
-                            "使用モデル",
+                            tr!("v3-models"),
                             self.models.is_some(),
                             cx,
                             |s, w, cx| {
                                 s.github.open = false;
                                 if s.models.is_none() {
-                                    let apps =
-                                        std::iter::once((DIALOGUE.to_owned(), "対話".to_owned()))
-                                            .chain(
-                                                s.apps
-                                                    .iter()
-                                                    .map(|a| (a.key.clone(), a.name.clone())),
-                                            )
-                                            .collect();
+                                    let apps = std::iter::once((
+                                        DIALOGUE.to_owned(),
+                                        tr!("v3-dialogue").to_owned(),
+                                    ))
+                                    .chain(s.apps.iter().map(|a| (a.key.clone(), a.name.clone())))
+                                    .collect();
                                     s.models = Some(cx.new(|cx| {
                                         models::Panel::new(
                                             s.config.endpoint.clone(),
@@ -1588,7 +1614,7 @@ impl Render for Desk {
                 panel = panel.child(
                     div()
                         .font_semibold()
-                        .child(format!("共通の{}", self.memory_status)),
+                        .child(tr!("v3-shared-memory", status = self.memory_status)),
                 );
                 if let Some((_, recall)) = &self.recall {
                     panel = panel.child(recall.clone())

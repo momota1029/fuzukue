@@ -79,7 +79,7 @@ impl AppEngine {
                 .screen
                 .iter()
                 .any(|n| matches!(n, Node::Workspace { .. })),
-            "アプリの workspace がありません"
+            tr!("v3-workspace-missing")
         );
         Ok(frame)
     }
@@ -143,14 +143,16 @@ impl Renderer {
                     name: name.clone(),
                 })?
                 else {
-                    bail!("画像が取得できません")
+                    bail!(tr!("v3-image-missing"))
                 };
                 ensure!(
                     self.images.values().map(Vec::len).sum::<usize>() < 64 * 1024 * 1024,
-                    "画像のキャッシュ上限"
+                    tr!("v3-image-cache-limit")
                 );
-                self.images
-                    .insert(name, STANDARD.decode(bytes).context("画像の受信に失敗")?);
+                self.images.insert(
+                    name,
+                    STANDARD.decode(bytes).context(tr!("v3-image-download"))?,
+                );
             }
         }
         let page = smol::block_on(self.canvas.draw(

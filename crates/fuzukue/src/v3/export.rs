@@ -15,14 +15,14 @@ fn save(
     ensure!(
         path.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(format)),
-        "保存先に .{format} を指定してください"
+        tr!("v3-export-format", format = format)
     );
     match format {
         "tex" => {
-            std::str::from_utf8(bytes).context("TeX の文字コードが不正です")?;
+            std::str::from_utf8(bytes).context(tr!("v3-tex-encoding"))?;
         }
-        "pdf" => ensure!(bytes.starts_with(b"%PDF-"), "PDF を受け取れませんでした"),
-        _ => bail!("未対応の形式です"),
+        "pdf" => ensure!(bytes.starts_with(b"%PDF-"), tr!("v3-pdf-missing")),
+        _ => bail!(tr!("v3-format-unknown")),
     }
     destination.save(servers, bytes)
 }
@@ -39,7 +39,7 @@ impl Desk {
             || self.known.source.is_empty()
             || !self.conflicts.is_empty()
         {
-            self.status = "同期が完了してから書き出してください".into();
+            self.status = tr!("v3-export-wait").into();
             return;
         }
         let file = self.file.clone();
@@ -70,7 +70,7 @@ impl Desk {
                 };
                 let data = smol::unblock(move || -> Result<Vec<u8>> {
                     let Reply::Export { bytes } = remote.call(request)? else {
-                        bail!("書き出しに失敗しました")
+                        bail!(tr!("v3-export-error"))
                     };
                     Ok(STANDARD.decode(bytes)?)
                 })
@@ -84,10 +84,10 @@ impl Desk {
                         && s.conflicts.is_empty()
                         && !w.has_marked_text(cx)
                 })?;
-                ensure!(current, "原稿が変わりました。もう一度書き出してください");
+                ensure!(current, tr!("v3-export-changed"));
                 let place = match &path {
                     file_dialog::Choice::Server { server, .. } => servers.name(*server).to_owned(),
-                    file_dialog::Choice::Local(_) => "この端末".to_owned(),
+                    file_dialog::Choice::Local(_) => tr!("v3-device").to_owned(),
                 };
                 smol::unblock(move || save(&servers, path, format, &data)).await?;
                 Ok(Some(place))
@@ -97,8 +97,8 @@ impl Desk {
                 s.exporting = false;
                 s.status = match result {
                     Ok(None) => String::new(),
-                    Ok(Some(place)) => format!(".{format} を{place}に保存しました"),
-                    Err(e) => format!("書き出しを中止しました　{e:#}"),
+                    Ok(Some(place)) => tr!("v3-exported", format = format, place = place),
+                    Err(e) => tr!("v3-export-stopped", e = format!("{e:#}")),
                 };
                 cx.notify();
             });

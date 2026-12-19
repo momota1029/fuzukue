@@ -19,11 +19,8 @@ fn version(path: &Path) -> Result<Option<Version>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    ensure!(info.is_file(), "通常のファイルを指定してください。");
-    ensure!(
-        !info.permissions().readonly(),
-        "読み取り専用のファイルです。"
-    );
+    ensure!(info.is_file(), tr!("v3-regular-file"));
+    ensure!(!info.permissions().readonly(), tr!("v3-read-only"));
     Ok(Some(Version {
         bytes: info.len(),
         modified: info.modified()?,
@@ -48,7 +45,7 @@ impl Choice {
         if self.exists() {
             ensure!(
                 version(&self.path)? == self.previous,
-                "保存先のファイルが変更されました。もう一度選んでください。"
+                tr!("v3-destination-changed")
             );
             temp.persist(self.path)?;
         } else {
@@ -66,27 +63,25 @@ pub(super) enum Target {
 pub(super) fn resolve(base: &Path, value: &str) -> Result<PathBuf> {
     ensure!(
         !value.trim().is_empty() && !value.chars().any(char::is_control),
-        "パスを入力してください。"
+        tr!("v3-path-required")
     );
     let path = Path::new(value);
     if let Ok(rest) = path.strip_prefix("~") {
-        return Ok(dirs::home_dir()
-            .context("ホームが見つかりません。")?
-            .join(rest));
+        return Ok(dirs::home_dir().context(tr!("v3-home-missing"))?.join(rest));
     }
     #[cfg(windows)]
     if value.len() == 2 && value.as_bytes()[0].is_ascii_alphabetic() && value.ends_with(':') {
         return Ok(PathBuf::from(format!("{value}\\")));
     }
     let path = base.join(path);
-    ensure!(path.is_absolute(), "フォルダの絶対パスを指定してください。");
+    ensure!(path.is_absolute(), tr!("v3-absolute-path"));
     Ok(path)
 }
 
 pub(super) fn inspect(mut path: PathBuf, extension: Option<&str>) -> Result<Target> {
     match fs::metadata(&path) {
         Ok(meta) if meta.is_dir() => return Ok(Target::Folder(path)),
-        Ok(meta) => ensure!(meta.is_file(), "通常のファイルを選んでください。"),
+        Ok(meta) => ensure!(meta.is_file(), tr!("v3-select-regular-file")),
         Err(err) if extension.is_some() && err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
@@ -95,15 +90,15 @@ pub(super) fn inspect(mut path: PathBuf, extension: Option<&str>) -> Result<Targ
         let leaf = path
             .file_name()
             .and_then(|n| n.to_str())
-            .context("ファイル名を入力してください。")?;
+            .context(tr!("v3-name-required"))?;
         ensure!(
             !leaf.ends_with(['.', ' ']) && !leaf.trim().is_empty(),
-            "ファイル名の末尾を確認してください。"
+            tr!("v3-check-extension")
         );
         #[cfg(windows)]
         ensure!(
             !leaf.contains([':', '<', '>', '"', '|', '?', '*']),
-            "ファイル名に使えない文字があります。"
+            tr!("v3-name-invalid")
         );
         if path.extension().is_none() {
             path.set_extension(ext);
@@ -111,10 +106,10 @@ pub(super) fn inspect(mut path: PathBuf, extension: Option<&str>) -> Result<Targ
         ensure!(
             path.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(ext)),
-            "保存先に .{ext} を指定してください。"
+            tr!("v3-save-extension", ext = ext)
         );
-        let parent = path.parent().context("保存先のフォルダが必要です。")?;
-        ensure!(parent.is_dir(), "保存先のフォルダが見つかりません。");
+        let parent = path.parent().context(tr!("v3-folder-required"))?;
+        ensure!(parent.is_dir(), tr!("v3-folder-missing"));
         previous = version(&path)?;
     }
     Ok(Target::File(Choice { path, previous }))
@@ -169,10 +164,7 @@ pub(super) fn listing(
     let dir = std::path::absolute(dir)?;
     #[cfg(not(windows))]
     let dir = dir.canonicalize()?;
-    ensure!(
-        dir.to_str().is_some(),
-        "このフォルダのパスを表示できません。"
-    );
+    ensure!(dir.to_str().is_some(), tr!("v3-path-unavailable"));
     let mut entries = Vec::new();
     for entry in fs::read_dir(&dir)? {
         if cancelled() {
@@ -204,10 +196,10 @@ pub(super) fn listing(
 pub(super) fn places() -> Vec<(String, PathBuf)> {
     let mut places = Vec::new();
     for (label, dir) in [
-        ("ホーム", dirs::home_dir()),
-        ("デスクトップ", dirs::desktop_dir()),
-        ("ドキュメント", dirs::document_dir()),
-        ("ダウンロード", dirs::download_dir()),
+        (tr!("v3-home"), dirs::home_dir()),
+        (tr!("v3-desktop"), dirs::desktop_dir()),
+        (tr!("v3-documents"), dirs::document_dir()),
+        (tr!("v3-downloads"), dirs::download_dir()),
     ] {
         if let Some(path) = dir {
             places.push((label.to_owned(), path))
@@ -226,7 +218,7 @@ pub(super) fn places() -> Vec<(String, PathBuf)> {
         }
     }
     #[cfg(not(windows))]
-    places.push(("ルート /".to_owned(), PathBuf::from("/")));
+    places.push((tr!("v3-root").to_owned(), PathBuf::from("/")));
     places
 }
 

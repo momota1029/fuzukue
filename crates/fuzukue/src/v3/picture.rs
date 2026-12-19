@@ -22,9 +22,12 @@ struct Picture {
 }
 
 fn local_picture(path: &Path) -> Result<Picture> {
-    const FORMAT: &str = "PNG または JPEG を選択してください";
-    ensure!(path.symlink_metadata()?.is_file(), "{FORMAT}");
-    let ext = path.extension().and_then(|s| s.to_str()).context(FORMAT)?;
+    let format_hint = tr!("v3-image-type");
+    ensure!(path.symlink_metadata()?.is_file(), "{format_hint}");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .context(format_hint)?;
     // Reserve room for the owner's collision suffix (-999) within 180 bytes.
     let name = path
         .file_name()
@@ -32,25 +35,19 @@ fn local_picture(path: &Path) -> Result<Picture> {
         .filter(|s| s.len() <= 176 && valid_name(s))
         .map(str::to_owned)
         .unwrap_or_else(|| format!("image.{ext}"));
-    ensure!(valid_name(&name), "{FORMAT}");
+    ensure!(valid_name(&name), "{format_hint}");
 
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_YUMARK_IMAGE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= MAX_YUMARK_IMAGE_BYTES,
-        "画像は 4 MiB までです"
-    );
-    ensure!(
-        matches_image(&name, &bytes),
-        "画像の形式と拡張子が異なります"
-    );
+    ensure!(bytes.len() <= MAX_YUMARK_IMAGE_BYTES, tr!("v3-image-limit"));
+    ensure!(matches_image(&name, &bytes), tr!("v3-image-extension"));
     let format = image::ImageFormat::from_path(&name)?;
     let (w, h) = ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions()?;
     ensure!(
         w > 0 && h > 0 && w <= 8192 && h <= 8192 && w * h <= 16_777_216,
-        "画像の寸法が大きすぎます"
+        tr!("v3-image-size")
     );
     // A header alone is insufficient. Reject damaged data before creating
     // a file on the remote host, using the same decoder as the paper.
@@ -77,7 +74,7 @@ pub fn upload(
             && sheet.1 >= 1.
             && center.0.is_finite()
             && center.1.is_finite(),
-        "配置位置を確認できません"
+        tr!("v3-image-position")
     );
     let picture = local_picture(&path)?;
     let Reply::Imported { name } = remote.call(Request::Import {
@@ -86,12 +83,9 @@ pub fn upload(
         bytes: STANDARD.encode(&picture.bytes),
     })?
     else {
-        bail!("画像の保存を確認できません")
+        bail!(tr!("v3-image-unconfirmed"))
     };
-    ensure!(
-        matches_image(&name, &picture.bytes),
-        "画像名を確認できません"
-    );
+    ensure!(matches_image(&name, &picture.bytes), tr!("v3-image-name"));
     Ok(command(&name, picture.dimensions, sheet, center, source))
 }
 

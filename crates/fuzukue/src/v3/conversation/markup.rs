@@ -26,8 +26,8 @@ pub(super) fn message(id: String, text: impl Into<gpui_kit::SharedString>, user:
             let code = block.code();
             let start = block.span.map_or(0, |span| span.start);
             touch_button(format!("copy-code-{id}-{start}"))
-                .label("コピー")
-                .accessibility_label("コードをコピー")
+                .label(tr!("v3-copy"))
+                .accessibility_label(tr!("v3-copy-code"))
                 .ghost()
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(

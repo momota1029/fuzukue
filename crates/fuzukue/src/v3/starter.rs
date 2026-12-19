@@ -31,10 +31,7 @@ impl Panel {
 }
 
 fn validate(origins: &[Origin]) -> Result<()> {
-    ensure!(
-        origins.len() == STARTERS.len(),
-        "4 アプリをまとめて連携してください"
-    );
+    ensure!(origins.len() == STARTERS.len(), tr!("v3-link-all"));
     let first = &origins[0];
     for (origin, (key, _, source)) in origins.iter().zip(STARTERS) {
         origin.validate()?;
@@ -45,7 +42,7 @@ fn validate(origins: &[Origin]) -> Result<()> {
                 && origin.fork == first.fork
                 && origin.file == format!("{key}.yu")
                 && origin.digest == stamp(source),
-            "標準アプリと連携先の版が一致しません"
+            tr!("v3-link-version")
         );
     }
     Ok(())
@@ -60,7 +57,7 @@ fn read(profile: &Path) -> Result<Vec<Origin>> {
     };
     ensure!(
         info.is_file() && info.len() <= 64 * 1024,
-        "連携設定の形式が違います"
+        tr!("v3-link-format")
     );
     let origins: Vec<Origin> = serde_json::from_slice(&fs::read(path)?)?;
     validate(&origins)?;
@@ -92,8 +89,7 @@ pub(super) fn save(profile: &Path, origins: &[Origin]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(profile)?;
     serde_json::to_writer(&mut tmp, origins)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path)
-        .context("この端末に標準アプリの連携先を記録できません")?;
+    tmp.persist(path).context(tr!("v3-link-save"))?;
     Ok(())
 }
 
