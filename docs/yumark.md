@@ -77,7 +77,57 @@ cargo build --locked --release -p yu-core --features syntax,pdf --example yumark
 
 [実際のサンプル原稿を使った Linux 画面検証](headless.md#yumark-の原稿と組版結果を並べる)
 
+## Yulang アプリを動かす
+
+編集可能な `.yu` ファイルの横に、Yumark で書いた画面をネイティブ部品で表示する実験機能です。
+信頼できるローカルのプログラムで試してください。クライアントと同じ OS 向けの
+`yumark-app desk` が必要です。Yulang のチェックアウトで次を実行し、
+その環境から fuzukue クライアントを起動します。
+
+```sh
+cargo build --locked -p yumark-app
+export FUZUKUE_YUMARK_APP="$PWD/target/debug/yumark-app"
+```
+
+Windows での設定例です。
+
+```powershell
+$env:FUZUKUE_YUMARK_APP = (Resolve-Path .\target\debug\yumark-app.exe).Path
+```
+
+1. Yulang の `apps/yumark-app/examples/book.yu` を作業フォルダーにコピーして開きます。
+   実行ファイルの絶対パスを設定すると［アプリ］が表示されます。押すとこのタブ用のプロセスが起動します。
+2. 右の［章を追加］を押すと、目次に「第1章」が入り、Inbox に通知が届きます。
+   右側のエディターでは文字を選択、コピーできます。アプリに送る操作はボタンで実行します。
+3. 左で `outline::append ch.title` を `outline::append: "改訂 " + ch.title` に変更します。
+   末尾の `[章を追加]` を `[新規章]` に変え、その直後に空行を挟んで次の行を追加します。
+
+```yu
+\button("undo", "undo_chapter", removal {count:count, confirm:true})[末尾を取り消す]
+```
+
+保存せずに［新規章］を押すと「第1章」に続いて「改訂 第2章」が入ります。
+新しいボタンで最後の章を取り消せます。型エラーがある間は、診断を表示して直前の版を使います。
+
+［アプリ］はこのタブの下書き全文をクライアント側の子プロセスに渡します。
+ソースの変更は短い間隔でまとめ、実行中はボタンを一時的に無効にします。
+各応答の画面と版を一緒に反映し、同じ ID のエディターを再利用します。
+アプリ用の実行環境にはホストのファイルやネットワークへの直接アクセスを渡しません。
+信頼できないコードの隔離機能はありません。
+［アプリ］を閉じる、組版プレビューに切り替える、ファイル名を変更する、
+タブを閉じるとプロセスとメモリ上の状態を破棄します。
+別に起動した MCP サーバーとは状態を共有しません。
+
+[アプリの Linux 画面検証](headless.md#yumark-アプリを操作する)
+
 ## Runtime setup
+
+To try the native app panel, build `yumark-app` in the Yulang checkout.
+Set `FUZUKUE_YUMARK_APP` to the absolute path of that executable before starting the client.
+Open a trusted copy of `apps/yumark-app/examples/book.yu` and select **App**.
+The client sends the unsaved source to a local `yumark-app desk` process for this tab.
+Source edits keep the last working view and the in-memory state. Closing the app or
+switching to typeset preview ends that session.
 
 Use the `dist` directory from a trusted Yulang / Yumark extension build for the **desktop client’s** platform. A VSIX contains it under `extension/dist`. Set `FUZUKUE_YUMARK_CANVAS` to the absolute executable path or add the directory to `PATH`. Keep the matching `fonts` directory next to the executable or set `YUMARK_FONTS` to its absolute path. For example, with `YUMARK_DIST` set to the extracted directory, launch the client from the same shell after running the appropriate command.
 

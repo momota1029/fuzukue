@@ -240,6 +240,26 @@ Toryo の Linux テストで出力先を省略した場合、エディタのシ�
 
 サーバー再起動をまたぐタブの動作は `bash scripts/shot.sh --fuzukue-client-restart <出力先>` で確認できます。ハーネスがフィクスチャサーバーと実サーバー（Toryo フィクスチャ付き）を起動・停止し、再起動後の会話の履歴と結果、メモ、文書の検索、Ctrl+Shift+T での復元、未保存時の確認を検証します。続いてウィンドウごとに接続を切り、下書きや保存中のタブが保護されること、最終利用を 8 日前にしたほかのタブが切断中の再起動で閉じること、切断中に初めて入力した下書きが元の ID で復旧すること、明示して閉じたタブが閉じたままになること、保存後に新しいクライアントプロセスで復元できることを確かめます。隔離した実サーバーのデータベースは `python3` で読み書きし、Toryo の Unix ソケットは `/tmp` に置きます。
 
+## Yumark アプリを操作する
+
+[アプリの設定](yumark.md#yulang-アプリを動かす)に従って Linux 用の
+`yumark-app` をビルドし、`YULANG` に対応するチェックアウトの絶対パスを設定します。
+次のコマンドは見本のコピーを開きます。
+
+```sh
+FUZUKUE_HARNESS_LANG=ja \
+FUZUKUE_YUMARK_APP="$YULANG/target/debug/yumark-app" \
+FUZUKUE_SHOT_YUMARK_APP="$YULANG/apps/yumark-app/examples/book.yu" \
+scripts/shot.sh --fuzukue-client-editor /tmp/yumark-app
+```
+
+`yumark-app-initial.png` と `yumark-app-added.png` は起動時と章追加後、
+`yumark-app-error.png` は型エラーの間も前の目次を表示した状態です。
+`yumark-app-recovered.png` では未保存の変更から新しいボタンが生まれ、
+既存の章と文字選択を保って次の章を追加します。`yumark-app-undo.png` で新しいボタンによる
+取り消しを確認します。空の目次での取り消し失敗、アプリを開き直したときの状態の初期化、
+下書きの維持、ディスク上の見本が変化しないことも検査します。
+
 ## Yumark の原稿と組版結果を並べる
 
 [Yumark の実行環境](yumark.md)を準備し、`YULANG` に Yulang のチェックアウトの絶対パスを指定します。原稿の標準ライブラリと同じ版の Linux 用エンジンが必要です。例えば `std::mark` と `std::yumark` の名前が異なる版では、エンジンの配布時点に合わせたサンプルを使います。次の検証は明示的に実行したときだけ、公開サンプルの直下にある通常の `.yu` ファイルを一時フォルダーにコピーして使います。
