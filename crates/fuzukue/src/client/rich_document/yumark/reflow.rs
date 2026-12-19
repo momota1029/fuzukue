@@ -13,6 +13,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Area {
+    // Client-side glyph metrics in points, populated from the display list.
+    #[serde(skip)]
+    pub(super) glyphs: Vec<(f32, f32, f32)>,
     left: [f32; 2],
     width: f32,
     bottom: f32,
@@ -38,6 +41,16 @@ pub(super) fn project(
     source: String,
     head: usize,
     reveal: Option<Range<usize>>,
+) -> Option<Projection> {
+    project_measured(page, source, head, reveal, &[0.57; 128])
+}
+
+pub(super) fn project_measured(
+    page: &Page,
+    source: String,
+    head: usize,
+    reveal: Option<Range<usize>>,
+    ascii: &[f32; 128],
 ) -> Option<Projection> {
     let area = page.area.as_ref()?;
     let old = &*page.source;
@@ -145,7 +158,25 @@ pub(super) fn project(
             None
         }
     };
-    let text_em = area.em / page.height_pt;
+    // A source site covers the whole row (including tall objects). Use the
+    // actual type size and baseline at the insertion point for provisional
+    // text. An older host without the display list still has the body em.
+    let glyph = (anchor.kind != Kind::Embedding)
+        .then(|| {
+            let left = anchor.left * page.width_pt;
+            let top = anchor.top * page.height_pt;
+            area.glyphs.iter().copied().find_map(|(x, y, em)| {
+                ((x - left).abs() < 0.05
+                    && y >= top
+                    && y <= anchor.bottom * page.height_pt
+                    && em > 0.
+                    && em <= page.height_pt)
+                    .then_some((em, (y - top) / page.height_pt))
+            })
+        })
+        .flatten();
+    let size = glyph.map_or(area.em, |(em, _)| em);
+    let text_em = size / page.height_pt;
     let mut row = Row {
         panels: &panels,
         bottom,
@@ -155,6 +186,7 @@ pub(super) fn project(
         right,
         leading,
         em: text_em,
+        line_box: glyph.map(|(_, baseline)| (anchor.bottom - anchor.top, baseline)),
         index: first.row,
         paragraph,
         ops: vec![],
@@ -175,7 +207,11 @@ pub(super) fn project(
             row.next();
         } else {
             let start = inserted.start + i;
-            let advance = if g.is_ascii() { 0.57 } else { 1. };
+            let advance = if g.is_ascii() {
+                ascii[g.as_bytes()[0] as usize]
+            } else {
+                1.
+            };
             let kind = if spelling {
                 Kind::Spelling
             } else {
@@ -185,7 +221,7 @@ pub(super) fn project(
                 g,
                 start..start + g.len(),
                 kind,
-                advance * area.em / page.width_pt,
+                advance * size / page.width_pt,
             )?;
         }
     }
@@ -329,6 +365,7 @@ struct Row<'a> {
     right: f32,
     leading: f32,
     em: f32,
+    line_box: Option<(f32, f32)>,
     index: usize,
     paragraph: usize,
     ops: Vec<Op>,
@@ -415,8 +452,13 @@ impl Row<'_> {
         Some(())
     }
     fn text(&mut self, g: &str, range: Range<usize>, kind: Kind, advance: f32) -> Option<()> {
-        let next = self.place(advance, self.em, range, kind)?;
-        if let Some(Op::Text { rect, text }) = self.ops.last_mut() {
+        let next = self.place(
+            advance,
+            self.line_box.map_or(self.em, |(height, _)| height),
+            range,
+            kind,
+        )?;
+        if let Some(Op::Text { rect, text, .. }) = self.ops.last_mut() {
             if rect.top == next.top && rect.right == next.left {
                 rect.right = next.right;
                 text.push_str(g);
@@ -426,6 +468,8 @@ impl Row<'_> {
         self.ops.push(Op::Text {
             rect: next,
             text: g.to_owned(),
+            em: self.em,
+            baseline: self.line_box.map(|(_, baseline)| baseline),
         });
         Some(())
     }

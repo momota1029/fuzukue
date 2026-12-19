@@ -9,6 +9,21 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const DIALOGUE: &str = ":dialogue";
+
+/// Conversation keys can never be legal manuscript filenames.
+pub fn is_dialogue(key: &str) -> bool {
+    key == DIALOGUE
+        || key
+            .strip_prefix(":dialogue:")
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Thread {
+    pub key: String,
+    pub title: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
@@ -43,6 +58,12 @@ pub enum Request {
         records: Vec<Value>,
     },
     List,
+    CreateThread,
+    RenameThread {
+        file: String,
+        previous: String,
+        title: String,
+    },
     Create {
         file: String,
         source: String,
@@ -113,20 +134,46 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
-    MemorySpace { key: String },
-    MemoryIds { ids: Vec<String> },
-    Records { records: Vec<Value> },
-    Files { files: Vec<String>, demo: bool },
+    MemorySpace {
+        key: String,
+    },
+    MemoryIds {
+        ids: Vec<String>,
+    },
+    Records {
+        records: Vec<Value>,
+    },
+    Files {
+        files: Vec<String>,
+        demo: bool,
+        #[serde(default)]
+        threads: Vec<Thread>,
+    },
+    Thread {
+        thread: Thread,
+    },
     Snapshot(Box<Snapshot>),
-    Saved { revision: String },
+    Saved {
+        revision: String,
+    },
     Accepted,
-    Proposal { source: String },
+    Proposal {
+        source: String,
+    },
     Conflict,
     View(View),
-    Export { bytes: String },
-    Imported { name: String },
-    Image { bytes: String },
-    Error { message: String },
+    Export {
+        bytes: String,
+    },
+    Imported {
+        name: String,
+    },
+    Image {
+        bytes: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

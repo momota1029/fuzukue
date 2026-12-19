@@ -1,15 +1,12 @@
 //! Compose an accepted server revision and save it through the local desktop.
-//! The destination and the operating system's overwrite prompt stay on the client.
+//! Both the destination and the overwrite decision stay on the client.
 use super::*;
 use anyhow::ensure;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{io::Write, path::Path};
 
-fn save(mut path: PathBuf, format: &str, bytes: &[u8]) -> Result<()> {
-    let explicit = path.extension().is_some();
-    if !explicit {
-        path.set_extension(format);
-    }
+fn save(destination: file_dialog::Choice, format: &str, bytes: &[u8]) -> Result<()> {
+    let path = &destination.path;
     ensure!(
         path.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(format)),
@@ -25,13 +22,7 @@ fn save(mut path: PathBuf, format: &str, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
     tmp.write_all(bytes)?;
     tmp.flush()?;
-    if explicit {
-        tmp.persist(path)?;
-    } else {
-        // A name derived after the chooser closed has not been confirmed.
-        tmp.persist_noclobber(path)?;
-    }
-    Ok(())
+    destination.persist(tmp)
 }
 
 impl Desk {
@@ -51,10 +42,7 @@ impl Desk {
         }
         let file = self.file.clone();
         let suggested = Path::new(&file).with_extension(format);
-        let directory = dirs::document_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let prompt = cx.prompt_for_new_path(&directory, suggested.to_str());
+        let prompt = file_dialog::choose(Some(format), &suggested.to_string_lossy(), window, cx);
         self.exporting = true;
         self.status.clear();
         let base = self.known.source.clone();
@@ -62,7 +50,7 @@ impl Desk {
         let mut remote = self.config.endpoint.connection();
         cx.spawn_in(window, async move |desk, cx| {
             let result = async {
-                let Some(path) = prompt.await?? else {
+                let Ok(path) = prompt.await else {
                     return Ok::<_, anyhow::Error>(false);
                 };
                 let request = Request::Export {
@@ -109,6 +97,10 @@ impl Desk {
 mod tests {
     use super::*;
     use std::fs;
+    fn save(path: PathBuf, format: &str, bytes: &[u8]) -> Result<()> {
+        let choice = file_dialog::new_destination(path, format)?;
+        super::save(choice, format, bytes)
+    }
     #[test]
     fn export_keeps_manuscript_and_implicit_names_intact() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -94,8 +94,15 @@ impl Server {
                 match r {
                     Request::List => Ok(Reply::Files {
                         files: s.files()?,
+                        threads: s.threads(),
                         demo: self.demo,
                     }),
+                    Request::CreateThread => s.create_thread(),
+                    Request::RenameThread {
+                        file,
+                        previous,
+                        title,
+                    } => s.rename_thread(file, &previous, &title),
                     Request::Create { file, source } => s.save(&file, None, &source),
                     Request::Sync {
                         file,
@@ -110,9 +117,7 @@ impl Server {
                         app_id,
                     } => s.state(&file, &base, state, app_id),
                     Request::Proposal { file, id } => {
-                        if file != fuzukue_v3::DIALOGUE {
-                            s.source(&file)?;
-                        }
+                        s.check_target(&file)?;
                         Ok(Reply::Proposal {
                             source: std::fs::read_to_string(s.proposal(&file, &id))?,
                         })

@@ -83,7 +83,7 @@ def client(address):
 
         def call(op, expect, *, file=FILE, **args):
             request = {"op": op, **args}
-            if op != "list":
+            if op not in ("list", "create_thread"):
                 request["file"] = file
             data = json.dumps(request, ensure_ascii=False).encode()
             sock.sendall(len(data).to_bytes(4, "big") + data)
@@ -99,7 +99,12 @@ def client(address):
 
 
 def check_files(root, a, b):
-    assert a("list", "files") == {"result": "files", "files": [], "demo": True}
+    assert a("list", "files") == {
+        "result": "files",
+        "files": [],
+        "demo": True,
+        "threads": [{"key": ":dialogue", "title": ""}],
+    }
     for name in (
         "../other.yu",
         "a/b.yu",
@@ -152,10 +157,10 @@ def check_images(a, b):
     b("image", "error", name="missing.png")
 
 
-def until_complete(client, turn_id):
+def until_complete(client, turn_id, file=FILE):
     deadline = time.monotonic() + 20
     while True:
-        snapshot = client("sync", "snapshot")
+        snapshot = client("sync", "snapshot", file=file)
         turn = snapshot["chat"][-1]
         assert turn["id"] == turn_id, turn
         if turn["phase"] not in ("planning", "running", "synthesizing"):
@@ -294,7 +299,7 @@ def check_session(address, root):
         rev, full, paths = read_page(a, base, "旧")
         assert paths and [-4, 42, 55, 240, 180, "図.png"] in full["pages"][0]
         # A drag trial belongs only to the current view on this connection.
-        placement = dict(base=base, page=0, panel=0, x=220, y=160)
+        placement = {"base": base, "page": 0, "panel": 0, "x": 220, "y": 160}
         b("place", "error", revision=rev, **placement)
         a("place", "error", revision=rev + 1, **placement)
         trial = a("place", "view", revision=rev, **placement)
@@ -347,6 +352,70 @@ def check_restart(client, latest):
     assert document["inputs"][copy] == document["source"]
 
 
+def check_threads(address):
+    with client(address) as a, client(address) as b:
+        original = a("list", "files")["threads"]
+        assert [t["key"] for t in original] == [":dialogue"]
+        mail = a("create_thread", "thread")["thread"]["key"]
+        plan = b("create_thread", "thread")["thread"]["key"]
+        assert mail != plan and mail.startswith(":dialogue:")
+        a("sync", "error", file=":dialogue:" + "0" * 32)
+        a("ask", "error", file=":dialogue:unknown", app=None, id="m", message="bad")
+        first = a("sync", "snapshot", file=mail)
+        assert first["inputs"] == {} and first["chat"] == [] and first["source"] == ""
+        a(
+            "ask",
+            "error",
+            file=mail,
+            app=APP,
+            id="m",
+            message="bad scope",
+            scope={"app_id": "studio", "known": first["known"], "selected": []},
+        )
+        a(
+            "ask",
+            "accepted",
+            file=mail,
+            app=APP,
+            id="m",
+            message="メールの下書き\n青木様\n打合せの日程\n候補日は火曜日です。",
+        )
+        b(
+            "ask",
+            "accepted",
+            file=plan,
+            app=APP,
+            id="m",
+            message="「旧」を「予定」に置換",
+        )
+        assert "未送信" in until_complete(b, "m", mail)["chat"][0]["reply"]
+        assert until_complete(a, "m", plan)["chat"][0]["phase"] == "proposed"
+        a("proposal", "error", file=mail, id="m")
+        assert b("proposal", "proposal", file=plan, id="m")["source"] == "予定 アプリ"
+        assert b("sync", "snapshot", file=":dialogue")["chat"] == []
+        threads = a("list", "files")["threads"]
+        assert threads[1]["title"] == "メールの下書き"
+        b(
+            "rename_thread",
+            "thread",
+            file=plan,
+            previous=threads[0]["title"],
+            title="予定",
+        )
+        a(
+            "rename_thread",
+            "error",
+            file=plan,
+            previous=threads[0]["title"],
+            title="別名",
+        )
+        a("rename_thread", "error", file=plan, previous="予定", title=" ")
+        b("rename_thread", "error", file=FILE, previous="", title="原稿")
+        a("save", "error", file=plan, base=first["known"]["source"], source="fake")
+        assert a("list", "files")["threads"][0]["title"] == "予定"
+        return mail, plan
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
@@ -360,12 +429,22 @@ def main():
         root.mkdir()
         with server(args.server, root, home) as address:
             latest = check_session(address, root)
+            mail, plan = check_threads(address)
         with server(args.server, root, home) as address, client(address) as after:
+            assert after("list", "files")["threads"][0] == {
+                "key": plan,
+                "title": "予定",
+            }
+            assert len(after("sync", "snapshot", file=mail)["chat"]) == 1
+            assert (
+                after("proposal", "proposal", file=plan, id="m")["source"]
+                == "予定 アプリ"
+            )
             check_restart(after, latest)
             check_exports(root, after)
             assert (root / FILE).read_bytes() == latest["source"].encode()
     print(
-        "v3 server: two clients, CAS, imports, canvas patches, PDF/TeX, demo chat and restart passed"
+        "v3 server: two clients, CAS, imports, canvas patches, PDF/TeX, concurrent threads, demo chat and restart passed"
     )
 
 

@@ -138,6 +138,8 @@ impl Vector {
 
 #[derive(Default)]
 pub(super) struct Canvas {
+    /// Snapped device pixels of the visible paper, when the host tracks them.
+    pub(super) width_px: Option<u32>,
     glyphs: HashMap<u32, Glyph>,
     shown: Option<(u64, usize)>,
     marks: Vec<Mark>,
@@ -145,6 +147,19 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
+    // Keep the glyph origin, baseline and actual em in paper coordinates.
+    // The provisional editor can then match a title or a run in a mixed row.
+    #[allow(dead_code)]
+    pub(super) fn text_metrics(&self) -> Vec<(f32, f32, f32)> {
+        self.marks
+            .iter()
+            .filter_map(|mark| match *mark {
+                Mark::Glyph(_, x, baseline, em, _) => Some((x, baseline, em)),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn map(&self) -> &Map {
         &self.map
     }
@@ -222,21 +237,19 @@ impl Canvas {
             })
             .collect();
         images.prepare(names).await?;
-        self.rasterize(book, images)
+        self.rasterize((book.width, book.height), images)
     }
 
-    fn rasterize(&self, book: &Book, images: &super::raster::Images) -> Result<Arc<RenderImage>> {
+    pub(super) fn rasterize(
+        &self,
+        (w, h): (f32, f32),
+        images: &super::raster::Images,
+    ) -> Result<Arc<RenderImage>> {
         ensure!(
-            book.width > 0.
-                && book.height > 0.
-                && book.width.is_finite()
-                && book.height.is_finite(),
+            w > 0. && h > 0. && w.is_finite() && h.is_finite(),
             "Invalid paper size"
         );
-        // Keep one page at a bounded resolution, independent of window resizing.
-        let scale = (1200. / book.width).min(1800. / book.height);
-        let width = (book.width * scale).round() as u32;
-        let height = (book.height * scale).round() as u32;
+        let (width, height, scale) = raster_size(w, h, self.width_px);
         let mut paper = Pixmap::new(width, height).context("Invalid paper size")?;
         paper.fill(Color::WHITE);
         let mut paint = Paint::default();
@@ -292,9 +305,36 @@ impl Canvas {
     }
 }
 
+fn raster_size(w: f32, h: f32, width_px: Option<u32>) -> (u32, u32, f32) {
+    // One physical pixel per texel up to 300% on the 900 logical pixel
+    // sheet. Keep the previous cap for clients without a measured viewport.
+    let (max_w, max_h) = match width_px {
+        Some(width) => (width.clamp(1, 2700) as f32, 3840.),
+        None => (1200., 1800.),
+    };
+    let scale = (max_w / w).min(max_h / h);
+    (
+        (w * scale).round() as u32,
+        (h * scale).round() as u32,
+        scale,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raster_tracks_the_device_width_without_unbounded_allocations() {
+        for width in [675, 900, 1125, 1350, 1800, 2700] {
+            let (w, h, _) = raster_size(595., 842., Some(width));
+            assert_eq!(w, width);
+            assert_eq!(h, (width as f32 * 842. / 595.).round() as u32);
+        }
+        assert_eq!(raster_size(595., 842., None).0, 1200);
+        assert_eq!(raster_size(720., 405., Some(u32::MAX)).0, 2700);
+        assert_eq!(raster_size(100., 1000., Some(2000)).1, 3840);
+    }
 
     #[test]
     fn vector_fill_and_source_only_patch_keep_the_previous_map_snapshot() {

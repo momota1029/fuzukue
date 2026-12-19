@@ -26,7 +26,7 @@ impl Server {
         let mut manuscript = String::new();
         let references = if let Some(scope) = scope {
             ensure!(
-                file != fuzukue_v3::DIALOGUE && scope.selected.len() <= 64,
+                !fuzukue_v3::is_dialogue(&file) && scope.selected.len() <= 64,
                 "資料を指定できません"
             );
             let (text, mut inputs) = store.layout(&file, &scope.known.source)?;
@@ -94,10 +94,7 @@ impl Server {
                 .lines()
                 .map_while(|line| line.strip_prefix("-- skill: "))
                 .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                );
+                .join("\n");
             Some(chat::References {
                 kind: scope.app_id,
                 notes,
@@ -105,9 +102,7 @@ impl Server {
                 skill,
             })
         } else {
-            if file != fuzukue_v3::DIALOGUE {
-                store.source(&file)?;
-            }
+            store.check_target(&file)?;
             None
         };
         ensure!(
@@ -123,7 +118,7 @@ impl Server {
             );
             return Ok(Reply::Accepted);
         }
-        ensure!(!doc.active(), "この原稿では別の依頼を処理中です");
+        ensure!(!doc.active(), "この対話では別の依頼を処理中です");
         let permit = self
             .jobs
             .clone()

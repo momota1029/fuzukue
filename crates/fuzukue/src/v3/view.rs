@@ -76,7 +76,91 @@ fn bar() -> Div {
         .border_b_1()
         .border_color(rgb(LINE))
 }
+/// Keep at least one surface visible. The two surfaces share an input,
+/// selection and undo history, even when only the paper is visible.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(super) enum Panes {
+    Paper,
+    Both,
+    Code,
+}
+
+impl Panes {
+    pub(super) fn paper(self) -> bool {
+        self != Self::Code
+    }
+
+    fn code(self) -> bool {
+        self != Self::Paper
+    }
+
+    fn toggle_code(self) -> Self {
+        match self {
+            Self::Paper => Self::Both,
+            Self::Code | Self::Both => Self::Paper,
+        }
+    }
+
+    fn toggle_paper(self) -> Self {
+        match self {
+            Self::Code => Self::Both,
+            Self::Paper | Self::Both => Self::Code,
+        }
+    }
+}
+
 impl Desk {
+    // The paper may not have a focused child yet. A field-local listener
+    // misses the first shortcut after launch or after returning from chat.
+    pub(super) fn bind_chat(w: &Window, cx: &mut Cx) {
+        use gpui_kit::component::WindowExt as _;
+        let window_id = w.window_handle().window_id();
+        let desk = cx.weak_entity();
+        let shortcut = cx.intercept_keystrokes(move |event, w, cx| {
+            let key = &event.keystroke;
+            let mods = key.modifiers;
+            if key.key != "l"
+                || !mods.control
+                || mods.alt
+                || mods.platform
+                || mods.shift
+                || w.window_handle().window_id() != window_id
+                || w.has_active_dialog(cx)
+                || w.has_marked_text(cx)
+            {
+                return;
+            }
+            let _ = desk.update(cx, |this, cx| {
+                if this.special()
+                    || this.file.is_empty()
+                    || this.rename.is_some()
+                    || this.paper.read(cx).composing()
+                {
+                    return;
+                }
+                this.chatting = true;
+                w.focus(&this.prompt.read(cx).focus_handle(cx), cx);
+                cx.stop_propagation();
+                cx.notify();
+            });
+        });
+        cx.on_release(move |_, _| drop(shortcut)).detach();
+    }
+
+    fn set_panes(&mut self, panes: Panes, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) {
+            return;
+        }
+        self.panes = panes;
+        if panes.code() {
+            self.paper.update(cx, |p, cx| p.focus_source(cx));
+            self.source.update(cx, |editor, cx| editor.focus(w, cx));
+        } else {
+            w.blur(cx);
+        }
+        cx.notify();
+    }
+
     fn rail(&self, cx: &Cx) -> AnyElement {
         let mut files = v_flex()
             .id("files")
@@ -85,7 +169,25 @@ impl Desk {
             .overflow_y_scroll()
             .px(px(10.))
             .gap_1();
-        for (i, file) in self.files.iter().enumerate() {
+        let global = is_dialogue(&self.file);
+        let entries: Vec<_> = if global {
+            self.threads
+                .iter()
+                .map(|t| {
+                    (
+                        &t.key,
+                        if t.title.is_empty() {
+                            "新しい対話"
+                        } else {
+                            t.title.as_str()
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            self.files.iter().map(|f| (f, f.as_str())).collect()
+        };
+        for (i, (file, title)) in entries.into_iter().enumerate() {
             let key = file.clone();
             let selected = self.file == *file;
             files = files.child(
@@ -102,8 +204,12 @@ impl Desk {
                     .text_color(rgb(if selected { GREEN } else { INK }))
                     .when(selected, |v| v.bg(rgb(0xddeee7)).font_semibold())
                     .when(!selected, |v| v.hover(|s| s.bg(rgb(0xe9efec))))
-                    .child(icon!("file-text"))
-                    .child(div().flex_1().min_w_0().truncate().child(file.clone()))
+                    .child(if global {
+                        icon!("message-square")
+                    } else {
+                        icon!("file-text")
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.switch(key.clone(), this.active, w, cx)
                     })),
@@ -118,7 +224,7 @@ impl Desk {
             .border_color(rgb(LINE))
             .child(
                 bar()
-                    .child(div().font_semibold().child(if self.file == DIALOGUE {
+                    .child(div().font_semibold().child(if is_dialogue(&self.file) {
                         "対話".to_string()
                     } else {
                         self.apps[self.active].name.clone()
@@ -126,14 +232,34 @@ impl Desk {
                     .child(div().flex_1())
                     .child(symbol(
                         "new",
-                        "文書・スライドを作成",
+                        if global {
+                            "新しい対話"
+                        } else {
+                            "文書・スライドを作成"
+                        },
                         icon!("plus"),
                         self.new_open,
                         cx,
-                        |s, _, _| s.new_open = !s.new_open,
+                        move |s, w, cx| {
+                            if global {
+                                if !w.has_marked_text(cx) {
+                                    s.schedule(sync::Operation::CreateThread, cx)
+                                }
+                            } else {
+                                s.new_open = !s.new_open
+                            }
+                        },
                     )),
             )
-            .child(label("ワークスペース").px_4().py_3())
+            .child(
+                label(if global {
+                    "スレッド"
+                } else {
+                    "ワークスペース"
+                })
+                .px_4()
+                .py_3(),
+            )
             .when(self.new_open, |d| {
                 d.child(
                     h_flex()
@@ -181,9 +307,9 @@ impl Desk {
                 "dialogue",
                 "対話",
                 icon!("message-square"),
-                self.file == DIALOGUE,
+                is_dialogue(&self.file),
                 cx,
-                |s, w, cx| s.switch(DIALOGUE.into(), 0, w, cx),
+                |s, w, cx| s.switch(s.last_thread.clone(), 0, w, cx),
             ));
         for (i, icon) in [
             icon!("file-pen-line"),
@@ -198,7 +324,7 @@ impl Desk {
                 &format!("tool-{i}"),
                 &self.apps[i].name,
                 icon,
-                self.file != DIALOGUE && self.active == i,
+                !is_dialogue(&self.file) && self.active == i,
                 cx,
                 move |s, w, cx| s.select_app(i, w, cx),
             ));
@@ -310,11 +436,11 @@ impl Desk {
             ("materials", "材料", icon!("folder")),
         ]
         .into_iter()
-        .filter(|(key, ..)| self.file != DIALOGUE || *key == "todo")
+        .filter(|(key, ..)| !is_dialogue(&self.file) || *key == "todo")
         .chain(self.frame.screen.iter().filter_map(|n| {
             if let Node::Inbox { id, title, .. } = n {
                 let pic = match id.as_str() {
-                    "chapters" => icon!("layout-list"),
+                    "chapters" | "policy" => icon!("layout-list"),
                     "inquiry" => icon!("v3-research"),
                     "passage" => icon!("v3-reading"),
                     "cards" | "evidence" => icon!("library"),
@@ -408,7 +534,7 @@ impl Desk {
             .child(content.unwrap_or_else(|| self.tasks(cx)))
             .when(
                 !self.special()
-                    && self.file != DIALOGUE
+                    && !is_dialogue(&self.file)
                     && !self.file.is_empty()
                     && matches!(self.active, 1..=3)
                     && self.sheet.0 <= self.sheet.1,
@@ -437,8 +563,30 @@ impl Desk {
             .child(tabs)
             .into_any_element()
     }
-    fn document(&self, _cx: &Cx) -> AnyElement {
-        let editing = self.split || !self.layout_error.is_empty();
+    fn document(&self, cx: &Cx) -> AnyElement {
+        let code = Editor::new(&self.source)
+            .w_full()
+            .h(relative(1.))
+            .bordered(false)
+            .aria_label("Yumark")
+            .readonly(!self.conflicts.is_empty() || self.known.source.is_empty());
+        let panes = h_flex().size_full().relative().min_w_0().min_h_0().child(
+            div()
+                .h_full()
+                .overflow_hidden()
+                .when(self.panes == Panes::Code, |d| d.w_full())
+                .when(self.panes == Panes::Both, |d| {
+                    d.w(relative(0.45)).min_w(px(240.))
+                })
+                // GPUI dispatches text input and composition through the mounted editor.
+                .when(!self.panes.code(), |d| {
+                    d.absolute().left_0().top_0().w(px(1.)).opacity(0.)
+                })
+                .child(code),
+        );
+        if !self.panes.paper() {
+            return panes.into_any_element();
+        }
         let mut canvas = v_flex()
             .id("paper")
             .flex_1()
@@ -446,6 +594,7 @@ impl Desk {
             .min_h_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(self.paper.read(cx).scroll_handle())
             .items_center()
             .bg(rgb(0xe9eeeb))
             .px(px(26.))
@@ -470,30 +619,7 @@ impl Desk {
                 .flex_none()
                 .child(self.paper.clone()),
         );
-        h_flex()
-            .size_full()
-            .relative()
-            .min_w_0()
-            .min_h_0()
-            .child(
-                div()
-                    .h_full()
-                    .overflow_hidden()
-                    .when(editing, |d| d.w(relative(0.45)).min_w(px(240.)))
-                    .when(!editing, |d| {
-                        d.absolute().left_0().top_0().w(px(1.)).opacity(0.)
-                    })
-                    .child(
-                        Editor::new(&self.source)
-                            .w_full()
-                            .h(relative(1.))
-                            .bordered(false)
-                            .aria_label("Yumark")
-                            .readonly(!self.conflicts.is_empty() || self.known.source.is_empty()),
-                    ),
-            )
-            .child(canvas)
-            .into_any_element()
+        panes.child(canvas).into_any_element()
     }
     fn approve(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(Review { source: draft, .. }) = &self.review else {
@@ -513,7 +639,6 @@ impl Desk {
             }
             self.review = None;
             self.chatting = false;
-            self.chat_open = false;
             self.source.update(cx, |s, cx| {
                 s.focus(w, cx);
                 s.replace_range_atomically(0..old.len(), &code, w, cx);
@@ -795,7 +920,7 @@ impl Desk {
             || !self.conflicts.is_empty()
     }
     fn dialogue(&self) -> bool {
-        self.file == DIALOGUE || self.chatting
+        is_dialogue(&self.file) || self.chatting
     }
     fn close_chat(&mut self, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) {
@@ -803,8 +928,7 @@ impl Desk {
         }
         w.blur(cx);
         self.chatting = false;
-        self.chat_open = false;
-        if self.file == DIALOGUE {
+        if is_dialogue(&self.file) {
             self.select_app(self.last_app, w, cx)
         }
         cx.notify()
@@ -820,6 +944,37 @@ impl Desk {
                 .into_any_element();
         }
         let dialogue = self.dialogue() && !self.special();
+        if dialogue && is_dialogue(&self.file) {
+            if let Some((previous, editor)) = &self.rename {
+                let title = editor.clone();
+                let original = previous.clone();
+                return bar()
+                    .child(
+                        div().flex_1().min_w_0().h(px(34.)).overflow_hidden().child(
+                            Editor::new(editor)
+                                .w_full()
+                                .h_full()
+                                .aria_label("スレッド名"),
+                        ),
+                    )
+                    .child(btn("save-title", "保存", true, cx, move |s, w, cx| {
+                        if !w.has_marked_text(cx) {
+                            s.schedule(
+                                sync::Operation::RenameThread {
+                                    previous: original.clone(),
+                                    title: text(&title, cx),
+                                },
+                                cx,
+                            )
+                        }
+                    }))
+                    .child(btn("cancel-title", "取消", false, cx, |s, w, cx| {
+                        s.rename = None;
+                        w.blur(cx)
+                    }))
+                    .into_any_element();
+            }
+        }
         let saving = if !self.conflicts.is_empty() {
             "選択待ち"
         } else if self.exporting {
@@ -832,8 +987,42 @@ impl Desk {
             ""
         };
         bar()
-            .when(dialogue, |d| d.child(icon!("message-square")).child("対話"))
-            .when(self.file != DIALOGUE, |d| {
+            .when(dialogue, |d| {
+                d.child(icon!("message-square"))
+                    .child(if is_dialogue(&self.file) {
+                        "対話"
+                    } else {
+                        "原稿の対話"
+                    })
+            })
+            .when(dialogue && is_dialogue(&self.file), |d| {
+                let Some(t) = self.threads.iter().find(|t| t.key == self.file) else {
+                    return d;
+                };
+                let title = t.title.clone();
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_semibold()
+                        .child(title.clone()),
+                )
+                .child(btn(
+                    "rename",
+                    "名前を変更",
+                    false,
+                    cx,
+                    move |s, w, cx| {
+                        if w.has_marked_text(cx) {
+                            return;
+                        }
+                        let editor = input(w, cx, &title);
+                        w.focus(&editor.read(cx).focus_handle(cx), cx);
+                        s.rename = Some((title.clone(), editor));
+                    },
+                ))
+            })
+            .when(!is_dialogue(&self.file), |d| {
                 d.child(
                     div()
                         .truncate()
@@ -846,14 +1035,14 @@ impl Desk {
             .child(div().flex_1())
             .when(dialogue, |d| {
                 d.child(label(if self.demo { "デモ" } else { "Codex" }))
-                    .when(self.file != DIALOGUE || !self.files.is_empty(), |d| {
+                    .when(!is_dialogue(&self.file) || !self.files.is_empty(), |d| {
                         d.child(btn("exit-chat", "原稿に戻る", true, cx, |s, w, cx| {
                             s.close_chat(w, cx)
                         }))
                     })
             })
             .when(!dialogue && !self.file.is_empty() && !self.special(), |d| {
-                d.when(self.pages > 1, |d| {
+                d.when(self.panes.paper() && self.pages > 1, |d| {
                     d.child(btn("prev", "‹", false, cx, |s, _, _| {
                         s.page = s.page.saturating_sub(1);
                         s.invalidate()
@@ -865,12 +1054,28 @@ impl Desk {
                     }))
                 })
                 .child(symbol(
-                    "source",
-                    "原稿のコード",
-                    icon!("v3-code"),
-                    self.split,
+                    "preview",
+                    if self.panes.paper() {
+                        "紙面を隠す"
+                    } else {
+                        "紙面を表示"
+                    },
+                    icon!("file-text"),
+                    self.panes.paper(),
                     cx,
-                    |s, _, _| s.split = !s.split,
+                    |s, w, cx| s.set_panes(s.panes.toggle_paper(), w, cx),
+                ))
+                .child(symbol(
+                    "source",
+                    if self.panes.code() {
+                        "コードを隠す"
+                    } else {
+                        "コードを表示"
+                    },
+                    icon!("v3-code"),
+                    self.panes.code(),
+                    cx,
+                    |s, w, cx| s.set_panes(s.panes.toggle_code(), w, cx),
                 ))
                 .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
                 .child(btn("pdf", "PDF", false, cx, |s, w, cx| {
@@ -882,12 +1087,7 @@ impl Desk {
             })
             .into_any_element()
     }
-    fn composer(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
-        let open = self.chat_open || self.dialogue();
-        use gpui_kit::base::motion::{Presence, Transition};
-        let reveal = Presence::new("v3-chat-presence", open)
-            .transition(Transition::new(Duration::from_millis(140)))
-            .sample(w, cx);
+    fn composer(&self, cx: &mut Cx) -> AnyElement {
         let mut d = v_flex()
             .id("composer")
             .absolute()
@@ -898,20 +1098,11 @@ impl Desk {
             .bg(rgb(PAPER))
             .border_t_1()
             .border_color(rgb(LINE))
-            .px_4()
-            .on_hover(cx.listener(|s, over: &bool, _, cx| {
-                s.chat_open = *over;
-                cx.notify()
-            }));
-        if reveal.should_render() || self.dialogue() {
-            let height = if self.dialogue() {
-                110.
-            } else {
-                BAR + (110. - BAR) * reveal.progress
-            };
+            .px_4();
+        if self.dialogue() {
             let count = self.materials.read(cx).count();
             d = d
-                .h(px(height))
+                .h(px(110.))
                 .overflow_hidden()
                 .pt_2()
                 .child(
@@ -944,6 +1135,37 @@ impl Desk {
                     h_flex()
                         .h(px(26.))
                         .gap_2()
+                        .when(!is_dialogue(&self.file), |d| {
+                            d.child(btn(
+                                "attach",
+                                "＋ 資料を開く",
+                                false,
+                                cx,
+                                |s, w, cx| {
+                                    s.inbox = "materials".into();
+                                    s.materials.update(cx, |m, cx| m.pick(w, cx))
+                                },
+                            ))
+                            .child(btn(
+                                "paste-material",
+                                "資料を貼り付け",
+                                false,
+                                cx,
+                                |s, w, cx| {
+                                    s.inbox = "materials".into();
+                                    s.materials.update(cx, |m, cx| m.paste(w, cx))
+                                },
+                            ))
+                            .when(self.active == 0, |d| {
+                                d.child(btn(
+                                    "policy",
+                                    "執筆方針",
+                                    self.inbox == "policy",
+                                    cx,
+                                    |s, _, _| s.inbox = "policy".into(),
+                                ))
+                            })
+                        })
                         .when(count > 0, |d| {
                             d.child(btn(
                                 "unpin",
@@ -958,6 +1180,7 @@ impl Desk {
                 );
         } else {
             d = d
+                .cursor_pointer()
                 .on_click(cx.listener(|s, _, w, cx| {
                     s.chatting = true;
                     w.focus(&s.prompt.read(cx).focus_handle(cx), cx);
@@ -969,8 +1192,13 @@ impl Desk {
                         .gap_3()
                         .text_color(rgb(MUTED))
                         .child(icon!("message-square"))
-                        .child("対話")
+                        .child(if self.prompt.read(cx).text() == "" {
+                            "この原稿について話す"
+                        } else {
+                            "下書きを続ける"
+                        })
                         .child(div().flex_1())
+                        .child(label("Ctrl + L"))
                         .child(icon!("chevron-up")),
                 );
         }
@@ -979,7 +1207,7 @@ impl Desk {
     fn title(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         use gpui_kit::{assets::IconName, MouseButton, WindowControlArea as Area};
         let drag = w.use_keyed_state("v3-title-drag", cx, |_, _| std::cell::Cell::new(false));
-        let title = if self.file == DIALOGUE {
+        let title = if is_dialogue(&self.file) {
             "対話".to_owned()
         } else {
             self.apps[self.active].name.clone()
@@ -1162,7 +1390,14 @@ impl Render for Desk {
             }
             panel.into_any_element()
         } else if self.dialogue() && !self.special() {
-            conversation::conversation(&self.chat, self.demo, Self::show_proposal, cx)
+            conversation::conversation(
+                &self.file,
+                &self.chat,
+                self.demo,
+                self.active == 0,
+                Self::show_proposal,
+                cx,
+            )
         } else {
             self.workspace(cx)
         };
@@ -1206,7 +1441,7 @@ impl Render for Desk {
                         .h(px(if self.dialogue() { 110. } else { BAR }))
                         .flex_none(),
                 )
-                .child(self.composer(w, cx))
+                .child(self.composer(cx))
             });
         v_flex()
             .id("v3-desk")
@@ -1216,7 +1451,13 @@ impl Render for Desk {
             .bg(rgb(PAPER))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
                 if ev.keystroke.key == "escape" && s.dialogue() && !s.special() {
-                    s.close_chat(w, cx)
+                    if s.rename.is_some() && !w.has_marked_text(cx) {
+                        s.rename = None;
+                        w.blur(cx);
+                        cx.notify();
+                    } else {
+                        s.close_chat(w, cx)
+                    }
                 }
             }))
             .child(self.title(w, cx))
@@ -1229,5 +1470,20 @@ impl Render for Desk {
                     .child(center)
                     .child(self.inbox(cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Panes::{Both, Code, Paper};
+
+    #[test]
+    fn toggling_either_surface_never_hides_both() {
+        assert_eq!(Code.toggle_paper(), Both);
+        assert_eq!(Paper.toggle_code(), Both);
+        assert_eq!(Both.toggle_paper(), Code);
+        assert_eq!(Both.toggle_code(), Paper);
+        assert_eq!(Paper.toggle_paper(), Code);
+        assert_eq!(Code.toggle_code(), Paper);
     }
 }

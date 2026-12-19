@@ -26,12 +26,12 @@ const RULE: u32 = 0xe1e8e5;
 // Keep a single selection across messages without borrowing the host Desk
 // while its render method is running. The identity survives chat polling.
 #[derive(IntoElement)]
-struct Transcript(Stateful<Div>);
+struct Transcript(Stateful<Div>, String);
 
 impl RenderOnce for Transcript {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scope = *window
-            .use_keyed_state("v3-history-selection", cx, |_, _| {
+            .use_keyed_state(format!("v3-history-selection-{}", self.1), cx, |_, _| {
                 TextSelectionScopeId::new()
             })
             .read(cx);
@@ -40,13 +40,15 @@ impl RenderOnce for Transcript {
 }
 
 pub fn conversation<T: 'static>(
+    key: &str,
     turns: &[Turn],
     demo: bool,
+    writing: bool,
     proposal: fn(&mut T, String, &mut Window, &mut Context<T>),
     cx: &mut Context<T>,
 ) -> AnyElement {
     let mut history = v_flex()
-        .id("v3-conversation")
+        .id(format!("v3-conversation-{key}"))
         .w_full()
         .flex_1()
         .min_w_0()
@@ -57,7 +59,7 @@ pub fn conversation<T: 'static>(
         .text_size(px(14.))
         .line_height(px(22.));
     if turns.is_empty() {
-        return history.child(empty(demo)).into_any_element();
+        return history.child(empty(key, demo, writing)).into_any_element();
     }
 
     for (index, turn) in turns.iter().rev().enumerate() {
@@ -141,14 +143,16 @@ pub fn conversation<T: 'static>(
         }
         history = history.child(entry);
     }
-    Transcript(history).into_any_element()
+    Transcript(history, key.to_owned()).into_any_element()
 }
 
-fn empty(demo: bool) -> Div {
-    let prompt = if demo {
-        "「読書記録アプリを作って」などと話しかけてみましょう。"
+fn empty(key: &str, demo: bool, writing: bool) -> Div {
+    let (title, prompt) = if fuzukue_v3::is_dialogue(key) {
+        ("新しい対話", "予定の整理、メールの下書き、雑談、アプリ作り。\n左上の ＋ から話題ごとにスレッドを分けられます。")
+    } else if writing {
+        ("原稿について話す", "論調の相談や資料を使った推敲、執筆アプリの改善、雑談も。\n繰り返し使う文体や用語は［執筆方針］に残せます。")
     } else {
-        "雑談からアプリの作成まで、\n下のチャットから始められます。"
+        ("原稿について話す", "開いている原稿や選んだ材料について相談できます。\n変更案は差分を確認してから反映できます。")
     };
     v_flex()
         .w_full()
@@ -173,11 +177,7 @@ fn empty(demo: bool) -> Div {
                         .text_color(rgb(GREEN)),
                 ),
         )
-        .child(div().font_semibold().child(if demo {
-            "デモの会話"
-        } else {
-            "会話を始める"
-        }))
+        .child(div().font_semibold().child(title))
         .child(
             div()
                 .text_size(px(13.))
@@ -185,6 +185,19 @@ fn empty(demo: bool) -> Div {
                 .whitespace_normal()
                 .child(prompt),
         )
+        .when(demo, |d| {
+            d.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(
+                if fuzukue_v3::is_dialogue(key) {
+                    "デモ例　予定を整理 ／ メールの下書き ／ 読書記録アプリを作って"
+                } else {
+                    if writing {
+                        "デモ例　執筆方針を確認 ／ 「旧表記」を「新表記」に置換"
+                    } else {
+                        "デモ例　「旧表記」を「新表記」に置換"
+                    }
+                },
+            ))
+        })
 }
 
 fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {

@@ -48,6 +48,52 @@ fn page(wrap: bool) -> Page {
 }
 
 #[test]
+fn insertion_uses_the_neighboring_glyph_not_the_row_height_or_body_em() {
+    let mut page = page(true);
+    for site in &mut page.sites[..3] {
+        site.bottom = 0.29; // A tall title line with 19 points of ascent + descent.
+    }
+    let edit = "A和B!C";
+    page.area.as_mut().unwrap().glyphs = vec![(10., 24., 16.)];
+    let result = project(&page, edit.into(), edit.find('B').unwrap(), None).unwrap();
+    let (rect, em, baseline) = result
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Text {
+                rect,
+                em,
+                baseline,
+                text,
+            } if text == "和" => Some((*rect, *em, *baseline)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(em, 0.16);
+    assert_eq!(baseline, Some(0.14));
+    assert!((rect.bottom - rect.top - 0.19).abs() < 0.0001);
+    assert!((rect.right - rect.left - em).abs() < 0.0001);
+}
+
+#[test]
+fn latin_letters_get_their_own_advances_before_the_compositor_returns() {
+    let page = page(true);
+    let mut widths = [0.57; 128];
+    widths[b'W' as usize] = 0.93;
+    widths[b'i' as usize] = 0.25;
+    let edit = "AWiB!C";
+    let result = project_measured(&page, edit.into(), 3, None, &widths).unwrap();
+    for (letter, expected) in [("W", 0.093), ("i", 0.025)] {
+        let site = result
+            .sites
+            .iter()
+            .find(|s| &edit[s.range.clone()] == letter)
+            .unwrap();
+        assert!((site.right - site.left - expected).abs() < 0.0001);
+    }
+}
+
+#[test]
 fn fixed_picture_retains_its_pixels_and_source_when_the_next_paragraph_moves() {
     let page = page(true);
     let edited = "AあいうえおB!C";

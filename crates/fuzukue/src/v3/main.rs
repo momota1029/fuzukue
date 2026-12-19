@@ -30,6 +30,7 @@ mod test_app;
 mod conversation;
 mod engine;
 mod export;
+mod file_dialog;
 mod merge;
 mod paper;
 mod picture;
@@ -38,7 +39,9 @@ mod sync;
 mod view;
 use anyhow::{bail, Context as _, Result};
 use engine::{AppEngine, Frame, Node, Renderer};
-use fuzukue_v3::{stamp, wire::Endpoint, Files, Known, Reply, Request, Turn, DIALOGUE};
+use fuzukue_v3::{
+    is_dialogue, stamp, wire::Endpoint, Files, Known, Reply, Request, Thread, Turn, DIALOGUE,
+};
 use gpui_kit::{
     component::{
         input::{EditorState, InputEvent},
@@ -203,6 +206,9 @@ struct Desk {
     active: usize,
     apps_open: bool,
     files: Vec<String>,
+    threads: Vec<Thread>,
+    last_thread: String,
+    rename: Option<(String, Input)>,
     file: String,
     known: Known,
     base: String,
@@ -230,8 +236,7 @@ struct Desk {
     pages: usize,
     sheet: (f32, f32),
     remote: bool,
-    split: bool,
-    chat_open: bool,
+    panes: view::Panes,
     chatting: bool,
     settings: bool,
     materials: Entity<materials::Materials>,
@@ -276,10 +281,11 @@ fn replace(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
 }
 impl Desk {
     fn new(config: Settings, w: &mut Window, cx: &mut Cx) -> Self {
+        Self::bind_chat(w, cx);
         let source = input(w, cx, "");
         let prompt = cx.new(|cx| chat_input::new(4, w, cx));
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
-        let paper = cx.new(|cx| paper::Paper::new(source.clone(), cx));
+        let paper = cx.new(|cx| paper::Paper::new(source.clone(), w, cx));
         let mut apps = vec![Application::builtin()];
         for (key, name, source) in [
             ("reading", "読解", include_str!("apps/reading.yu")),
@@ -318,7 +324,11 @@ impl Desk {
         .detach();
         cx.subscribe_in(&paper, w, |this, _, event: &paper::Action, w, cx| {
             match event.clone() {
-                paper::Action::OpenSource => this.split = true,
+                paper::Action::OpenSource => this.panes = view::Panes::Both,
+                paper::Action::SwitchPage(i) => {
+                    this.page = i;
+                    this.invalidate()
+                }
                 paper::Action::Drop { path, x, y, at } => this.drop_image(path, (x, y), at, w, cx),
             }
             cx.notify();
@@ -406,6 +416,9 @@ impl Desk {
             active,
             apps_open: false,
             files: vec![],
+            threads: vec![],
+            last_thread: DIALOGUE.to_owned(),
+            rename: None,
             known: Default::default(),
             base: String::new(),
             market: None,
@@ -430,8 +443,7 @@ impl Desk {
             page: 0,
             pages: 0,
             sheet: (0., 0.),
-            split: false,
-            chat_open: false,
+            panes: view::Panes::Paper,
             chatting: false,
             settings: false,
             materials,
@@ -508,7 +520,6 @@ impl Desk {
         }
         if self.file == file && self.active == app {
             self.chatting = false;
-            self.chat_open = false;
             self.apps_open = false;
             self.review = None;
             self.market = None;
@@ -522,7 +533,7 @@ impl Desk {
         self.prompt.update(cx, |e, cx| {
             e.set_value(self.drafts.get(&file).cloned().unwrap_or_default(), w, cx)
         });
-        if self.file != DIALOGUE && !self.file.is_empty() {
+        if !is_dialogue(&self.file) && !self.file.is_empty() {
             self.last_file = self.file.clone();
             self.last_app = self.active;
         }
@@ -533,9 +544,11 @@ impl Desk {
         self.market = None;
         w.blur(cx);
         self.active = app;
+        self.rename = None;
+        if is_dialogue(&file) {
+            self.last_thread = file.clone();
+        }
         self.file = file;
-        self.chat_open = false;
-        self.split = false;
         self.status.clear();
         self.apps_open = false;
         self.new_open = false;
@@ -568,7 +581,7 @@ impl Desk {
         cx.notify();
     }
     fn select_app(&mut self, app: usize, w: &mut Window, cx: &mut Cx) {
-        let file = if self.file != DIALOGUE {
+        let file = if !is_dialogue(&self.file) {
             self.file.clone()
         } else if self.files.contains(&self.last_file) {
             self.last_file.clone()
@@ -707,7 +720,7 @@ impl Desk {
             self.schedule(
                 sync::Operation::Ask {
                     message,
-                    app: Some(if self.file == DIALOGUE {
+                    app: Some(if is_dialogue(&self.file) {
                         include_str!("studio.yu").into()
                     } else {
                         self.apps[self.active].source.clone()

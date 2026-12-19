@@ -86,7 +86,12 @@ def main():
             raise AssertionError("Existing identity directory accepted")
         with listen(args.server.resolve(), work, pair / "server") as address:
             reply = list_files(address, pair / "client", True)
-            if reply != {"result": "files", "files": ["main.yu"], "demo": True}:
+            if reply != {
+                "result": "files",
+                "files": ["main.yu"],
+                "demo": True,
+                "threads": [{"key": ":dialogue", "title": ""}],
+            }:
                 raise AssertionError(reply)
             assert list_files(address, pair / "client-2", True) == reply
             assert (pair / "client" / "key.pem").read_bytes() != (

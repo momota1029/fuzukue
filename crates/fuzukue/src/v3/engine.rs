@@ -88,12 +88,13 @@ impl AppEngine {
 pub struct Renderer {
     transport: Remote,
     composer: Composer,
-    canvas: paper::Canvas,
+    pub canvas: paper::Canvas,
     images: HashMap<String, Vec<u8>>,
     last: Option<(String, bool)>,
     source_key: String,
 }
 pub struct Draw {
+    pub width_px: Option<u32>,
     pub file: String,
     pub source: String,
     pub inputs: Files,
@@ -118,6 +119,7 @@ impl Renderer {
             self.canvas = Default::default();
             self.images.clear();
         }
+        self.canvas.set_width(r.width_px);
         let previous = self.canvas.base(r.page);
         let view = if r.remote {
             let Reply::View(view) = self.transport.call(Request::View {

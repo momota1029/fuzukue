@@ -77,6 +77,42 @@ def exercise(api, directory):
     before = (directory / "papers" / PAPER).read_text()
     time.sleep(5)
     shot("desk")
+    move(530, 840)
+    shot("hover")
+    sp.run(
+        [
+            "compare",
+            "-metric",
+            "AE",
+            str(OUT / "desk.png"),
+            str(OUT / "hover.png"),
+            "null:",
+        ],
+        stderr=sp.PIPE,
+        check=True,
+    )
+    # Ctrl+L must work even before a paper or code editor has focus.
+    key("Control_L", "l", delay=0.8)
+    shot("shortcut")
+    key("Escape", delay=0.7)
+    # Shut off only the paper. The source in the remaining pane must still
+    # save, and switching back to two panes must preserve the undo history.
+    click(870, 64)
+    time.sleep(1.2)
+    shot("code-only")
+    click(398, 265)
+    key("Control_L", "a")
+    updated = before.replace("成田てみ", "筆者")
+    paste(updated)
+    wait(lambda: current()["source"] == updated, "source-only save")
+    click(870, 64)
+    time.sleep(1.3)
+    shot("both")
+    key("Control_L", "z")
+    wait(lambda: current()["source"] == before, "shared undo across panes")
+    time.sleep(0.7)
+    click(912, 63)
+    time.sleep(0.85)
     # Two clients edit one paper, before the local typing debounce fires.
     click(912, 63)
     time.sleep(0.6)
@@ -108,7 +144,20 @@ def exercise(api, directory):
     api("save", "saved", file=PAPER, base=current()["known"]["source"], source=before)
     time.sleep(2)
     click(912, 63)
-    time.sleep(0.5)
+    time.sleep(0.7)
+    # Two visible rows of the same paragraph share one line in the source.
+    click(489, 685)
+    key("Down")
+    paste("仮組")
+    wait(lambda: "仮組" in current()["source"], "move to next visual row")
+    written = current()["source"]
+    assert "記録" in written and written.index("記録") < written.index(
+        "仮組"
+    ) < written.index("十回目の厚さ"), written
+    shot("down")
+    key("Control_L", "z")
+    wait(lambda: current()["source"] == before, "undo after visual movement")
+    time.sleep(0.6)
     click(515, 446)
     paste("実験")
     wait(lambda: "実験" in current()["source"], "paper typing")
@@ -127,11 +176,53 @@ def exercise(api, directory):
         "notebook",
     )
     shot("notebook")
+    # Save to the disposable client home, then cancel an overwrite.
+    export = directory / "確認用.pdf"
+    click(964, 63)
+    time.sleep(0.8)
+    shot("save-dialog")
+    key("Control_L", "a")
+    paste(str(export.with_suffix("")))
+    key("Return")
+    wait(export.exists, "save via the GPUI chooser")
+    assert export.read_bytes().startswith(b"%PDF-")
+    time.sleep(0.8)
+    export.write_bytes(b"keep")
+    click(964, 63)
+    time.sleep(0.8)
+    key("Control_L", "a")
+    paste(str(export))
+    key("Return", delay=0.8)
+    shot("overwrite")
+    key("Escape", delay=0.85)
+    assert export.read_bytes() == b"keep"
+    click(1033, 103)
     # Focus expands the editor column into a chat. No mode selection.
     click(1082, 840)
     move(530, 840)
     time.sleep(0.4)
-    click(421, 788)
+    click(421, 838)
+    shot("writing")
+    material = directory / "資料.txt"
+    material.write_text("端末から読んだ文章。")
+    click(287, 851)
+    time.sleep(0.85)
+    shot("open-dialog")
+    key("Control_L", "a")
+    paste(str(material))
+    key("Return", delay=0.9)
+    shot("opened")
+    assert not current()["chat"]
+    click(1137, 703)
+    sp.run(["xsel", "-ib"], input="資料の抜粋".encode(), check=True)
+    click(389, 852)
+    shot("clip")
+    assert current()["chat"] == []
+    click(1137, 703)
+    click(510, 852)
+    time.sleep(0.55)
+    shot("policy")
+    click(399, 786)
     paste("「校正待ち」を「確認待ち」に置換")
     shot("prompt")
     click(1001, 800)
@@ -183,6 +274,39 @@ def exercise(api, directory):
     wait(lambda: any(t["phase"] == "proposed" for t in dialogue()), "global proposal")
     time.sleep(1.1)
     shot("dialogue")
+    click(193, 67)
+    wait(lambda: len(api("list", "files")["threads"]) == 2, "new thread")
+    time.sleep(1.0)
+    thread = api("list", "files")["threads"][0]["key"]
+
+    def turns():
+        return api("sync", "snapshot", file=thread)["chat"]
+
+    click(423, 792)
+    paste("予定を整理\n15:00 面談\n9:00 読書")
+    key("Control_L", "Return")
+    wait(lambda: turns() and turns()[0]["phase"] == "done", "schedule thread")
+    reply = turns()[0]["reply"]
+    assert reply.index("9:00") < reply.index("15:00"), reply
+    time.sleep(1.1)
+    shot("threads")
+    click(415, 790)
+    paste("未送信の下書き")
+    click(106, 193)
+    time.sleep(1.15)
+    shot("other")
+    click(106, 149)
+    time.sleep(1.15)
+    shot("draft")
+    click(430, 63)
+    time.sleep(0.6)
+    key("Control_L", "a")
+    paste("予定の相談")
+    click(962, 64)
+    wait(lambda: api("list", "files")["threads"][0]["title"] == "予定の相談", "rename")
+    time.sleep(0.7)
+    shot("renamed")
+    assert len(dialogue()) == 2 and len(turns()) == 1
     wait(
         lambda: len(list((directory / "local/peers").glob("*/memory/*.json"))) >= 2,
         "conversation replica",
@@ -299,6 +423,17 @@ with tempfile.TemporaryDirectory() as tmp:
         helpers["server"](os.environ["V3SERVER"], root, d / "home") as addr,
         helpers["client"](addr) as api,
     ):
+        # Do not show the user's home folder or personal files in screenshots.
+        home = d / "client"
+        docs = home / "Documents"
+        (home / ".config").mkdir(parents=True)
+        (home / ".config/user-dirs.dirs").write_text(
+            'XDG_DOCUMENTS_DIR="$HOME/Documents"\n'
+        )
+        (docs / "参考資料").mkdir(parents=True)
+        (docs / "章ごとの原稿").mkdir()
+        (docs / "読書メモ.txt").write_text("資料の覚え書き。")
+        (docs / "参考文献.bib").write_text("")
         client = sp.Popen(
             [
                 os.environ["V3CLIENT"],
@@ -308,7 +443,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 d / "local",
                 "--file",
                 PAPER,
-            ]
+            ],
+            env={
+                **os.environ,
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+            },
         )
         try:
             exercise(api, d)

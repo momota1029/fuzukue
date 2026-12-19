@@ -112,6 +112,21 @@ impl Page {
 }
 
 impl Canvas {
+    pub fn width_px(&self) -> Option<u32> {
+        self.state.width_px
+    }
+
+    pub fn set_width(&mut self, width: Option<u32>) {
+        self.state.width_px = width;
+    }
+
+    /// Repaint the accepted display list, preserving its patch base and map.
+    /// Resizing or moving between monitors does not need a typesetter request.
+    pub fn resize(&mut self, width: u32, sheet: (f32, f32)) -> Result<Arc<RenderImage>> {
+        self.set_width(Some(width));
+        self.state.rasterize(sheet, &self.images)
+    }
+
     pub fn base(&self, page: usize) -> Option<u64> {
         self.state.base(page)
     }
@@ -138,7 +153,9 @@ impl Canvas {
                     .is_some_and(|p| (p.page, p.x, p.y) == (ticket.page, ticket.x, ticket.y)),
             "invalid slide placement"
         );
-        canvas::Canvas::default()
+        let mut preview = canvas::Canvas::default();
+        preview.width_px = self.width_px();
+        preview
             .draw_with_images(
                 ticket.revision,
                 ticket.page,
@@ -162,7 +179,7 @@ impl Canvas {
         frame: serde_json::Value,
         images: &HashMap<String, Vec<u8>>,
     ) -> Result<Page> {
-        let book: canvas::Book = serde_json::from_str(info)?;
+        let mut book: canvas::Book = serde_json::from_str(info)?;
         ensure!(page < book.count, "Invalid paper page index");
         book.slides.validate(book.count)?;
         self.images.update(images);
@@ -176,6 +193,9 @@ impl Canvas {
                 &mut self.images,
             )
             .await?;
+        if let Some(area) = &mut book.area {
+            area.glyphs = self.state.text_metrics();
+        }
         Ok(Page {
             image,
             sites: self.state.map().for_source(name, source),
@@ -236,6 +256,11 @@ mod tests {
         let before = smol::block_on(canvas.draw(1, 0, "main.yu", "", info, frame(false), &images))?;
         assert!(red(&before, 10usize) >= 250);
         assert_eq!(red(&before, 30), 255);
+        let scaled = canvas.resize(1800, (before.width_pt, before.height_pt))?;
+        assert_eq!(scaled.size(0).width.0, 1800);
+        assert_eq!(scaled.size(0).height.0, 45);
+        assert_eq!(scaled.as_bytes(0).unwrap()[(1800 * 15 + 45) * 4 + 2], 255);
+        canvas.resize(1200, (before.width_pt, before.height_pt))?;
         assert_eq!(canvas.base(0), Some(1));
         images.insert("赤.png".to_owned(), image(12, image::ImageFormat::Png)?);
         let after = smol::block_on(canvas.draw(2, 0, "main.yu", "", info, frame(true), &images))?;

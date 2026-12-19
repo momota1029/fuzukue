@@ -34,6 +34,7 @@ fn label(file: Option<&str>) -> String {
     match file {
         None => "メモ".into(),
         Some("") => "会話".into(),
+        Some(name) if fuzukue_v3::is_dialogue(name) => "対話".into(),
         Some(name) => format!("会話　{name}"),
     }
 }

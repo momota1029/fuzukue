@@ -207,7 +207,7 @@ def check(call, root, until_complete, file):
     assert blank["inputs"] == {} and blank["source"] == "" and blank["chat"] == []
     global_call("ask", "error", id="wrong", app=APP, scope=scope, message="edit app")
     global_call("ask", "accepted", id="app", app=APP, message="edit app")
-    [other] = until_complete(global_call, "app")["chat"]
+    [other] = until_complete(call, "app", DIALOGUE)["chat"]
     assert other["phase"] == "proposed" and not other["document_edit"], other
     assert other["base"] == stamp(APP) and other["manuscript"] == ""
     assert global_call("proposal", "proposal", id="app")["source"] == APP + "proposal\n"

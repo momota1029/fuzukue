@@ -12,6 +12,9 @@ from threading import Timer
 APPS = Path(__file__).resolve().parents[1] / "crates/fuzukue/src/v3/apps"
 
 
+STUDIO = (APPS.parent / "studio.yu").read_text(encoding="utf-8")
+
+
 def nodes(screen):
     for node in screen:
         yield node
@@ -28,7 +31,12 @@ class Desk:
         assert workspace["children"] == [
             {"kind": "editor", "id": "manuscript", "value": ""}
         ]
-        assert len(inboxes) == 3 and all(n["kind"] == "inbox" for n in inboxes)
+        expected = ["notes", "policy"] if source == STUDIO else None
+        if expected:
+            assert [n["id"] for n in inboxes] == expected
+        else:
+            assert len(inboxes) == 3
+        assert all(n["kind"] == "inbox" for n in inboxes)
 
     def send(self, op, **args):
         message = json.dumps({"op": op, **args}, ensure_ascii=False)
@@ -212,6 +220,24 @@ def main():
         "binary", nargs="?", default=os.environ.get("FUZUKUE_YUMARK_APP", "yumark-app")
     )
     args = parser.parse_args()
+    with open_app(args.binary, STUDIO, ["見直し", "1"]) as app:
+        app.click("add")
+        assert app.state == ["見直し", "2"]
+        app.edit("audience", "高校生向けの講義")
+        app.edit("tone", "親しみやすい常体")
+        app.edit("terms", "数値は半角")
+        policy = app.state
+    with open_app(args.binary, STUDIO, policy) as app:
+        assert app.value("tone") == "親しみやすい常体"
+        app.click("remove")
+        assert app.state == [
+            "見直し",
+            "1",
+            "高校生向けの講義",
+            "親しみやすい常体",
+            "数値は半角",
+        ]
+    print("studio: earlier notes, manuscript policy and restart passed")
     for scenario in (reading, book, research):
         name = scenario.__name__
         source = (APPS / f"{name}.yu").read_text(encoding="utf-8")

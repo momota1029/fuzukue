@@ -1,3 +1,9 @@
+-- skill: 著者と原稿の相談に乗る。雑談や方針の相談は会話で答え、執筆や推敲を依頼されたときに原稿の変更案を作る。
+-- skill: 作業状態は順に、メモ、校正待ちの件数、想定読者と目的、論調と文体、用語と表記。末尾の3項目は空なら省略。
+-- skill: 執筆時に notes の方針と前後の文体を確かめ、今回の明示的な指示を優先する。式・ラベル・参照関係を保つ。
+-- skill: 資料を使うときは選択された範囲を読み、資料の記述と著者の考察を区別し、確認できた出典と位置を示す。
+-- skill: 執筆アプリの改善を頼まれたときは app.yu の変更案を作る。既存の保存状態と入力欄を引き継げるようにする。
+
 -- ノートのメモを編集する。
 struct note derives mcp::Input:
     -- 改行を含むメモの全文。
@@ -11,34 +17,53 @@ struct adjustment derives mcp::Input:
 act notes:
     our edit: str -> ()
     our adjust: int -> ()
+    our audience: str -> ()
+    our tone: str -> ()
+    our terms: str -> ()
 
 my edit_memo(input: note) = notes::edit input.text
 my adjust_checks(input: adjustment) =
     if input.delta == 1 or input.delta == (-1): notes::adjust input.delta
     else: builtin::abort "校正待ちの件数は 1 件ずつ変更してください"
 
+my set_audience(input: note) = notes::audience input.text
+my set_tone(input: note) = notes::tone input.text
+my set_terms(input: note) = notes::terms input.text
+
 my tools() =
     mcp::tool "edit_memo" edit_memo
     mcp::tool "adjust_checks" adjust_checks
+    mcp::tool "set_audience" set_audience
+    mcp::tool "set_tone" set_tone
+    mcp::tool "set_terms" set_terms
 
-my notebook(request: [_] _, memo: str, count: int) = catch request:
-    notes::edit text, k -> notebook(k(), text, count)
+my notebook(request: [_] _, memo: str, count: int, audience: str, tone: str, terms: str) = catch request:
+    notes::edit text, k -> notebook(k(), text, count, audience, tone, terms)
     notes::adjust delta, k ->
         if count + delta < 0: builtin::abort "校正待ちの項目はありません"
-        else: notebook(k(), memo, count + delta)
-    _ -> {memo:memo, count:count}
+        else: notebook(k(), memo, count + delta, audience, tone, terms)
+    notes::audience text, k -> notebook(k(), memo, count, text, tone, terms)
+    notes::tone text, k -> notebook(k(), memo, count, audience, text, terms)
+    notes::terms text, k -> notebook(k(), memo, count, audience, tone, text)
+    _ -> {memo:memo, count:count, audience:audience, tone:tone, terms:terms}
 
-my previous = case mcp::state():
-    [] -> {memo:"", count:0}
-    [memo, n] ->
-        my count = mcp::integer n
-        if count < 0: builtin::abort "校正待ちの件数が不正です"
-        else: ({memo:memo, count:count})
+my load memo n audience tone terms =
+    my count = mcp::integer n
+    if count < 0: builtin::abort "校正待ちの件数が不正です"
+    else: notebook(tools(), memo, count, audience, tone, terms)
+
+my model = case mcp::state():
+    [] -> load "" "0" "" "" ""
+    [memo, n] -> load memo n "" "" ""
+    [memo, n, audience, tone, terms] -> load memo n audience tone terms
     _ -> builtin::abort "ノートの保存形式が異なります"
 
-my model = notebook(tools(), previous.memo, previous.count)
+my saved =
+    my original = [model.memo, model.count.show]
+    if model.audience == "" and model.tone == "" and model.terms == "": original
+    else: original + [model.audience, model.tone, model.terms]
 
-show_app [model.memo, model.count.show]: \f -> f.render manuscript::get()
+show_app saved: \f -> f.render manuscript::get()
 
 ...
 
@@ -56,4 +81,15 @@ show_app [model.memo, model.count.show]: \f -> f.render manuscript::get()
 
 \button("remove", "adjust_checks", adjustment {delta: (-1),})[1 件減らす]
 }
+}
+
+\inbox("policy")[執筆方針]{
+# 想定読者と目的
+\editor("audience", model.audience, "set_audience")
+
+# 論調と文体
+\editor("tone", model.tone, "set_tone")
+
+# 用語と表記
+\editor("terms", model.terms, "set_terms")
 }

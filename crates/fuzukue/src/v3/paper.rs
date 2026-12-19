@@ -12,6 +12,8 @@ mod layout {
 
     #[path = "../../../v3/paper/engine.rs"]
     mod engine;
+    #[path = "../../../v3/paper/navigation.rs"]
+    mod navigation;
     #[path = "../../../v3/paper/placement.rs"]
     mod placement;
     #[path = "../../../v3/paper/raster.rs"]

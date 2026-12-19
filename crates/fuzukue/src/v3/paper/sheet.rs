@@ -3,20 +3,25 @@ use super::{
     engine::Page,
     ink,
     mapping::{hit, Kind, Site},
+    navigation::{self, Motion, Turn},
     placement::{self, Drag, Placement},
     reflow,
 };
 use gpui_kit::{
-    base::ElementExt as _,
+    base::{input::RopeExt as _, ElementExt as _},
     canvas,
     component::input::{EditorState, InputEvent},
     div, img,
     prelude::*,
-    px, relative, rgb, rgba, App, Bounds, Context, Entity, EventEmitter, ExternalPaths,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    RenderImage, Subscription, Window,
+    px, relative, rgb, rgba, App, Bounds, Context, Entity, EntityInputHandler, EventEmitter,
+    ExternalPaths, Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, Pixels, Point, RenderImage, Subscription, Window,
 };
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+
+#[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
+#[path = "ime_tests.rs"]
+mod ime_tests;
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -29,17 +34,24 @@ pub enum Action {
     },
     /// The text editor already has the corresponding command selected.
     OpenSource,
+    /// A visual arrow crossed the edge of this manuscript page.
+    SwitchPage(usize),
 }
 
 pub struct Paper {
+    measured: Rc<Cell<Option<(u32, std::time::Instant)>>>,
     input: Entity<EditorState>,
     page: Option<Page>,
     generation: u64,
     local: Option<reflow::Projection>,
+    marked: Option<Range<usize>>,
+    advances: std::cell::OnceCell<[f32; 128]>,
     drag: Option<Drag>,
     cancel_keys: Option<Subscription>,
     // At a line break, the same byte can denote either visual edge.
     clicked: Option<(usize, usize)>,
+    motion: Motion,
+    scroll: gpui_kit::ScrollHandle,
 }
 
 impl EventEmitter<Action> for Paper {}
@@ -54,25 +66,58 @@ fn fraction(pos: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
 }
 
 impl Paper {
-    pub fn new(input: Entity<EditorState>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.clicked = None;
-                if this
-                    .drag
-                    .as_ref()
-                    .and_then(|d| d.committed.as_deref())
-                    .is_some_and(|s| input.read(cx).text() == s)
-                {
-                    cx.notify();
+    pub fn new(input: Entity<EditorState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let owner = cx.weak_entity();
+        let vertical = cx.intercept_keystrokes(move |event, w, cx| {
+            let key = &event.keystroke;
+            let mods = key.modifiers;
+            let _ = owner.update(cx, |this, cx| {
+                if !this.motion.active || !this.input.read(cx).focus_handle(cx).is_focused(w) {
                     return;
                 }
-                this.discard_drag(None, cx);
-                let state = input.read(cx);
-                this.local = this.page.as_ref().and_then(|p| {
-                    reflow::project(p, state.text().to_string(), state.cursor(), None)
-                });
+                if mods.control
+                    || mods.platform
+                    || mods.alt
+                    || !matches!(key.key.as_str(), "up" | "down")
+                {
+                    this.cancel_turn(cx);
+                    this.motion.reset();
+                    this.clicked = None;
+                    return;
+                }
+                if this.drag.is_none()
+                    && !this.composing()
+                    && !w.has_marked_text(cx)
+                    && this
+                        .vertical(key.key == "down", mods.shift, w, cx)
+                        .is_some()
+                {
+                    cx.stop_propagation();
+                }
+            });
+        });
+        cx.on_release(move |_, _| drop(vertical)).detach();
+        // The editor notifies on each IME update but emits Change only on
+        // commit. Read the existing rope: no second edit or undo transaction.
+        cx.observe_in(&input, window, |this, input, window, cx| {
+            let marked = input.update(cx, |editor, cx| {
+                let range = editor.marked_text_range(window, cx)?;
+                let text = editor.text();
+                Some(
+                    text.offset_utf16_to_offset(range.start)
+                        ..text.offset_utf16_to_offset(range.end),
+                )
+            });
+            if marked.is_some() || this.marked.is_some() {
+                this.marked = marked;
+                this.project_input(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.project_input(cx);
                 cx.notify();
             }
         })
@@ -85,13 +130,84 @@ impl Paper {
         })
         .detach();
         Self {
+            measured: Rc::default(),
             input,
             page: None,
             generation: 0,
             local: None,
+            marked: None,
+            advances: Default::default(),
             drag: None,
             cancel_keys: None,
             clicked: None,
+            motion: Motion::default(),
+            scroll: gpui_kit::ScrollHandle::new(),
+        }
+    }
+
+    pub fn focus_source(&mut self, cx: &mut Context<Self>) {
+        self.cancel_turn(cx);
+        self.motion = Motion::default();
+        self.clicked = None;
+        cx.notify();
+    }
+
+    pub fn composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    fn project_input(&mut self, cx: &mut Context<Self>) {
+        self.cancel_turn(cx);
+        self.clicked = None;
+        self.motion.reset();
+        if self
+            .drag
+            .as_ref()
+            .and_then(|d| d.committed.as_deref())
+            .is_some_and(|s| self.input.read(cx).text() == s)
+        {
+            return;
+        }
+        self.discard_drag(None, cx);
+        let state = self.input.read(cx);
+        if self
+            .local
+            .as_ref()
+            .is_some_and(|local| state.text() == local.source.as_str())
+        {
+            return;
+        }
+        self.local = self.page.as_ref().and_then(|page| {
+            if state.text() == &*page.source {
+                return None;
+            }
+            let widths = self.advances.get_or_init(|| ink::ascii_advances(cx));
+            reflow::project_measured(page, state.text().to_string(), state.cursor(), None, widths)
+        });
+    }
+
+    pub fn width_px(&self) -> Option<u32> {
+        self.measured.get().map(|(width, _)| width)
+    }
+
+    pub fn resize_target(&self) -> Option<u32> {
+        let (width, changed) = self.measured.get()?;
+        // Don't build a fresh texture for every pixel of live resizing.
+        (self.page.is_some()
+            && self.drag.is_none()
+            && changed.elapsed() >= std::time::Duration::from_millis(90))
+        .then_some(width)
+    }
+
+    pub fn replace_image(
+        &mut self,
+        image: Arc<RenderImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = self.page.as_mut() {
+            cx.drop_image(std::mem::replace(&mut page.image, image), Some(window));
+            cx.notify();
         }
     }
 
@@ -123,7 +239,16 @@ impl Paper {
         }
     }
 
+    pub fn scroll_handle(&self) -> &gpui_kit::ScrollHandle {
+        &self.scroll
+    }
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.motion = Motion::default();
+        self.scroll.set_offset(Default::default());
+        self.discard_page(window, cx);
+    }
+
+    fn discard_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.local = None;
         self.discard_drag(Some(window), cx);
@@ -135,8 +260,131 @@ impl Paper {
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear(window, cx);
+        let turn = self.motion.turn.take();
+        let saved = self.clicked.and_then(|(head, i)| {
+            let site = self.sites(cx)?.get(i)?;
+            if self.page.as_ref()?.index != page.index {
+                return None;
+            }
+            navigation::relocate(&page.sites, head, site)
+        });
+        self.discard_page(window, cx);
+        self.clicked = saved;
         self.page = Some(page);
+        if self.composing() {
+            // A page requested before composition started may arrive now.
+            self.project_input(cx);
+        }
+        if let Some(turn) = turn {
+            self.arrive(turn, window, cx);
+        }
+    }
+
+    // The desktop has already requested the new page. If the user edits
+    // or clicks again before its map is ready, invalidate that request too.
+    fn cancel_turn(&mut self, cx: &mut Context<Self>) {
+        if let Some(turn) = self.motion.turn.take() {
+            cx.emit(Action::SwitchPage(turn.origin));
+        }
+    }
+
+    // An unmapped position belongs to the native editor. A mapped edge
+    // still consumes the arrow at the beginning and end of the document.
+    fn vertical(
+        &mut self,
+        down: bool,
+        extend: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        if let Some(turn) = &mut self.motion.turn {
+            if !turn.repeat(down, extend) {
+                self.cancel_turn(cx);
+            }
+            return Some(());
+        }
+        let page = self.page.as_ref()?;
+        let sites = self.sites(cx)?;
+        let input = self.input.read(cx);
+        let head = input.cursor();
+        let anchor = extend.then(|| {
+            let selection = input.selected_range();
+            if input.is_selection_reversed() {
+                selection.end
+            } else {
+                selection.start
+            }
+        });
+        let site = caret(sites, head, self.clicked)?;
+        let x = self
+            .motion
+            .aim
+            .unwrap_or_else(|| navigation::edge(site, head));
+        if let Some(target) = navigation::destination(sites, Some(site), down, x) {
+            self.land(target, anchor, x, w, cx);
+        } else if !page.features.place {
+            if let Some(next) = navigation::adjacent(page.index, page.count, down) {
+                self.motion.turn = Some(Turn {
+                    origin: page.index,
+                    page: next,
+                    head,
+                    anchor,
+                    down,
+                    x,
+                    repeats: 0,
+                });
+                cx.emit(Action::SwitchPage(next));
+            }
+        }
+        Some(())
+    }
+
+    fn arrive(&mut self, mut turn: Turn, w: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let Some(page) = &self.page else { return };
+        if turn.page != page.index
+            || page.features.place
+            || input.cursor() != turn.head
+            || !input.focus_handle(cx).is_focused(w)
+            || w.has_marked_text(cx)
+            || !self.motion.active
+        {
+            return;
+        }
+        let Some(sites) = self.sites(cx) else { return };
+        if let Some(target) = navigation::destination(sites, None, turn.down, turn.x) {
+            self.land(target, turn.anchor, turn.x, w, cx);
+            for _ in 0..turn.repeats {
+                if self
+                    .vertical(turn.down, turn.anchor.is_some(), w, cx)
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        } else if let Some(next) = navigation::adjacent(turn.page, page.count, turn.down) {
+            // A plate or formula may fill an entire page.
+            turn.page = next;
+            self.motion.turn = Some(turn);
+            cx.emit(Action::SwitchPage(next));
+        } else {
+            cx.emit(Action::SwitchPage(turn.origin));
+        }
+    }
+
+    fn land(
+        &mut self,
+        (head, index): (usize, usize),
+        anchor: Option<usize>,
+        x: f32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = anchor.unwrap_or(head);
+        self.clicked = Some((head, index));
+        self.motion.aim = Some(x);
+        self.motion.follow.set(true);
+        self.select(head.min(start)..head.max(start), head < start, false, w, cx);
     }
 
     fn sites(&self, cx: &App) -> Option<&[Site]> {
@@ -162,6 +410,8 @@ impl Paper {
             state.focus(window, cx);
         });
         if open {
+            self.motion = Motion::default();
+            self.clicked = None;
             cx.emit(Action::OpenSource);
         }
         cx.notify();
@@ -199,6 +449,8 @@ impl Paper {
             .iter()
             .position(|s| std::ptr::eq(s, site))
             .map(|i| (head, i));
+        self.motion.reset();
+        self.motion.active = true;
         self.select(
             anchor.min(head)..anchor.max(head),
             head < anchor,
@@ -218,6 +470,7 @@ impl Paper {
         if self.drag.is_some() || window.has_marked_text(cx) || self.sites(cx).is_none() {
             return;
         }
+        self.cancel_turn(cx);
         let point = fraction(event.position, bounds);
         if !event.modifiers.shift && self.local.is_none() {
             if let Some(page) = self.page.as_ref() {
@@ -379,8 +632,26 @@ fn capture(area: Area, cx: &Context<Paper>) -> impl IntoElement {
 
 impl Render for Paper {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut sheet = div().id("yumark-sheet").relative().flex_none().w_full();
+        let measured = self.measured.clone();
+        let mut sheet = div()
+            .id("yumark-sheet")
+            .relative()
+            .flex_none()
+            .w_full()
+            .on_prepaint(move |bounds, window, _| {
+                // GPUI snaps each texture edge separately at fractional DPI.
+                let width = window.pixel_snap(bounds.right()) - window.pixel_snap(bounds.left());
+                let width = (f32::from(width) * window.scale_factor()).round() as u32;
+                if width > 0 && measured.get().map(|(w, _)| w) != Some(width) {
+                    measured.set(Some((width, std::time::Instant::now())));
+                }
+            });
         let Some(page) = &self.page else { return sheet };
+        sheet = sheet.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.cancel_turn(cx);
+            this.motion = Motion::default();
+            this.clicked = None;
+        }));
         let (image, ops) = match self.drag.as_ref() {
             Some(drag) => drag.paint(page),
             None => (page.image.clone(), vec![]),
@@ -460,6 +731,22 @@ impl Render for Paper {
         }
         let input = self.input.read(cx);
         let selection = input.selected_range();
+        if let Some(mark) = &self.marked {
+            for s in sites.iter().filter(|s| {
+                s.kind != Kind::Embedding && mark.start < s.range.end && s.range.start < mark.end
+            }) {
+                sheet = sheet.child(
+                    div()
+                        .absolute()
+                        .left(relative(s.left))
+                        .top(relative(s.top))
+                        .w(relative(s.right - s.left))
+                        .h(relative(s.bottom - s.top))
+                        .border_b_1()
+                        .border_color(rgb(0x126759)),
+                );
+            }
+        }
         if !selection.is_empty() {
             for s in sites.iter().filter(|s| {
                 s.kind != Kind::Embedding
@@ -477,16 +764,41 @@ impl Render for Paper {
                 );
             }
         }
-        let head = input.cursor();
-        if let Some(s) = caret(sites, head, self.clicked) {
-            let x = if head == s.range.start {
-                s.left
+        // cursor() returns the end of the entire preedit. Its active
+        // selection can be inside the phrase during conversion.
+        let head = if self.composing() {
+            if input.is_selection_reversed() {
+                selection.start
             } else {
-                s.right
-            };
+                selection.end
+            }
+        } else {
+            input.cursor()
+        };
+        if let Some(s) = caret(sites, head, self.clicked) {
+            let x = navigation::edge(s, head);
             sheet = sheet.child(
                 div()
                     .id("yumark-caret")
+                    .when(self.motion.follow.take(), |d| {
+                        let scroll = self.scroll.clone();
+                        d.on_prepaint(move |bounds, w, cx| {
+                            let viewport = scroll.bounds();
+                            let delta = if bounds.top() < viewport.top() {
+                                viewport.top() - bounds.top() + px(12.)
+                            } else if bounds.bottom() > viewport.bottom() {
+                                viewport.bottom() - bounds.bottom() - px(12.)
+                            } else {
+                                return;
+                            };
+                            w.defer(cx, move |w, _| {
+                                let mut pos = scroll.offset();
+                                pos.y = (pos.y + delta).clamp(-scroll.max_offset().y, px(0.));
+                                scroll.set_offset(pos);
+                                w.refresh();
+                            });
+                        })
+                    })
                     .absolute()
                     .left(relative(x))
                     .top(relative(s.top))

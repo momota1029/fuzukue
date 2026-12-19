@@ -21,9 +21,14 @@ impl Render for Chat {
             turn("code", "```yu\n  say \"$a$\"\n```", "$$\nx^2\n$$"),
             turn("text", "What's **new**?", "See `note` and $x$."),
         ];
-        v_flex()
-            .size_full()
-            .child(conversation(&turns, true, |_, _, _, _| {}, cx))
+        v_flex().size_full().child(conversation(
+            ":dialogue",
+            &turns,
+            true,
+            false,
+            |_, _, _, _| {},
+            cx,
+        ))
     }
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::ensure;
 use fuzukue_v3::{wire::Remote, Snapshot};
+use gpui_kit::Focusable as _;
 
 pub struct AppReply {
     result: Result<(Frame, String)>,
@@ -31,6 +32,11 @@ pub enum Operation {
         selected: Vec<fuzukue_v3::Selection>,
         id: String,
     },
+    CreateThread,
+    RenameThread {
+        previous: String,
+        title: String,
+    },
     Proposal(String),
     Create(String, String),
     Save(String),
@@ -45,7 +51,7 @@ impl Operation {
                 id,
                 selected,
             } => Request::Ask {
-                scope: (file != DIALOGUE).then(|| fuzukue_v3::Scope {
+                scope: (!is_dialogue(&file)).then(|| fuzukue_v3::Scope {
                     app_id: app_id.to_string(),
                     known: k.clone(),
                     selected: selected.clone(),
@@ -54,6 +60,12 @@ impl Operation {
                 message: message.clone(),
                 app: app.clone(),
                 id: id.clone(),
+            },
+            Self::CreateThread => Request::CreateThread,
+            Self::RenameThread { previous, title } => Request::RenameThread {
+                file,
+                previous: previous.clone(),
+                title: title.clone(),
             },
             Self::Create(file, source) => Request::Create {
                 file: file.clone(),
@@ -72,7 +84,7 @@ impl Operation {
     }
 }
 enum Response {
-    List(Vec<String>, bool),
+    List(Vec<String>, bool, Vec<Thread>),
     Update(Snapshot),
     Operation(Operation, Reply),
 }
@@ -89,8 +101,13 @@ fn exchange(
         return Ok(Response::Operation(op, reply));
     }
     if list {
-        if let Reply::Files { files, demo } = remote.call(Request::List)? {
-            return Ok(Response::List(files, demo));
+        if let Reply::Files {
+            files,
+            demo,
+            threads,
+        } = remote.call(Request::List)?
+        {
+            return Ok(Response::List(files, demo, threads));
         }
     } else if let Reply::Snapshot(s) = remote.call(Request::Sync {
         file: file.into(),
@@ -104,7 +121,7 @@ fn exchange(
 
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
-        let marked = w.has_marked_text(cx);
+        let marked = self.paper.read(cx).composing() || w.has_marked_text(cx);
         let settled = self.editing.elapsed() > Duration::from_millis(190) && !marked;
         if !marked {
             if let Some(reply) = self.app_reply.take() {
@@ -118,8 +135,13 @@ impl Desk {
         {
             self.invalidate()
         }
-        if !self.known.source.is_empty() && self.file != DIALOGUE {
-            if !self.redraw && self.pages > 0 && self.render.is_some() {
+        if !self.known.source.is_empty() && !is_dialogue(&self.file) {
+            if !marked
+                && self.panes.paper()
+                && !self.redraw
+                && self.pages > 0
+                && self.render.is_some()
+            {
                 if let Some(ticket) = self.paper.update(cx, |p, _| p.take_placement()) {
                     let mut renderer = self.render.take().unwrap();
                     cx.spawn_in(w, async move |view, cx| {
@@ -134,9 +156,13 @@ impl Desk {
                         });
                     })
                     .detach();
+                } else if self.layout_error.is_empty() {
+                    self.resize_paper(w, cx);
                 }
             }
-            if self.redraw
+            if !marked
+                && self.panes.paper()
+                && self.redraw
                 && self.render.is_some()
                 && (!self.remote || !self.dirty(cx))
                 && (self.pages == 0 || self.editing.elapsed() > Duration::from_millis(80))
@@ -238,10 +264,11 @@ impl Desk {
                             cx.notify();
                         }
                         match result {
-                            Response::List(files, demo) => {
+                            Response::List(files, demo, threads) => {
                                 this.last_list = Instant::now();
                                 this.demo = demo;
                                 this.files = files;
+                                this.threads = threads;
                                 if this.file.is_empty() && !this.files.is_empty() {
                                     this.switch(this.files[0].clone(), this.active, w, cx);
                                 } else if !this.file.is_empty() {
@@ -250,7 +277,10 @@ impl Desk {
                                 cx.notify()
                             }
                             Response::Update(s) => {
-                                if w.has_marked_text(cx) || this.known != known {
+                                if this.paper.read(cx).composing()
+                                    || w.has_marked_text(cx)
+                                    || this.known != known
+                                {
                                     return;
                                 }
                                 // A disconnected save may have reached the server. Keep
@@ -270,6 +300,22 @@ impl Desk {
                             }
                             Response::Operation(op, result) => {
                                 match (op, result) {
+                                    (Operation::CreateThread, Reply::Thread { thread }) => {
+                                        this.threads.insert(0, thread.clone());
+                                        this.switch(thread.key, 0, w, cx);
+                                        if is_dialogue(&this.file) {
+                                            w.focus(&this.prompt.read(cx).focus_handle(cx), cx)
+                                        }
+                                    }
+                                    (Operation::RenameThread { .. }, Reply::Thread { thread }) => {
+                                        if let Some(t) =
+                                            this.threads.iter_mut().find(|t| t.key == thread.key)
+                                        {
+                                            *t = thread;
+                                        }
+                                        this.rename = None;
+                                        w.blur(cx);
+                                    }
                                     (Operation::Save(src), Reply::Saved { revision }) => {
                                         this.unconfirmed = None;
                                         this.known.source = revision;
@@ -285,6 +331,10 @@ impl Desk {
                                         this.status = "他の端末の変更を取得中".into();
                                     }
                                     (Operation::Ask { message, .. }, Reply::Accepted) => {
+                                        if is_dialogue(&this.file) {
+                                            this.last_list =
+                                                Instant::now() - Duration::from_secs(5);
+                                        }
                                         if this.prompt.read(cx).text() == message.as_str()
                                             && !w.has_marked_text(cx)
                                         {
@@ -300,7 +350,7 @@ impl Desk {
                                             turn.document_edit.then(|| turn.manuscript.clone());
                                         let (original, digest) = if turn.document_edit {
                                             (text(&this.source, cx), &turn.manuscript)
-                                        } else if this.file == DIALOGUE {
+                                        } else if is_dialogue(&this.file) {
                                             (include_str!("studio.yu").to_string(), &turn.base)
                                         } else {
                                             (this.apps[this.active].source.clone(), &turn.base)
@@ -421,11 +471,43 @@ impl Desk {
         }
         cx.notify()
     }
+    fn resize_paper(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(width) = self.paper.read(cx).resize_target() else {
+            return;
+        };
+        if self.render.as_ref().and_then(|r| r.canvas.width_px()) == Some(width) {
+            return;
+        }
+        let Some(mut renderer) = self.render.take() else {
+            return;
+        };
+        let id = self.draw_id;
+        let sheet = self.sheet;
+        cx.spawn_in(w, async move |view, cx| {
+            let (renderer, result) = smol::unblock(move || {
+                let result = renderer.canvas.resize(width, sheet);
+                (renderer, result)
+            })
+            .await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.render = Some(renderer);
+                if id == this.draw_id {
+                    // Keep the old texture if the new allocation failed.
+                    if let Ok(image) = result {
+                        this.paper.update(cx, |p, cx| p.replace_image(image, w, cx));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn preview(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(mut renderer) = self.render.take() else {
             return;
         };
         let request = engine::Draw {
+            width_px: self.paper.read(cx).width_px(),
             file: self.file.clone(),
             source: text(&self.source, cx),
             page: self.page,
@@ -568,7 +650,7 @@ impl Desk {
                     result,
                     replaceable,
                 };
-                if w.has_marked_text(cx) {
+                if this.paper.read(cx).composing() || w.has_marked_text(cx) {
                     this.app_reply = Some(reply)
                 } else {
                     this.apply_app(reply, w, cx)

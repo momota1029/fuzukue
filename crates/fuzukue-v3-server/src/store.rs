@@ -1,6 +1,8 @@
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use fuzukue_v3::{stamp, Files, Known, Phase, Reply, Snapshot, Turn};
+use fuzukue_v3::{
+    is_dialogue, stamp, Files, Known, Phase, Reply, Snapshot, Thread, Turn, DIALOGUE,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -37,6 +39,7 @@ pub struct Store {
     root: PathBuf,
     home: PathBuf,
     cache: HashMap<String, Document>,
+    threads: Vec<Thread>,
     _lock: File,
 }
 fn legal(name: &str) -> bool {
@@ -123,11 +126,84 @@ impl Store {
         } else {
             replace(&binding, id.as_bytes())?
         }
+        let path = home.join("threads.json");
+        let threads: Vec<Thread> = if path.try_exists()? {
+            serde_json::from_slice(&fs::read(path)?)?
+        } else {
+            // The original standalone conversation keeps its history and proposals.
+            vec![Thread {
+                key: DIALOGUE.to_owned(),
+                title: String::new(),
+            }]
+        };
+        ensure!(
+            threads.iter().any(|t| t.key == DIALOGUE)
+                && threads.iter().all(|t| is_dialogue(&t.key)),
+            "対話一覧の形式が不正です"
+        );
         Ok(Self {
+            threads,
             root,
             home,
             cache: HashMap::new(),
             _lock: lock,
+        })
+    }
+    pub fn threads(&self) -> Vec<Thread> {
+        self.threads.clone()
+    }
+    pub fn check_target(&self, file: &str) -> Result<()> {
+        if is_dialogue(file) {
+            ensure!(
+                self.threads.iter().any(|t| t.key == file),
+                "対話が見つかりません"
+            );
+        } else {
+            self.source(file)?;
+        }
+        Ok(())
+    }
+    fn publish_thread(&mut self, thread: Thread) -> Result<Reply> {
+        let mut updated = self.threads.clone();
+        if let Some(item) = updated.iter_mut().find(|t| t.key == thread.key) {
+            *item = thread.clone();
+        } else {
+            updated.insert(0, thread.clone());
+        }
+        let bytes = serde_json::to_vec(&updated)?;
+        ensure!(bytes.len() <= MAX_CHAT, "対話一覧が上限に達しました");
+        replace(&self.home.join("threads.json"), &bytes)?;
+        self.threads = updated;
+        Ok(Reply::Thread { thread })
+    }
+    pub fn create_thread(&mut self) -> Result<Reply> {
+        let key = format!("{DIALOGUE}:{:032x}", rand::random::<u128>());
+        ensure!(
+            !self.threads.iter().any(|t| t.key == key),
+            "対話の識別子が重複しました"
+        );
+        self.publish_thread(Thread {
+            key,
+            title: String::new(),
+        })
+    }
+    pub fn rename_thread(&mut self, file: String, previous: &str, title: &str) -> Result<Reply> {
+        let current = self
+            .threads
+            .iter()
+            .find(|t| t.key == file)
+            .context("対話が見つかりません")?;
+        ensure!(current.title == previous, "別の端末で対話名が変わりました");
+        let title = title.trim();
+        ensure!(
+            !title.is_empty()
+                && title.chars().count() <= 80
+                && !title.chars().any(char::is_control),
+            "対話名は1行、80文字以内で指定してください"
+        );
+        self.publish_thread(Thread {
+            key: file,
+            title: title.into(),
         })
     }
     pub fn files(&self) -> Result<Vec<String>> {
@@ -212,11 +288,37 @@ impl Store {
     pub fn commit(&mut self, file: &str, mut doc: Document) -> Result<()> {
         doc.trim()?;
         replace(&self.path(file), &serde_json::to_vec(&doc)?)?;
+        // The transcript is authoritative. Retry a failed title update on the
+        // next commit without failing a message that was already persisted.
+        if is_dialogue(file)
+            && self
+                .threads
+                .iter()
+                .any(|t| t.key == file && t.title.is_empty())
+        {
+            if let Some(first) = doc.turns.first() {
+                let title: String = first
+                    .message
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_default()
+                    .trim_start_matches('#')
+                    .chars()
+                    .filter(|c| !c.is_control() && !matches!(c, '*' | '`' | '$'))
+                    .take(36)
+                    .collect();
+                if let Err(error) = self.rename_thread(file.into(), "", &title) {
+                    eprintln!("thread title: {error}");
+                }
+            }
+        }
         self.cache.insert(file.to_owned(), doc);
         Ok(())
     }
     pub fn sync(&mut self, file: &str, k: Known, app_id: &str) -> Result<Reply> {
-        let (text, inputs) = if file == fuzukue_v3::DIALOGUE {
+        let (text, inputs) = if is_dialogue(file) {
+            self.check_target(file)?;
             (String::new(), Files::new())
         } else {
             (self.source(file)?, self.inputs(file)?)

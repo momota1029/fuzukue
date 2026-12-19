@@ -71,16 +71,84 @@ fn slides(source: &str) -> bool {
             .any(|line| line.trim_start().starts_with(r"\slide["))
 }
 
+fn minute_of_day(line: &str) -> Option<u16> {
+    let time = line.split_whitespace().next()?;
+    let (hour, minute) = time.split_once(':')?;
+    let h = hour.parse::<u8>().ok()?;
+    let m = minute.parse::<u8>().ok()?;
+    (h < 24 && minute.len() == 2 && m < 60).then_some(u16::from(h) * 60 + u16::from(m))
+}
+
+// Small, deterministic examples for a disconnected demo. Preserve the
+// original wording and never imply access to a mailbox or calendar.
+fn direct_reply(input: &Input) -> String {
+    let mut lines = input.message.trim().lines();
+    let heading = lines.next().unwrap_or_default().trim();
+    if input.references.is_none() {
+        match heading {
+            "予定を整理" => {
+                let mut items: Vec<_> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
+                if items.is_empty() {
+                    return "次のように一日分の予定を送ると、時刻順に並べます。\n\n予定を整理\n14:30 面談\n9:00 会議".into();
+                }
+                items.sort_by_key(|line| minute_of_day(line).unwrap_or(u16::MAX));
+                return format!(
+                    "**一日の予定案**\n\n- {}\n\nカレンダーには登録していません。",
+                    items.join("\n- ")
+                );
+            }
+            "メールの下書き" => {
+                let recipient = lines.next().unwrap_or_default().trim();
+                let subject = lines.next().unwrap_or_default().trim();
+                let body = lines.collect::<Vec<_>>().join("\n");
+                if recipient.is_empty() || subject.is_empty() || body.trim().is_empty() {
+                    return "「メールの下書き」に続けて、宛名、件名、本文を改行で区切って入力してください。".into();
+                }
+                return format!("**下書き（未送信）**\n\n件名　{subject}\n\n{recipient}\n\n{body}\n\nどうぞよろしくお願いいたします。");
+            }
+            _ => {}
+        }
+    } else if heading == "執筆方針を確認" {
+        if let Some(refs) = input.references.as_ref().filter(|r| r.kind == "studio") {
+            let mut reply = "**この原稿の執筆方針**".to_owned();
+            for (i, label) in ["想定読者と目的", "論調と文体", "用語と表記"]
+                .iter()
+                .enumerate()
+            {
+                let value = refs
+                    .notes
+                    .get(2 + i)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("未指定");
+                write!(
+                    reply,
+                    "\n\n{label}　{}",
+                    value.chars().take(512).collect::<String>()
+                )
+                .unwrap();
+            }
+            return reply;
+        }
+    }
+    "こんにちは。オフラインのデモです。「解説を生成」や「読書アプリを作って」を試せます。".into()
+}
+
 pub(super) fn plan(input: &Input) -> Plan {
     let labels = match task(input) {
-        Task::Chat => return Plan {
-            reply: "こんにちは。オフラインのデモです。「解説を生成」や「読書アプリを作って」を試せます。".into(),
-            tasks: vec![],
-        },
-        Task::Generate(_) if slides(&input.documents[PAPER]) => return Plan {
-            reply: "デモの生成には文書用の原稿を開いてください。スライドは変更していません。".into(),
-            tasks: vec![],
-        },
+        Task::Chat => {
+            return Plan {
+                reply: direct_reply(input),
+                tasks: vec![],
+            }
+        }
+        Task::Generate(_) if slides(&input.documents[PAPER]) => {
+            return Plan {
+                reply: "デモの生成には文書用の原稿を開いてください。スライドは変更していません。"
+                    .into(),
+                tasks: vec![],
+            }
+        }
         Task::Replace(..) => ["変更先を確認", "置換する箇所を確認"],
         Task::Generate(_) => ["選択した材料を確認", "作業メモから構成を整理"],
         Task::MakeApp(_) => ["アプリのひな形を確認", "記録欄と操作を構成"],
@@ -138,7 +206,13 @@ fn notes(refs: &super::References) -> impl Iterator<Item = (&str, &str)> {
             "根拠の版",
             "最終査読版",
         ],
-        "studio" => &["メモ", "校正待ちの件数"],
+        "studio" => &[
+            "メモ",
+            "校正待ちの件数",
+            "想定読者と目的",
+            "論調と文体",
+            "用語と表記",
+        ],
         _ => &[],
     };
     let filled = move |i: usize| refs.notes.get(i).is_some_and(|s| !s.trim().is_empty());
@@ -360,6 +434,44 @@ mod tests {
         let mut result = synthesize(input, &["デモ".into()]);
         assert_eq!(result.edits.len(), 1);
         result.edits.pop().unwrap()
+    }
+
+    #[test]
+    fn standalone_examples_are_drafts_and_never_proposals() {
+        let mut input = request(
+            "予定を整理\n時間は未定\n14:00 面談\n9:00 読書\n9:00 相談",
+            "studio",
+        );
+        input.references = None;
+        input.documents.remove(PAPER);
+        let answer = plan(&input);
+        assert!(answer.tasks.is_empty());
+        assert!(answer
+            .reply
+            .contains("9:00 読書\n- 9:00 相談\n- 14:00 面談\n- 時間は未定"));
+        input.message = "メールの下書き\n青木様\n次回の会合\n会議室は2階です。".into();
+        let answer = plan(&input);
+        assert!(answer.tasks.is_empty());
+        assert!(answer.reply.contains("未送信"));
+        assert!(answer
+            .reply
+            .contains("件名　次回の会合\n\n青木様\n\n会議室は2階です。"));
+    }
+
+    #[test]
+    fn writing_preferences_skip_private_notes_and_counts() {
+        let mut input = request("執筆方針を確認", "studio");
+        input.references.as_mut().unwrap().notes.extend([
+            "4".into(),
+            "学生".into(),
+            "常体".into(),
+            "全角".into(),
+        ]);
+        let answer = plan(&input);
+        assert!(answer.tasks.is_empty());
+        assert!(answer.reply.contains("常体"));
+        assert!(!answer.reply.contains(LITERAL));
+        assert!(!answer.reply.contains("校正待ち"));
     }
 
     #[test]

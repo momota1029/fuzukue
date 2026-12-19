@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, AnyElement, Context, Entity, PathPromptOptions, Window,
+    px, rgb, AnyElement, Context, Entity, Window,
 };
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 
@@ -338,26 +338,42 @@ impl Materials {
         cx.notify()
     }
 
-    fn pick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    /// Pasting adds a local preview only. The author chooses the excerpt
+    /// explicitly, exactly as for a file opened through the picker.
+    pub(super) fn paste(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let result = (|| -> Result<String> {
+            let text = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .filter(|s| !s.trim().is_empty())
+                .context("貼り付けるテキストがありません。")?;
+            ensure!(text.len() <= MAX_FILE, "貼り付ける資料は 1 MiB までです。");
+            let name = (1..)
+                .map(|i| format!("引用-{i}.txt"))
+                .find(|n| self.shelf.text(n).is_none() && !self.shelf.pins.contains_key(n))
+                .unwrap();
+            self.shelf.add(name.clone(), text)?;
+            Ok(name)
+        })();
+        match result {
+            Ok(name) => self.open(&name, w, cx),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn pick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
         self.loading = true;
         self.error = None;
         cx.notify();
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("この端末で開く".into()),
-        });
+        let picker = super::file_dialog::choose(None, "", w, cx);
         cx.spawn_in(w, async move |view, cx| {
             let result = match picker.await {
-                Ok(Ok(Some(paths))) if paths.len() == 1 => {
-                    Some(read_file(paths.into_iter().next().unwrap()).await)
-                }
-                Ok(Err(e)) => Some(Err(e)),
-                _ => None,
+                Ok(choice) => Some(read_file(choice.path).await),
+                Err(_) => None,
             };
             let _ = view.update_in(cx, |this, w, cx| {
                 this.loading = false;

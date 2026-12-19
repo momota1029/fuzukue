@@ -18,8 +18,18 @@ pub(super) struct Rect {
 #[derive(Clone, Debug)]
 pub(super) enum Op {
     Clear(Rect),
-    Copy { from: Rect, left: f32, top: f32 },
-    Text { rect: Rect, text: String },
+    Copy {
+        from: Rect,
+        left: f32,
+        top: f32,
+    },
+    Text {
+        rect: Rect,
+        text: String,
+        // Font em and baseline below the top of the row, in page heights.
+        em: f32,
+        baseline: Option<f32>,
+    },
 }
 
 pub(super) fn overlay(image: Arc<RenderImage>, ops: Vec<Op>) -> impl IntoElement {
@@ -67,7 +77,19 @@ pub(super) fn overlay(image: Arc<RenderImage>, ops: Vec<Op>) -> impl IntoElement
                                 },
                             );
                         }
-                        Op::Text { rect, text } => paint_text(rect.on(page), text, window, cx),
+                        Op::Text {
+                            rect,
+                            text,
+                            em,
+                            baseline,
+                        } => paint_text(
+                            rect.on(page),
+                            text,
+                            page.size.height * em,
+                            baseline.map(|y| page.size.height * y),
+                            window,
+                            cx,
+                        ),
                     }
                 }
             });
@@ -90,20 +112,48 @@ impl Rect {
     }
 }
 
-fn paint_text(area: Bounds<Pixels>, text: String, window: &mut Window, cx: &mut App) {
-    if area.is_empty() || text.is_empty() || text.contains(['\r', '\n']) {
-        return;
-    }
-    let family = if cfg!(target_os = "windows") {
+fn family() -> &'static str {
+    if cfg!(target_os = "windows") {
         "Yu Mincho"
     } else if cfg!(target_os = "macos") {
         "Hiragino Mincho ProN"
     } else {
         "DejaVu Serif"
-    };
+    }
+}
+
+/// Cache printable ASCII widths once per editor. A fixed 0.57 em box would
+/// force wide letters such as W and M to render at a much smaller size.
+#[allow(dead_code)]
+pub(super) fn ascii_advances(cx: &App) -> [f32; 128] {
+    let system = cx.text_system();
+    let face = system.resolve_font(&font(family()));
+    let mut widths = [0.57; 128];
+    for byte in b' '..=b'~' {
+        if let Ok(size) = system.advance(face, gpui_kit::px(1.), char::from(byte)) {
+            let advance = f32::from(size.width);
+            if advance.is_finite() && advance > 0. {
+                widths[byte as usize] = advance;
+            }
+        }
+    }
+    widths
+}
+
+fn paint_text(
+    area: Bounds<Pixels>,
+    text: String,
+    em: Pixels,
+    baseline: Option<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if area.is_empty() || text.is_empty() || text.contains(['\r', '\n']) {
+        return;
+    }
     let runs = [TextRun {
         len: text.len(),
-        font: font(family),
+        font: font(family()),
         color: rgb(0x000000).into(),
         background_color: None,
         underline: None,
@@ -115,18 +165,23 @@ fn paint_text(area: Bounds<Pixels>, text: String, window: &mut Window, cx: &mut 
             .text_system()
             .shape_line(text.clone(), em, &runs, None)
     };
-    let mut line = shape(area.size.height);
-    let h = line.ascent + line.descent;
-    if line.width <= Pixels::ZERO || h <= Pixels::ZERO {
+    let mut line = shape(em);
+    if line.width <= Pixels::ZERO || em <= Pixels::ZERO {
         return;
     }
-    let fit = (area.size.width / line.width).min(area.size.height / h);
-    if fit < 1. {
-        line = shape(area.size.height * fit);
+    // Ascent + descent can exceed an em by a large margin, especially for
+    // CJK fonts. That is line spacing, not a reason to shrink the glyphs.
+    if line.width > area.size.width * 1.02 {
+        line = shape(em * (area.size.width / line.width));
+    }
+    let mut origin = area.origin;
+    if let Some(y) = baseline {
+        // GPUI centers the line's ascent/descent in the requested height.
+        origin.y += baseline_shift(y, area.size.height, line.ascent, line.descent);
     }
     window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
         let _ = line.paint(
-            area.origin,
+            origin,
             area.size.height,
             TextAlign::Center,
             Some(area.size.width),
@@ -134,4 +189,23 @@ fn paint_text(area: Bounds<Pixels>, text: String, window: &mut Window, cx: &mut 
             cx,
         );
     });
+}
+
+fn baseline_shift(target: Pixels, height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
+    target - (height + ascent - descent) / 2.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::px;
+
+    #[test]
+    fn aligns_different_font_metrics_to_the_same_paper_baseline() {
+        for (up, down) in [(12., 4.), (18., 6.), (14., 4.)] {
+            let shift = baseline_shift(px(14.), px(16.), px(up), px(down));
+            let padding = (16. - up - down) / 2.;
+            assert_eq!(shift + px(padding + up), px(14.));
+        }
+    }
 }
