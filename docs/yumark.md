@@ -79,7 +79,7 @@ cargo build --locked --release -p yu-core --features syntax,pdf --example yumark
 
 ## Yulang アプリを動かす
 
-編集可能な `.yu` ファイルの横に、Yumark で書いた画面をネイティブ部品で表示する実験機能です。
+Yumark で書いた画面を中央の編集領域と右の Inbox に分け、ネイティブ部品で表示する実験機能です。
 信頼できるローカルのプログラムで試してください。クライアントと同じ OS 向けの
 `yumark-app desk` が必要です。Yulang のチェックアウトで次を実行し、
 その環境から fuzukue クライアントを起動します。
@@ -96,11 +96,15 @@ $env:FUZUKUE_YUMARK_APP = (Resolve-Path .\target\debug\yumark-app.exe).Path
 ```
 
 1. Yulang の `apps/yumark-app/examples/book.yu` を作業フォルダーにコピーして開きます。
-   実行ファイルの絶対パスを設定すると［アプリ］が表示されます。押すとこのタブ用のプロセスが起動します。
-2. 右の［章を追加］を押すと、目次に「第1章」が入り、Inbox に通知が届きます。
+   実行ファイルの絶対パスを設定すると［アプリ］が表示されます。押すと最初の作業領域が開きます。
+2. 中央の［章を追加］を押すと、目次に「第1章」が入り、Inbox に通知が届きます。
    目次を「序章」「本文」の 2 行に書き換えると、Inbox に「目次を編集」と出ます。
    目次は `\editor("outline", toc, "edit_outline")`、表示専用の Inbox は `\editor("status", model.note)` です。
-3. 左で `outline::append ch.title` を `outline::append: "改訂 " + ch.title` に変更します。
+3. Inbox の下端にある［章一覧］と［作業］を切り替えます。幅が狭い場合は下端の［作業領域］で中央に戻れます。
+4. 左の作業領域の［＋］を押すと、同じプログラムでもう一冊の空の本が開きます。
+   縦のタブで元の本に戻ると、目次や選択した Inbox が残っています。別の文書に移ったときは、
+   左下のアプリ名を押して戻れます。［×］で一つの領域を閉じるときは共有を止め、入力を確定します。
+5. 最初の作業領域に戻り、［ソース］を押します。左で `outline::append ch.title` を `outline::append: "改訂 " + ch.title` に変更します。
    末尾の `[章を追加]` を `[新規章]` に変え、その直後に空行を挟んで次の行を追加します。
 
 ```yu
@@ -110,7 +114,11 @@ $env:FUZUKUE_YUMARK_APP = (Resolve-Path .\target\debug\yumark-app.exe).Path
 保存せずに［新規章］を押すと「第1章」に続いて「改訂 第2章」が入ります。
 新しいボタンで最後の章を取り消せます。型エラーがある間は、診断を表示して直前の版を使います。
 
-［アプリ］はこのタブの下書き全文をクライアント側の子プロセスに渡します。
+［アプリ］は作業領域ごとにクライアント側で子プロセスを起動します。
+同じ文書のすべての作業領域に、未保存のソースを含む同じプログラムを渡します。
+状態、画面の版、選択中の Inbox、チャットの下書き、共有の許可は作業領域ごとに保持します。
+今の［＋］は空の作業領域を作ります。ファイルやフォルダーからの起動は今後の予定です。
+その際に登録した接続先とフォルダーは、共通の選択ツリーで使う設計です。
 ソースの変更は短い間隔でまとめ、実行中はボタンを一時的に無効にします。
 各応答の画面と版を一緒に反映し、同じ ID のエディターを再利用します。
 アプリ用の実行環境にはホストのファイルやネットワークへの直接アクセスを渡しません。
@@ -123,10 +131,21 @@ $env:FUZUKUE_YUMARK_APP = (Resolve-Path .\target\debug\yumark-app.exe).Path
 入力を直すか、［再試行］または［下書きを破棄］を選びます。下書きがある間は
 ボタン、ソースの再読込、受付からの読み書きを保留します。アプリの状態や下書きはファイルに保存されません。
 
+### 中央下のチャット
+
+［チャット］にポインターを重ねると入力欄がせり上がります。クリックでも開けます。
+入力中はポインターを外しても開いたままです。Esc で畳めます。
+送信ボタンで通常の会話に本文だけを送ります。［編集を依頼］のようにソースを添付することはありません。
+同じ文書の作業領域では文書の親会話を共有し、親会話がない場合は最初の送信時に作成します。
+会話のアイコンで応答を読めます。送信が失敗した場合は入力欄に本文が残ります。
+未送信の下書きがある間は、アプリ終了とプレビューへの切り替えを保留します。
+
 ### 開いたアプリを Toryo と共有する
 
-共有は起動時にはオフです。［Toryo と共有］を押すと、エディターに反映された値を含む画面と
-公開操作の説明が受付から読めるようになり、登録された操作をこのタブのアプリで実行できます。
+新しい作業領域では共有はオフです。［Toryo と共有］を押すと、エディターに反映された値を含む画面と
+公開操作の説明が受付から読めるようになり、登録された操作を実行できます。
+画面の範囲は中央と選択中の Inbox です。下端のチャットからの投稿で操作できるのは、
+その投稿を送った作業領域を選択している間だけです。
 共有中にソースを変更すると、次の正常な版の画面と登録済み操作も対象になります。
 画面に表示したくない情報があるときは、先に［Toryo に共有中］を押して共有を停止します。
 
@@ -143,7 +162,11 @@ $env:FUZUKUE_YUMARK_APP = (Resolve-Path .\target\debug\yumark-app.exe).Path
 To try the native app panel, build `yumark-app` in the Yulang checkout.
 Set `FUZUKUE_YUMARK_APP` to the absolute path of that executable before starting the client.
 Open a trusted copy of `apps/yumark-app/examples/book.yu` and select **App**.
-The client sends the unsaved source to a local `yumark-app desk` process for this tab.
+Select **+** above the vertical workspace tabs to start another empty book. Each workspace
+has its own local `yumark-app desk` process, Inbox selection, chat draft and sharing setting.
+**Source** shows the program shared by these workspaces, including unsaved edits.
+Hover over the chat bar or click it to compose a message. Only the message text goes to the
+document’s parent conversation. The first send creates a conversation if necessary.
 Source edits keep the last working view and the in-memory state. Closing the app or
 switching to typeset preview ends that session.
 

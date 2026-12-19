@@ -32,6 +32,8 @@ mod image_render;
 mod chat_settings;
 mod connections;
 mod document_browser;
+mod app_chat;
+mod app_chat_bar;
 mod document_commands;
 mod document_content;
 #[path = "../draft_copy.rs"]
@@ -179,6 +181,7 @@ struct Client {
     document_error: Option<String>,
     creation_notice: Option<String>,
     manuscript_comments: HashMap<String, manuscript_comments::Comments>,
+    app_chats: HashMap<(String, u64), app_chat::AppChat>,
     document_commands: HashMap<String, document_commands::DocumentCommand>,
     edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
@@ -315,6 +318,7 @@ impl Client {
             document_error: None,
             creation_notice: None,
             manuscript_comments: HashMap::new(),
+            app_chats: HashMap::new(),
             document_commands: HashMap::new(),
             edit_reviews: HashMap::new(),
             transcript: None,
@@ -1012,55 +1016,62 @@ impl Client {
                 }
                 cx.notify();
             });
-            if let (true, Some(source), Some(mut stream)) = (accepted, source, stream) {
-                let mut session = ui::Session::default();
-                let mut next = 1;
-                while let Ok(response) = stream.receive_document().await {
-                    match response {
-                        Response::PaperRequested { client_request_id, document_id }
-                            if request_id == client_request_id && next == 1
-                                && stream.supports(negotiation::DESK_UI) != Some(true) => {
-                            let _ = view.update_in(cx, |this, window, cx| {
-                                if this.address == address {
-                                    this.pending_papers.push_back((source.clone(), document_id));
-                                    this.open_queued_documents(window, cx);
-                                }
-                            });
-                            break;
-                        }
-                        Response::UiRequested { client_request_id, sequence, command }
-                            if request_id == client_request_id && sequence == next
-                                && stream.supports(negotiation::DESK_UI) == Some(true) => {
-                            next += 1;
-                            let start = std::time::Instant::now();
-                            let mut dispatched = false;
-                            loop {
-                                let Ok(receipt) = view.update_in(cx, |this, window, cx| {
-                                    if this.address != address || !this.tabs.iter().any(|tab| tab.opening == source) {
-                                        return Err(());
-                                    }
-                                    Ok(session.receive(this, &source, &command, sequence, dispatched,
-                                        start.elapsed() >= Duration::from_secs(8), window, cx))
-                                }) else { return };
-                                match receipt {
-                                    Err(()) => return,
-                                    Ok(Some(receipt)) => {
-                                        if stream.ui_receipt(&receipt).await.is_err() { return }
-                                        break;
-                                    }
-                                    Ok(None) => {
-                                        dispatched = true;
-                                        smol::Timer::after(Duration::from_millis(35)).await;
-                                    }
-                                }
-                            }
-                        }
-                        _ => break,
-                    }
-                }
+            if let (true, Some(source), Some(stream)) = (accepted, source, stream) {
+                Self::serve_post(view, cx, address, source, request_id, stream, ui::Session::default()).await;
             }
         })
         .detach();
+    }
+
+    async fn serve_post(
+        view: gpui_kit::WeakEntity<Self>, cx: &mut gpui_kit::AsyncWindowContext,
+        address: SocketAddr, source: EditorTab, request_id: String, mut stream: wire::Connection,
+        mut session: ui::Session,
+    ) {
+        let mut next = 1;
+        while let Ok(response) = stream.receive_document().await {
+            match response {
+                Response::PaperRequested { client_request_id, document_id }
+                    if request_id == client_request_id && next == 1
+                        && stream.supports(negotiation::DESK_UI) != Some(true) => {
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        if this.address == address {
+                            this.pending_papers.push_back((source.clone(), document_id));
+                            this.open_queued_documents(window, cx);
+                        }
+                    });
+                    break;
+                }
+                Response::UiRequested { client_request_id, sequence, command }
+                    if request_id == client_request_id && sequence == next
+                        && stream.supports(negotiation::DESK_UI) == Some(true) => {
+                    next += 1;
+                    let start = std::time::Instant::now();
+                    let mut dispatched = false;
+                    loop {
+                        let Ok(receipt) = view.update_in(cx, |this, window, cx| {
+                            if this.address != address || !this.tabs.iter().any(|tab| tab.opening == source) {
+                                return Err(());
+                            }
+                            Ok(session.receive(this, &source, &command, sequence, dispatched,
+                                start.elapsed() >= Duration::from_secs(8), window, cx))
+                        }) else { return };
+                        match receipt {
+                            Err(()) => return,
+                            Ok(Some(receipt)) => {
+                                if stream.ui_receipt(&receipt).await.is_err() { return }
+                                break;
+                            }
+                            Ok(None) => {
+                                dispatched = true;
+                                smol::Timer::after(Duration::from_millis(35)).await;
+                            }
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
     }
 
     fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1859,7 +1870,13 @@ impl Render for Client {
                             cx.notify();
                         });
                     }
-                    let document = v_flex().size_full()
+                    let app_open = viewer.read(cx).app_workspace_number().is_some();
+                    let command = if app_open {
+                        self.app_chat_bar(&viewer, window.viewport_size().width - document_inset, window, cx)
+                    } else {
+                        self.document_command(&viewer, cx)
+                    };
+                    let document = v_flex().relative().size_full()
                         .when(self.main_menu_open || self.close_request.is_some(), |content| {
                             content.capture_key_down(|event, _, cx| {
                                 if plain_arrow(event).is_some() {
@@ -1868,7 +1885,7 @@ impl Render for Client {
                             })
                         })
                         .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
-                        .children(self.document_command(&viewer, cx))
+                        .children(command)
                         .into_any_element();
                     (document, true)
                 }

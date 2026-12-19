@@ -184,7 +184,8 @@ pub(super) struct Workspace {
     settings_error: Option<String>,
     source: Option<Entity<EditorState>>,
     pub(super) yumark: Option<yumark::Preview>,
-    pub(super) yumark_app: Option<yumark_app::Panel>,
+    pub(super) yumark_app: Option<yumark_app::Instances>,
+    pub(super) last_app_number: u64,
     pub(super) yumark_drafts: Entity<YumarkDrafts>,
     // Inactive inputs must not participate in saving, shortcuts or citation insertion.
     paused_source: Option<Entity<EditorState>>,
@@ -239,6 +240,7 @@ impl Workspace {
             source: None,
             yumark: None,
             yumark_app: None,
+            last_app_number: 0,
             yumark_drafts,
             paused_source: None,
             previous_manuscript: None,
@@ -818,12 +820,14 @@ impl Viewer {
             }
         }
         if editable && source && self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("yu")) {
+            let protected = self.app_has_draft();
+            let hold = locale.text("editor-app-pending");
             let open = workspace.yumark.is_some();
             let label = locale.text(if open { "editor-yumark-hide" } else { "editor-yumark-show" });
             row = row.child(
-                touch_button("toggle-yumark-preview")
+                touch_button("toggle-yumark-preview").disabled(protected)
                     .ghost().flex_none().selected(open).toggled(open)
-                    .tooltip(label).accessibility_label(label)
+                    .tooltip(if protected { hold } else { label }).accessibility_label(label)
                     .child(caption(if width < px(360.) { "Yumark" } else { locale.text("editor-yumark") }))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_yumark(window, cx))),
             );
@@ -831,9 +835,9 @@ impl Viewer {
             if live || yumark_app::configured() {
                 let label = locale.text(if live { "editor-app-stop" } else { "editor-app-start" });
                 row = row.child(
-                    touch_button("toggle-yumark-app")
+                    touch_button("toggle-yumark-app").disabled(protected)
                         .ghost().flex_none().selected(live).toggled(live)
-                        .tooltip(label).accessibility_label(label)
+                        .tooltip(if protected { hold } else { label }).accessibility_label(label)
                         .child(caption(locale.text("editor-app")))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_yumark_app(window, cx))),
                 );

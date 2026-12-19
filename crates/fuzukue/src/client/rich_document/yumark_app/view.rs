@@ -18,9 +18,10 @@ impl Panel {
         let mut nodes = screen.iter().collect::<Vec<_>>();
         while let Some(node) = nodes.pop() {
             match node {
-                Node::Row { children, .. } | Node::Column { children, .. } => {
-                    nodes.extend(children)
-                }
+                Node::Row { children, .. }
+                | Node::Column { children, .. }
+                | Node::Workspace { children }
+                | Node::Inbox { children, .. } => nodes.extend(children),
                 Node::Editor { id, value, action } => {
                     let draft = self.draft.as_ref().filter(|d| d.id == *id);
                     // Never transfer a pending local edit to a different action
@@ -48,12 +49,13 @@ impl Panel {
                                 .default_value(value.clone())
                         });
                         let key = id.clone();
+                        let number = self.number;
                         cx.subscribe_in(
                             &input,
                             window,
                             move |this, input, event: &InputEvent, window, cx| {
                                 if matches!(event, InputEvent::Change) {
-                                    if let Some(panel) = this.app_mut() {
+                                    if let Some(panel) = this.instance_mut(number) {
                                         panel.change(&key, input.clone(), window, cx);
                                     }
                                 }
@@ -69,9 +71,27 @@ impl Panel {
         }
     }
 
-    fn node(&self, node: &Node, revision: u64, root: bool, cx: &Context<Viewer>) -> AnyElement {
+    pub(super) fn node(
+        &self,
+        node: &Node,
+        revision: u64,
+        root: bool,
+        cx: &Context<Viewer>,
+    ) -> AnyElement {
         let theme = cx.theme();
         match node {
+            Node::Workspace { children } | Node::Inbox { children, .. } => div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .flex_none()
+                .gap_3()
+                .children(
+                    children
+                        .iter()
+                        .map(|child| self.node(child, revision, false, cx)),
+                )
+                .into_any_element(),
             Node::Column { id, children } | Node::Row { id, children } => {
                 let vertical = matches!(node, Node::Column { .. });
                 div()
@@ -128,6 +148,7 @@ impl Panel {
             }
             Node::Button { id, action, title } => {
                 let key = id.clone();
+                let number = self.number;
                 touch_button(format!("yumark-app-button-{key}"))
                     .primary()
                     .px_4()
@@ -139,7 +160,7 @@ impl Panel {
                         if window.has_marked_text(cx) {
                             return;
                         }
-                        if let Some(app) = this.app_mut() {
+                        if let Some(app) = this.app_mut().filter(|p| p.number == number) {
                             app.click(revision, key.clone());
                             cx.notify();
                         }
@@ -149,7 +170,16 @@ impl Panel {
         }
     }
 
-    pub(in super::super) fn pane(&self, locale: Locale, cx: &Context<Viewer>) -> impl IntoElement {
+    pub(in super::super) fn pane(
+        &self,
+        locale: Locale,
+        width: Pixels,
+        editor: gpui_kit::Stateful<Div>,
+        cx: &Context<Viewer>,
+    ) -> impl IntoElement {
+        let number = self.number;
+        let layout = self.layout(width);
+        let compact = width < px(550.);
         let theme = cx.theme();
         let shared = self.sharing.is_some();
         let failed = self.draft.as_ref().filter(|d| d.failed || !self.bound(d));
@@ -175,15 +205,13 @@ impl Panel {
             .id("yumark-app-pane")
             .flex()
             .flex_col()
-            .flex_none()
-            .w(relative(0.5))
-            .h_full()
+            .track_focus(&self.focus)
+            .flex_1()
+            .w_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
+            .bg(theme.background)
             .child(
                 h_flex()
                     .w_full()
@@ -195,7 +223,30 @@ impl Panel {
                     .border_b_1()
                     .border_color(theme.border)
                     .text_sm()
-                    .child(div().font_semibold().child("Yumark App"))
+                    .when(!compact, |row| {
+                        row.child(crate::desk_ui::icon(crate::desk_ui::BOOK, cx))
+                            .child(div().font_semibold().child(workspace_label(locale, number)))
+                    })
+                    .child(
+                        touch_button("app-source")
+                            .ghost()
+                            .selected(self.source_open)
+                            .toggled(self.source_open)
+                            .label(locale.text("editor-app-source"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if window.has_marked_text(cx) {
+                                    return;
+                                }
+                                if let Some(panel) = this.app_mut().filter(|p| p.number == number) {
+                                    panel.source_open = !panel.source_open;
+                                    panel.compact_inbox = false;
+                                    if let Some(focus) = this.edit_focus(cx) {
+                                        focus.focus(window, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -225,8 +276,8 @@ impl Panel {
                             } else {
                                 "editor-app-share"
                             }))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(panel) = this.app_mut() {
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(panel) = this.app_mut().filter(|p| p.number == number) {
                                     panel.toggle_share();
                                     cx.notify();
                                 }
@@ -287,25 +338,12 @@ impl Panel {
                     .text_color(theme.danger)
                     .child(detail.clone())
             }))
-            .child(
-                div()
-                    .id("yumark-app-screen")
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_3()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .when_some(self.frame.as_ref(), |body, frame| {
-                        body.children(
-                            frame
-                                .screen
-                                .iter()
-                                .map(|node| self.node(node, frame.revision, true, cx)),
-                        )
-                    }),
-            )
+            .child(self.layout_body(layout, editor, locale, cx))
     }
+}
+
+fn workspace_label(locale: Locale, number: u64) -> String {
+    let mut args = fuzukue_i18n::FluentArgs::new();
+    args.set("number", number.to_string());
+    locale.format("editor-app-workspace", &args)
 }

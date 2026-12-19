@@ -564,3 +564,7 @@ fuzukue-client-slides-import-error = Could not read this page or frame structure
 fuzukue-client-slides-paste-error = Copy a bitmap up to 4096 × 4096 pixels first.
 fuzukue-client-slides-saved = Export complete.
 fuzukue-client-slides-export-error = Export failed. Check the new name, available fonts and disk space.
+fuzukue-client-app-chat-message = Ask about this workspace
+fuzukue-client-app-chat = Chat
+fuzukue-client-app-chat-open = Open conversation
+fuzukue-client-app-chat-send = Send

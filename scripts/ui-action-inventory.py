@@ -31,10 +31,11 @@ SHORTCUTS = [
     ("Ctrl+Shift+F","folder_add_dialog"), ("Ctrl+Shift+H","workspace_home"), ("Ctrl+Shift+O","switch_work"),
 ]
 ENUM_MAP = {
+    "apps":{"Add":"本人（新しい作業領域）","Select":"手動（作業領域の選択）","Close":"本人（作業領域を閉じる）"},
     "FolderAction":{"Open":"folder_picker","OpenFile":"file_picker","Create":"file_create_dialog","Browse":"本人"},
     "Tool":{"Cite":"citation_picker","Pdf":"tex_show_pdf","Locations":"citation_locations","Reference":"document_reference_toggle"},
     "MenuGroup":{"File":"menu_file","Connection":"menu_connection","View":"menu_view","Developer":"menu_developer"},
-    "TabAction":{"Startup":"内部","Refresh":"tab_refresh","OpenDocument":"open_file","OpenQuestion":"本人（本文の問い）",
+    "TabAction":{"AppChat":"本人（アプリからの投稿）","Startup":"内部","Refresh":"tab_refresh","OpenDocument":"open_file","OpenQuestion":"本人（本文の問い）",
         "Open":"tab_focus","CreateMemo":"memo_new","OpenCreated":"内部","OpenChatDocument":"open_file",
         "OpenPaper":"open_paper","Close":"tab_close","SetPinned":"tab_pin / tab_unpin","Restore":"tab_restore"},
     "paper":{"Show":"supplements_list ほか","Fetch":"supplements_review（取得は本人）"},
@@ -125,6 +126,11 @@ HANDLERS.update(
 # An event registration can serve several different choices. Qualify ambiguous
 # callbacks by source and function. Unknown files remain visible in the index.
 CONTROLS = {
+    "sidebar/apps":"手動（アプリと作業領域の切替・追加・終了）",
+    "app_chat_bar":"本人（アプリのチャット）",
+    "rich_document/yumark_app/layout":"手動（Inbox のタブ切替）",
+    "rich_document/yumark_app/view":"本人（表示・共有・下書き）",
+    "rich_document/yumark_app/view.node":"yumark_app_call（登録した操作）",
     "attachments":"inbox_open / chat_attachment_dialog（転送・再試行は本人）",
     "chat_reply":"本人（コピー・リンク遷移）",
     "chat_settings":"本人（会話・モデル・並行数設定）",

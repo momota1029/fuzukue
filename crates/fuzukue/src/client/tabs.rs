@@ -25,6 +25,7 @@ use gpui_kit::{
 };
 
 use super::{
+    app_chat::AppPost,
     document_browser::{document_roots_with_legacy, FolderAction},
     document_content::DocumentFile,
     document_paths::DocumentPaths,
@@ -69,6 +70,7 @@ enum TabAction {
     OpenDocument { document_id: String, pin: bool },
     OpenManuscriptPdf { document_id: String },
     OpenQuestion { document_id: String, thread: String, question: String },
+    AppChat(AppPost),
     Open(EditorTabTarget),
     CreateMemo,
     OpenCreated(Vec<(EditorTab, String, u64)>),
@@ -249,6 +251,12 @@ impl Client {
         }
     }
 
+    pub(super) fn open_app_conversation(
+        &mut self, post: AppPost, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::AppChat(post), window, cx);
+    }
+
     pub(super) fn open_conversation(
         &mut self,
         id: String,
@@ -410,6 +418,7 @@ impl Client {
                 _ => Ok(HashMap::new()),
             };
             let client_request_id = format!("{:032x}", rand::random::<u128>());
+            let mut app_target = None;
             let mut focus_source = None;
             let mut origins = Vec::new();
             let changed = async {
@@ -435,6 +444,13 @@ impl Client {
                         target: EditorTabTarget::Document { document_id: document_id.clone() },
                         client_request_id,
                     },
+                    TabAction::AppChat(post) => {
+                        // Refresh the parent even for an already-loaded viewer.
+                        loaded.retain(|tab| tab != &post.opening);
+                        let target = post.target(address).await?;
+                        app_target = Some(target.clone());
+                        Request::OpenEditorTab { target, client_request_id }
+                    }
                     TabAction::Open(target) => Request::OpenEditorTab {
                         target: target.clone(),
                         client_request_id,
@@ -493,6 +509,7 @@ impl Client {
             }
             .await;
 
+            let mut app_source = None;
             let mut focus = None;
             let mut fallback = matches!(action, TabAction::Startup(_)).then_some(0);
             let error = match (&action, changed) {
@@ -508,6 +525,11 @@ impl Client {
                     Some("Unexpected close receipt from fuzukue-server".into())
                 }
                 (TabAction::SetPinned(..), Ok(_)) => None,
+                (TabAction::AppChat(_), Ok(tab)) => {
+                    // Keep the current document selected, including its workspace and input.
+                    app_source = tab.filter(|tab| Some(&tab.target) == app_target.as_ref());
+                    None
+                }
                 (_, Ok(tab)) => {
                     focus = tab.map(|tab| tab.target);
                     None
@@ -600,6 +622,17 @@ impl Client {
                     | TabAction::OpenManuscriptPdf { .. }
                     | TabAction::OpenChatDocument { .. } | TabAction::OpenQuestion { .. }
                     | TabAction::Startup(Some(_)) | TabAction::CreateMemo | TabAction::Restore));
+                if let TabAction::AppChat(post) = &action {
+                    let current = snapshot.as_ref().is_ok_and(|tabs| {
+                        tabs.iter().any(|(tab, _, _)| Some(tab) == app_source.as_ref())
+                            && tabs.iter().any(|(tab, _, content)| {
+                                tab == &post.opening && matches!(content, Some(Ok(TabContent::Document(_))))
+                            })
+                    });
+                    if !current || this.address != address {
+                        app_source = None;
+                    }
+                }
                 match snapshot {
                     Ok(snapshot) => this.apply_tab_snapshot(
                         snapshot, migrations.unwrap_or_default(), focus, first_page, window, cx,
@@ -631,6 +664,9 @@ impl Client {
                 }
                 if matches!(action, TabAction::Startup(_)) {
                     this.load_threads(None, window, cx);
+                }
+                if let TabAction::AppChat(post) = action {
+                    this.post_app_chat(post, app_source, window, cx);
                 }
                 this.open_queued_documents(window, cx);
                 this.refresh_after_inactivity(window, cx);
@@ -716,6 +752,13 @@ impl Client {
                                     }
                                 }
                                 if let Some(index) = this.tabs.iter().position(|t| t.viewer.as_ref() == Some(&viewer)) {
+                                    if viewer.read(cx).app_workspace_number().is_none() {
+                                        if let Some(doc) = &this.tabs[index].document {
+                                            this.app_chats.retain(|(id, _), chat| {
+                                                id != &doc.id || chat.sending || chat.input.read(cx).text().len() > 0
+                                            });
+                                        }
+                                    }
                                     this.desk_editor_changed(index, cx);
                                 }
                                 this.report_tab_drafts();
@@ -751,6 +794,9 @@ impl Client {
             if self.tab_has_draft(&tab, cx) {
                 self.tabs.push(tab);
             } else if let Some(viewer) = tab.viewer {
+                if let EditorTabTarget::Document { document_id } = &tab.opening.target {
+                    self.app_chats.retain(|(id, _), _| id != document_id);
+                }
                 viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
             }
         }
@@ -867,11 +913,11 @@ impl Client {
         if self.tabs[index].memo.as_ref().is_some_and(|memo| memo.saving) {
             return;
         }
-        if self.tabs[index].is_saving(cx) || self.comments_sending(&self.tabs[index]) {
+        if self.tabs[index].is_saving(cx) || self.sending_note(&self.tabs[index], cx) {
             self.activate_tab(index, window, cx);
             return;
         }
-        if self.tabs[index].has_unsaved_changes(cx) || self.comments_editing(&self.tabs[index]) {
+        if self.tabs[index].has_unsaved_changes(cx) || self.editing_note(&self.tabs[index], cx) {
             self.close_request = Some(CloseRequest::Document(opening.clone()));
             self.focus_tab(index, window, cx);
         } else {
@@ -888,6 +934,7 @@ impl Client {
         let index = self.tabs.iter().position(|tab| &tab.opening == opening)?;
         if let EditorTabTarget::Document { document_id } = &opening.target {
             self.manuscript_comments.remove(document_id);
+            self.app_chats.retain(|(id, _), _| id != document_id);
         }
         if let Some(viewer) = self.tabs.remove(index).viewer {
             viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
@@ -917,20 +964,27 @@ impl Client {
         true
     }
 
-    fn comments_editing(&self, tab: &Tab) -> bool {
-        tab.document.as_ref().and_then(|d| self.manuscript_comments.get(&d.id)).is_some_and(|s| s.editing())
+    fn editing_note(&self, tab: &Tab, cx: &Context<Self>) -> bool {
+        tab.document.as_ref().is_some_and(|d| {
+            self.manuscript_comments.get(&d.id).is_some_and(|s| s.editing())
+                || self.app_chat_state(&d.id, cx).0
+                || tab.viewer.as_ref().is_some_and(|v| v.read(cx).app_has_draft())
+        })
     }
 
-    fn comments_sending(&self, tab: &Tab) -> bool {
-        tab.document.as_ref().and_then(|d| self.manuscript_comments.get(&d.id)).is_some_and(|s| s.sending)
+    fn sending_note(&self, tab: &Tab, cx: &Context<Self>) -> bool {
+        tab.document.as_ref().is_some_and(|d| {
+            self.manuscript_comments.get(&d.id).is_some_and(|s| s.sending)
+                || self.app_chat_state(&d.id, cx).1
+        })
     }
 
     pub(super) fn window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
         self.flush_desk_position(cx);
-        if self.research.writing() || self.tabs.iter().any(|tab| tab.is_saving(cx) || self.comments_sending(tab)) {
+        if self.research.writing() || self.tabs.iter().any(|tab| tab.is_saving(cx) || self.sending_note(tab, cx)) {
             return false;
         }
-        if self.research.unsaved() || self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx) || self.comments_editing(tab)) {
+        if self.research.unsaved() || self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx) || self.editing_note(tab, cx)) {
             self.close_request = Some(CloseRequest::Window);
             cx.notify();
             return false;

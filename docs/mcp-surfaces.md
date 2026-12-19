@@ -37,7 +37,7 @@
 | Ctrl+Shift+H | workspace_home |
 | Ctrl+Shift+O | switch_work |
 
-## クライアントの列挙型 117 項目
+## クライアントの列挙型 121 項目
 
 | ファイル | 型 | 項目 | 名前付き引数 | 判定 |
 |---|---|---|---|---|
@@ -141,11 +141,15 @@
 | rich_document/workspace.rs | Tool | Pdf | — | tex_show_pdf |
 | rich_document/workspace.rs | Tool | Locations | — | citation_locations |
 | rich_document/workspace.rs | Tool | Reference | — | document_reference_toggle |
+| sidebar/apps.rs | Action | Add | — | 本人（新しい作業領域） |
+| sidebar/apps.rs | Action | Select | — | 手動（作業領域の選択） |
+| sidebar/apps.rs | Action | Close | — | 本人（作業領域を閉じる） |
 | tabs.rs | TabAction | Startup | — | 内部 |
 | tabs.rs | TabAction | Refresh | — | tab_refresh |
 | tabs.rs | TabAction | OpenDocument | document_id, pin | open_file |
 | tabs.rs | TabAction | OpenManuscriptPdf | document_id | files_output_pdf |
 | tabs.rs | TabAction | OpenQuestion | document_id, thread, question | 本人（本文の問い） |
+| tabs.rs | TabAction | AppChat | — | 本人（アプリからの投稿） |
 | tabs.rs | TabAction | Open | — | tab_focus |
 | tabs.rs | TabAction | CreateMemo | — | memo_new |
 | tabs.rs | TabAction | OpenCreated | — | 内部 |
@@ -159,10 +163,16 @@
 | title_bar.rs | MenuGroup | View | — | menu_view |
 | title_bar.rs | MenuGroup | Developer | — | menu_developer |
 
-## 画面のイベント登録 523 箇所
+## 画面のイベント登録 536 箇所
 
 | ソース | 関数 | イベント | 近傍の処理 | 表示・識別子候補 | 関連操作・未対応候補 |
 |---|---|---|---|---|---|
+| [app_chat_bar.rs:95](../crates/fuzukue/src/client/app_chat_bar.rs#L95) | app_chat_bar | on_click | fuzukue-client-document-command-new | 送信すると新しい会話を開始 | 本人（アプリのチャット） |
+| [app_chat_bar.rs:123](../crates/fuzukue/src/client/app_chat_bar.rs#L123) | app_chat_bar | on_hover | app-chat-overlay | app-chat-overlay | 本人（アプリのチャット） |
+| [app_chat_bar.rs:134](../crates/fuzukue/src/client/app_chat_bar.rs#L134) | app_chat_bar | on_mouse_down_out | — | — | 本人（アプリのチャット） |
+| [app_chat_bar.rs:180](../crates/fuzukue/src/client/app_chat_bar.rs#L180) | app_chat_bar | on_key_down | — | — | 本人（アプリのチャット） |
+| [app_chat_bar.rs:212](../crates/fuzukue/src/client/app_chat_bar.rs#L212) | app_chat_bar | on_click | open_conversation | 会話を開く | tab_focus（開いた会話） |
+| [app_chat_bar.rs:228](../crates/fuzukue/src/client/app_chat_bar.rs#L228) | app_chat_bar | on_click | send_app_chat | 送信 | 本人 |
 | [attachments.rs:459](../crates/fuzukue/src/client/attachments.rs#L459) | message_files | on_click | open_attachment | — | inbox_open / chat_attachment_dialog（転送・再試行は本人） |
 | [attachments.rs:514](../crates/fuzukue/src/client/attachments.rs#L514) | pending_files | on_click | retry_file | retry-attachment-{token} | inbox_open / chat_attachment_dialog（転送・再試行は本人） |
 | [attachments.rs:523](../crates/fuzukue/src/client/attachments.rs#L523) | pending_files | on_click | retry_file | reduce-attachment-{token} | inbox_open / chat_attachment_dialog（転送・再試行は本人） |
@@ -323,30 +333,30 @@
 | [inline_progress.rs:293](../crates/fuzukue/src/client/inline_progress.rs#L293) | inline_progress | on_click | — | — | desk_activity（引用・詳細操作は本人） |
 | [inline_progress.rs:323](../crates/fuzukue/src/client/inline_progress.rs#L323) | inline_progress | on_click | chat-peek-details | chat-peek-details | desk_activity（引用・詳細操作は本人） |
 | [inline_progress.rs:361](../crates/fuzukue/src/client/inline_progress.rs#L361) | inline_progress | on_click | quote_progress | 表示中の進捗だけを入力欄に追加。送る前に編集・削除できます。 | desk_activity（引用・詳細操作は本人） |
-| [main.rs:1120](../crates/fuzukue/src/client/main.rs#L1120) | worker_controls | on_click | read | 回答 | 入力欄・表示状態の参照（確定は本人） |
-| [main.rs:1139](../crates/fuzukue/src/client/main.rs#L1139) | worker_controls | on_click | approve_prompt | worker-{label}-{index} | 本人 |
-| [main.rs:1315](../crates/fuzukue/src/client/main.rs#L1315) | permission_menu | on_click | action | — | 本人（権限） |
-| [main.rs:1383](../crates/fuzukue/src/client/main.rs#L1383) | conversation_row | on_click | copy-reply-{index} | 発言をコピー | 本人（根拠表示・コピー） |
-| [main.rs:1406](../crates/fuzukue/src/client/main.rs#L1406) | conversation_row | on_click | open_chat_document | 作成された文書 | open_file（文書リンク） |
-| [main.rs:1431](../crates/fuzukue/src/client/main.rs#L1431) | conversation_row | on_click | chat-evidence-toggle-{index} | chat-evidence-toggle-{index} | 本人（根拠表示・コピー） |
-| [main.rs:1451](../crates/fuzukue/src/client/main.rs#L1451) | conversation_row | on_click | get_result | 結果を受け取る | work_result |
-| [main.rs:1526](../crates/fuzukue/src/client/main.rs#L1526) | conversation | on_key_down | scroll_history_line | history | chat_scroll_up / chat_scroll_down |
-| [main.rs:1553](../crates/fuzukue/src/client/main.rs#L1553) | conversation | on_click | open_files | ファイル一覧を開く | files_main / files_right |
-| [main.rs:1555](../crates/fuzukue/src/client/main.rs#L1555) | conversation | on_click | workspace_home | ラウンジを開く | workspace_home |
-| [main.rs:1568](../crates/fuzukue/src/client/main.rs#L1568) | conversation | on_click | load_threads | 更新 | 本人（回答・判断・再試行） |
-| [main.rs:1571](../crates/fuzukue/src/client/main.rs#L1571) | conversation | on_click | create_thread | 新しいチャット | chat_new |
-| [main.rs:1573](../crates/fuzukue/src/client/main.rs#L1573) | conversation | on_click | toggle_search | 検索 | search_toggle |
-| [main.rs:1575](../crates/fuzukue/src/client/main.rs#L1575) | conversation | on_click | workspace_home | ラウンジを開く | workspace_home |
-| [main.rs:1599](../crates/fuzukue/src/client/main.rs#L1599) | conversation | on_click | action | バックエンドに再接続 | 本人（回答・判断・再試行） |
-| [main.rs:1620](../crates/fuzukue/src/client/main.rs#L1620) | conversation | on_click | decide | 承認 | 本人（回答・判断・再試行） |
-| [main.rs:1624](../crates/fuzukue/src/client/main.rs#L1624) | conversation | on_click | decide | 却下 | 本人（回答・判断・再試行） |
-| [main.rs:1675](../crates/fuzukue/src/client/main.rs#L1675) | conversation | on_click | send | 送信 | 本人 |
-| [main.rs:1703](../crates/fuzukue/src/client/main.rs#L1703) | conversation | on_click | chat-answering-worker | チャットに戻る | 本人（回答・判断・再試行） |
-| [main.rs:1734](../crates/fuzukue/src/client/main.rs#L1734) | conversation | on_click | choose_files | ファイルを添付 | chat_attachment_dialog |
-| [main.rs:1768](../crates/fuzukue/src/client/main.rs#L1768) | conversation | on_paste | paste_files | メッセージを書く | 本人 |
-| [main.rs:1888](../crates/fuzukue/src/client/main.rs#L1888) | render | on_drop | record_active_tab_use | — | 内部（ウィンドウ・操作の記録） |
-| [main.rs:1911](../crates/fuzukue/src/client/main.rs#L1911) | render | on_scroll | desk_interaction | — | 内部（ウィンドウ・操作の記録） |
-| [main.rs:1925](../crates/fuzukue/src/client/main.rs#L1925) | render | on_click | sidebar | sidebar-backdrop | 内部（ウィンドウ・操作の記録） |
+| [main.rs:1131](../crates/fuzukue/src/client/main.rs#L1131) | worker_controls | on_click | read | 回答 | 入力欄・表示状態の参照（確定は本人） |
+| [main.rs:1150](../crates/fuzukue/src/client/main.rs#L1150) | worker_controls | on_click | approve_prompt | worker-{label}-{index} | 本人 |
+| [main.rs:1326](../crates/fuzukue/src/client/main.rs#L1326) | permission_menu | on_click | action | — | 本人（権限） |
+| [main.rs:1394](../crates/fuzukue/src/client/main.rs#L1394) | conversation_row | on_click | copy-reply-{index} | 発言をコピー | 本人（根拠表示・コピー） |
+| [main.rs:1417](../crates/fuzukue/src/client/main.rs#L1417) | conversation_row | on_click | open_chat_document | 作成された文書 | open_file（文書リンク） |
+| [main.rs:1442](../crates/fuzukue/src/client/main.rs#L1442) | conversation_row | on_click | chat-evidence-toggle-{index} | chat-evidence-toggle-{index} | 本人（根拠表示・コピー） |
+| [main.rs:1462](../crates/fuzukue/src/client/main.rs#L1462) | conversation_row | on_click | get_result | 結果を受け取る | work_result |
+| [main.rs:1537](../crates/fuzukue/src/client/main.rs#L1537) | conversation | on_key_down | scroll_history_line | history | chat_scroll_up / chat_scroll_down |
+| [main.rs:1564](../crates/fuzukue/src/client/main.rs#L1564) | conversation | on_click | open_files | ファイル一覧を開く | files_main / files_right |
+| [main.rs:1566](../crates/fuzukue/src/client/main.rs#L1566) | conversation | on_click | workspace_home | ラウンジを開く | workspace_home |
+| [main.rs:1579](../crates/fuzukue/src/client/main.rs#L1579) | conversation | on_click | load_threads | 更新 | 本人（回答・判断・再試行） |
+| [main.rs:1582](../crates/fuzukue/src/client/main.rs#L1582) | conversation | on_click | create_thread | 新しいチャット | chat_new |
+| [main.rs:1584](../crates/fuzukue/src/client/main.rs#L1584) | conversation | on_click | toggle_search | 検索 | search_toggle |
+| [main.rs:1586](../crates/fuzukue/src/client/main.rs#L1586) | conversation | on_click | workspace_home | ラウンジを開く | workspace_home |
+| [main.rs:1610](../crates/fuzukue/src/client/main.rs#L1610) | conversation | on_click | action | バックエンドに再接続 | 本人（回答・判断・再試行） |
+| [main.rs:1631](../crates/fuzukue/src/client/main.rs#L1631) | conversation | on_click | decide | 承認 | 本人（回答・判断・再試行） |
+| [main.rs:1635](../crates/fuzukue/src/client/main.rs#L1635) | conversation | on_click | decide | 却下 | 本人（回答・判断・再試行） |
+| [main.rs:1686](../crates/fuzukue/src/client/main.rs#L1686) | conversation | on_click | send | 送信 | 本人 |
+| [main.rs:1714](../crates/fuzukue/src/client/main.rs#L1714) | conversation | on_click | chat-answering-worker | チャットに戻る | 本人（回答・判断・再試行） |
+| [main.rs:1745](../crates/fuzukue/src/client/main.rs#L1745) | conversation | on_click | choose_files | ファイルを添付 | chat_attachment_dialog |
+| [main.rs:1779](../crates/fuzukue/src/client/main.rs#L1779) | conversation | on_paste | paste_files | メッセージを書く | 本人 |
+| [main.rs:1905](../crates/fuzukue/src/client/main.rs#L1905) | render | on_drop | record_active_tab_use | — | 内部（ウィンドウ・操作の記録） |
+| [main.rs:1928](../crates/fuzukue/src/client/main.rs#L1928) | render | on_scroll | desk_interaction | — | 内部（ウィンドウ・操作の記録） |
+| [main.rs:1942](../crates/fuzukue/src/client/main.rs#L1942) | render | on_click | sidebar | sidebar-backdrop | 内部（ウィンドウ・操作の記録） |
 | [manuscript_comments/handoff.rs:230](../crates/fuzukue/src/client/manuscript_comments/handoff.rs#L230) | ask_button | on_click | question-ask | question-ask | 本人（投稿内容の確認） |
 | [manuscript_comments/handoff.rs:316](../crates/fuzukue/src/client/manuscript_comments/handoff.rs#L316) | handoff_preview | on_click | question-consent | question-consent | 本人（投稿内容の確認） |
 | [manuscript_comments/handoff.rs:349](../crates/fuzukue/src/client/manuscript_comments/handoff.rs#L349) | handoff_preview | on_click | question-review-back | 戻る | 本人（投稿内容の確認） |
@@ -548,13 +558,13 @@
 | [rich_document/tex.rs:909](../crates/fuzukue/src/client/rich_document/tex.rs#L909) | tex_preview | on_click | — | — | tex_edit / tex_math（問い・コメントは手動） |
 | [rich_document/tex.rs:926](../crates/fuzukue/src/client/rich_document/tex.rs#L926) | tex_preview | on_mouse_down | locale | — | tex_edit / tex_math（問い・コメントは手動） |
 | [rich_document/tex.rs:934](../crates/fuzukue/src/client/rich_document/tex.rs#L934) | tex_preview | on_click | comment_selection | コメント | tex_edit / tex_math（問い・コメントは手動） |
-| [rich_document/workspace.rs:782](../crates/fuzukue/src/client/rich_document/workspace.rs#L782) | workspace_toolbar | on_click | switch_source | toggle-document-source | editor_source / editor_preview |
-| [rich_document/workspace.rs:828](../crates/fuzukue/src/client/rich_document/workspace.rs#L828) | workspace_toolbar | on_click | toggle_yumark | Yumark プレビュー | yumark_toggle |
-| [rich_document/workspace.rs:838](../crates/fuzukue/src/client/rich_document/workspace.rs#L838) | workspace_toolbar | on_click | toggle_yumark_app | アプリ | document_reference_toggle / tex_output_pdf |
-| [rich_document/workspace.rs:852](../crates/fuzukue/src/client/rich_document/workspace.rs#L852) | workspace_toolbar | on_click | fuzukue-client-reference | 資料 | document_reference_toggle / tex_output_pdf |
-| [rich_document/workspace.rs:879](../crates/fuzukue/src/client/rich_document/workspace.rs#L879) | workspace_toolbar | on_click | — | — | document_reference_toggle / tex_output_pdf |
-| [rich_document/workspace.rs:929](../crates/fuzukue/src/client/rich_document/workspace.rs#L929) | workspace_toolbar | on_click | save_source | — | editor_save |
-| [rich_document/workspace.rs:1071](../crates/fuzukue/src/client/rich_document/workspace.rs#L1071) | reference_pane | on_click | pick_reference | 資料を選ぶ… | document_reference_pick |
+| [rich_document/workspace.rs:784](../crates/fuzukue/src/client/rich_document/workspace.rs#L784) | workspace_toolbar | on_click | switch_source | toggle-document-source | editor_source / editor_preview |
+| [rich_document/workspace.rs:832](../crates/fuzukue/src/client/rich_document/workspace.rs#L832) | workspace_toolbar | on_click | toggle_yumark | Yumark プレビュー | yumark_toggle |
+| [rich_document/workspace.rs:842](../crates/fuzukue/src/client/rich_document/workspace.rs#L842) | workspace_toolbar | on_click | toggle_yumark_app | アプリ | document_reference_toggle / tex_output_pdf |
+| [rich_document/workspace.rs:856](../crates/fuzukue/src/client/rich_document/workspace.rs#L856) | workspace_toolbar | on_click | fuzukue-client-reference | 資料 | document_reference_toggle / tex_output_pdf |
+| [rich_document/workspace.rs:883](../crates/fuzukue/src/client/rich_document/workspace.rs#L883) | workspace_toolbar | on_click | — | — | document_reference_toggle / tex_output_pdf |
+| [rich_document/workspace.rs:933](../crates/fuzukue/src/client/rich_document/workspace.rs#L933) | workspace_toolbar | on_click | save_source | — | editor_save |
+| [rich_document/workspace.rs:1075](../crates/fuzukue/src/client/rich_document/workspace.rs#L1075) | reference_pane | on_click | pick_reference | 資料を選ぶ… | document_reference_pick |
 | [rich_document/yumark/paper.rs:133](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L133) | sheet | on_prepaint | — | — | 内部（紙面の位置計測） |
 | [rich_document/yumark/paper.rs:134](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L134) | sheet | on_mouse_down | press_paper | — | 手動（紙面の選択・編集） |
 | [rich_document/yumark/placement.rs:335](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L335) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
@@ -564,27 +574,30 @@
 | [rich_document/yumark.rs:280](../crates/fuzukue/src/client/rich_document/yumark.rs#L280) | pane | on_click | editor-yumark-export | LaTeX として手元に保存… | 本人 |
 | [rich_document/yumark.rs:291](../crates/fuzukue/src/client/rich_document/yumark.rs#L291) | pane | on_click | yumark_mut | yumark-zoom | yumark_zoom |
 | [rich_document/yumark.rs:308](../crates/fuzukue/src/client/rich_document/yumark.rs#L308) | pane | on_click | turn_yumark | — | yumark_page |
-| [rich_document/yumark_app/view.rs:138](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L138) | node | on_click | app_mut | yumark-app-button-{key} | 未照合 |
-| [rich_document/yumark_app/view.rs:228](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L228) | pane | on_click | app_mut | — | 未照合 |
-| [rich_document/yumark_app/view.rs:254](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L254) | pane | on_click | retry-yumark-app-edit | 再試行 | 未照合 |
-| [rich_document/yumark_app/view.rs:269](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L269) | pane | on_click | discard-yumark-app-edit | 下書きを破棄 | 本人 |
-| [rich_document.rs:527](../crates/fuzukue/src/client/rich_document.rs#L527) | markdown | on_link_click | — | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:707](../crates/fuzukue/src/client/rich_document.rs#L707) | element | on_click | open_origin | 元の文書 | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:721](../crates/fuzukue/src/client/rich_document.rs#L721) | element | on_click | edit_block | ブロックを編集 | markdown_edit |
-| [rich_document.rs:744](../crates/fuzukue/src/client/rich_document.rs#L744) | element | on_click | tab-{tab_id} | tab-{tab_id} | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:882](../crates/fuzukue/src/client/rich_document.rs#L882) | materials_toolbar | on_click | editor-materials | 折りたたむ | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:892](../crates/fuzukue/src/client/rich_document.rs#L892) | materials_toolbar | on_click | materials-swap | 左右を入れ替え | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:968](../crates/fuzukue/src/client/rich_document.rs#L968) | content | on_key_down | scroll_body_line | rich-body | preview_scroll_up / preview_scroll_down |
-| [rich_document.rs:971](../crates/fuzukue/src/client/rich_document.rs#L971) | content | on_mouse_up | reader_prepare_comment | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1089](../crates/fuzukue/src/client/rich_document.rs#L1089) | render | on_click | back | 参照箇所に戻る | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1104](../crates/fuzukue/src/client/rich_document.rs#L1104) | render | on_click | close_origin | close-original | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1117](../crates/fuzukue/src/client/rich_document.rs#L1117) | render | on_key_down | scroll_body_line | — | preview_scroll_up / preview_scroll_down |
-| [rich_document.rs:1137](../crates/fuzukue/src/client/rich_document.rs#L1137) | render | on_children_prepainted | — | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1270](../crates/fuzukue/src/client/rich_document.rs#L1270) | render | on_click | save_edit | save-rich-block | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1277](../crates/fuzukue/src/client/rich_document.rs#L1277) | render | on_click | apply_latest_if_clean | キャンセル | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1327](../crates/fuzukue/src/client/rich_document.rs#L1327) | render | on_mouse_move | drag_node | rich-document | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1332](../crates/fuzukue/src/client/rich_document.rs#L1332) | render | on_mouse_up | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1336](../crates/fuzukue/src/client/rich_document.rs#L1336) | render | on_mouse_up_out | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document/yumark_app/layout.rs:247](../crates/fuzukue/src/client/rich_document/yumark_app/layout.rs#L247) | inbox_tabs | on_click | app-workspace-center | 作業領域 | 手動（Inbox のタブ切替） |
+| [rich_document/yumark_app/layout.rs:267](../crates/fuzukue/src/client/rich_document/yumark_app/layout.rs#L267) | inbox_tabs | on_click | app-inbox-tab-{id} | app-inbox-tab-{id} | 手動（Inbox のタブ切替） |
+| [rich_document/yumark_app/view.rs:159](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L159) | node | on_click | app_mut | yumark-app-button-{key} | yumark_app_call（登録した操作） |
+| [rich_document/yumark_app/view.rs:236](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L236) | pane | on_click | app_mut | ソース | 本人（表示・共有・下書き） |
+| [rich_document/yumark_app/view.rs:279](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L279) | pane | on_click | app_mut | — | 本人（表示・共有・下書き） |
+| [rich_document/yumark_app/view.rs:305](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L305) | pane | on_click | retry-yumark-app-edit | 再試行 | 本人（表示・共有・下書き） |
+| [rich_document/yumark_app/view.rs:320](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L320) | pane | on_click | discard-yumark-app-edit | 下書きを破棄 | 本人 |
+| [rich_document.rs:530](../crates/fuzukue/src/client/rich_document.rs#L530) | markdown | on_link_click | — | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:710](../crates/fuzukue/src/client/rich_document.rs#L710) | element | on_click | open_origin | 元の文書 | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:724](../crates/fuzukue/src/client/rich_document.rs#L724) | element | on_click | edit_block | ブロックを編集 | markdown_edit |
+| [rich_document.rs:747](../crates/fuzukue/src/client/rich_document.rs#L747) | element | on_click | tab-{tab_id} | tab-{tab_id} | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:885](../crates/fuzukue/src/client/rich_document.rs#L885) | materials_toolbar | on_click | editor-materials | 折りたたむ | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:895](../crates/fuzukue/src/client/rich_document.rs#L895) | materials_toolbar | on_click | materials-swap | 左右を入れ替え | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:971](../crates/fuzukue/src/client/rich_document.rs#L971) | content | on_key_down | scroll_body_line | rich-body | preview_scroll_up / preview_scroll_down |
+| [rich_document.rs:974](../crates/fuzukue/src/client/rich_document.rs#L974) | content | on_mouse_up | reader_prepare_comment | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1092](../crates/fuzukue/src/client/rich_document.rs#L1092) | render | on_click | back | 参照箇所に戻る | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1107](../crates/fuzukue/src/client/rich_document.rs#L1107) | render | on_click | close_origin | close-original | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1120](../crates/fuzukue/src/client/rich_document.rs#L1120) | render | on_key_down | scroll_body_line | — | preview_scroll_up / preview_scroll_down |
+| [rich_document.rs:1140](../crates/fuzukue/src/client/rich_document.rs#L1140) | render | on_children_prepainted | — | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1272](../crates/fuzukue/src/client/rich_document.rs#L1272) | render | on_click | save_edit | save-rich-block | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1279](../crates/fuzukue/src/client/rich_document.rs#L1279) | render | on_click | apply_latest_if_clean | キャンセル | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1329](../crates/fuzukue/src/client/rich_document.rs#L1329) | render | on_mouse_move | drag_node | rich-document | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1334](../crates/fuzukue/src/client/rich_document.rs#L1334) | render | on_mouse_up | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1338](../crates/fuzukue/src/client/rich_document.rs#L1338) | render | on_mouse_up_out | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
 | [right_area.rs:196](../crates/fuzukue/src/client/right_area.rs#L196) | context_panel | on_click | request_compaction | コンパクトにする | references_open（設定・履歴圧縮は本人） |
 | [right_area.rs:332](../crates/fuzukue/src/client/right_area.rs#L332) | chat_status_row | on_click | toggle_right_area | work-toggle | references_open（設定・履歴圧縮は本人） |
 | [right_area.rs:343](../crates/fuzukue/src/client/right_area.rs#L343) | chat_status_row | on_open_change | chat-settings | チャット設定 | references_open（設定・履歴圧縮は本人） |
@@ -595,36 +608,40 @@
 | [right_area.rs:551](../crates/fuzukue/src/client/right_area.rs#L551) | references_panel | on_click | pick_reference_folder | フォルダーを追加 | folder_add_dialog |
 | [right_area.rs:565](../crates/fuzukue/src/client/right_area.rs#L565) | references_panel | on_click | reference-folder-{index} | reference-folder-{index} | references_open（設定・履歴圧縮は本人） |
 | [right_area.rs:602](../crates/fuzukue/src/client/right_area.rs#L602) | references_panel | on_click | open_search_result | reference-{id} | search_open |
-| [sidebar.rs:190](../crates/fuzukue/src/client/sidebar.rs#L190) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
-| [sidebar.rs:202](../crates/fuzukue/src/client/sidebar.rs#L202) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
-| [sidebar.rs:218](../crates/fuzukue/src/client/sidebar.rs#L218) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
-| [sidebar.rs:231](../crates/fuzukue/src/client/sidebar.rs#L231) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
-| [sidebar.rs:288](../crates/fuzukue/src/client/sidebar.rs#L288) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
-| [sidebar.rs:655](../crates/fuzukue/src/client/sidebar.rs#L655) | search_panel | on_click | toggle_search | — | search_toggle |
-| [sidebar.rs:656](../crates/fuzukue/src/client/sidebar.rs#L656) | search_panel | on_prepaint | tabs_available | — | search_query / search_open |
-| [sidebar.rs:659](../crates/fuzukue/src/client/sidebar.rs#L659) | search_panel | on_click | pick_folder | ファイルを開く… | search_query / search_open |
-| [sidebar.rs:670](../crates/fuzukue/src/client/sidebar.rs#L670) | search_panel | on_click | reload_search | 更新 | search_query / search_open |
-| [sidebar.rs:674](../crates/fuzukue/src/client/sidebar.rs#L674) | search_panel | on_click | read | 検索語を消す | 入力欄・表示状態の参照（確定は本人） |
-| [sidebar.rs:711](../crates/fuzukue/src/client/sidebar.rs#L711) | search_panel | on_click | open_search_result | — | search_open |
-| [sidebar.rs:793](../crates/fuzukue/src/client/sidebar.rs#L793) | files_sidebar_tab | on_click | activate_files | files-sidebar-row-{id} | tab_focus |
-| [sidebar.rs:795](../crates/fuzukue/src/client/sidebar.rs#L795) | files_sidebar_tab | on_mouse_down | — | — | tab_focus / tab_move（名前の確定は本人） |
-| [sidebar.rs:796](../crates/fuzukue/src/client/sidebar.rs#L796) | files_sidebar_tab | on_click | close_files | — | tab_close |
-| [sidebar.rs:829](../crates/fuzukue/src/client/sidebar.rs#L829) | sidebar_tab | on_click | set_tab_pinned | — | tab_pin / tab_unpin |
-| [sidebar.rs:836](../crates/fuzukue/src/client/sidebar.rs#L836) | sidebar_tab | on_click | close_tab | — | tab_close |
-| [sidebar.rs:869](../crates/fuzukue/src/client/sidebar.rs#L869) | sidebar_tab | on_click | open_tab_rename | 名前を変更… | tab_rename |
-| [sidebar.rs:881](../crates/fuzukue/src/client/sidebar.rs#L881) | sidebar_tab | on_click | set_tab_pinned | tab-menu-pin | tab_pin / tab_unpin |
-| [sidebar.rs:891](../crates/fuzukue/src/client/sidebar.rs#L891) | sidebar_tab | on_click | set_desk_pin | ラウンジに追加 | research_pin（タブ） |
-| [sidebar.rs:902](../crates/fuzukue/src/client/sidebar.rs#L902) | sidebar_tab | on_click | close_tab | 閉じる | tab_close |
-| [sidebar.rs:918](../crates/fuzukue/src/client/sidebar.rs#L918) | sidebar_tab | on_click | tab_index | tab-row-{index} | tab_focus / tab_move（名前の確定は本人） |
-| [sidebar.rs:977](../crates/fuzukue/src/client/sidebar.rs#L977) | open_tab_rename | on_ok | — | — | tab_focus / tab_move（名前の確定は本人） |
-| [sidebar.rs:989](../crates/fuzukue/src/client/sidebar.rs#L989) | open_tab_rename | on_click | read | キャンセル | 入力欄・表示状態の参照（確定は本人） |
-| [sidebar.rs:995](../crates/fuzukue/src/client/sidebar.rs#L995) | open_tab_rename | on_click | submit_tab_rename | 変更 | tab_focus / tab_move（名前の確定は本人） |
+| [sidebar/apps.rs:84](../crates/fuzukue/src/client/sidebar/apps.rs#L84) | switcher | on_click | tabs_available | — | 手動（アプリと作業領域の切替・追加・終了） |
+| [sidebar/apps.rs:107](../crates/fuzukue/src/client/sidebar/apps.rs#L107) | workspaces | on_click | workspace_action | 作業領域を追加 | 手動（アプリと作業領域の切替・追加・終了） |
+| [sidebar/apps.rs:162](../crates/fuzukue/src/client/sidebar/apps.rs#L162) | workspaces | on_click | workspace_action | — | 手動（アプリと作業領域の切替・追加・終了） |
+| [sidebar/apps.rs:176](../crates/fuzukue/src/client/sidebar/apps.rs#L176) | workspaces | on_click | workspace_action | — | 手動（アプリと作業領域の切替・追加・終了） |
+| [sidebar.rs:192](../crates/fuzukue/src/client/sidebar.rs#L192) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
+| [sidebar.rs:204](../crates/fuzukue/src/client/sidebar.rs#L204) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
+| [sidebar.rs:220](../crates/fuzukue/src/client/sidebar.rs#L220) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
+| [sidebar.rs:233](../crates/fuzukue/src/client/sidebar.rs#L233) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
+| [sidebar.rs:290](../crates/fuzukue/src/client/sidebar.rs#L290) | sidebar_divider | on_mouse_event | — | — | sidebar_width |
+| [sidebar.rs:657](../crates/fuzukue/src/client/sidebar.rs#L657) | search_panel | on_click | toggle_search | — | search_toggle |
+| [sidebar.rs:658](../crates/fuzukue/src/client/sidebar.rs#L658) | search_panel | on_prepaint | tabs_available | — | search_query / search_open |
+| [sidebar.rs:661](../crates/fuzukue/src/client/sidebar.rs#L661) | search_panel | on_click | pick_folder | ファイルを開く… | search_query / search_open |
+| [sidebar.rs:672](../crates/fuzukue/src/client/sidebar.rs#L672) | search_panel | on_click | reload_search | 更新 | search_query / search_open |
+| [sidebar.rs:676](../crates/fuzukue/src/client/sidebar.rs#L676) | search_panel | on_click | read | 検索語を消す | 入力欄・表示状態の参照（確定は本人） |
+| [sidebar.rs:713](../crates/fuzukue/src/client/sidebar.rs#L713) | search_panel | on_click | open_search_result | — | search_open |
+| [sidebar.rs:823](../crates/fuzukue/src/client/sidebar.rs#L823) | files_sidebar_tab | on_click | activate_files | files-sidebar-row-{id} | tab_focus |
+| [sidebar.rs:825](../crates/fuzukue/src/client/sidebar.rs#L825) | files_sidebar_tab | on_mouse_down | — | — | tab_focus / tab_move（名前の確定は本人） |
+| [sidebar.rs:826](../crates/fuzukue/src/client/sidebar.rs#L826) | files_sidebar_tab | on_click | close_files | — | tab_close |
+| [sidebar.rs:864](../crates/fuzukue/src/client/sidebar.rs#L864) | sidebar_tab | on_click | set_tab_pinned | — | tab_pin / tab_unpin |
+| [sidebar.rs:871](../crates/fuzukue/src/client/sidebar.rs#L871) | sidebar_tab | on_click | close_tab | — | tab_close |
+| [sidebar.rs:904](../crates/fuzukue/src/client/sidebar.rs#L904) | sidebar_tab | on_click | open_tab_rename | 名前を変更… | tab_rename |
+| [sidebar.rs:916](../crates/fuzukue/src/client/sidebar.rs#L916) | sidebar_tab | on_click | set_tab_pinned | tab-menu-pin | tab_pin / tab_unpin |
+| [sidebar.rs:926](../crates/fuzukue/src/client/sidebar.rs#L926) | sidebar_tab | on_click | set_desk_pin | ラウンジに追加 | research_pin（タブ） |
+| [sidebar.rs:937](../crates/fuzukue/src/client/sidebar.rs#L937) | sidebar_tab | on_click | close_tab | 閉じる | tab_close |
+| [sidebar.rs:953](../crates/fuzukue/src/client/sidebar.rs#L953) | sidebar_tab | on_click | tab_index | tab-row-{index} | tab_focus / tab_move（名前の確定は本人） |
+| [sidebar.rs:1012](../crates/fuzukue/src/client/sidebar.rs#L1012) | open_tab_rename | on_ok | — | — | tab_focus / tab_move（名前の確定は本人） |
+| [sidebar.rs:1024](../crates/fuzukue/src/client/sidebar.rs#L1024) | open_tab_rename | on_click | read | キャンセル | 入力欄・表示状態の参照（確定は本人） |
+| [sidebar.rs:1030](../crates/fuzukue/src/client/sidebar.rs#L1030) | open_tab_rename | on_click | submit_tab_rename | 変更 | tab_focus / tab_move（名前の確定は本人） |
 | [sizes.rs:50](../crates/fuzukue/src/client/sizes.rs#L50) | dialog_title | on_click | close | close | 本人（ダイアログを閉じる） |
-| [tabs.rs:100](../crates/fuzukue/src/client/tabs.rs#L100) | install_tab_handlers | on_window_should_close | window_can_close | — | 内部（ウィンドウの終了・イベント） |
-| [tabs.rs:107](../crates/fuzukue/src/client/tabs.rs#L107) | install_tab_handlers | intercept_keystrokes | — | — | 内部（ウィンドウの終了・イベント） |
-| [tabs.rs:990](../crates/fuzukue/src/client/tabs.rs#L990) | tab_notice | on_click | open_queued_documents | 編集を続ける | open_paper |
-| [tabs.rs:1001](../crates/fuzukue/src/client/tabs.rs#L1001) | tab_notice | on_click | confirm_close | 破棄して閉じる | tab_close（破棄の決定は本人） |
-| [tabs.rs:1010](../crates/fuzukue/src/client/tabs.rs#L1010) | tab_notice | on_click | dismiss-file-notice | 閉じる | tab_close（破棄の決定は本人） |
+| [tabs.rs:102](../crates/fuzukue/src/client/tabs.rs#L102) | install_tab_handlers | on_window_should_close | window_can_close | — | 内部（ウィンドウの終了・イベント） |
+| [tabs.rs:109](../crates/fuzukue/src/client/tabs.rs#L109) | install_tab_handlers | intercept_keystrokes | — | — | 内部（ウィンドウの終了・イベント） |
+| [tabs.rs:1044](../crates/fuzukue/src/client/tabs.rs#L1044) | tab_notice | on_click | open_queued_documents | 編集を続ける | open_paper |
+| [tabs.rs:1055](../crates/fuzukue/src/client/tabs.rs#L1055) | tab_notice | on_click | confirm_close | 破棄して閉じる | tab_close（破棄の決定は本人） |
+| [tabs.rs:1064](../crates/fuzukue/src/client/tabs.rs#L1064) | tab_notice | on_click | dismiss-file-notice | 閉じる | tab_close（破棄の決定は本人） |
 | [title_bar/resident_setting.rs:169](../crates/fuzukue/src/client/title_bar/resident_setting.rs#L169) | render | on_click | toggle | — | 本人（常駐設定・停止） |
 | [title_bar/resident_setting.rs:203](../crates/fuzukue/src/client/title_bar/resident_setting.rs#L203) | render | on_click | fuzukue-client-resident-confirm | キャンセル | 本人（常駐設定・停止） |
 | [title_bar/resident_setting.rs:212](../crates/fuzukue/src/client/title_bar/resident_setting.rs#L212) | render | on_click | stop | 完了を待って停止 | 本人（常駐設定・停止） |
@@ -820,7 +837,7 @@
 | ResearchAction | Save | question_id, expected_revision, content | research_create / research_edit / research_archive |
 | ResearchAction | Post | question_id, expected_revision, client_request_id, text, attachment_ids | 本人 |
 
-## クライアントで参照した翻訳キー 1349 件
+## クライアントで参照した翻訳キー 1359 件
 
 日本語と英語の静的キーを照合。表示専用の文言や警告も含む。複数行の文言は先頭行のみ。
 
@@ -1163,20 +1180,26 @@
 | dev-sync-unavailable | 取得元なし | Sync unavailable |
 | dev-title | 開発版 | Developer |
 | editor-app | アプリ | App |
+| editor-app-add-workspace | 作業領域を追加 | Add workspace |
+| editor-app-center | 作業領域 | Workspace |
 | editor-app-discard | 下書きを破棄 | Discard draft |
 | editor-app-draft | 未反映の下書き | Unsynced draft |
 | editor-app-failed | ソースを確認してください | Check the source |
 | editor-app-loading | 更新中… | Updating… |
+| editor-app-pending | 未送信のチャットや未反映の入力が残っている作業領域があります | A workspace still has an unsent message or a pending edit |
 | editor-app-previous | 前の版を実行中 | Running the last working version |
 | editor-app-retry | 再試行 | Retry |
 | editor-app-running | 実行中 | Running |
 | editor-app-share | Toryo と共有 | Share with Toryo |
 | editor-app-share-hint | 画面とエディタの確定内容を共有し、登録した操作を許可 | Share this screen and committed editor text and allow registered actions |
 | editor-app-shared | Toryo に共有中 | Sharing with Toryo |
+| editor-app-source | ソース | Source |
 | editor-app-start | 編集中のソースをローカルで実行 | Run the current draft locally |
 | editor-app-stop | アプリを終了してメモリ上の状態を破棄 | Stop the app and discard its in-memory state |
 | editor-app-stopped | 接続が切れました。アプリを開き直してください。 | Disconnected. Reopen the app to restart. |
 | editor-app-unshare-hint | 共有を停止 | Stop sharing |
+| editor-app-workspace | 作業領域 { $number } | Workspace { $number } |
+| editor-app-workspaces | 作業領域 | Workspaces |
 | editor-back-to-reference | 参照箇所に戻る | Back to reference |
 | editor-block | ブロック | Block |
 | editor-block-title | ブロック #{ $id } を編集中 | Editing block #{ $id } |
@@ -1336,6 +1359,10 @@
 | fuzukue-client-add | 追加 | Add |
 | fuzukue-client-add-folder | フォルダーを追加 | Add folder |
 | fuzukue-client-add-server-connection | サーバー接続先を追加 | Add server connection |
+| fuzukue-client-app-chat | チャット | Chat |
+| fuzukue-client-app-chat-message | この作業について話す | Ask about this workspace |
+| fuzukue-client-app-chat-open | 会話を開く | Open conversation |
+| fuzukue-client-app-chat-send | 送信 | Send |
 | fuzukue-client-approval-denied | 許可されませんでした | Approval denied |
 | fuzukue-client-approval-needed | 承認が必要 | Approval required |
 | fuzukue-client-attach | ファイルを添付 | Attach files |

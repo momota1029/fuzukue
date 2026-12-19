@@ -18,6 +18,8 @@ enum Target {
 
 #[derive(Default)]
 pub(super) struct Session {
+    // An app-originated post must never follow the user to a different VM.
+    workspace: Option<(EditorTab, u64)>,
     handles: HashMap<u32, Target>,
     issued: std::collections::HashSet<u32>,
     // Never serialize draft text, locator, selection or the fingerprint.
@@ -29,6 +31,10 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn for_workspace(opening: EditorTab, number: u64) -> Self {
+        Self { workspace: Some((opening, number)), ..Self::default() }
+    }
+
     fn handle(&mut self, target: Target) -> u32 {
         if let Some((&id, _)) = self.handles.iter().find(|(_, t)| **t == target) {
             return id;
@@ -306,6 +312,11 @@ impl Session {
                 } else if let Some(viewer) = client.active_tab.and_then(|i| client.tabs.get(i))
                     .filter(|t| {
                         self.handles.get(tab) == Some(&Target::Editor(t.opening.clone()))
+                            && self.workspace.as_ref().is_none_or(|(opening, number)| {
+                                t.opening == *opening && t.viewer.as_ref().is_some_and(|v| {
+                                    v.read(cx).app_workspace_number() == Some(*number)
+                                })
+                            })
                             && self.edit.as_ref().is_some_and(|(id, locator, _)| {
                                 id == tab && t.document.as_ref().is_some_and(|d| &d.locator == locator)
                             })

@@ -564,3 +564,7 @@ fuzukue-client-slides-import-error = ページまたはフレームの構造を�
 fuzukue-client-slides-paste-error = 先に 4096 × 4096 ピクセル以内の画像をコピーしてください。
 fuzukue-client-slides-saved = 書き出しました。
 fuzukue-client-slides-export-error = 書き出せません。保存先の名前、フォント、空き容量を確認してください。
+fuzukue-client-app-chat-message = この作業について話す
+fuzukue-client-app-chat = チャット
+fuzukue-client-app-chat-open = 会話を開く
+fuzukue-client-app-chat-send = 送信

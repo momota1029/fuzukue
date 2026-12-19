@@ -17,10 +17,9 @@ impl Node {
     pub(super) fn binding<'a>(nodes: &'a [Node], key: &str) -> Option<&'a str> {
         nodes.iter().find_map(|node| match node {
             Node::Editor { id, action, .. } if id == key => action.as_deref(),
-            Node::Row { children, .. } | Node::Column { children, .. } => {
-                Self::binding(children, key)
-            }
-            _ => None,
+            _ => node
+                .children()
+                .and_then(|children| Self::binding(children, key)),
         })
     }
 }
@@ -73,11 +72,12 @@ impl Panel {
     }
 
     pub(super) fn schedule_edit(&mut self, window: &mut Window, cx: &mut Context<Viewer>) {
+        let number = self.number;
         self.debounce = Some(cx.spawn_in(window, async move |viewer, cx| {
             smol::Timer::after(Duration::from_millis(200)).await;
             loop {
                 let again = viewer.update_in(cx, |v, window, cx| {
-                    let Some(panel) = v.app_mut() else {
+                    let Some(panel) = v.instance_mut(number) else {
                         return false;
                     };
                     let Some(d) = &panel.draft else { return false };

@@ -23,15 +23,20 @@ impl Runner {
                 && v.shot_app_text("status") == Some("待機")
         })
         .await?;
-        let source = self
-            .editor_bounds(cx, "document-source-editor")?
-            .context("Missing source editor")?;
-        let button = self
-            .editor_bounds(cx, ADD)?
-            .context("Missing chapter button")?;
+        let bounds = |cx: &mut AsyncApp, id: &str| {
+            self.editor_bounds(cx, id)?
+                .with_context(|| format!("Missing {id}"))
+        };
+        let editor = bounds(cx, "yumark-app-editor-outline")?;
+        let inbox = bounds(cx, "app-inbox")?;
+        let chat = bounds(cx, "app-chat-overlay")?;
         ensure!(
-            source.right() <= button.left(),
-            "App overlaps source editor"
+            !self.editor_element(cx, "document-source-editor")?
+                && bounds(cx, "app-workspace-1")?.right() <= editor.left()
+                && editor.right() <= inbox.left()
+                && chat.right() <= inbox.left()
+                && bounds(cx, "app-inbox-tabs")?.top() > editor.top(),
+            "Invalid three-pane geometry"
         );
         self.capture(cx, "yumark-app-initial.png")?;
 
@@ -52,6 +57,119 @@ impl Runner {
             })?
             .context("Missing first chapter revision")?;
         self.capture(cx, "yumark-app-added.png")?;
+        self.click(cx, "app-inbox-tab-chapters")?;
+        self.wait_document_button(cx, "yumark-app-editor-chapters-list")
+            .await?;
+        ensure!(!self.editor_element(cx, "yumark-app-editor-status")?);
+        self.hover(cx, "app-chat-handle")?;
+        self.wait_document_button(cx, "app-chat-field").await?;
+        smol::Timer::after(std::time::Duration::from_millis(230)).await;
+        self.click(cx, "app-chat-field")?;
+        self.paste_editor(cx, "第1章の構成を一緒に考えたい")?;
+        self.hover(cx, ADD)?;
+        smol::Timer::after(std::time::Duration::from_millis(230)).await;
+        let draft = |cx: &mut AsyncApp| -> Result<String> {
+            self.update(cx, |client, _, cx| {
+                let tab = &client.tabs[client.active_tab?];
+                let number = tab.viewer.as_ref()?.read(cx).app_workspace_number()?;
+                let key = (tab.document.as_ref()?.id.clone(), number);
+                Some(
+                    client
+                        .app_chats
+                        .get(&key)?
+                        .input
+                        .read(cx)
+                        .value()
+                        .to_string(),
+                )
+            })?
+            .context("Missing composer")
+        };
+        ensure!(
+            self.editor_element(cx, "app-chat-field")?
+                && draft(cx)? == "第1章の構成を一緒に考えたい"
+                && bounds(cx, "app-chat-overlay")?.top() < chat.top()
+                && editor == bounds(cx, "yumark-app-editor-outline")?
+                && inbox == bounds(cx, "app-inbox")?,
+            "Chat lost focus or moved the document"
+        );
+        self.capture(cx, "yumark-app-chat.png")?;
+        self.click(cx, "add-app-workspace")?;
+        self.wait_editor(cx, "independent empty workspace", |v, _| {
+            v.app_workspace_number() == Some(2)
+                && v.shot_app_revision() == Some(1)
+                && v.shot_app_text("outline") == Some("")
+                && v.desk_app_session().is_none()
+        })
+        .await?;
+        ensure!(draft(cx)?.is_empty() && self.editor_element(cx, "yumark-app-editor-status")?);
+        self.click(cx, "toggle-yumark-app")?;
+        ensure!(
+            self.editor_element(cx, "app-workspace-2")?,
+            "Lost a background chat draft"
+        );
+        let index = self
+            .update(cx, |client, _, _| client.active_tab)?
+            .context("Missing app")?;
+        let selector = format!("switch-app-{index}");
+        ensure!(bounds(cx, &selector)?.top() > bounds(cx, "app-workspace-2")?.bottom());
+        let other = self
+            .update(cx, |v, _, _| {
+                v.tabs.iter().position(|t| {
+                    t.document
+                        .as_ref()
+                        .is_some_and(|d| d.locator.relative_path == "introduction.md")
+                })
+            })?
+            .context("Missing introduction")?;
+        self.click(cx, &format!("tab-{other}"))?;
+        self.wait(cx, "ordinary document selected", |v| {
+            v.activating.is_none() && v.active_tab == Some(other)
+        })
+        .await?;
+        ensure!(!self.editor_element(cx, ADD)?);
+        self.click(cx, &selector)?;
+        self.wait_document_button(cx, ADD).await?;
+        self.click(cx, "app-workspace-1")?;
+        self.wait_document_button(cx, "yumark-app-editor-chapters-list")
+            .await?;
+        self.wait_editor(cx, "original chapter and selection", |v, _| {
+            v.shot_app_revision() == Some(revision)
+                && v.shot_app_text("outline") == Some("第1章")
+                && v.shot_app_text("chapters-list") == Some("第1章")
+        })
+        .await?;
+        ensure!(draft(cx)? == "第1章の構成を一緒に考えたい");
+        self.capture(cx, "yumark-app-workspaces.png")?;
+        self.hover(cx, "app-chat-handle")?;
+        smol::Timer::after(std::time::Duration::from_millis(220)).await;
+        self.click(cx, "app-chat-field")?;
+        self.key(cx, "ctrl-a")?;
+        self.key(cx, "backspace")?;
+        ensure!(draft(cx)?.is_empty());
+        self.resize_scenario(cx, 620., 840.).await?;
+        self.click(cx, "app-inbox-tab-tasks")?;
+        self.wait_document_button(cx, "yumark-app-editor-status")
+            .await?;
+        ensure!(!self.editor_element(cx, "yumark-app-editor-outline")?);
+        self.capture(cx, "yumark-app-compact.png")?;
+        self.click(cx, "app-workspace-center")?;
+        self.wait_document_button(cx, ADD).await?;
+        self.resize_scenario(cx, 1600., 1120.).await?;
+        self.click(cx, "app-source")?;
+        self.wait_document_button(cx, "document-source-editor")
+            .await?;
+        let source = self
+            .editor_bounds(cx, "document-source-editor")?
+            .context("Missing source editor")?;
+        let button = self
+            .editor_bounds(cx, ADD)?
+            .context("Missing chapter button")?;
+        ensure!(
+            source.right() <= button.left(),
+            "App overlaps source editor"
+        );
+
         self.click(cx, "yumark-app-editor-outline")?;
         self.key(cx, "ctrl-a")?;
         self.wait_editor(cx, "select text in the native outline editor", |v, cx| {
@@ -119,6 +237,26 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "yumark-app-recovered.png")?;
+        self.click(cx, "app-workspace-2")?;
+        self.wait_editor(cx, "updated source, independent second book", |v, _| {
+            v.shot_app_error().is_none()
+                && v.shot_app_text("add") == Some("新規章")
+                && v.shot_app_text("outline") == Some("")
+                && v.shot_app_text("undo").is_some()
+        })
+        .await?;
+        self.click(cx, ADD)?;
+        self.wait_editor(cx, "new handler in second book", |v, _| {
+            v.shot_app_text("outline") == Some("改訂 第1章")
+        })
+        .await?;
+        self.click(cx, "app-workspace-1")?;
+        self.wait_editor(cx, "first book unaffected", |v, _| {
+            v.shot_app_text("outline") == Some("第1章\n改訂 第2章")
+        })
+        .await?;
+        self.click(cx, "close-app-workspace-2")?;
+        ensure!(!self.editor_element(cx, "app-workspace-2")?);
         let undo = "yumark-app-button-undo";
         self.click(cx, undo)?;
         self.wait_editor(cx, "new button removes the last chapter", |v, _| {
@@ -215,6 +353,11 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "yumark-app-draft.png")?;
+        self.click(cx, "toggle-yumark-preview")?;
+        ensure!(
+            self.editor_element(cx, "discard-yumark-app-edit")?,
+            "Lost rejected local edit"
+        );
         self.click(cx, "discard-yumark-app-edit")?;
         self.wait_editor(cx, "discard restores the accepted input", |v, cx| {
             v.shot_app_error().is_none()

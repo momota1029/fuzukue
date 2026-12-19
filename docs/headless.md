@@ -260,6 +260,12 @@ scripts/shot.sh --fuzukue-client-editor /tmp/yumark-app
 取り消しを確認します。空の目次での取り消し失敗、アプリを開き直したときの状態の初期化、
 下書きの維持、ディスク上の見本が変化しないことも検査します。
 
+`yumark-app-chat.png` では入力中にポインターを外してもチャットが開いたままで、
+中央と Inbox の位置が変わらないことを検査します。`yumark-app-workspaces.png` は
+別の空の本を起動し、通常文書を経て元の作業領域に戻った画面です。目次、選択した Inbox と
+チャットの下書きが独立していることを確認します。`yumark-app-compact.png` は狭い画面で
+Inbox に切り替えた状態です。
+
 `yumark-app-edited.png` は変換中の入力を送らず、確定後に本文と Inbox を更新した画面です。
 `yumark-app-draft.png` はアプリに拒否された入力を下書きとして保持した状態です。
 
@@ -277,6 +283,10 @@ scripts/shot.sh --fuzukue-client-folder-actions /tmp/yumark-app-mcp
 `mcp-yumark-app-undo.png` で確認します。共有停止後は `mcp-yumark-app-unshared.png`、
 再共有し目次を直接編集した画面は `mcp-yumark-app-edited.png` に残ります。
 再送、古い版、共有し直す前のセッション、IME 変換中の読み書きも検査します。
+最後に下端のチャットからテスト用の本文だけを送信します。選択していない Inbox の内容が
+応答に含まれないことを検査し、受付から「付録」を追加した結果を `mcp-yumark-app-posted.png` に残します。
+`mcp-yumark-app-other.png` は二冊目を共有した画面です。一冊目から投稿した受付が
+二冊目を読み書きできず、一冊目に戻ると元のセッションで読めることも検査します。
 
 ## Yumark の原稿と組版結果を並べる
 

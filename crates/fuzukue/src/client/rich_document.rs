@@ -236,6 +236,9 @@ impl Viewer {
     }
 
     pub(super) fn edit_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        if let Some(focus) = self.app_focus() {
+            return Some(focus);
+        }
         self.workspace
             .as_ref()
             .and_then(Workspace::source_input)
@@ -1208,8 +1211,7 @@ impl Render for Viewer {
             root = root.child(div().flex_1().min_h_0().overflow_hidden().child(body));
         } else if let Some(editor) = source_editor {
             root = if let Some(app) = self.workspace.as_ref().and_then(|w| w.yumark_app.as_ref()) {
-                root.child(div().flex().flex_1().min_h_0().min_w_0()
-                    .child(editor).child(app.pane(self.locale(), cx)))
+                root.child(app.active().pane(self.locale(), editor_width, editor, cx))
             } else if let Some(preview) = self.workspace.as_ref().and_then(|w| w.yumark.as_ref()) {
                 root.child(div().flex().flex_1().min_h_0().min_w_0()
                     .child(editor).child(preview.pane(self.locale(), cx)))

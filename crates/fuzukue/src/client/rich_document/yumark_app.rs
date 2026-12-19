@@ -1,7 +1,10 @@
-//! Explicit, per-tab Yulang execution beside the unsaved source.
+//! One explicit Yulang process per workspace, all following the same unsaved source.
 mod draft;
 mod engine;
+mod instances;
+mod layout;
 mod shared;
+pub(super) use instances::Instances;
 mod view;
 
 use std::time::Duration;
@@ -38,6 +41,13 @@ enum Request {
 }
 
 pub(super) struct Panel {
+    number: u64,
+    source_open: bool,
+    chat_pending: bool,
+    selected_inbox: Option<String>,
+    inbox_scroll: HashMap<String, ScrollHandle>,
+    compact_inbox: bool,
+    focus: gpui_kit::FocusHandle,
     frame: Option<Frame>,
     editors: HashMap<String, Entity<EditorState>>,
     scroll: ScrollHandle,
@@ -104,6 +114,7 @@ impl Panel {
                 if reload {
                     self.source_error = None;
                 }
+                self.update_inbox(&frame.screen);
                 self.refresh_editors(&frame.screen, window, cx);
                 self.frame = Some(frame);
             }
@@ -116,106 +127,146 @@ impl Panel {
 }
 
 impl Viewer {
+    fn app(&self) -> Option<&Panel> {
+        self.workspace
+            .as_ref()?
+            .yumark_app
+            .as_ref()
+            .map(Instances::active)
+    }
+
     fn app_mut(&mut self) -> Option<&mut Panel> {
-        self.workspace.as_mut()?.yumark_app.as_mut()
+        self.workspace
+            .as_mut()?
+            .yumark_app
+            .as_mut()
+            .map(Instances::active_mut)
+    }
+
+    fn instance_mut(&mut self, number: u64) -> Option<&mut Panel> {
+        self.workspace
+            .as_mut()?
+            .yumark_app
+            .as_mut()?
+            .get_mut(number)
     }
 
     pub(super) fn toggle_yumark_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.app_mut().is_some();
+        let open = self.app().is_some();
         self.close_yumark(window, cx);
         if !open {
-            let Some(path) = engine::binary() else { return };
-            let (send, requests) = channel::bounded(2);
-            let task = cx.spawn_in(window, async move |viewer, cx| {
-                let mut engine = None;
-                while let Ok(request) = requests.recv().await {
-                    let reload = matches!(request, Request::Reload);
-                    let source = if reload {
-                        if engine.is_some() {
-                            smol::Timer::after(Duration::from_millis(85)).await;
-                        }
-                        let Ok(Some(text)) = viewer.update(cx, |this, cx| {
-                            let w = this.workspace.as_mut()?;
-                            let panel = w.yumark_app.as_mut()?;
-                            panel.dirty = false;
-                            panel.loading = true;
-                            Some(w.source_input()?.read(cx).text().clone())
-                        }) else {
-                            break;
-                        };
-                        Some(text)
-                    } else {
-                        None
-                    };
-                    let binary = path.clone();
-                    let (session, request, result) = cx
-                        .background_spawn(async move {
-                            let result = async {
-                                let session = match &mut engine {
-                                    Some(session) => session,
-                                    None => engine.insert(Engine::start(&binary)?),
-                                };
-                                match &request {
-                                    Request::Reload => {
-                                        session.reload(&source.unwrap().to_string()).await
-                                    }
-                                    Request::Click { revision, id } => {
-                                        session.click(*revision, id).await
-                                    }
-                                    Request::Edit {
-                                        revision,
-                                        id,
-                                        value,
-                                        ..
-                                    } => session.edit(*revision, id, value).await,
-                                    Request::Call {
-                                        revision,
-                                        name,
-                                        arguments,
-                                        ..
-                                    } => session.call(*revision, name, arguments).await,
-                                }
-                            }
-                            .await;
-                            (engine, request, result)
-                        })
-                        .await;
-                    engine = session;
-                    let failed = result.is_err();
-                    if requests.is_closed()
-                        || viewer
-                            .update_in(cx, |this, window, cx| {
-                                if let Some(panel) = this.app_mut() {
-                                    panel.finish(request, result, window, cx);
-                                }
-                            })
-                            .is_err()
-                        || failed
-                    {
-                        break;
-                    }
-                }
-            });
-            let mut panel = Panel {
-                frame: None,
-                editors: HashMap::new(),
-                scroll: ScrollHandle::new(),
-                source_error: None,
-                action_error: None,
-                disconnected: None,
-                loading: false,
-                dirty: false,
-                sharing: None,
-                draft: None,
-                debounce: None,
-                send,
-                _task: task,
-            };
-            panel.edited();
-            self.workspace.as_mut().unwrap().yumark_app = Some(panel);
-        }
-        if let Some(focus) = self.edit_focus(cx) {
+            self.start_workspace_app(window, cx);
+        } else if let Some(focus) = self.edit_focus(cx) {
             focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_workspace_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = engine::binary() else { return };
+        let Some(workspace) = self.workspace.as_mut() else {
+            return;
+        };
+        workspace.last_app_number += 1;
+        let number = workspace.last_app_number;
+        let (send, requests) = channel::bounded(2);
+        let task = cx.spawn_in(window, async move |viewer, cx| {
+            let mut engine = None;
+            while let Ok(request) = requests.recv().await {
+                let reload = matches!(request, Request::Reload);
+                let source = if reload {
+                    if engine.is_some() {
+                        smol::Timer::after(Duration::from_millis(85)).await;
+                    }
+                    let Ok(Some(text)) = viewer.update(cx, |this, cx| {
+                        let w = this.workspace.as_mut()?;
+                        let panel = w.yumark_app.as_mut()?.get_mut(number)?;
+                        panel.dirty = false;
+                        panel.loading = true;
+                        Some(w.source_input()?.read(cx).text().clone())
+                    }) else {
+                        break;
+                    };
+                    Some(text)
+                } else {
+                    None
+                };
+                let binary = path.clone();
+                let (session, request, result) = cx
+                    .background_spawn(async move {
+                        let result = async {
+                            let session = match &mut engine {
+                                Some(session) => session,
+                                None => engine.insert(Engine::start(&binary)?),
+                            };
+                            match &request {
+                                Request::Reload => {
+                                    session.reload(&source.unwrap().to_string()).await
+                                }
+                                Request::Click { revision, id } => {
+                                    session.click(*revision, id).await
+                                }
+                                Request::Edit {
+                                    revision,
+                                    id,
+                                    value,
+                                    ..
+                                } => session.edit(*revision, id, value).await,
+                                Request::Call {
+                                    revision,
+                                    name,
+                                    arguments,
+                                    ..
+                                } => session.call(*revision, name, arguments).await,
+                            }
+                        }
+                        .await;
+                        (engine, request, result)
+                    })
+                    .await;
+                engine = session;
+                let failed = result.is_err();
+                if requests.is_closed()
+                    || viewer
+                        .update_in(cx, |this, window, cx| {
+                            if let Some(panel) = this.instance_mut(number) {
+                                panel.finish(request, result, window, cx);
+                            }
+                        })
+                        .is_err()
+                    || failed
+                {
+                    break;
+                }
+            }
+        });
+        let mut panel = Panel {
+            number,
+            source_open: false,
+            chat_pending: false,
+            selected_inbox: None,
+            inbox_scroll: HashMap::new(),
+            compact_inbox: false,
+            focus: cx.focus_handle(),
+            frame: None,
+            editors: HashMap::new(),
+            scroll: ScrollHandle::new(),
+            source_error: None,
+            action_error: None,
+            disconnected: None,
+            loading: false,
+            dirty: false,
+            sharing: None,
+            draft: None,
+            debounce: None,
+            send,
+            _task: task,
+        };
+        panel.edited();
+        panel.focus.focus(window, cx);
+        match &mut workspace.yumark_app {
+            Some(all) => all.push(panel),
+            empty => *empty = Some(Instances::new(panel)),
         }
         cx.notify();
     }
@@ -224,17 +275,11 @@ impl Viewer {
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Viewer {
     pub(crate) fn shot_app_editor(&self, id: &str) -> Option<Entity<EditorState>> {
-        self.workspace
-            .as_ref()?
-            .yumark_app
-            .as_ref()?
-            .editors
-            .get(id)
-            .cloned()
+        self.app()?.editors.get(id).cloned()
     }
 
     pub(crate) fn shot_app_selection(&self, id: &str, cx: &App) -> Option<String> {
-        let panel = self.workspace.as_ref()?.yumark_app.as_ref()?;
+        let panel = self.app()?;
         let editor = panel.editors.get(id)?.read(cx);
         editor
             .value()
@@ -243,12 +288,12 @@ impl Viewer {
     }
 
     pub(crate) fn shot_app_revision(&self) -> Option<u64> {
-        let app = self.workspace.as_ref()?.yumark_app.as_ref()?;
+        let app = self.app()?;
         Some(app.frame.as_ref()?.revision)
     }
 
     pub(crate) fn shot_app_error(&self) -> Option<&str> {
-        let app = self.workspace.as_ref()?.yumark_app.as_ref()?;
+        let app = self.app()?;
         app.disconnected
             .as_deref()
             .or(app.source_error.as_deref())
@@ -260,11 +305,10 @@ impl Viewer {
             nodes.iter().find_map(|n| match n {
                 Node::Button { id: key, title, .. } if key == id => Some(title.as_str()),
                 Node::Editor { id: key, value, .. } if key == id => Some(value.as_str()),
-                Node::Column { children, .. } | Node::Row { children, .. } => find(children, id),
-                _ => None,
+                _ => n.children().and_then(|children| find(children, id)),
             })
         }
-        let app = self.workspace.as_ref()?.yumark_app.as_ref()?;
+        let app = self.app()?;
         find(&app.frame.as_ref()?.screen, id)
     }
 }

@@ -71,7 +71,7 @@ impl Runner {
         let scenes: &[&str] = if std::env::var_os("FUZUKUE_SHOT_YUMARK_APP").is_some() {
             self.resize_scenario(cx, 1600., 1120.).await?;
             self.focus_editor_window(cx).await?;
-            &["yumark_app"]
+            &["yumark_app", "app_post"]
         } else {
             &[
                 "window", "search", "archive", "editor", "sync", "connect", "conflict", "papers",
@@ -87,13 +87,17 @@ impl Runner {
                     && v.transcript.as_ref().is_some_and(|t| !t.active)
             })
             .await?;
-            self.update(cx, |v, w, cx| {
-                let input = &v.drafts[thread_id].input;
-                input.update(cx, |input, cx| {
-                    input.set_value(format!("Fixture audit {scene}"), w, cx)
-                });
-                v.send(w, cx);
-            })?;
+            if scene == "app_post" {
+                self.send_app_post(cx).await?;
+            } else {
+                self.update(cx, |v, w, cx| {
+                    let input = &v.drafts[thread_id].input;
+                    input.update(cx, |input, cx| {
+                        input.set_value(format!("Fixture audit {scene}"), w, cx)
+                    });
+                    v.send(w, cx);
+                })?;
+            }
             let started = Instant::now();
             let signal = dir.join("inspect");
             while !dir.join(format!("done-{scene}")).exists() {

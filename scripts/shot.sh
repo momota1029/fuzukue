@@ -675,7 +675,7 @@ elif [[ -n $desk_path ]]; then
         done
     done
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_APP:-} ]]; then
-    for stage in initial added error recovered undo edited draft; do
+    for stage in initial added chat workspaces compact error recovered undo edited draft; do
         [[ -s $out/yumark-app-$stage.png ]] || { echo "Missing Yumark app capture $stage" >&2; exit 1; }
     done
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_ARTICLE:-} ]]; then

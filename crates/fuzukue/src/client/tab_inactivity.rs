@@ -48,14 +48,16 @@ impl Client {
                 ))
                 .unwrap_or_default(),
             EditorTabTarget::Document { document_id } => {
+                let (chat_draft, chat_sending) = self.app_chat_state(document_id, cx);
                 let command = self.document_commands.get(document_id);
                 let comments = self.manuscript_comments.get(document_id);
                 (
-                    tab.has_unsaved_changes(cx)
+                    tab.has_unsaved_changes(cx) || chat_draft
+                        || tab.viewer.as_ref().is_some_and(|v| v.read(cx).app_has_draft())
                         || comments.is_some_and(|s| s.editing())
                         || command.is_some_and(|command| !command.input.read(cx).value().is_empty()),
                     // An unresolved rename needs this tab so the user can retry it.
-                    tab.is_saving(cx)
+                    tab.is_saving(cx) || chat_sending
                         || tab.viewer.as_ref().is_some_and(|viewer| viewer.read(cx).rename_pending())
                         || comments.is_some_and(|s| s.sending)
                         || command.is_some_and(|command| command.sending),

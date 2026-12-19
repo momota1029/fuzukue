@@ -111,7 +111,7 @@ def active(state, kind):
     return next(t["tab"] for t in state["tabs"] if t["active"] and t["kind"] == kind)
 
 
-def shared_app(tab, call, check):
+def shared_app(tab, call, check, *, posted=False):
     """Use one active post, one document handle and the user's live app."""
     def walk(nodes):
         for node in nodes:
@@ -125,6 +125,7 @@ def shared_app(tab, call, check):
         assert isinstance(app["session"], str) and app["session"]
         assert type(app["revision"]) is int
         controls = {n["id"]: n for n in walk(app["screen"]) if "id" in n}
+        assert "chapters-list" not in controls
         assert controls["outline"]["value"] == outline
         assert controls["status"]["value"] == status
         assert controls["add"]["title"] == "章を追加"
@@ -143,6 +144,20 @@ def shared_app(tab, call, check):
         assert set(updated) == {"session", "revision"}
         assert updated["session"] == app["session"] and updated["revision"] > app["revision"]
         return receipt
+
+    if posted:
+        current = view("序論\n本文", "目次を編集")
+        updated = apply(current, invoke(current, "appendix", "add_chapter", title="付録"))
+        assert view("序論\n本文\n付録", "追加　付録")["revision"] == updated["app"]["revision"]
+        check("yumark-app-posted")
+        # Another VM is also shared. A post from this composer is still scoped
+        # to the workspace that submitted it, even when both use the same tab.
+        check("yumark-app-other")
+        call("yumark_app_view", tab=tab, expect_error=True)
+        call("yumark_app_call", **invoke(updated["app"], "wrong-book", "add_chapter", title="他"), expect_error=True)
+        check("yumark-app-back")
+        assert view("序論\n本文\n付録", "追加　付録")["session"] == current["session"]
+        return
 
     check("yumark-app-open")
     call("yumark_app_view", tab=tab, expect_error=True)
@@ -239,7 +254,11 @@ def run(scene, root, call):
         check(name)
         settled(lambda _: True)
 
-    state = settled(lambda v: any(t["source"] and t["active"] for t in v["tabs"]))
+    if scene == "app_post":
+        state = settled(lambda v: any(t["active"] and t["kind"] == "document" for t in v["tabs"]))
+        assert not any(t["source"] and t["active"] for t in state["tabs"])
+    else:
+        state = settled(lambda v: any(t["source"] and t["active"] for t in v["tabs"]))
     source = next(t["tab"] for t in state["tabs"] if t["source"])
 
     def focus(tab):
@@ -258,10 +277,13 @@ def run(scene, root, call):
                    "editor_replace_all": dict(query="main", text="fixture")}
         act(scene, tab=doc, **options.get(scene, {}))
         raise AssertionError("An approval-gated command completed")
-    elif scene == "yumark_app":
+    elif scene in ("yumark_app", "app_post"):
         book = root / "book.yu"
         original = book.read_bytes()
-        shared_app(document("book.yu"), call, check)
+        tab = document("book.yu")
+        if scene == "app_post":
+            assert tab == active(state, "document")
+        shared_app(tab, call, check, posted=scene == "app_post")
         assert book.read_bytes() == original
     elif scene == "window":
         for name in ["github_issues", "github_report_dialog", "switch_work", "connection_dialog",

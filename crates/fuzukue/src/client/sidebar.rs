@@ -1,3 +1,5 @@
+mod apps;
+
 use std::{cell::Cell, rc::Rc};
 
 use crate::desk_ui;
@@ -737,7 +739,35 @@ impl Client {
             .filter_map(|t| t.document.as_ref().map(|d| d.display_name.as_str()))
             .filter(|&name| !names.insert(name))
             .collect();
-        v_flex()
+        let mut documents = Vec::new();
+        let mut applications = Vec::new();
+        let mut workspaces = Vec::new();
+        for (index, tab) in [true, false].into_iter().flat_map(|pinned| {
+            self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
+        }) {
+            let label = match &tab.opening.target {
+                EditorTabTarget::Conversation { thread_id } => {
+                    chats.as_ref().and_then(|labels| labels.get(thread_id)).cloned()
+                }
+                EditorTabTarget::Document { .. } if tab.document.as_ref()
+                    .is_some_and(|d| duplicates.contains(d.display_name.as_str())) => {
+                    Some(self.contextual_tab_label(tab, cx))
+                }
+                _ => None,
+            };
+            let app = apps::AppTabs::read(self, tab, cx);
+            let row = self.sidebar_tab(index, tab, label, app.as_ref(), cx).into_any_element();
+            if let Some(app) = app {
+                applications.push(app.switcher(self, index, tab, cx));
+                if self.sidebar_active(index) {
+                    workspaces.push(row);
+                    workspaces.push(app.workspaces(self, cx));
+                }
+            } else {
+                documents.push(row);
+            }
+        }
+        let tabs = v_flex()
             .id("open-tabs")
             .w(width)
             .flex_none()
@@ -746,25 +776,25 @@ impl Client {
             .overflow_y_scrollbar().id("open-tabs")
             .pt(px(8.))
             .gap(px(10.))
-            .children(
-                [true, false].into_iter().flat_map(|pinned| {
-                    self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
-                }).map(|(index, tab)| {
-                    let label = match &tab.opening.target {
-                        EditorTabTarget::Conversation { thread_id } => {
-                            chats.as_ref().and_then(|labels| labels.get(thread_id)).cloned()
-                        }
-                        EditorTabTarget::Document { .. } if tab.document.as_ref()
-                            .is_some_and(|d| duplicates.contains(d.display_name.as_str())) => {
-                            Some(self.contextual_tab_label(tab, cx))
-                        }
-                        _ => None,
-                    };
-                    self.sidebar_tab(index, tab, label, cx)
-                }),
-            )
+            .children(workspaces)
+            .children(documents)
             .children(self.files_panes.tabs.iter().zip(self.files_panes.labels(cx))
-                .map(|(tab, label)| self.files_sidebar_tab(tab, label, cx)))
+                .map(|(tab, label)| self.files_sidebar_tab(tab, label, cx)));
+        if applications.is_empty() {
+            return tabs.into_any_element();
+        }
+        v_flex()
+            .w(width)
+            .flex_none()
+            .h_full()
+            .bg(cx.theme().sidebar)
+            .child(div().flex_1().min_h_0().w_full().child(tabs))
+            .child(apps::section(applications, cx))
+            .into_any_element()
+    }
+
+    fn sidebar_active(&self, index: usize) -> bool {
+        !self.sidebar_search.visible && !self.local_tab_active() && self.active_tab == Some(index)
     }
 
     fn files_sidebar_tab(
@@ -796,7 +826,10 @@ impl Client {
                 .on_click(cx.listener(move |this, _, window, cx| this.close_files(id, window, cx))))
     }
 
-    fn sidebar_tab(&self, index: usize, tab: &Tab, title: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_tab(
+        &self, index: usize, tab: &Tab, title: Option<String>,
+        app: Option<&apps::AppTabs>, cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let opening = tab.opening.clone();
         let target = opening.target.clone();
         let label = title.unwrap_or_else(|| self.tab_label(tab, cx));
@@ -808,13 +841,15 @@ impl Client {
         });
         let path = tab.document.as_ref().map_or("", |d| d.locator.relative_path.as_str());
         let tooltip = tab_hint(&label, kind, mark, path);
-        let active = !self.sidebar_search.visible && !self.local_tab_active() && self.active_tab == Some(index);
+        let active = self.sidebar_active(index);
         let theme = cx.theme();
         let foreground = if active { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
         let ring = theme.ring;
         let pinned = tab.pinned;
         let available = self.tabs_available();
-        let can_close = available && !tab.memo.as_ref().is_some_and(|memo| memo.saving);
+        let can_close = available && !tab.memo.as_ref().is_some_and(|memo| memo.saving)
+            && app.is_none_or(|app| !app.chat_pending);
+        let glyph = if app.is_some() { apps::ICON } else { icon_for(&target) };
         let mut args = fuzukue_i18n::FluentArgs::new();
         args.set("title", label.clone());
         let locale = self.locale;
@@ -914,7 +949,7 @@ impl Client {
                 sidebar_tab_button(format!("tab-{index}"), foreground, cx)
                     .accessibility_label(tooltip.clone())
                     .tooltip(tooltip)
-                    .child(tab_content(index, label, icon_for(&target), foreground, mark.is_some()))
+                    .child(tab_content(index, label, glyph, foreground, mark.is_some()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this.tab_index(&target) {
                             this.activate_tab(index, window, cx);

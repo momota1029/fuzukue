@@ -12,21 +12,12 @@ impl Panel {
 
 impl Viewer {
     pub(crate) fn desk_app_session(&self) -> Option<&str> {
-        self.workspace
-            .as_ref()?
-            .yumark_app
-            .as_ref()?
-            .sharing
-            .as_deref()
+        self.app()?.sharing.as_deref()
     }
 
     pub(crate) fn desk_app_view(&self) -> Result<AppSnapshot, Status> {
         let session = self.desk_app_session().ok_or(Status::Unavailable)?;
-        let panel = self
-            .workspace
-            .as_ref()
-            .and_then(|w| w.yumark_app.as_ref())
-            .ok_or(Status::Unavailable)?;
+        let panel = self.app().ok_or(Status::Unavailable)?;
         if panel.busy() {
             return Err(Status::Busy);
         }
@@ -40,6 +31,10 @@ impl Viewer {
             screen: frame
                 .screen
                 .iter()
+                .filter(|node| match node {
+                    Node::Inbox { id, .. } => panel.selected_inbox.as_ref() == Some(id),
+                    _ => true,
+                })
                 .map(serde_json::to_value)
                 .collect::<Result<_, _>>()
                 .map_err(|_| Status::Failed)?,

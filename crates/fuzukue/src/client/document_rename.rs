@@ -156,7 +156,7 @@ impl Client {
         else {
             return;
         };
-        if tab.is_saving(cx) {
+        if tab.is_saving(cx) || tab.viewer.as_ref().is_some_and(|v| v.read(cx).app_has_draft()) {
             return;
         }
         let Some(document) = tab.document.clone() else {
@@ -273,6 +273,7 @@ impl Client {
         let source = document.locator.clone();
         if !self.rename_available()
             || self.tabs[index].is_saving(cx)
+            || self.tabs[index].viewer.as_ref().is_some_and(|v| v.read(cx).app_has_draft())
             || (pending.is_none() && !valid_name(name, filename(&source.relative_path)))
         {
             return;

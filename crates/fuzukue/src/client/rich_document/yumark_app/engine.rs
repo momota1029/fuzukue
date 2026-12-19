@@ -1,4 +1,4 @@
-//! A tab owns its desk process. Application diagnostics keep its last revision
+//! Each workspace owns its desk process. Application diagnostics keep its last revision
 //! alive. A transport failure invalidates the ordered stream.
 use std::{
     env,
@@ -36,6 +36,14 @@ pub(super) struct Frame {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Node {
+    Workspace {
+        children: Vec<Node>,
+    },
+    Inbox {
+        id: String,
+        title: String,
+        children: Vec<Node>,
+    },
     Column {
         id: String,
         children: Vec<Node>,
@@ -59,6 +67,18 @@ pub(super) enum Node {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<String>,
     },
+}
+
+impl Node {
+    pub(super) fn children(&self) -> Option<&[Node]> {
+        match self {
+            Self::Column { children, .. }
+            | Self::Row { children, .. }
+            | Self::Workspace { children }
+            | Self::Inbox { children, .. } => Some(children),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Serialize)]
