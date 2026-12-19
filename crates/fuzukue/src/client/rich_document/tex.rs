@@ -310,10 +310,31 @@ impl Input {
     }
 }
 
+// A raw \input or \include tells SudaRe to stop parsing the rest of the
+// manuscript. Show a failed directive as a separate, unmapped comment.
+// Keep even a multi-line argument inside the comment, and never comment
+// out the prose that follows an inline input.
+pub(super) fn unresolved_input(text: &mut String, source: &str, range: Range<usize>) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("% (!) ");
+    text.push_str(&source[range.clone()].replace(['\r', '\n'], " "));
+    if !source[range.end..].starts_with(['\r', '\n']) {
+        text.push('\n');
+    }
+}
+
+enum Lookup {
+    Missing,
+    Unreadable(String),
+    Loaded(Arc<Input>),
+}
+
 struct Assembly {
     address: SocketAddr,
     root: DocumentLocator,
-    lookups: HashMap<String, Option<Arc<Input>>>,
+    lookups: HashMap<String, Lookup>,
     drafts: HashMap<String, Arc<Input>>,
     visits: usize,
     unresolved: bool,
@@ -354,12 +375,12 @@ impl Assembly {
             if stack.len() >= MAX_INCLUDE_DEPTH || self.visits >= MAX_INCLUDE_VISITS
                 || self.bytes_left < 4
             {
-                self.manuscript.text.push_str(&source[range]);
+                unresolved_input(&mut self.manuscript.text, source, range);
                 continue;
             }
             self.visits += 1;
             let Some(input) = self.input(&file.locator, name).await else {
-                self.manuscript.text.push_str(&source[range]);
+                unresolved_input(&mut self.manuscript.text, source, range);
                 // Exhausting the cache is permanent for this assembly. Retrying
                 // every five seconds would re-fetch the same large inputs.
                 self.unresolved |= self.cache_left != 0;
@@ -367,7 +388,7 @@ impl Assembly {
             };
             let input = self.drafts.get(&input.file.id).cloned().unwrap_or(input);
             if stack.contains(&input.file.id) || input.text.len() + 4 > self.bytes_left {
-                self.manuscript.text.push_str(&source[range]);
+                unresolved_input(&mut self.manuscript.text, source, range);
                 continue;
             }
             self.bytes_left -= input.text.len() + 4;
@@ -399,40 +420,43 @@ impl Assembly {
             {
                 path.push_str(".tex");
             }
-            if let Some(cached) = self.lookups.get(&path) {
-                if cached.is_some() {
-                    return cached.clone();
-                }
-                continue;
-            }
-            if self.cache_left == 0 {
-                return None;
-            }
-            let locator = DocumentLocator {
-                relative_path: path.clone(),
-                ..self.root.clone()
-            };
-            let input = async {
-                let file = DocumentFile::resolve(self.address, locator).await.ok()?;
-                let snapshot = file.read_text(self.address).await.ok()?;
-                Some(Arc::new(Input {
-                    file,
-                    text: snapshot.text.clone(),
-                    base: snapshot,
-                }))
-            }
-            .await;
-            if let Some(input) = &input {
-                // Never try a different sibling for a resolved oversized input.
-                if input.text.len() > self.cache_left {
-                    self.cache_left = 0;
+            if !self.lookups.contains_key(&path) {
+                if self.cache_left == 0 {
                     return None;
                 }
-                self.cache_left -= input.text.len();
+                let locator = DocumentLocator {
+                    relative_path: path.clone(),
+                    ..self.root.clone()
+                };
+                let lookup = match DocumentFile::resolve(self.address, locator).await {
+                    Err(_) => Lookup::Missing,
+                    Ok(file) => match file.read_text(self.address).await {
+                        Err(_) => Lookup::Unreadable(file.id),
+                        Ok(base) => {
+                            if base.text.len() > self.cache_left {
+                                self.cache_left = 0;
+                                return None;
+                            }
+                            self.cache_left -= base.text.len();
+                            Lookup::Loaded(Arc::new(Input {
+                                file,
+                                text: base.text.clone(),
+                                base,
+                            }))
+                        }
+                    },
+                };
+                self.lookups.insert(path.clone(), lookup);
             }
-            self.lookups.insert(path, input.clone());
-            if input.is_some() {
-                return input;
+            // Once a file has been identified, a read error must not
+            // redirect edits to a different file with the same name.
+            match self.lookups.get(&path)? {
+                Lookup::Missing => continue,
+                Lookup::Unreadable(id) => {
+                    self.unresolved = true;
+                    return self.drafts.get(id).cloned();
+                }
+                Lookup::Loaded(input) => return Some(input.clone()),
             }
         }
         None
@@ -442,6 +466,7 @@ impl Assembly {
 #[derive(Default)]
 struct SourceMap {
     segments: Vec<Segment>,
+    visible: SourceRange,
     // After a deletion the inverse is an insertion, possibly at a file boundary.
     // Remember the owner rather than guessing from the current caret on undo.
     undo: Vec<usize>,
@@ -455,7 +480,16 @@ impl SourceMap {
             EditAction::Undo => *self.undo.last()?,
             EditAction::Redo => *self.redo.last()?,
             EditAction::Replace(affinity) => {
-                let mut hits = self.segments.iter().enumerate().filter(|(_, s)| covers(s));
+                // Ctrl+Home/End clamp to the visible body but retain their
+                // outward affinity. A hidden wrapper cannot own that caret.
+                // Undo/redo still use the recorded owner after a deletion.
+                let mut hits = self.segments.iter().enumerate().filter(|(_, s)| {
+                    covers(s)
+                        && (s.expanded.is_empty()
+                            || self.visible.start == self.visible.end
+                            || (s.expanded.end > self.visible.start
+                                && s.expanded.start < self.visible.end))
+                });
                 let (first, _) = hits.next()?;
                 let Some((second, _)) = hits.next() else {
                     return Some(first);
@@ -494,13 +528,15 @@ impl SourceMap {
         if self.segments.iter().enumerate().any(|(i, other)| {
             i != index
                 && other.origin == origin
-                && other.source_start < segment.source_start + segment.expanded.len()
-                && segment.source_start < other.source_start + other.expanded.len()
+                && (other.source_start == segment.source_start
+                    || (other.source_start < segment.source_start + segment.expanded.len()
+                        && segment.source_start < other.source_start + other.expanded.len()))
         }) {
             return None;
         }
         source.replace_range(start..end, &edit.replacement);
         let delta = edit.replacement.len() as isize - (end - start) as isize;
+        self.visible.end = self.visible.end.saturating_add_signed(delta);
         for (i, other) in self.segments.iter_mut().enumerate() {
             if i > index {
                 other.expanded.start = other.expanded.start.saturating_add_signed(delta);
@@ -714,6 +750,7 @@ impl Viewer {
             edits: 0,
             map: SourceMap {
                 segments,
+                visible: range,
                 ..Default::default()
             },
             loading,
@@ -755,7 +792,10 @@ impl Viewer {
             let mut files = HashMap::new();
             for input in lookups
                 .into_values()
-                .flatten()
+                .filter_map(|lookup| match lookup {
+                    Lookup::Loaded(input) => Some(input),
+                    _ => None,
+                })
                 .filter(|input| input.file.id != file.id)
             {
                 files.insert(input.file.id.clone(), input);
@@ -1040,20 +1080,23 @@ mod tests {
             let file = file(name);
             assembly.lookups.insert(
                 file.locator.relative_path.clone(),
-                Some(Arc::new(Input {
+                Lookup::Loaded(Arc::new(Input {
                     file,
                     base: DocumentSnapshot::new(source.to_string()),
                     text: source.to_string(),
                 })),
             );
         }
+        // A miss in the fixture must never open a connection.
+        assembly.cache_left = 0;
         smol::block_on(assembly.expand(&parent, root, None, &mut Vec::new()));
-        assembly.manuscript.prepare_preview();
+        let (visible, _) = assembly.manuscript.prepare_preview();
         let Manuscript { text, segments } = assembly.manuscript;
         (
             text,
             SourceMap {
                 segments,
+                visible,
                 ..Default::default()
             },
         )
@@ -1068,6 +1111,180 @@ mod tests {
     }
 
     const TYPE: EditAction = EditAction::Replace(Affinity::After);
+
+    #[test]
+    fn only_a_missing_master_candidate_falls_back_to_the_chapter_directory() {
+        let master = file("原稿/main");
+        let chapter = file("原稿/章/概要");
+        let first = file("原稿/付録");
+        let local = file("原稿/章/付録");
+        let mut assembly = Assembly::new("127.0.0.1:1".parse().unwrap(), master.locator);
+        assembly.cache_left = 0;
+        let input = |file, text: &str| {
+            Arc::new(Input {
+                file,
+                base: DocumentSnapshot::new("保存版".into()),
+                text: text.into(),
+            })
+        };
+        let path = first.locator.relative_path.clone();
+        assembly.lookups.insert(path.clone(), Lookup::Missing);
+        assembly.lookups.insert(
+            local.locator.relative_path.clone(),
+            Lookup::Loaded(input(local.clone(), "保存版")),
+        );
+        let resolve = |a: &mut Assembly| smol::block_on(a.input(&chapter.locator, "付録"));
+        assert_eq!(resolve(&mut assembly).unwrap().file.id, local.id);
+        assembly
+            .lookups
+            .insert(path, Lookup::Unreadable(first.id.clone()));
+        assert!(resolve(&mut assembly).is_none());
+        let draft = input(first, "下書き");
+        assembly.drafts.insert(draft.file.id.clone(), draft.clone());
+        assert!(resolve(&mut assembly).as_ref() == Some(&draft));
+    }
+
+    #[test]
+    fn only_live_literal_inputs_create_child_segments() {
+        let source = concat!(
+            "% \\input{除外}\r\n",
+            "\\verb|\\input{除外}|\r\n",
+            "\\begin{verbatim}\\include{除外}\\end{verbatim}\r\n",
+            "進捗 50\\% \\input% 続き\r\n {./章/節} % \\input{除外}\r\n",
+        );
+        let (display, map) = assemble(source, &[("除外", "誤り"), ("章/節", "正しい本文")]);
+        assert_eq!(
+            display,
+            source.replace("\\input% 続き\r\n {./章/節}", "正しい本文\n")
+        );
+        let owners = map
+            .segments
+            .iter()
+            .filter_map(|s| s.origin.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(owners, ["章/節"]);
+    }
+
+    #[test]
+    fn inline_inputs_keep_each_side_of_the_boundary_and_nested_offsets() {
+        let root = "親\\input{章/序}終";
+        let mut chapter = "冒頭\\input 共通.tex% 注\n結び".to_owned();
+        let mut main = root.to_owned();
+        let (mut display, mut map) = assemble(
+            root,
+            &[
+                ("章/序", &chapter),
+                ("共通", "$a$"),
+                ("章/共通", "同名の別稿"),
+            ],
+        );
+        assert_eq!(display, "親冒頭$a$\n% 注\n結び\n終");
+        let at = "親".len();
+        assert!(map
+            .owner(SourceRange::new(0, at + "冒".len()), TYPE)
+            .is_none());
+        for (affinity, text, origin) in [
+            (Affinity::After, "新", Some("章/序")),
+            (Affinity::Before, "の", None),
+        ] {
+            let edit = SourceEdit {
+                range: SourceRange::new(at, at),
+                replacement: text.into(),
+            };
+            let action = EditAction::Replace(affinity);
+            let i = map.owner(edit.range, action).unwrap();
+            assert_eq!(map.segments[i].origin.as_deref(), origin);
+            let file = if origin.is_some() {
+                &mut chapter
+            } else {
+                &mut main
+            };
+            map.replace(&display, &edit, action, i, file).unwrap();
+            edit.apply_to(&mut display).unwrap();
+        }
+        let edit = replacement(&display, "結び", "結論");
+        let i = map.owner(edit.range, TYPE).unwrap();
+        map.replace(&display, &edit, TYPE, i, &mut chapter).unwrap();
+        assert_eq!(chapter, "新冒頭\\input 共通.tex% 注\n結論");
+        assert_eq!(main, "親の\\input{章/序}終");
+    }
+
+    #[test]
+    fn repeated_empty_input_cannot_acquire_a_draft_at_one_occurrence() {
+        let (display, mut map) = assemble(r"\input{空}中\input{空}", &[("空", "")]);
+        let at = 0;
+        let action = EditAction::Replace(Affinity::Before);
+        let edit = SourceEdit {
+            range: SourceRange::new(at, at),
+            replacement: "新".into(),
+        };
+        let mut child = String::new();
+        if let Some(i) = map.owner(edit.range, action) {
+            assert!(map
+                .replace(&display, &edit, action, i, &mut child)
+                .is_none());
+        }
+        assert!(child.is_empty() && map.undo.is_empty());
+    }
+
+    #[test]
+    fn visible_child_owns_ctrl_home_and_end_insertions() {
+        let master = "\\begin{document}\n\\input{章}\\end{document}";
+        let body = "測定値\n";
+        let (display, map) = assemble(master, &[("章", body)]);
+        let start = display.find("測定値").unwrap();
+        for byte in [start, start + body.len()] {
+            for affinity in [Affinity::Before, Affinity::After] {
+                let at = SourceRange::new(byte, byte);
+                let owner = map.owner(at, EditAction::Replace(affinity)).unwrap();
+                assert_eq!(map.segments[owner].origin.as_deref(), Some("章"));
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_inputs_do_not_hide_later_math_or_own_edits() {
+        for directive in [
+            r"\input{不在}",
+            r"\include{不在}",
+            "\\input% 保留\n{不在}",
+            r"\input{巡回}",
+        ] {
+            let source = format!(
+                "\\documentclass{{article}}\n\\begin{{document}}\n前文\n{directive}\n\
+                 \\input{{章/測定}}\n\\end{{document}}"
+            );
+            let (display, mut map) = assemble(
+                &source,
+                &[
+                    ("巡回", r"参照 \input{巡回}"),
+                    ("章/測定", "測定値は $x+1$ である。"),
+                ],
+            );
+            let snapshot = sudare_math::core::Snapshot::parse(display.clone());
+            assert!(
+                snapshot.nodes().iter().any(|node| {
+                    node.math_spans().is_some() && node.span.slice(&display) == Some("$x+1$")
+                }),
+                "{directive}: {:?}",
+                snapshot.nodes()
+            );
+            let name = if directive.contains("巡回") {
+                "巡回"
+            } else {
+                "不在"
+            };
+            assert!(map
+                .owner(replacement(&display, name, "").range, TYPE)
+                .is_none());
+            let mut child = "測定値は $x+1$ である。".to_owned();
+            let edit = replacement(&display, "x+1", "x+2");
+            let i = map.owner(edit.range, TYPE).unwrap();
+            assert_eq!(map.segments[i].origin.as_deref(), Some("章/測定"));
+            map.replace(&display, &edit, TYPE, i, &mut child).unwrap();
+            assert_eq!(child, "測定値は $x+2$ である。");
+        }
+    }
 
     #[test]
     fn opening_comments_remain_visible_and_mapped_with_or_without_a_title() {

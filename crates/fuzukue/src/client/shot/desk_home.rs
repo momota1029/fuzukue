@@ -717,7 +717,7 @@ impl Runner {
         self.click(cx, &id)
     }
 
-    async fn desk_open(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
+    pub(super) async fn desk_open(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
         let id = format!("desk-open-pin-{index}");
         // Editing a local question refreshes chat choices. Pin buttons remain
         // disabled until the refresh finishes, even on a desk with no chats.
@@ -826,7 +826,7 @@ impl Runner {
         .await
     }
 
-    async fn desk_pin_file(&self, cx: &mut AsyncApp, name: &str) -> Result<()> {
+    pub(super) async fn desk_pin_file(&self, cx: &mut AsyncApp, name: &str) -> Result<()> {
         let id = format!("files-main-menu-row-{name}");
         self.wait_visible(cx, &id).await?;
         self.click(cx, &id)?;

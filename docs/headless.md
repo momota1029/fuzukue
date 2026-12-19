@@ -189,6 +189,8 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 数式の置換に日本語を含む分数を使う場合は `scripts/shot.sh tests/shots/sudare-japanese-editor.json`、行列なら `scripts/shot.sh tests/shots/sudare-structural-edit.json` を実行します。置換直後の画面は `paper-editor-replacement.png` です。
 
+`FUZUKUE_HARNESS_LANG=ja FUZUKUE_SHOT_TEX_INPUTS=1 bash scripts/shot.sh --fuzukue-client-editor` では、環境のファイル一覧で日本語の分割原稿をプレビューし（`paper-input-files.png`）、デスクにピン留めして原稿タブで開きます。`paper-input-preview.png` で、主原稿のフォルダーを優先し、そこにないファイルは読み込み元のフォルダーから探すことを確認します。読み込めない命令と循環参照には表示上だけ `% (!)` が付きます。その後の数式をクリックし、対象の式だけが TeX に戻ることを `paper-input-math.png` で確認します。式の編集、取り消し、やり直しを経て Ctrl+S で保存します。`paper-input-saved.png` では Ctrl+Home で加えた「朝の」と数式の変更を確認します。変更先が `章/測定.tex` だけであることをディスク上で照合します。
+
 `--fuzukue-client-editor` シナリオの最後で [Beamer 編集](beamer.md) も検証します。使い捨ての slides.tex で段落の移動と交換、項目の移動、既存の自由配置と変換した段落のドラッグ、取り消しとやり直し、ページ順変更、保存と再オープンを行います。出力は `beamer-slides.png`、`beamer-move.png`、`beamer-swap.png`、`beamer-positioned.png`、`beamer-reopened.png` です。Windows 実機ではスワイプと長押しドラッグの区別、ペン操作、IME の確定位置も確認します。
 
 `FUZUKUE_SHOT_CITATIONS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-editor <出力先>` は引用検索と挿入、診断、引用箇所への移動を検証します。複数キーのうちカーソル位置のキーから主原稿へ移動した後、検索結果の件数（`citation-counts.png`）をクリックしてファイル別の一覧（`citation-locations.png`）を開きます。「文献の主張と対応群」を開き、架空の文献と校合ストアから読み込んだ主張、版の候補、査読者不明の来歴と対応群を `citation-literature.png` に保存します。引用箇所へ戻り、読み込み先の章で該当キーを選択した画面を `citation-jump.png` に保存します。
