@@ -1,10 +1,12 @@
 # fuzukue v3 を試す
 
 2026-12-20 時点の独立した試作。従来のクライアントと受付の設定・会話は移行しない。
-Yulang の作業版 `26904666c3e700a55274f8db6239b4f70cec40fb` の `yumark-app desk-v3` と
+Yulang の作業版 `ba374bb4e55dfa51efc27b03b3b821165625aa31` の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ## Windows のデモ
+
+起動用フォルダがある場合は `Start.cmd` をダブルクリックする。ソースから作る場合は次の手順を使う。
 
 Rust と Windows SDK が使える x64 Developer PowerShell で fuzukue のルートから実行する。
 `-Fonts` のフォルダには `latinmodern-math.otf`、`HaranoAjiMincho-Regular.otf`、
@@ -13,6 +15,8 @@ Rust と Windows SDK が使える x64 Developer PowerShell で fuzukue のルー
 ```powershell
 .\scripts\fuzukue-v3.ps1 Build -Yulang C:\src\yulang
 .\scripts\fuzukue-v3.ps1 Demo -Yulang C:\src\yulang -Fonts C:\yumark\fonts
+# 起動用フォルダを作る場合。Destination は新しいパスを選ぶ。
+.\scripts\fuzukue-v3.ps1 Package -Yulang C:\src\yulang -Fonts C:\yumark\fonts -Destination "$env:USERPROFILE\Downloads\Fuzukue-v3"
 ```
 
 起動ごとに `%LOCALAPPDATA%\Fuzukue-v3\demo` の下に新しいフォルダができる。
@@ -20,15 +24,11 @@ Rust と Windows SDK が使える x64 Developer PowerShell で fuzukue のルー
 表示されたフォルダの `documents` に残る。デモの会話には外部の LLM を使わない。
 
 1. 左の縦タブで「観察ノート.yu」と「曲線.yu」を切り替える。［＋］から文書やスライドを新規作成できる。
-2. 紙面の本文をクリックして編集する。［ソース］で同じバッファを開く。
-   スライドの数値指定の図をドラッグし、Ctrl+Z で戻せる。計算式の配置はソースで編集する。
-3. 右下の［ノート］でメモと校正待ちの件数を変更する。ここは Yulang アプリの操作で更新する。
-4. 中央下にマウスを置いて［アプリ］を選び、`「校正待ち」を「確認待ち」に置換` と送る。
-   右に担当ごとの進捗が出たら［変更案を見る］で差分と全文を確認し、［この端末で有効化］を選ぶ。
-   左下から元の［執筆］に戻れる。別の版を元にした提案は全文で確認する。
-5. ［雑談］で Markdown、数式やコードを含む文を送る。Ctrl+Enter でも送れる。
-   質問から返答まで選択してコピーできる。コード欄には原文をコピーするボタンがある。
-6. 右下の［記憶］で会話やメモを検索し、結果を開いて本文をコピーできる。［＋ メモ］で記録を追加する。
+2. 紙面の本文をクリックして編集する。右上のコード記号で同じバッファを開く。スライドでは数値で配置した枠がポインターを追い、本文が後から回り込み直す。ボタンを放すと座標が一度だけ変わる。Esc で中止し、確定後は Ctrl+Z で戻せる。計算式の配置はソースで編集する。
+3. 左下の記号は順に対話、執筆、読解、本、研究、アプリ一覧。記号にポインターを置くと名前が出る。[各アプリの手順と内蔵の手引き](../../crates/fuzukue/src/v3/apps/README.md)も参照。右下のタブは TODO、材料、アプリ固有のパネル。TODO で各担当の進捗と提案を見られる。
+4. 執筆のノートでメモや校正待ちの件数を変更する。中央下にポインターを置いて入力欄にフォーカスを移すと、中央が会話に切り替わる。Ctrl+Enter で送信、Esc または［原稿に戻る］で編集に戻る。質問から返答までまとめて選択してコピーできる。
+5. 執筆の会話で `「校正待ち」を「確認待ち」に置換` と送る。［変更案を見る］で差分と全文を確認し、［この端末で有効化］で別のアプリとして登録する。左下の吹き出しから開く対話は原稿と独立しており、`読書記録アプリを作って` も試せる。
+6. 読解で［材料］からテキストの全文か一部を追加し、［解説を生成］を押す。差分を見て［原稿に反映］を押して初めて本文が変わる。Ctrl+Z で元に戻せる。元の原稿の版が変わったときはそのまま適用できない。全体の記憶はタイトルバーの歯車から検索、追加できる。
 7. ［PDF］または［TeX］でサーバーの保存済み原稿を書き出す。原稿・組版用テキストの版を照合し、
    端末の「名前を付けて保存」で指定した場所に置く。出力先のパスは端末にだけ渡す。
 
@@ -68,9 +68,11 @@ bash scripts/v3-identity.sh "$HOME/v3-pair"
 [会話の処理](../../crates/fuzukue-v3-chat/README.md)は担当が直接応答するか、複雑な依頼を最大4人に分けて
 並列に調べ、報告をまとめる。モデル呼び出しごとに利用料や利用枠が発生し得る。
 
-- 同じ原稿名に一つの会話を保存する。今回の投稿と直近の履歴がモデルの入力になる。
-  ［アプリ］では選択中のアプリ定義も渡す。原稿本文やノート、材料を自動添付する処理はない。
-  変更案はサーバーに保存し、有効化は端末ごとに行う。チャットから原稿は直接変更しない。
+- 同じ原稿名に一つの会話を保存する。基本の対話は独立した会話。今回の投稿と直近の履歴をモデルに渡す。
+- 投稿時に選択中のアプリの定義と、端末で追加した材料の選択テキストがサーバーへ届く。原稿フォルダの材料はファイル名と版、必要に応じて UTF-8 のバイト範囲で指定する。古い版や文字境界をまたぐ範囲は拒否する。選択は作業領域やアプリを替えるか解除するまで有効。入力したノートも保存後に参照可能となる。
+- サーバーはその依頼の原稿・アプリ定義・ノート・選択した材料を固定する。モデルは必要に応じて読み取り専用 MCP の `workspace_list` と `workspace_read` を使う。基本の対話ではアプリの見本だけを公開する。会話履歴や共通の記憶に残った引用は、後の会話でも再び渡ることがある。
+- 材料は最大 64 件、選択本文は合計 4 MiB。端末のテキストは 1 MiB 以内。端末の PDF は 32 MiB までで、PATH の `pdftotext` で抽出し、ページ番号を含む 1 MiB までのテキストを使用する。画像だけの PDF の文字認識には対応していない。
+- 変更案は一回につき原稿かアプリ定義のいずれか。提案の本文はサーバーに保存する。原稿は通常の編集履歴へ反映し、アプリの有効化は端末ごとに行う。[原稿カードと校合の検討](yumark-cards.md)も参照。
 - サーバーは成功した会話の質問と返答を記憶に保存する。モデル利用時は他の原稿の会話も検索対象となり、
   関連する抜粋や最近のメモを合わせて最大5件、3 KiB まで担当に渡す。作業担当への専用の記憶欄は空にする。
   発言やメモに含まれる内容は同期先やモデルにも伝わり得る。
@@ -94,7 +96,7 @@ fuzukue-v3-server memory-sync --home /path/to/memory-home --connect 192.0.2.10:3
 
 Git と GitHub CLI を端末に用意する。GitHub の操作はその端末のアカウントで行う。
 `fuzukue-v3-client --github-login` は `gh auth login --hostname github.com --web` を実行する。
-左下の［GitHub］でアカウントを確認できる。
+タイトルバーの歯車から［GitHub］を開くと、アカウントを確認できる。
 
 - 左下のアプリ一覧から［GitHub から追加］を開き、公開リポジトリの `owner/repo` を入力する。
   既定ブランチから選べる `.yu` の全文を確認し、必要なものだけを有効化する。
@@ -115,8 +117,8 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
 
 - 原稿はフォルダ直下の UTF-8 の `.yu`（最大 1 MiB）。同じ階層の他の `.yu`、`.bib`、`.toml`、
   `.txt`、`.csv` は組版用にまとめて端末にも渡す。合計 4 MiB、256件まで。
-- 入力直後の本文は端末で仮に折り返す。［サーバー］は保存後の組版を、［手元］は端末の組版を使う。
-  後者は端末にも `yumark_canvas` と書体が必要。接続ごとに組版子プロセスと字形を再利用し、
+- 入力直後の本文は端末で仮に折り返す。端末に組版プログラムと書体のフォルダを指定すると、そのまま端末で組版する。指定がそろっていない場合は保存後のサーバーの組版結果を使う。
+  接続ごとに組版子プロセスと字形を再利用し、
   同じ文書では変更した入力と紙面の差分を渡す。原稿保存時は全文と元の版を送る。
 - 版が違えば最後に共有した原稿、手元の原稿、サーバーの原稿を比較する。異なる部分は統合し、
   重なった箇所は両方を表示して一つずつ選ぶ。差分計算の予算を超えた場合は全文を選択する。
@@ -149,7 +151,15 @@ python3 scripts/demo-v3.py
 cargo test --locked -p fuzukue-v3 -p fuzukue-v3-chat -p fuzukue-v3-server
 bash scripts/worker-cargo.sh test --locked --manifest-path crates/fuzukue/Cargo.toml --features headless-shot --bin fuzukue-v3-client
 python3 scripts/test-v3.py "$V3SERVER"
+python3 scripts/test-v3-apps.py
+python3 scripts/test-v3-workspace.py "$V3SERVER"
 python3 scripts/test-v3-memory.py "$V3SERVER"
 python3 scripts/test-v3-tls.py "$V3SERVER"
 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-shots
 ```
+
+追加で、Codex CLI がある Unix 環境では `python3 scripts/test-v3-codex-mcp.py "$V3SERVER"` で
+実際の CLI と MCP の接続を確認できる。試験用のホームとローカルの模擬モデルを使い、
+最初の依頼に含まれない原稿の文字列が `workspace_read` 後に届くことを検査する。
+上のクライアントのテストに `-- --ignored` を付けると、実際の画像の移動と PDF のページ選択も検査する。
+こちらは `yumark_canvas`、書体、`pdftotext` が必要。

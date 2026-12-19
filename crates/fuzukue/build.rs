@@ -56,6 +56,7 @@ fn main() {
             "-Wl,--stack,16777216"
         };
         println!("cargo:rustc-link-arg-bin=fuzukue-client={stack_arg}");
+        println!("cargo:rustc-link-arg-bin=fuzukue-v3-client={stack_arg}");
     }
     println!("cargo:rustc-check-cfg=cfg(manuscript_fonts)");
     println!("cargo:rerun-if-env-changed=FUZUKUE_MANUSCRIPT_FONT_DIR");
