@@ -293,6 +293,15 @@ def check_session(address, root):
         check_images(a, b)
         rev, full, paths = read_page(a, base, "旧")
         assert paths and [-4, 42, 55, 240, 180, "図.png"] in full["pages"][0]
+        # A drag trial belongs only to the current view on this connection.
+        placement = dict(base=base, page=0, panel=0, x=220, y=160)
+        b("place", "error", revision=rev, **placement)
+        a("place", "error", revision=rev + 1, **placement)
+        trial = a("place", "view", revision=rev, **placement)
+        assert trial["revision"] == rev and not trial["frame"]["patch"]
+        moved = json.loads(trial["frame"]["view"])["pages"][0]
+        assert [-4, 220, 160, 240, 180, "図.png"] in moved
+        assert b("sync", "snapshot")["source"] == text
         known = a("sync", "snapshot")["known"]
         assert "画像" in export(a, FILE, known, "pdf", "error")
         slides = export(a, FILE, known, "tex")
@@ -301,6 +310,7 @@ def check_session(address, root):
         latest = check_chat(a, b, base, text)
         current = latest["known"]["source"]
         assert current != base
+        a("place", "error", revision=rev, **placement)
         b("view", "error", base=base, page=0)
         new_rev, delta, extra = read_page(a, current, "新", previous=rev, patch=True)
         assert new_rev > rev

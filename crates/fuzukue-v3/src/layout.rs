@@ -116,7 +116,84 @@ fn normalize(text: &str) -> String {
         .replace("\r\n", "\n")
         .replace('\r', "\n")
 }
+fn normalized_files(file: &str, source: &str, inputs: &Files) -> Files {
+    let mut next = inputs
+        .iter()
+        .map(|(k, v)| (k.clone(), normalize(v)))
+        .collect::<Files>();
+    next.insert(file.to_owned(), normalize(source));
+    next
+}
+
 impl Composer {
+    /// A remote drag is scoped to the same open book on the same connection.
+    /// Do not start another session or execute a modified manuscript here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        revision: u64,
+        page: usize,
+        panel: usize,
+        x: u32,
+        y: u32,
+    ) -> Result<View> {
+        let s = self.0.as_ref().context("missing slide preview")?;
+        ensure!(
+            s.entry == file && s.sent == normalized_files(file, source, inputs),
+            "原稿か組版用ファイルが更新されました"
+        );
+        self.place_current(revision, page, panel, x, y)
+    }
+
+    /// Use the frozen commands from the currently displayed revision. Neither
+    /// this trial nor its glyph paths can become a baseline for canvas patches.
+    pub fn place_current(
+        &mut self,
+        revision: u64,
+        page: usize,
+        panel: usize,
+        x: u32,
+        y: u32,
+    ) -> Result<View> {
+        let s = self.0.as_ref().context("missing slide preview")?;
+        ensure!(
+            s.info.is_some() && s.revision == revision && s.delivered == Some(revision),
+            "outdated slide preview"
+        );
+        let mut s = self.0.take().unwrap();
+        let mut frame = s
+            .host
+            .request(json!({"op":"place","revision":revision,"panel":panel,"x":x,"y":y}))?;
+        self.0 = Some(s);
+        if let Some(error) = frame.get("error") {
+            bail!("{error}")
+        }
+        let Some(Value::String(info)) = frame.get_mut("info").map(Value::take) else {
+            bail!("missing placement info")
+        };
+        let book: Value = serde_json::from_str(&info)?;
+        let count = book["count"].as_u64().context("missing page count")? as usize;
+        let placed = &book["area"]["panels"][panel];
+        ensure!(
+            page < count
+                && placed["page"] == page
+                && placed["x"] == x
+                && placed["y"] == y
+                && frame["patch"] == false,
+            "invalid slide placement"
+        );
+        Ok(View {
+            revision,
+            page,
+            count,
+            info,
+            frame,
+        })
+    }
+
     fn prepare(&mut self, file: &str, source: &str, inputs: &Files) -> Result<Session> {
         if self.0.as_ref().is_none_or(|s| s.entry != file) {
             let fonts = std::env::var("YUMARK_FONTS").context("YUMARK_FONTS が未設定")?;
@@ -130,11 +207,7 @@ impl Composer {
             });
         }
         let mut s = self.0.take().unwrap();
-        let mut next = inputs
-            .iter()
-            .map(|(k, v)| (k.clone(), normalize(v)))
-            .collect::<Files>();
-        next.insert(file.into(), normalize(source));
+        let next = normalized_files(file, source, inputs);
         if s.info.is_none() || next != s.sent {
             let mut changes = BTreeMap::new();
             for (key, text) in &next {

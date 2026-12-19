@@ -48,6 +48,7 @@ pub struct Canvas {
 #[derive(Default)]
 pub(super) struct Features {
     pub place: bool,
+    pub revision: u64,
 }
 
 pub struct Page {
@@ -115,6 +116,39 @@ impl Canvas {
         self.state.base(page)
     }
 
+    /// A placement is a full transient canvas. Share decoded images but
+    /// never replace the checked page's map, path cache or patch base.
+    pub async fn preview(
+        &mut self,
+        ticket: super::Placement,
+        info: &str,
+        frame: serde_json::Value,
+    ) -> Result<Arc<RenderImage>> {
+        ensure!(
+            self.base(ticket.page) == Some(ticket.revision) && frame["patch"] == false,
+            "outdated placement preview"
+        );
+        let book: canvas::Book = serde_json::from_str(info)?;
+        ensure!(
+            ticket.page < book.count
+                && book
+                    .area
+                    .as_ref()
+                    .and_then(|a| a.panels.get(ticket.panel))
+                    .is_some_and(|p| (p.page, p.x, p.y) == (ticket.page, ticket.x, ticket.y)),
+            "invalid slide placement"
+        );
+        canvas::Canvas::default()
+            .draw_with_images(
+                ticket.revision,
+                ticket.page,
+                &book,
+                serde_json::from_value(frame)?,
+                &mut self.images,
+            )
+            .await
+    }
+
     /// Supply the original editor text. Its CRLFs and BOM need not match
     /// the normalized input used by the typesetter.
     #[allow(clippy::too_many_arguments)]
@@ -147,6 +181,7 @@ impl Canvas {
             sites: self.state.map().for_source(name, source),
             source: source.into(),
             features: Features {
+                revision,
                 place: !book.slides.0.is_empty(),
             },
             slides: book.slides,
@@ -251,6 +286,25 @@ mod tests {
         drag.track(&first, point(px(500.), px(-20.)), (1.5, -0.2));
         assert!(drag.moving);
         assert_eq!(drag.point, (620, 0));
+        let (_, ops) = drag.paint(&first);
+        use super::super::ink::Op;
+        let [Op::Clear(old), Op::Copy { from, left, top }] = ops.as_slice() else {
+            panic!("expected a live move")
+        };
+        assert_eq!((old.left, old.top), (120. / 720., 30. / 405.));
+        assert_eq!((from.left, from.top), (old.left, old.top));
+        assert_eq!((*left, *top), (620. / 720., 0.));
+        let ticket = drag.take_placement(&first, 5).unwrap();
+        assert!(drag.take_placement(&first, 5).is_none());
+        let preview = draw(0, &info)?.image;
+        let mut stale = ticket;
+        stale.x = 350;
+        drag.accept(stale, Ok(preview.clone()));
+        assert!(drag.preview.is_none());
+        drag.accept(ticket, Ok(preview.clone()));
+        assert!(drag.take_placement(&first, 5).is_none());
+        let (display, ops) = drag.paint(&first);
+        assert!(Arc::ptr_eq(&display, &preview) && ops.is_empty());
         let (range, text) = drag.edit(&first).unwrap();
         let mut moved = source.to_owned();
         moved.replace_range(range, &text);
@@ -259,6 +313,93 @@ mod tests {
         assert!(
             matches!(hit(&draw(0,&info)?),Some(Hit::Open(range)) if &source[range.clone()]=="\\place(y=30,x=120){図}")
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS"]
+    fn image_preview_follows_pointer_and_preserves_checked_canvas() -> Result<()> {
+        use super::super::ink::Op;
+        use fuzukue_v3::{layout::Composer, Files};
+        let source = r#"use std::mark::format::*
+use std::mark::slides::*
+
+write_presentation manuscript::get()
+
+...
+
+\slide[画像]{
+\place(x=42, y=55, width=240, height=180, wrap=false){\image("図.png")}
+}
+"#;
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(16, 8, image::Rgb([255, 0, 0]))
+            .write_to(&mut bytes, image::ImageFormat::Png)?;
+        let images = HashMap::from([("図.png".to_owned(), bytes.into_inner())]);
+        let mut composer = Composer::default();
+        let mut canvas = Canvas::default();
+        let file = "slide.yu";
+        let files = Files::new();
+        let full = composer.view(file, source, &files, 0, None)?;
+        let rev = full.revision;
+        let page =
+            smol::block_on(canvas.draw(rev, 0, file, source, &full.info, full.frame, &images))?;
+        let grab = point(px(54.), px(67.));
+        let Some(Hit::Grab(mut drag)) = press(&page, grab, (54. / 720., 67. / 405.)) else {
+            panic!()
+        };
+        let move_to = |d: &mut super::super::placement::Drag, x: f32, y: f32| {
+            d.track(
+                &page,
+                point(px(x + 12.), px(y + 12.)),
+                ((x + 12.) / 720., (y + 12.) / 405.),
+            )
+        };
+        move_to(&mut drag, 360., 200.);
+        let ticket = drag.take_placement(&page, 1).unwrap();
+        assert_eq!((ticket.panel, ticket.x, ticket.y), (0, 360, 200));
+        assert!(composer
+            .place(file, "stale", &files, rev, 0, 0, 360, 200)
+            .is_err());
+        assert!(composer.place_current(rev + 1, 0, 0, 360, 200).is_err());
+        let trial = composer.place(file, source, &files, rev, 0, 0, 360, 200)?;
+        let preview = smol::block_on(canvas.preview(ticket, &trial.info, trial.frame))?;
+        // Red at the panel center in the trial, white at its old location.
+        let pixel = |img: &RenderImage, x: usize, y: usize| {
+            let offset = 4 * (y * 1200 + x);
+            img.as_bytes(0).unwrap()[offset..offset + 4].to_vec()
+        };
+        assert_eq!(pixel(&page.image, 270, 242), [0, 0, 255, 255]);
+        assert_eq!(pixel(&preview, 270, 242), [255; 4]);
+        assert_eq!(pixel(&preview, 800, 483), [0, 0, 255, 255]);
+        // The pointer moved again before the trial returned. Update flow,
+        // but never draw the picture at the old requested coordinates.
+        move_to(&mut drag, 228., 108.);
+        drag.accept(ticket, Ok(preview));
+        let (_, ops) = drag.paint(&page);
+        let [Op::Clear(old), Op::Copy { left, top, .. }] = ops.as_slice() else {
+            panic!()
+        };
+        assert_eq!((old.left, old.top), (360. / 720., 200. / 405.));
+        assert_eq!((*left, *top), (228. / 720., 108. / 405.));
+        assert_eq!(canvas.base(0), Some(rev));
+        let (range, text) = drag.edit(&page).unwrap();
+        let mut revised = source.to_owned();
+        revised.replace_range(range, &text);
+        assert_eq!(revised, source.replace("x=42, y=55", "x=228, y=108"));
+        let checked = composer.view(file, &revised, &files, 0, Some(rev))?;
+        assert_eq!(checked.frame["patch"], true);
+        let moved = smol::block_on(canvas.draw(
+            checked.revision,
+            0,
+            file,
+            &revised,
+            &checked.info,
+            checked.frame,
+            &images,
+        ))?;
+        assert_eq!(pixel(&moved.image, 580, 330), [0, 0, 255, 255]);
+        assert_eq!(pixel(&moved.image, 270, 242), [255; 4]);
         Ok(())
     }
 }

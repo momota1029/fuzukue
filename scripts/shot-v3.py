@@ -78,7 +78,7 @@ def exercise(api, directory):
     time.sleep(5)
     shot("desk")
     # Two clients edit one paper, before the local typing debounce fires.
-    click(878, 28)
+    click(912, 63)
     time.sleep(0.6)
 
     def other_edit(local, remote):
@@ -98,7 +98,7 @@ def exercise(api, directory):
     other_edit(merged.replace("中央", "縦"), merged.replace("中央", "横"))
     time.sleep(2.8)
     shot("conflict")
-    click(302, 219)
+    click(302, 253)
     time.sleep(1.8)
     shot("resolution")
     wait(
@@ -107,118 +107,159 @@ def exercise(api, directory):
     )
     api("save", "saved", file=PAPER, base=current()["known"]["source"], source=before)
     time.sleep(2)
-    click(878, 28)
+    click(912, 63)
     time.sleep(0.5)
-    click(515, 415)
+    click(515, 446)
     paste("実験")
     wait(lambda: "実験" in current()["source"], "paper typing")
     shot("edited")
     key("Control_L", "z")
     wait(lambda: current()["source"] == before, "undo paper typing")
     time.sleep(0.7)
-    click(1197, 840)
+    click(1156, 842)
     shot("notes")
     click(1160, 158)
     paste("図の位置と本文の折り返しを確認する。")
     time.sleep(0.7)
-    click(1100, 339)
+    click(1100, 371)
     wait(
         lambda: current()["app"] == ["図の位置と本文の折り返しを確認する。", "1"],
         "notebook",
     )
     shot("notebook")
-    click(1088, 840)
+    # Focus expands the editor column into a chat. No mode selection.
+    click(1082, 840)
     move(530, 840)
     time.sleep(0.4)
-    click(303, 766)
-    click(484, 815)
+    click(421, 788)
     paste("「校正待ち」を「確認待ち」に置換")
     shot("prompt")
-    click(994, 823)
-    time.sleep(1.1)
-    move(1068, 336)
+    click(1001, 800)
+    wait(
+        lambda: any(t["phase"] == "proposed" for t in current()["chat"]),
+        "missing proposal",
+    )
+    time.sleep(1.2)
     shot("chat")
-    wait(lambda: current()["chat"][-1]["phase"] == "proposed", "missing proposal")
-    click(1178, 252)
+    click(641, 270)
     time.sleep(0.7)
     shot("review")
-    click(889, 77)
+    click(926, 110)
     wait(
         lambda: len(list((directory / "local/enabled").glob("*.yu"))) == 1,
         "app installation",
     )
-    time.sleep(1.6)
-    click(1195, 837)
+    time.sleep(1.4)
+    click(1156, 840)
     shot("approved")
-    click(1097, 840)
-    move(440, 845)
-    time.sleep(0.35)
-    click(247, 773)
-    click(434, 826)
+
+    # Separate cross-device conversation without any manuscript context.
+    def dialogue():
+        return api("sync", "snapshot", file=":dialogue")["chat"]
+
+    click(26, 842)
+    time.sleep(0.95)
+    click(415, 796)
     paste("**折り目** と $x^2$\n\n" + chr(96) * 3 + "yu\nsay 42\n" + chr(96) * 3)
-    click(1001, 827)
+    click(1003, 799)
+    wait(lambda: len(dialogue()) == 1, "chat history")
     time.sleep(1.2)
-    wait(lambda: len(current()["chat"]) == 2, "chat history")
-    click(1075, 315)
+    assert len(current()["chat"]) == 1
     shot("markdown")
-    move(1099, 90)
+    move(282, 123)
     mouse(True)
-    move(1192, 168)
-    move(1326, 278)
+    move(399, 198)
+    move(829, 289)
     mouse(False)
     key("Control_L", "c")
     shot("selection")
     copied = sp.check_output(["xsel", "-ob"], timeout=5).decode()
     assert "say 42" in copied and "こんにちは" in copied, repr(copied)
-    click(1288, 133)
+    click(975, 168)
     assert sp.check_output(["xsel", "-ob"], timeout=5).decode().strip() == "say 42"
-
+    click(418, 795)
+    paste("読書記録アプリを作って")
+    key("Control_L", "Return")
+    wait(lambda: any(t["phase"] == "proposed" for t in dialogue()), "global proposal")
+    time.sleep(1.1)
+    shot("dialogue")
     wait(
         lambda: len(list((directory / "local/peers").glob("*/memory/*.json"))) >= 2,
         "conversation replica",
     )
-    click(1255, 840)
-    click(1130, 129)
+    click(1238, 20)
+    click(490, 271)
     paste("折り目")
     key("Return")
     time.sleep(0.5)
     shot("memory")
     assert current()["source"] == before
-    click(1082, 841)
-    click(93, 132)
-    time.sleep(4.0)
-    shot("slides")
-    click(848, 24)
-    time.sleep(2.4)
-    shot("local")
-    original = api("sync", "snapshot", file=SLIDES)["source"]
-    move(832, 245)
-    mouse(True)
-    move(855, 267)
-    move(863, 271)
-    mouse(False)
+    click(1238, 20)
+
+    for x_coord, app in [(129, "book"), (164, "research"), (96, "reading")]:
+        click(x_coord, 842)
+        time.sleep(1.1)
+        shot(app)
+    click(1117, 842)
+    time.sleep(0.4)
+    click(1185, 235)
+    time.sleep(1.3)
+    shot("materials")
+    click(1140, 663)
+    time.sleep(0.9)
+    shot("pinned")
+    click(1108, 795)
     wait(
-        lambda: api("sync", "snapshot", file=SLIDES)["source"] != original,
-        "slide placement",
+        lambda: any(t["document_edit"] for t in current()["chat"]), "document proposal"
     )
+    assert current()["source"] == before and "1 件" in current()["chat"][-1]["reply"]
+    time.sleep(1.15)
+    click(1080, 842)
+    shot("document-proposal")
+    click(1112, 219)
+    time.sleep(0.8)
+    shot("diff")
+    click(942, 111)
+    wait(lambda: "読解ノート" in current()["source"], "document edit")
+    time.sleep(1.2)
+    shot("generated")
+    key("Control_L", "z")
+    wait(lambda: current()["source"] == before, "undo reviewed proposal")
+
+    click(60, 840)
+    time.sleep(0.9)
+    click(76, 152)
+    time.sleep(2)
+    shot("slides")
+
+    def slide():
+        return api("sync", "snapshot", file=SLIDES)["source"]
+
+    original = slide()
+    move(832, 285)
+    mouse(True)
+    move(781, 302)
+    move(772, 310)
+    time.sleep(0.8)
+    shot("drag")
+    assert slide() == original
+    mouse(False)
+    wait(lambda: slide() != original, "slide placement")
     time.sleep(1)
     shot("moved")
     key("Control_L", "z")
-    wait(
-        lambda: api("sync", "snapshot", file=SLIDES)["source"] == original,
-        "undo placement",
-    )
-    click(789, 29)
+    wait(lambda: slide() == original, "undo placement")
+    click(913, 63)
     time.sleep(0.5)
     shot("source")
-    click(76, 839)
+    click(198, 842)
     shot("apps")
-    click(83, 701)
+    click(83, 796)
     time.sleep(0.6)
     shot("market")
     assert current()["source"] == before == (directory / "papers" / PAPER).read_text()
     print(
-        "v3 desktop: merging and conflict choice, paper typing and undo, notes, proposal, activation, Markdown selection and copy, slide movement and undo passed"
+        "v3 desktop: merge, paper, apps, shared dialogue, selection, materials, proposal, activation, generation, drag and undo passed"
     )
 
 

@@ -105,7 +105,11 @@ pub fn conversation<T: 'static>(
                         .whitespace_normal()
                         .text_color(rgb(MUTED))
                         .text_size(px(13.))
-                        .child("内容を確認して、この端末で使うか選べます。"),
+                        .child(if turn.document_edit {
+                            "差分を確認して、原稿に反映するか選べます。"
+                        } else {
+                            "内容を確認して、この端末で使うか選べます。"
+                        }),
                 )
                 .child(
                     Button::new(format!("v3-proposal-{id}"))
@@ -142,7 +146,7 @@ pub fn conversation<T: 'static>(
 
 fn empty(demo: bool) -> Div {
     let prompt = if demo {
-        "下の「アプリ」を選んで試せます。\n「校正待ち」を「確認待ち」に置換"
+        "「読書記録アプリを作って」などと話しかけてみましょう。"
     } else {
         "雑談からアプリの作成まで、\n下のチャットから始められます。"
     };
@@ -202,9 +206,9 @@ fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
         .text_size(px(13.))
         .line_height(px(18.))
         .child(div().font_semibold().text_color(rgb(GREEN)).child(if demo {
-            "Toryo · デモ"
+            "デモ"
         } else {
-            "Toryo"
+            "fuzukue"
         }))
         .child(div().flex_1())
         .child(

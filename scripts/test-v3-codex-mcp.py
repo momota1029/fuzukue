@@ -1,0 +1,167 @@
+"""Optional Linux check with an installed Codex CLI and a loopback Responses API.
+
+Use an empty temporary account, a synthetic manuscript and no cloud services.
+The fixture issues one MCP call and checks what reached each model request.
+"""
+
+import argparse
+import json
+import os
+import runpy
+import shutil
+import subprocess
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread, Timer
+
+MARKER = "sampleOnlyForSecondRequest"
+PROMPT = "原稿の冒頭を確認して。"
+REPLY = "原稿を確認しました。"
+
+
+class Model(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_error(404)
+
+    def do_POST(self):
+        if self.path != "/v1/responses":
+            self.send_error(404)
+            return
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        exposed = MARKER.encode() in body
+        self.server.observed.append(exposed)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        turn = len(self.server.observed)
+        if turn == 1:
+            item = {
+                "type": "function_call",
+                "namespace": "mcp__fuzukue",
+                "name": "workspace_read",
+                "arguments": json.dumps({"name": "manuscript.yu"}),
+                "call_id": "call_1",
+                "id": "fc_1",
+            }
+        else:
+            item = {
+                "type": "message",
+                "role": "assistant",
+                "id": "fake",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": json.dumps({"reply": REPLY, "tasks": []}),
+                    }
+                ],
+            }
+        for event in [
+            {"type": "response.created", "response": {"id": f"resp_{turn}"}},
+            {"type": "response.output_item.done", "item": item},
+            {
+                "type": "response.completed",
+                "response": {
+                    "id": f"resp_{turn}",
+                    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                },
+            },
+        ]:
+            self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+
+
+def exercise(folder, binary, api):
+    v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
+    cli = shutil.which("codex")
+    if cli is None:
+        raise RuntimeError("Codex CLI is required for this optional check")
+    home = folder / "home"
+    home.mkdir()
+    (home / ".codex").mkdir()
+    root = folder / "docs"
+    root.mkdir()
+    (root / v3["FILE"]).write_text(MARKER, encoding="utf-8")
+    url = f"http://127.0.0.1:{api.server_port}/v1"
+    options = []
+    for option in (
+        'model="gpt-5.4"',
+        'model_provider="fixture"',
+        'model_providers.fixture.name="fixture"',
+        'model_providers.fixture.wire_api="responses"',
+        "model_providers.fixture.base_url=" + json.dumps(url),
+    ):
+        options.extend(["-c", option])
+    wrapper = folder / "fixture-cli"
+    wrapper.write_text(
+        "#!/usr/bin/env python3\nimport os, sys\n"
+        f"os.execv({cli!r}, [{cli!r}, 'exec'] + {options!r} + sys.argv[2:])\n"
+    )
+    wrapper.chmod(0o700)
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "CODEX_HOME": str(home / ".codex"),
+        "OPENAI_BASE_URL": url,
+        "HTTPS_PROXY": "http://127.0.0.1:1",
+        "NO_PROXY": "127.0.0.1",
+        "LANG": "C.UTF-8",
+    }
+    cmd = [
+        binary,
+        "--root",
+        root,
+        "--home",
+        folder / "state",
+        "--listen",
+        "127.0.0.1:0",
+        "--codex",
+        wrapper,
+    ]
+    with subprocess.Popen(
+        cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
+    ) as server:
+        timer = Timer(30, server.kill)
+        timer.start()
+        try:
+            addr = server.stdout.readline().decode().strip()
+            assert addr.startswith("LISTEN 127.0.0.1:"), addr
+            with v3["client"](("127.0.0.1", int(addr.rsplit(":", 1)[1]))) as call:
+                known = call("sync", "snapshot", app_id="studio")["known"]
+                scope = {"app_id": "studio", "selected": [], "known": known}
+                call(
+                    "ask",
+                    "accepted",
+                    app="example",
+                    scope=scope,
+                    id="trial",
+                    message=PROMPT,
+                )
+                [turn] = v3["until_complete"](call, "trial")["chat"]
+                assert turn["phase"] == "done" and turn["reply"] == REPLY, turn
+                assert api.observed == [False, True], api.observed
+        finally:
+            timer.cancel()
+            server.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path)
+    binary = parser.parse_args().server.resolve(strict=True)
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        ThreadingHTTPServer(("127.0.0.1", 0), Model) as api,
+    ):
+        api.observed = []
+        thread = Thread(target=api.serve_forever, daemon=True)
+        thread.start()
+        try:
+            exercise(Path(folder), binary, api)
+        finally:
+            api.shutdown()
+            thread.join()
+    print("v3 Codex CLI: synthetic manuscript first observed after MCP workspace_read")
+
+
+if __name__ == "__main__":
+    main()

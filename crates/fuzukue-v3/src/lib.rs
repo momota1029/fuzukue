@@ -8,6 +8,24 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+pub const DIALOGUE: &str = ":dialogue";
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub name: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub bytes: Option<[usize; 2]>,
+    #[serde(default)]
+    pub attachment: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub app_id: String,
+    pub known: Known,
+    pub selected: Vec<Selection>,
+}
 pub type Files = BTreeMap<String, String>;
 pub fn stamp(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -51,12 +69,23 @@ pub enum Request {
     Ask {
         file: String,
         app: Option<String>,
+        #[serde(default)]
+        scope: Option<Scope>,
         message: String,
         id: String,
     },
     Proposal {
         file: String,
         id: String,
+    },
+    Place {
+        file: String,
+        base: String,
+        revision: u64,
+        page: usize,
+        panel: usize,
+        x: u32,
+        y: u32,
     },
     View {
         file: String,
@@ -120,6 +149,10 @@ pub struct Snapshot {
 pub struct Turn {
     pub id: String,
     pub base: String,
+    #[serde(default)]
+    pub manuscript: String,
+    #[serde(default)]
+    pub document_edit: bool,
     pub message: String,
     pub reply: String,
     pub phase: Phase,

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
     base::StyledExt as _,
@@ -12,7 +13,7 @@ const GREEN: u32 = 0x126759;
 const SOFT: u32 = 0xe2f1eb;
 const LINE: u32 = 0xdfe6e3;
 const PAPER: u32 = 0xffffff;
-const BAR: f32 = 54.;
+const BAR: f32 = 48.;
 const NEW: &str = include_str!("document.yu");
 const SLIDE: &str = include_str!("slides.yu");
 macro_rules! icon {
@@ -109,38 +110,30 @@ impl Desk {
             );
         }
         let mut pane = v_flex()
-            .w(px(215.))
+            .w(px(222.))
             .h_full()
             .flex_none()
-            .bg(rgb(0xf7f9f7))
+            .bg(rgb(0xf6f8f7))
             .border_r_1()
             .border_color(rgb(LINE))
             .child(
                 bar()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .justify_center()
-                            .size(px(28.))
-                            .rounded_md()
-                            .bg(rgb(GREEN))
-                            .text_color(rgb(PAPER))
-                            .child(icon!("book-open")),
-                    )
-                    .child(div().font_semibold().text_size(px(18.)).child("fuzukue"))
-                    .child(label("v3")),
+                    .child(div().font_semibold().child(if self.file == DIALOGUE {
+                        "対話".to_string()
+                    } else {
+                        self.apps[self.active].name.clone()
+                    }))
+                    .child(div().flex_1())
+                    .child(symbol(
+                        "new",
+                        "文書・スライドを作成",
+                        icon!("plus"),
+                        self.new_open,
+                        cx,
+                        |s, _, _| s.new_open = !s.new_open,
+                    )),
             )
-            .child(
-                h_flex()
-                    .px_4()
-                    .pt_4()
-                    .pb_2()
-                    .justify_between()
-                    .child(label("ワークスペース"))
-                    .child(btn("new", "＋", self.new_open, cx, |this, _, _| {
-                        this.new_open = !this.new_open
-                    })),
-            )
+            .child(label("ワークスペース").px_4().py_3())
             .when(self.new_open, |d| {
                 d.child(
                     h_flex()
@@ -168,7 +161,7 @@ impl Desk {
                     app.name.chars().take(15).collect::<String>(),
                     self.active == i,
                     cx,
-                    move |s, w, cx| s.switch(s.file.clone(), i, w, cx),
+                    move |s, w, cx| s.select_app(i, w, cx),
                 ));
             }
             pane = pane.child(line()).child(menu.child(btn(
@@ -179,56 +172,51 @@ impl Desk {
                 |s, w, cx| s.acquire(w, cx),
             )));
         }
-        pane.child(
-            h_flex()
-                .px_2()
-                .child(btn("github", &self.github, false, cx, |s, _, cx| {
-                    s.github(cx)
-                }))
-                .when(self.apps[self.active].origin.is_some(), |d| {
-                    d.child(btn("issue", "＋ Issue", true, cx, |s, w, cx| {
-                        s.submit(false, w, cx)
-                    }))
-                }),
-        )
-        .child(
-            v_flex()
-                .px_3()
-                .pb_3()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .text_color(rgb(if self.online { GREEN } else { MUTED }))
-                        .child(icon!("server"))
-                        .child(label(self.config.addr.to_string())),
-                )
-                .child(label(&self.memory_status)),
-        )
+        let mut tabs = h_flex()
+            .h(px(BAR))
+            .px_2()
+            .justify_between()
+            .flex_none()
+            .child(symbol(
+                "dialogue",
+                "対話",
+                icon!("message-square"),
+                self.file == DIALOGUE,
+                cx,
+                |s, w, cx| s.switch(DIALOGUE.into(), 0, w, cx),
+            ));
+        for (i, icon) in [
+            icon!("file-pen-line"),
+            icon!("v3-reading"),
+            icon!("book-open"),
+            icon!("v3-research"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(symbol(
+                &format!("tool-{i}"),
+                &self.apps[i].name,
+                icon,
+                self.file != DIALOGUE && self.active == i,
+                cx,
+                move |s, w, cx| s.select_app(i, w, cx),
+            ));
+        }
+        pane.when(self.apps[self.active].origin.is_some(), |d| {
+            d.child(btn("issue", "＋ Issue", false, cx, |s, w, cx| {
+                s.submit(false, w, cx)
+            }))
+        })
         .child(line())
-        .child(
-            h_flex()
-                .h(px(BAR))
-                .px_4()
-                .gap_2()
-                .text_color(rgb(GREEN))
-                .child(icon!("library"))
-                .child(btn(
-                    "apps",
-                    self.apps[self.active]
-                        .name
-                        .chars()
-                        .take(12)
-                        .collect::<String>(),
-                    true,
-                    cx,
-                    |s, _, _| s.apps_open = !s.apps_open,
-                ))
-                .child(div().flex_1())
-                .child(btn("choose", "⌃", false, cx, |s, _, _| {
-                    s.apps_open = !s.apps_open
-                })),
-        )
+        .child(tabs.child(symbol(
+            "apps",
+            "アプリ一覧・GitHub から追加",
+            icon!("panels-top-left"),
+            self.apps_open || self.active >= 4,
+            cx,
+            |s, _, _| s.apps_open = !s.apps_open,
+        )))
         .into_any_element()
     }
     fn create(&mut self, slides: bool, cx: &mut Cx) {
@@ -253,7 +241,7 @@ impl Desk {
             Node::Editor { id, value, .. } => {
                 if let Some(e) = self.app_inputs.get(id) {
                     div()
-                        .h(px(145.))
+                        .h(px(if self.active == 0 { 145. } else { 84. }))
                         .w_full()
                         .overflow_hidden()
                         .rounded_md()
@@ -316,21 +304,37 @@ impl Desk {
             .flex_none()
             .overflow_x_scroll();
         let mut content = None;
-        for (key, title) in [("chat", "Toryo"), ("materials", "材料")]
-            .into_iter()
-            .chain(self.frame.screen.iter().filter_map(|n| {
-                if let Node::Inbox { id, title, .. } = n {
-                    Some((id.as_str(), title.as_str()))
-                } else {
-                    None
-                }
-            }))
-            .chain([("memory", "記憶")])
-        {
+        let mut section = "TODO";
+        for (key, title, pic) in [
+            ("todo", "TODO", icon!("v3-todo")),
+            ("materials", "材料", icon!("folder")),
+        ]
+        .into_iter()
+        .filter(|(key, ..)| self.file != DIALOGUE || *key == "todo")
+        .chain(self.frame.screen.iter().filter_map(|n| {
+            if let Node::Inbox { id, title, .. } = n {
+                let pic = match id.as_str() {
+                    "chapters" => icon!("layout-list"),
+                    "inquiry" => icon!("v3-research"),
+                    "passage" => icon!("v3-reading"),
+                    "cards" | "evidence" => icon!("library"),
+                    "relations" => icon!("git-branch"),
+                    "review" => icon!("file-diff"),
+                    _ => icon!("file-pen-line"),
+                };
+                Some((id.as_str(), title.as_str(), pic))
+            } else {
+                None
+            }
+        })) {
             let name = key.to_owned();
-            tabs = tabs.child(btn(
+            if self.inbox == name {
+                section = title
+            }
+            tabs = tabs.child(symbol(
                 &format!("inbox-{name}"),
                 title,
+                pic,
                 self.inbox == key,
                 cx,
                 move |s, _, _| s.inbox = name.clone(),
@@ -352,38 +356,8 @@ impl Desk {
                 }
             }
         }
-        if self.inbox == "memory" {
-            content = Some(if let Some((_, recall)) = &self.recall {
-                recall.clone().into_any_element()
-            } else {
-                v_flex()
-                    .flex_1()
-                    .p_4()
-                    .child(label("記憶の同期を待っています"))
-                    .into_any_element()
-            });
-        }
         if self.inbox == "materials" {
-            let mut list = v_flex()
-                .id("materials")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_4()
-                .gap_3()
-                .child(label("組版に使えるファイル"));
-            for name in self.inputs.keys() {
-                list = list.child(
-                    h_flex()
-                        .gap_2()
-                        .child(icon!("file-text"))
-                        .child(name.clone()),
-                )
-            }
-            if self.inputs.is_empty() {
-                list = list.child(label("同じフォルダに資料がありません"))
-            }
-            content = Some(list.into_any_element());
+            content = Some(self.materials.clone().into_any_element())
         }
         v_flex()
             .w(px(310.))
@@ -397,7 +371,7 @@ impl Desk {
                     .child(icon!("inbox"))
                     .child(div().font_semibold().text_size(px(16.)).child("Inbox"))
                     .child(div().flex_1())
-                    .child(label(if self.demo { "デモ" } else { "Codex" })),
+                    .child(label(section)),
             )
             .when(!self.app_error.is_empty(), |d| {
                 d.child(
@@ -431,9 +405,34 @@ impl Desk {
                     },
                 ))
             })
-            .child(content.unwrap_or_else(|| {
-                conversation::conversation(&self.chat, self.demo, Self::show_proposal, cx)
-            }))
+            .child(content.unwrap_or_else(|| self.tasks(cx)))
+            .when(
+                !self.special()
+                    && self.file != DIALOGUE
+                    && !self.file.is_empty()
+                    && matches!(self.active, 1..=3)
+                    && self.sheet.0 <= self.sheet.1,
+                |d| {
+                    let request = ["", "解説を生成", "本を生成", "研究ノートを生成"][self.active];
+                    d.child(h_flex().p_2().child(btn(
+                        "generate",
+                        request,
+                        true,
+                        cx,
+                        move |s, w, cx| {
+                            if w.has_marked_text(cx) {
+                                return;
+                            }
+                            if s.prompt.read(cx).text() == "" {
+                                s.prompt.update(cx, |e, cx| e.set_value(request, w, cx));
+                                s.ask(w, cx)
+                            } else {
+                                s.chatting = true;
+                            }
+                        },
+                    )))
+                },
+            )
             .child(line())
             .child(tabs)
             .into_any_element()
@@ -501,12 +500,32 @@ impl Desk {
             return;
         };
         let code = text(draft, cx);
+        if let Some(base) = self.review.as_ref().and_then(|r| r.manuscript.as_ref()) {
+            let old = text(&self.source, cx);
+            if self.busy()
+                || self.dirty(cx)
+                || w.has_marked_text(cx)
+                || self.known.source != *base
+                || stamp(&old) != *base
+            {
+                self.status = "原稿が更新されました。変更案は会話に残っています".into();
+                return;
+            }
+            self.review = None;
+            self.chatting = false;
+            self.chat_open = false;
+            self.source.update(cx, |s, cx| {
+                s.focus(w, cx);
+                s.replace_range_atomically(0..old.len(), &code, w, cx);
+            });
+            return;
+        }
         let result = catalog::install(&self.config.profile, "アプリ", &code)
             .and_then(|path| Application::load(&self.config.profile, &path));
         match result {
             Ok(app) => {
                 self.apps.push(app);
-                self.switch(self.file.clone(), self.apps.len() - 1, w, cx);
+                self.select_app(self.apps.len() - 1, w, cx);
             }
             Err(e) => self.status = format!("{e:#}"),
         }
@@ -584,6 +603,7 @@ impl Desk {
             return compare.into_any_element();
         }
         if let Some(Review {
+            manuscript,
             source: proposed,
             diff,
             full,
@@ -640,18 +660,32 @@ impl Desk {
                         })
                         .when(diff.is_none(), |d| d.child(label("別の版からの提案・全文")))
                         .child(div().flex_1())
-                        .when(self.apps[self.active].origin.is_some(), |d| {
-                            d.child(btn("pr", "Draft PR", false, cx, |s, w, cx| {
-                                s.submit(true, w, cx)
-                            }))
-                        })
-                        .child(btn(
-                            "install",
-                            "この端末で有効化",
-                            true,
-                            cx,
-                            |s, w, cx| s.approve(w, cx),
-                        ))
+                        .when(
+                            manuscript.is_none() && self.apps[self.active].origin.is_some(),
+                            |d| {
+                                d.child(btn("pr", "Draft PR", false, cx, |s, w, cx| {
+                                    s.submit(true, w, cx)
+                                }))
+                            },
+                        )
+                        .when(
+                            manuscript.is_none()
+                                || diff.is_some()
+                                    && manuscript.as_ref() == Some(&self.known.source),
+                            |d| {
+                                d.child(btn(
+                                    "install",
+                                    if manuscript.is_some() {
+                                        "原稿に反映"
+                                    } else {
+                                        "この端末で有効化"
+                                    },
+                                    true,
+                                    cx,
+                                    |s, w, cx| s.approve(w, cx),
+                                ))
+                            },
+                        )
                         .child(btn("back", "戻る", false, cx, |s, _, _| s.review = None)),
                 )
                 .child(body)
@@ -674,76 +708,185 @@ impl Desk {
             .map(|n| self.node(n, cx))
             .unwrap_or_else(|| self.document(cx))
     }
+
+    fn tasks(&self, cx: &Cx) -> AnyElement {
+        let mut list = v_flex()
+            .id("todo")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_3();
+        let mut any = false;
+        for turn in self.chat.iter().rev().filter(|t| {
+            !t.tasks.is_empty()
+                || matches!(
+                    t.phase,
+                    fuzukue_v3::Phase::Proposed | fuzukue_v3::Phase::Failed
+                )
+        }) {
+            any = true;
+            list = list.child(
+                div()
+                    .text_size(px(14.))
+                    .font_semibold()
+                    .whitespace_normal()
+                    .child(turn.message.clone()),
+            );
+            for task in &turn.tasks {
+                list = list.child(
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .text_color(rgb(if task.report.is_some() { GREEN } else { MUTED }))
+                        .child(if task.report.is_some() {
+                            icon!("check")
+                        } else {
+                            icon!("minus")
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_size(px(13.))
+                                .child(task.task.clone()),
+                        ),
+                )
+            }
+            if turn.phase == fuzukue_v3::Phase::Proposed {
+                let id = turn.id.clone();
+                list = list.child(btn(
+                    &format!("task-{id}"),
+                    if turn.document_edit {
+                        "原稿の変更案"
+                    } else {
+                        "アプリの変更案"
+                    },
+                    true,
+                    cx,
+                    move |s, w, cx| s.show_proposal(id.clone(), w, cx),
+                ));
+            } else if turn.phase == fuzukue_v3::Phase::Failed {
+                list = list.child(label(turn.reply.clone()).whitespace_normal());
+            }
+            list = list.child(line());
+        }
+        if !any {
+            list = list
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_color(rgb(MUTED))
+                        .child(icon!("v3-todo"))
+                        .child("進行中の作業はありません"),
+                )
+                .child(
+                    label("対話から依頼した作業の進捗と変更案がここに並びます。")
+                        .whitespace_normal(),
+                );
+        }
+        list.into_any_element()
+    }
+    fn special(&self) -> bool {
+        self.settings
+            || self.review.is_some()
+            || self.market.is_some()
+            || self.submission.is_some()
+            || !self.conflicts.is_empty()
+    }
+    fn dialogue(&self) -> bool {
+        self.file == DIALOGUE || self.chatting
+    }
+    fn close_chat(&mut self, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) {
+            return;
+        }
+        w.blur(cx);
+        self.chatting = false;
+        self.chat_open = false;
+        if self.file == DIALOGUE {
+            self.select_app(self.last_app, w, cx)
+        }
+        cx.notify()
+    }
     fn toolbar(&self, cx: &Cx) -> AnyElement {
+        if self.settings {
+            return bar()
+                .child("設定")
+                .child(div().flex_1())
+                .child(btn("back-settings", "閉じる", false, cx, |s, _, _| {
+                    s.settings = false
+                }))
+                .into_any_element();
+        }
+        let dialogue = self.dialogue() && !self.special();
         let saving = if !self.conflicts.is_empty() {
             "選択待ち"
         } else if self.exporting {
             "書き出し中"
         } else if !self.online {
             "再接続中"
-        } else if self.dirty(cx) || self.unconfirmed.is_some() {
-            "保存中"
         } else if self.known.source.is_empty() {
             "同期中"
         } else {
-            "保存済み"
+            ""
         };
         bar()
-            .child(
-                div()
-                    .truncate()
-                    .min_w_0()
-                    .font_semibold()
-                    .child(self.file.clone()),
-            )
+            .when(dialogue, |d| d.child(icon!("message-square")).child("対話"))
+            .when(self.file != DIALOGUE, |d| {
+                d.child(
+                    div()
+                        .truncate()
+                        .min_w_0()
+                        .font_semibold()
+                        .child(self.file.clone()),
+                )
+            })
             .child(label(saving))
             .child(div().flex_1())
-            .when(
-                !self.file.is_empty()
-                    && self.market.is_none()
-                    && self.review.is_none()
-                    && self.submission.is_none(),
-                |d| {
-                    d.child(btn("pdf", "PDF", false, cx, |s, w, cx| {
-                        s.export("pdf", w, cx)
+            .when(dialogue, |d| {
+                d.child(label(if self.demo { "デモ" } else { "Codex" }))
+                    .when(self.file != DIALOGUE || !self.files.is_empty(), |d| {
+                        d.child(btn("exit-chat", "原稿に戻る", true, cx, |s, w, cx| {
+                            s.close_chat(w, cx)
+                        }))
+                    })
+            })
+            .when(!dialogue && !self.file.is_empty() && !self.special(), |d| {
+                d.when(self.pages > 1, |d| {
+                    d.child(btn("prev", "‹", false, cx, |s, _, _| {
+                        s.page = s.page.saturating_sub(1);
+                        s.invalidate()
                     }))
-                    .child(btn("tex", "TeX", false, cx, |s, w, cx| {
-                        s.export("tex", w, cx)
+                    .child(label(format!("{} / {}", self.page + 1, self.pages)))
+                    .child(btn("next", "›", false, cx, |s, _, _| {
+                        s.page = (s.page + 1).min(s.pages - 1);
+                        s.invalidate()
                     }))
-                    .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
-                },
-            )
-            .child(btn("source", "ソース", self.split, cx, |s, _, _| {
-                s.split = !s.split
-            }))
-            .child(btn("local", "手元", !self.remote, cx, |s, _, _| {
-                s.remote = false;
-                s.invalidate()
-            }))
-            .child(btn("remote", "サーバー", self.remote, cx, |s, _, _| {
-                s.remote = true;
-                s.invalidate()
-            }))
-            .when(self.pages > 1, |d| {
-                d.child(btn("prev", "‹", false, cx, |s, _, _| {
-                    s.page = s.page.saturating_sub(1);
-                    s.invalidate()
+                })
+                .child(symbol(
+                    "source",
+                    "原稿のコード",
+                    icon!("v3-code"),
+                    self.split,
+                    cx,
+                    |s, _, _| s.split = !s.split,
+                ))
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+                .child(btn("pdf", "PDF", false, cx, |s, w, cx| {
+                    s.export("pdf", w, cx)
                 }))
-                .child(label(format!("{} / {}", self.page + 1, self.pages)))
-                .child(btn("next", "›", false, cx, |s, _, _| {
-                    s.page = (s.page + 1).min(s.pages - 1);
-                    s.invalidate()
+                .child(btn("tex", "TeX", false, cx, |s, w, cx| {
+                    s.export("tex", w, cx)
                 }))
             })
             .into_any_element()
     }
     fn composer(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
-        let typing = self.prompt.read(cx).focus_handle(cx).is_focused(w)
-            || self.prompt.read(cx).text() != "";
-        let open = self.chat_open || typing;
+        let open = self.chat_open || self.dialogue();
         use gpui_kit::base::motion::{Presence, Transition};
         let reveal = Presence::new("v3-chat-presence", open)
-            .transition(Transition::new(Duration::from_millis(150)))
+            .transition(Transition::new(Duration::from_millis(140)))
             .sample(w, cx);
         let mut d = v_flex()
             .id("composer")
@@ -760,30 +903,21 @@ impl Desk {
                 s.chat_open = *over;
                 cx.notify()
             }));
-        if reveal.should_render() {
+        if reveal.should_render() || self.dialogue() {
+            let height = if self.dialogue() {
+                110.
+            } else {
+                BAR + (110. - BAR) * reveal.progress
+            };
+            let count = self.materials.read(cx).count();
             d = d
-                .h(px(BAR + (118. - BAR) * reveal.progress))
+                .h(px(height))
                 .overflow_hidden()
+                .pt_2()
                 .child(
                     h_flex()
-                        .h(px(44.))
-                        .gap_2()
-                        .child(btn("talk", "雑談", !self.make_app, cx, |s, _, _| {
-                            s.make_app = false
-                        }))
-                        .child(btn("make", "アプリ", self.make_app, cx, |s, _, _| {
-                            s.make_app = true
-                        }))
-                        .child(label(if self.make_app {
-                            "選んだアプリの定義を添付"
-                        } else {
-                            "メッセージのみ"
-                        })),
-                )
-                .child(
-                    h_flex()
-                        .h(px(74.))
-                        .pb_2()
+                        .h(px(72.))
+                        .flex_none()
                         .gap_2()
                         .child(
                             div()
@@ -802,71 +936,298 @@ impl Desk {
                                         s.ask(w, cx)
                                     }
                                 }))
-                                .child(sizes::touch_textarea(&self.prompt, "チャット")),
+                                .child(sizes::touch_textarea(&self.prompt, "メッセージを入力")),
                         )
                         .child(btn("send", "送信 ↑", true, cx, |s, w, cx| s.ask(w, cx))),
+                )
+                .child(
+                    h_flex()
+                        .h(px(26.))
+                        .gap_2()
+                        .when(count > 0, |d| {
+                            d.child(btn(
+                                "unpin",
+                                format!("材料 {count} 件 ×"),
+                                false,
+                                cx,
+                                |s, _, cx| s.materials.update(cx, |m, cx| m.clear(cx)),
+                            ))
+                        })
+                        .child(div().flex_1())
+                        .child(label("Ctrl + Enter")),
                 );
         } else {
-            d = d.child(
-                h_flex()
-                    .h(px(BAR))
-                    .gap_3()
-                    .text_color(rgb(MUTED))
-                    .child(icon!("message-square"))
-                    .child("チャット")
-                    .child(div().flex_1())
-                    .child(label("雑談・アプリ作成"))
-                    .child(icon!("chevron-up")),
-            );
+            d = d
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.chatting = true;
+                    w.focus(&s.prompt.read(cx).focus_handle(cx), cx);
+                    cx.notify()
+                }))
+                .child(
+                    h_flex()
+                        .h(px(BAR))
+                        .gap_3()
+                        .text_color(rgb(MUTED))
+                        .child(icon!("message-square"))
+                        .child("対話")
+                        .child(div().flex_1())
+                        .child(icon!("chevron-up")),
+                );
         }
         d.into_any_element()
     }
+    fn title(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        use gpui_kit::{assets::IconName, MouseButton, WindowControlArea as Area};
+        let drag = w.use_keyed_state("v3-title-drag", cx, |_, _| std::cell::Cell::new(false));
+        let title = if self.file == DIALOGUE {
+            "対話".to_owned()
+        } else {
+            self.apps[self.active].name.clone()
+        };
+        let bar = h_flex()
+            .h(px(40.))
+            .flex_none()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(0xf6f8f7))
+            .when(cfg!(target_os = "macos"), |d| d.pl(px(82.)))
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_1()
+                    .id("v3-title")
+                    .gap_2()
+                    .px_2()
+                    .window_control_area(Area::Drag)
+                    .on_double_click(|_, w, _| {
+                        if !cfg!(target_os = "windows") {
+                            w.zoom_window()
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, {
+                        let drag = drag.clone();
+                        move |_, _, cx| drag.read(cx).set(true)
+                    })
+                    .on_mouse_move(move |ev, w, cx| {
+                        if drag.read(cx).replace(false)
+                            && ev.pressed_button == Some(MouseButton::Left)
+                            && !cfg!(target_os = "windows")
+                        {
+                            w.start_window_move()
+                        }
+                    })
+                    .child(
+                        h_flex()
+                            .size(px(24.))
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(GREEN))
+                            .text_color(rgb(PAPER))
+                            .child(icon!("book-open")),
+                    )
+                    .child(div().font_semibold().child("fuzukue"))
+                    .child(label(" / "))
+                    .child(label(title)),
+            )
+            .child(symbol(
+                "settings",
+                "設定・共通の記憶",
+                icon!("settings"),
+                self.settings,
+                cx,
+                |s, w, cx| {
+                    s.settings = !s.settings;
+                    w.blur(cx)
+                },
+            ));
+        if cfg!(target_os = "macos") {
+            return bar.into_any_element();
+        }
+        let controls = w.window_controls();
+        let wrap = |area, icon| {
+            div()
+                .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
+                .child(icon)
+        };
+        bar.when(controls.minimize, |d| {
+            d.child(wrap(
+                Area::Min,
+                symbol(
+                    "min",
+                    "最小化",
+                    Icon::new(IconName::WindowMinimize),
+                    false,
+                    cx,
+                    |_, w, _| w.minimize_window(),
+                ),
+            ))
+        })
+        .when(controls.maximize, |d| {
+            d.child(wrap(
+                Area::Max,
+                symbol(
+                    "max",
+                    if w.is_maximized() {
+                        "元に戻す"
+                    } else {
+                        "最大化"
+                    },
+                    Icon::new(if w.is_maximized() {
+                        IconName::WindowRestore
+                    } else {
+                        IconName::WindowMaximize
+                    }),
+                    false,
+                    cx,
+                    |_, w, _| w.zoom_window(),
+                ),
+            ))
+        })
+        .child(wrap(
+            Area::Close,
+            symbol(
+                "close",
+                "閉じる",
+                Icon::new(IconName::WindowClose),
+                false,
+                cx,
+                |s, w, cx| {
+                    if s.can_close(cx) {
+                        w.remove_window()
+                    }
+                },
+            ),
+        ))
+        .into_any_element()
+    }
+}
+fn symbol(
+    id: &str,
+    title: &str,
+    icon: Icon,
+    active: bool,
+    cx: &Cx,
+    f: impl Fn(&mut Desk, &mut Window, &mut Cx) + 'static,
+) -> AnyElement {
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    div()
+        .flex_none()
+        .rounded_md()
+        .when(active, |d| d.bg(rgb(SOFT)))
+        .child(
+            Button::new(id.to_owned())
+                .ghost()
+                .size(px(33.))
+                .icon(
+                    icon.with_size(px(18.))
+                        .text_color(rgb(if active { GREEN } else { MUTED })),
+                )
+                .tooltip(title.to_owned())
+                .accessibility_label(title.to_owned())
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    f(s, w, cx);
+                    cx.notify()
+                })),
+        )
+        .into_any_element()
 }
 impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        h_flex()
+        if self.prompt.read(cx).focus_handle(cx).is_focused(w) && !self.special() {
+            self.chatting = true
+        }
+        let content = if self.settings {
+            let mut panel = v_flex()
+                .size_full()
+                .p_5()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(icon!("server"))
+                        .child(label(self.config.addr.to_string()))
+                        .child(btn("github", &self.github, false, cx, |s, _, cx| {
+                            s.github(cx)
+                        })),
+                )
+                .child(line())
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(format!("共通の{}", self.memory_status)),
+                );
+            if let Some((_, recall)) = &self.recall {
+                panel = panel.child(recall.clone())
+            }
+            panel.into_any_element()
+        } else if self.dialogue() && !self.special() {
+            conversation::conversation(&self.chat, self.demo, Self::show_proposal, cx)
+        } else {
+            self.workspace(cx)
+        };
+        let center = v_flex()
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .child(self.toolbar(cx))
+            .when(!self.status.is_empty(), |d| {
+                d.child(
+                    h_flex()
+                        .w_full()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(0xfff4dc))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(self.status.clone()),
+                        )
+                        .child(btn("clear-message", "×", false, cx, |s, _, _| {
+                            s.status.clear()
+                        })),
+                )
+            })
+            .child(
+                v_flex()
+                    .min_h_0()
+                    .flex_1()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(content),
+            )
+            .when(!self.special() && !self.file.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(px(if self.dialogue() { 110. } else { BAR }))
+                        .flex_none(),
+                )
+                .child(self.composer(w, cx))
+            });
+        v_flex()
+            .id("v3-desk")
             .size_full()
             .text_color(rgb(INK))
             .text_size(px(14.))
             .bg(rgb(PAPER))
-            .child(self.rail(cx))
+            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.key == "escape" && s.dialogue() && !s.special() {
+                    s.close_chat(w, cx)
+                }
+            }))
+            .child(self.title(w, cx))
             .child(
-                v_flex()
-                    .relative()
-                    .h_full()
+                h_flex()
                     .flex_1()
-                    .min_w_0()
-                    .child(self.toolbar(cx))
-                    .when(!self.status.is_empty(), |d| {
-                        d.child(
-                            h_flex()
-                                .w_full()
-                                .px_3()
-                                .py_1()
-                                .bg(rgb(0xfff4dc))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .whitespace_normal()
-                                        .child(self.status.clone()),
-                                )
-                                .child(btn("clear-message", "×", false, cx, |s, _, _| {
-                                    s.status.clear()
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .min_h_0()
-                            .flex_1()
-                            .w_full()
-                            .overflow_hidden()
-                            .child(self.workspace(cx)),
-                    )
-                    .child(div().w_full().h(px(BAR)).flex_none())
-                    .child(self.composer(w, cx)),
+                    .min_h_0()
+                    .w_full()
+                    .child(self.rail(cx))
+                    .child(center)
+                    .child(self.inbox(cx)),
             )
-            .child(self.inbox(cx))
     }
 }

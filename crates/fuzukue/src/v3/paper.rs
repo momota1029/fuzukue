@@ -21,7 +21,8 @@ mod layout {
 
     use engine as slides;
     pub use engine::{image_names, Canvas, Page};
+    pub use placement::Placement;
     pub use sheet::{Action, Paper};
 }
 
-pub use layout::{image_names, Action, Canvas, Page, Paper};
+pub use layout::{image_names, Action, Canvas, Page, Paper, Placement};

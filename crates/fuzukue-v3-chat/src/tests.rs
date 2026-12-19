@@ -10,6 +10,7 @@ fn discard_events() -> mpsc::Sender<Event> {
 
 fn input(message: &str) -> Input {
     Input {
+        references: None,
         message: message.into(),
         history: vec![("Question".into(), "Earlier answer".into())],
         documents: BTreeMap::from([(DOC.into(), "旧い文章\n旧".into())]),
@@ -142,7 +143,7 @@ mod cli {
             ("duplicate", "Duplicate document"),
             ("too many", "Invalid worker plan"),
             ("invalid", "Invalid structured"),
-            ("oversize", "exceeds 512 KiB"),
+            ("oversize", "exceeds 2 MiB"),
         ] {
             let (dir, config) = mock();
             let result = run(config.clone(), input(message), discard_events())

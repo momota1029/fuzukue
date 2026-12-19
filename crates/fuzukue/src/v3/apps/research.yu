@@ -1,0 +1,182 @@
+-- skill: 研究の問いに対して、選択した材料を根拠にどこまで言えるかを整理し、次の検証につなげる。
+-- skill: 作業状態は順に、問い、仮説、出典つきの観察、次の検証、根拠の記録、査読指摘、返答と修正先、査読記録、根拠の版、直近の査読記録の版。
+-- skill: 記録ごとに当時の問いと仮説を読み、現在の仮説への支持や反例と混同しない。保留や未記録の観察も区別する。
+-- skill: 仮定と観察事実、そこからの推論、未確認の点を分ける。条件が違う報告や反証候補も残す。
+-- skill: 先行研究と自分の結果を区別し、証明・実験・形式検証の完了を捏造しない。根拠には確認できる出典を添える。
+-- skill: 次に何を比べ、どの結果なら仮説を見直すかを具体化する。実施前の手順や予想は結果に含めない。
+-- skill: 査読指摘は対象箇所・版・返答と結び付ける。未対応、修正、反論を区別し、以前の版への回答を現版の承認とみなさない。
+-- skill: 問いを支える主張ごとに前提、証拠の範囲、再確認が要る箇所を示す。未読の資料や未実施の検査を明記する。
+
+-- 研究ノートの指定欄を編集する。
+struct field derives mcp::Input:
+    -- 改行を含む欄の全文。
+    text: str
+
+-- 現在の問い、仮説、観察、次の検証を一緒に記録する。
+struct assessment derives mcp::Input:
+    -- 観察と仮説の関係。「支持材料」「反証候補」「保留」のいずれか。
+    relation: str
+
+-- 査読指摘と返答を現在の根拠の版に結び付ける。
+struct verdict derives mcp::Input:
+    -- 「未対応」「修正」「反論」のいずれか。
+    status: str
+
+act review:
+    our point: str -> ()
+    our reply: str -> ()
+    our changed: () -> ()
+    our record: str -> ()
+
+act inquiry:
+    our question: str -> ()
+    our hypothesis: str -> ()
+    our observe: str -> ()
+    our test: str -> ()
+    our revise: str -> ()
+    our record: str -> ()
+
+my edit_question(input: field) = inquiry::question input.text
+my edit_hypothesis(input: field) = inquiry::hypothesis input.text
+my edit_observation(input: field) = inquiry::observe input.text
+my edit_test(input: field) = inquiry::test input.text
+my edit_log(input: field) = inquiry::revise input.text
+my record_observation(input: assessment) =
+    my tag = input.relation
+    if tag == "支持材料" or tag == "反証候補" or tag == "保留": inquiry::record tag
+    else: builtin::abort "観察の分類が不正です"
+
+my edit_point(input: field) = review::point input.text
+my edit_reply(input: field) = review::reply input.text
+my record_review(input: verdict) =
+    my status = input.status
+    if status == "未対応" or status == "修正" or status == "反論": review::record status
+    else: builtin::abort "査読への対応が不正です"
+
+my tools() =
+    mcp::tool "edit_question" edit_question
+    mcp::tool "edit_hypothesis" edit_hypothesis
+    mcp::tool "edit_observation" edit_observation
+    mcp::tool "edit_test" edit_test
+    mcp::tool "edit_log" edit_log
+    mcp::tool "record_observation" record_observation
+    mcp::tool "edit_point" edit_point
+    mcp::tool "edit_reply" edit_reply
+    mcp::tool "record_review" record_review
+
+my missing(question: str, hypothesis: str, observation: str) =
+    if question.trim == "": "「問い」で研究の問いを入力"
+    else if hypothesis.trim == "": "「問い」で仮説を入力"
+    else if observation.trim == "": "出典と観察を入力"
+    else: ""
+
+my study(request: [_] _, question: str, hypothesis: str, observation: str, test: str, log: str) = catch request:
+    inquiry::question s, k ->
+        if not (s == question): review::changed()
+        study(k(), s, hypothesis, observation, test, log)
+    inquiry::hypothesis s, k ->
+        if not (s == hypothesis): review::changed()
+        study(k(), question, s, observation, test, log)
+    inquiry::observe s, k -> study(k(), question, hypothesis, s, test, log)
+    inquiry::test s, k -> study(k(), question, hypothesis, observation, s, log)
+    inquiry::revise s, k ->
+        if not (s == log): review::changed()
+        study(k(), question, hypothesis, observation, test, s)
+    inquiry::record tag, k ->
+        if missing(question, hypothesis, observation) == "":
+            my context = "【" + tag + "】" + question.trim + "\n仮説　" + hypothesis.trim
+            my follow = if test.trim == "": "" else: "\n次の検証　" + test.trim
+            my item = context + "\n観察　" + observation.trim + follow
+            my record = if log.trim == "": item else: log + "\n\n" + item
+            review::changed()
+            study(k(), question, hypothesis, "", test, record)
+        else: study(k(), question, hypothesis, observation, test, log)
+    _ -> {question:question, hypothesis:hypothesis, observation:observation, test:test, log:log}
+
+my audit(request: [_] _, point: str, reply: str, reviews: str, version: int, checked: int) = catch request:
+    review::changed(), k -> audit(k(), point, reply, reviews, version+1, checked)
+    review::point s, k -> audit(k(), s, reply, reviews, version, checked)
+    review::reply s, k -> audit(k(), point, s, reviews, version, checked)
+    review::record status, k ->
+        if point.trim == "" or (not (status == "未対応") and reply.trim == ""):
+            audit(k(), point, reply, reviews, version, checked)
+        else:
+            my response = if reply.trim == "": "" else: "\n返答　" + reply.trim
+            my line = "【版%{version}・" + status + "】" + point.trim + response
+            my log = if reviews == "": line else: reviews + "\n\n" + line
+            audit(k(), "", "", log, version, version)
+    result -> {study:result, point:point, reply:reply, reviews:reviews, version:version, checked:checked}
+
+my desk = case mcp::state():
+    [] -> audit(study(tools(), "", "", "", "", ""), "", "", "", 1, 0)
+    [question, hypothesis, observation, test, log] ->
+        audit(study(tools(), question, hypothesis, observation, test, log), "", "", "", 1, 0)
+    [question, hypothesis, observation, test, log, point, reply, reviews, version, checked] ->
+        audit(study(tools(), question, hypothesis, observation, test, log),
+              point, reply, reviews, mcp::integer version, mcp::integer checked)
+    _ -> builtin::abort "研究ノートの保存形式が異なります"
+
+my model = desk.study
+my hint = missing(model.question, model.hypothesis, model.observation)
+my status = if desk.reviews == "": "版%{desk.version}　査読記録なし"
+    else if desk.checked == desk.version: "版%{desk.version}　査読記録あり"
+    else: "版%{desk.version}　再確認が必要"
+-- 復元時は旧版の並びを保ち、新しい欄を使ったときだけ保存形式を広げる。
+my basic = [model.question, model.hypothesis, model.observation, model.test, model.log]
+my state = if builtin::length mcp::state() == 5 and desk.version == 1 and desk.point == "" and desk.reply == "" and desk.reviews == "": basic
+    else: basic + [desk.point, desk.reply, desk.reviews, desk.version.show, desk.checked.show]
+show_app state: \f -> f.render manuscript::get()
+
+...
+
+\workspace{\editor("manuscript", "")}
+
+\inbox("inquiry")[問い]{
+# 研究の問い
+\editor("question", model.question, "edit_question")
+
+# 現在の仮説と成立条件
+\editor("hypothesis", model.hypothesis, "edit_hypothesis")
+
+# 次に何をどう確かめるか
+\editor("test", model.test, "edit_test")
+}
+
+\inbox("evidence")[根拠]{
+# 観察と出典（資料・版・箇所）
+\editor("observation", model.observation, "edit_observation")
+
+\editor("hint", hint)
+
+\row("actions"){
+\button("support", "record_observation", assessment {relation:"支持材料",})[支持材料]
+
+\button("challenge", "record_observation", assessment {relation:"反証候補",})[反証候補]
+
+\button("hold", "record_observation", assessment {relation:"保留",})[保留]
+}
+
+# 仮説ごとの記録
+\editor("log", model.log, "edit_log")
+}
+
+\inbox("review")[査読]{
+\editor("status", status)
+
+# 対象箇所と指摘
+\editor("point", desk.point, "edit_point")
+
+# 返答・修正先（修正か反論なら必須）
+\editor("reply", desk.reply, "edit_reply")
+
+\row("review-actions"){
+\button("todo", "record_review", verdict {status:"未対応",})[未対応]
+
+\button("fixed", "record_review", verdict {status:"修正",})[修正]
+
+\button("rebut", "record_review", verdict {status:"反論",})[反論]
+}
+
+# 査読記録
+\editor("reviews", desk.reviews)
+}

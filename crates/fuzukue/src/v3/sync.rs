@@ -28,6 +28,7 @@ pub enum Operation {
     Ask {
         message: String,
         app: Option<String>,
+        selected: Vec<fuzukue_v3::Selection>,
         id: String,
     },
     Proposal(String),
@@ -35,10 +36,20 @@ pub enum Operation {
     Save(String),
 }
 impl Operation {
-    fn request(&self, file: &str, k: &Known) -> Request {
+    fn request(&self, file: &str, app_id: &str, k: &Known) -> Request {
         let file = file.to_string();
         match self {
-            Self::Ask { message, app, id } => Request::Ask {
+            Self::Ask {
+                message,
+                app,
+                id,
+                selected,
+            } => Request::Ask {
+                scope: (file != DIALOGUE).then(|| fuzukue_v3::Scope {
+                    app_id: app_id.to_string(),
+                    known: k.clone(),
+                    selected: selected.clone(),
+                }),
                 file,
                 message: message.clone(),
                 app: app.clone(),
@@ -74,7 +85,7 @@ fn exchange(
     list: bool,
 ) -> Result<Response> {
     if let Some(op) = op {
-        let reply = remote.call(op.request(file, &known))?;
+        let reply = remote.call(op.request(file, app, &known))?;
         return Ok(Response::Operation(op, reply));
     }
     if list {
@@ -107,7 +118,24 @@ impl Desk {
         {
             self.invalidate()
         }
-        if !self.known.source.is_empty() {
+        if !self.known.source.is_empty() && self.file != DIALOGUE {
+            if !self.redraw && self.pages > 0 && self.render.is_some() {
+                if let Some(ticket) = self.paper.update(cx, |p, _| p.take_placement()) {
+                    let mut renderer = self.render.take().unwrap();
+                    cx.spawn_in(w, async move |view, cx| {
+                        let (renderer, r) = smol::unblock(move || {
+                            let result = renderer.place(ticket);
+                            (renderer, result)
+                        })
+                        .await;
+                        let _ = view.update_in(cx, |this, w, cx| {
+                            this.render = Some(renderer);
+                            this.paper.update(cx, |p, cx| p.preview(ticket, r, w, cx));
+                        });
+                    })
+                    .detach();
+                }
+            }
             if self.redraw
                 && self.render.is_some()
                 && (!self.remote || !self.dirty(cx))
@@ -129,6 +157,26 @@ impl Desk {
             return;
         }
         let save = settled && self.dirty(cx) && self.online && self.unconfirmed.is_none();
+        if matches!(self.pending, Some(Operation::Ask { .. }))
+            && !save
+            && self.unconfirmed.is_none()
+        {
+            if !self.online || (!self.app_error.is_empty() && self.app_dirty(cx).is_some()) {
+                self.status =
+                    "送信を保留しました。接続とノートの保存を確認して再送してください".into();
+                self.pending = None;
+                cx.notify();
+                return;
+            }
+            if self.dirty(cx)
+                || self.vm.is_none()
+                || self.app_dirty(cx).is_some()
+                || self.app_event.is_some()
+                || self.app_reply.is_some()
+            {
+                return;
+            }
+        }
         if !save && self.pending.is_none() && Instant::now() < self.next_sync {
             return;
         }
@@ -139,9 +187,7 @@ impl Desk {
         let app = self.apps[self.active].key.clone();
         let known = self.known.clone();
         let list = self.unconfirmed.is_none()
-            && (self.files.is_empty()
-                || self.file.is_empty()
-                || self.last_list.elapsed() > Duration::from_secs(4));
+            && (self.file.is_empty() || self.last_list.elapsed() > Duration::from_secs(4));
         let op = if save {
             let source = text(&self.source, cx);
             self.unconfirmed = Some(source.clone());
@@ -177,6 +223,9 @@ impl Desk {
                     });
                 match r {
                     Err(e) => {
+                        if matches!(this.pending, Some(Operation::Ask { .. })) {
+                            this.pending = None;
+                        }
                         this.online = false;
                         this.status = format!("{e:#}");
                         this.next_sync = Instant::now() + Duration::from_secs(2);
@@ -241,23 +290,30 @@ impl Desk {
                                         {
                                             this.prompt.update(cx, |e, cx| e.set_value("", w, cx));
                                         }
-                                        this.inbox = "chat".into();
                                     }
                                     (Operation::Proposal(id), Reply::Proposal { source }) => {
-                                        let original = &this.apps[this.active].source;
-                                        let digest = stamp(original);
-                                        let diff = this
-                                            .chat
-                                            .iter()
-                                            .any(|t| t.id == id && t.base == digest)
-                                            .then(|| {
-                                                submission::Change::new(
-                                                    &digest,
-                                                    original.clone(),
-                                                    source.clone(),
-                                                )
-                                            });
+                                        let Some(turn) = this.chat.iter().find(|t| t.id == id)
+                                        else {
+                                            return;
+                                        };
+                                        let manuscript =
+                                            turn.document_edit.then(|| turn.manuscript.clone());
+                                        let (original, digest) = if turn.document_edit {
+                                            (text(&this.source, cx), &turn.manuscript)
+                                        } else if this.file == DIALOGUE {
+                                            (include_str!("studio.yu").to_string(), &turn.base)
+                                        } else {
+                                            (this.apps[this.active].source.clone(), &turn.base)
+                                        };
+                                        let diff = (stamp(&original) == *digest).then(|| {
+                                            submission::Change::new(
+                                                digest,
+                                                original,
+                                                source.clone(),
+                                            )
+                                        });
                                         this.review = Some(Review {
+                                            manuscript,
                                             id,
                                             source: input(w, cx, &source),
                                             full: diff.is_none(),
@@ -311,6 +367,7 @@ impl Desk {
             self.invalidate()
         }
         if let Some(i) = s.inputs {
+            self.materials.update(cx, |m, cx| m.sync(&i, w, cx));
             self.inputs = i;
             self.known.inputs = s.known.inputs;
             self.invalidate()

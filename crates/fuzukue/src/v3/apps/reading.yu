@@ -1,0 +1,176 @@
+-- skill: 選択した材料から、読み手が元の箇所をたどれる読解ノートを作る。
+-- skill: 作業状態は順に、出典と位置、要点、疑問、読解ノート、関係の起点、終点、根拠と条件差、記録した関係図。
+-- skill: 書名や版、節・頁・式番号は確認できる範囲で残す。メモに名前があるだけの資料は読んだとみなさない。
+-- skill: 原文の主張と読み手の解釈を区別し、定義・仮定から結論までを説明する。式の記号と条件を保つ。
+-- skill: 疑問や「要再読」の項目には根拠の箇所か、次に照合する一点を添える。不明な出典を補作しない。
+-- skill: 関係図では、各矢印の根拠と条件の違いを示す。推測は破線にし、根拠が未確認の箇所は明記する。
+-- skill: 方法論文では本文を原文順に説明し、必要なら証明と実装の対応を付録に分ける。等式、近似、実装上の選択を区別する。
+
+-- 読解メモの指定欄を編集する。
+struct field derives mcp::Input:
+    -- 改行を含む欄の全文。
+    text: str
+
+-- 出典と要点または疑問をまとめて記録し、次の箇所を読む準備をする。
+struct bookmark derives mcp::Input:
+    -- 読み直したい箇所であれば true。
+    revisit: bool
+
+-- 二つの資料や主張の関係を位置と条件の違いとともに記録する。
+struct relation derives mcp::Input:
+    -- 「拡張」「再現」「食い違い」「推測」のいずれか。
+    kind: str
+
+act links:
+    our start: str -> ()
+    our finish: str -> ()
+    our ground: str -> ()
+    our rewrite: str -> ()
+    our add: str -> ()
+
+act reading:
+    our locate: str -> ()
+    our summarize: str -> ()
+    our ask: str -> ()
+    our amend: str -> ()
+    our record: bool -> ()
+
+my edit_location(input: field) = reading::locate input.text
+my edit_summary(input: field) = reading::summarize input.text
+my edit_question(input: field) = reading::ask input.text
+my edit_notes(input: field) = reading::amend input.text
+my record_passage(input: bookmark) = reading::record input.revisit
+
+my edit_start(input: field) = links::start input.text
+my edit_finish(input: field) = links::finish input.text
+my edit_ground(input: field) = links::ground input.text
+my edit_map(input: field) = links::rewrite input.text
+my connect(input: relation) =
+    my label = input.kind
+    if label == "拡張" or label == "再現" or label == "食い違い" or label == "推測": links::add label
+    else: builtin::abort "関係の種類が不正です"
+
+my tools() =
+    mcp::tool "edit_location" edit_location
+    mcp::tool "edit_summary" edit_summary
+    mcp::tool "edit_question" edit_question
+    mcp::tool "edit_notes" edit_notes
+    mcp::tool "record_passage" record_passage
+    mcp::tool "edit_start" edit_start
+    mcp::tool "edit_finish" edit_finish
+    mcp::tool "edit_ground" edit_ground
+    mcp::tool "edit_map" edit_map
+    mcp::tool "connect" connect
+
+my missing(where_from: str, summary: str, question: str) =
+    if where_from.trim == "": "出典と位置を入力"
+    else if summary.trim == "" and question.trim == "": "要点か疑問を入力"
+    else: ""
+
+my notebook(request: [_] _, location: str, summary: str, question: str, notes: str) = catch request:
+    reading::locate s, k -> notebook(k(), s, summary, question, notes)
+    reading::summarize s, k -> notebook(k(), location, s, question, notes)
+    reading::ask s, k -> notebook(k(), location, summary, s, notes)
+    reading::amend s, k -> notebook(k(), location, summary, question, s)
+    reading::record revisit, k ->
+        if missing(location, summary, question) == "":
+            my label = if revisit: "要再読" else: "読解"
+            my point = if summary.trim == "": "" else: "\n要点　" + summary.trim
+            my open = if question.trim == "": "" else: "\n疑問　" + question.trim
+            my item = "【" + label + "】" + location.trim + point + open
+            my log = if notes.trim == "": item else: notes + "\n\n" + item
+            notebook(k(), "", "", "", log)
+        else: notebook(k(), location, summary, question, notes)
+    _ -> {location:location, summary:summary, question:question, notes:notes}
+
+my requires(a: str, b: str, basis: str) =
+    if a.trim == "" or b.trim == "": "比較する二つの項目を入力"
+    else if a.trim == b.trim: "異なる項目を指定"
+    else if basis.trim == "": "出典と条件差を入力"
+    else: ""
+
+my network(request: [_] _, a: str, b: str, basis: str, chart: str) = catch request:
+    links::start s, k -> network(k(), s, b, basis, chart)
+    links::finish s, k -> network(k(), a, s, basis, chart)
+    links::ground s, k -> network(k(), a, b, s, chart)
+    links::rewrite s, k -> network(k(), a, b, basis, s)
+    links::add kind, k ->
+        if requires(a, b, basis) == "":
+            my arrow = if kind == "推測": " ┄ 推測 ┄→ " else: " ─ " + kind + " → "
+            my line = a.trim + arrow + b.trim + "\n根拠　" + basis.trim
+            my updated = if chart.trim == "": line else: chart + "\n\n" + line
+            network(k(), "", "", "", updated)
+        else: network(k(), a, b, basis, chart)
+    result -> {reading:result, start:a, finish:b, basis:basis, chart:chart}
+
+my graph = case mcp::state():
+    [] -> network(notebook(tools(), "", "", "", ""), "", "", "", "")
+    [location, summary, question, notes] ->
+        network(notebook(tools(), location, summary, question, notes), "", "", "", "")
+    [location, summary, question, notes, a, b, basis, chart] ->
+        network(notebook(tools(), location, summary, question, notes), a, b, basis, chart)
+    _ -> builtin::abort "読解ノートの保存形式が異なります"
+
+my model = graph.reading
+my hint = missing(model.location, model.summary, model.question)
+my map_hint = requires(graph.start, graph.finish, graph.basis)
+-- 復元時は旧版の並びを保ち、新しい欄を使ったときだけ保存形式を広げる。
+my basic = [model.location, model.summary, model.question, model.notes]
+my state = if builtin::length mcp::state() == 4 and graph.start == "" and graph.finish == "" and graph.basis == "" and graph.chart == "": basic
+    else: basic + [graph.start, graph.finish, graph.basis, graph.chart]
+
+show_app state: \f -> f.render manuscript::get()
+
+...
+
+\workspace{\editor("manuscript", "")}
+
+\inbox("passage")[読解]{
+# 出典と位置（版・頁・節）
+\editor("location", model.location, "edit_location")
+
+# 自分の言葉で要点を
+\editor("summary", model.summary, "edit_summary")
+
+# 疑問・未確認の点
+\editor("question", model.question, "edit_question")
+
+\editor("hint", hint)
+
+\row("actions"){
+\button("record", "record_passage", bookmark {revisit:false,})[記録する]
+
+\button("revisit", "record_passage", bookmark {revisit:true,})[要再読で記録]
+}
+}
+
+\inbox("notes")[記録]{
+# 読解ノート
+\editor("notes-text", model.notes, "edit_notes")
+}
+
+\inbox("relations")[関係図]{
+# 資料・主張 A
+\editor("start", graph.start, "edit_start")
+
+# 比較する B
+\editor("finish", graph.finish, "edit_finish")
+
+# 出典の箇所と条件の違い
+\editor("basis", graph.basis, "edit_ground")
+
+\editor("map-hint", map_hint)
+
+\row("relations-actions"){
+\button("extend", "connect", relation {kind:"拡張",})[拡張]
+
+\button("repeat", "connect", relation {kind:"再現",})[再現]
+
+\button("differ", "connect", relation {kind:"食い違い",})[食い違い]
+
+\button("infer", "connect", relation {kind:"推測",})[推測]
+}
+
+# A から B への関係
+\editor("chart", graph.chart, "edit_map")
+}

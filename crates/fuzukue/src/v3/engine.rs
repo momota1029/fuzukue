@@ -91,6 +91,7 @@ pub struct Renderer {
     canvas: paper::Canvas,
     images: HashMap<String, Vec<u8>>,
     last: Option<(String, bool)>,
+    source_key: String,
 }
 pub struct Draw {
     pub file: String,
@@ -108,6 +109,7 @@ impl Renderer {
             canvas: Default::default(),
             images: Default::default(),
             last: None,
+            source_key: String::new(),
         }
     }
     pub fn draw(&mut self, r: &Draw) -> Result<paper::Page> {
@@ -159,7 +161,47 @@ impl Renderer {
             &self.images,
         ))?;
         self.last = Some(key);
+        self.source_key.clone_from(&r.revision);
         Ok(page)
+    }
+
+    pub fn place(
+        &mut self,
+        ticket: paper::Placement,
+    ) -> Result<std::sync::Arc<gpui_kit::RenderImage>> {
+        let (file, remote) = self.last.as_ref().context("missing slide preview")?;
+        ensure!(
+            self.canvas.base(ticket.page) == Some(ticket.revision),
+            "outdated slide preview"
+        );
+        let view = if *remote {
+            let Reply::View(view) = self.transport.call(Request::Place {
+                file: file.clone(),
+                base: self.source_key.clone(),
+                revision: ticket.revision,
+                page: ticket.page,
+                panel: ticket.panel,
+                x: ticket.x,
+                y: ticket.y,
+            })?
+            else {
+                bail!("invalid placement reply")
+            };
+            view
+        } else {
+            self.composer.place_current(
+                ticket.revision,
+                ticket.page,
+                ticket.panel,
+                ticket.x,
+                ticket.y,
+            )?
+        };
+        ensure!(
+            view.revision == ticket.revision && view.page == ticket.page,
+            "outdated placement reply"
+        );
+        smol::block_on(self.canvas.preview(ticket, &view.info, view.frame))
     }
 }
 pub fn resume(source: &str, state: &[String]) -> Value {

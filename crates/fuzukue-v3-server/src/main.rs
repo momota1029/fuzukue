@@ -42,9 +42,10 @@ impl Server {
             Request::Ask {
                 file,
                 app,
+                scope,
                 message,
                 id,
-            } => self.ask(file, app, message, id),
+            } => self.ask(file, app, message, id, scope),
             Request::Export {
                 file,
                 base,
@@ -62,6 +63,20 @@ impl Server {
                 Ok(Reply::Export {
                     bytes: STANDARD.encode(bytes),
                 })
+            }
+            Request::Place {
+                file,
+                base,
+                revision,
+                page,
+                panel,
+                x,
+                y,
+            } => {
+                let (source, inputs) = self.store.lock().unwrap().layout(&file, &base)?;
+                Ok(Reply::View(composer.place(
+                    &file, &source, &inputs, revision, page, panel, x, y,
+                )?))
             }
             Request::View {
                 file,
@@ -95,7 +110,9 @@ impl Server {
                         app_id,
                     } => s.state(&file, &base, state, app_id),
                     Request::Proposal { file, id } => {
-                        s.source(&file)?;
+                        if file != fuzukue_v3::DIALOGUE {
+                            s.source(&file)?;
+                        }
                         Ok(Reply::Proposal {
                             source: std::fs::read_to_string(s.proposal(&file, &id))?,
                         })
@@ -122,6 +139,9 @@ impl Server {
 }
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
+    if std::env::args().nth(1).as_deref() == Some("workspace-mcp") {
+        return fuzukue_v3_chat::serve_workspace();
+    }
     let mst = std::env::args()
         .nth(1)
         .filter(|arg| matches!(arg.as_str(), "memory-mcp" | "memory-sync"));

@@ -460,6 +460,7 @@ mod tests {
                 task: "worker code".into(),
                 ..Default::default()
             }],
+            ..Default::default()
         }
     }
 

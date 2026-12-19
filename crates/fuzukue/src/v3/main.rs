@@ -14,6 +14,7 @@ mod i18n;
 #[allow(dead_code)]
 mod markdown_editor;
 mod market;
+mod materials;
 #[path = "../math/render.rs"]
 #[allow(dead_code, unused_imports)]
 mod math_render;
@@ -37,7 +38,7 @@ mod sync;
 mod view;
 use anyhow::{bail, Context as _, Result};
 use engine::{AppEngine, Frame, Node, Renderer};
-use fuzukue_v3::{stamp, wire::Endpoint, Files, Known, Reply, Request, Turn};
+use fuzukue_v3::{stamp, wire::Endpoint, Files, Known, Reply, Request, Turn, DIALOGUE};
 use gpui_kit::{
     component::{
         input::{EditorState, InputEvent},
@@ -172,7 +173,8 @@ fn main() -> Result<()> {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
+                    window_decorations: Some(gpui_kit::WindowDecorations::Client),
+                    ..gpui_kit::component::TitleBar::window_options()
                 },
                 cx,
                 move |window, cx| {
@@ -193,6 +195,7 @@ struct Review {
     source: Input,
     diff: Option<submission::Change>,
     full: bool,
+    manuscript: Option<String>,
 }
 struct Desk {
     config: Settings,
@@ -229,7 +232,11 @@ struct Desk {
     remote: bool,
     split: bool,
     chat_open: bool,
-    make_app: bool,
+    chatting: bool,
+    settings: bool,
+    materials: Entity<materials::Materials>,
+    last_file: String,
+    last_app: usize,
     inbox: String,
     new_open: bool,
     review: Option<Review>,
@@ -274,6 +281,18 @@ impl Desk {
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
         let paper = cx.new(|cx| paper::Paper::new(source.clone(), cx));
         let mut apps = vec![Application::builtin()];
+        for (key, name, source) in [
+            ("reading", "読解", include_str!("apps/reading.yu")),
+            ("book", "本", include_str!("apps/book.yu")),
+            ("research", "研究", include_str!("apps/research.yu")),
+        ] {
+            apps.push(Application {
+                key: key.into(),
+                name: name.into(),
+                source: source.into(),
+                origin: None,
+            });
+        }
         let mut status = String::new();
         for path in catalog::list(&config.profile)
             .unwrap_or_default()
@@ -369,28 +388,19 @@ impl Desk {
         .detach();
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| {
-                if this.busy()
-                    || this.dirty(cx)
-                    || !this.conflicts.is_empty()
-                    || this.app_dirty(cx).is_some()
-                    || this.app_event.is_some()
-                    || this.vm.is_none()
-                {
-                    this.status = "未保存の変更あり。同期を待つか競合を解決してください".into();
-                    cx.notify();
-                    false
-                } else {
-                    true
-                }
-            })
-            .unwrap_or(true)
+            weak.update(cx, |this, cx| this.can_close(cx))
+                .unwrap_or(true)
         });
+        let materials = cx.new(|cx| materials::Materials::new(w, cx));
+        cx.observe(&materials, |_, _, cx| cx.notify()).detach();
         Self {
             file: config.file.clone(),
             handle: Some(config.endpoint.connection()),
             render: Some(Renderer::new(config.endpoint.connection())),
-            remote: !config.local,
+            remote: !config.local
+                && !(std::env::var_os("FUZUKUE_YUMARK_CANVAS")
+                    .is_some_and(|p| PathBuf::from(p).is_file())
+                    && std::env::var_os("YUMARK_FONTS").is_some_and(|p| PathBuf::from(p).is_dir())),
             config,
             apps,
             active,
@@ -422,12 +432,16 @@ impl Desk {
             sheet: (0., 0.),
             split: false,
             chat_open: false,
-            make_app: false,
-            inbox: "chat".into(),
+            chatting: false,
+            settings: false,
+            materials,
+            last_file: String::new(),
+            last_app: active,
+            inbox: "todo".into(),
             new_open: false,
             review: None,
             drafts: Default::default(),
-            last_list: Instant::now(),
+            last_list: Instant::now() - Duration::from_secs(5),
             next_sync: Instant::now(),
             editing: Instant::now(),
             sync_busy: false,
@@ -442,6 +456,21 @@ impl Desk {
             app_reply: None,
             retry_preview: None,
             conflicts: vec![],
+        }
+    }
+    fn can_close(&mut self, cx: &mut Cx) -> bool {
+        if self.busy()
+            || self.dirty(cx)
+            || !self.conflicts.is_empty()
+            || self.app_dirty(cx).is_some()
+            || self.app_event.is_some()
+            || self.vm.is_none()
+        {
+            self.status = "未保存の変更あり。同期を待つか競合を解決してください".into();
+            cx.notify();
+            false
+        } else {
+            true
         }
     }
     fn busy(&self) -> bool {
@@ -477,12 +506,32 @@ impl Desk {
             cx.notify();
             return;
         }
+        if self.file == file && self.active == app {
+            self.chatting = false;
+            self.chat_open = false;
+            self.apps_open = false;
+            self.review = None;
+            self.market = None;
+            self.settings = false;
+            w.blur(cx);
+            cx.notify();
+            return;
+        }
         self.drafts
             .insert(self.file.clone(), self.prompt.read(cx).text().to_string());
         self.prompt.update(cx, |e, cx| {
             e.set_value(self.drafts.get(&file).cloned().unwrap_or_default(), w, cx)
         });
+        if self.file != DIALOGUE && !self.file.is_empty() {
+            self.last_file = self.file.clone();
+            self.last_app = self.active;
+        }
+        self.settings = false;
+        self.chatting = false;
+        self.materials = cx.new(|cx| materials::Materials::new(w, cx));
+        cx.observe(&self.materials, |_, _, cx| cx.notify()).detach();
         self.market = None;
+        w.blur(cx);
         self.active = app;
         self.file = file;
         self.chat_open = false;
@@ -497,7 +546,13 @@ impl Desk {
         self.base.clear();
         self.chat.clear();
         self.inputs.clear();
-        self.inbox = "chat".into();
+        self.inbox = match self.apps[self.active].key.as_str() {
+            "reading" => "passage",
+            "book" => "chapters",
+            "research" => "inquiry",
+            _ => "todo",
+        }
+        .into();
         self.review = None;
         self.resume = false;
         self.app_error.clear();
@@ -512,11 +567,28 @@ impl Desk {
         self.next_sync = Instant::now();
         cx.notify();
     }
+    fn select_app(&mut self, app: usize, w: &mut Window, cx: &mut Cx) {
+        let file = if self.file != DIALOGUE {
+            self.file.clone()
+        } else if self.files.contains(&self.last_file) {
+            self.last_file.clone()
+        } else {
+            self.files.first().cloned().unwrap_or_default()
+        };
+        self.switch(file, app, w, cx);
+    }
     fn schedule(&mut self, op: sync::Operation, cx: &mut Cx) {
-        if !self.busy() {
+        // An autosave may still be in flight when the user presses Send.
+        let can_queue = matches!(op, sync::Operation::Ask { .. })
+            && self.pending.is_none()
+            && (!self.sending || self.unconfirmed.is_some());
+        if can_queue || !self.busy() {
             self.pending = Some(op);
             self.next_sync = Instant::now();
             self.status.clear();
+            cx.notify()
+        } else {
+            self.status = "前の操作を処理中です。完了してからもう一度お試しください".into();
             cx.notify()
         }
     }
@@ -538,7 +610,7 @@ impl Desk {
                                 this.apps.push(app);
                                 this.apps.len() - 1
                             });
-                        this.switch(this.file.clone(), i, w, cx);
+                        this.select_app(i, w, cx);
                     }
                     Err(e) => this.status = e.to_string(),
                 }
@@ -613,17 +685,34 @@ impl Desk {
     }
     fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
         let message = self.prompt.read(cx).text().to_string();
-        if !w.has_marked_text(cx)
-            && !message.trim().is_empty()
-            && !self.known.source.is_empty()
-            && !self.chat.last().is_some_and(|t| t.phase.active())
+        if !self.online
+            || self.known.source.is_empty()
+            || self.chat.last().is_some_and(|t| t.phase.active())
         {
-            self.inbox = "chat".into();
+            self.status = "接続または返答を待っています。下書きは残っています".into();
+            cx.notify();
+            return;
+        }
+        if !w.has_marked_text(cx) && !message.trim().is_empty() {
+            let selected = match self.materials.read(cx).selection() {
+                Ok(s) => s,
+                Err(e) => {
+                    self.status = e.to_string();
+                    cx.notify();
+                    return;
+                }
+            };
+            self.chatting = true;
             self.review = None;
             self.schedule(
                 sync::Operation::Ask {
                     message,
-                    app: self.make_app.then(|| self.apps[self.active].source.clone()),
+                    app: Some(if self.file == DIALOGUE {
+                        include_str!("studio.yu").into()
+                    } else {
+                        self.apps[self.active].source.clone()
+                    }),
+                    selected,
                     id: format!("{:032x}", rand::random::<u128>()),
                 },
                 cx,

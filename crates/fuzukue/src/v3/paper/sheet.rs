@@ -3,7 +3,7 @@ use super::{
     engine::Page,
     ink,
     mapping::{hit, Kind, Site},
-    placement::{self, Drag},
+    placement::{self, Drag, Placement},
     reflow,
 };
 use gpui_kit::{
@@ -13,9 +13,10 @@ use gpui_kit::{
     div, img,
     prelude::*,
     px, relative, rgb, rgba, App, Bounds, Context, Entity, EventEmitter, ExternalPaths,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
+    RenderImage, Subscription, Window,
 };
-use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc};
+use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -36,6 +37,7 @@ pub struct Paper {
     generation: u64,
     local: Option<reflow::Projection>,
     drag: Option<Drag>,
+    cancel_keys: Option<Subscription>,
     // At a line break, the same byte can denote either visual edge.
     clicked: Option<(usize, usize)>,
 }
@@ -56,8 +58,17 @@ impl Paper {
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.drag = None;
                 this.clicked = None;
+                if this
+                    .drag
+                    .as_ref()
+                    .and_then(|d| d.committed.as_deref())
+                    .is_some_and(|s| input.read(cx).text() == s)
+                {
+                    cx.notify();
+                    return;
+                }
+                this.discard_drag(None, cx);
                 let state = input.read(cx);
                 this.local = this.page.as_ref().and_then(|p| {
                     reflow::project(p, state.text().to_string(), state.cursor(), None)
@@ -67,6 +78,7 @@ impl Paper {
         })
         .detach();
         cx.on_release(|this, cx| {
+            this.discard_drag(None, cx);
             if let Some(page) = this.page.take() {
                 cx.drop_image(page.image, None);
             }
@@ -78,14 +90,43 @@ impl Paper {
             generation: 0,
             local: None,
             drag: None,
+            cancel_keys: None,
             clicked: None,
+        }
+    }
+
+    fn discard_drag(&mut self, window: Option<&mut Window>, cx: &mut App) {
+        self.cancel_keys = None;
+        if let Some((_, image)) = self.drag.take().and_then(|d| d.preview) {
+            cx.drop_image(image, window);
+        }
+    }
+
+    pub fn take_placement(&mut self) -> Option<Placement> {
+        self.drag
+            .as_mut()?
+            .take_placement(self.page.as_ref()?, self.generation)
+    }
+
+    pub fn preview(
+        &mut self,
+        ticket: Placement,
+        result: anyhow::Result<Arc<RenderImage>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(drag) = self.drag.as_mut() {
+            if let Some(old) = drag.accept(ticket, result) {
+                cx.drop_image(old, Some(window));
+            }
+            cx.notify();
         }
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.local = None;
-        self.drag = None;
+        self.discard_drag(Some(window), cx);
         self.clicked = None;
         if let Some(old) = self.page.take() {
             cx.drop_image(old.image, Some(window));
@@ -174,7 +215,7 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_marked_text(cx) || self.sites(cx).is_none() {
+        if self.drag.is_some() || window.has_marked_text(cx) || self.sites(cx).is_none() {
             return;
         }
         let point = fraction(event.position, bounds);
@@ -185,7 +226,21 @@ impl Paper {
                         return self.select(command, false, true, window, cx)
                     }
                     Some(placement::Hit::Grab(drag)) if self.input.read(cx).is_editable() => {
+                        self.generation = self.generation.wrapping_add(1);
                         self.drag = Some(drag);
+                        let weak = cx.weak_entity();
+                        let id = window.window_handle().window_id();
+                        self.cancel_keys = Some(cx.intercept_keystrokes(move |event, w, cx| {
+                            if event.keystroke.key == "escape"
+                                && w.window_handle().window_id() == id
+                            {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.discard_drag(Some(w), cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                });
+                            }
+                        }));
                         cx.notify();
                         return;
                     }
@@ -205,13 +260,13 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut drag) = self.drag.take() else {
+        let Some(drag) = self.drag.as_mut().filter(|d| d.committed.is_none()) else {
             return;
         };
         cx.stop_propagation();
         cx.notify();
         let (Some(page), Some(bounds)) = (&self.page, bounds.get()) else {
-            return;
+            return self.discard_drag(Some(window), cx);
         };
         let input = self.input.read(cx);
         if !held
@@ -219,18 +274,28 @@ impl Paper {
             || input.text() != page.source.as_ref()
             || window.has_marked_text(cx)
         {
-            return;
+            return self.discard_drag(Some(window), cx);
         }
         drag.track(page, pos, fraction(pos, bounds));
         if !up {
-            self.drag = Some(drag);
-        } else if !drag.moving {
-            self.click(drag.grab, false, window, cx);
+            return;
+        }
+        self.cancel_keys = None;
+        if !drag.moving {
+            let point = drag.grab;
+            self.discard_drag(Some(window), cx);
+            self.click(point, false, window, cx);
         } else if let Some((bytes, text)) = drag.edit(page) {
-            self.input.update(cx, |state, cx| {
+            // Both coordinates form a single undo operation. Keep painting
+            // the released position while the checked source map catches up.
+            let after = self.input.update(cx, |state, cx| {
                 state.replace_range_atomically(bytes, &text, window, cx);
                 state.focus(window, cx);
+                state.text().to_string()
             });
+            drag.committed = Some(after);
+        } else {
+            self.discard_drag(Some(window), cx);
         }
     }
 
@@ -316,17 +381,24 @@ impl Render for Paper {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut sheet = div().id("yumark-sheet").relative().flex_none().w_full();
         let Some(page) = &self.page else { return sheet };
-        let size = page.image.size(0);
+        let (image, ops) = match self.drag.as_ref() {
+            Some(drag) => drag.paint(page),
+            None => (page.image.clone(), vec![]),
+        };
+        let size = image.size(0);
         sheet = sheet
             .aspect_ratio(size.width.0 as f32 / size.height.0 as f32)
             .shadow_sm()
             .child(
-                img(page.image.clone())
+                img(image.clone())
                     .absolute()
                     .inset_0()
                     .size_full()
                     .object_fit(ObjectFit::Contain),
             );
+        if !ops.is_empty() {
+            sheet = sheet.child(ink::overlay(image, ops));
+        }
         let Some(sites) = self.sites(cx) else {
             return sheet;
         };
@@ -377,8 +449,11 @@ impl Render for Paper {
                         frame(drag.point.0, drag.point.1, w, h)
                             .id("yumark-drag-frame")
                             .border_1()
-                            .border_color(rgb(0x1463d0))
-                            .bg(rgba(0x1463d014)),
+                            .border_color(rgb(if drag.rejected == Some(drag.point) {
+                                0xb42318
+                            } else {
+                                0x126759
+                            })),
                     );
                 }
             }

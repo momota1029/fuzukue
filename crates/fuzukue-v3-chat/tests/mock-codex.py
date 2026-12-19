@@ -31,7 +31,7 @@ key = phase if index is None else f"worker-{index}"
 if msg == "timeout":
     time.sleep(30)
 if msg == "oversize":
-    print("X" * (512 * 1024 + 1))
+    print("X" * (2 * 1024 * 1024 + 1))
     sys.exit(0)
 if msg == "invalid":
     print("private malformed response")
@@ -57,7 +57,12 @@ elif phase == "worker":
 else:
     assert phase == "synthesize"
     assert stage["reports"] == ["Part A checked", "Part B checked"]
-    docs = data["input"]["documents"]
+    assert "documents" not in data["input"] and "references" not in data["input"]
+    prefix = "mcp_servers.fuzukue.env.FUZUKUE_WORKSPACE="
+    path = next(
+        json.loads(arg[len(prefix) :]) for arg in args if arg.startswith(prefix)
+    )
+    docs = json.loads(Path(path).read_text())["documents"]
     [path] = docs.keys()
     edit = {"path": path, "text": docs[path].replace("旧", "新")}
     if msg == "unknown":

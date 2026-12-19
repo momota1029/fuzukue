@@ -10,6 +10,15 @@ use tokio::{
 
 mod codex;
 mod demo;
+mod workspace;
+pub use workspace::serve_workspace;
+#[derive(Serialize, Deserialize)]
+pub struct References {
+    pub skill: String,
+    pub notes: Vec<String>,
+    pub materials: BTreeMap<String, String>,
+    pub kind: String,
+}
 
 const WORKERS: usize = 4;
 const TURN_LIMIT: Duration = Duration::from_secs(180);
@@ -48,8 +57,10 @@ impl Config {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Input {
+    #[serde(default)]
+    pub references: Option<References>,
     pub message: String,
     /// Oldest first, each pair is a user message and the corresponding reply.
     pub history: Vec<(String, String)>,
@@ -129,7 +140,8 @@ fn validate(input: &Input) -> Result<()> {
                 && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
             "Expected a relative document name"
         );
-        size = size.saturating_add(path.len()).saturating_add(text.len());
+        ensure!(text.len() <= 1024 * 1024, "Document exceeds 1 MiB");
+        size = size.saturating_add(path.len());
     }
     ensure!(size <= MAX_INPUT, "Chat input exceeds 384 KiB");
     Ok(())

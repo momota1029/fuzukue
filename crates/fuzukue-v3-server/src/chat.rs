@@ -12,6 +12,7 @@ impl Server {
         app: Option<String>,
         message: String,
         id: String,
+        scope: Option<fuzukue_v3::Scope>,
     ) -> Result<Reply> {
         ensure!(
             !id.is_empty()
@@ -21,7 +22,94 @@ impl Server {
             "依頼または識別子が不正です"
         );
         let mut store = self.store.lock().unwrap();
-        store.source(&file)?;
+        let mut documents = std::collections::BTreeMap::new();
+        let mut manuscript = String::new();
+        let references = if let Some(scope) = scope {
+            ensure!(
+                file != fuzukue_v3::DIALOGUE && scope.selected.len() <= 64,
+                "資料を指定できません"
+            );
+            let (text, mut inputs) = store.layout(&file, &scope.known.source)?;
+            let notes = store
+                .doc(&file)?
+                .apps
+                .get(&scope.app_id)
+                .cloned()
+                .unwrap_or_default();
+            ensure!(
+                super::store::key(&notes)? == scope.known.app,
+                "ノートが更新されました"
+            );
+            let mut materials = std::collections::BTreeMap::new();
+            let mut size = 0;
+            for selected in scope.selected {
+                let name = selected.name;
+                ensure!(
+                    !name.is_empty()
+                        && name.len() <= 512
+                        && !name.contains(['/', '\\'])
+                        && !name.chars().any(char::is_control),
+                    "資料名が不正です"
+                );
+                let content = if let Some(attached) = selected.attachment {
+                    ensure!(
+                        !inputs.contains_key(&name)
+                            && name != file
+                            && attached.len() <= 1024 * 1024,
+                        "添付資料の名前か容量を確認してください"
+                    );
+                    attached
+                } else {
+                    inputs
+                        .remove(&name)
+                        .context("選択した材料が見つかりません")?
+                };
+                ensure!(
+                    stamp(&content) == selected.sha256,
+                    "材料の版が変わりました。選び直してください"
+                );
+                let (label, value) = if let Some([start, end]) = selected.bytes {
+                    ensure!(start < end, "範囲が空です");
+                    (
+                        format!("{name} [{start}..{end}]"),
+                        content
+                            .get(start..end)
+                            .context("引用範囲が不正です")?
+                            .to_owned(),
+                    )
+                } else {
+                    (name, content)
+                };
+                size += value.len();
+                ensure!(
+                    size <= 4 * 1024 * 1024 && materials.insert(label, value).is_none(),
+                    "材料が重複、または合計 4 MiB を超えています"
+                );
+            }
+            manuscript = scope.known.source;
+            documents.insert("manuscript.yu".into(), text);
+            let skill = app
+                .as_deref()
+                .unwrap_or_default()
+                .lines()
+                .map_while(|line| line.strip_prefix("-- skill: "))
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                );
+            Some(chat::References {
+                kind: scope.app_id,
+                notes,
+                materials,
+                skill,
+            })
+        } else {
+            if file != fuzukue_v3::DIALOGUE {
+                store.source(&file)?;
+            }
+            None
+        };
         ensure!(
             app.as_ref().is_none_or(|s| s.len() <= 256 * 1024),
             "アプリの定義が大きすぎます"
@@ -30,7 +118,7 @@ impl Server {
         let mut doc = store.doc(&file)?;
         if let Some(t) = doc.turns.iter().find(|t| t.id == id) {
             ensure!(
-                t.base == base && t.message == message,
+                t.base == base && t.message == message && t.manuscript == manuscript,
                 "同じ識別子の依頼が存在します"
             );
             return Ok(Reply::Accepted);
@@ -62,15 +150,20 @@ impl Server {
         doc.turns.push(Turn {
             id: id.clone(),
             base,
+            manuscript,
             message: message.clone(),
             ..Default::default()
         });
         store.commit(&file, doc)?;
         drop(store);
+        if let Some(app) = app {
+            documents.insert("app.yu".into(), app);
+        }
         let input = Input {
             message,
             history,
-            documents: app.into_iter().map(|s| ("app.yu".to_string(), s)).collect(),
+            documents,
+            references,
         };
         let owner = self.clone();
         self.runtime.spawn(async move {
@@ -149,13 +242,30 @@ fn finish(store: &mut Store, file: &str, id: &str, result: Result<Output>) -> Re
         }
         Ok(out) => {
             ensure!(
-                out.edits
-                    .keys()
-                    .all(|k| !t.base.is_empty() && k == "app.yu"),
+                out.edits.len() <= 1
+                    && out
+                        .edits
+                        .keys()
+                        .all(|k| (!t.base.is_empty() && k == "app.yu")
+                            || (!t.manuscript.is_empty() && k == "manuscript.yu")),
                 "変更先が依頼の範囲外です"
             );
+            ensure!(out.reply.len() <= 512 * 1024, "返答が長すぎます");
+            ensure!(
+                out.edits
+                    .get("app.yu")
+                    .is_none_or(|t| t.len() <= 256 * 1024),
+                "アプリの変更案は 256 KiB までです"
+            );
+            ensure!(
+                out.edits
+                    .get("manuscript.yu")
+                    .is_none_or(|t| t.len() <= 1024 * 1024),
+                "原稿の変更案は 1 MiB までです"
+            );
             t.reply = out.reply;
-            t.phase = if let Some(edit) = out.edits.get("app.yu") {
+            t.document_edit = out.edits.contains_key("manuscript.yu");
+            t.phase = if let Some(edit) = out.edits.values().next() {
                 store.keep(file, id, edit)?;
                 Phase::Proposed
             } else {

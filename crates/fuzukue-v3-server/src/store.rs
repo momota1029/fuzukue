@@ -216,8 +216,11 @@ impl Store {
         Ok(())
     }
     pub fn sync(&mut self, file: &str, k: Known, app_id: &str) -> Result<Reply> {
-        let text = self.source(file)?;
-        let inputs = self.inputs(file)?;
+        let (text, inputs) = if file == fuzukue_v3::DIALOGUE {
+            (String::new(), Files::new())
+        } else {
+            (self.source(file)?, self.inputs(file)?)
+        };
         let doc = self.doc(file)?;
         let app = doc.apps.get(app_id).cloned().unwrap_or_default();
         let known = Known {

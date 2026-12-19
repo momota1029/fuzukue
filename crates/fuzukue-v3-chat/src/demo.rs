@@ -1,74 +1,472 @@
-//! Offline behavior for the desktop walkthrough.
+//! Offline walkthrough. Build a single proposed edit from the supplied
+//! snapshot. Never resolve paths or execute material/skill contents.
 use super::{Edit, Input, Plan, Report, Synthesis};
+use std::fmt::Write as _;
+
+const APP: &str = "app.yu";
+const PAPER: &str = "manuscript.yu";
+
+enum Task<'a> {
+    Replace(&'a str, &'a str),
+    MakeApp(&'a str),
+    Generate(&'static str),
+    Chat,
+}
+
+fn task(input: &Input) -> Task<'_> {
+    let text = input.message.trim().trim_end_matches(['。', '.']);
+    if input.documents.is_empty() {
+        return Task::Chat;
+    }
+    if let Some((old, rest)) = text.strip_prefix('「').and_then(|s| s.split_once("」を「")) {
+        if let Some((new, verb)) = rest.split_once("」に") {
+            if !old.is_empty()
+                && !old.contains('」')
+                && !new.contains('」')
+                && matches!(verb, "置換" | "置換して" | "置き換えて")
+            {
+                return Task::Replace(old, new);
+            }
+        }
+    }
+    if input.documents.contains_key(APP) {
+        if let Some(name) = text.strip_suffix("アプリを作って") {
+            return Task::MakeApp(name);
+        }
+    }
+    if input.documents.contains_key(PAPER) {
+        let text = text.strip_suffix("して").unwrap_or(text);
+        for (suffix, kind) in [
+            ("解説を生成", "reading"),
+            ("本を生成", "book"),
+            ("研究ノートを生成", "research"),
+        ] {
+            if text.ends_with(suffix) {
+                return Task::Generate(kind);
+            }
+        }
+    }
+    Task::Chat
+}
+
+fn slides(source: &str) -> bool {
+    source
+        .lines()
+        .take_while(|line| line.trim() != "...")
+        .any(|line| {
+            let line = line.trim_start();
+            !line.starts_with("--")
+                && !line.starts_with("//")
+                && line
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|token| {
+                        matches!(
+                            token,
+                            "write_presentation" | "write_slides" | "write_pptx" | "write_beamer"
+                        )
+                    })
+        })
+        || source
+            .lines()
+            .any(|line| line.trim_start().starts_with(r"\slide["))
+}
 
 pub(super) fn plan(input: &Input) -> Plan {
-    if input.documents.is_empty() {
-        return Plan {
-            reply: "こんにちは。今はオフラインのデモです。「アプリ」に切り替えると、画面の文言の変更を試せます。".into(),
+    let labels = match task(input) {
+        Task::Chat => return Plan {
+            reply: "こんにちは。オフラインのデモです。「解説を生成」や「読書アプリを作って」を試せます。".into(),
             tasks: vec![],
-        };
-    }
+        },
+        Task::Generate(_) if slides(&input.documents[PAPER]) => return Plan {
+            reply: "デモの生成には文書用の原稿を開いてください。スライドは変更していません。".into(),
+            tasks: vec![],
+        },
+        Task::Replace(..) => ["変更先を確認", "置換する箇所を確認"],
+        Task::Generate(_) => ["選択した材料を確認", "作業メモから構成を整理"],
+        Task::MakeApp(_) => ["アプリのひな形を確認", "記録欄と操作を構成"],
+    };
     Plan {
         reply: String::new(),
-        tasks: vec!["アプリの分量を確認".into(), "置換する箇所を確認".into()],
+        tasks: labels.into_iter().map(String::from).collect(),
     }
 }
 
-fn replacement(text: &str) -> Option<(&str, &str)> {
-    let (old, rest) = text.trim().strip_prefix('「')?.split_once("」を「")?;
-    let (new, verb) = rest.split_once("」に")?;
-    (!old.is_empty()
-        && !old.contains('」')
-        && !new.contains('」')
-        && matches!(
-            verb.trim_end_matches(['。', '.']),
-            "置換" | "置換して" | "置き換えて"
-        ))
-    .then_some((old, new))
+fn target<'a>(input: &'a Input, old: &str) -> Option<(&'a str, &'a str)> {
+    [PAPER, APP]
+        .into_iter()
+        .chain(input.documents.keys().map(String::as_str))
+        .find_map(|path| {
+            let text = input.documents.get(path)?;
+            text.contains(old).then_some((path, text.as_str()))
+        })
+}
+
+// Skip app counters and indices that aren't notes. The book's current
+// chapter and the last reviewed version matter when that context exists.
+fn notes(refs: &super::References) -> impl Iterator<Item = (&str, &str)> {
+    let fields: &[&str] = match refs.kind.as_str() {
+        "reading" => &[
+            "出典と位置",
+            "要点",
+            "疑問",
+            "読解記録",
+            "関係の起点",
+            "関係の終点",
+            "関係の根拠",
+            "関係図",
+        ],
+        "book" => &[
+            "読者と到達点",
+            "目次",
+            "作業中の章番号",
+            "追加予定の章",
+            "カード下書き",
+            "カード集",
+            "",
+            "参照先の候補",
+            "章ごとの参照",
+        ],
+        "research" => &[
+            "問い",
+            "仮説",
+            "未記録の観察",
+            "次の検証",
+            "根拠の記録",
+            "査読指摘",
+            "返答と修正先",
+            "査読記録",
+            "根拠の版",
+            "最終査読版",
+        ],
+        "studio" => &["メモ", "校正待ちの件数"],
+        _ => &[],
+    };
+    let filled = move |i: usize| refs.notes.get(i).is_some_and(|s| !s.trim().is_empty());
+    fields
+        .iter()
+        .copied()
+        .zip(refs.notes.iter().map(String::as_str))
+        .filter(move |(label, text)| {
+            !text.trim().is_empty()
+                && match *label {
+                    "" => false,
+                    "作業中の章番号" => filled(1),
+                    "根拠の版" | "最終査読版" => filled(7),
+                    _ => true,
+                }
+        })
 }
 
 pub(super) fn worker(input: &Input, index: usize) -> Report {
-    let report = if index == 0 {
-        let chars: usize = input.documents.values().map(|s| s.chars().count()).sum();
-        format!("アプリは {} 件、合計 {chars} 文字。", input.documents.len())
-    } else if let Some((old, _)) = replacement(&input.message) {
-        let count: usize = input
-            .documents
-            .values()
-            .map(|s| s.matches(old).count())
-            .sum();
-        format!("置換対象は {count} 箇所。")
-    } else {
-        "デモの置換は「旧」を「新」に置換 と書いて試せるよ。".into()
+    let report = match task(input) {
+        Task::Generate(_) => {
+            let refs = input.references.as_ref();
+            if index == 0 {
+                let n = refs.map_or(0, |r| r.materials.len());
+                format!("選択した材料は {n} 件。先頭の最大 4 件から抜粋します。")
+            } else {
+                let n = refs.map_or(0, |r| notes(r).count());
+                format!("保存した作業欄のうち {n} 欄に記入があります。")
+            }
+        }
+        Task::MakeApp(_) if index == 0 => "現在のノートのひな形を使います。".into(),
+        Task::MakeApp(_) => "メモと未完了件数を記録できるアプリです。".into(),
+        Task::Replace(old, _) => match target(input, old) {
+            Some((path, _)) if index == 0 => format!("変更先は {path} です。"),
+            Some((_, text)) => format!("置換対象は {} 箇所です。", text.matches(old).count()),
+            None => "対象の文字列は見つかりません。".into(),
+        },
+        Task::Chat => unreachable!(),
     };
     Report { report }
 }
 
-pub(super) fn synthesize(input: &Input, reports: &[String]) -> Synthesis {
-    let mut reply = reports.join("\n");
-    let mut edits = Vec::new();
-    if let Some((old, new)) = replacement(&input.message) {
-        let mut remaining = super::MAX_INPUT;
-        for (path, text) in &input.documents {
-            let n = text.matches(old).count();
-            if old == new || n == 0 {
-                continue;
-            }
-            let size = (text.len() - n * old.len()).saturating_add(n.saturating_mul(new.len()));
-            if size > remaining {
-                reply.push_str("\n置換後のアプリが大きすぎるため、変更案を作れなかったよ。");
-                edits.clear();
-                break;
-            }
-            remaining -= size;
-            edits.push(Edit {
-                path: path.clone(),
-                text: text.replace(old, new),
-            });
+// Quote data within a string-valued inline, including '%' (interpolation),
+// quotes, backslashes and line separators. Ordinary prose stays legible.
+fn excerpt(out: &mut String, text: &str, limit: usize) {
+    out.push_str("\\std::text::str::repeat(\"");
+    let mut chars = text.trim().chars();
+    for ch in chars.by_ref().take(limit) {
+        if ch.is_whitespace() {
+            out.push(' ');
+        } else if ch.is_alphanumeric() || "、。「」『』（）・，．：？！－—…".contains(ch)
+        {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.push('�');
+        } else {
+            write!(out, "\\u{{{:x}}}", ch as u32).unwrap();
         }
     }
-    if !edits.is_empty() {
-        reply.push_str("\n置換した変更案を用意したよ。");
+    if chars.next().is_some() {
+        out.push('…')
     }
-    Synthesis { reply, edits }
+    out.push_str("\", 1);");
+}
+
+fn manuscript(input: &Input, kind: &str) -> Option<String> {
+    let mut out = input.documents.get(PAPER)?.clone();
+    if slides(&out) {
+        return None;
+    }
+    if out.trim().is_empty() {
+        out.push_str("use std::mark::format::*\nuse std::mark::article::*\nuse std::mark::jlreq::*\n\nwrite_japanese manuscript::get()\n\n...\n\n\\title: 作業ノート\n");
+    } else if !out.lines().any(|line| line.trim() == "...") {
+        return None;
+    }
+    let (heading, stages, tip) = match kind {
+        "reading" => ("読解ノート", r#""出典" -> "要点" -> "疑問""#,
+            "原文が述べていることと、自分がそこから読み取ったことを分ける。根拠が見つからない疑問は、元の版や節に戻って確かめる。"),
+        "book" => ("章の設計", r#""前提" -> "具体例" -> "主張" -> "演習""#,
+            "読者が知っていることから始め、具体例で使った前提を一つずつ言葉にする。最後に、条件を一つ変えた場合も結論が成り立つかを問う。"),
+        _ => ("研究ノート", r#""仮説" -> "観察" -> "再検証""#,
+            "仮説が成り立つ条件と観察時の条件を照合する。支持材料と反証候補を併記し、どの結果なら仮説を見直すかを決める。"),
+    };
+    write!(out, "\n\n# {heading}\n\n$$\n{stages}\n$$\n\n{tip}\n").unwrap();
+    if let Some(refs) = &input.references {
+        for (label, note) in notes(refs) {
+            write!(out, "\n{label}　").unwrap();
+            excerpt(&mut out, note, 180);
+            out.push('\n');
+        }
+        if !refs.materials.is_empty() {
+            out.push_str("\n## 選択した材料の抜粋\n");
+            for (file, text) in refs.materials.iter().take(4) {
+                out.push_str("\n資料　");
+                excerpt(&mut out, file, 80);
+                out.push('　');
+                excerpt(&mut out, text, 120);
+                out.push('\n');
+            }
+        }
+    }
+    (out.len() <= 1024 * 1024).then_some(out)
+}
+
+fn make_app(input: &Input, subject: &str) -> Option<String> {
+    let template = input.documents.get(APP)?;
+    if !template.contains(r#"\inbox("notes")[ノート]"#) {
+        return None;
+    }
+    // A markup label, never an expression. Keep interpolation and command
+    // delimiters out of both the label and the generated heading.
+    let title: String = subject
+        .trim()
+        .trim_end_matches('の')
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(10)
+        .collect();
+    let name = if title.is_empty() {
+        "タスク"
+    } else {
+        &title
+    };
+    Some(
+        template
+            .replace(
+                r#"\inbox("notes")[ノート]"#,
+                &format!(r#"\inbox("notes")[{name}]"#),
+            )
+            .replace("# メモ\n", &format!("# {name}の記録\n"))
+            .replace("校正待ち", "未完了")
+            .replace("[1 件減らす]", "[1 件完了]"),
+    )
+}
+
+pub(super) fn synthesize(input: &Input, reports: &[String]) -> Synthesis {
+    let mut reply = reports.join("\n");
+    let edit = match task(input) {
+        Task::Replace(old, new) => target(input, old).and_then(|(path, text)| {
+            let n = text.matches(old).count();
+            let size = (text.len() - n * old.len()).saturating_add(n.saturating_mul(new.len()));
+            let limit = match path {
+                APP => 256 * 1024,
+                PAPER => 1024 * 1024,
+                _ => super::MAX_INPUT,
+            };
+            if size > limit {
+                reply.push_str("\n置換後のファイルが大きすぎるため、変更案を作成できません。");
+                return None;
+            }
+            (old != new).then(|| Edit {
+                path: path.into(),
+                text: text.replace(old, new),
+            })
+        }),
+        Task::Generate(kind) => {
+            let text = manuscript(input, kind);
+            if text.is_none() {
+                reply.push_str(
+                    "\n空の原稿か、本文の区切りがある 1 MiB 未満の Yumark 原稿を開いてください。",
+                );
+            }
+            text.map(|text| Edit {
+                path: PAPER.into(),
+                text,
+            })
+        }
+        Task::MakeApp(name) => {
+            let text = make_app(input, name);
+            if text.is_none() {
+                reply.push_str("\nアプリ作成のデモは標準ノートのひな形を使います。")
+            }
+            text.map(|text| Edit {
+                path: APP.into(),
+                text,
+            })
+        }
+        Task::Chat => None,
+    };
+    if edit.is_some() {
+        reply.push_str("\n変更案を用意しました。差分を確認してから採用してください。")
+    }
+    Synthesis {
+        reply,
+        edits: edit.into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::References;
+    use std::collections::BTreeMap;
+
+    const LITERAL: &str = "\"}\n\n\\my x = builtin::abort \"bad\";\n%{x} \\title: 文字列";
+    const TEMPLATE: &str = include_str!("../../fuzukue/src/v3/studio.yu");
+
+    fn request(message: &str, kind: &str) -> Input {
+        Input {
+            message: message.into(),
+            history: vec![],
+            documents: BTreeMap::from([
+                (
+                    PAPER.into(),
+                    include_str!("../../fuzukue/src/v3/document.yu").into(),
+                ),
+                (APP.into(), TEMPLATE.into()),
+            ]),
+            references: Some(References {
+                skill: "読み取り".into(),
+                notes: vec![LITERAL.into()],
+                kind: kind.into(),
+                materials: BTreeMap::from([("選択した資料.txt".into(), LITERAL.into())]),
+            }),
+        }
+    }
+
+    fn proposal(input: &Input) -> Edit {
+        let mut result = synthesize(input, &["デモ".into()]);
+        assert_eq!(result.edits.len(), 1);
+        result.edits.pop().unwrap()
+    }
+
+    #[test]
+    fn reading_uses_only_literal_text_and_chat_returns_directly() {
+        let mut input = request("解説を生成", "reading");
+        let edit = proposal(&input);
+        assert_eq!(edit.path, PAPER);
+        assert!(edit.text.starts_with(&input.documents[PAPER]));
+        assert!(edit.text.contains("選択した資料"));
+        assert!(!edit.text.contains("%{x}"));
+        assert!(!edit.text.contains("\\my x"));
+        assert!(!edit.text.contains("校正待ち"));
+        for message in [
+            "解説を生成しないで",
+            "今日は何をしようか",
+            "アプリを作ってほしくない",
+        ] {
+            input.message = message.into();
+            assert!(plan(&input).tasks.is_empty());
+        }
+    }
+
+    #[test]
+    fn internal_counters_stay_out_of_the_generated_text() {
+        let mut input = request("本を生成", "book");
+        let refs = input.references.as_mut().unwrap();
+        refs.notes = ["", "", "1", "", "", "", "0", "", ""]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(notes(refs).count(), 0);
+        refs.notes[1] = "春".into();
+        refs.notes[8] = "第1章　春 → C1".into();
+        assert_eq!(notes(refs).count(), 3);
+        assert!(proposal(&input).text.contains("章ごとの参照"));
+    }
+
+    #[test]
+    fn slides_skip_generation_but_still_allow_explicit_replacement() {
+        let mut input = request("解説を生成", "reading");
+        input.documents.insert(
+            PAPER.into(),
+            "write_presentation manuscript::get()\n\n...\n\n\\slide[旧]{本文}".into(),
+        );
+        let plan = plan(&input);
+        assert!(plan.tasks.is_empty() && plan.reply.contains("文書"));
+        assert!(synthesize(&input, &[]).edits.is_empty());
+        input.message = "「旧」を「新」に置換".into();
+        assert!(proposal(&input).text.contains(r"\slide[新]"));
+    }
+
+    #[test]
+    fn replacement_picks_one_target_even_if_both_match() {
+        let mut input = request("「旧」を「新」に置換", "studio");
+        input.documents.insert(APP.into(), "旧".into());
+        input.documents.insert(PAPER.into(), "旧".into());
+        assert_eq!(proposal(&input).path, PAPER);
+        input.documents.insert(PAPER.into(), "対象外".into());
+        assert_eq!(proposal(&input).path, APP);
+    }
+
+    #[test]
+    #[ignore = "requires FUZUKUE_YUMARK_APP, FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS"]
+    fn real_yulang_accepts_the_generated_sources() {
+        use serde_json::{json, Value};
+        use std::{
+            env,
+            io::Write as _,
+            process::{Command, Stdio},
+        };
+        fn invoke(cmd: &mut Command, packet: Value) -> Value {
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "{packet}").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(reply.get("error").is_none(), "{reply}");
+            reply
+        }
+        for (message, kind) in [
+            ("解説を生成", "reading"),
+            ("本を生成", "book"),
+            ("研究ノートを生成", "research"),
+        ] {
+            let input = request(message, kind);
+            let edit = proposal(&input);
+            let reply = invoke(
+                Command::new(env::var_os("FUZUKUE_YUMARK_CANVAS").unwrap()).args([
+                    PAPER,
+                    &env::var("YUMARK_FONTS").unwrap(),
+                    "",
+                ]),
+                json!({"op":"build", "revision":1,"changes":{(PAPER):edit.text},"english":false}),
+            );
+            assert!(reply["info"].is_string());
+        }
+        let mut input = request("読書]{}\\titleアプリを作って", "studio");
+        input.documents.remove(PAPER);
+        let edit = proposal(&input);
+        assert_eq!(edit.path, APP);
+        let reply = invoke(
+            Command::new(env::var_os("FUZUKUE_YUMARK_APP").unwrap()).arg("desk-v3"),
+            json!({"op":"resume", "source":edit.text,"state":[]}),
+        );
+        assert_eq!(reply["screen"][1]["title"], "読書title");
+    }
 }
