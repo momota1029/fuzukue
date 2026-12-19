@@ -80,6 +80,18 @@ impl Preview {
                 .size_full()
                 .object_fit(ObjectFit::Contain),
             );
+        if !page.slides.is_empty() {
+            let drop_area = area.clone();
+            sheet = sheet.on_drop(cx.listener(
+                move |this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                    // This drop belongs to the slide, never the surrounding chat.
+                    cx.stop_propagation();
+                    if let Some(bounds) = drop_area.get() {
+                        this.drop_picture((request, generation), paths.paths(), bounds, window, cx);
+                    }
+                },
+            ));
+        }
         let sites = if let Some(local) = &self.local {
             sheet = sheet.child(ink::overlay(page.image.clone(), local.ops.clone()));
             &local.sites

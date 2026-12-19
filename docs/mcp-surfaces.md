@@ -164,7 +164,7 @@
 | title_bar.rs | MenuGroup | View | — | menu_view |
 | title_bar.rs | MenuGroup | Developer | — | menu_developer |
 
-## 画面のイベント登録 536 箇所
+## 画面のイベント登録 538 箇所
 
 | ソース | 関数 | イベント | 近傍の処理 | 表示・識別子候補 | 関連操作・未対応候補 |
 |---|---|---|---|---|---|
@@ -566,15 +566,17 @@
 | [rich_document/workspace.rs:906](../crates/fuzukue/src/client/rich_document/workspace.rs#L906) | workspace_toolbar | on_click | — | — | document_reference_toggle / tex_output_pdf |
 | [rich_document/workspace.rs:956](../crates/fuzukue/src/client/rich_document/workspace.rs#L956) | workspace_toolbar | on_click | save_source | — | editor_save |
 | [rich_document/workspace.rs:1098](../crates/fuzukue/src/client/rich_document/workspace.rs#L1098) | reference_pane | on_click | pick_reference | 資料を選ぶ… | document_reference_pick |
-| [rich_document/yumark/paper.rs:133](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L133) | sheet | on_prepaint | — | — | 内部（紙面の位置計測） |
-| [rich_document/yumark/paper.rs:134](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L134) | sheet | on_mouse_down | press_paper | — | 手動（紙面の選択・編集） |
+| [rich_document/yumark/paper.rs:85](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L85) | sheet | on_drop | drop_picture | — | 本人（画像の取り込み） |
+| [rich_document/yumark/paper.rs:145](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L145) | sheet | on_prepaint | — | — | 内部（紙面の位置計測） |
+| [rich_document/yumark/paper.rs:146](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L146) | sheet | on_mouse_down | press_paper | — | 手動（紙面の選択・編集） |
 | [rich_document/yumark/placement.rs:335](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L335) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
 | [rich_document/yumark/placement.rs:349](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L349) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
-| [rich_document/yumark/slides.rs:166](../crates/fuzukue/src/client/rich_document/yumark/slides.rs#L166) | slide_list | on_click | turn_yumark | — | yumark_page |
-| [rich_document/yumark.rs:267](../crates/fuzukue/src/client/rich_document/yumark.rs#L267) | pane | on_click | toggle_slide_list | スライド一覧を開く・閉じる | 手動（スライド一覧の開閉） |
-| [rich_document/yumark.rs:280](../crates/fuzukue/src/client/rich_document/yumark.rs#L280) | pane | on_click | editor-yumark-export | LaTeX として手元に保存… | 本人 |
-| [rich_document/yumark.rs:291](../crates/fuzukue/src/client/rich_document/yumark.rs#L291) | pane | on_click | yumark_mut | yumark-zoom | yumark_zoom |
-| [rich_document/yumark.rs:308](../crates/fuzukue/src/client/rich_document/yumark.rs#L308) | pane | on_click | turn_yumark | — | yumark_page |
+| [rich_document/yumark/slides.rs:174](../crates/fuzukue/src/client/rich_document/yumark/slides.rs#L174) | slide_list | on_click | turn_yumark | — | yumark_page |
+| [rich_document/yumark.rs:333](../crates/fuzukue/src/client/rich_document/yumark.rs#L333) | pane | on_click | toggle_paper_view | — | 手動（紙面とソースの切替） |
+| [rich_document/yumark.rs:347](../crates/fuzukue/src/client/rich_document/yumark.rs#L347) | pane | on_click | toggle_slide_list | スライド一覧を開く・閉じる | 手動（スライド一覧の開閉） |
+| [rich_document/yumark.rs:360](../crates/fuzukue/src/client/rich_document/yumark.rs#L360) | pane | on_click | editor-yumark-export | LaTeX として手元に保存… | 本人 |
+| [rich_document/yumark.rs:371](../crates/fuzukue/src/client/rich_document/yumark.rs#L371) | pane | on_click | yumark_mut | yumark-zoom | yumark_zoom |
+| [rich_document/yumark.rs:388](../crates/fuzukue/src/client/rich_document/yumark.rs#L388) | pane | on_click | turn_yumark | — | yumark_page |
 | [rich_document/yumark_app/layout.rs:250](../crates/fuzukue/src/client/rich_document/yumark_app/layout.rs#L250) | inbox_tabs | on_click | app-workspace-center | 作業領域 | 手動（Inbox のタブ切替） |
 | [rich_document/yumark_app/layout.rs:270](../crates/fuzukue/src/client/rich_document/yumark_app/layout.rs#L270) | inbox_tabs | on_click | app-inbox-tab-{id} | app-inbox-tab-{id} | 手動（Inbox のタブ切替） |
 | [rich_document/yumark_app/view.rs:175](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L175) | node | on_click | app_mut | yumark-app-button-{key} | yumark_app_call（登録した操作） |
@@ -593,11 +595,11 @@
 | [rich_document.rs:1122](../crates/fuzukue/src/client/rich_document.rs#L1122) | render | on_click | close_origin | close-original | 手動（原稿の図・資料・表示・編集確定） |
 | [rich_document.rs:1135](../crates/fuzukue/src/client/rich_document.rs#L1135) | render | on_key_down | scroll_body_line | — | preview_scroll_up / preview_scroll_down |
 | [rich_document.rs:1155](../crates/fuzukue/src/client/rich_document.rs#L1155) | render | on_children_prepainted | — | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1287](../crates/fuzukue/src/client/rich_document.rs#L1287) | render | on_click | save_edit | save-rich-block | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1294](../crates/fuzukue/src/client/rich_document.rs#L1294) | render | on_click | apply_latest_if_clean | キャンセル | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1344](../crates/fuzukue/src/client/rich_document.rs#L1344) | render | on_mouse_move | drag_node | rich-document | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1349](../crates/fuzukue/src/client/rich_document.rs#L1349) | render | on_mouse_up | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1353](../crates/fuzukue/src/client/rich_document.rs#L1353) | render | on_mouse_up_out | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1292](../crates/fuzukue/src/client/rich_document.rs#L1292) | render | on_click | save_edit | save-rich-block | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1299](../crates/fuzukue/src/client/rich_document.rs#L1299) | render | on_click | apply_latest_if_clean | キャンセル | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1349](../crates/fuzukue/src/client/rich_document.rs#L1349) | render | on_mouse_move | drag_node | rich-document | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1354](../crates/fuzukue/src/client/rich_document.rs#L1354) | render | on_mouse_up | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1358](../crates/fuzukue/src/client/rich_document.rs#L1358) | render | on_mouse_up_out | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
 | [right_area.rs:196](../crates/fuzukue/src/client/right_area.rs#L196) | context_panel | on_click | request_compaction | コンパクトにする | references_open（設定・履歴圧縮は本人） |
 | [right_area.rs:332](../crates/fuzukue/src/client/right_area.rs#L332) | chat_status_row | on_click | toggle_right_area | work-toggle | references_open（設定・履歴圧縮は本人） |
 | [right_area.rs:343](../crates/fuzukue/src/client/right_area.rs#L343) | chat_status_row | on_open_change | chat-settings | チャット設定 | references_open（設定・履歴圧縮は本人） |
@@ -705,7 +707,7 @@
 | [work_pane.rs:629](../crates/fuzukue/src/client/work_pane.rs#L629) | work_overview_footer | on_click | work-items-older | 以前の項目 | work_open（履歴の移動は手動・統合の決定は本人） |
 | [work_pane.rs:732](../crates/fuzukue/src/client/work_pane.rs#L732) | progress_card | on_click | fuzukue-client-approval-denied | 作業の詳細 | 本人 |
 
-## プロトコルの要求 126 項目
+## プロトコルの要求 129 項目
 
 内部の購読・認証・転送も含む。通信要求をそのまま MCP で実行する機能は設けない。関連操作は上位の画面やデータの入口に限る。
 
@@ -800,6 +802,9 @@
 | Request | MigrateDocument | document_id, previous_locator, locator | 本人（設定・実行・確定） |
 | Request | RenameDocument | document_id, operation_id, destination, expected_revision | tab_rename |
 | Request | ReadPdfBatch | document_id, revision, first, last | pdf_page / plan_read_page |
+| Request | ReadYumarkImage | document_id, locator, name | 内部（紙面の画像） |
+| Request | ImportYumarkImage | document_id, locator, name, size | 本人（画像の取り込み） |
+| Request | YumarkImageData | offset, data | 内部（画像の転送） |
 | Request | ReadFileChunk | document_id, offset | open_file |
 | Request | ReadFileStream | document_id | open_file |
 | Request | WatchFile | document_id, revision | 内部（同期・購読・データ転送） |
@@ -838,7 +843,7 @@
 | ResearchAction | Save | question_id, expected_revision, content | research_create / research_edit / research_archive |
 | ResearchAction | Post | question_id, expected_revision, client_request_id, text, attachment_ids | 本人 |
 
-## クライアントで参照した翻訳キー 1358 件
+## クライアントで参照した翻訳キー 1368 件
 
 日本語と英語の静的キーを照合。表示専用の文言や警告も含む。複数行の文言は先頭行のみ。
 
@@ -1306,23 +1311,33 @@
 | editor-yumark | Yumark プレビュー | Yumark preview |
 | editor-yumark-actual | 100% で表示 | Show at 100% |
 | editor-yumark-building | 組版中… | Typesetting… |
+| editor-yumark-document | 文書 | Document |
+| editor-yumark-edit-document | 文書を編集 | Edit document |
+| editor-yumark-edit-slides | スライドを編集 | Edit slides |
 | editor-yumark-export | LaTeX として手元に保存… | Save a local LaTeX file… |
 | editor-yumark-export-error | TeX ファイルを保存できませんでした。 | Could not save the TeX file. |
 | editor-yumark-exported | TeX ファイルを保存しました。 | TeX file saved. |
 | editor-yumark-exporting | TeX を書き出し中… | Exporting TeX… |
 | editor-yumark-fit | 幅に合わせる | Fit width |
 | editor-yumark-hide | Yumark プレビューを閉じる | Close Yumark preview |
+| editor-yumark-importing | 画像を取り込み中… | Importing image… |
 | editor-yumark-inputs | 同じフォルダーの関連ファイルを読み込めませんでした。 | Could not load the manuscript’s companion files. |
 | editor-yumark-list | 一覧 | Slides |
 | editor-yumark-local | 仮表示 · Esc で組版 | Draft · Esc to typeset |
 | editor-yumark-next | 次のページ | Next page |
 | editor-yumark-next-step | 次の段階 | Next step |
+| editor-yumark-no-insertion | このスライドでは原稿への挿入位置を特定できません | No unique source position for this slide |
+| editor-yumark-one-picture | PNG または JPEG を1枚ずつドロップ | Drop one PNG or JPEG at a time |
 | editor-yumark-output | 組版結果 | Typeset preview |
+| editor-yumark-picture-saved | 編集中に原稿かページが変わったため、画像だけを保存しました。 | The manuscript or page changed. Saved the image only. |
 | editor-yumark-prev | 前のページ | Previous page |
 | editor-yumark-prev-step | 前の段階 | Previous step |
 | editor-yumark-previous | 前回の組版結果を表示中 | Showing the last successful preview |
 | editor-yumark-setup | yumark_canvas とフォントの設定を確認し、プレビューを開き直してください。 | Check yumark_canvas and its fonts. Close and reopen the preview to retry. |
 | editor-yumark-show | ソースの横に Yumark の組版結果を表示 | Show Yumark beside the source |
+| editor-yumark-show-source | ソースも表示 | Show source |
+| editor-yumark-slides | スライド | Slides |
+| editor-yumark-slides-drop | スライド　PNG・JPEG を紙面にドロップ | Slides · Drop a PNG or JPEG on the page |
 | editor-yumark-steps | { $count } 段階 | { $count -> |
 | editor-yumark-timeout | Yumark が応答しません。原稿を編集するか、プレビューを開き直してください。 | Yumark stopped responding. Edit the source or reopen the preview to retry. |
 | editor-yumark-toggle-list | スライド一覧を開く・閉じる | Show or hide the slide list |

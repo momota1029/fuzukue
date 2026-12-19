@@ -1,4 +1,5 @@
 //! A single, cancellable worker owns the renderer for this source editor.
+mod assets;
 mod canvas;
 mod draft;
 mod engine;
@@ -7,7 +8,9 @@ mod ink;
 mod inputs;
 mod mapping;
 mod paper;
+mod picture;
 mod placement;
+mod raster;
 mod reflow;
 mod slides;
 use inputs::Tracking;
@@ -29,7 +32,16 @@ struct Request {
     page: usize,
 }
 
+// Entering paper editing is a view change, independent of the build revision.
+struct SplitLayout {
+    page: usize,
+    offset: Point<Pixels>,
+    actual_size: bool,
+    show_slides: bool,
+}
+
 pub(super) struct Preview {
+    saved_split: Option<SplitLayout>,
     requested: Request,
     pending: bool,
     page: Option<Page>,
@@ -59,6 +71,7 @@ pub(super) struct Preview {
 impl Preview {
     fn new(wake: channel::Sender<()>, worker: Task<()>, tracking: Tracking) -> Self {
         let mut preview = Self {
+            saved_split: None,
             requested: Request::default(),
             pending: true,
             page: None,
@@ -154,6 +167,9 @@ impl Preview {
     fn present(&mut self, page: Page) -> Option<Page> {
         self.local = None;
         self.requested.page = page.index;
+        if self.paper_only() && self.page.as_ref().is_some_and(|p| p.slides.is_empty()) {
+            self.show_slides = !page.slides.is_empty();
+        }
         if page.slides.is_empty() {
             self.show_slides = false;
         } else if self.show_slides {
@@ -216,6 +232,37 @@ impl Preview {
         Status::Applied
     }
 
+    pub(super) fn paper_only(&self) -> bool {
+        self.saved_split.is_some()
+    }
+
+    fn toggle_paper(&mut self) {
+        let Some(page) = &self.page else { return };
+        let slides = !page.slides.is_empty();
+        let mut offset = Point::default();
+        if let Some(split) = self.saved_split.take() {
+            self.actual_size = split.actual_size;
+            self.show_slides = slides && split.show_slides;
+            if page.index == split.page {
+                offset = split.offset;
+            }
+        } else {
+            self.saved_split = Some(SplitLayout {
+                page: page.index,
+                offset: self.scroll.offset(),
+                actual_size: self.actual_size,
+                show_slides: self.show_slides,
+            });
+            self.actual_size = false;
+            self.show_slides = slides;
+        }
+        self.scroll.set_offset(offset);
+        if self.show_slides {
+            self.slide_scroll
+                .scroll_to_item(page.slides.index(page.index));
+        }
+    }
+
     pub fn pane(&self, locale: Locale, cx: &Context<Viewer>) -> impl IntoElement {
         let theme = cx.theme();
         let mut header = h_flex()
@@ -242,6 +289,20 @@ impl Preview {
                     locale.text("editor-yumark-previous")
                 } else if self.export.is_some() {
                     locale.text("editor-yumark-exporting")
+                } else if self.paper_only() {
+                    locale.text(
+                        if self
+                            .page
+                            .as_ref()
+                            .is_some_and(|p| p.slides.insertion(p.index).is_some())
+                        {
+                            "editor-yumark-slides-drop"
+                        } else if self.page.as_ref().is_some_and(|p| !p.slides.is_empty()) {
+                            "editor-yumark-slides"
+                        } else {
+                            "editor-yumark-document"
+                        },
+                    )
                 } else {
                     locale.text("editor-yumark-output")
                 })
@@ -254,6 +315,25 @@ impl Preview {
             });
             let disabled = !self.ready();
             let is_slide = !page.slides.is_empty();
+            let (id, label) = if self.paper_only() {
+                ("yumark-show-source", "editor-yumark-show-source")
+            } else if is_slide {
+                ("yumark-edit-slides", "editor-yumark-edit-slides")
+            } else {
+                ("yumark-edit-document", "editor-yumark-edit-document")
+            };
+            // Keep the way back to the source available even on a bad edit.
+            header = header.child(
+                touch_button(id)
+                    .ghost()
+                    .flex_none()
+                    .disabled(self.drag.is_some() || self.export.is_some())
+                    .label(locale.text(label))
+                    .accessibility_label(locale.text(label))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_paper_view(window, cx)),
+                    ),
+            );
             if is_slide {
                 header = header.child(
                     touch_button("yumark-list")
@@ -343,13 +423,16 @@ impl Preview {
             .flex()
             .flex_col()
             .flex_none()
-            .w(relative(0.5))
+            .when(self.paper_only(), |v| {
+                v.absolute().inset_0().w_full().occlude()
+            })
+            .when(!self.paper_only(), |v| {
+                v.w(relative(0.5)).border_l_1().border_color(theme.border)
+            })
             .h_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .border_l_1()
-            .border_color(theme.border)
             .bg(theme.muted)
             .child(header)
             .children(self.slide_list(locale, cx))
@@ -444,12 +527,31 @@ impl Viewer {
         }
     }
 
+    fn toggle_paper_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_marked_text(cx) {
+            return;
+        }
+        let Some(p) = self.yumark_mut() else { return };
+        if p.drag.is_some() || p.export.is_some() || p.page.is_none() {
+            return;
+        }
+        p.toggle_paper();
+        if p.paper_only() && p.selected.is_none() {
+            // Wait for a click on the sheet before typing into
+            // a source location the author cannot see.
+            window.blur(cx);
+        } else if let Some(focus) = self.edit_focus(cx) {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_yumark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.yumark_mut().is_some();
         self.close_yumark(window, cx);
         if !open {
             let Some(remote) = &self.remote else { return };
-            let (file, locale) = (remote.file.clone(), remote.locale);
+            let (file, locale, address) = (remote.file.clone(), remote.locale, remote.address);
             let (tracking, mut cache) = Tracking::start(self, cx);
             let (wake, changes) = channel::bounded(1);
             let worker = cx.spawn_in(window, async move |viewer, cx| {
@@ -605,6 +707,7 @@ impl Viewer {
                         .next()
                         .unwrap()
                         .to_owned();
+                    let image_file = file.clone();
                     let (next_cache, session, result, retry_read) = cx
                         .background_spawn(async move {
                             let Some((text, snapshot, reveal)) = build else {
@@ -626,7 +729,11 @@ impl Viewer {
                             let result = async {
                                 let session = match &mut engine {
                                     Some(session) => session,
-                                    None => engine.insert(Engine::open(&entry, locale)?),
+                                    None => {
+                                        let session = engine.insert(Engine::open(&entry, locale)?);
+                                        session.images.owner = Some((address, image_file));
+                                        session
+                                    }
                                 };
                                 session
                                     .render(

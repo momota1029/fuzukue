@@ -7,6 +7,8 @@ use gpui_kit::{AppContext as _, AsyncApp, RenderImage};
 use super::Runner;
 use crate::shot::manuscripts::yumark as sample;
 
+mod mode;
+mod picture;
 mod placement;
 mod slides;
 
@@ -44,6 +46,7 @@ impl Runner {
         self.paste_editor(cx, text)?;
         self.key(cx, "ctrl-home")?;
         self.yumark_page(cx, 0, false).await?;
+        self.verify_paper_mode(cx, text, false).await?;
         self.click_paper(cx, at(sample::FIRST_WORD))?;
         ensure!(
             self.editor_element(cx, "yumark-caret")?,
@@ -293,6 +296,12 @@ impl Runner {
                 v.shot_working_source(cx) == slides
             })
             .await?;
+            self.verify_paper_mode(cx, &slides, true).await?;
+            if std::env::var_os("FUZUKUE_SHOT_TORYO_WORKSPACE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                self.verify_picture(cx, &slides).await?;
+            }
             self.verify_placement(cx, &slides).await?;
             self.verify_steps(cx, &slides).await?;
         }

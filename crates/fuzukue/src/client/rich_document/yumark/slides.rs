@@ -10,6 +10,8 @@ use super::*;
 #[derive(Deserialize)]
 struct Slide {
     title: String,
+    #[serde(default)]
+    insertions: Vec<usize>,
     first: usize,
     end: usize,
 }
@@ -67,6 +69,12 @@ impl Slides {
     fn step(&self, page: usize) -> Option<(usize, usize)> {
         let index = self.index(page);
         Some((index, page - self.0.get(index)?.first))
+    }
+
+    pub(super) fn insertion(&self, page: usize) -> Option<usize> {
+        let (index, step) = self.step(page)?;
+        let slide = &self.0[index];
+        (slide.insertions.len() == slide.end - slide.first).then(|| slide.insertions[step])
     }
 
     pub fn final_step(&self, page: usize) -> usize {

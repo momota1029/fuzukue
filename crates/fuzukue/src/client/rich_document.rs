@@ -1228,8 +1228,13 @@ impl Render for Viewer {
             root = if let Some(app) = self.workspace.as_ref().and_then(|w| w.yumark_app.as_ref()) {
                 root.child(app.active().pane(self.locale(), editor_width, editor, cx))
             } else if let Some(preview) = self.workspace.as_ref().and_then(|w| w.yumark.as_ref()) {
-                root.child(div().flex().flex_1().min_h_0().min_w_0()
-                    .child(editor).child(preview.pane(self.locale(), cx)))
+                // Keep the native input mounted behind the full paper. It owns
+                // the only selection, undo history and input method session.
+                root.child(div().relative().flex().flex_1().min_h_0().min_w_0()
+                    .child(editor.when(preview.paper_only(), |e| {
+                        e.flex_none().w(gpui_kit::relative(0.5))
+                    }))
+                    .child(preview.pane(self.locale(), cx)))
             } else {
                 root.child(editor)
             };

@@ -26,8 +26,14 @@ impl Runner {
         self.wait_visible(cx, "new-workspace-file").await?;
         self.capture(cx, "dev-folder-menu.png")?;
         self.click(cx, "open-folder")?;
-        self.wait_document_button(cx, "folder-root-1").await?;
-        self.hover(cx, "folder-root-1")?;
+        // The single-workspace host exposes only its registered project.
+        let project = if std::env::var("FUZUKUE_SHOT_TORYO_WORKSPACE").as_deref() == Ok("1") {
+            "folder-root-0"
+        } else {
+            "folder-root-1"
+        };
+        self.wait_document_button(cx, project).await?;
+        self.hover(cx, project)?;
         self.wait_visible(cx, "folder-row-1-Notes").await?;
         self.assert_visible(cx, "folder-row-1-source.md", false)?;
         self.hover(cx, "folder-row-1-Notes")?;
@@ -139,8 +145,8 @@ impl Runner {
         self.click(cx, "title-add")?;
         self.wait_visible(cx, "open-folder").await?;
         self.click(cx, "open-folder")?;
-        self.wait_document_button(cx, "folder-root-1").await?;
-        self.tap(cx, "folder-root-1")?;
+        self.wait_document_button(cx, project).await?;
+        self.tap(cx, project)?;
         self.wait_visible(cx, "folder-row-1-Notes").await?;
         self.key(cx, "escape")?;
         self.assert_visible(cx, "folder-picker-0", false)?;

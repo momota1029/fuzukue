@@ -108,6 +108,22 @@ case $1 in
 esac
 shift
 [[ $# -le 1 ]] || usage
+if [[ ${FUZUKUE_SHOT_TORYO_WORKSPACE:-} == 1 ]]; then
+    if [[ $editor_fixture == true ]]; then
+        if [[ -z ${FUZUKUE_SHOT_YUMARK_APP:-} && -z ${FUZUKUE_SHOT_YUMARK_ARTICLE:-} ]]; then
+            echo "The single-workspace editor capture requires FUZUKUE_SHOT_YUMARK_ARTICLE or FUZUKUE_SHOT_YUMARK_APP. The general editor fixture injects synthetic save failures." >&2
+            exit 2
+        fi
+    elif [[ $rename_fixture == true && ${FUZUKUE_SHOT_FOLDER_ACTIONS:-} == 1 ]]; then
+        if [[ ${FUZUKUE_SHOT_WORKSPACE_ENTRY:-} == 1 || ( ${FUZUKUE_SHOT_MCP:-} == 1 && -z ${FUZUKUE_SHOT_YUMARK_APP:-} ) ]]; then
+            echo "The workspace entry and general desktop MCP fixtures require multiple environments. Use the folder capture or the Yumark app MCP fixture." >&2
+            exit 2
+        fi
+    else
+        echo "FUZUKUE_SHOT_TORYO_WORKSPACE=1 supports --fuzukue-client-editor and --fuzukue-client-folder-actions." >&2
+        exit 2
+    fi
+fi
 if [[ -n ${FUZUKUE_SHOT_YUMARK_APP:-} && ( $editor_fixture == true || ( $rename_fixture == true && ${FUZUKUE_SHOT_MCP:-} == 1 ) ) ]]; then
     FUZUKUE_SHOT_YUMARK_APP=$(realpath -e -- "$FUZUKUE_SHOT_YUMARK_APP")
     [[ -f $FUZUKUE_SHOT_YUMARK_APP ]] || { echo "Expected a Yumark app source file" >&2; exit 2; }
@@ -454,11 +470,15 @@ PYTHON
     if [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]; then
         fixture_options+=(FUZUKUE_SHOT_RESEARCH=1)
     fi
-    env "${fixture_options[@]}" FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
-        FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
-        FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \
-        FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
-        "$server_target/$profile/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
+    if [[ $editor_fixture == true && ${FUZUKUE_SHOT_TORYO_WORKSPACE:-} == 1 ]]; then
+        python3 "$root/tests/shots/document-rename-fixture.py" "$server_target/$profile" "$run" --workspace-editor >"$run/server.log" 2>&1 &
+    else
+        env "${fixture_options[@]}" FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
+            FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
+            FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \
+            FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
+            "$server_target/$profile/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
+    fi
     server=$!
     server_group=$server
 fi
@@ -544,13 +564,15 @@ fi
                 export FUZUKUE_SHOT_DOCUMENT_ROOT="$run/document"
                 export FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json"
             fi
-            python3 - "$selection_root" "$XDG_CONFIG_HOME/fuzukue/client/document-roots.json" <<'PY'
+            if [[ $editor_fixture != true || ${FUZUKUE_SHOT_TORYO_WORKSPACE:-} != 1 ]]; then
+                python3 - "$selection_root" "$XDG_CONFIG_HOME/fuzukue/client/document-roots.json" <<'PY'
 import json
 import sys
 
 with open(sys.argv[2], "w") as roots:
     json.dump([{"toryo_id": "fixture-toryo", "root_id": "documents", "path": sys.argv[1]}], roots)
 PY
+            fi
             if [[ $tabs_fixture == true ]]; then
                 capture+=(--document "$run/document/drug-a.md")
             else

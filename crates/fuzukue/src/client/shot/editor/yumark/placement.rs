@@ -56,7 +56,7 @@ impl Runner {
         Ok(end)
     }
 
-    async fn drag_curve(
+    pub(super) async fn drag_curve(
         &self,
         cx: &mut AsyncApp,
         from: (u32, u32),
@@ -70,7 +70,7 @@ impl Runner {
         Ok(end)
     }
 
-    fn release_panel(&self, cx: &mut AsyncApp, position: Point<Pixels>) -> Result<()> {
+    pub(super) fn release_panel(&self, cx: &mut AsyncApp, position: Point<Pixels>) -> Result<()> {
         self.slide_pointer(
             cx,
             PlatformInput::MouseUp(MouseUpEvent {

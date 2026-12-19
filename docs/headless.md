@@ -305,6 +305,13 @@ FUZUKUE_SHOT_YUMARK_ARTICLE="$YULANG/examples/yumark_article" \
 
 上のコマンドに `FUZUKUE_SHOT_YUMARK_EDIT=1 FUZUKUE_SHOT_YUMARK_DRAFT=1` を加えると、紙面編集、仮組版、TeX の書き出しも検査します。対応するエンジンが必要です。`yumark-formula.png` は式の展開、`yumark-instant.png` と `yumark-deferred.png` は未完成の同じ式を入力直後と再組版後に撮ったものです。`yumark-deferred-folio.png` ではページ番号の再計算を確認します。保存ダイアログの代わりに撮影先の `yumark-snapshot.tex` へ書き出します。実際のダイアログや IME の変換操作は実機で確認します。
 
+単一ホストでの検査には上のコマンドに `FUZUKUE_SHOT_TORYO_WORKSPACE=1` を付けます。
+[試作ホストの手順](experiments/toryo-workspace.md)も参照してください。
+紙面編集とスライド編集を両方有効にすると、`yumark-edit-document.png` と `yumark-edit-slides.png` に
+同じエディターで表示を切り替えた結果が残ります。単一ホストではさらにテスト用 PNG をファイルドロップし、
+`yumark-picture.png` を保存します。元の PNG を削除した後、移動、取り消し、再取得を経て、
+表示がピクセル単位で元に戻ることを確かめます。
+
 スライドに対応するエンジンでは、さらに `FUZUKUE_SHOT_YUMARK_SLIDES="$YULANG/examples/yumark_slides/main.yu"` を指定すると、見本の最初の段落に一文を追加します。`yumark-slide.png`、`yumark-slide-instant.png`、`yumark-slide-final.png` の順に、入力前、入力直後、再組版後を比較できます。本文の行が増えても右側の曲線の位置が変わらないことを検査します。
 
 続けて `place` 操作を検査します。`yumark-slide-drag.png` では曲線が左下へ移り、原稿は元のままです。`yumark-slide-drop.png` では `x=360, y=110` に変わります。取り消しとやり直しの各段階で原稿全文と紙面の画素を比較し、Esc の後にボタンを放しても確定しないことを検査します。`yumark-slide-expression.png` は `x=400+20` にした図をクリックし、外側の `\place` を展開した状態です。 式の編集と再組版の後、`yumark-slide-text.png` ではテキスト枠を仮組版の応答より先に放し、最後の位置 `x=380, y=110` を採用したことを確認します。`yumark-slide.tex` の座標と枠内の文字、本文編集と移動を別々に取り消せることも検査します。

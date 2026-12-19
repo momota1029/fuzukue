@@ -199,6 +199,7 @@ CONTROLS = {
 }
 HANDLERS.update({"define":"reading_term","show_mark":"annotation_jump","open_path":"files_path",
     "press_paper":"手動（紙面の選択・編集）",
+    "drop_picture":"本人（画像の取り込み）","toggle_paper_view":"手動（紙面とソースの切替）",
     "reading-toggle":"reading_panel","paper":"reading_papers","slides":"reading_slides",
     "client-update-dismiss":"update_dismiss","question-mark-{byte}":"手動（本文の問い）",
     "load_preview":"file_preview","row_key":"files_select / files_enter / files_preview","refresh":"files_refresh",
@@ -211,6 +212,7 @@ ROUTES.update(GetRateLimits="usage_refresh", ListGitHubIssues="github_issues", G
     GetDocument="open_file", ListDocuments="file_picker", ListDocumentRoots="files_roots",
     ListEnvironments="files_environment", ResolveEnvironmentPath="open_file / files_path",
     ListLegacyTabDocuments="file_picker（移行は本人）", ReadPdfBatch="pdf_page / plan_read_page",
+    ReadYumarkImage="内部（紙面の画像）", ImportYumarkImage="本人（画像の取り込み）", YumarkImageData="内部（画像の転送）",
     ReadFileChunk="open_file", ReadFileStream="open_file", ReadDocument="open_file", LocatePdf="tex_output_pdf",
     ListCitationLiterature="citation_bibliography", GetDocumentEditProposal="document_compare",
     PreviewDocumentEdit="document_compare", ReconnectDocument="document_reconnect",

@@ -152,6 +152,7 @@ pub(super) struct Engine {
     sent: Files,
     accepted: Option<Accepted>,
     canvas: Canvas,
+    pub(super) images: super::raster::Images,
     features: Features,
 }
 
@@ -214,6 +215,7 @@ impl Engine {
             sent: Files::new(),
             accepted: None,
             canvas: Canvas::default(),
+            images: Default::default(),
             features: Features::default(),
         })
     }
@@ -281,12 +283,9 @@ impl Engine {
                     .is_some_and(|p| (p.page, p.x, p.y) == (page, x, y)),
             "Yumark · unexpected placement"
         );
-        Ok(Ok(Canvas::default().draw(
-            revision,
-            page,
-            &book,
-            result.frame,
-        )?))
+        Ok(Ok(Canvas::default()
+            .draw_with_images(revision, page, &book, result.frame, &mut self.images)
+            .await?))
     }
 
     // Ask the accepted reveal session to lay out a literal spelling. Neither
@@ -315,7 +314,9 @@ impl Engine {
             return Ok(None);
         }
         let mut canvas = Canvas::default();
-        let image = canvas.draw(revision, page, &book, result.frame)?;
+        let image = canvas
+            .draw_with_images(revision, page, &book, result.frame, &mut self.images)
+            .await?;
         Ok(Some((
             Page {
                 slides: book.slides,
@@ -409,7 +410,10 @@ impl Engine {
         };
         let accepted = self.accepted.as_ref().unwrap();
         let book = &accepted.book;
-        let image = self.canvas.draw(revision, index, book, frame)?;
+        let image = self
+            .canvas
+            .draw_with_images(revision, index, book, frame, &mut self.images)
+            .await?;
         Ok(Page {
             image,
             width_pt: book.width,

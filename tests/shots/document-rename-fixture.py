@@ -136,14 +136,69 @@ class ClientConnection(FixtureConnection):
                 self.wfile.write(data)
 
 
+def external_routes(target, run_dir, root, folder_actions, stack, endpoint):
+    key = run_dir / "owner-key"
+    toryo = subprocess.Popen(
+        [target / "toryo-server", endpoint / "toryo", "fixture",
+         "--agent-owner", "--owner-key-file", key],
+        stdout=subprocess.PIPE,
+        env={**os.environ, "TMPDIR": str(endpoint)},
+    )
+    stack.callback(stop, toryo)
+    toryo_socket = line(toryo)
+    def register(directory, request):
+        reply = subprocess.run(
+            [target / "toryo", toryo_socket, key, "owner"], check=True, stdout=subprocess.PIPE,
+            input=frame({"op": "register_workspace", "request": request,
+                         "root": list(os.fsencode(directory)),
+                         "settings": {"slots": 1, "allowed_ignored_inputs": []}}),
+        )
+        registered = json.loads(reply.stdout)
+        if registered["type"] != "workspace":
+            raise RuntimeError(f"Could not register the fixture workspace: {registered}")
+        return registered["value"]["accepted"]["id"]
+
+    routes = [("fixture-toryo", register(root, "fixture-root"))]
+    if folder_actions and os.environ.get("FUZUKUE_SHOT_WORKSPACE_ENTRY") == "1":
+        second = run_dir / "survey"
+        (second / "Notes").mkdir(parents=True)
+        (second / "Notes" / "survey.md").write_text("# Survey\n")
+        subprocess.run(["git", "init", "--quiet", "--template=", second], check=True)
+        routes.append(("survey", register(second, "fixture-survey")))
+    # Folder creation uses the real transports without the rename faults.
+    bridge_path = toryo_socket
+    if not folder_actions:
+        bridge_path = endpoint / "bridge"
+        bridge = stack.enter_context(socketserver.ThreadingUnixStreamServer(str(bridge_path), Bridge))
+        bridge.upstream = toryo_socket
+        bridge.rename = None
+        Thread(target=bridge.serve_forever, daemon=True).start()
+    return routes, bridge_path, key
+
+
+def workspace_root(port):
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=5) as stream:
+        stream.sendall(frame({"op": "list_document_roots"}))
+        with stream.makefile("rb") as replies:
+            reply = json.loads(replies.readline())
+        [root] = reply["roots"]
+        assert root["toryo_id"] == "fixture-toryo"
+        return root["root_id"]
+
+
 def run(target, run_dir):
     # Keep both servers away from the account's own configuration and state.
     for name, child in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")):
         (run_dir / child).mkdir(exist_ok=True)
         os.environ[name] = str(run_dir / child)
     root = run_dir / "document"
-    root.mkdir()
     folder_actions = os.environ.get("FUZUKUE_SHOT_FOLDER_ACTIONS") == "1"
+    editor = sys.argv[3:] == ["--workspace-editor"]
+    workspace = editor or (folder_actions and os.environ.get("FUZUKUE_SHOT_TORYO_WORKSPACE") == "1")
+    if workspace and os.environ.get("FUZUKUE_SHOT_WORKSPACE_ENTRY") == "1":
+        raise ValueError("A workspace host can serve only one root")
+    if not editor:
+        root.mkdir()
     if folder_actions:
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
         (root / "observations.pdf").write_bytes((fixtures / "reading-companion/synthetic/note/main.pdf").read_bytes())
@@ -193,61 +248,32 @@ write_article manuscript::get()
         (drafts.parent / "summary.md").write_text("# Summary\n")
         (root / "Notes" / "Archive" / "existing.md").write_text("untouched")
         (root / "Notes" / "existing.md").write_text("untouched")
-    (root / "source.md").write_text("# Rename fixture\n\nThis text stays intact.\n")
-    (root / "reference-owner.md").write_text("# Reference owner\n\nKeep the reference open.\n")
-    (root / "occupied.md").write_text("# Existing file\n")
-    subprocess.run(["git", "init", "--quiet", "--template=", root], check=True)
+    if not editor:
+        (root / "source.md").write_text("# Rename fixture\n\nThis text stays intact.\n")
+        (root / "reference-owner.md").write_text("# Reference owner\n\nKeep the reference open.\n")
+        (root / "occupied.md").write_text("# Existing file\n")
+        subprocess.run(["git", "init", "--quiet", "--template=", root], check=True)
 
     # A short path is required by the Unix socket address used by the bridge.
     with TemporaryDirectory(prefix="fz-", dir="/tmp") as endpoint, contextlib.ExitStack() as stack:
-        endpoint = Path(endpoint)
-        key = run_dir / "owner-key"
-        toryo = subprocess.Popen(
-            [target / "toryo-server", endpoint / "toryo", "fixture",
-             "--agent-owner", "--owner-key-file", key],
-            stdout=subprocess.PIPE,
-            env={**os.environ, "TMPDIR": str(endpoint)},
-        )
-        stack.callback(stop, toryo)
-        toryo_socket = line(toryo)
-        def register(directory, request):
-            reply = subprocess.run(
-                [target / "toryo", toryo_socket, key, "owner"], check=True, stdout=subprocess.PIPE,
-                input=frame({"op": "register_workspace", "request": request,
-                             "root": list(os.fsencode(directory)),
-                             "settings": {"slots": 1, "allowed_ignored_inputs": []}}),
-            )
-            registered = json.loads(reply.stdout)
-            if registered["type"] != "workspace":
-                raise RuntimeError(f"Could not register the fixture workspace: {registered}")
-            return registered["value"]["accepted"]["id"]
-
-        routes = [("fixture-toryo", register(root, "fixture-root"))]
-        if folder_actions and os.environ.get("FUZUKUE_SHOT_WORKSPACE_ENTRY") == "1":
-            second = run_dir / "survey"
-            (second / "Notes").mkdir(parents=True)
-            (second / "Notes" / "survey.md").write_text("# Survey\n")
-            subprocess.run(["git", "init", "--quiet", "--template=", second], check=True)
-            routes.append(("survey", register(second, "fixture-survey")))
-        # Folder creation uses the real transports without the rename faults.
-        bridge_path = toryo_socket
-        if not folder_actions:
-            bridge_path = endpoint / "bridge"
-            bridge = stack.enter_context(socketserver.ThreadingUnixStreamServer(str(bridge_path), Bridge))
-            bridge.upstream = toryo_socket
-            bridge.rename = None
-            Thread(target=bridge.serve_forever, daemon=True).start()
+        if workspace:
+            routes = []
+        else:
+            routes, bridge_path, key = external_routes(target, run_dir, root, folder_actions, stack, Path(endpoint))
 
         home = run_dir / "state" / "rename-server"
         home.mkdir()
         models = "front = 'fixture'"
         if folder_actions:
             models = "front = 'fixture-front'\nfront_effort = 'low'\nchat_title = 'fixture-chat-title'"
-        config_text = f"port = 0\ndefault_workspace = 'fixture-toryo'\n[models]\n{models}\n"
-        if folder_actions and os.environ.get("FUZUKUE_SHOT_MCP") == "1":
+        config_text = "port = 0\n"
+        if not workspace:
+            config_text += "default_workspace = 'fixture-toryo'\n"
+        config_text += f"[models]\n{models}\n"
+        if not workspace and folder_actions and os.environ.get("FUZUKUE_SHOT_MCP") == "1":
             routes.append(("fixture-environment", None))
-        for host, workspace in routes:
-            project = f"project_workspace = {json.dumps(workspace)}" if workspace else ""
+        for host, workspace_id in routes:
+            project = f"project_workspace = {json.dumps(workspace_id)}" if workspace_id else ""
             config_text += f'''
 [[toryo]]
 host = {json.dumps(host)}
@@ -270,7 +296,12 @@ project_model = 'fixture'
             os.environ["FUZUKUE_SERVER_CODEX"] = str(mock)
             os.environ["FUZUKUE_SERVER_CLAUDE"] = "/bin/false"
             (home / "AGENTS.md").write_text("RESIDENT-FIXTURE\n")
-        server = subprocess.Popen([target / "fuzukue-server", "serve", "--home", home], stderr=subprocess.PIPE)
+        if editor:
+            os.environ["FUZUKUE_SERVER_CODEX"] = os.environ["FUZUKUE_SERVER_CLAUDE"] = "/bin/false"
+        args = ["serve", "--home", home]
+        if workspace:
+            args = ["workspace", "--home", home, "--root", root, "--name", "fixture-toryo"]
+        server = subprocess.Popen([target / "fuzukue-server", *args], stderr=subprocess.PIPE)
         stack.callback(stop, server)
         startup = server.stderr.readline().decode().strip()
         address = re.fullmatch(r"fuzukue-server listening on 127\.0\.0\.1:(\d+)", startup)
@@ -279,11 +310,13 @@ project_model = 'fixture'
 
         config = run_dir / "config" / "fuzukue" / "client"
         config.mkdir(parents=True, exist_ok=True)
+        root_id = workspace_root(address[1]) if workspace else routes[0][1]
+        mapped_root = run_dir / "client-documents" if editor else root
         (config / "document-roots.json").write_bytes(frame([
-            {"toryo_id": "fixture-toryo", "root_id": routes[0][1], "path": str(root)},
+            {"toryo_id": "fixture-toryo", "root_id": root_id, "path": str(mapped_root)},
         ]))
         mcp = folder_actions and os.environ.get("FUZUKUE_SHOT_MCP") == "1"
-        if folder_actions and not mcp:
+        if editor or (folder_actions and not mcp):
             print(f"fixture listening on 127.0.0.1:{address[1]}", flush=True)
             server.wait()
             return

@@ -25,6 +25,7 @@ pub(super) struct Book {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Mark {
+    Image(i8, f32, f32, f32, f32, String),
     Glyph(u32, f32, f32, f32, u32),
     Rule(i8, f32, f32, f32, f32, u32),
     Stroke(i8, f32, f32, f32, f32, f32, u32),
@@ -154,12 +155,24 @@ impl Canvas {
             .map(|(revision, _)| revision)
     }
 
-    pub fn draw(
+    #[cfg(test)]
+    fn draw(
         &mut self,
         revision: u64,
         page: usize,
         book: &Book,
         frame: Frame,
+    ) -> Result<Arc<RenderImage>> {
+        smol::block_on(self.draw_with_images(revision, page, book, frame, &mut Default::default()))
+    }
+
+    pub async fn draw_with_images(
+        &mut self,
+        revision: u64,
+        page: usize,
+        book: &Book,
+        frame: Frame,
+        images: &mut super::raster::Images,
     ) -> Result<Arc<RenderImage>> {
         // The process sends an outline only once, even for superseded requests.
         for (key, data) in frame.paths {
@@ -200,10 +213,19 @@ impl Canvas {
             self.marks = view.pages.remove(0);
         }
         self.shown = Some((revision, page));
-        self.rasterize(book)
+        let names = self
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Image(-4, _, _, _, _, name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        images.prepare(names).await?;
+        self.rasterize(book, images)
     }
 
-    fn rasterize(&self, book: &Book) -> Result<Arc<RenderImage>> {
+    fn rasterize(&self, book: &Book, images: &super::raster::Images) -> Result<Arc<RenderImage>> {
         ensure!(
             book.width > 0.
                 && book.height > 0.
@@ -221,6 +243,11 @@ impl Canvas {
         let sheet = Transform::from_scale(scale, scale);
         for item in &self.marks {
             let color = match *item {
+                Mark::Image(tag, x, y, width, height, ref name) => {
+                    ensure!(tag == -4, "Unknown Yumark image command");
+                    images.paint(name, &mut paper, scale, [x, y, width, height])?;
+                    continue;
+                }
                 Mark::Vector(ref vector) => {
                     vector.paint(&mut paper, &mut paint, scale)?;
                     continue;
