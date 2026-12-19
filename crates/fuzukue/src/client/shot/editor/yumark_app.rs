@@ -1,7 +1,7 @@
 //! Exercise the live app on an unsaved draft of the book example.
 use super::Runner;
 use anyhow::{ensure, Context as _, Result};
-use gpui_kit::AsyncApp;
+use gpui_kit::{AppContext as _, AsyncApp, EntityInputHandler as _};
 use std::{fs, path::Path};
 
 const ADD: &str = "yumark-app-button-add";
@@ -148,6 +148,83 @@ impl Runner {
         self.click(cx, ADD)?;
         self.wait_editor(cx, "can still add after an action error", |v, _| {
             v.shot_app_error().is_none() && v.shot_app_text("outline") == Some("改訂 第1章")
+        })
+        .await?;
+        let rejecting = fixed.replace(
+            "my edit_outline(req: replacement) = outline::replace req.text",
+            r#"my edit_outline(req: replacement) =
+    if req.text == "保留": builtin::abort "章題を再確認"
+    else: outline::replace req.text"#,
+        );
+        let current = |cx: &mut AsyncApp| -> Result<u64> {
+            self.update(cx, |client, _, cx| {
+                client.tabs[client.active_tab?]
+                    .viewer
+                    .as_ref()?
+                    .read(cx)
+                    .shot_app_revision()
+            })?
+            .context("Missing app revision")
+        };
+        let before = current(cx)?;
+        replace(cx, &rejecting)?;
+        self.wait_editor(cx, "new input validation", |v, cx| {
+            v.shot_app_revision() == Some(before + 1) && v.shot_working_source(cx) == rejecting
+        })
+        .await?;
+        self.click(cx, "yumark-app-editor-outline")?;
+        self.key(cx, "ctrl-a")?;
+        self.paste_editor(cx, "序章\n")?;
+        let outline = self
+            .update(cx, |client, _, cx| {
+                client.tabs[client.active_tab?]
+                    .viewer
+                    .as_ref()?
+                    .read(cx)
+                    .shot_app_editor("outline")
+            })?
+            .context("Missing outline")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            outline.update(cx, |e, cx| {
+                e.replace_and_mark_text_in_range(None, "ほんぶん", Some(4..4), window, cx)
+            });
+        })?;
+        smol::Timer::after(std::time::Duration::from_millis(380)).await;
+        ensure!(current(cx)? == before + 1, "Sent an incomplete IME edit");
+        cx.update_window(self.handle, |_, window, cx| {
+            outline.update(cx, |e, cx| {
+                e.replace_text_in_range(None, "本文", window, cx)
+            });
+        })?;
+        self.wait_editor(cx, "one commit for the complete outline", |v, cx| {
+            v.shot_app_revision() == Some(before + 2)
+                && v.shot_app_text("outline") == Some("序章\n本文")
+                && v.shot_app_text("status") == Some("目次を編集")
+                && v.shot_working_source(cx) == rejecting
+        })
+        .await?;
+        self.capture(cx, "yumark-app-edited.png")?;
+        self.key(cx, "ctrl-a")?;
+        self.paste_editor(cx, "保留")?;
+        self.wait_editor(cx, "invalid input stays local", |v, cx| {
+            v.shot_app_error()
+                .is_some_and(|e| e.contains("章題を再確認"))
+                && v.shot_app_revision() == Some(before + 2)
+                && outline.read(cx).value().as_ref() == "保留"
+                && v.shot_app_text("outline") == Some("序章\n本文")
+        })
+        .await?;
+        self.capture(cx, "yumark-app-draft.png")?;
+        self.click(cx, "discard-yumark-app-edit")?;
+        self.wait_editor(cx, "discard restores the accepted input", |v, cx| {
+            v.shot_app_error().is_none()
+                && v.shot_app_revision() == Some(before + 2)
+                && outline.read(cx).value().as_ref() == "序章\n本文"
+        })
+        .await?;
+        replace(cx, &fixed)?;
+        self.wait_editor(cx, "return to original handler", |v, cx| {
+            v.shot_app_revision() == Some(before + 3) && v.shot_working_source(cx) == fixed
         })
         .await?;
         self.click(cx, "toggle-yumark-app")?;

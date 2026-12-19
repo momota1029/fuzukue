@@ -21,6 +21,8 @@ def prepare(root, fixtures):
     os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
     (root / "glasswing.pdf").write_bytes((fixtures / "paper/glasswing.pdf").read_bytes())
     (root / "atlas.pdf").write_bytes((root / "observations.pdf").read_bytes())
+    if book := os.environ.get("FUZUKUE_SHOT_YUMARK_APP"):
+        (root / "book.yu").write_bytes(Path(book).read_bytes())
     (root / "changes.rs").write_text("fn original() {}\n")
     (root / "reading.md").write_bytes((fixtures.parent / "shots/fixtures/rich-document-reader.md").read_bytes())
     (root / "structure.md").write_text("sections:\n  - key: light\n    title: Starlight\n    cards: [sun]\n")
@@ -109,6 +111,89 @@ def active(state, kind):
     return next(t["tab"] for t in state["tabs"] if t["active"] and t["kind"] == kind)
 
 
+def shared_app(tab, call, check):
+    """Use one active post, one document handle and the user's live app."""
+    def walk(nodes):
+        for node in nodes:
+            yield node
+            yield from walk(node.get("children", []))
+
+    def view(outline, status):
+        receipt = call("yumark_app_view", tab=tab)
+        assert receipt["status"] == "applied"
+        app = receipt["app"]
+        assert isinstance(app["session"], str) and app["session"]
+        assert type(app["revision"]) is int
+        controls = {n["id"]: n for n in walk(app["screen"]) if "id" in n}
+        assert controls["outline"]["value"] == outline
+        assert controls["status"]["value"] == status
+        assert controls["add"]["title"] == "章を追加"
+        assert "args" not in controls["add"] and "action" not in controls["status"]
+        assert controls["outline"]["action"] == "edit_outline"
+        return app
+
+    def invoke(app, key, name, **arguments):
+        return dict(tab=tab, session=app["session"], revision=app["revision"],
+                    name=name, arguments=arguments, request_id=key)
+
+    def apply(app, request):
+        receipt = call("yumark_app_call", **request)
+        assert receipt["status"] == "applied"
+        updated = receipt["app"]
+        assert set(updated) == {"session", "revision"}
+        assert updated["session"] == app["session"] and updated["revision"] > app["revision"]
+        return receipt
+
+    check("yumark-app-open")
+    call("yumark_app_view", tab=tab, expect_error=True)
+    check("yumark-app-share")
+    first = view("", "待機")
+    tools = {tool["name"]: tool["inputSchema"] for tool in first["tools"]}
+    assert set(tools) == {"add_chapter", "undo_chapter", "edit_outline"}
+    assert tools["edit_outline"]["properties"]["text"]["type"] == "string"
+    assert tools["add_chapter"]["properties"]["title"]["type"] == "string"
+    assert tools["undo_chapter"]["properties"]["count"]["type"] == "integer"
+    assert "app" not in call("ui_state")
+
+    request = invoke(first, "chapter-one", "add_chapter", title="第1章")
+    added = apply(first, request)
+    # An identical replay must not execute again. Neither a conflicting reuse
+    # of the id nor a fresh request for the stale revision may add a chapter.
+    assert call("yumark_app_call", **request) == added
+    conflict = invoke(added["app"], "chapter-one", "add_chapter", title="Conflict")
+    call("yumark_app_call", **conflict, expect_error=True)
+    call("yumark_app_call", **dict(request, request_id="stale"), expect_error=True)
+    after = view("第1章", "追加　第1章")
+    assert after["session"] == first["session"]
+    assert after["revision"] == added["app"]["revision"]
+
+    check("yumark-app-click")
+    both = view("第1章\n第2章", "追加　第2章")
+    assert both["session"] == first["session"] and both["revision"] > after["revision"]
+    # Undo is published by the app but has no button in the book example.
+    undo = invoke(both, "undo-two", "undo_chapter", count=2, confirm=True)
+    undone = apply(both, undo)
+    last = view("第1章", "取り消し　第2章")
+    assert last["revision"] == undone["app"]["revision"]
+    check("yumark-app-revoke")
+    call("yumark_app_view", tab=tab, expect_error=True)
+    blocked = invoke(last, "revoked", "add_chapter", title="Not shared")
+    call("yumark_app_call", **blocked, expect_error=True)
+    check("yumark-app-private")
+    check("yumark-app-share")
+    fresh = view("第1章", "取り消し　第2章")
+    assert fresh["revision"] == last["revision"] and fresh["session"] != last["session"]
+    call("yumark_app_call", **dict(blocked, request_id="old-session"), expect_error=True)
+    edited = apply(fresh, invoke(fresh, "edit", "edit_outline", text="序論\n結論"))
+    current = view("序論\n結論", "目次を編集")
+    assert current["revision"] == edited["app"]["revision"]
+    check("yumark-app-ime")
+    call("yumark_app_view", tab=tab, expect_error=True)
+    call("yumark_app_call", **invoke(current, "pending", "add_chapter", title="Busy"), expect_error=True)
+    check("yumark-app-commit")
+    assert view("序論\n本文", "目次を編集")["revision"] == current["revision"] + 1
+
+
 def run(scene, root, call):
     control = root.parent
     serial = 0
@@ -173,6 +258,11 @@ def run(scene, root, call):
                    "editor_replace_all": dict(query="main", text="fixture")}
         act(scene, tab=doc, **options.get(scene, {}))
         raise AssertionError("An approval-gated command completed")
+    elif scene == "yumark_app":
+        book = root / "book.yu"
+        original = book.read_bytes()
+        shared_app(document("book.yu"), call, check)
+        assert book.read_bytes() == original
     elif scene == "window":
         for name in ["github_issues", "github_report_dialog", "switch_work", "connection_dialog",
                      "file_picker", "folder_picker", "file_create_dialog", "path_picker", "folder_add_dialog"]:

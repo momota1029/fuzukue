@@ -260,6 +260,24 @@ scripts/shot.sh --fuzukue-client-editor /tmp/yumark-app
 取り消しを確認します。空の目次での取り消し失敗、アプリを開き直したときの状態の初期化、
 下書きの維持、ディスク上の見本が変化しないことも検査します。
 
+`yumark-app-edited.png` は変換中の入力を送らず、確定後に本文と Inbox を更新した画面です。
+`yumark-app-draft.png` はアプリに拒否された入力を下書きとして保持した状態です。
+
+同じ見本で、ローカルのテスト用受付と実際の MCP 通信を使えます。外部の AI には接続しません。
+
+```sh
+FUZUKUE_SHOT_MCP=1 FUZUKUE_HARNESS_LANG=ja \
+FUZUKUE_YUMARK_APP="$YULANG/target/debug/yumark-app" \
+FUZUKUE_SHOT_YUMARK_APP="$YULANG/apps/yumark-app/examples/book.yu" \
+scripts/shot.sh --fuzukue-client-folder-actions /tmp/yumark-app-mcp
+```
+
+`mcp-yumark-app-private.png` と `mcp-yumark-app-shared.png` で共有前と受付経由での追加後を比較します。
+続いて画面のボタンで追加し、受付で取り消す動作を `mcp-yumark-app-button.png` と
+`mcp-yumark-app-undo.png` で確認します。共有停止後は `mcp-yumark-app-unshared.png`、
+再共有し目次を直接編集した画面は `mcp-yumark-app-edited.png` に残ります。
+再送、古い版、共有し直す前のセッション、IME 変換中の読み書きも検査します。
+
 ## Yumark の原稿と組版結果を並べる
 
 [Yumark の実行環境](yumark.md)を準備し、`YULANG` に Yulang のチェックアウトの絶対パスを指定します。原稿の標準ライブラリと同じ版の Linux 用エンジンが必要です。例えば `std::mark` と `std::yumark` の名前が異なる版では、エンジンの配布時点に合わせたサンプルを使います。次の検証は明示的に実行したときだけ、公開サンプルの直下にある通常の `.yu` ファイルを一時フォルダーにコピーして使います。

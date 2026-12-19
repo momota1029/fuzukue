@@ -159,7 +159,7 @@
 | title_bar.rs | MenuGroup | View | — | menu_view |
 | title_bar.rs | MenuGroup | Developer | — | menu_developer |
 
-## 画面のイベント登録 518 箇所
+## 画面のイベント登録 523 箇所
 
 | ソース | 関数 | イベント | 近傍の処理 | 表示・識別子候補 | 関連操作・未対応候補 |
 |---|---|---|---|---|---|
@@ -548,12 +548,13 @@
 | [rich_document/tex.rs:909](../crates/fuzukue/src/client/rich_document/tex.rs#L909) | tex_preview | on_click | — | — | tex_edit / tex_math（問い・コメントは手動） |
 | [rich_document/tex.rs:926](../crates/fuzukue/src/client/rich_document/tex.rs#L926) | tex_preview | on_mouse_down | locale | — | tex_edit / tex_math（問い・コメントは手動） |
 | [rich_document/tex.rs:934](../crates/fuzukue/src/client/rich_document/tex.rs#L934) | tex_preview | on_click | comment_selection | コメント | tex_edit / tex_math（問い・コメントは手動） |
-| [rich_document/workspace.rs:780](../crates/fuzukue/src/client/rich_document/workspace.rs#L780) | workspace_toolbar | on_click | switch_source | toggle-document-source | editor_source / editor_preview |
-| [rich_document/workspace.rs:826](../crates/fuzukue/src/client/rich_document/workspace.rs#L826) | workspace_toolbar | on_click | toggle_yumark | Yumark プレビュー | yumark_toggle |
-| [rich_document/workspace.rs:839](../crates/fuzukue/src/client/rich_document/workspace.rs#L839) | workspace_toolbar | on_click | fuzukue-client-reference | 資料 | document_reference_toggle / tex_output_pdf |
-| [rich_document/workspace.rs:866](../crates/fuzukue/src/client/rich_document/workspace.rs#L866) | workspace_toolbar | on_click | — | — | document_reference_toggle / tex_output_pdf |
-| [rich_document/workspace.rs:916](../crates/fuzukue/src/client/rich_document/workspace.rs#L916) | workspace_toolbar | on_click | save_source | — | editor_save |
-| [rich_document/workspace.rs:1057](../crates/fuzukue/src/client/rich_document/workspace.rs#L1057) | reference_pane | on_click | pick_reference | 資料を選ぶ… | document_reference_pick |
+| [rich_document/workspace.rs:782](../crates/fuzukue/src/client/rich_document/workspace.rs#L782) | workspace_toolbar | on_click | switch_source | toggle-document-source | editor_source / editor_preview |
+| [rich_document/workspace.rs:828](../crates/fuzukue/src/client/rich_document/workspace.rs#L828) | workspace_toolbar | on_click | toggle_yumark | Yumark プレビュー | yumark_toggle |
+| [rich_document/workspace.rs:838](../crates/fuzukue/src/client/rich_document/workspace.rs#L838) | workspace_toolbar | on_click | toggle_yumark_app | アプリ | document_reference_toggle / tex_output_pdf |
+| [rich_document/workspace.rs:852](../crates/fuzukue/src/client/rich_document/workspace.rs#L852) | workspace_toolbar | on_click | fuzukue-client-reference | 資料 | document_reference_toggle / tex_output_pdf |
+| [rich_document/workspace.rs:879](../crates/fuzukue/src/client/rich_document/workspace.rs#L879) | workspace_toolbar | on_click | — | — | document_reference_toggle / tex_output_pdf |
+| [rich_document/workspace.rs:929](../crates/fuzukue/src/client/rich_document/workspace.rs#L929) | workspace_toolbar | on_click | save_source | — | editor_save |
+| [rich_document/workspace.rs:1071](../crates/fuzukue/src/client/rich_document/workspace.rs#L1071) | reference_pane | on_click | pick_reference | 資料を選ぶ… | document_reference_pick |
 | [rich_document/yumark/paper.rs:133](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L133) | sheet | on_prepaint | — | — | 内部（紙面の位置計測） |
 | [rich_document/yumark/paper.rs:134](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L134) | sheet | on_mouse_down | press_paper | — | 手動（紙面の選択・編集） |
 | [rich_document/yumark/placement.rs:335](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L335) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
@@ -563,23 +564,27 @@
 | [rich_document/yumark.rs:280](../crates/fuzukue/src/client/rich_document/yumark.rs#L280) | pane | on_click | editor-yumark-export | LaTeX として手元に保存… | 本人 |
 | [rich_document/yumark.rs:291](../crates/fuzukue/src/client/rich_document/yumark.rs#L291) | pane | on_click | yumark_mut | yumark-zoom | yumark_zoom |
 | [rich_document/yumark.rs:308](../crates/fuzukue/src/client/rich_document/yumark.rs#L308) | pane | on_click | turn_yumark | — | yumark_page |
-| [rich_document.rs:526](../crates/fuzukue/src/client/rich_document.rs#L526) | markdown | on_link_click | — | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:706](../crates/fuzukue/src/client/rich_document.rs#L706) | element | on_click | open_origin | 元の文書 | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:720](../crates/fuzukue/src/client/rich_document.rs#L720) | element | on_click | edit_block | ブロックを編集 | markdown_edit |
-| [rich_document.rs:743](../crates/fuzukue/src/client/rich_document.rs#L743) | element | on_click | tab-{tab_id} | tab-{tab_id} | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:881](../crates/fuzukue/src/client/rich_document.rs#L881) | materials_toolbar | on_click | editor-materials | 折りたたむ | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:891](../crates/fuzukue/src/client/rich_document.rs#L891) | materials_toolbar | on_click | materials-swap | 左右を入れ替え | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:967](../crates/fuzukue/src/client/rich_document.rs#L967) | content | on_key_down | scroll_body_line | rich-body | preview_scroll_up / preview_scroll_down |
-| [rich_document.rs:970](../crates/fuzukue/src/client/rich_document.rs#L970) | content | on_mouse_up | reader_prepare_comment | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1088](../crates/fuzukue/src/client/rich_document.rs#L1088) | render | on_click | back | 参照箇所に戻る | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1103](../crates/fuzukue/src/client/rich_document.rs#L1103) | render | on_click | close_origin | close-original | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1116](../crates/fuzukue/src/client/rich_document.rs#L1116) | render | on_key_down | scroll_body_line | — | preview_scroll_up / preview_scroll_down |
-| [rich_document.rs:1136](../crates/fuzukue/src/client/rich_document.rs#L1136) | render | on_children_prepainted | — | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1266](../crates/fuzukue/src/client/rich_document.rs#L1266) | render | on_click | save_edit | save-rich-block | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1273](../crates/fuzukue/src/client/rich_document.rs#L1273) | render | on_click | apply_latest_if_clean | キャンセル | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1323](../crates/fuzukue/src/client/rich_document.rs#L1323) | render | on_mouse_move | drag_node | rich-document | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1328](../crates/fuzukue/src/client/rich_document.rs#L1328) | render | on_mouse_up | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
-| [rich_document.rs:1332](../crates/fuzukue/src/client/rich_document.rs#L1332) | render | on_mouse_up_out | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document/yumark_app/view.rs:138](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L138) | node | on_click | app_mut | yumark-app-button-{key} | 未照合 |
+| [rich_document/yumark_app/view.rs:228](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L228) | pane | on_click | app_mut | — | 未照合 |
+| [rich_document/yumark_app/view.rs:254](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L254) | pane | on_click | retry-yumark-app-edit | 再試行 | 未照合 |
+| [rich_document/yumark_app/view.rs:269](../crates/fuzukue/src/client/rich_document/yumark_app/view.rs#L269) | pane | on_click | discard-yumark-app-edit | 下書きを破棄 | 本人 |
+| [rich_document.rs:527](../crates/fuzukue/src/client/rich_document.rs#L527) | markdown | on_link_click | — | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:707](../crates/fuzukue/src/client/rich_document.rs#L707) | element | on_click | open_origin | 元の文書 | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:721](../crates/fuzukue/src/client/rich_document.rs#L721) | element | on_click | edit_block | ブロックを編集 | markdown_edit |
+| [rich_document.rs:744](../crates/fuzukue/src/client/rich_document.rs#L744) | element | on_click | tab-{tab_id} | tab-{tab_id} | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:882](../crates/fuzukue/src/client/rich_document.rs#L882) | materials_toolbar | on_click | editor-materials | 折りたたむ | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:892](../crates/fuzukue/src/client/rich_document.rs#L892) | materials_toolbar | on_click | materials-swap | 左右を入れ替え | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:968](../crates/fuzukue/src/client/rich_document.rs#L968) | content | on_key_down | scroll_body_line | rich-body | preview_scroll_up / preview_scroll_down |
+| [rich_document.rs:971](../crates/fuzukue/src/client/rich_document.rs#L971) | content | on_mouse_up | reader_prepare_comment | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1089](../crates/fuzukue/src/client/rich_document.rs#L1089) | render | on_click | back | 参照箇所に戻る | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1104](../crates/fuzukue/src/client/rich_document.rs#L1104) | render | on_click | close_origin | close-original | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1117](../crates/fuzukue/src/client/rich_document.rs#L1117) | render | on_key_down | scroll_body_line | — | preview_scroll_up / preview_scroll_down |
+| [rich_document.rs:1137](../crates/fuzukue/src/client/rich_document.rs#L1137) | render | on_children_prepainted | — | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1270](../crates/fuzukue/src/client/rich_document.rs#L1270) | render | on_click | save_edit | save-rich-block | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1277](../crates/fuzukue/src/client/rich_document.rs#L1277) | render | on_click | apply_latest_if_clean | キャンセル | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1327](../crates/fuzukue/src/client/rich_document.rs#L1327) | render | on_mouse_move | drag_node | rich-document | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1332](../crates/fuzukue/src/client/rich_document.rs#L1332) | render | on_mouse_up | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
+| [rich_document.rs:1336](../crates/fuzukue/src/client/rich_document.rs#L1336) | render | on_mouse_up_out | finish_drag | — | 手動（原稿の図・資料・表示・編集確定） |
 | [right_area.rs:196](../crates/fuzukue/src/client/right_area.rs#L196) | context_panel | on_click | request_compaction | コンパクトにする | references_open（設定・履歴圧縮は本人） |
 | [right_area.rs:332](../crates/fuzukue/src/client/right_area.rs#L332) | chat_status_row | on_click | toggle_right_area | work-toggle | references_open（設定・履歴圧縮は本人） |
 | [right_area.rs:343](../crates/fuzukue/src/client/right_area.rs#L343) | chat_status_row | on_open_change | chat-settings | チャット設定 | references_open（設定・履歴圧縮は本人） |
@@ -815,7 +820,7 @@
 | ResearchAction | Save | question_id, expected_revision, content | research_create / research_edit / research_archive |
 | ResearchAction | Post | question_id, expected_revision, client_request_id, text, attachment_ids | 本人 |
 
-## クライアントで参照した翻訳キー 1334 件
+## クライアントで参照した翻訳キー 1349 件
 
 日本語と英語の静的キーを照合。表示専用の文言や警告も含む。複数行の文言は先頭行のみ。
 
@@ -1157,6 +1162,21 @@
 | dev-status-verify | ビルド ID と SHA-256 を照合中… | Verifying build IDs and SHA-256… |
 | dev-sync-unavailable | 取得元なし | Sync unavailable |
 | dev-title | 開発版 | Developer |
+| editor-app | アプリ | App |
+| editor-app-discard | 下書きを破棄 | Discard draft |
+| editor-app-draft | 未反映の下書き | Unsynced draft |
+| editor-app-failed | ソースを確認してください | Check the source |
+| editor-app-loading | 更新中… | Updating… |
+| editor-app-previous | 前の版を実行中 | Running the last working version |
+| editor-app-retry | 再試行 | Retry |
+| editor-app-running | 実行中 | Running |
+| editor-app-share | Toryo と共有 | Share with Toryo |
+| editor-app-share-hint | 画面とエディタの確定内容を共有し、登録した操作を許可 | Share this screen and committed editor text and allow registered actions |
+| editor-app-shared | Toryo に共有中 | Sharing with Toryo |
+| editor-app-start | 編集中のソースをローカルで実行 | Run the current draft locally |
+| editor-app-stop | アプリを終了してメモリ上の状態を破棄 | Stop the app and discard its in-memory state |
+| editor-app-stopped | 接続が切れました。アプリを開き直してください。 | Disconnected. Reopen the app to restart. |
+| editor-app-unshare-hint | 共有を停止 | Stop sharing |
 | editor-back-to-reference | 参照箇所に戻る | Back to reference |
 | editor-block | ブロック | Block |
 | editor-block-title | ブロック #{ $id } を編集中 | Editing block #{ $id } |

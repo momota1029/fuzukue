@@ -1,6 +1,7 @@
 //! The document chooses the layout. Only the host owns native editor state.
 use super::*;
 use fuzukue_i18n::Locale;
+use gpui_kit::base::input::RopeExt as _;
 use gpui_kit::{
     component::{h_flex, input::Editor},
     relative, AnyElement,
@@ -20,9 +21,15 @@ impl Panel {
                 Node::Row { children, .. } | Node::Column { children, .. } => {
                     nodes.extend(children)
                 }
-                Node::Editor { id, value } => {
+                Node::Editor { id, value, action } => {
+                    let draft = self.draft.as_ref().filter(|d| d.id == *id);
+                    // Never transfer a pending local edit to a different action
+                    // even if the next screen has reused the same control ID.
+                    if draft.is_some_and(|d| action.as_ref() != Some(&d.action)) {
+                        previous.remove(id);
+                    }
                     let input = if let Some(input) = previous.remove(id) {
-                        if input.read(cx).text() != value.as_str() {
+                        if draft.is_none() && input.read(cx).text() != value.as_str() {
                             input.update(cx, |input, cx| {
                                 let range = input.selected_range();
                                 let reversed = input.is_selection_reversed();
@@ -34,12 +41,26 @@ impl Panel {
                         }
                         input
                     } else {
-                        cx.new(|cx| {
+                        let input = cx.new(|cx| {
                             EditorState::new(window, cx)
                                 .soft_wrap(true)
                                 .line_number(false)
                                 .default_value(value.clone())
-                        })
+                        });
+                        let key = id.clone();
+                        cx.subscribe_in(
+                            &input,
+                            window,
+                            move |this, input, event: &InputEvent, window, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    if let Some(panel) = this.app_mut() {
+                                        panel.change(&key, input.clone(), window, cx);
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
+                        input
                     };
                     self.editors.insert(id.clone(), input);
                 }
@@ -81,8 +102,8 @@ impl Panel {
                 .font_semibold()
                 .child(text.clone())
                 .into_any_element(),
-            Node::Editor { id, value } => {
-                let lines = value.lines().take(10).count().max(1);
+            Node::Editor { id, action, .. } => {
+                let lines = self.editors[id].read(cx).text().lines_len().clamp(1, 10);
                 let height = crate::fonts::theme_size(cx) * (1.6 * lines as f32) + px(20.);
                 div()
                     .id(format!("yumark-app-editor-{id}"))
@@ -96,7 +117,7 @@ impl Panel {
                     .child(crate::fonts::prose_editor(
                         Editor::new(&self.editors[id])
                             .aria_label(id.clone())
-                            .readonly(true)
+                            .readonly(action.is_none() || !self.editable(id))
                             .bordered(false)
                             .line_height(relative(1.6))
                             .size_full(),
@@ -114,7 +135,10 @@ impl Panel {
                     .tooltip(action.clone())
                     .disabled(self.busy())
                     .child(title.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if window.has_marked_text(cx) {
+                            return;
+                        }
                         if let Some(app) = this.app_mut() {
                             app.click(revision, key.clone());
                             cx.notify();
@@ -127,8 +151,12 @@ impl Panel {
 
     pub(in super::super) fn pane(&self, locale: Locale, cx: &Context<Viewer>) -> impl IntoElement {
         let theme = cx.theme();
+        let shared = self.sharing.is_some();
+        let failed = self.draft.as_ref().filter(|d| d.failed || !self.bound(d));
         let status = if self.disconnected.is_some() {
             "editor-app-stopped"
+        } else if failed.is_some() {
+            "editor-app-draft"
         } else if self.busy() {
             "editor-app-loading"
         } else if self.source_error.is_none() {
@@ -181,8 +209,71 @@ impl Panel {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!("v{}", frame.revision))
-                    })),
+                    }))
+                    .child(
+                        touch_button("share-yumark-app")
+                            .ghost()
+                            .selected(shared)
+                            .disabled(!shared && (self.busy() || self.frame.is_none()))
+                            .tooltip(locale.text(if shared {
+                                "editor-app-unshare-hint"
+                            } else {
+                                "editor-app-share-hint"
+                            }))
+                            .child(locale.text(if shared {
+                                "editor-app-shared"
+                            } else {
+                                "editor-app-share"
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(panel) = this.app_mut() {
+                                    panel.toggle_share();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
             )
+            .children(failed.map(|d| {
+                let bound = self.bound(d);
+                div()
+                    .flex()
+                    .flex_col()
+                    .p_2()
+                    .gap_1()
+                    .when(!bound, |v| {
+                        v.child(div().h(px(84.)).child(Editor::new(&d.input).readonly(true)))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .when(bound, |v| {
+                                v.child(
+                                    touch_button("retry-yumark-app-edit")
+                                        .ghost()
+                                        .child(locale.text("editor-app-retry"))
+                                        .on_click(cx.listener(|v, _, window, cx| {
+                                            if let Some(panel) = v.app_mut() {
+                                                if let Some(d) = &mut panel.draft {
+                                                    d.failed = false;
+                                                    panel.schedule_edit(window, cx);
+                                                    cx.notify();
+                                                }
+                                            }
+                                        })),
+                                )
+                            })
+                            .child(
+                                touch_button("discard-yumark-app-edit")
+                                    .ghost()
+                                    .child(locale.text("editor-app-discard"))
+                                    .on_click(cx.listener(|v, _, window, cx| {
+                                        if let Some(panel) = v.app_mut() {
+                                            panel.discard(window, cx);
+                                        }
+                                    })),
+                            ),
+                    )
+            }))
             .children(diagnostic.map(|detail| {
                 div()
                     .id("yumark-app-diagnostic")

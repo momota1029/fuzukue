@@ -174,8 +174,8 @@ async fn handle(
                     "content":[{"type":"text","text":text}],"isError":failed
                 }})).into_response();
             }
-            let result = if matches!(name, "ui_catalog" | "ui_state" | "ui_action" | "open_file")
-                || (name == "open_paper" && post.is_some()) {
+            let live_ui = matches!(name, "ui_state" | "ui_action" | "open_file" | "yumark_app_view" | "yumark_app_call");
+            let result = if live_ui || name == "ui_catalog" || (name == "open_paper" && post.is_some()) {
                 server.ui_tool(turn.as_ref(), post, name, args).await
             } else if name == "open_paper" {
                 server.open_paper(turn.as_ref(), args).await
@@ -216,7 +216,7 @@ async fn handle(
                 jobs::tools::call(&server, &thread, name, args, completion.as_ref())
             };
             let (failed, message) = match result {
-                Ok(result) if matches!(name, "open_file" | "open_paper" | "ui_state" | "ui_action") => (
+                Ok(result) if live_ui || name == "open_paper" => (
                     !matches!(result["status"].as_str(), Some("queued" | "applied" | "confirmation")),
                     result.to_string(),
                 ),

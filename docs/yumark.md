@@ -98,7 +98,8 @@ $env:FUZUKUE_YUMARK_APP = (Resolve-Path .\target\debug\yumark-app.exe).Path
 1. Yulang の `apps/yumark-app/examples/book.yu` を作業フォルダーにコピーして開きます。
    実行ファイルの絶対パスを設定すると［アプリ］が表示されます。押すとこのタブ用のプロセスが起動します。
 2. 右の［章を追加］を押すと、目次に「第1章」が入り、Inbox に通知が届きます。
-   右側のエディターでは文字を選択、コピーできます。アプリに送る操作はボタンで実行します。
+   目次を「序章」「本文」の 2 行に書き換えると、Inbox に「目次を編集」と出ます。
+   目次は `\editor("outline", toc, "edit_outline")`、表示専用の Inbox は `\editor("status", model.note)` です。
 3. 左で `outline::append ch.title` を `outline::append: "改訂 " + ch.title` に変更します。
    末尾の `[章を追加]` を `[新規章]` に変え、その直後に空行を挟んで次の行を追加します。
 
@@ -116,7 +117,24 @@ $env:FUZUKUE_YUMARK_APP = (Resolve-Path .\target\debug\yumark-app.exe).Path
 信頼できないコードの隔離機能はありません。
 ［アプリ］を閉じる、組版プレビューに切り替える、ファイル名を変更する、
 タブを閉じるとプロセスとメモリ上の状態を破棄します。
-別に起動した MCP サーバーとは状態を共有しません。
+
+目次は IME の変換が確定し、入力が 200 ms 途切れると全文をアプリに送ります。
+同時に編集できる入力欄は一つです。操作が拒否されると、元の画面と入力中の下書きが残ります。
+入力を直すか、［再試行］または［下書きを破棄］を選びます。下書きがある間は
+ボタン、ソースの再読込、受付からの読み書きを保留します。アプリの状態や下書きはファイルに保存されません。
+
+### 開いたアプリを Toryo と共有する
+
+共有は起動時にはオフです。［Toryo と共有］を押すと、エディターに反映された値を含む画面と
+公開操作の説明が受付から読めるようになり、登録された操作をこのタブのアプリで実行できます。
+共有中にソースを変更すると、次の正常な版の画面と登録済み操作も対象になります。
+画面に表示したくない情報があるときは、先に［Toryo に共有中］を押して共有を停止します。
+
+例えば、受付に「book.yu のアプリの目次を読んで、末尾に『付録』を追加」と伝えます。
+同じ投稿で `open_file` が選択したタブに限り、[画面の取得と操作](mcp-actions.md#yumark-アプリ)ができます。
+ほかの人や操作が先に目次を変えた場合は、最新の画面を読み直します。
+共有を停止すると新たな読み取りと操作を拒否します。実行中の操作は完了することがあります。
+別に起動した `yumark-app serve` は独立した状態を持ちます。
 
 [アプリの Linux 画面検証](headless.md#yumark-アプリを操作する)
 
@@ -128,6 +146,12 @@ Open a trusted copy of `apps/yumark-app/examples/book.yu` and select **App**.
 The client sends the unsaved source to a local `yumark-app desk` process for this tab.
 Source edits keep the last working view and the in-memory state. Closing the app or
 switching to typeset preview ends that session.
+
+Edit the outline directly. After IME composition ends and typing pauses for 200 ms, the app
+receives the complete text. A rejected edit stays local until corrected, retried or discarded.
+**Share with Toryo** allows the desk to read the rendered screen including accepted editor
+values and invoke registered tools on this tab. Sharing starts off. Select **Sharing with Toryo**
+to stop sharing. A call already in progress may still complete.
 
 Use the `dist` directory from a trusted Yulang / Yumark extension build for the **desktop client’s** platform. A VSIX contains it under `extension/dist`. Set `FUZUKUE_YUMARK_CANVAS` to the absolute executable path or add the directory to `PATH`. Keep the matching `fonts` directory next to the executable or set `YUMARK_FONTS` to its absolute path. For example, with `YUMARK_DIST` set to the extracted directory, launch the client from the same shell after running the appropriate command.
 

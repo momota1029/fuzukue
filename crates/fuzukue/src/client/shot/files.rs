@@ -199,6 +199,13 @@ impl Runner {
         if let Ok(name) = std::env::var("FUZUKUE_SHOT_MCP_PROMPT") {
             return self.inspect_prompt(cx, &name).await;
         }
+        if std::env::var_os("FUZUKUE_SHOT_YUMARK_APP").is_some() {
+            let trace = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
+                .with_file_name("ui-actions.log");
+            self.audit_desktop(cx, &source, &trace).await?;
+            eprintln!("Live app receipts\n{}", std::fs::read_to_string(trace)?);
+            return Ok(());
+        }
         for text in ["Mention observations.pdf", "Fixture live UI"] {
             self.update(cx, |v, w, cx| {
                 let input = &v.drafts[v.selected.as_ref().unwrap()].input;

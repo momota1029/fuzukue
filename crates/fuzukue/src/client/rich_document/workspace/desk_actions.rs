@@ -115,6 +115,13 @@ impl Viewer {
     ) -> Status {
         use Action::*;
         use Status::*;
+        // Editing the source would run arbitrary new code on the next hot
+        // reload, bypassing the app's explicitly shared operations.
+        if matches!(action, Replace | ReplaceAll | Undo | Redo)
+            && self.workspace.as_ref().is_some_and(|w| w.yumark_app.is_some())
+        {
+            return Unavailable;
+        }
         if self.saving()
             || self.rename_pending
             || !self.desk_ready()

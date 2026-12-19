@@ -50,7 +50,7 @@ def codex_fixture():
             "threadId": thread, "turn": {"id": turn, "status": status},
         })
 
-    def call_tool(thread, name, expect_error=False, **arguments):
+    def call_tool(thread, name, /, expect_error=False, **arguments):
         memory = memory_threads[thread]
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": name, "arguments": arguments}}
@@ -135,6 +135,7 @@ def codex_fixture():
                 "answer_worker", "cancel_job", "push", "retry_integration",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
                 "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git", "open_paper", "open_file", "ui_catalog", "ui_state", "ui_action",
+                "yumark_app_view", "yumark_app_call",
             }
             if os.name == "posix":
                 expected_tools.add("folder_grants")
@@ -290,7 +291,7 @@ def codex_fixture():
                 scene = original.split()[-1]
                 try:
                     desktop_mcp.run(scene, Path(sys.argv[2]),
-                                    lambda name, **args: call_tool(thread, name, **args))
+                                    lambda name, /, **args: call_tool(thread, name, **args))
                 except Exception as error:
                     import traceback
                     where = traceback.extract_tb(error.__traceback__)

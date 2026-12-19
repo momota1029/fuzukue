@@ -1,4 +1,6 @@
 //! Check effects which the public, redacted ui_state cannot expose.
+mod yumark_app;
+
 use super::*;
 use crate::reading::{
     supplements::{manual, Library},
@@ -66,10 +68,17 @@ impl Runner {
         let dir = trace.parent().unwrap();
         fs::write(dir.join("source-id"), thread_id)?;
         let mut failures = vec![];
-        for scene in [
-            "window", "search", "archive", "editor", "sync", "connect", "conflict", "papers",
-            "reading", "chat", "research", "plans",
-        ] {
+        let scenes: &[&str] = if std::env::var_os("FUZUKUE_SHOT_YUMARK_APP").is_some() {
+            self.resize_scenario(cx, 1600., 1120.).await?;
+            self.focus_editor_window(cx).await?;
+            &["yumark_app"]
+        } else {
+            &[
+                "window", "search", "archive", "editor", "sync", "connect", "conflict", "papers",
+                "reading", "chat", "research", "plans",
+            ]
+        };
+        for &scene in scenes {
             self.wait(cx, "source idle", |v| {
                 v.tabs_available()
                     && v.activating.is_none()
@@ -147,6 +156,7 @@ impl Runner {
 
     async fn inspect_mcp(&self, cx: &mut AsyncApp, name: &str, thread: &str) -> Result<()> {
         match name {
+            name if name.starts_with("yumark-app-") => self.inspect_yumark_app(cx, name).await?,
             "reader" => self.wait_editor(cx, name, |v, _| v.shot_reader_position().1 > px(100.)).await?,
             "reader-page" => self.wait_visible(cx, "pdf-page-image-0").await?,
             "preview_scroll_down" => self.wait_editor(cx, name, |v, _| v.shot_reader_position().0 < px(0.)).await?,

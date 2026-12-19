@@ -40,6 +40,7 @@ fn desktop_mcp() -> anyhow::Result<()> {
             .env("FUZUKUE_SHOT_MCP", "1")
             .env("FUZUKUE_SHOT_MCP_BINS", binaries.path())
             .env("FUZUKUE_HARNESS_LANG", "ja")
+            .env_remove("FUZUKUE_SHOT_YUMARK_APP")
             .env_remove("FUZUKUE_SHOT_MCP_AUDIT")
             .env_remove("FUZUKUE_SHOT_MCP_PROMPT")
             .stdout(log.try_clone()?)

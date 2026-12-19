@@ -108,7 +108,7 @@ case $1 in
 esac
 shift
 [[ $# -le 1 ]] || usage
-if [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_APP:-} ]]; then
+if [[ -n ${FUZUKUE_SHOT_YUMARK_APP:-} && ( $editor_fixture == true || ( $rename_fixture == true && ${FUZUKUE_SHOT_MCP:-} == 1 ) ) ]]; then
     FUZUKUE_SHOT_YUMARK_APP=$(realpath -e -- "$FUZUKUE_SHOT_YUMARK_APP")
     [[ -f $FUZUKUE_SHOT_YUMARK_APP ]] || { echo "Expected a Yumark app source file" >&2; exit 2; }
     [[ ${FUZUKUE_YUMARK_APP:-} == /* && -f $FUZUKUE_YUMARK_APP && -x $FUZUKUE_YUMARK_APP ]] || {
@@ -675,7 +675,7 @@ elif [[ -n $desk_path ]]; then
         done
     done
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_APP:-} ]]; then
-    for stage in initial added error recovered undo; do
+    for stage in initial added error recovered undo edited draft; do
         [[ -s $out/yumark-app-$stage.png ]] || { echo "Missing Yumark app capture $stage" >&2; exit 1; }
     done
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_ARTICLE:-} ]]; then

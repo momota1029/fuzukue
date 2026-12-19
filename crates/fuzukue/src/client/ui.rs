@@ -4,7 +4,7 @@ use crate::{
     work_pane::WorkSelection, Client, RightArea,
 };
 use fuzukue_server_protocol::{
-    ui::{Action, Args, Command, Kind, Policy, Receipt, Scope, Status, Tab, WindowState},
+    ui::{Action, AppSnapshot, Args, Command, Kind, Policy, Receipt, Scope, Status, Tab, WindowState},
     DocumentLocator, EditorTab, EditorTabTarget,
 };
 use gpui_kit::{component::WindowExt as _, Context, EntityId, Window};
@@ -25,6 +25,7 @@ pub(super) struct Session {
     opening: Option<EditorTab>,
     plan_key: Option<String>,
     review: Option<(u32, Action, u32)>,
+    app_call: Option<(u32, smol::channel::Receiver<Result<u64, ()>>)>,
 }
 
 impl Session {
@@ -134,7 +135,7 @@ impl Session {
         tabs
     }
 
-    /// None means an open has already been dispatched and only its result may be polled.
+    /// None means the action has already been dispatched and only its result may be polled.
     pub(super) fn receive(
         &mut self,
         client: &mut Client,
@@ -147,6 +148,7 @@ impl Session {
         cx: &mut Context<Client>,
     ) -> Option<Receipt> {
         let mut review_children = Vec::new();
+        let mut app = None;
         let status = match command {
             Command::State => Status::Applied,
             Command::Review { tab, action } => {
@@ -296,6 +298,68 @@ impl Session {
                 }
             }
             _ if Self::blocked(client, window, cx) => Status::Busy,
+            Command::AppView { tab } | Command::AppCall { tab, .. } => {
+                if client.local_tab_active() || client.main_menu_open || client.add_menu_open
+                    || client.sidebar_search.visible
+                {
+                    Status::Busy
+                } else if let Some(viewer) = client.active_tab.and_then(|i| client.tabs.get(i))
+                    .filter(|t| {
+                        self.handles.get(tab) == Some(&Target::Editor(t.opening.clone()))
+                            && self.edit.as_ref().is_some_and(|(id, locator, _)| {
+                                id == tab && t.document.as_ref().is_some_and(|d| &d.locator == locator)
+                            })
+                    })
+                    .and_then(|t| t.viewer.as_ref())
+                {
+                    let result = match command {
+                        Command::AppView { .. } => viewer.read(cx).desk_app_view(),
+                        Command::AppCall { session, revision, name, arguments, .. } => {
+                            if !dispatched {
+                                match viewer.update(cx, |v, cx| {
+                                    v.desk_app_call(session, *revision, name, arguments, cx)
+                                }) {
+                                    Ok(receiver) => {
+                                        self.app_call = Some((sequence, receiver));
+                                        return None;
+                                    }
+                                    Err(status) => Err(status),
+                                }
+                            } else if viewer.read(cx).desk_app_session() != Some(session.as_str()) {
+                                Err(Status::Stale)
+                            } else if let Some((_, receiver)) = self.app_call.as_ref()
+                                .filter(|(id, _)| *id == sequence)
+                            {
+                                match receiver.try_recv() {
+                                    Ok(Ok(revision)) => Ok(AppSnapshot {
+                                        session: session.clone(),
+                                        revision,
+                                        tools: vec![],
+                                        screen: vec![],
+                                    }),
+                                    Ok(Err(())) => Err(Status::Failed),
+                                    Err(smol::channel::TryRecvError::Closed) => Err(Status::Stale),
+                                    Err(_) if expired => Err(Status::Queued),
+                                    Err(_) => return None,
+                                }
+                            } else {
+                                Err(Status::Stale)
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    self.app_call = None;
+                    match result {
+                        Ok(snapshot) => {
+                            app = Some(snapshot);
+                            Status::Applied
+                        }
+                        Err(status) => status,
+                    }
+                } else {
+                    Status::Stale
+                }
+            }
             Command::Open {
                 document_id, paper, ..
             } => {
@@ -327,6 +391,7 @@ impl Session {
                             tabs: self.state(client, source, cx),
                             blocked: true,
                             review_children: vec![],
+                            app: None,
                         });
                     }
                     client.open_document_id(document_id.clone(), window, cx);
@@ -342,14 +407,22 @@ impl Session {
             Command::Run { action, args } => self.run(client, source, *action, args, window, cx),
         };
         cx.notify();
-        Some(Receipt {
+        let mut receipt = Receipt {
             sequence,
             status,
             window: Self::window(client),
             tabs: self.state(client, source, cx),
             blocked: Self::blocked(client, window, cx),
             review_children,
-        })
+            app,
+        };
+        if receipt.app.is_some() && serde_json::to_vec(&receipt)
+            .map_or(true, |bytes| bytes.len() >= 128 * 1024)
+        {
+            receipt.app = None;
+            receipt.status = Status::OutOfRange;
+        }
+        Some(receipt)
     }
 
     fn run(

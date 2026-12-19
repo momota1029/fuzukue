@@ -29,9 +29,11 @@ pub(super) fn binary() -> Option<PathBuf> {
 pub(super) struct Frame {
     pub revision: u64,
     pub screen: Vec<Node>,
+    #[serde(default)]
+    pub tools: Vec<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Node {
     Column {
@@ -54,14 +56,31 @@ pub(super) enum Node {
     Editor {
         id: String,
         value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
     },
 }
 
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
-    Reload { source: &'a str },
-    Click { revision: u64, id: &'a str },
+    Reload {
+        source: &'a str,
+    },
+    Click {
+        revision: u64,
+        id: &'a str,
+    },
+    Edit {
+        revision: u64,
+        id: &'a str,
+        value: &'a str,
+    },
+    Call {
+        revision: u64,
+        name: &'a str,
+        arguments: &'a serde_json::Map<String, serde_json::Value>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -125,10 +144,40 @@ impl Engine {
         self.request(Request::Click { revision, id }).await
     }
 
+    pub(super) async fn edit(
+        &mut self,
+        revision: u64,
+        id: &str,
+        value: &str,
+    ) -> Result<Result<Frame, String>> {
+        self.request(Request::Edit {
+            revision,
+            id,
+            value,
+        })
+        .await
+    }
+
+    pub(super) async fn call(
+        &mut self,
+        revision: u64,
+        name: &str,
+        arguments: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Result<Frame, String>> {
+        self.request(Request::Call {
+            revision,
+            name,
+            arguments,
+        })
+        .await
+    }
+
     async fn request(&mut self, request: Request<'_>) -> Result<Result<Frame, String>> {
         let text = match &request {
             Request::Reload { source } => source,
             Request::Click { id, .. } => id,
+            Request::Edit { value, .. } => value,
+            Request::Call { name, .. } => name,
         };
         // Check both the raw text and its escaped JSON representation. No
         // bytes have been sent on rejection, so the previous frame is usable.

@@ -114,7 +114,7 @@ impl Connection {
             negotiation::FILE_STREAM, negotiation::PDF_BATCH,
             negotiation::CREATE_FILE_PROTOCOL,
             negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS, negotiation::DESK_UI,
-            negotiation::DESK_REPLY_PREVIEW,
+            negotiation::DESK_REPLY_PREVIEW, negotiation::DESK_YUMARK_APP,
             negotiation::CHAT_FOLLOWUPS,
             negotiation::RESEARCH_DESK,
             negotiation::BREAK_CHAT,

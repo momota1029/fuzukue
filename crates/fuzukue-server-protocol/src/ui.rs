@@ -322,6 +322,16 @@ pub struct Args {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     State,
+    AppView {
+        tab: u32,
+    },
+    AppCall {
+        tab: u32,
+        session: String,
+        revision: u64,
+        name: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    },
     /// Validate the exact active editor and surface its originating chat for human review.
     Review {
         tab: u32,
@@ -408,4 +418,27 @@ pub struct Receipt {
     /// forward document identifiers to the desk model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_children: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppSnapshot>,
+}
+
+/// The app may include unsaved text in a live view. Calls acknowledge only
+/// the sharing session and its new revision, so retries never replay a view.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppSnapshot {
+    pub session: String,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screen: Vec<serde_json::Value>,
+}
+
+impl std::fmt::Debug for AppSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSnapshot")
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
 }
