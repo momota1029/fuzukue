@@ -1,31 +1,20 @@
 use super::*;
+use crate::shot::manuscripts::split_tex as sample;
 
 impl Runner {
     pub(super) async fn verify_split_tex(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
-        let folder = dir.join("原稿");
-        fs::create_dir_all(folder.join("章"))?;
-        let master = "\\documentclass{ltjsarticle}\n\\begin{document}\n\
-                      \\input{章/概要} % \\input{除外}\n\\end{document}\n";
-        let body = "観測地点の水温を記録した。\n\\input{未着}\n\\input{測定}\n\\input{付録}\n\
-                    平均を $x+1$ とする。\n";
-        let child = folder.join("章/測定.tex");
+        let folder = dir.join(sample::ROOT);
+        fs::create_dir_all(folder.join(sample::FOLDER))?;
+        let master = sample::MASTER;
+        let body = sample::BODY;
+        let child = folder.join(sample::CHILD);
         fs::write(&child, body)?;
         // A listed file that cannot be read as text must block fallback.
-        let unreadable = folder.join("付録.tex");
+        let unreadable = folder.join(sample::UNREADABLE);
         fs::write(&unreadable, [0xff])?;
         let unreadable_time = fs::metadata(&unreadable)?.modified()?;
         let mut untouched = Vec::new();
-        for (name, text) in [
-            ("main.tex", master),
-            (
-                "章/概要.tex",
-                "\\input% 観測記録\n{測定}\n\\input 共通.tex\n",
-            ),
-            ("共通.tex", "比較対象は $y=3$ である。\n"),
-            ("章/共通.tex", "別の章の資料。\n"),
-            ("章/付録.tex", "同名の別原稿。\n"),
-            ("除外.tex", "コメント内の指示。\n"),
-        ] {
+        for &(name, text) in sample::UNCHANGED {
             let path = folder.join(name);
             fs::write(&path, text)?;
             let time = fs::metadata(&path)?.modified()?;
@@ -40,7 +29,7 @@ impl Runner {
         self.click(cx, "open-files-main")?;
         for id in [
             "files-main-root-0",
-            "files-main-row-原稿",
+            sample::ROOT_ROW,
             "files-main-row-main.tex",
         ] {
             self.wait_visible(cx, id).await?;
@@ -68,24 +57,24 @@ impl Runner {
         ensure!(
             self.update(cx, |_, _, cx| {
                 let source = manuscript.read(cx).source();
-                source.contains("比較対象")
-                    && !source.contains("別の章")
-                    && !source.contains("同名の別原稿")
-                    && !source.contains("コメント内の指示")
+                source.contains(sample::EXPECTED)
+                    && !source.contains(sample::OTHER_CHAPTER)
+                    && !source.contains(sample::OTHER_MANUSCRIPT)
+                    && !source.contains(sample::COMMENT)
             })?,
             "Selected the wrong sibling"
         );
-        let start = self.wait_tex_fragment(cx, "観").await?;
+        let start = self.wait_tex_fragment(cx, sample::START).await?;
         cx.update_window(self.handle, |_, window, cx| {
             crate::shot::click_at(window, cx, start.center())
         })?;
         self.key(cx, "ctrl-home")?;
-        self.paste_editor(cx, "朝の")?;
+        self.paste_editor(cx, sample::PREFIX)?;
         self.wait_editor(cx, "insert at the start of the child", |v, cx| {
             v.has_unsaved_changes(cx)
                 && v.shot_working_source(cx) == master
                 && v.shot_manuscript()
-                    .is_some_and(|m| m.read(cx).source().contains("朝の観測"))
+                    .is_some_and(|m| m.read(cx).source().contains(sample::EDITED_START))
         })
         .await?;
         let bounds = self.wait_tex_fragment(cx, "$x+1$").await?;
@@ -114,7 +103,10 @@ impl Runner {
             !v.saving() && !v.has_unsaved_changes(cx) && v.shot_working_source(cx) == master
         })
         .await?;
-        ensure!(fs::read_to_string(&child)? == format!("朝の{}", body.replace("$x", "$2x")));
+        ensure!(
+            fs::read_to_string(&child)?
+                == format!("{}{}", sample::PREFIX, body.replace("$x", "$2x"))
+        );
         ensure!(
             fs::read(&unreadable)? == [0xff]
                 && fs::metadata(&unreadable)?.modified()? == unreadable_time

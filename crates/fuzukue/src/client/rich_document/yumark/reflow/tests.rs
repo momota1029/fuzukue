@@ -1,0 +1,137 @@
+use super::*;
+use gpui_kit::RenderImage;
+use serde_json::json;
+use std::sync::Arc;
+
+fn page(wrap: bool) -> Page {
+    let site = |range, kind, paragraph, left, right, top, bottom| Site {
+        range,
+        kind,
+        paragraph,
+        row: paragraph,
+        left,
+        right,
+        top,
+        bottom,
+    };
+    Page {
+        index: 0,
+        count: 2,
+        width_pt: 100.,
+        height_pt: 100.,
+        area: Some(
+            serde_json::from_value(json!({
+                "left":[0,0], "width":100, "bottom":100, "leading":10, "em":10,
+                "columns_at":null, "gutter":0, "wide":[],
+                "panels":[
+                    {"page":1,"first":8,"end":10,"x":0,"y":0,"width":40,"height":40,"wrap":false},
+                    {"page":0,"first":1,"end":3,"x":60,"y":10,"width":40,"height":30,"wrap":wrap}
+                ]
+            }))
+            .unwrap(),
+        ),
+        features: Default::default(),
+        source: "AB!C".into(),
+        sites: vec![
+            // The enclosing command and the literal share their placement.
+            site(0..4, Kind::Embedding, 0, 0., 0.1, 0.1, 0.2),
+            site(0..1, Kind::Literal, 0, 0., 0.1, 0.1, 0.2),
+            site(1..2, Kind::Literal, 0, 0.1, 0.2, 0.1, 0.2),
+            site(2..3, Kind::Embedding, 2, 0.6, 1., 0.3, 0.4),
+            site(3..4, Kind::Literal, 3, 0., 0.1, 0.3, 0.4),
+        ],
+        image: Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )])),
+    }
+}
+
+#[test]
+fn fixed_picture_retains_its_pixels_and_source_when_the_next_paragraph_moves() {
+    let page = page(true);
+    let edited = "AあいうえおB!C";
+    let projection = project(&page, edited.into(), edited.find('B').unwrap(), None).unwrap();
+    let lookup = |needle: &str| {
+        projection
+            .sites
+            .iter()
+            .find(|s| &edited[s.range.clone()] == needle)
+            .unwrap()
+    };
+    assert_eq!(lookup("A").kind, Kind::Literal);
+    assert_eq!(lookup("B").top, 0.2);
+    assert_eq!(lookup("!").top, 0.3);
+    assert_eq!(lookup("C").top, 0.4);
+    let panels = Panels::on(&page, page.area.as_ref().unwrap(), 0).unwrap();
+    let check = |rect: Rect| assert!(!panels.intersects(rect), "paint over panel: {rect:?}");
+    for op in projection.ops {
+        match op {
+            Op::Clear(rect) | Op::Text { rect, .. } => check(rect),
+            Op::Copy { from, left, top } => {
+                check(from);
+                check(Rect {
+                    left,
+                    top,
+                    right: left + (from.right - from.left),
+                    bottom: top + (from.bottom - from.top),
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn keep_last_image_for_overlays_fixed_contents_and_colliding_following_lines() {
+    assert!(project(&page(false), "AうB!C".into(), 4, None).is_none());
+    assert!(project(&page(true), "AB?C".into(), 3, None).is_none());
+    let mut page = page(true);
+    // A formerly unobstructed lower line cannot be shifted into the panel.
+    page.area.as_mut().unwrap().panels = serde_json::from_value(json!([
+        {"page":0,"first":1,"end":3,"x":0,"y":40,"width":40,"height":30,"wrap":true}
+    ]))
+    .unwrap();
+    assert!(project(&page, "AあいうえおかきくけこB!C".into(), 31, None).is_none());
+}
+
+#[test]
+fn openings_use_the_first_widest_gap_across_overlaps() {
+    let page = page(true);
+    let mut area = page.area.clone().unwrap();
+    area.panels = serde_json::from_value(json!([
+        {"page":0,"first":1,"end":2,"x":50,"y":0,"width":40,"height":10,"wrap":true},
+        {"page":0,"first":2,"end":3,"x":10,"y":0,"width":45,"height":20,"wrap":true}
+    ]))
+    .unwrap();
+    let panels = Panels::on(&page, &area, 0).unwrap();
+    let line = Rect {
+        left: 0.,
+        right: 1.,
+        top: 0.,
+        bottom: 0.1,
+    };
+    assert_eq!(panels.band(line), (0., 0.1, Some(0.1)));
+    assert_eq!(panels.band(line.shifted(0.1)), (0.55, 1., Some(0.2)));
+    assert_eq!(panels.band(line.shifted(0.2)), (0., 1., None));
+}
+
+#[test]
+fn a_panel_spanning_the_whole_frame_skips_to_its_bottom_or_waits_for_layout() {
+    let mut page = page(true);
+    let edit = "AあいうえおかきくけこB!C";
+    let panel = |height| {
+        serde_json::from_value(json!([
+            {"page":0, "first":1,"end":3,"x":0,"y":20,"width":100,"height":height,"wrap":true}
+        ]))
+        .unwrap()
+    };
+    page.area.as_mut().unwrap().panels = panel(15);
+    let projection = project(&page, edit.into(), 31, None).unwrap();
+    let b = projection
+        .sites
+        .iter()
+        .find(|s| &edit[s.range.clone()] == "B")
+        .unwrap();
+    assert_eq!(b.top, 0.35);
+    page.area.as_mut().unwrap().panels = panel(78);
+    assert!(project(&page, edit.into(), 31, None).is_none());
+}

@@ -16,6 +16,8 @@ mod sources;
 mod document_rename;
 mod editor;
 mod files;
+#[path = "../../../../tests/shots/fixtures/manuscripts.rs"]
+mod manuscripts;
 mod workspace_entry;
 pub(super) use workspace_entry::entry_variants;
 mod github;

@@ -172,6 +172,8 @@ CONTROLS = {
     "rich_document/remote":"内部（表示・スクロール位置）",
     "rich_document/synctex_navigation":"tex_inverse", "rich_document/tex":"tex_edit / tex_math（問い・コメントは手動）",
     "rich_document/workspace":"document_reference_toggle / tex_output_pdf",
+    "rich_document/yumark/paper":"内部（紙面の位置計測）",
+    "rich_document/yumark/placement":"手動（配置枠のドラッグ・確定）",
     "rich_document":"手動（原稿の図・資料・表示・編集確定）",
     "right_area.right_pane_divider":"pane_width", "right_area":"references_open（設定・履歴圧縮は本人）",
     "sidebar.sidebar_divider":"sidebar_width", "sidebar.search_panel":"search_query / search_open",
@@ -187,6 +189,7 @@ CONTROLS = {
     "work_pane":"work_open（履歴の移動は手動・統合の決定は本人）",
 }
 HANDLERS.update({"define":"reading_term","show_mark":"annotation_jump","open_path":"files_path",
+    "press_paper":"手動（紙面の選択・編集）",
     "reading-toggle":"reading_panel","paper":"reading_papers","slides":"reading_slides",
     "client-update-dismiss":"update_dismiss","question-mark-{byte}":"手動（本文の問い）",
     "load_preview":"file_preview","row_key":"files_select / files_enter / files_preview","refresh":"files_refresh",

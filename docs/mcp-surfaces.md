@@ -159,7 +159,7 @@
 | title_bar.rs | MenuGroup | View | — | menu_view |
 | title_bar.rs | MenuGroup | Developer | — | menu_developer |
 
-## 画面のイベント登録 511 箇所
+## 画面のイベント登録 516 箇所
 
 | ソース | 関数 | イベント | 近傍の処理 | 表示・識別子候補 | 関連操作・未対応候補 |
 |---|---|---|---|---|---|
@@ -553,9 +553,14 @@
 | [rich_document/workspace.rs:839](../crates/fuzukue/src/client/rich_document/workspace.rs#L839) | workspace_toolbar | on_click | fuzukue-client-reference | 資料 | document_reference_toggle / tex_output_pdf |
 | [rich_document/workspace.rs:866](../crates/fuzukue/src/client/rich_document/workspace.rs#L866) | workspace_toolbar | on_click | — | — | document_reference_toggle / tex_output_pdf |
 | [rich_document/workspace.rs:916](../crates/fuzukue/src/client/rich_document/workspace.rs#L916) | workspace_toolbar | on_click | save_source | — | editor_save |
-| [rich_document/workspace.rs:1056](../crates/fuzukue/src/client/rich_document/workspace.rs#L1056) | reference_pane | on_click | pick_reference | 資料を選ぶ… | document_reference_pick |
-| [rich_document/yumark.rs:122](../crates/fuzukue/src/client/rich_document/yumark.rs#L122) | pane | on_click | yumark_mut | yumark-zoom | yumark_page / yumark_zoom |
-| [rich_document/yumark.rs:139](../crates/fuzukue/src/client/rich_document/yumark.rs#L139) | pane | on_click | yumark_mut | — | yumark_page / yumark_zoom |
+| [rich_document/workspace.rs:1057](../crates/fuzukue/src/client/rich_document/workspace.rs#L1057) | reference_pane | on_click | pick_reference | 資料を選ぶ… | document_reference_pick |
+| [rich_document/yumark/paper.rs:133](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L133) | sheet | on_prepaint | — | — | 内部（紙面の位置計測） |
+| [rich_document/yumark/paper.rs:134](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L134) | sheet | on_mouse_down | press_paper | — | 手動（紙面の選択・編集） |
+| [rich_document/yumark/placement.rs:335](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L335) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
+| [rich_document/yumark/placement.rs:349](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L349) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
+| [rich_document/yumark.rs:210](../crates/fuzukue/src/client/rich_document/yumark.rs#L210) | pane | on_click | editor-yumark-export | LaTeX として手元に保存… | 本人 |
+| [rich_document/yumark.rs:221](../crates/fuzukue/src/client/rich_document/yumark.rs#L221) | pane | on_click | yumark_mut | yumark-zoom | yumark_page / yumark_zoom |
+| [rich_document/yumark.rs:237](../crates/fuzukue/src/client/rich_document/yumark.rs#L237) | pane | on_click | yumark_mut | — | yumark_page / yumark_zoom |
 | [rich_document.rs:526](../crates/fuzukue/src/client/rich_document.rs#L526) | markdown | on_link_click | — | — | 手動（原稿の図・資料・表示・編集確定） |
 | [rich_document.rs:706](../crates/fuzukue/src/client/rich_document.rs#L706) | element | on_click | open_origin | 元の文書 | 手動（原稿の図・資料・表示・編集確定） |
 | [rich_document.rs:720](../crates/fuzukue/src/client/rich_document.rs#L720) | element | on_click | edit_block | ブロックを編集 | markdown_edit |
@@ -808,7 +813,7 @@
 | ResearchAction | Save | question_id, expected_revision, content | research_create / research_edit / research_archive |
 | ResearchAction | Post | question_id, expected_revision, client_request_id, text, attachment_ids | 本人 |
 
-## クライアントで参照した翻訳キー 1323 件
+## クライアントで参照した翻訳キー 1328 件
 
 日本語と英語の静的キーを照合。表示専用の文言や警告も含む。複数行の文言は先頭行のみ。
 
@@ -1257,9 +1262,14 @@
 | editor-yumark | Yumark プレビュー | Yumark preview |
 | editor-yumark-actual | 100% で表示 | Show at 100% |
 | editor-yumark-building | 組版中… | Typesetting… |
+| editor-yumark-export | LaTeX として手元に保存… | Save a local LaTeX file… |
+| editor-yumark-export-error | TeX ファイルを保存できませんでした。 | Could not save the TeX file. |
+| editor-yumark-exported | TeX ファイルを保存しました。 | TeX file saved. |
+| editor-yumark-exporting | TeX を書き出し中… | Exporting TeX… |
 | editor-yumark-fit | 幅に合わせる | Fit width |
 | editor-yumark-hide | Yumark プレビューを閉じる | Close Yumark preview |
 | editor-yumark-inputs | 同じフォルダーの関連ファイルを読み込めませんでした。 | Could not load the manuscript’s companion files. |
+| editor-yumark-local | 仮表示 · Esc で組版 | Draft · Esc to typeset |
 | editor-yumark-next | 次のページ | Next page |
 | editor-yumark-output | 組版結果 | Typeset preview |
 | editor-yumark-prev | 前のページ | Previous page |

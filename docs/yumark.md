@@ -1,6 +1,29 @@
 # Yumark プレビュー
 
-編集可能な `.yu` の主原稿を開き、ツールバーの［Yumark プレビュー］を選びます。左は通常のソースエディターで、右は読み取り専用の組版結果です。矢印でページを移動できます。紙面が小さいときは［100%］を押し、上下左右にスクロールして読みます。［幅に合わせる］で元の表示に戻ります。［Yumark プレビュー］をもう一度押すとプレビューを閉じます。下書き、選択範囲、取り消し履歴はエディターに残ります。保存は従来どおり［保存］で行います。
+編集可能な `.yu` の主原稿を開き、ツールバーの［Yumark プレビュー］を選びます。左は通常のソースエディターで、右は原稿の位置に対応した紙面です。矢印でページを移動できます。紙面が小さいときは［100%］を押し、上下左右にスクロールして読みます。［幅に合わせる］で元の表示に戻ります。［Yumark プレビュー］をもう一度押すとプレビューを閉じます。下書き、選択範囲、取り消し履歴はエディターに残ります。保存は従来どおり［保存］で行います。
+
+## 紙面から編集する
+
+主原稿の本文をクリックして入力します。左のエディターと同じ下書き、選択範囲、取り消し履歴を使います。章の本文や文献ファイルはそれぞれのタブで編集します。自動で付いた番号など、書き換え元が一つに決まらない箇所はソースを使います。
+
+1. 対応する式やコマンドをクリックすると、その部分が原稿表記に開きます。
+2. 入力直後は表示中の段落を手元で折り返し、後ろの行や図も仮に動かします。この時点では改ページや文字幅は概算です。スライドの固定位置を伝えるエンジンでは、本文が `\place` の枠を避け、図はその場に残ります。重ね描きのあるページや枠内の編集など、表示を分けられない場合は再組版まで直前の紙面を保ちます。
+3. 開いた部分の編集が約 105 ms 途切れると、対応エンジンが同じ書体で組み直します。未完成の入力は文字列として扱い、直前の組版で登録した `defer` だけを再評価できます。応答が古ければ破棄し、失敗時は手元の表示を維持します。
+4. Esc または範囲外への移動で原稿全体の処理に戻ります。Esc は入力を取り消しません。通常の本文編集では手元で表示したあと全体を処理します。
+
+［TeX］は最後に組版に成功した最新の下書きから LaTeX ソースを作ります。リモート原稿の場合も、保存先はクライアント側の［名前を付けて保存］で選びます。原稿や章の保存は別操作です。仮表示中やエラー中は書き出せません。物理的なページに依存する `defer` など、変換できない内容はエンジンが診断します。
+
+この機能に対応する `yumark_canvas` は Yulang のルートで `cargo build --release -p yu-core --features syntax,pdf --example yumark_canvas` で作れます。実行ファイルは `target/release/examples` にあります。配布版が古い場合はエンジンが提供している機能だけが使えます。
+
+## スライドの配置を変える
+
+`place` 操作に対応するエンジンと、Yulang の `examples/yumark_slides/main.yu` で試せます。
+
+1. 一枚目の曲線の上にポインターを置きます。移動カーソルで図をつかみ、左下に動かします。青枠が移動先を示します。プレビュー上部の座標は用紙の左上からの距離（pt）です。移動中は原稿を保ち、最新の配置で本文を組み直します。`wrap=false` の枠は本文に重ねます。
+2. 放すと、配置が収まることを確認してから左側の `\place(x=420, y=90, width=240, height=180){\curve()}` の座標だけを更新します。赤い枠は配置できない位置です。移動中の Esc で中止できます。移動後は Ctrl+Z 一回で両方の座標が戻り、Ctrl+Y でやり直せます。テキスト枠も同じ操作です。動かさずにクリックすると枠内の文字やコマンドを編集できます。
+3. `x=420` を `x=400+20` に変え、組版後に曲線をクリックします。どちらかの座標が式なら、紙面に外側の `\place` 全体を開きます。式を編集して Esc で組み直します。展開した原文が一枚に収まらない場合は左のエディターで編集します。
+
+ドラッグの対象は、主原稿の `...` より後で直接呼ぶ標準の `\place` で、両座標が十進整数のものです。一つの呼び出しから複数回描いた配置、プリアンブルや別ファイル、ラッパーが生成した配置、古いプレビューからは座標を書き換えません。表示倍率を変えても座標は整数 pt です。枠の大きさはソースで変えます。
 
 ## クライアント側の準備
 
@@ -44,4 +67,9 @@ $env:FUZUKUE_YUMARK_CANVAS = Join-Path $env:YUMARK_DIST 'yumark_canvas.exe'
 
 Open the entry manuscript and toggle **Yumark preview**. Use **100%** for a closer look and **Fit width** to return. Keep the preview open while you edit a chapter or bibliography in another tab of the same window. It updates in the background. A draft takes precedence over external saves until you save or discard it. Discarding a draft restores the latest saved text. After a tab closes, saved changes still reach the preview.
 
+With a matching engine, click text or a supported formula on the page to edit the entry buffer. Both panes share undo history. An open command stays literal until Esc or a move outside it. The client reflows the paragraph immediately, then asks the engine to typeset the literal spelling and update captured layout computations. If the engine reports fixed slide panels, the preview wraps text around them. For overlays or edits inside a panel, it keeps the last rendered page until the next layout. Choose **TeX** after a successful build to save the current document as a local LaTeX file. The export includes unsaved companion buffers.
+
 The client tracks readable `.yu`, `.bib`, `.toml`, `.txt` and `.csv` files directly beside the entry in the same workspace and document root, up to 512 companion files and 16 MiB in total. Revision notifications refresh saved files. A directory check about every two seconds picks up additions and removals. The preview keeps its last good page on errors and updates again after a correction. You can continue editing without the optional runtime.
+
+
+In a slide, drag a placed drawing or text panel to preview the surrounding text at its new position. Release to update both coordinates in one undo step, or press Esc to cancel. Only unique, direct calls to the standard `\place` in the manuscript after `...` with decimal integer coordinates can be dragged. If either coordinate is an expression, click the panel to edit the whole command. Use the source pane if it cannot fit on the slide.

@@ -1,13 +1,21 @@
 //! A single, cancellable worker owns the renderer for this source editor.
 mod canvas;
+mod draft;
 mod engine;
+mod export;
+mod ink;
 mod inputs;
+mod mapping;
+mod paper;
+mod placement;
+mod reflow;
 use inputs::Tracking;
 pub(crate) use inputs::YumarkDrafts;
 
 use std::time::Duration;
 
 use fuzukue_i18n::Locale;
+use fuzukue_server_protocol::ui::Status;
 use gpui_kit::{base::Scrollbar, component::h_flex, img, relative, ObjectFit};
 use smol::channel;
 
@@ -30,6 +38,17 @@ pub(super) struct Preview {
     wake: channel::Sender<()>,
     _worker: Task<()>,
     tracking: Tracking,
+    selected: Option<paper::Selection>,
+    reveal: Option<paper::Reveal>,
+    local: Option<reflow::Projection>,
+    holding: bool,
+    draft: draft::State,
+    drag: Option<placement::Motion>,
+    _cursor: Option<gpui_kit::Subscription>,
+    export: Option<export::State>,
+    message: Option<String>,
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    shot_destination: Option<PathBuf>,
 }
 
 impl Preview {
@@ -44,18 +63,39 @@ impl Preview {
             wake,
             _worker: worker,
             tracking,
+            selected: None,
+            reveal: None,
+            local: None,
+            holding: false,
+            draft: draft::State::default(),
+            drag: None,
+            _cursor: None,
+            export: None,
+            message: None,
+            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+            shot_destination: None,
         };
         preview.schedule();
         preview
     }
 
     fn edited(&mut self) {
+        // Keep all changes (including companion files) in the editor until
+        // the caret leaves an open command. No partially typed calls go out.
+        if self.holding && self.reveal.is_some() {
+            return;
+        }
+        self.holding = false;
         self.requested.revision += 1;
         self.schedule();
     }
 
     fn schedule(&mut self) {
+        self.drag = None;
+        self.draft.clear();
         self.pending = true;
+        self.export = None;
+        self.message = None;
         self.error = None;
         // One outstanding wakeup is enough. Read the latest rope only when
         // ready to build, without copying or queuing every keystroke.
@@ -64,14 +104,18 @@ impl Preview {
 
     // Only the page displaced by an accepted result needs atlas eviction.
     fn finish(&mut self, request: Request, result: Result<Page, String>) -> Option<Page> {
-        if request != self.requested {
+        if request != self.requested || self.holding {
             return None;
         }
         self.pending = false;
         match result {
             Err(message) => self.error = Some(message),
             Ok(page) => {
+                self.local = None;
                 self.requested.page = page.index;
+                if !page.sites.iter().any(|s| s.kind == mapping::Kind::Spelling) {
+                    self.reveal = None;
+                }
                 if self
                     .page
                     .as_ref()
@@ -83,6 +127,37 @@ impl Preview {
             }
         }
         None
+    }
+
+    // Toolbar and desk actions must leave an in-progress paper edit, drag or export intact.
+    fn turn_page(&mut self, index: usize) -> Status {
+        if !self.ready() {
+            return Status::Busy;
+        }
+        let current = self.page.as_ref().unwrap();
+        if index >= current.count {
+            return Status::OutOfRange;
+        }
+        if current.index == index {
+            return Status::Applied;
+        }
+        self.requested.page = index;
+        self.selected = None;
+        if self.reveal.take().is_some() {
+            self.edited();
+        } else {
+            self.schedule();
+        }
+        Status::Queued
+    }
+
+    fn toggle_zoom(&mut self) -> Status {
+        if !self.ready() {
+            return Status::Busy;
+        }
+        self.actual_size = !self.actual_size;
+        self.scroll.set_offset(Default::default());
+        Status::Applied
     }
 
     pub fn pane(&self, locale: Locale, cx: &Context<Viewer>) -> impl IntoElement {
@@ -99,12 +174,21 @@ impl Preview {
             .border_color(theme.border)
             .text_sm()
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().truncate().child(if self.pending {
-                locale.text("editor-yumark-building")
-            } else if self.error.is_some() && self.page.is_some() {
-                locale.text("editor-yumark-previous")
-            } else {
-                locale.text("editor-yumark-output")
+            .child(div().flex_1().min_w_0().truncate().map(|label| {
+                if let Some(point) = self.drag.as_ref().and_then(placement::Motion::coordinates) {
+                    return label.text_color(theme.foreground).child(point);
+                }
+                label.child(if self.holding {
+                    locale.text("editor-yumark-local")
+                } else if self.pending {
+                    locale.text("editor-yumark-building")
+                } else if self.error.is_some() && self.page.is_some() {
+                    locale.text("editor-yumark-previous")
+                } else if self.export.is_some() {
+                    locale.text("editor-yumark-exporting")
+                } else {
+                    locale.text("editor-yumark-output")
+                })
             }));
         if let Some(page) = &self.page {
             let zoom = locale.text(if self.actual_size {
@@ -112,8 +196,23 @@ impl Preview {
             } else {
                 "editor-yumark-actual"
             });
+            let disabled = !self.ready();
+            if page.features.latex {
+                let label = locale.text("editor-yumark-export");
+                header = header.child(
+                    touch_button("yumark-tex")
+                        .ghost()
+                        .flex_none()
+                        .disabled(disabled)
+                        .label("TeX…")
+                        .tooltip(label)
+                        .accessibility_label(label)
+                        .on_click(cx.listener(Viewer::export_latex)),
+                );
+            }
             header = header.child(
                 touch_button("yumark-zoom")
+                    .disabled(disabled)
                     .ghost()
                     .flex_none()
                     .label(if self.actual_size { zoom } else { "100%" })
@@ -121,13 +220,12 @@ impl Preview {
                     .accessibility_label(zoom)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(preview) = this.yumark_mut() {
-                            preview.actual_size = !preview.actual_size;
-                            preview.scroll.set_offset(Default::default());
+                            preview.toggle_zoom();
                             cx.notify();
                         }
                     })),
             );
-            let disabled = self.pending || self.error.is_some();
+
             let turn = |id, key, label, index: usize, end| {
                 touch_button(id)
                     .ghost()
@@ -138,8 +236,7 @@ impl Preview {
                     .accessibility_label(locale.text(key))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(preview) = this.yumark_mut() {
-                            preview.requested.page = index;
-                            preview.schedule();
+                            preview.turn_page(index);
                             cx.notify();
                         }
                     }))
@@ -179,6 +276,14 @@ impl Preview {
             .border_color(theme.border)
             .bg(theme.muted)
             .child(header)
+            .children(self.message.as_ref().map(|message| {
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .bg(theme.background)
+                    .child(message.clone())
+            }))
             .children(self.error.as_ref().map(|detail| {
                 div()
                     .id("yumark-diagnostic")
@@ -204,28 +309,7 @@ impl Preview {
                             .overflow_scroll()
                             .track_scroll(&self.scroll)
                             .p_3()
-                            .children(self.page.as_ref().map(|page| {
-                                let size = page.image.size(0);
-                                div()
-                                    .id("yumark-sheet")
-                                    .relative()
-                                    .map(|sheet| {
-                                        if self.actual_size {
-                                            sheet.w(px(page.width_pt * 96. / 72.))
-                                        } else {
-                                            sheet.w_full()
-                                        }
-                                    })
-                                    .aspect_ratio(size.width.0 as f32 / size.height.0 as f32)
-                                    .shadow_sm()
-                                    .child(
-                                        img(page.image.clone())
-                                            .absolute()
-                                            .inset_0()
-                                            .size_full()
-                                            .object_fit(ObjectFit::Contain),
-                                    )
-                            })),
+                            .children(self.page.as_ref().map(|page| self.sheet(page, cx))),
                     )
                     .child(
                         Scrollbar::new(&self.scroll)
@@ -241,42 +325,24 @@ impl Viewer {
         self.workspace.as_mut()?.yumark.as_mut()
     }
 
-    pub(super) fn desk_yumark(
-        &mut self,
-        page: Option<u32>,
-        cx: &mut Context<Self>,
-    ) -> fuzukue_server_protocol::ui::Status {
-        use fuzukue_server_protocol::ui::Status::*;
+    pub(super) fn desk_yumark(&mut self, page: Option<u32>, cx: &mut Context<Self>) -> Status {
         let Some(preview) = self.yumark_mut() else {
-            return Unavailable;
+            return Status::Unavailable;
         };
-        let Some(current) = preview.page.as_ref() else {
-            return Busy;
+        let status = match page {
+            Some(0) => Status::OutOfRange,
+            Some(page) => preview.turn_page(page as usize - 1),
+            None => preview.toggle_zoom(),
         };
-        if let Some(page) = page {
-            if preview.pending || preview.error.is_some() {
-                return Busy;
-            }
-            if page == 0 || page as usize > current.count {
-                return OutOfRange;
-            }
-            if current.index + 1 == page as usize {
-                return Applied;
-            }
-            preview.requested.page = page as usize - 1;
-            preview.schedule();
+        if matches!(status, Status::Applied | Status::Queued) {
             cx.notify();
-            Queued
-        } else {
-            preview.actual_size = !preview.actual_size;
-            preview.scroll.set_offset(Default::default());
-            cx.notify();
-            Applied
         }
+        status
     }
 
     pub(super) fn yumark_changed(&mut self, cx: &mut Context<Self>) {
         self.publish_yumark_draft(cx);
+        self.sync_paper(true, cx);
         if let Some(preview) = self.yumark_mut() {
             preview.edited();
         }
@@ -284,6 +350,9 @@ impl Viewer {
 
     pub(super) fn close_yumark(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(preview) = self.workspace.as_mut().and_then(|w| w.yumark.take()) {
+            if let Some(drag) = preview.drag {
+                drag.dispose(window, cx);
+            }
             if let Some(page) = preview.page {
                 cx.drop_image(page.image, Some(window));
             }
@@ -304,21 +373,128 @@ impl Viewer {
                 while changes.recv().await.is_ok() {
                     // Bound latency even during sustained typing. No second build
                     // can overtake one that is still on the wire.
-                    smol::Timer::after(Duration::from_millis(55)).await;
+                    let Ok(Some(delay)) = viewer.update(cx, |this, _| {
+                        this.yumark_mut().map(|p| {
+                            if p.drag.is_some() {
+                                Duration::from_millis(4)
+                            } else {
+                                p.draft.delay()
+                            }
+                        })
+                    }) else {
+                        break;
+                    };
+                    smol::Timer::after(delay).await;
                     let _ = changes.try_recv();
+                    let Ok(placement) = viewer.update(cx, |this, _| {
+                        this.yumark_mut().and_then(Preview::take_placement)
+                    }) else {
+                        break;
+                    };
+                    if let Some(ticket) = placement {
+                        let (next, result) = cx
+                            .background_spawn(async move {
+                                let Some(mut session) = engine else {
+                                    return (
+                                        None,
+                                        Err(locale.text("editor-yumark-setup").to_string()),
+                                    );
+                                };
+                                match ticket.render(&mut session, locale).await {
+                                    Ok(result) => (Some(session), result),
+                                    Err(error) => (None, Err(format!("{error:#}"))),
+                                }
+                            })
+                            .await;
+                        engine = next;
+                        if viewer
+                            .update_in(cx, |this, window, cx| {
+                                ticket.present(this, result, window, cx);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    let Ok(draft) = viewer.update(cx, |this, _| {
+                        this.yumark_mut().and_then(Preview::take_draft)
+                    }) else {
+                        break;
+                    };
+                    if let Some(ticket) = draft {
+                        let Some(mut session) = engine.take() else {
+                            continue;
+                        };
+                        let (session, ticket, result) = cx
+                            .background_spawn(async move {
+                                let result = ticket.render(&mut session, locale).await;
+                                (session, ticket, result)
+                            })
+                            .await;
+                        // A rejected draft keeps the current local approximation.
+                        // Drop a broken stream so the next real build starts clean.
+                        let Ok(result) = result else { continue };
+                        engine = Some(session);
+                        if let Some(page) = result {
+                            if viewer
+                                .update_in(cx, |this, window, cx| {
+                                    ticket.present(this, page, window, cx)
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    let Ok(export) = viewer.update(cx, |this, _| {
+                        this.yumark_mut().and_then(Preview::take_export)
+                    }) else {
+                        break;
+                    };
+                    if let Some(request) = export {
+                        let response = match &mut engine {
+                            Some(session) => match session.latex(request.revision, locale).await {
+                                Ok(response) => response,
+                                Err(problem) => {
+                                    engine = None;
+                                    Err(format!("{problem:#}"))
+                                }
+                            },
+                            None => Err(locale.text("editor-yumark-setup").to_owned()),
+                        };
+                        if viewer
+                            .update_in(cx, |this, window, cx| {
+                                this.save_latex(request, response, window, cx);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
                     let Ok(work) = viewer.update(cx, |this, cx| {
                         let workspace = this.workspace.as_mut()?;
                         let text = workspace.source_input()?.read(cx).text().clone();
                         let preview = workspace.yumark.as_mut()?;
+                        if preview.holding || !preview.pending {
+                            return None;
+                        }
                         let snapshot = preview
                             .tracking
                             .snapshot(&file, workspace.yumark_drafts.read(cx))?;
-                        Some((preview.requested, text, snapshot))
+                        Some((
+                            preview.requested,
+                            text,
+                            snapshot,
+                            preview.reveal.as_ref().map(|r| r.range.clone()),
+                        ))
                     }) else {
                         break;
                     };
                     // The initial directory reply will wake us if it hasn't arrived.
-                    let Some((request, text, snapshot)) = work else {
+                    let Some((request, text, snapshot, reveal)) = work else {
                         continue;
                     };
                     let entry = file
@@ -349,6 +525,7 @@ impl Viewer {
                                         request.page,
                                         &text.to_string(),
                                         inputs,
+                                        reveal,
                                         locale,
                                     )
                                     .await
@@ -380,7 +557,16 @@ impl Viewer {
                     }
                 }
             });
-            self.workspace.as_mut().unwrap().yumark = Some(Preview::new(wake, worker, tracking));
+            let workspace = self.workspace.as_mut().unwrap();
+            let mut preview = Preview::new(wake, worker, tracking);
+            preview._cursor = workspace.source_input().map(|input| {
+                cx.observe_in(input, window, |this, _, window, cx| {
+                    if !window.has_marked_text(cx) {
+                        this.sync_paper(false, cx);
+                    }
+                })
+            });
+            workspace.yumark = Some(preview);
         }
         if let Some(focus) = self.edit_focus(cx) {
             focus.focus(window, cx);
@@ -391,6 +577,74 @@ impl Viewer {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Viewer {
+    pub(crate) fn shot_pause_draft(&mut self, paused: bool) -> bool {
+        let preview = self.yumark_mut().unwrap();
+        preview.draft.paused = paused;
+        if !paused && preview.draft.due.is_some() {
+            let _ = preview.wake.try_send(());
+        }
+        preview.page.as_ref().is_some_and(|p| p.features.draft)
+    }
+    pub(crate) fn shot_deferred(&self) -> Option<usize> {
+        self.workspace.as_ref()?.yumark.as_ref()?.draft.deferred
+    }
+    pub(crate) fn shot_yumark_reveal(&self) -> Option<Range<usize>> {
+        Some(
+            self.workspace
+                .as_ref()?
+                .yumark
+                .as_ref()?
+                .reveal
+                .as_ref()?
+                .range
+                .clone(),
+        )
+    }
+    pub(crate) fn shot_yumark_placement(&self) -> Option<(u32, u32)> {
+        self.workspace
+            .as_ref()?
+            .yumark
+            .as_ref()?
+            .drag
+            .as_ref()?
+            .shown()
+    }
+    pub(crate) fn shot_yumark_revision(&self) -> Option<u64> {
+        Some(self.workspace.as_ref()?.yumark.as_ref()?.requested.revision)
+    }
+    pub(crate) fn shot_yumark_local(&self) -> Option<(u64, f32)> {
+        let p = self.workspace.as_ref()?.yumark.as_ref()?;
+        Some((p.requested.revision, p.local.as_ref()?.shift))
+    }
+    pub(crate) fn shot_paper_hit(&self, offset: usize) -> Option<(f32, f32)> {
+        let preview = self.workspace.as_ref()?.yumark.as_ref()?;
+        let sites = if let Some(local) = &preview.local {
+            &local.sites
+        } else if preview.ready() {
+            &preview.page.as_ref()?.sites
+        } else {
+            return None;
+        };
+        let s = sites.iter().find(|s| s.range.start == offset)?;
+        Some((s.left + (s.right - s.left) * 0.25, (s.top + s.bottom) * 0.5))
+    }
+
+    pub(crate) fn shot_paper_spelling(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| w.yumark.as_ref())
+            .and_then(|v| v.page.as_ref())
+            .is_some_and(|page| page.sites.iter().any(|s| s.kind == mapping::Kind::Spelling))
+    }
+
+    pub(crate) fn shot_save_tex(&mut self, path: PathBuf) {
+        self.yumark_mut().unwrap().shot_destination = Some(path);
+    }
+
+    pub(crate) fn shot_tex_result(&self) -> Option<&str> {
+        self.workspace.as_ref()?.yumark.as_ref()?.message.as_deref()
+    }
+
     pub(crate) fn shot_yumark(&self) -> Option<(usize, std::sync::Arc<gpui_kit::RenderImage>)> {
         let preview = self.workspace.as_ref()?.yumark.as_ref()?;
         if preview.pending {
@@ -427,10 +681,51 @@ mod tests {
             index: 0,
             count: 1,
             width_pt: 1.,
+            height_pt: 1.,
+            area: None,
+            features: engine::Features::default(),
+            sites: vec![],
+            source: "".into(),
             image: Arc::new(RenderImage::new([image::Frame::new(
                 image::RgbaImage::new(1, 1),
             )])),
         }
+    }
+
+    #[test]
+    fn navigation_respects_held_commands_and_clears_revealed_source_on_page_turn() {
+        let (wake, changes) = channel::bounded(1);
+        let mut preview = Preview::new(wake, Task::ready(()), Tracking::default());
+        changes.try_recv().unwrap();
+        let mut first = page();
+        first.count = 2;
+        preview.finish(preview.requested, Ok(first));
+        preview.reveal = Some(paper::Reveal {
+            range: 0..3,
+            source: "$x$".into(),
+        });
+        preview.selected = Some(paper::Selection {
+            range: 1..1,
+            head: 1,
+        });
+        preview.holding = true;
+        assert_eq!(preview.turn_page(1), Status::Busy);
+        assert_eq!(preview.toggle_zoom(), Status::Busy);
+        assert!(!preview.actual_size && changes.is_empty());
+        preview.holding = false;
+        preview.export = Some(export::State::Queued);
+        assert_eq!(preview.turn_page(1), Status::Busy);
+        preview.export = None;
+        assert_eq!(preview.turn_page(2), Status::OutOfRange);
+        assert_eq!(preview.turn_page(0), Status::Applied);
+        assert!(preview.selected.is_some() && preview.reveal.is_some());
+        assert_eq!(preview.toggle_zoom(), Status::Applied);
+        assert!(preview.actual_size);
+        assert_eq!(preview.turn_page(1), Status::Queued);
+        assert_eq!(preview.requested.page, 1);
+        assert_eq!(preview.requested.revision, 1);
+        assert!(preview.selected.is_none() && preview.reveal.is_none());
+        assert_eq!(changes.len(), 1);
     }
 
     #[test]

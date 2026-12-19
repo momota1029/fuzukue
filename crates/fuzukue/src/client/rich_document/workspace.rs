@@ -952,6 +952,7 @@ impl Viewer {
         Some(
             div()
                 .id("document-source-editor")
+                .capture_key_down(cx.listener(Self::escape_paper))
                 .flex_1()
                 .min_h_0()
                 .min_w_0()

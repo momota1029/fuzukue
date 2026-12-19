@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     env,
+    ops::Range,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
@@ -23,7 +24,7 @@ use smol::{
 use super::canvas::{Book, Canvas, Frame};
 use super::inputs::{normalize, Files};
 
-const SYMBOLS: &str = "𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧+−=0123456789√()×,⋅≤≥→∑∫C";
+use super::mapping::{normalized_range, Site};
 
 fn runtime() -> Result<(PathBuf, PathBuf)> {
     let name = format!("yumark_canvas{}", env::consts::EXE_SUFFIX);
@@ -97,11 +98,39 @@ enum Reply<T> {
 #[derive(Deserialize)]
 struct Built {
     info: String,
+    #[serde(default)]
+    features: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Draft {
+    info: String,
+    deferred: usize,
+    #[serde(flatten)]
+    frame: Frame,
+}
+
+#[derive(Deserialize)]
+struct Export {
+    latex: String,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Features {
+    pub latex: bool,
+    pub reveal: bool,
+    pub draft: bool,
+    pub place: bool,
 }
 
 pub(super) struct Page {
     pub image: Arc<RenderImage>,
+    pub sites: Vec<Site>,
+    pub source: Arc<str>,
+    pub features: Features,
     pub width_pt: f32,
+    pub height_pt: f32,
+    pub area: Option<super::reflow::Area>,
     pub index: usize,
     pub count: usize,
 }
@@ -114,6 +143,7 @@ pub(super) struct Engine {
     sent: Files,
     book: Option<(u64, Book)>,
     canvas: Canvas,
+    features: Features,
 }
 
 fn delta(before: &Files, after: &Files) -> HashMap<String, Option<Arc<str>>> {
@@ -144,7 +174,7 @@ impl Engine {
             .current_dir(binary.parent().context("yumark_canvas")?)
             .arg(entry)
             .arg(fonts)
-            .arg(SYMBOLS);
+            .arg(""); // Use the symbol repertoire shipped with the renderer.
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
@@ -175,6 +205,7 @@ impl Engine {
             sent: Files::new(),
             book: None,
             canvas: Canvas::default(),
+            features: Features::default(),
         })
     }
 
@@ -213,6 +244,98 @@ impl Engine {
         .await
     }
 
+    // The provisional image must never become the base of a page patch.
+    pub async fn place(
+        &mut self,
+        revision: u64,
+        page: usize,
+        panel: usize,
+        (x, y): (u32, u32),
+        locale: Locale,
+    ) -> Result<Result<Arc<RenderImage>, String>> {
+        ensure!(
+            self.features.place && self.book.as_ref().is_some_and(|(id, _)| *id == revision),
+            "Yumark · stale placement"
+        );
+        let request = json!({"op":"place","revision":revision,"panel":panel,"x":x,"y":y});
+        let result = match self.request::<Draft>(request, locale).await? {
+            Reply::Error { error } => return Ok(Err(error.message())),
+            Reply::Data(result) => result,
+        };
+        let book: Book = serde_json::from_str(&result.info)?;
+        ensure!(
+            page < book.count
+                && book
+                    .area
+                    .as_ref()
+                    .and_then(|a| a.panels.get(panel))
+                    .is_some_and(|p| (p.page, p.x, p.y) == (page, x, y)),
+            "Yumark · unexpected placement"
+        );
+        Ok(Ok(Canvas::default().draw(
+            revision,
+            page,
+            &book,
+            result.frame,
+        )?))
+    }
+
+    // Ask the accepted reveal session to lay out a literal spelling. Neither
+    // the input delta nor the page-patch base belongs to this temporary view.
+    pub async fn draft(
+        &mut self,
+        revision: u64,
+        page: usize,
+        source: Arc<str>,
+        range: Range<usize>,
+        locale: Locale,
+    ) -> Result<Option<(Page, usize)>> {
+        if !self.features.draft || !self.book.as_ref().is_some_and(|(id, _)| *id == revision) {
+            return Ok(None);
+        }
+        let Some(raw) = source.get(range) else {
+            return Ok(None);
+        };
+        let request = json!({"op":"draft","revision":revision,"text":normalize(raw),"page":page});
+        let Reply::Data(result) = self.request::<Draft>(request, locale).await? else {
+            return Ok(None);
+        };
+        let book: Book = serde_json::from_str(&result.info)?;
+        if page >= book.count {
+            return Ok(None);
+        }
+        let mut canvas = Canvas::default();
+        let image = canvas.draw(revision, page, &book, result.frame)?;
+        Ok(Some((
+            Page {
+                image,
+                width_pt: book.width,
+                height_pt: book.height,
+                area: book.area,
+                sites: canvas.map().for_source(&self.entry, &source),
+                source,
+                features: self.features,
+                index: page,
+                count: book.count,
+            },
+            result.deferred,
+        )))
+    }
+
+    // Share the ordered session with rendering. Never export a saved
+    // file as a fallback for an unavailable or out-of-date draft.
+    pub async fn latex(&mut self, revision: u64, locale: Locale) -> Result<Result<String, String>> {
+        ensure!(
+            self.features.latex && self.book.as_ref().is_some_and(|(r, _)| *r == revision),
+            "Outdated Yumark revision"
+        );
+        let request = json!({"op":"latex","revision":revision});
+        match self.request::<Export>(request, locale).await? {
+            Reply::Data(data) => Ok(Ok(data.latex)),
+            Reply::Error { error } => Ok(Err(error.message())),
+        }
+    }
+
     // A source diagnostic keeps the process alive. A broken stream discards the
     // whole session so the next edit starts from a complete snapshot.
     pub async fn render(
@@ -221,6 +344,7 @@ impl Engine {
         page: usize,
         source: &str,
         mut inputs: Files,
+        reveal: Option<Range<usize>>,
         locale: Locale,
     ) -> Result<Result<Page, String>> {
         if self.book.as_ref().map(|(id, _)| *id) != Some(revision) {
@@ -228,13 +352,24 @@ impl Engine {
             let changes = delta(&self.sent, &inputs);
             // Even a failed build has applied its changes to the engine's input map.
             self.sent = inputs;
-            let request = json!({"op":"build","revision":revision,"english":locale != Locale::JAPANESE,"changes":changes});
+            self.book = None;
+            let mut request = json!({"op":"build","revision":revision,"english":locale != Locale::JAPANESE,"changes":changes});
+            if let Some(range) = reveal.and_then(|r| normalized_range(source, r)) {
+                request["reveal"] =
+                    json!({"file":self.entry, "start":range.start, "end":range.end});
+            }
             let built = match self.request::<Built>(request, locale).await? {
                 Reply::Error { error } => return Ok(Err(error.message())),
                 Reply::Data(built) => built,
             };
             let book: Book = serde_json::from_str(&built.info)?;
             ensure!(book.count > 0, "Yumark · 0 pages");
+            self.features = Features {
+                latex: built.features.iter().any(|name| name == "latex"),
+                reveal: built.features.iter().any(|name| name == "reveal"),
+                place: built.features.iter().any(|name| name == "place"),
+                draft: built.features.iter().any(|name| name == "draft"),
+            };
             self.book = Some((revision, book));
         }
         let count = self.book.as_ref().unwrap().1.count;
@@ -249,6 +384,11 @@ impl Engine {
         Ok(Ok(Page {
             image,
             width_pt: book.width,
+            height_pt: book.height,
+            area: book.area.clone(),
+            sites: self.canvas.map().for_source(&self.entry, source),
+            source: source.into(),
+            features: self.features,
             index,
             count,
         }))
@@ -337,8 +477,15 @@ mod tests {
             json!({"info":r#"{"width":1200,"height":30,"count":1}"#}),
             json!({"view":r#"{"first":0,"pages":[[]]}"#,"patch":false,"paths":[]}),
             json!({"error":["Unknown name","main.yu",0,4,1]}),
-            json!({"info":r#"{"width":1200,"height":30,"count":1}"#}),
+            json!({"info":r#"{"width":1200,"height":30,"count":1}"#, "features":["reveal","latex","draft"]}),
             json!({"view":r#"{"first":0,"pages":[{"start":0,"end":0,"items":[]}]}"#,"patch":true,"paths":[]}),
+            json!({"info":r#"{"width":1200,"height":30,"count":1}"#, "features":["reveal","latex","draft"]}),
+            json!({"view":r#"{"first":0,"pages":[{"start":0,"end":0,"items":[]}]}"#,"patch":true,"paths":[]}),
+            json!({"error":"cannot lay out this trial"}),
+            json!({"info":r#"{"width":700,"height":40,"count":2}"#,"deferred":3,
+                "view":r#"{"first":0,"pages":[[]]}"#,"patch":false,"paths":[]}),
+            json!({"error":"cannot export"}),
+            json!({"latex":"canonical"}),
         ];
         let mut script = String::from("#!/bin/sh\nset -e\n");
         for reply in replies {
@@ -352,22 +499,66 @@ mod tests {
             let mut engine = Engine::start(&binary, dir.path(), "main.yu")?;
             let locale = Locale::JAPANESE;
             assert!(engine
-                .render(1, 0, "\u{feff}a\r\nb\r", inputs.clone(), locale)
+                .render(1, 0, "\u{feff}a\r\nb\r", inputs.clone(), None, locale)
                 .await?
                 .is_ok());
             let diagnostic = engine
-                .render(2, 0, "oops", inputs.clone(), locale)
+                .render(2, 0, "oops", inputs.clone(), None, locale)
                 .await?
                 .err()
                 .unwrap();
             assert!(diagnostic.contains("main.yu:1") && diagnostic.contains("Unknown name"));
-            assert!(engine.render(3, 0, "a\nb\n", inputs, locale).await?.is_ok());
+            assert!(engine.latex(1, locale).await.is_err());
+            assert!(engine
+                .render(3, 0, "a\nb\n", inputs.clone(), None, locale)
+                .await?
+                .is_ok());
+            let rendered = engine
+                .render(4, 0, "\u{feff}a\r\nb\r", inputs, Some(6..7), locale)
+                .await?
+                .unwrap();
+            assert!(rendered.features.latex && rendered.features.reveal);
+            let source: Arc<str> = "前$x\r\n$後".into();
+            let draft = 3..8;
+            let sent = engine.sent.clone();
+            assert!(engine
+                .draft(3, 0, source.clone(), draft.clone(), locale)
+                .await?
+                .is_none());
+            assert!(engine
+                .draft(4, 0, source.clone(), draft.clone(), locale)
+                .await?
+                .is_none());
+            let (page, runs) = engine
+                .draft(4, 0, source.clone(), draft, locale)
+                .await?
+                .unwrap();
+            assert_eq!(page.source, source);
+            assert_eq!((page.count, page.width_pt, runs), (2, 700., 3));
+            assert_eq!(engine.canvas.base(0), Some(4));
+            assert_eq!(engine.book.as_ref().unwrap().1.width, 1200.);
+            assert_eq!(engine.sent, sent);
+            assert!(engine.latex(3, locale).await.is_err());
+            assert_eq!(engine.latex(4, locale).await?, Err("cannot export".into()));
+            assert_eq!(engine.latex(4, locale).await?.unwrap(), "canonical");
             let lines = fs::read_to_string(dir.path().join("requests"))?;
             let requests = lines
                 .lines()
                 .map(serde_json::from_str::<Value>)
                 .collect::<Result<Vec<_>, _>>()?;
-            assert_eq!(requests.len(), 5);
+            assert_eq!(requests.len(), 11);
+            assert!(requests[0].get("reveal").is_none());
+            assert_eq!(requests[5]["changes"], json!({}));
+            assert_eq!(
+                requests[5]["reveal"],
+                json!({"file":"main.yu","start":2,"end":3})
+            );
+            assert_eq!(
+                requests[7],
+                json!({"op":"draft","revision":4,"text":"$x\n$","page":0})
+            );
+            assert_eq!(requests[8], requests[7]);
+            assert_eq!(requests[10], json!({"op":"latex","revision":4}));
             assert_eq!(
                 requests[0]["changes"],
                 json!({"main.yu":"a\nb\n","章.yu":"chapter"})

@@ -2,38 +2,46 @@
 //! not have a Unicode character or a corresponding font installed in GPUI.
 use std::{collections::HashMap, sync::Arc};
 
+use super::mapping::{Entry, Map, SourceMap};
 use anyhow::{bail, ensure, Context as _, Result};
 use gpui_kit::RenderImage;
 use serde::Deserialize;
 use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
-use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, StrokeDash,
+    Transform,
+};
 
 #[derive(Deserialize)]
 pub(super) struct Book {
     pub width: f32,
-    height: f32,
+    pub height: f32,
+    pub area: Option<super::reflow::Area>,
     pub count: usize,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum Mark {
     Glyph(u32, f32, f32, f32, u32),
     Rule(i8, f32, f32, f32, f32, u32),
     Stroke(i8, f32, f32, f32, f32, f32, u32),
+    Vector(Box<Vector>),
 }
 
 #[derive(Deserialize)]
 struct View<T> {
     first: usize,
     pages: Vec<T>,
+    map: Option<SourceMap>,
+    entries: Option<Patch<Entry>>,
 }
 
 #[derive(Deserialize)]
-struct Patch {
+struct Patch<T> {
     start: usize,
     end: usize,
-    items: Vec<Mark>,
+    items: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -53,30 +61,75 @@ impl Glyph {
         let (metrics, outline) = data.split_once(' ').context("Missing glyph outline")?;
         let em: f32 = metrics.split(',').next().unwrap_or_default().parse()?;
         ensure!(em > 0. && em.is_finite(), "Invalid glyph scale");
-        let mut pen = PathBuilder::new();
-        for segment in SimplifyingPathParser::from(outline) {
-            match segment? {
-                MoveTo { x, y } => pen.move_to(x as f32, y as f32),
-                LineTo { x, y } => pen.line_to(x as f32, y as f32),
-                Quadratic { x1, y1, x, y } => pen.quad_to(x1 as f32, y1 as f32, x as f32, y as f32),
-                CurveTo {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    x,
-                    y,
-                } => pen.cubic_to(
-                    x1 as f32, y1 as f32, x2 as f32, y2 as f32, x as f32, y as f32,
-                ),
-                ClosePath => pen.close(),
-            }
-        }
         // Whitespace has an advance but no outline.
         Ok(Self {
             em,
-            path: pen.finish(),
+            path: path_data(outline)?,
         })
+    }
+}
+
+fn path_data(outline: &str) -> Result<Option<Path>> {
+    let mut pen = PathBuilder::new();
+    for segment in SimplifyingPathParser::from(outline) {
+        match segment? {
+            MoveTo { x, y } => pen.move_to(x as f32, y as f32),
+            LineTo { x, y } => pen.line_to(x as f32, y as f32),
+            Quadratic { x1, y1, x, y } => pen.quad_to(x1 as f32, y1 as f32, x as f32, y as f32),
+            CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => pen.cubic_to(
+                x1 as f32, y1 as f32, x2 as f32, y2 as f32, x as f32, y as f32,
+            ),
+            ClosePath => pen.close(),
+        }
+    }
+    Ok(pen.finish())
+}
+
+// RenderImage consumes BGRA and the paper is opaque.
+fn ink(paint: &mut Paint<'_>, color: u32) {
+    let [_, r, g, b] = color.to_be_bytes();
+    paint.set_color_rgba8(b, g, r, 255);
+}
+
+// Unlike font outlines, drawing paths use document coordinates with Y down.
+#[derive(Deserialize)]
+struct Vector(i8, f32, f32, f32, String, f32, f32, f32, Option<u32>, u32);
+
+impl Vector {
+    fn paint(&self, paper: &mut Pixmap, paint: &mut Paint<'_>, scale: f32) -> Result<()> {
+        let &Vector(tag, x, y, size, ref commands, width, dash, gap, fill, color) = self;
+        ensure!(tag == -3, "Unknown Yumark path command");
+        let Some(path) = path_data(commands)? else {
+            return Ok(());
+        };
+        let s = scale * size;
+        let pos = Transform::from_row(s, 0., 0., s, x * scale, y * scale);
+        if let Some(fill) = fill {
+            ink(paint, fill);
+            paper.fill_path(&path, paint, FillRule::Winding, pos, None);
+        }
+        if width > 0. {
+            let stroke = Stroke {
+                width,
+                line_join: LineJoin::Round,
+                dash: if dash > 0. {
+                    StrokeDash::new(vec![dash, gap], 0.)
+                } else {
+                    None
+                },
+                ..Default::default()
+            };
+            ink(paint, color);
+            paper.stroke_path(&path, paint, &stroke, pos, None);
+        }
+        Ok(())
     }
 }
 
@@ -85,9 +138,14 @@ pub(super) struct Canvas {
     glyphs: HashMap<u32, Glyph>,
     shown: Option<(u64, usize)>,
     marks: Vec<Mark>,
+    map: Map,
 }
 
 impl Canvas {
+    pub fn map(&self) -> &Map {
+        &self.map
+    }
+
     pub fn base(&self, page: usize) -> Option<u64> {
         self.shown
             .filter(|&(_, index)| index == page)
@@ -106,7 +164,7 @@ impl Canvas {
             self.glyphs.insert(key, Glyph::parse(&data)?);
         }
         if frame.patch {
-            let mut view: View<Patch> = serde_json::from_str(&frame.view)?;
+            let mut view: View<Patch<Mark>> = serde_json::from_str(&frame.view)?;
             ensure!(
                 self.base(page).is_some() && view.first == page && view.pages.len() == 1,
                 "Unexpected page patch"
@@ -116,6 +174,16 @@ impl Canvas {
                 part.start <= part.end && part.end <= self.marks.len(),
                 "Invalid page patch"
             );
+            if let Some(changes) = view.entries {
+                self.map.patch(
+                    changes.start..changes.end,
+                    changes.items,
+                    book.width,
+                    book.height,
+                )?;
+            } else {
+                self.map = Map::default();
+            }
             self.marks.splice(part.start..part.end, part.items);
         } else {
             let mut view: View<Vec<Mark>> = serde_json::from_str(&frame.view)?;
@@ -123,6 +191,10 @@ impl Canvas {
                 view.first == page && view.pages.len() == 1,
                 "Unexpected page range"
             );
+            self.map = view
+                .map
+                .map(|map| Map::new(map, page, book.width, book.height))
+                .unwrap_or_default();
             self.marks = view.pages.remove(0);
         }
         self.shown = Some((revision, page));
@@ -145,16 +217,18 @@ impl Canvas {
         paper.fill(Color::WHITE);
         let mut paint = Paint::default();
         let sheet = Transform::from_scale(scale, scale);
-        for &item in &self.marks {
-            let color = match item {
+        for item in &self.marks {
+            let color = match *item {
+                Mark::Vector(ref vector) => {
+                    vector.paint(&mut paper, &mut paint, scale)?;
+                    continue;
+                }
                 Mark::Glyph(_, _, _, _, c)
                 | Mark::Rule(_, _, _, _, _, c)
                 | Mark::Stroke(_, _, _, _, _, _, c) => c,
             };
-            // RenderImage consumes BGRA and the page is opaque.
-            let [_, r, g, b] = color.to_be_bytes();
-            paint.set_color_rgba8(b, g, r, 255);
-            match item {
+            ink(&mut paint, color);
+            match *item {
                 Mark::Glyph(id, x, y, size, _) => {
                     let glyph = self.glyphs.get(&id).context("Missing glyph")?;
                     if let Some(path) = &glyph.path {
@@ -194,8 +268,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vector_fill_and_source_only_patch_keep_the_previous_map_snapshot() {
+        let book = Book {
+            area: None,
+            width: 1200.,
+            height: 100.,
+            count: 1,
+        };
+        let mut canvas = Canvas::default();
+        let entry = |start| {
+            serde_json::json!({
+                "kind":"literal", "source":{"start":start, "end":start + 1},
+                "placement":{"page":0,"left":10.,"right":30.,"top":10.,"bottom":30.}
+            })
+        };
+        let frame = Frame {
+            paths: vec![],
+            patch: false,
+            view: serde_json::json!({
+                "first":0, "pages":[[[-3,10,10,2,"M0 0L10 0L10 10L0 10Z",1,2,1,16711680,255]]],
+                "map":{"file":"main.yu","entries":[entry(0)]}
+            })
+            .to_string(),
+        };
+        let before = canvas.draw(1, 0, &book, frame).unwrap();
+        let i = (20 * 1200 + 20) * 4;
+        assert_eq!(&before.as_bytes(0).unwrap()[i..i + 4], &[0, 0, 255, 255]);
+        let saved = canvas.map().clone();
+        let patch = |end: usize| Frame {
+            paths: vec![],
+            patch: true,
+            view: serde_json::json!({
+                "first":0,"pages":[{"start":1,"end":1,"items":[]}],
+                "entries":{"start":0,"end":end,"items":[entry(2)]}
+            })
+            .to_string(),
+        };
+        assert!(canvas.draw(2, 0, &book, patch(2)).is_err());
+        let after = canvas.draw(3, 0, &book, patch(1)).unwrap();
+        assert_eq!(before.as_bytes(0), after.as_bytes(0));
+        assert_eq!(saved.for_source("main.yu", "a")[0].range, 0..1);
+        assert_eq!(canvas.map().for_source("main.yu", "  a")[0].range, 2..3);
+    }
+
+    #[test]
     fn reuses_outlines_across_patches_and_checks_page_and_splice_bounds() {
         let book = Book {
+            area: None,
             width: 1200.,
             height: 80.,
             count: 2,

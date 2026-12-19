@@ -6,7 +6,7 @@ use gpui_kit::{
     point, px,
 };
 
-use super::{Runner, click_at};
+use super::{Runner, click_at, manuscripts::mcp as sample};
 use crate::{fonts, sizes::TOUCH_TARGET};
 
 impl Runner {
@@ -219,7 +219,7 @@ impl Runner {
                         && v.tabs[i]
                             .document
                             .as_ref()
-                            .is_some_and(|d| d.locator.relative_path == "観測.yu")
+                            .is_some_and(|d| d.locator.relative_path == sample::ENTRY)
                 })
         })
         .await?;
@@ -231,8 +231,8 @@ impl Runner {
                 viewer
                     .read(cx)
                     .shot_source_input()
-                    .is_some_and(|input| input.read(cx).selected_value().as_ref() == "星の色")
-                    && ["観測.yu", "figure.png", "observations.pdf", "model.rs"]
+                    .is_some_and(|input| input.read(cx).selected_value().as_ref() == sample::SELECTION)
+                    && [sample::ENTRY, "figure.png", "observations.pdf", "model.rs"]
                         .iter()
                         .all(|path| {
                             v.tabs

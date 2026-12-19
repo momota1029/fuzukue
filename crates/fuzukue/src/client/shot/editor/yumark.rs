@@ -2,11 +2,301 @@
 use std::{fs, path::Path, sync::Arc};
 
 use anyhow::{ensure, Context as _, Result};
-use gpui_kit::{AsyncApp, RenderImage};
+use gpui_kit::{AppContext as _, AsyncApp, RenderImage};
 
 use super::Runner;
+use crate::shot::manuscripts::yumark as sample;
+
+mod placement;
 
 impl Runner {
+    fn click_paper(&self, cx: &mut AsyncApp, offset: usize) -> Result<()> {
+        let (x, y) = self
+            .update(cx, |client, _, cx| {
+                let viewer = client.tabs[client.active_tab?].viewer.as_ref()?.read(cx);
+                let (x, y) = viewer.shot_paper_hit(offset)?;
+                // Shot bounds are clipped by the viewport. In fit-width mode
+                // derive the full paper height from its current aspect ratio.
+                let size = viewer.shot_yumark()?.1.size(0);
+                Some((x, y * size.height.0 as f32 / size.width.0 as f32))
+            })?
+            .with_context(|| format!("No current paper target at {offset}"))?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = window
+                .shot_element_bounds("yumark-sheet")
+                .context("No Yumark sheet")?;
+            let point = gpui_kit::point(
+                bounds.left() + bounds.size.width * x,
+                bounds.top() + bounds.size.width * y,
+            );
+            crate::shot::click_at(window, cx, point);
+            Ok(())
+        })?
+    }
+
+    async fn edit_paper(&self, cx: &mut AsyncApp) -> Result<()> {
+        let text = sample::PAPER;
+        let at = |needle| text.find(needle).unwrap();
+        self.click(cx, "document-source-editor")?;
+        self.key(cx, "ctrl-a")?;
+        self.paste_editor(cx, text)?;
+        self.key(cx, "ctrl-home")?;
+        self.yumark_page(cx, 0, false).await?;
+        self.click_paper(cx, at(sample::FIRST_WORD))?;
+        ensure!(
+            self.editor_element(cx, "yumark-caret")?,
+            "No paper caret after clicking prose"
+        );
+        self.paste_editor(cx, sample::INSERTION)?;
+        self.yumark_page(cx, 0, false).await?;
+        let edited = text.replace(sample::FIRST_WORD, sample::EDITED_START);
+        self.wait_editor(cx, "paper prose at the original UTF-8 offset", |v, cx| {
+            v.shot_working_source(cx) == edited
+        })
+        .await?;
+        self.capture(cx, "yumark-paper.png")?;
+        self.key(cx, "ctrl-z")?;
+        self.yumark_page(cx, 0, false).await?;
+        self.wait_editor(cx, "source undo after typing on paper", |v, cx| {
+            v.shot_working_source(cx) == text
+        })
+        .await?;
+
+        if !self.editor_element(cx, "yumark-tex")? {
+            ensure!(
+                std::env::var_os("FUZUKUE_SHOT_YUMARK_EDIT").is_none(),
+                "Missing Yumark TeX support"
+            );
+            return Ok(());
+        }
+        self.click_paper(cx, at("$sqrt"))?;
+        self.yumark_page(cx, 0, false).await?;
+        self.wait_editor(cx, "formula source", |v, _| v.shot_paper_spelling())
+            .await?;
+        let view = self
+            .update(cx, |client, _, _| {
+                client.tabs[client.active_tab.unwrap()].viewer.clone()
+            })?
+            .context("Missing Yumark tab")?;
+        let revision = self
+            .update(cx, |_, _, cx| view.read(cx).shot_yumark_revision())?
+            .context("Missing revision for the open formula")?;
+
+        // An unmatched parenthesis would fail a real build. The paper must
+        // wrap the open expression and move the triangle below it immediately.
+        self.click_paper(cx, at("3^2"))?;
+        let fragment =
+            "1^2 + 2^2 + 3^2 + 4^2 + 5^2 + 6^2 + 7^2 + 8^2 + 9^2 + 10^2 + 11^2 + 12^2 + sqrt(";
+        let expanded = text.replacen("3^2", &format!("{fragment}3^2"), 1);
+        // Hold the second stage explicitly, even on a fast local engine.
+        let drafts = self.update(cx, |_, _, cx| {
+            view.update(cx, |v, _| v.shot_pause_draft(true))
+        })?;
+        ensure!(
+            drafts || std::env::var_os("FUZUKUE_SHOT_YUMARK_DRAFT").is_none(),
+            "Missing provisional layout support"
+        );
+        self.paste_editor(cx, fragment)?;
+        self.wait_editor(cx, "local reflow of an unfinished formula", |v, cx| {
+            v.shot_working_source(cx) == expanded
+                && v.shot_yumark_local()
+                    .is_some_and(|(id, shift)| id == revision && shift > 0.)
+        })
+        .await?;
+        self.capture(cx, "yumark-instant.png")?;
+
+        self.update(cx, |_, _, cx| {
+            view.update(cx, |v, _| v.shot_pause_draft(false))
+        })?;
+        if drafts {
+            self.wait_editor(
+                cx,
+                "provisional layout of an unfinished expression",
+                |v, cx| {
+                    v.shot_deferred().is_some()
+                        && v.shot_yumark_local().is_none()
+                        && v.shot_paper_spelling()
+                        && v.shot_working_source(cx) == expanded
+                        && v.shot_yumark_revision() == Some(revision)
+                },
+            )
+            .await?;
+            self.capture(cx, "yumark-deferred.png")?;
+        }
+
+        // A temporary typeset page must still keep export disabled.
+        let blocked = self
+            .output
+            .join(format!("yumark-blocked-{}.tex", std::process::id()));
+        self.update(cx, |_, _, cx| {
+            view.update(cx, |v, _| v.shot_save_tex(blocked.clone()))
+        })?;
+        self.click(cx, "yumark-tex")?;
+        smol::Timer::after(std::time::Duration::from_millis(400)).await;
+        ensure!(
+            self.update(cx, |_, _, cx| {
+                let v = view.read(cx);
+                v.shot_yumark_revision() == Some(revision)
+                    && (v.shot_deferred().is_some()
+                        || v.shot_yumark_local()
+                            .is_some_and(|(id, shift)| id == revision && shift > 0.))
+                    && v.shot_yumark_error().is_none()
+                    && v.shot_tex_result().is_none()
+            })? && !blocked.exists(),
+            "Unfinished formula reached the worker or enabled TeX export"
+        );
+        self.key(cx, "ctrl-z")?;
+        self.wait_editor(cx, "undo inside the open formula", |v, cx| {
+            v.shot_paper_spelling() && v.shot_working_source(cx) == text
+        })
+        .await?;
+
+        self.paste_editor(cx, "2+")?;
+        let changed = text.replace("3^2", "2+3^2");
+        self.wait_editor(cx, "edit in revealed expression", |v, cx| {
+            v.shot_paper_spelling()
+                && v.shot_yumark_revision() == Some(revision)
+                && (!drafts || v.shot_deferred().is_some())
+                && v.shot_working_source(cx) == changed
+        })
+        .await?;
+        self.capture(cx, "yumark-formula.png")?;
+        self.key(cx, "escape")?;
+        self.wait_editor(cx, "commit formula on Escape", |v, _| {
+            v.shot_yumark_revision().is_some_and(|id| id > revision)
+                && v.shot_yumark_local().is_none()
+                && !v.shot_paper_spelling()
+        })
+        .await?;
+        self.yumark_page(cx, 0, false).await?;
+
+        let path = self.output.join("yumark-snapshot.tex");
+        self.update(cx, |_, _, cx| {
+            view.update(cx, |v, _| v.shot_save_tex(path.clone()))
+        })?;
+        self.click(cx, "yumark-tex")?;
+        self.wait_editor(cx, "save as TeX", |v, _| v.shot_tex_result().is_some())
+            .await?;
+        let status = self.update(cx, |_, _, cx| {
+            view.read(cx).shot_tex_result().map(str::to_owned)
+        })?;
+        let tex = fs::read_to_string(&path).with_context(|| format!("Export failed {status:?}"))?;
+        ensure!(
+            tex.contains(r"\begin{document}")
+                && tex.contains(sample::TITLE_FRAGMENT)
+                && tex.contains(r"\sqrt{2 + 3^{2}")
+                && tex.contains(r"\begin{tikzpicture}")
+                && !tex.contains("std::"),
+            "Unexpected TeX output"
+        );
+        self.capture(cx, "yumark-tex.png")?;
+        // Refocus the real source input after export without opening the formula.
+        self.click_paper(cx, at(sample::FIRST_WORD))?;
+        self.key(cx, "ctrl-z")?;
+        self.yumark_page(cx, 0, false).await?;
+        self.wait_editor(cx, "restored formula", |v, cx| {
+            !v.shot_paper_spelling() && v.shot_working_source(cx) == text
+        })
+        .await?;
+        for target in [r#"\hello("#, "$$x"] {
+            self.click_paper(cx, at(target))?;
+            self.yumark_page(cx, 0, false).await?;
+            self.wait_editor(cx, target, |v, _| v.shot_paper_spelling())
+                .await?;
+            self.capture(
+                cx,
+                if target == "$$x" {
+                    "yumark-display.png"
+                } else {
+                    "yumark-command.png"
+                },
+            )?;
+            self.key(cx, "ctrl-home")?;
+            self.yumark_page(cx, 0, false).await?;
+            self.wait_editor(cx, "caret outside the expression", |v, _| {
+                !v.shot_paper_spelling()
+            })
+            .await?;
+        }
+        if drafts {
+            // Use a separate document: a page-aware defer is not a TeX
+            // expression and cannot be part of the export fixture.
+            let with_defer = text.replace("write_article manuscript::get()",
+                "my folio() = layout::here().show + \" / \" + layout::pages().show\nwrite_article manuscript::get()")
+                + "\n\\defer(sample=\"8 / 8\",html=\"\",folio)\n";
+            self.click(cx, "document-source-editor")?;
+            self.key(cx, "ctrl-a")?;
+            self.paste_editor(cx, &with_defer)?;
+            self.key(cx, "ctrl-home")?;
+            self.yumark_page(cx, 0, false).await?;
+            self.click_paper(cx, with_defer.find("$sqrt").unwrap())?;
+            self.yumark_page(cx, 0, false).await?;
+            self.click_paper(cx, with_defer.find("3^2").unwrap())?;
+            let held = self.update(cx, |_, _, cx| view.read(cx).shot_yumark_revision())?;
+            self.paste_editor(cx, fragment)?;
+            self.wait_editor(cx, "provisional page with deferred folio", |v, _| {
+                v.shot_deferred().is_some_and(|calls| calls > 0)
+                    && v.shot_yumark_revision() == held
+                    && v.shot_yumark_local().is_none()
+                    && v.shot_paper_spelling()
+            })
+            .await?;
+            self.capture(cx, "yumark-deferred-folio.png")?;
+            self.key(cx, "ctrl-z")?;
+            self.wait_editor(cx, "provisional undo with deferred folio", |v, cx| {
+                v.shot_deferred().is_some_and(|calls| calls > 0)
+                    && v.shot_yumark_revision() == held
+                    && v.shot_working_source(cx) == with_defer
+            })
+            .await?;
+            self.key(cx, "escape")?;
+            self.yumark_page(cx, 0, false).await?;
+        }
+        if let Some(slides) = std::env::var_os("FUZUKUE_SHOT_YUMARK_SLIDES") {
+            let slides = fs::read_to_string(slides)?;
+            let prose = slides
+                .find(sample::SLIDE_OPENING)
+                .context("Missing slide body")?;
+            let curve = slides.find(r"\curve()").context("Missing placed curve")?;
+            self.click(cx, "document-source-editor")?;
+            self.key(cx, "ctrl-a")?;
+            self.paste_editor(cx, &slides)?;
+            self.key(cx, "ctrl-home")?;
+            self.yumark_page(cx, 0, false).await?;
+            self.click_paper(cx, prose)?;
+            let before = self
+                .update(cx, |_, _, cx| view.read(cx).shot_paper_hit(curve))?
+                .context("Missing curve on the first slide")?;
+            self.capture(cx, "yumark-slide.png")?;
+            let extra = sample::SLIDE_INSERTION;
+            self.paste_editor(cx, extra)?;
+            let mut edited = slides.clone();
+            edited.insert_str(prose, extra);
+            self.wait_editor(cx, "instant text wrapping around a fixed curve", |v, cx| {
+                v.shot_working_source(cx) == edited
+                    && v.shot_yumark_local().is_some_and(|(_, shift)| shift > 0.)
+                    && v.shot_paper_hit(curve) == Some(before)
+            })
+            .await?;
+            self.capture(cx, "yumark-slide-instant.png")?;
+            self.yumark_page(cx, 0, false).await?;
+            ensure!(
+                self.update(cx, |_, _, cx| view.read(cx).shot_paper_hit(curve))? == Some(before),
+                "The fixed curve moved after typesetting"
+            );
+            self.capture(cx, "yumark-slide-final.png")?;
+            self.key(cx, "ctrl-z")?;
+            self.yumark_page(cx, 0, false).await?;
+            self.wait_editor(cx, "restored slide", |v, cx| {
+                v.shot_working_source(cx) == slides
+            })
+            .await?;
+            self.verify_placement(cx, &slides).await?;
+        }
+        Ok(())
+    }
+
     async fn yumark_page(
         &self,
         cx: &mut AsyncApp,
@@ -117,7 +407,7 @@ impl Runner {
             self.key(cx, "ctrl-home")
         };
         let title = |prefix: &str| original.replacen(r"\title: ", &format!(r"\title: {prefix}"), 1);
-        let draft = title("改訂版　");
+        let draft = title(sample::REVISION);
         for text in [title("A"), title("AB"), title("ABC"), draft.clone()] {
             replace(cx, &text)?;
         }
@@ -141,6 +431,7 @@ impl Runner {
             "Rapid edit or recovery yielded the wrong page"
         );
         self.capture(cx, "yumark-recovered.png")?;
+        self.edit_paper(cx).await?;
         self.verify_companions(cx, dir, &draft).await?;
         self.resize_scenario(cx, 980., 700.).await?;
         self.capture(cx, "yumark-compact.png")?;
@@ -160,22 +451,6 @@ impl Runner {
         Ok(())
     }
 }
-
-const CHAPTER: &str = r#"emit manuscript::get()
-
-...
-
-#:rule 行の分割
-一ページの容量を六行とし、段落を分けるときには二行以上を残す\bib("rules")。
-"#;
-
-const REFERENCES: &str = r#"@misc{rules,
-  author = {Yulang},
-  title = {固定行の改ページ},
-  journal = {組版の記録},
-  year = 2026,
-}
-"#;
 
 impl Runner {
     // Observe the original viewer before selecting its tab again. A refresh
@@ -232,17 +507,10 @@ impl Runner {
         // chapter and its BibTeX bibliography on one page.
         let chapter = dir.join("chapter.yu");
         let refs = dir.join("refs.bib");
-        fs::write(&chapter, CHAPTER)?;
-        fs::write(&refs, REFERENCES)?;
+        fs::write(&chapter, sample::CHAPTER)?;
+        fs::write(&refs, sample::REFERENCES)?;
         let (header, _) = draft.split_once(r"\contents()").context("Article header")?;
-        let manuscript = format!(
-            "{header}{}",
-            r#"\embed mod chapter
-
-#:works 参考文献
-\bibliography("refs.bib")
-"#
-        );
+        let manuscript = format!("{header}{}", sample::COMPANION_BODY);
         let previous = self.yumark_page(cx, 0, false).await?;
         replace(cx, &manuscript)?;
         let original = self
@@ -252,32 +520,32 @@ impl Runner {
 
         self.open_editor_file(cx, "chapter.yu").await?;
         self.wait_editor(cx, "chapter loaded", |view, cx| {
-            view.shot_working_source(cx) == CHAPTER
+            view.shot_working_source(cx) == sample::CHAPTER
         })
         .await?;
-        let edited = CHAPTER.replace("行の分割", "改訂した章　行の分割と余白");
+        let edited = sample::CHAPTER.replace(sample::CHAPTER_TITLE, sample::EDITED_TITLE);
         replace(cx, &edited)?;
         let section = self
             .companion_page(cx, &original, "unsaved chapter", false)
             .await?;
-        ensure!(fs::read_to_string(&chapter)? == CHAPTER);
+        ensure!(fs::read_to_string(&chapter)? == sample::CHAPTER);
         self.select_sidebar_tab(cx, 1).await?;
         self.capture(cx, "yumark-chapter.png")?;
 
         self.open_editor_file(cx, "refs.bib").await?;
         self.wait_editor(cx, "references loaded", |view, cx| {
-            view.shot_working_source(cx) == REFERENCES
+            view.shot_working_source(cx) == sample::REFERENCES
         })
         .await?;
-        let bib = REFERENCES.replace("固定行の改ページ", "編集中の文献　改ページと余白");
+        let bib = sample::REFERENCES.replace(sample::REFERENCE_TITLE, sample::DRAFT_TITLE);
         replace(cx, &bib)?;
         let bibliography = self
             .companion_page(cx, &section, "unsaved bibliography", false)
             .await?;
-        ensure!(fs::read_to_string(&refs)? == REFERENCES);
+        ensure!(fs::read_to_string(&refs)? == sample::REFERENCES);
         fs::write(
             &refs,
-            REFERENCES.replace("固定行の改ページ", "別の端末で保存した文献"),
+            sample::REFERENCES.replace(sample::REFERENCE_TITLE, sample::EXTERNAL_TITLE),
         )?;
         self.wait_editor(cx, "external edit under a draft", |view, cx| {
             view.shot_notice_contains("fuzukue-client-document-external-edit")
@@ -306,7 +574,7 @@ impl Runner {
         );
         self.select_sidebar_tab(cx, 1).await?;
         self.capture(cx, "yumark-discard.png")?;
-        fs::write(&refs, REFERENCES)?;
+        fs::write(&refs, sample::REFERENCES)?;
         let external = self
             .companion_page(cx, &discarded, "closed file on disk", false)
             .await?;
@@ -343,7 +611,7 @@ impl Runner {
         self.companion_page(cx, &saved, "chapter error", true)
             .await?;
         self.capture(cx, "yumark-sibling-error.png")?;
-        fs::write(&chapter, CHAPTER)?;
+        fs::write(&chapter, sample::CHAPTER)?;
         let recovered = self
             .companion_page(cx, &saved, "chapter recovery", false)
             .await?;
