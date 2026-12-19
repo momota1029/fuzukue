@@ -377,15 +377,15 @@
 | [manuscript_comments/panel.rs:518](../crates/fuzukue/src/client/manuscript_comments/panel.rs#L518) | comment_panel | on_click | edit_comment | 編集 | 手動（原稿コメントの選択・編集） |
 | [manuscript_comments/panel.rs:527](../crates/fuzukue/src/client/manuscript_comments/panel.rs#L527) | comment_panel | on_click | comment-delete-{index} | 削除 | 本人 |
 | [manuscript_comments/panel.rs:549](../crates/fuzukue/src/client/manuscript_comments/panel.rs#L549) | comment_panel | on_click | comment-reattach-{index} | 選択範囲に付け直す | 手動（原稿コメントの選択・編集） |
-| [navigation.rs:264](../crates/fuzukue/src/client/navigation.rs#L264) | workspace_controls | on_drop | drop_on_desk | 作業の切り替え | research_pin / research_move |
-| [navigation.rs:275](../crates/fuzukue/src/client/navigation.rs#L275) | workspace_controls | on_click | workspace_home | ラウンジを開く (Ctrl+Shift+H) | workspace_home |
-| [navigation.rs:297](../crates/fuzukue/src/client/navigation.rs#L297) | workspace_controls | on_click | previous_work | 前の作業 | previous_work |
-| [navigation.rs:322](../crates/fuzukue/src/client/navigation.rs#L322) | workspace_controls | on_click | switch_work | workspace-caption | switch_work |
-| [navigation.rs:421](../crates/fuzukue/src/client/navigation.rs#L421) | switch_work | intercept_keystrokes | key | 名前かパスでタブを絞り込む | switch_work（一覧からの確定は本人） |
-| [navigation.rs:426](../crates/fuzukue/src/client/navigation.rs#L426) | switch_work | on_release | — | — | switch_work（一覧からの確定は本人） |
-| [navigation.rs:444](../crates/fuzukue/src/client/navigation.rs#L444) | switch_work | on_ok | read | 開いているタブ | 入力欄・表示状態の参照（確定は本人） |
-| [navigation.rs:590](../crates/fuzukue/src/client/navigation.rs#L590) | render | on_click | accept | — | switch_work（一覧からの確定は本人） |
-| [navigation.rs:597](../crates/fuzukue/src/client/navigation.rs#L597) | render | on_click | toggle_sidebar | workspace-toggle-sidebar | sidebar_toggle |
+| [navigation.rs:268](../crates/fuzukue/src/client/navigation.rs#L268) | workspace_controls | on_drop | drop_on_desk | 作業の切り替え | research_pin / research_move |
+| [navigation.rs:279](../crates/fuzukue/src/client/navigation.rs#L279) | workspace_controls | on_click | workspace_home | ラウンジを開く (Ctrl+Shift+H) | workspace_home |
+| [navigation.rs:301](../crates/fuzukue/src/client/navigation.rs#L301) | workspace_controls | on_click | previous_work | 前の作業 | previous_work |
+| [navigation.rs:331](../crates/fuzukue/src/client/navigation.rs#L331) | workspace_controls | on_click | switch_work | workspace-caption | switch_work |
+| [navigation.rs:430](../crates/fuzukue/src/client/navigation.rs#L430) | switch_work | intercept_keystrokes | key | 名前かパスでタブを絞り込む | switch_work（一覧からの確定は本人） |
+| [navigation.rs:435](../crates/fuzukue/src/client/navigation.rs#L435) | switch_work | on_release | — | — | switch_work（一覧からの確定は本人） |
+| [navigation.rs:453](../crates/fuzukue/src/client/navigation.rs#L453) | switch_work | on_ok | read | 開いているタブ | 入力欄・表示状態の参照（確定は本人） |
+| [navigation.rs:599](../crates/fuzukue/src/client/navigation.rs#L599) | render | on_click | accept | — | switch_work（一覧からの確定は本人） |
+| [navigation.rs:606](../crates/fuzukue/src/client/navigation.rs#L606) | render | on_click | toggle_sidebar | workspace-toggle-sidebar | sidebar_toggle |
 | [reading/supplements/viewer.rs:39](../crates/fuzukue/src/client/reading/supplements/viewer.rs#L39) | open | on_release_in | — | — | supplements_open（別窓の操作は本人） |
 | [reading/supplements/viewer.rs:134](../crates/fuzukue/src/client/reading/supplements/viewer.rs#L134) | open | on_ok | — | — | supplements_open（別窓の操作は本人） |
 | [reading/supplements/viewer.rs:143](../crates/fuzukue/src/client/reading/supplements/viewer.rs#L143) | open | on_click | paper-title | 戻る | supplements_open（別窓の操作は本人） |
@@ -624,56 +624,56 @@
 | [title_bar/resident_setting.rs:203](../crates/fuzukue/src/client/title_bar/resident_setting.rs#L203) | render | on_click | fuzukue-client-resident-confirm | キャンセル | 本人（常駐設定・停止） |
 | [title_bar/resident_setting.rs:212](../crates/fuzukue/src/client/title_bar/resident_setting.rs#L212) | render | on_click | stop | 完了を待って停止 | 本人（常駐設定・停止） |
 | [title_bar/resident_setting.rs:223](../crates/fuzukue/src/client/title_bar/resident_setting.rs#L223) | render | on_click | resident-stop | Dev を停止… | 本人（常駐設定・停止） |
-| [title_bar.rs:95](../crates/fuzukue/src/client/title_bar.rs#L95) | title_bar | on_prepaint | client-title-bar | title-menu-controls | menu_file / menu_view / menu_connection / menu_developer |
-| [title_bar.rs:102](../crates/fuzukue/src/client/title_bar.rs#L102) | title_bar | on_click | close_main_menu | メニュー | menu_close |
-| [title_bar.rs:114](../crates/fuzukue/src/client/title_bar.rs#L114) | title_bar | on_mouse_down_out | close_main_menu | — | menu_close |
-| [title_bar.rs:127](../crates/fuzukue/src/client/title_bar.rs#L127) | title_bar | on_click | toggle_sidebar | 縦タブの表示切り替え (Ctrl+B) | sidebar_toggle |
-| [title_bar.rs:139](../crates/fuzukue/src/client/title_bar.rs#L139) | title_bar | on_click | toggle_search | 検索 | search_toggle |
-| [title_bar.rs:147](../crates/fuzukue/src/client/title_bar.rs#L147) | title_bar | on_click | global_settings | 全体設定 | settings_open |
-| [title_bar.rs:180](../crates/fuzukue/src/client/title_bar.rs#L180) | main_menu_bar | on_hover | main-menu-bar | main-menu-bar | menu_file / menu_view / menu_connection / menu_developer |
-| [title_bar.rs:191](../crates/fuzukue/src/client/title_bar.rs#L191) | main_menu_bar | on_click | — | — | menu_file / menu_view / menu_connection / menu_developer |
-| [title_bar.rs:217](../crates/fuzukue/src/client/title_bar.rs#L217) | main_menu_bar | on_prepaint | main_menu_contents | — | menu_file / menu_view / menu_connection / menu_developer |
-| [title_bar.rs:230](../crates/fuzukue/src/client/title_bar.rs#L230) | main_menu_contents | on_click | menu_action | open-path | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:233](../crates/fuzukue/src/client/title_bar.rs#L233) | main_menu_contents | on_click | menu_action | open-files-right | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:237](../crates/fuzukue/src/client/title_bar.rs#L237) | main_menu_contents | on_click | menu_action | add-folder | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:242](../crates/fuzukue/src/client/title_bar.rs#L242) | main_menu_contents | on_click | menu_action | add-server-connection | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:258](../crates/fuzukue/src/client/title_bar.rs#L258) | main_menu_contents | on_click | menu_action | choose-client-connection | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:267](../crates/fuzukue/src/client/title_bar.rs#L267) | main_menu_contents | on_click | menu_action | send-client-key | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:275](../crates/fuzukue/src/client/title_bar.rs#L275) | main_menu_contents | on_click | menu_action | toggle-sidebar | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:277](../crates/fuzukue/src/client/title_bar.rs#L277) | main_menu_contents | on_click | menu_action | reference-toggle | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:281](../crates/fuzukue/src/client/title_bar.rs#L281) | main_menu_contents | on_click | menu_action | history-toggle | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:286](../crates/fuzukue/src/client/title_bar.rs#L286) | main_menu_contents | on_click | menu_action | inbox | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:290](../crates/fuzukue/src/client/title_bar.rs#L290) | main_menu_contents | on_click | menu_action | 全体設定 | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:307](../crates/fuzukue/src/client/title_bar.rs#L307) | title_add | on_prepaint | — | — | menu_add |
-| [title_bar.rs:310](../crates/fuzukue/src/client/title_bar.rs#L310) | title_add | on_open_change | — | — | menu_add |
-| [title_bar.rs:337](../crates/fuzukue/src/client/title_bar.rs#L337) | title_add_menu | on_click | menu_action | ラウンジを開く | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:343](../crates/fuzukue/src/client/title_bar.rs#L343) | title_add_menu | on_click | menu_action | ワークスペースのフォルダー | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:352](../crates/fuzukue/src/client/title_bar.rs#L352) | title_add_menu | on_prepaint | workspace-browse | ファイルとフォルダー | menu_add / file_picker |
-| [title_bar.rs:353](../crates/fuzukue/src/client/title_bar.rs#L353) | title_add_menu | on_hover | browse_workspace | — | menu_add / file_picker |
-| [title_bar.rs:363](../crates/fuzukue/src/client/title_bar.rs#L363) | title_add_menu | on_click | browse_workspace | browse-workspace | menu_add / file_picker |
-| [title_bar.rs:379](../crates/fuzukue/src/client/title_bar.rs#L379) | title_add_menu | on_click | menu_action | 全体設定 | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:388](../crates/fuzukue/src/client/title_bar.rs#L388) | file_actions | on_click | menu_action | 新しいチャット | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:392](../crates/fuzukue/src/client/title_bar.rs#L392) | file_actions | on_click | menu_action | 新しいメモ | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:399](../crates/fuzukue/src/client/title_bar.rs#L399) | files_pane_action | on_click | menu_action | open-files-main | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:412](../crates/fuzukue/src/client/title_bar.rs#L412) | folder_actions | on_click | menu_action | ファイルを開く… | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:416](../crates/fuzukue/src/client/title_bar.rs#L416) | folder_actions | on_click | menu_action | フォルダーを開く… | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:429](../crates/fuzukue/src/client/title_bar.rs#L429) | folder_actions | on_click | menu_action | サーバーの更新が必要 | menu_choose ほか（項目ごとの制限あり） |
-| [title_bar.rs:470](../crates/fuzukue/src/client/title_bar.rs#L470) | connection_dialog | on_ok | fuzukue-client-add-server-connection | サーバー接続先を追加 | connection_dialog（接続確定は本人） |
-| [title_bar.rs:483](../crates/fuzukue/src/client/title_bar.rs#L483) | connection_dialog | on_click | workspace-save-server | キャンセル | connection_dialog（接続確定は本人） |
-| [title_bar.rs:487](../crates/fuzukue/src/client/title_bar.rs#L487) | connection_dialog | on_click | save-server-connection | 保存 | connection_dialog（接続確定は本人） |
-| [title_bar.rs:527](../crates/fuzukue/src/client/title_bar.rs#L527) | global_settings | on_ok | fuzukue-client-global-settings | 全体設定 | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
-| [title_bar.rs:553](../crates/fuzukue/src/client/title_bar.rs#L553) | global_settings | on_click | fuzukue-client-theme | ライト | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
-| [title_bar.rs:561](../crates/fuzukue/src/client/title_bar.rs#L561) | global_settings | on_click | theme-dark | ダーク | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
-| [title_bar.rs:577](../crates/fuzukue/src/client/title_bar.rs#L577) | global_settings | on_click | toggle | notification-sounds | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
-| [title_bar.rs:585](../crates/fuzukue/src/client/title_bar.rs#L585) | global_settings | on_click | play | テスト再生 | notification_test |
-| [title_bar.rs:669](../crates/fuzukue/src/client/title_bar.rs#L669) | render | on_click | refresh | 更新 | files_refresh |
-| [title_bar.rs:690](../crates/fuzukue/src/client/title_bar.rs#L690) | title_drag_region | on_double_click | title-drag | title-drag | OS（移動・最大化） |
-| [title_bar.rs:697](../crates/fuzukue/src/client/title_bar.rs#L697) | title_drag_region | on_mouse_down | — | — | OS（移動・最大化） |
-| [title_bar.rs:701](../crates/fuzukue/src/client/title_bar.rs#L701) | title_drag_region | on_mouse_move | — | — | OS（移動・最大化） |
-| [title_bar.rs:707](../crates/fuzukue/src/client/title_bar.rs#L707) | title_drag_region | on_mouse_down | — | — | OS（移動・最大化） |
-| [title_bar.rs:757](../crates/fuzukue/src/client/title_bar.rs#L757) | touch_title_bar | on_click | — | — | OS（ウィンドウ操作） |
+| [title_bar.rs:102](../crates/fuzukue/src/client/title_bar.rs#L102) | title_bar | on_prepaint | client-title-bar | title-menu-controls | menu_file / menu_view / menu_connection / menu_developer |
+| [title_bar.rs:109](../crates/fuzukue/src/client/title_bar.rs#L109) | title_bar | on_click | close_main_menu | メニュー | menu_close |
+| [title_bar.rs:121](../crates/fuzukue/src/client/title_bar.rs#L121) | title_bar | on_mouse_down_out | close_main_menu | — | menu_close |
+| [title_bar.rs:134](../crates/fuzukue/src/client/title_bar.rs#L134) | title_bar | on_click | toggle_sidebar | 縦タブの表示切り替え (Ctrl+B) | sidebar_toggle |
+| [title_bar.rs:146](../crates/fuzukue/src/client/title_bar.rs#L146) | title_bar | on_click | toggle_search | 検索 | search_toggle |
+| [title_bar.rs:154](../crates/fuzukue/src/client/title_bar.rs#L154) | title_bar | on_click | global_settings | 全体設定 | settings_open |
+| [title_bar.rs:187](../crates/fuzukue/src/client/title_bar.rs#L187) | main_menu_bar | on_hover | main-menu-bar | main-menu-bar | menu_file / menu_view / menu_connection / menu_developer |
+| [title_bar.rs:198](../crates/fuzukue/src/client/title_bar.rs#L198) | main_menu_bar | on_click | — | — | menu_file / menu_view / menu_connection / menu_developer |
+| [title_bar.rs:224](../crates/fuzukue/src/client/title_bar.rs#L224) | main_menu_bar | on_prepaint | main_menu_contents | — | menu_file / menu_view / menu_connection / menu_developer |
+| [title_bar.rs:237](../crates/fuzukue/src/client/title_bar.rs#L237) | main_menu_contents | on_click | menu_action | open-path | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:240](../crates/fuzukue/src/client/title_bar.rs#L240) | main_menu_contents | on_click | menu_action | open-files-right | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:244](../crates/fuzukue/src/client/title_bar.rs#L244) | main_menu_contents | on_click | menu_action | add-folder | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:249](../crates/fuzukue/src/client/title_bar.rs#L249) | main_menu_contents | on_click | menu_action | add-server-connection | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:265](../crates/fuzukue/src/client/title_bar.rs#L265) | main_menu_contents | on_click | menu_action | choose-client-connection | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:274](../crates/fuzukue/src/client/title_bar.rs#L274) | main_menu_contents | on_click | menu_action | send-client-key | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:282](../crates/fuzukue/src/client/title_bar.rs#L282) | main_menu_contents | on_click | menu_action | toggle-sidebar | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:284](../crates/fuzukue/src/client/title_bar.rs#L284) | main_menu_contents | on_click | menu_action | reference-toggle | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:288](../crates/fuzukue/src/client/title_bar.rs#L288) | main_menu_contents | on_click | menu_action | history-toggle | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:293](../crates/fuzukue/src/client/title_bar.rs#L293) | main_menu_contents | on_click | menu_action | inbox | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:297](../crates/fuzukue/src/client/title_bar.rs#L297) | main_menu_contents | on_click | menu_action | 全体設定 | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:314](../crates/fuzukue/src/client/title_bar.rs#L314) | title_add | on_prepaint | — | — | menu_add |
+| [title_bar.rs:317](../crates/fuzukue/src/client/title_bar.rs#L317) | title_add | on_open_change | — | — | menu_add |
+| [title_bar.rs:344](../crates/fuzukue/src/client/title_bar.rs#L344) | title_add_menu | on_click | menu_action | ラウンジを開く | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:350](../crates/fuzukue/src/client/title_bar.rs#L350) | title_add_menu | on_click | menu_action | ワークスペースのフォルダー | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:359](../crates/fuzukue/src/client/title_bar.rs#L359) | title_add_menu | on_prepaint | workspace-browse | ファイルとフォルダー | menu_add / file_picker |
+| [title_bar.rs:360](../crates/fuzukue/src/client/title_bar.rs#L360) | title_add_menu | on_hover | browse_workspace | — | menu_add / file_picker |
+| [title_bar.rs:370](../crates/fuzukue/src/client/title_bar.rs#L370) | title_add_menu | on_click | browse_workspace | browse-workspace | menu_add / file_picker |
+| [title_bar.rs:386](../crates/fuzukue/src/client/title_bar.rs#L386) | title_add_menu | on_click | menu_action | 全体設定 | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:395](../crates/fuzukue/src/client/title_bar.rs#L395) | file_actions | on_click | menu_action | 新しいチャット | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:399](../crates/fuzukue/src/client/title_bar.rs#L399) | file_actions | on_click | menu_action | 新しいメモ | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:406](../crates/fuzukue/src/client/title_bar.rs#L406) | files_pane_action | on_click | menu_action | open-files-main | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:419](../crates/fuzukue/src/client/title_bar.rs#L419) | folder_actions | on_click | menu_action | ファイルを開く… | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:423](../crates/fuzukue/src/client/title_bar.rs#L423) | folder_actions | on_click | menu_action | フォルダーを開く… | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:436](../crates/fuzukue/src/client/title_bar.rs#L436) | folder_actions | on_click | menu_action | サーバーの更新が必要 | menu_choose ほか（項目ごとの制限あり） |
+| [title_bar.rs:477](../crates/fuzukue/src/client/title_bar.rs#L477) | connection_dialog | on_ok | fuzukue-client-add-server-connection | サーバー接続先を追加 | connection_dialog（接続確定は本人） |
+| [title_bar.rs:490](../crates/fuzukue/src/client/title_bar.rs#L490) | connection_dialog | on_click | workspace-save-server | キャンセル | connection_dialog（接続確定は本人） |
+| [title_bar.rs:494](../crates/fuzukue/src/client/title_bar.rs#L494) | connection_dialog | on_click | save-server-connection | 保存 | connection_dialog（接続確定は本人） |
+| [title_bar.rs:534](../crates/fuzukue/src/client/title_bar.rs#L534) | global_settings | on_ok | fuzukue-client-global-settings | 全体設定 | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
+| [title_bar.rs:560](../crates/fuzukue/src/client/title_bar.rs#L560) | global_settings | on_click | fuzukue-client-theme | ライト | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
+| [title_bar.rs:568](../crates/fuzukue/src/client/title_bar.rs#L568) | global_settings | on_click | theme-dark | ダーク | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
+| [title_bar.rs:584](../crates/fuzukue/src/client/title_bar.rs#L584) | global_settings | on_click | toggle | notification-sounds | settings_open / theme_dark / theme_light / notification_enable / notification_disable |
+| [title_bar.rs:592](../crates/fuzukue/src/client/title_bar.rs#L592) | global_settings | on_click | play | テスト再生 | notification_test |
+| [title_bar.rs:676](../crates/fuzukue/src/client/title_bar.rs#L676) | render | on_click | refresh | 更新 | files_refresh |
+| [title_bar.rs:697](../crates/fuzukue/src/client/title_bar.rs#L697) | title_drag_region | on_double_click | title-drag | title-drag | OS（移動・最大化） |
+| [title_bar.rs:704](../crates/fuzukue/src/client/title_bar.rs#L704) | title_drag_region | on_mouse_down | — | — | OS（移動・最大化） |
+| [title_bar.rs:708](../crates/fuzukue/src/client/title_bar.rs#L708) | title_drag_region | on_mouse_move | — | — | OS（移動・最大化） |
+| [title_bar.rs:714](../crates/fuzukue/src/client/title_bar.rs#L714) | title_drag_region | on_mouse_down | — | — | OS（移動・最大化） |
 | [title_bar.rs:764](../crates/fuzukue/src/client/title_bar.rs#L764) | touch_title_bar | on_click | — | — | OS（ウィンドウ操作） |
-| [title_bar.rs:770](../crates/fuzukue/src/client/title_bar.rs#L770) | touch_title_bar | on_click | — | — | OS（ウィンドウ操作） |
+| [title_bar.rs:771](../crates/fuzukue/src/client/title_bar.rs#L771) | touch_title_bar | on_click | — | — | OS（ウィンドウ操作） |
+| [title_bar.rs:777](../crates/fuzukue/src/client/title_bar.rs#L777) | touch_title_bar | on_click | — | — | OS（ウィンドウ操作） |
 | [work_pane.rs:174](../crates/fuzukue/src/client/work_pane.rs#L174) | render_work_pane | on_click | work-back | 進捗 | work_open（履歴の移動は手動・統合の決定は本人） |
 | [work_pane.rs:226](../crates/fuzukue/src/client/work_pane.rs#L226) | render_work_pane | on_click | peek_at_job | ひと息 | work_job |
 | [work_pane.rs:490](../crates/fuzukue/src/client/work_pane.rs#L490) | work_integration | on_click | action | 取り込みをやり直す | work_open（履歴の移動は手動・統合の決定は本人） |

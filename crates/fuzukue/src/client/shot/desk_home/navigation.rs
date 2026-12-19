@@ -65,14 +65,19 @@ impl Runner {
                 let title = bounds("client-title-bar")?;
                 let mut top = title.bottom();
                 if stage != "before" {
-                    let mut right = px(0.);
+                    let (mut right, edge) = if width == 420. {
+                        let row = bounds("workspace-navigation-row")?;
+                        (row.left(), row.right())
+                    } else {
+                        (px(0.), w.viewport_size().width)
+                    };
                     for id in ["workspace-home", "workspace-previous", "workspace-tabs"] {
                         let b = bounds(id)?;
                         ensure!(
                             b.size.width >= px(44.)
                                 && b.size.height >= px(44.)
                                 && b.left() >= right
-                                && b.right() <= w.viewport_size().width,
+                                && b.right() <= edge,
                             "{id} clipped at {width}: {b:?}"
                         );
                         right = b.right();
@@ -88,8 +93,16 @@ impl Runner {
                             "Drag area lost at {width}"
                         );
                     }
-                    if width != 870. && !matches!(stage, "home" | "switcher") {
-                        ensure!(bounds("workspace-caption")?.size.width > px(0.));
+                    if width == 870. {
+                        ensure!(w.shot_element_bounds("workspace-tab-count").is_none());
+                        ensure!(w.shot_element_bounds("workspace-caption").is_none());
+                    } else if !matches!(stage, "home" | "switcher") {
+                        let count = bounds("workspace-tab-count")?;
+                        let caption = bounds("workspace-caption")?;
+                        let previous = bounds("workspace-previous")?;
+                        ensure!(caption.size.width > px(0.) && count.right() < caption.left());
+                        ensure!(f32::from(caption.center().y - count.center().y).abs() <= 1.);
+                        ensure!(f32::from(caption.center().y - previous.center().y).abs() <= 1.);
                     }
                 }
                 let visible = (0..v.tabs.len())
@@ -224,13 +237,18 @@ impl Runner {
         self.click(cx, "workspace-home")?;
         self.edit_chapter(cx, &dir, &SECOND, 10).await?;
         // Keep the work set outside the viewport as well as the first page.
+        let long_title = if self.update(cx, |v, _, _| v.locale.tag() == "ja")? {
+            "名前解決の検証結果とスコープごとのテストケースを見直すための調査ノート"
+        } else {
+            "Field observations for reviewing name resolution and test cases for each scope"
+        };
         for n in 1..=25 {
-            new_memo(
-                address,
-                &format!("nav-{n}"),
-                &format!("Field observation {n:02}"),
-            )
-            .await?;
+            let title = if n == 25 {
+                long_title.to_owned()
+            } else {
+                format!("Field observation {n:02}")
+            };
+            new_memo(address, &format!("nav-{n}"), &title).await?;
         }
         self.update(cx, |v, w, cx| v.refresh_tabs(w, cx))?;
         self.wait(cx, "many open tabs", |v| {
@@ -294,17 +312,24 @@ impl Runner {
                 self.tap(cx, "workspace-previous")?;
                 self.wait_work(cx, indices[5]).await?;
                 self.resize_scenario(cx, 1280., 960.).await?;
-                self.choose_work(cx, "Field observation 25").await?;
+                let controls = |w: &Window| {
+                    ["workspace-home", "workspace-previous", "workspace-tabs"]
+                        .map(|id| w.shot_element_bounds(id))
+                };
+                let before = self.update(cx, |_, w, _| controls(w))?;
+                self.choose_work(cx, long_title).await?;
                 self.wait(cx, "tail memo", |v| {
                     v.tabs_available()
                         && v.active_tab.is_some_and(|i| {
                             v.tabs[i]
                                 .memo
                                 .as_ref()
-                                .is_some_and(|m| m.saved_text() == "Field observation 25")
+                                .is_some_and(|m| m.saved_text() == long_title)
                         })
                 })
                 .await?;
+                self.navigation_shots(cx, "long-title").await?;
+                ensure!(self.update(cx, |_, w, _| controls(w))? == before);
                 self.key(cx, "ctrl-tab")?;
                 self.wait_work(cx, indices[5]).await?;
             }

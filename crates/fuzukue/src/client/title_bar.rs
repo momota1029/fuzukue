@@ -66,17 +66,24 @@ impl Client {
         // Keep the add button clear of Search even with client-side window
         // controls. The sidebar and settings are also available under View.
         let limits = self.rate_limit_indicator(window, cx);
-        let available = window.viewport_size().width - px(if limits.is_some() { 100. } else { 0. });
+        let viewport = window.viewport_size().width;
+        let available = viewport - px(if limits.is_some() { 100. } else { 0. });
         // Keep the window controls, account and add menu reachable at 420 px.
         // Only split off a row when three more touch targets won't fit.
         let below = available < px(770.);
+        let tab_label_max = px(224.);
         let layout = if below {
-            if window.viewport_size().width >= px(420.) { Controls::Full } else { Controls::Icons }
-        } else if available >= px(1040.) {
-            // Leave room to drag the window beside the localized Lounge label.
-            Controls::Full
+            if viewport >= px(420.) {
+                // Allow for the window frame around the centered row at 420 px.
+                Controls::Full((px(104.) + viewport - px(420.)).min(tab_label_max))
+            } else {
+                Controls::Icons
+            }
+        } else if available >= px(1160.) {
+            Controls::Full(tab_label_max)
         } else if available >= px(880.) {
-            Controls::Text
+            // Grow the label with the window while keeping room for dragging.
+            Controls::Text((px(80.) + available - px(880.)).min(tab_label_max))
         } else {
             Controls::Icons
         };
@@ -151,7 +158,7 @@ impl Client {
             }
         });
         v_flex().w_full().flex_none().child(title)
-            .when(navigation && below, |stack| stack.child(h_flex().w_full().h(CONTROL_HEIGHT)
+            .when(navigation && below, |stack| stack.child(h_flex().id("workspace-navigation-row").w_full().h(CONTROL_HEIGHT)
                 .bg(cx.theme().sidebar).justify_center().occlude()
                 .child(self.workspace_controls(layout, cx))))
     }

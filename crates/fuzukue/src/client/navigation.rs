@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Context, Entity, EntityId, Focusable as _, Keystroke, Point, Role, ScrollHandle,
+    px, Context, Entity, EntityId, Focusable as _, Keystroke, Pixels, Point, Role, ScrollHandle,
     WeakEntity, Window,
 };
 
@@ -29,11 +29,11 @@ const BACK: &[u8] = include_bytes!("../../assets/icons/arrow-left.svg");
 const LIST: &[u8] = include_bytes!("../../assets/icons/layout-list.svg");
 use crate::desk_ui::FOLDER;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) enum Controls {
     Icons,
-    Text,
-    Full,
+    Text(Pixels),
+    Full(Pixels),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,7 +209,11 @@ impl Client {
         layout: Controls,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let labels = layout != Controls::Icons;
+        // Reserve the same space with any title, including when no tab is active.
+        let tab_label_width = match layout {
+            Controls::Icons => None,
+            Controls::Text(width) | Controls::Full(width) => Some(width),
+        };
         let previous = self.previous_place();
         let target = match previous {
             Some(Place::Editor(opening)) => {
@@ -233,10 +237,10 @@ impl Client {
         let control = |id, icon, label: Option<&'static str>, hint: String| {
             touch_button(id)
                 .ghost()
-                .when(layout != Controls::Text, |b| {
+                .when(!matches!(layout, Controls::Text(_)), |b| {
                     b.icon(Icon::default().data(icon))
                 })
-                .when_some(label.filter(|_| labels), |b, text| b.label(text))
+                .when_some(label.filter(|_| tab_label_width.is_some()), |b, text| b.label(text))
                 .tooltip(hint.clone())
                 .accessibility_label(hint)
                 .disabled(self.close_request.is_some())
@@ -298,23 +302,28 @@ impl Client {
             )
             .child(
                 control("workspace-tabs", LIST, None, hint)
-                    .when(labels, |b| {
+                    .when_some(tab_label_width, |b, width| {
                         b.child(
-                            v_flex()
-                                // Keep Home and Previous stationary when the
-                                // active title changes in the centered row.
-                                .w(px(if layout == Controls::Text { 80. } else { 112. }))
+                            h_flex()
+                                .w(width)
+                                .flex_none()
+                                .gap_2()
                                 .text_left()
-                                .line_height(px(18.))
-                                .child(format!("{}  {count}", l.text("workspace-tabs")))
-                                .when_some(caption, |col, name| {
-                                    col.child(
+                                .child(
+                                    div()
+                                        .id("workspace-tab-count")
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("{} {count}", l.text("workspace-tabs"))),
+                                )
+                                .when_some(caption, |row, name| {
+                                    row.child(
                                         div()
                                             .id("workspace-caption")
+                                            .min_w_0()
                                             .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(name),
+                                            .child(name.replace(['\r', '\n'], " ")),
                                     )
                                 }),
                         )
