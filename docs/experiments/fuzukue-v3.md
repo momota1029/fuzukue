@@ -1,13 +1,57 @@
 # fuzukue v3 を試す
 
 2026-12-20 時点の独立した試作。従来のクライアントと受付の設定・会話は移行しない。
-Yulang の作業版 `ba374bb4e55dfa51efc27b03b3b821165625aa31` の `yumark-app desk-v3` と
+[Yulang の固定版](https://github.com/momota1029/yulang/commit/d990a682ca563821bda85c3f678e5b50a7f1a1b1) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
 旧サーバーでは無題の下書きを作成できない。旧版の「本」は新版で［書き方］を保存したノートを開けない。
 
-## 非公開の配布フォルダから導入する
+## プレリリースを試す
+
+[Windows・WSL・Mac 用 v3.0.0-preview.1](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.1) は、
+見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。
+起動するとこの端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
+［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
+
+導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 をスクリプトに記録した値と照合してから展開する。
+Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
+組織のポリシーなどで実行できない場合は、設定を変えずにソースからのビルドを検討する。
+
+### Mac と WSL から導入する
+
+macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で、ターミナルから実行する。
+WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
+
+```sh
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.1/install-v3.sh | bash
+```
+
+- Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
+  ターミナルなら `open "$HOME/Applications/Fuzukue v3.app"` でも起動できる。
+  既存の同名コマンドがなければ `~/.local/bin/fuzukue` にリンクも作る。
+  見本と下書きは `~/Library/Application Support/Fuzukue-v3/desk` に残る。
+- WSL は `~/.local/bin/fuzukue` を実行する。ユーザーのアプリ一覧にも「Fuzukue v3」を登録する。
+  以前のコマンドや管理外の配置がある場合は上書きせず中止する。
+- `~/.local/bin` が PATH に入っていれば両方とも `fuzukue` で起動できる。
+
+### Windows から導入する
+
+Windows x64 の PowerShell で実行する。WSL を使わず Windows だけでも起動できる。
+
+```powershell
+$p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
+curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.1/install-v3.ps1 -o $p
+if ($LASTEXITCODE -eq 0) { & $p }
+```
+
+スタートメニューの「Fuzukue v3」で起動する。ターミナルを開き直すと `fuzukue` でも起動できる。
+`fuzukue --wsl` で Windows と WSL の両方の原稿を開ける。既存のショートカットは残す。
+
+### 配布ファイルから手動で導入する
+
+Mac は自分の CPU 用のアーカイブを展開し、`Fuzukue v3.app` をホームの「アプリケーション」に置く。
+Windows と WSL はダウンロードした ZIP または tar.gz を展開し、`Fuzukue-v3` に移動する。
 
 Windows は配布フォルダで PowerShell を開いて実行する。
 
@@ -373,3 +417,30 @@ V3_SHOT_STARTERS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-starters
 最初の依頼に含まれない原稿の文字列が `workspace_read` 後に届くことを検査する。
 上のクライアントのテストに `-- --ignored` を付けると、実際の画像の移動、PDF のページ選択、紙面の行移動も検査する。
 こちらは `yumark_canvas`、書体、`pdftotext` が必要。
+
+## 次のプレビューで確かめること
+
+- 起動時に、手元のデモと Codex CLI を使った実際のチャットを選べるようにする。現在のショートカットは全アプリで `--demo` を使う。［使用モデル］を変えてもデモの定型応答は変わらない。サーバーへの接続状態とデモの区別を画面で確認できるようにし、既存の会話も開き直して検査する。
+- スライドを開いたときに PPTX の書き出しボタンを表示する。紙面の段階表示、配置した画像、編集できる文字を含む見本で、保存したファイルを開き直して検査する。
+
+## プレビューの配布物を作る
+
+[Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
+Yulang のコミットは同ファイルの `YULANG_REV` に固定している。ビルドには公開権限を渡さない。
+Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
+`preview-*` の成果物に入る。Mac はアーカイブを展開した後にも署名を確認する。
+
+配布担当者はビルドの対象コミット、実行結果、各成果物のダイジェストを確認する。
+3 ファイルを空のディレクトリ `input` に置き、Linux で次を実行する。例のタグは対象の版に合わせる。
+
+```sh
+python3 -B scripts/release/test-prepare-v3.py
+python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.1
+(cd staged && sha256sum -c SHA256SUMS)
+```
+
+WSL 専用の tar.gz は Windows 用 ZIP の中から Linux に必要なファイルだけを取り出して作る。
+各導入スクリプトには対象タグとアーカイブの SHA-256 が入る。
+この照合で検出できるのは、取得したアーカイブとスクリプトに記録された値の不一致である。
+`prepare-v3.py` はタグ作成、アップロード、公開を行わない。
+公開するときはビルドしたコミットにタグを付け、`staged` の 7 ファイルをプレビューの Release に添付する。

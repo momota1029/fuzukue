@@ -4,6 +4,11 @@
 
 fuzukue is a workbench for writing mathematics and doing research with AI agents. The GPUI desktop app (`fuzukue-client`) brings conversations, notes, drafts and PDFs together. `fuzukue-server` runs the desk and delegates project work to Toryo.
 
+## Try the v3 preview
+
+[Download Fuzukue v3 for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.1).
+The [preview](docs/experiments/fuzukue-v3.md) includes an editable Yumark article and slides, four starter apps and a local server with offline demo chat. It keeps its own workspace. The UI defaults to Japanese. Set `FUZUKUE_V3_LANGUAGE=en` for English desktop controls.
+
 ## Get started
 
 Follow the [Dev setup guide](docs/bootstrap-dev.md) for macOS, Linux or Windows with WSL2. Install and sign in to Codex CLI or Claude Code on the server host. See [Mac setup](docs/install-mac.md), [Dev builds](docs/dev-self-build.md), [signed releases](docs/v2-github-release.md) and [testing](docs/testing.md).

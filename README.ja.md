@@ -4,6 +4,11 @@ English: [README.md](README.md)
 
 fuzukue は、AI エージェントと一緒に数学のノートや原稿を書き、研究を進めるための作業台です。GPUI のデスクトップアプリ `fuzukue-client` で会話、ノート、原稿、PDF を開きます。`fuzukue-server` が受付を担当し、プロジェクトの作業を Toryo に委ねます。
 
+## v3 を試す
+
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.1)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。
+見本の論文とスライドを紙面の上で編集できます。同梱のサーバーは手元で動き、デモの会話には定型応答を使います。
+
 ## ソースから起動する
 
 macOS、Linux、Windows と WSL2 の手順は [開発版の初回セットアップ](docs/bootstrap-dev.md) を参照してください。サーバー側で Codex CLI または Claude Code にログインします。[Mac の手順](docs/install-mac.md)、[開発版の自己ビルド](docs/dev-self-build.md)、[署名付き配布版](docs/v2-github-release.md)、[テスト](docs/testing.md) も参照できます。
