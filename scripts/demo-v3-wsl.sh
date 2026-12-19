@@ -3,6 +3,17 @@
 set -eu
 umask 077
 run="${FUZUKUE_V3_WSL_DEMO_ROOT:-$HOME/.local/share/fuzukue-v3/desk}"
+case ${1-} in
+    --check-codex)
+        probe=$(mktemp)
+        trap 'rm -f "$probe"' EXIT
+        install -m 700 linux/fuzukue-v3-server "$probe"
+        "$probe" --check-codex
+        exit ;;
+    --local-codex) backend=--local-codex ;;
+    --demo|'') backend=--demo ;;
+    *) exit 2 ;;
+esac
 echo "WSL demo folder: $run" >&2
 seed_example() {
     # Do not replace a manuscript, including one left by a partial first run.
@@ -20,7 +31,7 @@ bin=$(mktemp -d "$run/bin.XXXXXXXXXX")
 install -m 700 linux/fuzukue-v3-server linux/yumark_canvas "$bin/"
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas" YUMARK_FONTS="$PWD/fonts"
 "$bin/fuzukue-v3-server" --root "$run/documents" --folder "講義=$run/course" \
-    --home "$run/server" --demo --listen 127.0.0.1:0 </dev/null &
+    --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null &
 pid=$!
 finish_demo() {
     kill "$pid" 2>/dev/null || true

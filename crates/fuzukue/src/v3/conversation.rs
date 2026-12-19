@@ -87,7 +87,7 @@ pub fn conversation<T: 'static>(
                         true,
                     )),
             )
-            .child(header(turn, demo, reply.clone()));
+            .child(header(turn, reply.clone()));
 
         if !reply.is_empty() {
             entry = entry.child(div().id(format!("v3-answer-{}", turn.id)).min_w_0().child(
@@ -200,7 +200,7 @@ fn empty(key: &str, demo: bool, writing: bool) -> Div {
         })
 }
 
-fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
+fn header(turn: &Turn, reply: SharedString) -> Div {
     let status = match turn.phase {
         Phase::Planning => tr!("v3-review-request").into(),
         Phase::Running if turn.tasks.is_empty() => tr!("v3-preparing").into(),
@@ -218,19 +218,28 @@ fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
         .gap(px(6.))
         .text_size(px(13.))
         .line_height(px(18.))
-        .child(div().font_semibold().text_color(rgb(GREEN)).child(if demo {
-            tr!("v3-demo")
-        } else {
-            "fuzukue"
-        }))
+        .child(
+            div()
+                .font_semibold()
+                .text_color(rgb(GREEN))
+                .child(match turn.demo {
+                    Some(true) => tr!("v3-demo"),
+                    Some(false) => "Codex",
+                    None => "fuzukue",
+                }),
+        )
         .when(!turn.model.is_empty(), |row| {
-            row.child(
-                div()
-                    .truncate()
-                    .min_w_0()
-                    .text_color(rgb(MUTED))
-                    .child(turn.model.clone()),
-            )
+            row.child(div().truncate().min_w_0().text_color(rgb(MUTED)).child(
+                if turn.effort.is_empty() {
+                    turn.model.clone()
+                } else {
+                    format!(
+                        "{} · {}",
+                        turn.model,
+                        super::models::effort_label(&turn.effort)
+                    )
+                },
+            ))
         })
         .child(div().flex_1())
         .child(

@@ -1,6 +1,6 @@
 //! Edit a local draft of the server-wide model policy. Only Save writes it.
 //! A stale revision never replaces newer settings or erases the draft.
-use fuzukue_v3::{wire::Endpoint, ModelRule, Models, Reply, Request};
+use fuzukue_v3::{wire::Endpoint, ModelOption, ModelRule, Models, Reply, Request};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -21,10 +21,48 @@ const MUTED: u32 = 0x657876;
 const LINE: u32 = 0xdfe6e3;
 const ERROR: u32 = 0xa2372b;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Scope,
+    Condition,
+    Model,
+    Effort,
+}
+
+pub(super) fn effort_label(effort: &str) -> String {
+    crate::i18n::current()
+        .text(&format!("fuzukue-client-model-effort-{effort}"))
+        .to_owned()
+}
+
+fn presets() -> Vec<(String, String)> {
+    [
+        "v3-task-light",
+        "v3-task-heavy",
+        "v3-task-consult",
+        "v3-task-bulk",
+        "v3-task-writing",
+        "v3-task-revising",
+        "v3-task-proofreading",
+        "v3-task-summarizing",
+        "v3-task-research",
+    ]
+    .into_iter()
+    .map(|key| {
+        // Save readable conditions so older clients can display the same policy.
+        (
+            fuzukue_i18n::Locale::JAPANESE.text(key).to_owned(),
+            crate::i18n::current().text(key).to_owned(),
+        )
+    })
+    .collect()
+}
+
 struct Row {
     app: String,
     condition: Entity<InputState>,
     model: Entity<InputState>,
+    effort: String,
 }
 
 enum Status {
@@ -44,6 +82,11 @@ pub(super) struct Panel {
     stored: Models,
     default: Entity<InputState>,
     rows: Vec<Row>,
+    default_effort: String,
+    catalog: Vec<ModelOption>,
+    legacy: bool,
+    advanced: bool,
+    querying: bool,
     scroll: ScrollHandle,
     status: Status,
 }
@@ -65,6 +108,11 @@ impl Panel {
             stored: Models::default(),
             default: Self::field("", tr!("v3-cli-default"), w, cx),
             rows: vec![],
+            catalog: vec![],
+            default_effort: String::new(),
+            legacy: false,
+            advanced: false,
+            querying: false,
             scroll: ScrollHandle::new(),
             status: Status::Ready,
         };
@@ -83,8 +131,19 @@ impl Panel {
                 .placeholder(placeholder)
                 .default_value(value.to_owned())
         });
-        cx.subscribe(&input, |_, _, event, cx| {
+        cx.subscribe(&input, |panel, input, event, cx| {
             if matches!(event, InputEvent::Change) {
+                // A reasoning level belongs to one model, including in the
+                // advanced text editor and the catalog-unavailable fallback.
+                if input.entity_id() == panel.default.entity_id() {
+                    panel.default_effort.clear();
+                } else if let Some(row) = panel
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.model.entity_id() == input.entity_id())
+                {
+                    row.effort.clear();
+                }
                 cx.notify()
             }
         })
@@ -97,12 +156,14 @@ impl Panel {
             app: rule.app.clone(),
             condition: Self::field(&rule.condition, tr!("v3-condition-example"), w, cx),
             model: Self::field(&rule.model, tr!("v3-model-name"), w, cx),
+            effort: rule.effort.clone(),
         }
     }
 
     fn draft(&self, cx: &App) -> Models {
         Models {
             default: self.default.read(cx).value().to_string(),
+            effort: self.default_effort.clone(),
             rules: self
                 .rows
                 .iter()
@@ -110,6 +171,7 @@ impl Panel {
                     app: r.app.clone(),
                     condition: r.condition.read(cx).value().to_string(),
                     model: r.model.read(cx).value().to_string(),
+                    effort: r.effort.clone(),
                 })
                 .collect(),
         }
@@ -123,7 +185,10 @@ impl Panel {
         if self.busy() || w.has_marked_text(cx) {
             return;
         }
-        let save = matches!(request, Request::SetModels { .. });
+        let save = matches!(
+            request,
+            Request::SetModels { .. } | Request::SetModelPreferences { .. }
+        );
         self.status = if save {
             Status::Saving
         } else {
@@ -132,15 +197,31 @@ impl Panel {
         let endpoint = self.endpoint.clone();
         cx.notify();
         cx.spawn_in(w, async move |view, cx| {
-            let reply = smol::unblock(move || endpoint.connection().call(request)).await;
+            let (reply, legacy) = smol::unblock(move || {
+                if !save {
+                    // Only fall back on a read. Never replay a write.
+                    if let Ok(reply @ Reply::Models { .. }) =
+                        endpoint.connection().call(Request::ModelPreferences)
+                    {
+                        return (Ok(reply), false);
+                    }
+                }
+                (endpoint.connection().call(request), true)
+            })
+            .await;
             let _ = view.update_in(cx, |this, w, cx| {
                 this.status = match reply {
                     Ok(Reply::Models { revision, models }) => {
                         if !save {
+                            this.legacy = legacy;
+                            this.default_effort.clone_from(&models.effort);
                             this.default =
                                 Self::field(&models.default, tr!("v3-cli-default"), w, cx);
                             this.rows = models.rules.iter().map(|r| Self::row(r, w, cx)).collect();
                             this.scroll = ScrollHandle::new();
+                            if !legacy && !this.demo && !this.querying {
+                                this.load_catalog(cx);
+                            }
                         }
                         this.revision = Some(revision);
                         this.stored = models;
@@ -169,7 +250,15 @@ impl Panel {
         };
         let models = self.draft(cx);
         if models != self.stored && models.validate().is_ok() {
-            self.request(Request::SetModels { base, models }, w, cx);
+            self.request(
+                if self.legacy {
+                    Request::SetModels { base, models }
+                } else {
+                    Request::SetModelPreferences { base, models }
+                },
+                w,
+                cx,
+            );
         }
     }
 
@@ -183,31 +272,97 @@ impl Panel {
                 app: String::new(),
                 condition: String::new(),
                 model: String::new(),
+                effort: String::new(),
             },
             w,
             cx,
         );
-        row.condition.update(cx, |e, cx| e.focus(w, cx));
+        if self.advanced {
+            row.condition.update(cx, |e, cx| e.focus(w, cx));
+        }
         self.rows.push(row);
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
 
-    fn rule(&self, i: usize, r: &Row, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
-        let key = r.app.clone();
-        let label = self
-            .apps
+    fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        self.querying = true;
+        let endpoint = self.endpoint.clone();
+        cx.spawn(async move |panel, cx| {
+            let reply =
+                smol::unblock(move || endpoint.connection().call(Request::ModelCatalog)).await;
+            let _ = panel.update(cx, |this, cx| {
+                this.querying = false;
+                this.catalog = match reply {
+                    Ok(Reply::ModelCatalog { options }) => options,
+                    _ => vec![],
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn select(
+        &self,
+        field: Field,
+        row: Option<usize>,
+        current: &str,
+        disabled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let model = row.map(|i| &self.rows[i].model).unwrap_or(&self.default);
+        let mut choices: Vec<(String, String)> = match field {
+            Field::Scope => (*self.apps).clone(),
+            Field::Condition => presets(),
+            Field::Model => self
+                .catalog
+                .iter()
+                .map(|item| (item.model.clone(), item.label.clone()))
+                .collect(),
+            Field::Effort => self
+                .catalog
+                .iter()
+                .find(|m| m.model == model.read(cx).value().as_str())
+                .map(|m| {
+                    m.efforts
+                        .iter()
+                        .map(|e| (e.clone(), effort_label(e)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        if field == Field::Effort || (field == Field::Model && row.is_none()) {
+            choices.insert(
+                0,
+                (
+                    String::new(),
+                    tr!("fuzukue-client-model-effort-default").into(),
+                ),
+            );
+        }
+        let label = choices
             .iter()
-            .find(|(id, _)| id == &key)
+            .find(|(key, _)| key == current)
             .map(|(_, label)| label.clone())
-            .unwrap_or_else(|| key.clone());
-        let choices = self.apps.clone();
+            .unwrap_or_else(|| {
+                if current.is_empty() {
+                    tr!("v3-model-choose").to_owned()
+                } else {
+                    current.to_owned()
+                }
+            });
+        let key = current.to_owned();
+        let id = model.entity_id();
         let view = cx.weak_entity();
-        let id = r.condition.entity_id();
-        let locked = disabled || self.revision.is_none();
-        let scope = Button::new(format!("models-scope-{i}"))
+        Button::new(format!("models-{field:?}-{row:?}"))
             .w_full()
-            .disabled(locked)
+            .disabled(
+                disabled
+                    || self.revision.is_none()
+                    || choices.is_empty()
+                    || (field == Field::Effort && choices.len() == 1 && key.is_empty()),
+            )
             .tooltip(label.clone())
             .child(
                 h_flex()
@@ -221,58 +376,128 @@ impl Panel {
                     ),
             )
             .dropdown_menu(move |mut menu, _, _| {
-                for (app, label) in choices.iter() {
+                for (value, label) in &choices {
                     let view = view.clone();
-                    let app = app.clone();
+                    let value = value.clone();
                     menu = menu.item(
                         PopupMenuItem::new(label.clone())
-                            .checked(key == app)
-                            .on_click(move |_, _, cx| {
+                            .checked(key == value)
+                            .on_click(move |_, w, cx| {
                                 let _ = view.update(cx, |panel, cx| {
-                                    if panel.busy() || panel.revision.is_none() {
+                                    if panel.busy()
+                                        || panel.revision.is_none()
+                                        || w.has_marked_text(cx)
+                                    {
                                         return;
                                     }
-                                    if let Some(row) = panel
-                                        .rows
-                                        .iter_mut()
-                                        .find(|r| r.condition.entity_id() == id)
+                                    let (input, effort) = if panel.default.entity_id() == id {
+                                        (&panel.default, &mut panel.default_effort)
+                                    } else if let Some(r) =
+                                        panel.rows.iter_mut().find(|r| r.model.entity_id() == id)
                                     {
-                                        row.app.clone_from(&app);
-                                        cx.notify();
+                                        match field {
+                                            Field::Scope => r.app.clone_from(&value),
+                                            Field::Condition => r.condition.update(cx, |e, cx| {
+                                                e.set_value(value.clone(), w, cx)
+                                            }),
+                                            _ => (),
+                                        }
+                                        (&r.model, &mut r.effort)
+                                    } else {
+                                        return;
+                                    };
+                                    if field == Field::Model
+                                        && input.read(cx).value().as_str() != value
+                                    {
+                                        input.update(cx, |e, cx| e.set_value(value.clone(), w, cx));
+                                        effort.clear();
+                                    } else if field == Field::Effort {
+                                        effort.clone_from(&value);
                                     }
+                                    cx.notify();
                                 });
                             }),
                     );
                 }
                 menu
-            });
+            })
+    }
+
+    fn model_fields(
+        &self,
+        index: Option<usize>,
+        disabled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (input, effort) = index
+            .map(|i| (&self.rows[i].model, &self.rows[i].effort))
+            .unwrap_or((&self.default, &self.default_effort));
+        let manual = self.advanced || (self.catalog.is_empty() && !self.querying);
+        let selector = if manual {
+            Input::new(input)
+                .id(format!("models-name-{index:?}"))
+                .aria_label(if index.is_some() {
+                    tr!("v3-matched-model")
+                } else {
+                    tr!("v3-default-model")
+                })
+                .disabled(disabled)
+                .into_any_element()
+        } else {
+            self.select(Field::Model, index, &input.read(cx).value(), disabled, cx)
+                .into_any_element()
+        };
+        h_flex()
+            .min_w_0()
+            .gap_2()
+            .child(div().min_w_0().flex_1().child(selector))
+            .when(!self.legacy, |f| {
+                f.child(div().w(px(102.)).flex_none().child(self.select(
+                    Field::Effort,
+                    index,
+                    effort,
+                    disabled,
+                    cx,
+                )))
+            })
+    }
+
+    fn rule(&self, i: usize, r: &Row, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
+        let id = r.condition.entity_id();
+        let locked = disabled || self.revision.is_none();
+        let condition = if self.advanced {
+            Input::new(&r.condition)
+                .id(format!("models-condition-{i}"))
+                .aria_label(tr!("v3-condition"))
+                .disabled(disabled)
+                .into_any_element()
+        } else {
+            self.select(
+                Field::Condition,
+                Some(i),
+                &r.condition.read(cx).value(),
+                locked,
+                cx,
+            )
+            .into_any_element()
+        };
         h_flex()
             .flex_none()
             .w_full()
             .gap_2()
             .child(
                 div()
-                    .w(relative(0.22))
+                    .w(relative(0.18))
                     .max_w(px(118.))
                     .flex_none()
-                    .child(scope),
+                    .child(self.select(Field::Scope, Some(i), &r.app, locked, cx)),
             )
-            .child(
-                div().min_w_0().flex_1().child(
-                    Input::new(&r.condition)
-                        .id(format!("models-condition-{i}"))
-                        .aria_label(tr!("v3-condition"))
-                        .disabled(disabled),
-                ),
-            )
-            .child(
-                div().w(relative(0.25)).max_w(px(165.)).flex_none().child(
-                    Input::new(&r.model)
-                        .id(format!("models-name-{i}"))
-                        .aria_label(tr!("v3-matched-model"))
-                        .disabled(disabled),
-                ),
-            )
+            .child(div().min_w_0().flex_1().child(condition))
+            .child(div().w(relative(0.44)).flex_none().child(self.model_fields(
+                Some(i),
+                disabled,
+                cx,
+            )))
             .child(
                 Button::new(format!("models-remove-{i}"))
                     .ghost()
@@ -324,20 +549,62 @@ impl Render for Panel {
             .overflow_y_scroll()
             .gap_3()
             .p_1()
-            .child(div().text_color(rgb(MUTED)).whitespace_normal().child(note))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(MUTED))
+                            .whitespace_normal()
+                            .child(note),
+                    )
+                    .child(
+                        Button::new("models-details")
+                            .label(if self.advanced {
+                                tr!("v3-model-basic")
+                            } else {
+                                tr!("v3-model-advanced")
+                            })
+                            .disabled(disabled)
+                            .on_click(cx.listener(|panel, _, w, cx| {
+                                if !w.has_marked_text(cx) {
+                                    panel.advanced = !panel.advanced;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .when(
+                self.querying || (self.catalog.is_empty() && !self.demo),
+                |f| {
+                    f.child(
+                        div()
+                            .whitespace_normal()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(13.))
+                            .child(if self.querying {
+                                tr!("v3-loading")
+                            } else if self.legacy {
+                                tr!("v3-model-old")
+                            } else {
+                                tr!("v3-model-unavailable")
+                            }),
+                    )
+                },
+            )
             .child(
                 h_flex()
                     .flex_none()
                     .gap_3()
                     .py_2()
-                    .child(div().font_semibold().child(tr!("v3-default-model")))
+                    .child(div().font_semibold().child(tr!("v3-model-front")))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.default)
-                                .id("models-default")
-                                .aria_label(tr!("v3-default-model"))
-                                .disabled(disabled),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.model_fields(None, disabled, cx)),
                     ),
             )
             .child(
@@ -389,16 +656,24 @@ impl Render for Panel {
                     .text_size(px(12.))
                     .child(
                         div()
-                            .w(relative(0.22))
+                            .w(relative(0.18))
                             .max_w(px(118.))
                             .child(tr!("v3-scope")),
                     )
-                    .child(div().flex_1().child(tr!("v3-rule-length")))
+                    .child(div().flex_1().child(if self.advanced {
+                        tr!("v3-rule-length")
+                    } else {
+                        tr!("v3-condition")
+                    }))
                     .child(
-                        div()
-                            .w(relative(0.25))
-                            .max_w(px(165.))
-                            .child(tr!("v3-model-name")),
+                        div().w(relative(0.44)).child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().child(tr!("v3-model-name")))
+                                .when(!self.legacy, |f| {
+                                    f.child(div().w(px(102.)).child(tr!("v3-model-effort")))
+                                }),
+                        ),
                     )
                     .child(div().w(px(52.))),
             );

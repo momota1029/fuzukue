@@ -7,10 +7,18 @@ use std::{path::Path, time::Duration};
 #[derive(Default)]
 pub(super) struct Models {
     pub default: String,
-    pub rules: Vec<(String, String)>,
+    pub effort: String,
+    pub rules: Vec<(String, String, String)>,
 }
 
-fn valid_id(name: &str) -> bool {
+pub(super) fn valid_effort(s: &str) -> bool {
+    matches!(
+        s,
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
+}
+
+pub(super) fn valid_id(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && !name.starts_with('-')
@@ -27,12 +35,20 @@ impl Models {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (self.default.is_empty() || valid_id(&self.default))
-                && self.rules.iter().all(|(_, name)| valid_id(name)),
+                && self.rules.iter().all(|(_, name, _)| valid_id(name)),
             "Invalid configured model ID"
         );
         ensure!(
+            (self.effort.is_empty() || (!self.default.is_empty() && valid_effort(&self.effort)))
+                && self
+                    .rules
+                    .iter()
+                    .all(|(_, _, effort)| effort.is_empty() || valid_effort(effort)),
+            "Invalid reasoning effort"
+        );
+        ensure!(
             self.rules.len() <= 32
-                && self.rules.iter().all(|(condition, _)| {
+                && self.rules.iter().all(|(condition, _, _)| {
                     !condition.trim().is_empty() && condition.chars().count() <= 512
                 }),
             "Invalid model selection conditions"
@@ -49,11 +65,15 @@ struct Choice {
 
 /// The router can only return a one-based rule index. Neither its output nor
 /// the user's message may supply an executable, option or model identifier.
-pub(super) async fn select(config: &Config, path: &Path, input: &Input) -> String {
+pub(super) async fn select(config: &Config, path: &Path, input: &Input) -> (String, String) {
     let models = &config.models;
     if !models.rules.is_empty() {
         let stage = codex::Stage::Select {
-            conditions: models.rules.iter().map(|(when, _)| when.as_str()).collect(),
+            conditions: models
+                .rules
+                .iter()
+                .map(|(when, _, _)| when.as_str())
+                .collect(),
         };
         // Do not spend the entire turn's budget on this optional step.
         let selection = tokio::time::timeout(
@@ -62,14 +82,14 @@ pub(super) async fn select(config: &Config, path: &Path, input: &Input) -> Strin
         )
         .await;
         if let Ok(Ok(choice)) = selection {
-            if let Some((_, model)) = choice
+            if let Some((_, model, effort)) = choice
                 .choice
                 .checked_sub(1)
                 .and_then(|i| models.rules.get(i))
             {
-                return model.clone();
+                return (model.clone(), effort.clone());
             }
         }
     }
-    models.default.clone()
+    (models.default.clone(), models.effort.clone())
 }

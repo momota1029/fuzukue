@@ -70,17 +70,13 @@ class Model(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
 
 
-def exercise(folder, binary, api):
-    v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
+def fixture(folder, api):
     cli = shutil.which("codex")
     if cli is None:
         raise RuntimeError("Codex CLI is required for this optional check")
     home = folder / "home"
     home.mkdir()
     (home / ".codex").mkdir()
-    root = folder / "docs"
-    root.mkdir()
-    (root / v3["FILE"]).write_text(MARKER, encoding="utf-8")
     url = f"http://127.0.0.1:{api.server_port}/v1"
     options = []
     for option in (
@@ -94,6 +90,7 @@ def exercise(folder, binary, api):
     wrapper = folder / "fixture-cli"
     wrapper.write_text(
         "#!/usr/bin/env python3\nimport os, sys\n"
+        f"if sys.argv[1]=='app-server': os.execv({cli!r}, [{cli!r}]+sys.argv[1:])\n"
         f"os.execv({cli!r}, [{cli!r}, 'exec'] + {options!r} + sys.argv[2:])\n"
     )
     wrapper.chmod(0o700)
@@ -101,11 +98,21 @@ def exercise(folder, binary, api):
         "PATH": os.environ["PATH"],
         "HOME": str(home),
         "CODEX_HOME": str(home / ".codex"),
+        "FUZUKUE_SERVER_CODEX": str(wrapper),
         "OPENAI_BASE_URL": url,
         "HTTPS_PROXY": "http://127.0.0.1:1",
         "NO_PROXY": "127.0.0.1",
         "LANG": "C.UTF-8",
     }
+    return env
+
+
+def exercise(folder, binary, api):
+    v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
+    env = fixture(folder, api)
+    root = folder / "docs"
+    root.mkdir()
+    (root / v3["FILE"]).write_text(MARKER, encoding="utf-8")
     cmd = [
         binary,
         "--root",
@@ -114,9 +121,11 @@ def exercise(folder, binary, api):
         folder / "state",
         "--listen",
         "127.0.0.1:0",
-        "--codex",
-        wrapper,
+        "--local-codex",
     ]
+    assert (
+        subprocess.check_output([binary, "--check-codex"], env=env).strip() == b"local"
+    )
     with subprocess.Popen(
         cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
     ) as server:
@@ -125,7 +134,14 @@ def exercise(folder, binary, api):
         try:
             addr = server.stdout.readline().decode().strip()
             assert addr.startswith("LISTEN 127.0.0.1:"), addr
-            with v3["client"](("127.0.0.1", int(addr.rsplit(":", 1)[1]))) as call:
+            settings = runpy.run_path(
+                str(Path(__file__).with_name("test-v3-models.py"))
+            )["settings"]
+            address = ("127.0.0.1", int(addr.rsplit(":", 1)[1]))
+            options = settings(address, "model_catalog", op="model_catalog")["options"]
+            assert options and all(option["model"] for option in options)
+            assert not api.observed
+            with v3["client"](address) as call:
                 known = call("sync", "snapshot", app_id="studio")["known"]
                 scope = {"app_id": "studio", "selected": [], "known": known}
                 call(
@@ -137,6 +153,7 @@ def exercise(folder, binary, api):
                     message=PROMPT,
                 )
                 [turn] = v3["until_complete"](call, "trial")["chat"]
+                assert turn["demo"] is False
                 assert turn["phase"] == "done" and turn["reply"] == REPLY, turn
                 assert api.observed == [False, True], api.observed
         finally:

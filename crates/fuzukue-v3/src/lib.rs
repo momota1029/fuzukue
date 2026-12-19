@@ -55,6 +55,8 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub default: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
     pub rules: Vec<ModelRule>,
 }
 
@@ -64,6 +66,15 @@ pub struct ModelRule {
     pub app: String,
     pub condition: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelOption {
+    pub model: String,
+    pub label: String,
+    pub efforts: Vec<String>,
 }
 
 impl Models {
@@ -80,6 +91,19 @@ impl Models {
         ensure!(
             self.default.is_empty() || model(&self.default),
             "既定のモデル名を確認してください"
+        );
+        fn valid_effort(model: &str, effort: &str) -> bool {
+            effort.is_empty()
+                || (!model.is_empty()
+                    && matches!(
+                        effort,
+                        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                    ))
+        }
+        ensure!(
+            valid_effort(&self.default, &self.effort)
+                && self.rules.iter().all(|r| valid_effort(&r.model, &r.effort)),
+            "モデルと推論の強さを確認してください"
         );
         ensure!(self.rules.len() <= 32, "モデルの条件は32件までです");
         for r in &self.rules {
@@ -124,6 +148,12 @@ pub fn stamp(bytes: impl AsRef<[u8]>) -> String {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    ModelCatalog,
+    ModelPreferences,
+    SetModelPreferences {
+        base: String,
+        models: Models,
+    },
     Models,
     SetModels {
         base: String,
@@ -238,6 +268,9 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    ModelCatalog {
+        options: Vec<ModelOption>,
+    },
     Models {
         revision: String,
         models: Models,
@@ -319,6 +352,11 @@ pub struct Snapshot {
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    /// Older history did not record which backend answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demo: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     pub id: String,

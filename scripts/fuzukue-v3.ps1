@@ -9,7 +9,7 @@
 # -Tls DIR at both ends. Server uses offline chat unless given -Codex EXE.
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('Build', 'Package', 'Demo', 'Server', 'Client')]
+    [ValidateSet('Build', 'Package', 'Start', 'Demo', 'Server', 'Client')]
     [string]$Mode,
     [Parameter(Mandatory)][string]$Yulang,
     [string]$Fonts = $env:YUMARK_FONTS,
@@ -108,7 +108,33 @@ try {
     $wslDemo = $null
     $demoServer = $null
     try {
-        if ($Mode -eq 'Demo') {
+        $chatBackend = '--demo'
+        $wslBackend = '--demo'
+        if ($Mode -eq 'Start') {
+            $available = & $server --check-codex
+            if ($LASTEXITCODE) { throw 'Failed to locate the Codex CLI.' }
+            $windowsReady = $available -eq 'local'
+            $wslReady = $false
+            if ($WithWsl) {
+                Push-Location -LiteralPath $Yulang
+                try {
+                    $probe = & "$env:SystemRoot\System32\wsl.exe" --exec /bin/bash scripts/demo-v3-wsl.sh --check-codex
+                    if ($LASTEXITCODE) { throw 'Failed to check the WSL installation.' }
+                    $wslReady = $probe -eq 'local'
+                } finally { Pop-Location }
+                if ($windowsReady -and $wslReady) { $available = 'both' }
+                elseif ($windowsReady) { $available = 'windows' }
+                elseif ($wslReady) { $available = 'wsl' }
+            }
+            $choice = & $client --choose-chat $available
+            if ($LASTEXITCODE) { throw 'Failed to select the chat mode.' }
+            if (!$choice) { return }
+            if ($choice -ceq 'FUZUKUE_CHAT=codex' -and ($windowsReady -or $wslReady)) {
+                if ($windowsReady) { $chatBackend = '--local-codex' }
+                if ($wslReady) { $wslBackend = '--local-codex' }
+            } elseif ($choice -cne 'FUZUKUE_CHAT=demo') { throw 'Unknown chat mode.' }
+        }
+        if ($Mode -in 'Start', 'Demo') {
             # This workspace is independent of earlier one-shot demo folders.
             $run = Join-Path $env:LOCALAPPDATA 'Fuzukue-v3/desk'
             $docs = Join-Path $run 'documents'
@@ -128,7 +154,7 @@ try {
 
             $start = [Diagnostics.ProcessStartInfo]::new()
             $start.FileName = $server
-            $start.Arguments = '--home "{0}" --root "{1}" --listen 127.0.0.1:0 --demo' -f (Join-Path $run 'server'), $docs
+            $start.Arguments = '--home "{0}" --root "{1}" --listen 127.0.0.1:0 {2}' -f (Join-Path $run 'server'), $docs, $chatBackend
             $start.UseShellExecute = $false
             $start.RedirectStandardOutput = $true
             $start.CreateNoWindow = $true
@@ -143,7 +169,7 @@ try {
                 $wsl = [Diagnostics.ProcessStartInfo]::new()
                 $wsl.FileName = Join-Path $env:SystemRoot 'System32\wsl.exe'
                 $wsl.WorkingDirectory = $Yulang
-                $wsl.Arguments = '--exec /bin/bash scripts/demo-v3-wsl.sh'
+                $wsl.Arguments = "--exec /bin/bash scripts/demo-v3-wsl.sh $wslBackend"
                 $wsl.UseShellExecute = $false
                 $wsl.RedirectStandardOutput = $true
                 $wsl.RedirectStandardInput = $true
@@ -161,7 +187,7 @@ try {
         }
 
         $options = @('--connect', $Connect, '--profile', $ClientProfile)
-        if ($Mode -eq 'Demo' -and (Test-Path -LiteralPath (Join-Path $docs '観察ノート.yu') -PathType Leaf)) { $options += @('--file', '観察ノート.yu') }
+        if ($Mode -in 'Start', 'Demo' -and (Test-Path -LiteralPath (Join-Path $docs '観察ノート.yu') -PathType Leaf)) { $options += @('--file', '観察ノート.yu') }
         elseif ($Tls) { $options += @('--tls', $Tls) }
         if ($Name) { $options += @('--name', $Name) }
         foreach ($item in $Peer) { $options += @('--server', $item) }

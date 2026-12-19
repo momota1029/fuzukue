@@ -8,14 +8,16 @@ unset CDPATH
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' '使い方' \
-        '  fuzukue                         この端末の原稿でデモを起動' \
+        '  fuzukue                         チャットを選んで起動' \
+        '  fuzukue --demo                  デモで起動' \
+        '  fuzukue --codex                 この端末の Codex CLI を使用' \
         '  fuzukue --github-login          GitHub CLI でログイン' \
         '  fuzukue --connect IP:PORT [--tls DIR]  起動済みの v3 に接続' \
         '同じ WSL の原稿を使う Start-WSL.cmd とは交互に起動してください。'
 }
 case ${1-} in
     --help|-h) usage; exit 0 ;;
-    --github-login) (( $# == 1 )) || { usage >&2; exit 2; } ;;
+    --demo|--codex|--github-login) (( $# == 1 )) || { usage >&2; exit 2; } ;;
     --connect) [[ -n ${2-} ]] || { usage >&2; exit 2; } ;;
     *) (( $# == 0 )) || { usage >&2; exit 2; } ;;
 esac
@@ -43,9 +45,23 @@ done
 
 # An explicit remote connection must not start a second server or seed files.
 profile="$home/client"
-if (( $# )); then
+if [[ ${1-} == --connect ]]; then
     exec "$bin/fuzukue-v3-client" --profile "$profile" "$@"
 fi
+
+case ${1-} in
+    --demo) backend=--demo ;;
+    --codex) backend=--local-codex ;;
+    *)
+        available=$("$bin/fuzukue-v3-server" --check-codex)
+        choice=$("$bin/fuzukue-v3-client" --choose-chat "$available")
+        case "$choice" in
+            FUZUKUE_CHAT=codex) [[ $available == local ]] || exit 1; backend=--local-codex ;;
+            FUZUKUE_CHAT=demo) backend=--demo ;;
+            '') exit 0 ;;
+            *) fail 'チャットの選択を確認できませんでした。' ;;
+        esac ;;
+esac
 
 # Match the workspace and one-time seeding convention of demo-v3-wsl.sh.
 run="${FUZUKUE_V3_WSL_DEMO_ROOT:-$home/desk}"
@@ -85,7 +101,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 "$bin/fuzukue-v3-server" --root "$run/documents" --folder "講義=$run/course" \
-    --home "$run/server" --demo --listen 127.0.0.1:0 </dev/null >"$ready" &
+    --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null >"$ready" &
 server_pid=$!
 line=
 for ((i = 0; i < 300; i++)); do

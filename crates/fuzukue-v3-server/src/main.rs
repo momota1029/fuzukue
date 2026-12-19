@@ -1,6 +1,7 @@
 //! Named document roots with independent conversations and layout sessions.
 mod chat;
 mod folders;
+mod local_codex;
 mod store;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -28,6 +29,20 @@ struct Server {
 impl Server {
     fn process(&self, composer: &mut Composer, r: Request) -> Result<Reply> {
         match r {
+            Request::ModelCatalog => {
+                // No store lock while waiting for the host CLI.
+                let options = self
+                    .runtime
+                    .block_on(self.chat.catalog())?
+                    .into_iter()
+                    .map(|(model, label, efforts)| fuzukue_v3::ModelOption {
+                        model,
+                        label,
+                        efforts,
+                    })
+                    .collect();
+                Ok(Reply::ModelCatalog { options })
+            }
             Request::Roots => Ok(Reply::Roots {
                 roots: self.folders.names(),
             }),
@@ -100,8 +115,12 @@ impl Server {
             r => {
                 let mut s = self.store.lock().unwrap();
                 match r {
-                    Request::Models => s.models(),
-                    Request::SetModels { base, models } => s.set_models(&base, models),
+                    Request::Models => s.models(true),
+                    Request::ModelPreferences => s.models(false),
+                    Request::SetModelPreferences { base, models } => {
+                        s.set_models(&base, models, false)
+                    }
+                    Request::SetModels { base, models } => s.set_models(&base, models, true),
                     Request::WriteFile { path, base, bytes } => {
                         self.folders.write(&path, base, bytes)
                     }
@@ -164,6 +183,17 @@ impl Server {
 }
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
+    if std::env::args().nth(1).as_deref() == Some("--check-codex") {
+        println!(
+            "{}",
+            if local_codex::find().is_some() {
+                "local"
+            } else {
+                "missing"
+            }
+        );
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("workspace-mcp") {
         return fuzukue_v3_chat::serve_workspace();
     }
@@ -184,9 +214,10 @@ fn main() -> Result<()> {
             "--home" => home = Some(path()?),
             "--tls" => tls = Some(path()?),
             "--codex" => codex = Some(path()?),
+            "--local-codex" => codex = Some(local_codex::find().context("No local Codex CLI. Set FUZUKUE_SERVER_CODEX to the full executable path.")?),
             "--demo" => demo = true,
             "--connect" | "--listen" => addr = args.next().context("expected ip:port")?.parse()?,
-            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] (--demo | --codex EXE)"),
+            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] (--demo | --codex EXE | --local-codex)"),
         }
     }
     let home = home.context("--home DIR")?;

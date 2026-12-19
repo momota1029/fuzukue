@@ -38,8 +38,28 @@ pub struct Config {
 impl Config {
     /// Rules are ordered pairs of (condition, model ID). An empty default
     /// preserves the local CLI's choice. Clones keep the same process budget.
-    pub fn with_models(mut self, default: String, rules: Vec<(String, String)>) -> Self {
-        self.models = Arc::new(models::Models { default, rules });
+    pub fn with_models(self, default: String, rules: Vec<(String, String)>) -> Self {
+        self.with_preferences(
+            default,
+            String::new(),
+            rules
+                .into_iter()
+                .map(|(when, name)| (when, name, String::new()))
+                .collect(),
+        )
+    }
+
+    pub fn with_preferences(
+        mut self,
+        default: String,
+        effort: String,
+        rules: Vec<(String, String, String)>,
+    ) -> Self {
+        self.models = Arc::new(models::Models {
+            default,
+            effort,
+            rules,
+        });
         self
     }
 
@@ -82,6 +102,7 @@ pub struct Input {
 pub enum Event {
     /// One model for the whole turn. Empty means the CLI default.
     Model(String),
+    Effort(String),
     /// Empty for a direct answer. All worker indices are zero-based.
     Plan(Vec<String>),
     Started(usize),
@@ -166,9 +187,12 @@ async fn execute(mut config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>)
         .as_deref()
         .filter(|_| config.models.configured())
     {
-        let name = models::select(&config, path, &input).await;
+        let (name, effort) = models::select(&config, path, &input).await;
         let _ = tx.send(Event::Model(name.clone())).await;
-        config = config.with_models(name, vec![]);
+        if !effort.is_empty() {
+            let _ = tx.send(Event::Effort(effort.clone())).await;
+        }
+        config = config.with_preferences(name, effort, vec![]);
     }
     let plan = match config.executable.as_ref() {
         Some(path) => codex::invoke(&config, path, &input, codex::Stage::Plan).await?,

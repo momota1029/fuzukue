@@ -143,6 +143,7 @@ impl Server {
             .collect::<Vec<_>>();
         history.reverse();
         doc.turns.push(Turn {
+            demo: Some(self.demo),
             id: id.clone(),
             base,
             manuscript,
@@ -212,6 +213,7 @@ fn progress(store: &mut Store, file: &str, id: &str, event: Event) -> Result<()>
         .context("inactive turn")?;
     match event {
         Event::Model(model) => t.model = model,
+        Event::Effort(effort) => t.effort = effort,
         Event::Plan(tasks) => {
             t.tasks = tasks
                 .into_iter()

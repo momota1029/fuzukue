@@ -29,6 +29,41 @@ PREFERENCES = {
 }
 
 
+def catalog(stream):
+    """Model listing never receives a chat prompt or a workspace."""
+    for line in stream:
+        message = json.loads(line)
+        method = message["method"]
+        if method == "initialized":
+            continue
+        if method == "initialize":
+            body = {"userAgent": "test"}
+        else:
+            assert method == "model/list"
+            assert message["params"]["includeHidden"] is False
+            page = message["params"]["cursor"]
+            assert page in (None, "more")
+            row = {
+                "model": "model-editor" if page else "model-general",
+                "displayName": "Editor" if page else "General",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": "medium"},
+                    {"reasoningEffort": "high"},
+                    {"reasoningEffort": "bogus"},
+                ],
+            }
+            body = {
+                "data": [
+                    row,
+                    row,
+                    {"id": "--other"},
+                    {"model": "private", "hidden": True},
+                ],
+                "nextCursor": None if page else "more",
+            }
+        print(json.dumps({"id": message["id"], "result": body}), flush=True)
+
+
 def mock(args, prompt, log):
     """Log the model actually passed to each subprocess, without using credentials."""
     assert args[0] == "exec" and args[-1] == "-" and args.count("--model") <= 1
@@ -57,7 +92,11 @@ def mock(args, prompt, log):
     # Record only successful assertions. A selector exception can legitimately
     # fall back to the default, so a model ID alone cannot prove selection ran.
     with open(log, "a", encoding="utf-8") as stream:
-        print(json.dumps([message, phase, model]), file=stream)
+        entry = [message, phase, model]
+        for arg in args:
+            if arg.startswith("model_reasoning_effort="):
+                entry.append(json.loads(arg.split("=", 1)[1]))
+        print(json.dumps(entry), file=stream)
     if phase == "select":
         if message == "判断できない場合":
             return {"choice": 999}
@@ -100,9 +139,11 @@ def server(binary, folder, cli):
             proc.kill()
 
 
-def settings(address, expect="models", **args):
+def settings(address, expect="models", *, op=None, **args):
     # Settings belong to the host. Unlike ordinary requests they have no file.
-    data = json.dumps({"op": "set_models" if args else "models", **args}).encode()
+    data = json.dumps(
+        {"op": op or ("set_models" if args else "models"), **args}
+    ).encode()
     with (
         socket.create_connection(address, timeout=10) as sock,
         sock.makefile("rb") as f,
@@ -115,25 +156,34 @@ def settings(address, expect="models", **args):
         return reply
 
 
+def fixture(folder):
+    log = folder / "calls.jsonl"
+    fake = folder / "fake-codex"
+    fake.write_text(
+        "#!/usr/bin/env python3\nimport json, runpy, sys\n"
+        f"tools = runpy.run_path({str(Path(__file__).resolve())!r})\n"
+        "if sys.argv[1]=='app-server': tools['catalog'](sys.stdin);sys.exit()\n"
+        "mock = tools['mock']\n"
+        f"print(json.dumps(mock(sys.argv[1:], sys.stdin.read(), {str(log)!r})))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o700)
+    return log, fake
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
-    binary = parser.parse_args().server.resolve(strict=True)
+    parser.add_argument("--previous-server", type=Path)
+    args = parser.parse_args()
+    binary = args.server.resolve(strict=True)
     v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "documents").mkdir()
-        log = folder / "calls.jsonl"
-        fake = folder / "fake-codex"
-        fake.write_text(
-            "#!/usr/bin/env python3\nimport json, runpy, sys\n"
-            f"mock = runpy.run_path({str(Path(__file__).resolve())!r})['mock']\n"
-            f"print(json.dumps(mock(sys.argv[1:], sys.stdin.read(), {str(log)!r})))\n",
-            encoding="utf-8",
-        )
-        fake.chmod(0o700)
+        log, fake = fixture(folder)
 
-        def ask(call, key, message, expected, app=None, *, select=True):
+        def ask(call, key, message, expected, app=None, *, select=True, efforts=False):
             file = v3["FILE"] if app else DIALOGUE
             params = {}
             if app:
@@ -145,6 +195,8 @@ def main():
             log.write_text("", encoding="utf-8")
             call("ask", "accepted", file=file, id=key, message=message, **params)
             turn = v3["until_complete"](call, key, file)["chat"][-1]
+            assert turn["demo"] is False
+            assert turn.get("effort", "") == ("high" if efforts else "")
             assert turn["phase"] == "done" and turn.get("model", "") == expected, turn
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             stages = ["plan"]
@@ -153,6 +205,9 @@ def main():
             expected_calls = [[message, s, expected] for s in stages]
             if select:
                 expected_calls.insert(0, [message, "select", PREFERENCES["default"]])
+            if efforts:
+                for entry in expected_calls:
+                    entry.append("medium" if entry[1] == "select" else "high")
             assert calls == expected_calls, calls
             return turn
 
@@ -192,6 +247,44 @@ def main():
             )
             ask(call, "fixed", "軽い依頼", "new", "book", select=False)
             assert call("sync", "snapshot")["chat"][: len(paper)] == paper
+            listing = settings(address, "model_catalog", op="model_catalog")
+            assert [o["model"] for o in listing["options"]] == [
+                "model-general",
+                "model-editor",
+            ]
+            assert all(o["efforts"] == ["medium", "high"] for o in listing["options"])
+            new = dict(PREFERENCES, effort="medium")
+            new["rules"] = [dict(row, effort="high") for row in PREFERENCES["rules"]]
+            base = settings(address)["revision"]
+            settings(
+                address,
+                "error",
+                op="set_model_preferences",
+                base=base,
+                models=dict(new, effort="bad"),
+            )
+            selected = settings(
+                address, op="set_model_preferences", base=base, models=new
+            )
+            assert selected["models"] == new
+            assert settings(address)["models"] == PREFERENCES
+            assert json.loads((folder / "state/models.json").read_text()) == PREFERENCES
+            settings(address, "error", base=selected["revision"], models=PREFERENCES)
+        if args.previous_server:
+            with server(
+                args.previous_server.resolve(strict=True), folder, fake
+            ) as address:
+                assert settings(address)["models"] == PREFERENCES
+        with server(binary, folder, fake) as address, v3["client"](address) as call:
+            assert settings(address, op="model_preferences") == selected
+            ask(call, "tuned", "章の推敲", "model-editor", "book", efforts=True)
+            settings(
+                address,
+                op="set_model_preferences",
+                base=selected["revision"],
+                models=PREFERENCES,
+            )
+            assert not list((folder / "state").glob("reasoning-*.json"))
     print(
         "v3 models: persistence, conflict, app scope, CLI selection and turn history passed"
     )

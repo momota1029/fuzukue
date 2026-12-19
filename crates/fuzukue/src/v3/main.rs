@@ -13,6 +13,7 @@ macro_rules! tr {
 mod catalog;
 #[path = "../client/chat_input.rs"]
 mod chat_input;
+mod chat_start;
 #[path = "../chat_ui.rs"]
 #[allow(dead_code)]
 mod chat_ui;
@@ -148,6 +149,7 @@ fn main() -> Result<()> {
                 .with_context(|| format!("missing value for {key}"))
         };
         match key.as_str() {
+            "--choose-chat" => return chat_start::choose(&arg()?),
             "--github-login" => {
                 let result = std::process::Command::new("gh")
                     .args(["auth", "login", "--hostname", "github.com", "--web"])

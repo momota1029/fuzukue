@@ -5,12 +5,15 @@ import ctypes as C
 import json
 import os
 import runpy
+import shutil
 import subprocess as sp
 import sys
 import tempfile
 import time
 from contextlib import nullcontext
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 ROOT = Path(__file__).resolve().parent.parent
 helpers = runpy.run_path(str(ROOT / "scripts/test-v3.py"))
@@ -698,11 +701,12 @@ def exercise_servers(addr, second, source, target):
     time.sleep(0.6)
     click(458, 121)
     time.sleep(0.8)
-    click(978, 295)
+    click(970, 181)  # Advanced keeps existing hand-written conditions editable.
+    click(978, 300)
     time.sleep(0.6)
     condition = "論文の推敲や表現の調整をするとき"
     paste(condition)
-    click(887, 419)
+    click(715, 430)
     paste("example-editor")
     click(978, 827)
     wait(lambda: settings(addr)["models"]["rules"], "model preferences")
@@ -792,13 +796,163 @@ def check_templates(server, directory):
     print("v3 templates: both templates render and export PDF and TeX")
 
 
+def exercise_models(addr, settings):
+    time.sleep(4)
+    click(1237, 20)
+    time.sleep(0.5)
+    click(458, 121)
+    time.sleep(0.8)
+    click(855, 230)
+    click(380, 301)  # General
+    click(940, 231)
+    click(930, 300)  # Medium
+    click(953, 300)
+    click(350, 430)
+    click(290, 578)  # Book
+    click(575, 430)
+    shot("models-task")
+    click(411, 607)  # Revision
+    click(814, 430)
+    click(644, 493)  # Editor
+    click(925, 430)
+    shot("models-effort")
+    click(899, 522)  # High
+    click(980, 830)
+    expected = {
+        "default": "model-general",
+        "effort": "medium",
+        "rules": [
+            {
+                "app": "book",
+                "condition": "推敲",
+                "model": "model-editor",
+                "effort": "high",
+            }
+        ],
+    }
+    wait(
+        lambda: settings(addr, op="model_preferences")["models"] == expected,
+        "model selection",
+    )
+    shot("models-saved")
+    click(810, 430)
+    click(655, 466)  # Changing the model resets its effort.
+    click(979, 830)
+    rule = expected["rules"][0]
+    rule.update(model="model-general")
+    del rule["effort"]
+    wait(
+        lambda: settings(addr, op="model_preferences")["models"] == expected,
+        "reset reasoning level",
+    )
+    print("v3 model menus: task, model, effort and changing model passed")
+
+
+def exercise_chat(folder):
+    """Exercise the installed launcher and actual CLI, with a local fake Responses API."""
+    global client
+    fixture = runpy.run_path(str(ROOT / "scripts/test-v3-codex-mcp.py"))
+    data = folder / "data"
+    linux = data / "linux"
+    linux.mkdir(parents=True)
+    for name, variable in (
+        ("fuzukue-v3-client", "V3CLIENT"),
+        ("fuzukue-v3-server", "V3SERVER"),
+        ("yumark-app", "FUZUKUE_YUMARK_APP"),
+        ("yumark_canvas", "FUZUKUE_YUMARK_CANVAS"),
+    ):
+        (linux / name).symlink_to(Path(os.environ[variable]).resolve())
+    (data / "fonts").symlink_to(Path(os.environ["YUMARK_FONTS"]).resolve())
+    for name in ["yumark_structure", "yumark_slides"]:
+        example = data / "examples" / name / "main.yu"
+        example.parent.mkdir(parents=True)
+        example.write_text(
+            "-- "
+            + fixture["MARKER"]
+            + "\n"
+            + (
+                Path(os.environ["YULANG_DIR"]) / "examples" / name / "main.yu"
+            ).read_text()
+        )
+    start = data / "scripts/start-v3-linux.sh"
+    start.parent.mkdir()
+    shutil.copyfile(ROOT / "scripts" / start.name, start)
+    run = folder / "desk"
+    with ThreadingHTTPServer(("127.0.0.1", 0), fixture["Model"]) as api:
+        api.observed = []
+        thread = Thread(target=api.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = fixture["fixture"](folder, api)
+            for key_name in (
+                "DISPLAY",
+                "XAUTHORITY",
+                "LIBGL_ALWAYS_SOFTWARE",
+                "LD_LIBRARY_PATH",
+            ):
+                if key_name in os.environ:
+                    env[key_name] = os.environ[key_name]
+            env["FUZUKUE_V3_WSL_DEMO_ROOT"] = str(run)
+            for demo in (False, True):
+                with sp.Popen(["bash", start], env=env) as client:
+                    try:
+                        time.sleep(2.5)
+                        shot("startup")
+                        assert not list(run.glob(".listen.*"))
+                        click(760 if demo else 852, 563)
+                        wait(
+                            lambda: list(run.glob(".listen.*")),
+                            "launcher did not start",
+                        )
+                        ready = next(run.glob(".listen.*"))
+                        wait(
+                            lambda ready=ready: ready.read_text().startswith("LISTEN "),
+                            "server did not listen",
+                        )
+                        addr = ("127.0.0.1", int(ready.read_text().split(":")[-1]))
+                        with helpers["client"](addr) as call:
+                            assert call("list", "files")["demo"] == demo
+                            time.sleep(4)
+                            key("Control_L", "l", delay=1)
+                            if not demo:
+                                click(399, 786)
+                                paste(fixture["PROMPT"])
+                                key("Control_L", "Return")
+
+                            def answered(call=call):
+                                turns = call(
+                                    "sync", "snapshot", file="原稿/数学/月までの距離.yu"
+                                )["chat"]
+                                return (
+                                    turns
+                                    and turns[-1]["reply"] == fixture["REPLY"]
+                                    and turns[-1]["demo"] is False
+                                )
+
+                            wait(answered, "missing Codex reply")
+                            assert api.observed == [False, True], api.observed
+                            time.sleep(1)
+                            shot("reopened" if demo else "codex-chat")
+                    finally:
+                        client.terminate()
+                        client.wait(timeout=8)
+        finally:
+            api.shutdown()
+            thread.join()
+    print("v3 launcher: Codex via loopback, MCP and shared chat history in demo passed")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
+    if os.environ.get("V3_SHOT_CHAT") == "1":
+        exercise_chat(d)
+        sys.exit(0)
+    model_test = os.environ.get("V3_SHOT_MODELS") == "1"
     multiple = os.environ.get("V3_SHOT_SERVERS") == "1"
     starters = os.environ.get("V3_SHOT_STARTERS") == "1"
-    if not multiple:
+    if not multiple and not model_test:
         check_templates(os.environ["V3SERVER"], d)
-    root = d / "papers"
+    root = d / ("documents" if model_test else "papers")
     root.mkdir()
     yu = Path(os.environ["YULANG_DIR"])
     for name, example in [(PAPER, "yumark_structure"), (SLIDES, "yumark_slides")]:
@@ -812,9 +966,15 @@ with tempfile.TemporaryDirectory() as tmp:
             (root / PAPER).read_text().replace("成田てみ", "WSL サーバーの原稿")
         )
         peer = helpers["server"](os.environ["V3SERVER"], other, d / "other-home")
+    if model_test:
+        models = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))
+        _, fake = models["fixture"](d)
+        primary = models["server"](os.environ["V3SERVER"], d, fake)
+    else:
+        primary = helpers["server"](os.environ["V3SERVER"], root, d / "home")
     with (
         peer as second,
-        helpers["server"](os.environ["V3SERVER"], root, d / "home") as addr,
+        primary as addr,
         helpers["client"](addr) as api,
     ):
         # Do not show the user's home folder or personal files in screenshots.
@@ -848,7 +1008,9 @@ with tempfile.TemporaryDirectory() as tmp:
             },
         )
         try:
-            if second:
+            if model_test:
+                exercise_models(addr, models["settings"])
+            elif second:
                 exercise_servers(addr, second, root / PAPER, target)
             elif previous := os.environ.get("V3_SHOT_PREVIOUS"):
                 exercise_versions(api, addr, d, previous)

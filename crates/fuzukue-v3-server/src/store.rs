@@ -103,24 +103,71 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn key(value: &impl Serialize) -> Result<String> {
     Ok(stamp(serde_json::to_vec(value)?))
 }
+// Keep models.json readable by preview.1, even when booting the older
+// server on this same home. Indexed by the complete ordered list, so an
+// old client cannot accidentally route a new model at the previous effort.
+fn basic(models: &fuzukue_v3::Models) -> fuzukue_v3::Models {
+    let mut basic = models.clone();
+    basic.effort.clear();
+    for rule in &mut basic.rules {
+        rule.effort.clear();
+    }
+    basic
+}
+
+fn tuning(home: &Path, basic: &fuzukue_v3::Models) -> Result<PathBuf> {
+    Ok(home.join(format!("reasoning-{}.json", key(basic)?)))
+}
+
 impl Store {
-    pub fn models(&self) -> Result<Reply> {
+    pub fn models(&self, legacy: bool) -> Result<Reply> {
+        let models = if legacy {
+            basic(&self.models)
+        } else {
+            self.models.clone()
+        };
         Ok(Reply::Models {
             revision: key(&self.models)?,
-            models: self.models.clone(),
+            models,
         })
     }
-    pub fn set_models(&mut self, base: &str, models: fuzukue_v3::Models) -> Result<Reply> {
+    pub fn set_models(
+        &mut self,
+        base: &str,
+        models: fuzukue_v3::Models,
+        legacy: bool,
+    ) -> Result<Reply> {
         if key(&self.models)? != base {
             return Ok(Reply::Conflict);
         }
         models.validate()?;
-        replace(
-            &self.home.join("models.json"),
-            &serde_json::to_vec_pretty(&models)?,
-        )?;
+        let previous = basic(&self.models);
+        let next = basic(&models);
+        if legacy {
+            ensure!(
+                previous == self.models && next == models,
+                "推論の強さを扱えるクライアントで変更してください"
+            );
+        }
+        let extra = tuning(&self.home, &next)?;
+        // Stage the tuning first. Switching the basic file commits both.
+        // A tuning-only edit needs just one atomic replacement or removal.
+        if next != models {
+            replace(&extra, &serde_json::to_vec_pretty(&models)?)?;
+        } else if extra.try_exists()? {
+            fs::remove_file(&extra)?;
+        }
+        if previous != next {
+            replace(
+                &self.home.join("models.json"),
+                &serde_json::to_vec_pretty(&next)?,
+            )?;
+            if self.models != previous {
+                let _ = fs::remove_file(tuning(&self.home, &previous)?);
+            }
+        }
         self.models = models;
-        self.models()
+        self.models(legacy)
     }
     pub fn configured(
         &self,
@@ -138,10 +185,18 @@ impl Store {
                 } else {
                     "現在のアプリ"
                 };
-                (format!("【{label}】{}", r.condition), r.model.clone())
+                (
+                    format!("【{label}】{}", r.condition),
+                    r.model.clone(),
+                    r.effort.clone(),
+                )
             })
             .collect();
-        config.with_models(self.models.default.clone(), rules)
+        config.with_preferences(
+            self.models.default.clone(),
+            self.models.effort.clone(),
+            rules,
+        )
     }
 
     pub fn open(root: &Path, home: &Path) -> Result<Self> {
@@ -191,6 +246,18 @@ impl Store {
             fuzukue_v3::Models::default()
         };
         models.validate()?;
+        let extra = tuning(&home, &models)?;
+        let models = if extra.try_exists()? {
+            let tuned: fuzukue_v3::Models = serde_json::from_slice(&fs::read(extra)?)?;
+            tuned.validate()?;
+            ensure!(
+                basic(&tuned) == models,
+                "Reasoning settings do not match model preferences"
+            );
+            tuned
+        } else {
+            models
+        };
         Ok(Self {
             folders: crate::folders::Folders::new(&root, &home),
             models,

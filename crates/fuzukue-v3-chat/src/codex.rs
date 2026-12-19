@@ -135,6 +135,12 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     if !config.models.default.is_empty() {
         command.arg("--model").arg(&config.models.default);
     }
+    if !config.models.effort.is_empty() {
+        command.arg("-c").arg(format!(
+            "model_reasoning_effort={}",
+            serde_json::to_string(&config.models.effort)?
+        ));
+    }
     for option in [
         "approval_policy=\"never\"",
         "web_search=\"disabled\"",
@@ -190,6 +196,17 @@ pub(super) async fn invoke<T: DeserializeOwned>(
                 serde_json::to_string(&path)?
             ));
     }
+    command.arg("-");
+    configure_cli(&mut command, dir.path());
+    let output = timeout(config.process_limit, exchange(&mut command, &prompt))
+        .await
+        .context("Codex process timed out")??;
+    // Do not echo model output in a diagnostic.
+    serde_json::from_slice(&output)
+        .map_err(|_| anyhow::anyhow!("Invalid structured Codex response"))
+}
+
+fn configure_cli(command: &mut Command, work: &Path) {
     // The CLI handles authentication on the host. Never send server-specific
     // environment variables, the request, or a document path as arguments.
     for key in [
@@ -223,10 +240,9 @@ pub(super) async fn invoke<T: DeserializeOwned>(
         }
     }
     for key in ["TEMP", "TMP", "TMPDIR"] {
-        command.env(key, dir.path());
+        command.env(key, work);
     }
     command
-        .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -235,14 +251,9 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     command.process_group(0);
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-
-    let output = timeout(config.process_limit, exchange(&mut command, &prompt))
-        .await
-        .context("Codex process timed out")??;
-    // Do not echo model output in a diagnostic.
-    serde_json::from_slice(&output)
-        .map_err(|_| anyhow::anyhow!("Invalid structured Codex response"))
 }
+
+mod catalog;
 
 async fn exchange(command: &mut Command, prompt: &[u8]) -> Result<Vec<u8>> {
     const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
@@ -278,7 +289,7 @@ async fn exchange(command: &mut Command, prompt: &[u8]) -> Result<Vec<u8>> {
     {
         group.0 = None;
     }
-    ensure!(status.success(), "Codex exited unsuccessfully ({status})");
+    ensure!(status.success(), "Codex exited unsuccessfully ({status}). Check codex login status, network access and the selected model on the server.");
     Ok(bytes)
 }
 
