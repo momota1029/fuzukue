@@ -1,4 +1,4 @@
-//! A client-local catalog. Only an explicit fetch contacts GitHub. Git trees
+//! A client-local catalog. Only an explicit action contacts GitHub. Git trees
 //! are never checked out, and stored names are keys, never filesystem paths.
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_v3::stamp;
@@ -15,8 +15,8 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub(super) const MAX_APP: usize = 256 * 1024;
-const MAX_CATALOG: usize = 8 * 1024 * 1024;
-const MAX_APPS: usize = 128;
+pub(super) const MAX_CATALOG: usize = 8 * 1024 * 1024;
+pub(super) const MAX_APPS: usize = 128;
 
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -32,11 +32,33 @@ pub struct Origin {
     pub branch: String,
     pub commit: String,
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Fork>,
+}
+
+/// A verified personal fork, pinned independently of repository names.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Fork {
+    pub slug: String,
+    pub id: u64,
+    pub owner_id: u64,
+    pub parent_id: u64,
 }
 
 impl Origin {
     pub(super) fn validate(&self) -> Result<()> {
         validate_slug(&self.slug)?;
+        if let Some(fork) = &self.fork {
+            validate_slug(&fork.slug)?;
+            ensure!(
+                !self.slug.eq_ignore_ascii_case(&fork.slug)
+                    && fork.id != fork.parent_id
+                    && fork.id > 0
+                    && fork.owner_id > 0
+                    && fork.parent_id > 0,
+                "Invalid personal fork"
+            );
+        }
         ensure!(app_path(&self.file), "Invalid repository app path");
         validate_revision(&self.branch, &self.commit)?;
         ensure!(
@@ -61,7 +83,17 @@ impl Origin {
             self.commit,
             self.digest
         ));
-        format!("gh-{}-{}", label(name), &id[..16])
+        let stem = format!("gh-{}-{}", label(name), &id[..16]);
+        match &self.fork {
+            None => stem,
+            Some(fork) => {
+                let key = stamp(format!(
+                    "{}:{}:{}:{}",
+                    fork.owner_id, fork.id, fork.parent_id, fork.slug
+                ));
+                format!("{stem}-fork-{}", &key[..16])
+            }
+        }
     }
 }
 
@@ -69,7 +101,7 @@ fn hex(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn validate_revision(branch: &str, commit: &str) -> Result<()> {
+pub(super) fn validate_revision(branch: &str, commit: &str) -> Result<()> {
     ensure!(
         matches!(commit.len(), 40 | 64) && hex(commit),
         "Invalid Git commit"
@@ -156,6 +188,7 @@ pub(super) fn preview(profile: &Path, slug: &str, path: &str) -> Result<Selectio
         branch: snapshot.branch,
         commit: snapshot.commit,
         digest: stamp(&source),
+        fork: None,
     };
     base.validate()?;
     Ok(Selection {
@@ -167,6 +200,11 @@ pub(super) fn preview(profile: &Path, slug: &str, path: &str) -> Result<Selectio
 impl Selection {
     pub(super) fn enable(&self, profile: &Path) -> Result<PathBuf> {
         let base = &self.origin;
+        base.validate()?;
+        ensure!(
+            stamp(&self.source) == base.digest,
+            "確認した版と一致しません"
+        );
         let enabled = save(profile, &base.stem(), &self.source, true)?;
         let sidecar = enabled.with_extension("origin.json");
         let mut tmp = NamedTempFile::new_in(enabled.parent().unwrap())?;
@@ -268,7 +306,7 @@ fn cache_path(profile: &Path, slug: &str) -> Result<PathBuf> {
     Ok(folder(profile, "catalog")?.join(format!("{}.json", stamp(slug.to_ascii_lowercase()))))
 }
 
-fn app_path(path: &str) -> bool {
+pub(super) fn app_path(path: &str) -> bool {
     path.ends_with(".yu")
         && path.len() <= 1024
         && !path.contains(['\\', ':'])

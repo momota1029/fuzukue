@@ -4,6 +4,32 @@
 Yulang の作業版 `ba374bb4e55dfa51efc27b03b3b821165625aa31` の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
+ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
+旧サーバーでは無題の下書きを作成できない。旧版の「本」は新版で［書き方］を保存したノートを開けない。
+
+## 非公開の配布フォルダから導入する
+
+Windows は配布フォルダで PowerShell を開いて実行する。
+
+```powershell
+powershell -NoProfile -File .\Install.ps1
+```
+
+ユーザーの `%LOCALAPPDATA%\Programs\Fuzukue-v3` に配置し、その場所をユーザーの PATH に加える。
+ターミナルを開き直して `fuzukue` で起動する。WSL 版のサーバーを含む配布物では
+`fuzukue --wsl` で Windows と WSL の両方に接続できる。PATH を変更しない場合は
+`-NoPath` を付け、表示された `fuzukue.cmd` を起動する。
+
+Linux クライアントも含む配布物では、WSL の端末で配布フォルダに移動して
+`bash Install.sh` を実行する。Linux x86-64、GNU coreutils、find、flock と GUI 環境が必要。
+`~/.local/lib/fuzukue-v3` に版ごとに配置し、`~/.local/bin/fuzukue` が起動先を指す。
+PATH に含まれていなければ直接実行する。`fuzukue --connect IP:PORT --tls DIR`
+で既存のサーバーに接続することもできる。
+
+いずれも従来のコマンドや管理外の配置を検出すると場所を示して中止する。
+インストール済みの内容に変更がある場合も自動で置き換えない。
+インストールせず試すには配布フォルダから直接起動する。
+
 ## Windows のデモ
 
 起動用フォルダがある場合は `Start.cmd` をダブルクリックする。ソースから作る場合は次の手順を使う。
@@ -24,15 +50,23 @@ Windows と WSL の両方で試す場合は、Package に `-WslServer C:\build\l
 Windows から読める場所に用意しておく。生成された `Start-WSL.cmd` から起動し、
 左上のフォルダで［WSL］→［原稿］→［数学］→［月までの距離.yu］を選ぶ。
 ［講義］にはスライドがある。このデモには WSL の localhost 経由の接続が必要。
-WSL の見本は `~/.local/share/fuzukue-v3/demo/` の下の起動ごとのフォルダに残る。
-`Start.cmd` は Windows 単独で使える。
+WSL にもコマンドを入れたいときは、さらに `-WslClient C:\build\linux\fuzukue-v3-client`
+と `-WslApp C:\build\linux\yumark-app` を加える。
 
-起動ごとに `%LOCALAPPDATA%\Fuzukue-v3\demo` の下に新しいフォルダができる。
-サーバーはループバックで動き、ウィンドウを閉じると停止する。編集した見本は
-表示されたフォルダの `documents` に残る。デモの会話には外部の LLM を使わない。
+Windows は `%LOCALAPPDATA%\Fuzukue-v3\desk`、WSL は `~/.local/share/fuzukue-v3/desk`
+を再利用する。見本は初回だけコピーする。以前の版のフォルダは移動しない。
+原稿は `documents`、講義用スライドは WSL の `course`、無題の原稿は `server/drafts` に残る。
+サーバーはループバックで動き、ウィンドウを閉じると停止する。
+同じ保存先でサーバーを二つ起動できないため、WSL 版と `Start-WSL.cmd` は交互に使う。
+デモの会話には外部の LLM を使わない。
 
 1. 左の縦タブで「観察ノート.yu」と「曲線.yu」を切り替える。［＋］から文書やスライドを新規作成できる。
-2. 紙面の本文をクリックして編集する。右上の紙面とコードのアイコンで表示を切り替える。スライドでは数値で配置した枠がポインターを追い、本文が後から回り込み直す。ボタンを放すと座標が一度だけ変わる。Esc で中止し、確定後は Ctrl+Z で戻せる。計算式の配置はソースで編集する。
+   選択中のサーバーの下書きに自動保存する。タブの × または Ctrl+W は原稿を残して閉じる。
+   Ctrl+Shift+T で直前のタブを開き直す。左上の［下書き・閉じたタブ］にサーバーの下書きと
+   このウィンドウで閉じたタブが並ぶ。起動し直しても下書きはここから再開できる。
+   下書きで Ctrl+S を押し、同じサーバーで未使用の名前を付けると、ノート、画像、会話、
+   変更案を引き継ぐ。ほかの端末で開いていた古い下書きは閉じて新しい名前の原稿を開く。
+2. 紙面の本文や標準の見出しの題をクリックして編集する。右上の紙面とコードのアイコンで表示を切り替える。スライドでは数値で配置した枠がポインターを追い、本文が後から回り込み直す。ボタンを放すと座標が一度だけ変わる。Esc で中止し、確定後は Ctrl+Z で戻せる。計算式の配置はソースで編集する。
 3. 左下の記号は順に対話、執筆、読解、本、研究、アプリ一覧。記号にポインターを置くと名前が出る。[各アプリの手順と内蔵の手引き](../../crates/fuzukue/src/v3/apps/README.md)も参照。右下のタブは TODO、材料、アプリ固有のパネル。TODO で各担当の進捗と提案を見られる。
 4. 執筆のノートでメモや校正待ちの件数を変更する。中央下の入力欄をクリックするか Ctrl+L でフォーカスを移すと、中央が会話に切り替わる。ポインターを置くだけなら紙面のまま。Ctrl+Enter で送信、Esc または［原稿に戻る］で編集に戻る。質問から返答までまとめて選択してコピーできる。
 5. 執筆の会話で `「校正待ち」を「確認待ち」に置換` と送る。［変更案を見る］で差分と全文を確認し、［この端末で有効化］で別のアプリとして登録する。左下の吹き出しから開く対話は原稿と独立しており、`読書記録アプリを作って` も試せる。
@@ -214,7 +248,7 @@ bash scripts/v3-identity.sh "$HOME/v3-pair"
 
 - 公開フォルダ内の原稿のパスごとに一つの会話を保存する。基本の対話はスレッドごとに履歴と提案を保存する。今回の投稿と直近の履歴をモデルに渡す。
 - 投稿時に選択中のアプリの定義と、端末で追加した材料の選択テキストがサーバーへ届く。原稿フォルダの材料はファイル名と版、必要に応じて UTF-8 のバイト範囲で指定する。古い版や文字境界をまたぐ範囲は拒否する。選択は作業領域やアプリを替えるか解除するまで有効。入力したノートも保存後に参照可能となる。
-- サーバーはその依頼の原稿・アプリ定義・ノート・選択した材料を固定する。モデルは必要に応じて読み取り専用 MCP の `workspace_list` と `workspace_read` を使う。基本の対話ではアプリの見本だけを公開する。会話履歴や共通の記憶に残った引用は、後の会話でも再び渡ることがある。
+- サーバーはその依頼の原稿・アプリ定義・ノート・選択した材料を固定する。モデルは必要に応じて読み取り専用 MCP の `workspace_list` と `workspace_read` を使う。基本の対話ではアプリの見本だけを公開する。原稿のノートは従来の `notes` と、空欄と改行を保持した配列 `notes.json` を参照できる。会話履歴や共通の記憶に残った引用は、後の会話でも再び渡ることがある。
 - 材料は最大 64 件、選択本文は合計 4 MiB。読み込むテキストは 1 MiB 以内。PDF は端末からは 32 MiB、公開フォルダからは 20 MiB まで。PATH の `pdftotext` で抽出し、ページ番号を含む 1 MiB までのテキストを使用する。画像だけの PDF の文字認識には対応していない。
 - 変更案は一回につき原稿かアプリ定義のいずれか。提案の本文はサーバーに保存する。原稿は通常の編集履歴へ反映し、アプリの有効化は端末ごとに行う。[原稿カードと校合の検討](yumark-cards.md)も参照。
 - サーバーは成功した会話の質問と返答を記憶に保存する。モデル利用時は他の原稿の会話も検索対象となり、
@@ -240,9 +274,30 @@ fuzukue-v3-server memory-sync --home /path/to/memory-home --connect 192.0.2.10:3
 
 Git と GitHub CLI を端末に用意する。GitHub の操作はその端末のアカウントで行う。
 `fuzukue-v3-client --github-login` は `gh auth login --hostname github.com --web` を実行する。
-タイトルバーの歯車から［GitHub］を開くと、アカウントを確認できる。
+インストール済みなら Windows と WSL のいずれも `fuzukue --github-login` で同じログインを行える。
+
+### 標準アプリをまとめて連携する
+
+1. 左下のアプリ一覧の［標準アプリの連携］または設定の［GitHub］を開く。
+   この操作で初めてログイン先と [公開元](https://github.com/momota1029/fuzukue-apps) を問い合わせる。
+   ［今は連携しない］なら内蔵版を使い続けられる。
+2. 送り先を確かめる。［公開 Fork を作成して連携］で4アプリ共通の公開 Fork を一つだけ作る。
+   すでに作っていれば［既存の Fork と連携］を選ぶ。公開元の所有者自身は［公開元と連携］を選ぶ。
+   確定前に4ファイルの内容とログイン先を照合する。一つでも版が違えば中止する。
+3. 連携先と基準の版を端末のプロファイル内の `starter-links.json` に残す。
+   アプリの名前・実装・ノートはそのまま使う。［＋ Issue］や変更案の［Draft PR］で投稿内容を確認できる。
+   公開元が進んだら［連携する版を更新］で照合し直す。
+   同梱の 4 本が公開元の現在版と一致しないときは連携を更新せず、内蔵アプリをそのまま使う。
+   ［この端末の連携を解除］は GitHub の Fork を削除しない。
+   複数のウィンドウで同じプロファイルを開いている場合、ほかのウィンドウは開き直す。
+
+### 個別のアプリを取得する
 
 - 左下のアプリ一覧から［GitHub から追加］を開き、公開リポジトリの `owner/repo` を入力する。
+  公開例は [momota1029/fuzukue-apps](https://github.com/momota1029/fuzukue-apps)。
+  ［取得］は直接取得する。［Fork を確認］はログイン先と既存の公開 Fork を調べる。
+  新規なら［公開 Fork を作成して有効化］で既定ブランチの公開 Fork ができる。
+  既存の Fork を選んでも、取得元で確認した版を使い、既存ブランチは変更しない。
   既定ブランチから選べる `.yu` の全文を確認し、必要なものだけを有効化する。
   CLI では同じ `--profile DIR` を付けて `--fetch owner/repo`、`--enable owner/repo path/to/app.yu` を順に使う。
   今は単一ファイルで動くアプリ用。取得や閲覧だけではアプリを実行しない。
@@ -250,7 +305,8 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
 - GitHub から選んだアプリには［＋ Issue］がある。投稿先、件名、本文を確認して送る。
   取得版に対するチャットの変更案からは［Draft PR］を選べる。
   取得時点のコミットと対象ファイルを照合し、送信ボタンを押した端末の `gh` で
-  リポジトリ内の新しいブランチと Draft PR を作る。書き込み権限が必要で、自動 fork は行わない。
+  新しいブランチを作り、取得元に Draft PR を送る。Fork を選んだときは自分の Fork に、
+  直接取得したときは書き込み権限のある取得元にブランチを作る。Issue の宛先は取得元。
   PR 作成だけが失敗した場合は作成済みブランチを残す。ローカルで有効化した案には公開先を引き継がない。
 - アプリの実行は端末内の `yumark-app` が担う。`\workspace` にある `\editor("manuscript", "")` は
   ネイティブの原稿編集面に結び付く。`\inbox` ごとに右下のタブが増える。
@@ -298,6 +354,7 @@ bash scripts/worker-cargo.sh test --locked --manifest-path crates/fuzukue/Cargo.
 python3 scripts/test-v3.py "$V3SERVER"
 python3 scripts/test-v3-apps.py
 python3 scripts/test-v3-workspace.py "$V3SERVER"
+python3 scripts/test-v3-drafts.py "$V3SERVER"
 python3 scripts/test-v3-folders.py "$V3SERVER"
 python3 scripts/test-v3-models.py "$V3SERVER"
 python3 scripts/test-v3-memory.py "$V3SERVER"
@@ -305,6 +362,10 @@ python3 scripts/test-v3-tls.py "$V3SERVER"
 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-shots
 # 2 台の試験サーバーで設定の分離、編集と取り消し、別サーバーへの原稿・PDF・TeX 保存を検査する。
 V3_SHOT_SERVERS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-servers
+# 見出しの入力、下書き、閉じたタブ、名前の競合、読者ごとの書き方
+V3_SHOT_TABS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tabs
+# 標準アプリ4本の一括連携。gh の代役を使い、外部には送信しない
+V3_SHOT_STARTERS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-starters
 ```
 
 追加で、Codex CLI がある Unix 環境では `python3 scripts/test-v3-codex-mcp.py "$V3SERVER"` で

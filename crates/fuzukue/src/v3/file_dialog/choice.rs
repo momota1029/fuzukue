@@ -85,14 +85,19 @@ pub(super) enum Purpose {
     Material,
     Manuscript,
     Save(&'static str),
+    NameDraft(usize),
 }
 impl Purpose {
     pub(super) fn device_allowed(self) -> bool {
-        !matches!(self, Self::Manuscript | Self::Save("yu"))
+        !matches!(
+            self,
+            Self::Manuscript | Self::Save("yu") | Self::NameDraft(_)
+        )
     }
     pub(super) fn extension(self) -> Option<&'static str> {
         match self {
             Self::Save(ext) => Some(ext),
+            Self::NameDraft(_) => Some("yu"),
             _ => None,
         }
     }

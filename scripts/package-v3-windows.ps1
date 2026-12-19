@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory)][string]$FuzukueTarget,
     [Parameter(Mandatory)][string]$YulangTarget,
     [string]$WslServer,
-    [string]$WslCanvas
+    [string]$WslCanvas,
+    [string]$WslClient,
+    [string]$WslApp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +35,7 @@ $files = [ordered]@{
     'data/licenses/fuzukue/LICENSE-APACHE' = "$repo/LICENSE-APACHE"
     'data/licenses/fuzukue/NOTICE' = "$repo/NOTICE"
     'data/licenses/fuzukue/THIRD_PARTY_NOTICES' = "$repo/THIRD_PARTY_NOTICES"
+    'Install.ps1' = "$PSScriptRoot/install-v3-windows.ps1"
     'README.txt' = "$PSScriptRoot/fuzukue-v3-windows.txt"
     'Start.cmd' = "$PSScriptRoot/fuzukue-v3-demo.cmd"
 }
@@ -45,6 +48,16 @@ if ($WslServer -or $WslCanvas) {
     $files['Start-WSL.cmd'] = "$PSScriptRoot/fuzukue-v3-wsl.cmd"
 }
 
+if ($WslClient -or $WslApp) {
+    if (!$WslClient -or !$WslApp -or !$WslServer) {
+        throw 'Native WSL installation needs -WslClient, -WslApp, -WslServer and -WslCanvas.'
+    }
+    $files['data/linux/fuzukue-v3-client'] = (Resolve-Path -LiteralPath $WslClient).ProviderPath
+    $files['data/linux/yumark-app'] = (Resolve-Path -LiteralPath $WslApp).ProviderPath
+    $files['data/scripts/start-v3-linux.sh'] = "$PSScriptRoot/start-v3-linux.sh"
+    $files['Install.sh'] = "$PSScriptRoot/install-v3-linux.sh"
+}
+
 # Validate before creating the folder. Copy the launcher last, never overwrite.
 foreach ($source in $files.Values) {
     if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing $source" }
@@ -52,7 +65,7 @@ foreach ($source in $files.Values) {
 foreach ($file in $files.GetEnumerator()) {
     $path = Join-Path $Destination $file.Key
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $path))
-    if ($file.Key -eq 'data/scripts/demo-v3-wsl.sh') {
+    if ($file.Key.EndsWith('.sh')) {
         # A Windows checkout may use CRLF. Bash needs LF without a BOM.
         $script = [IO.File]::ReadAllText($file.Value).Replace("`r`n", "`n")
         [IO.File]::WriteAllText($path, $script, [Text.UTF8Encoding]::new($false))

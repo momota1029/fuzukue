@@ -1,0 +1,2 @@
+# GitHub origins compare the exact bytes embedded by include_str!.
+*.yu text eol=lf

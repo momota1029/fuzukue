@@ -1,12 +1,14 @@
--- skill: 読者の前提と到達点から逆算し、選択した材料と執筆カードを使って本や講義ノートを書く。
--- skill: 作業状態は順に、読者と到達点、目次、作業中の章番号、新章の題名案、カード下書き、カード集、最後のカード番号、参照先 ID の候補、章ごとの参照。
--- skill: 目次の空行を飛ばし、先頭を第1章と数える。特に指定がなければ作業中の章を扱い、他章を保つ。
--- skill: 下書きは未採用の案。カードの章題は記録時のものなので、現在の目次と異なる場合は対応を決めつけない。
--- skill: 定義と前提を初出の前にそろえ、具体例から主張と理由へ進む。既出の内容には参照を置く。
--- skill: 引用箇所、証明、演習の解答は材料に照らす。確認できない記述は要確認として区別する。
--- skill: カード ID を手掛かりに、既出の定義・命題・証明を再利用する。名前が似ていても仮定が異なる場合は別に扱う。
--- skill: 証明が使う前提、主張が使う前提、初出順を点検する。参照先の欠落や循環は指摘し、つなぎの文章で新たな事実を仮定しない。
--- skill: 出典は版と位置で示し、説明はこの本の言葉で書く。変更したカードに以前のレビュー結果を流用しない。
+-- skill: 本や講義ノートを執筆・推敲する。最新の依頼、原稿ごとの読者・到達点・文体・説明の深さ、同じ本の既存箇所の順に方針を決める。以下は指定のない所を補う目安。
+-- skill: 先に notes.json を読み、読者と到達点、目次、章番号、新章題案、カード下書き、カード集、最終番号、参照候補、章ごとの参照、文体と記法、既習事項と説明の深さの順に見る。古い版で末尾にない欄は空。notes.json がなければ notes と原稿を照合する。
+-- skill: 目次の空行を飛ばし第1章から数える。執筆中の章と前後の節、指定された材料を読む。指定のない章は保つ。未採用の下書きや古い章題だけでカードの採否を決めない。
+-- skill: 文体は同じ役割の箇所で比べる。定義は別の定義、議論の運びは別の証明を見て、用語・語尾・句読点・記号と式の前後の言葉を合わせる。読者が何を既に知っているかを専門名だけで推測しない。
+-- skill: 章の入口では読者の手にある具体的な問題から、読み終えて何を判断できるかを示す。準備が続くなら先の一手を少し見せる。節の継ぎ目では、直前に得た道具を何に使うか、なお残る疑問は何かを必要なときだけ書く。
+-- skill: 定義では固定するもの、動かせるもの、許す範囲を区別する。例を置くなら、条件を一つずつ確かめるか、条件を外すとどこで結論が崩れるかを読者が観察できるものにする。
+-- skill: 証明では最初の着想、対象を選べる理由、場合分けの境目、仮定を使った行を追えるようにする。長い証明は構成・存在・一意性など実際の仕事で区切る。短ければそのまま本題に入る。
+-- skill: 読者に既習の計算はまとめる。例えば絶対値の和の最小値なら、初学者には区間ごとに符号が変わる理由を一度展開し、既習者には三角不等式の等号条件を示して進める。結論を左右する符号や例外はどちらにも残す。
+-- skill: 同じ名前のカードでも仮定・量化・正規化が違えば別に扱う。主張とその証明が使う前提を分ける。既出の結果は参照し、定義の初出、参照の欠落や循環を点検する。章をつなぐ文に未証明の事実を紛れ込ませない。
+-- skill: 読者向けの本文にはカードの作業番号や査読メモを混ぜない。原資料の版・頁・命題番号は確かめて残す。引用、計算、証明、演習の解答をたどり、確認できなかった点は変更案に添える返答で具体的に挙げる。
+-- skill: 推敲では直した所を前後と続けて読み、曖昧な指示語を式や対象名に置き換える。表記だけなら周辺を点検し、仮定や結論が変われば利用先までたどる。数学の確認と紙面の確認を区別し、実際に行った範囲だけを報告する。
 
 -- 本の設計欄を編集する。
 struct field derives mcp::Input:
@@ -29,6 +31,8 @@ struct citation derives mcp::Input:
     key: str
 
 act plan:
+    our style: str -> ()
+    our depth: str -> ()
     our audience: str -> ()
     our outline: str -> ()
     our name: str -> ()
@@ -40,6 +44,8 @@ act plan:
     our route: str -> ()
     our link: str -> ()
 
+my edit_style(input: field) = plan::style input.text
+my edit_depth(input: field) = plan::depth input.text
 my edit_goal(input: field) = plan::audience input.text
 my edit_outline(input: field) = plan::outline input.text
 my edit_title(input: field) = plan::name input.text
@@ -53,6 +59,8 @@ my edit_links(input: field) = plan::route input.text
 my link_card(input: citation) = plan::link input.key
 
 my tools() =
+    mcp::tool "edit_style" edit_style
+    mcp::tool "edit_depth" edit_depth
     mcp::tool "edit_goal" edit_goal
     mcp::tool "edit_outline" edit_outline
     mcp::tool "edit_title" edit_title
@@ -97,61 +105,70 @@ my fresh(cards: str, n: int) =
     else: n
 
 my book(request: [_] _, goal: str, outline: str, current: int, title: str, draft: str, cards: str,
-        serial: int, key: str, links: str) = catch request:
-    plan::audience s, k -> book(k(), s, outline, current, title, draft, cards, serial, key, links)
-    plan::outline s, k -> book(k(), goal, s, current, title, draft, cards, serial, key, links)
-    plan::name s, k -> book(k(), goal, outline, current, s, draft, cards, serial, key, links)
-    plan::draft s, k -> book(k(), goal, outline, current, title, s, cards, serial, key, links)
-    plan::cards s, k -> book(k(), goal, outline, current, title, draft, s, serial, key, links)
-    plan::lookup s, k -> book(k(), goal, outline, current, title, draft, cards, serial, s, links)
-    plan::route s, k -> book(k(), goal, outline, current, title, draft, cards, serial, key, s)
+        serial: int, key: str, links: str, style: str, depth: str) = catch request:
+    plan::style s, k -> book(k(), goal, outline, current, title, draft, cards, serial, key, links, s, depth)
+    plan::depth s, k -> book(k(), goal, outline, current, title, draft, cards, serial, key, links, style, s)
+    plan::audience s, k -> book(k(), s, outline, current, title, draft, cards, serial, key, links, style, depth)
+    plan::outline s, k -> book(k(), goal, s, current, title, draft, cards, serial, key, links, style, depth)
+    plan::name s, k -> book(k(), goal, outline, current, s, draft, cards, serial, key, links, style, depth)
+    plan::draft s, k -> book(k(), goal, outline, current, title, s, cards, serial, key, links, style, depth)
+    plan::cards s, k -> book(k(), goal, outline, current, title, draft, s, serial, key, links, style, depth)
+    plan::lookup s, k -> book(k(), goal, outline, current, title, draft, cards, serial, s, links, style, depth)
+    plan::route s, k -> book(k(), goal, outline, current, title, draft, cards, serial, key, s, style, depth)
     plan::link id, k ->
         my titles = chapters outline
         if id == key.trim and has_card(cards, id) and builtin::length titles > 0:
             my line = "第%{current}章　" + titles[current-1] + " → " + id
             my listed = ("\n" + links + "\n").contains: "\n" + line + "\n"
             my updated = if links.trim == "": line else if listed: links else: links + "\n" + line
-            book(k(), goal, outline, current, title, draft, cards, serial, "", updated)
-        else: book(k(), goal, outline, current, title, draft, cards, serial, key, links)
+            book(k(), goal, outline, current, title, draft, cards, serial, "", updated, style, depth)
+        else: book(k(), goal, outline, current, title, draft, cards, serial, key, links, style, depth)
     plan::turn forward, k ->
         my next = if forward: current + 1 else: current - 1
-        book(k(), goal, outline, next, title, draft, cards, serial, key, links)
+        book(k(), goal, outline, next, title, draft, cards, serial, key, links, style, depth)
     plan::record chapter, k ->
         my titles = chapters outline
         my count = builtin::length titles
         if chapter and not (title.trim == ""):
             my added = chapters title
             my queue = (titles + added).join "\n"
-            book(k(), goal, queue, count + 1, "", draft, cards, serial, key, links)
+            book(k(), goal, queue, count + 1, "", draft, cards, serial, key, links, style, depth)
         else if not chapter and count > 0 and not (draft.trim == ""):
             my heading = "第%{current}章　" + titles[current-1]
             my number = fresh cards: serial+1
             my card = "【C%{number}】" + heading + "\n" + draft.trim
             my pool = if cards.trim == "": card else: cards + "\n\n" + card
-            book(k(), goal, outline, current, title, "", pool, number, key, links)
-        else: book(k(), goal, outline, current, title, draft, cards, serial, key, links)
+            book(k(), goal, outline, current, title, "", pool, number, key, links, style, depth)
+        else: book(k(), goal, outline, current, title, draft, cards, serial, key, links, style, depth)
     _ ->
         my titles = chapters outline
         my count = builtin::length titles
         my n = position current count
         my heading = if count == 0: "目次に章題を追加" else: "第%{n}章　" + titles[n-1]
         {goal:goal, outline:outline, current:n, title:title, draft:draft, cards:cards,
-            heading:heading, serial:serial, key:key, links:links}
+            heading:heading, serial:serial, key:key, links:links, style:style, depth:depth}
 
 my model = case mcp::state():
-    [] -> book(tools(), "", "", 1, "", "", "", 0, "", "")
+    [] -> book(tools(), "", "", 1, "", "", "", 0, "", "", "", "")
     [goal, outline, n, title, draft, cards] ->
-        book(tools(), goal, outline, mcp::integer n, title, draft, cards, 0, "", "")
+        book(tools(), goal, outline, mcp::integer n, title, draft, cards, 0, "", "", "", "")
     [goal, outline, n, title, draft, cards, last, key, links] ->
-        book(tools(), goal, outline, mcp::integer n, title, draft, cards, mcp::integer last, key, links)
+        book(tools(), goal, outline, mcp::integer n, title, draft, cards, mcp::integer last, key, links, "", "")
+    [goal, outline, n, title, draft, cards, last, key, links, style, depth] ->
+        book(tools(), goal, outline, mcp::integer n, title, draft, cards, mcp::integer last, key, links, style, depth)
     _ -> builtin::abort "本の保存形式が異なります"
 
 my target = model.key.trim
 my hint = preview model.cards target
 -- 復元時は旧版の並びを保ち、新しい欄を使ったときだけ保存形式を広げる。
 my basic = [model.goal, model.outline, model.current.show, model.title, model.draft, model.cards]
-my state = if builtin::length mcp::state() == 6 and model.serial == 0 and model.key == "" and model.links == "": basic
-    else: basic + [model.serial.show, model.key, model.links]
+my indexed = basic + [model.serial.show, model.key, model.links]
+my state =
+    if not (model.style == "" and model.depth == "") or builtin::length mcp::state() == 11:
+        indexed + [model.style, model.depth]
+    else if builtin::length mcp::state() == 6 and model.serial == 0 and model.key == "" and model.links == "":
+        basic
+    else: indexed
 show_app state: \f -> f.render manuscript::get()
 
 ...
@@ -203,4 +220,15 @@ show_app state: \f -> f.render manuscript::get()
 
 # 章ごとの参照
 \editor("links", model.links, "edit_links")
+}
+
+\inbox("voice")[書き方]{
+# 読者と到達点（目次で指定）
+\editor("audience", model.goal)
+
+# 文体・句読点・用語・記法
+\editor("style", model.style, "edit_style")
+
+# 既習事項と、詳しく説明するところ
+\editor("depth", model.depth, "edit_depth")
 }

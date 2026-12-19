@@ -388,13 +388,17 @@ impl Paper {
     }
 
     fn sites(&self, cx: &App) -> Option<&[Site]> {
+        self.contents(cx).map(|(_, sites)| sites)
+    }
+
+    fn contents(&self, cx: &App) -> Option<(&str, &[Site])> {
         let page = self.page.as_ref()?;
         let (text, sites) = self
             .local
             .as_ref()
             .map(|l| (l.source.as_str(), l.sites.as_slice()))
             .unwrap_or((&page.source, &page.sites));
-        (self.input.read(cx).text() == text).then_some(sites)
+        (self.input.read(cx).text() == text).then_some((text, sites))
     }
 
     fn select(
@@ -424,8 +428,11 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(sites) = self.sites(cx) else { return };
+        let Some((source, sites)) = self.contents(cx) else {
+            return;
+        };
         let Some(site) = hit(sites, x, y) else { return };
+        let site = super::headings::title_start(site, sites, source).unwrap_or(site);
         if site.kind == Kind::Embedding && !extend {
             return self.select(site.range.clone(), false, true, window, cx);
         }

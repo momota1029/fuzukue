@@ -73,6 +73,83 @@ fn insertion_uses_the_neighboring_glyph_not_the_row_height_or_body_em() {
     assert_eq!(baseline, Some(0.14));
     assert!((rect.bottom - rect.top - 0.19).abs() < 0.0001);
     assert!((rect.right - rect.left - em).abs() < 0.0001);
+    assert!((rect.left - 0.14).abs() < 0.0001);
+    assert!((result.sites[2].left - (rect.right + 0.04)).abs() < 0.0001);
+}
+
+#[test]
+fn existing_quarters_are_recomputed_at_the_edit_not_inserted_as_text() {
+    // A canvas for 前A後 at 10pt. Both of the first two advances include
+    // a trailing quarter em. Keep the actual 7.18pt advance of A.
+    let mut p = page(true);
+    p.source = "前A後".into();
+    let site = |range, left, right| Site {
+        range,
+        left,
+        right,
+        ..p.sites[1].clone()
+    };
+    p.sites = vec![
+        site(0..3, 0., 0.125),
+        site(3..4, 0.125, 0.2218),
+        site(4..7, 0.2218, 0.3218),
+    ];
+    for (edit, expected) in [
+        ("前後", &[0., 0.1][..]),
+        ("前7A後", &[0., 0.125, 0.182, 0.2788]),
+        ("前あA後", &[0., 0.1, 0.225, 0.3218]),
+        ("前 A後", &[0., 0.1, 0.157, 0.2538]),
+        ("前。A後", &[0., 0.1, 0.2, 0.2968]),
+        ("前Ａ後", &[0., 0.1, 0.2]),
+    ] {
+        let result = project(&p, edit.into(), edit.find('後').unwrap(), None).unwrap();
+        assert_eq!(result.source, edit);
+        assert_eq!(result.sites.len(), expected.len());
+        for (s, x) in result.sites.iter().zip(expected) {
+            assert!((s.left - x).abs() < 0.0001, "{edit} at {x}: {s:?}");
+        }
+    }
+}
+
+#[test]
+fn marked_run_has_separate_ink_at_quarters_and_no_space_across_lines() {
+    let mut p = page(true);
+    let edit = "A和7字B!C";
+    let result = project(&p, edit.into(), edit.find('B').unwrap(), None).unwrap();
+    let runs = result
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Text { rect, text, .. } => Some((rect, text.as_str())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        runs.iter().map(|r| r.1).collect::<Vec<_>>(),
+        ["和", "7", "字"]
+    );
+    for pair in runs.windows(2) {
+        assert!((pair[1].0.left - pair[0].0.right - 0.025).abs() < 0.0001);
+    }
+    for panels in [true, false] {
+        let area = p.area.as_mut().unwrap();
+        if panels {
+            area.panels[1].x = 21;
+            area.panels[1].width = 79;
+        } else {
+            area.panels.clear();
+            area.width = 21.;
+        }
+        // Two 10pt sites fit, but each pair would need another 2.5pt.
+        for edit in ["A和B!C", "A\n和B!C"] {
+            let result = project(&p, edit.into(), edit.find('B').unwrap(), None).unwrap();
+            for (i, site) in result.sites.iter().take(3).enumerate() {
+                assert_eq!(site.row, i);
+                assert_eq!(site.left, 0.);
+                assert!((site.right - 0.1).abs() < 0.0001);
+            }
+        }
+    }
 }
 
 #[test]

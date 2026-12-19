@@ -25,6 +25,9 @@ impl Workspace {
                 files.insert("manuscript.yu".into(), text);
             }
             files.insert("skill".into(), references.skill);
+            // Preserve empty fields and embedded line breaks, including
+            // the book's multiline outline and writing preferences.
+            files.insert("notes.json".into(), json!(references.notes).to_string());
             files.insert("notes".into(), references.notes.join("\n"));
             for (name, value) in references.materials {
                 files.insert(format!("material/{name}"), value);
@@ -191,7 +194,7 @@ mod tests {
     fn snapshot_is_an_allowlist_and_paginates_unicode() -> Result<()> {
         let scope = fixture(true);
         let list = scope.call(&json!({"name":"workspace_list"}))?;
-        assert_eq!(list["items"].as_array().unwrap().len(), 5);
+        assert_eq!(list["items"].as_array().unwrap().len(), 6);
         assert!(list["items"]
             .as_array()
             .unwrap()
@@ -203,6 +206,10 @@ mod tests {
             "一\n二"
         );
         assert_eq!(scope.call(&read(json!({"name":"skill"})))?["text"], "Rules");
+        assert_eq!(
+            scope.call(&read(json!({"name":"notes.json"})))?["text"],
+            r#"["一","二"]"#
+        );
         let query = |offset, limit| {
             scope.call(&read(
                 json!({"name":"material/図.txt","offset":offset,"limit":limit}),

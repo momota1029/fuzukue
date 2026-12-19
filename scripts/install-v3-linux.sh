@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Run as "bash Install.sh" from the unpacked private Linux/WSL bundle.
+set -euo pipefail
+umask 077
+unset CDPATH
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+exists() { [[ -e $1 || -L $1 ]]; }
+if (( $# )); then
+    echo '使い方  bash Install.sh'
+    [[ $1 == --help || $1 == -h ]] && exit 0
+    exit 2
+fi
+[[ ${HOME:-} == /* && $HOME != / ]] || fail 'ホームディレクトリを確認してください。'
+[[ $(uname -sm) == 'Linux x86_64' ]] || fail 'この配布物は Linux x86-64 または WSL 用です。'
+
+data=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/data" && pwd)
+bin="$HOME/.local/bin"
+command_path="$bin/fuzukue"
+base="$HOME/.local/lib/fuzukue-v3"
+launcher=scripts/start-v3-linux.sh
+marker=fuzukue-v3-linux-install-1
+files=(
+    linux/{fuzukue-v3-server,fuzukue-v3-client,yumark_canvas,yumark-app}
+    "$launcher"
+    fonts/{latinmodern-math,HaranoAjiMincho-Regular,HaranoAjiGothic-Medium}.otf
+    fonts/{LatinModernMath,HaranoAji}-LICENSE.txt
+    examples/{yumark_structure,yumark_slides}/main.yu
+    licenses/yulang/{LICENSE-MIT,LICENSE-APACHE}
+    licenses/fuzukue/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD_PARTY_NOTICES}
+)
+for file in "${files[@]}"; do
+    [[ -f "$data/$file" && ! -L "$data/$file" && -s "$data/$file" ]] ||
+        fail "配布ファイルを確認してください。data/$file"
+done
+
+# Recognize only our own managed symlink and unmodified payload. The digest
+# identifies local contents; it is not authentication of a downloaded archive.
+digest() (
+    cd -- "$1"
+    sha256sum -- "${files[@]}" | sha256sum | cut -d' ' -f1
+)
+managed() {
+    local dir=$1
+    [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&
+       ${dir##*/} =~ ^[0-9a-f]{64}$ && -x "$dir/$launcher" ]] || return 1
+    [[ -z $(find "$dir" ! -type d ! -type f -print -quit) ]] || return 1
+    [[ $(find "$dir" -type f -printf . | wc -c) == "${#files[@]}" ]] || return 1
+    [[ $(digest "$dir") == "${dir##*/}" ]]
+}
+prior=$(type -P fuzukue || true)
+if [[ -n $prior && $prior != "$command_path" && ! $prior -ef $command_path ]]; then
+    fail "別の fuzukue が PATH にあります。先にそのコマンドの場所を確認してください。$prior"
+fi
+if exists "$base"; then
+    [[ -d $base && ! -L $base && -O $base &&
+       -f "$base/.managed" && ! -L "$base/.managed" &&
+       $(<"$base/.managed") == "$marker" ]] ||
+        fail "管理外のインストール先には書き込みません。$base"
+else
+    ! exists "$command_path" || fail "既存のコマンドを移動するか名前を変更してください。$command_path"
+    mkdir -p -- "$HOME/.local/lib"
+    mkdir -- "$base"
+    printf '%s\n' "$marker" >"$base/.managed"
+fi
+exec 9<"$base"
+flock -n 9 || fail '別のインストールが進行中です。'
+old=
+if exists "$command_path"; then
+    old=$(readlink -- "$command_path" || true)
+    [[ $old == */"$launcher" ]] && managed "${old%/"$launcher"}" ||
+        fail "管理外または変更済みの fuzukue を上書きしません。$command_path"
+fi
+
+# Keep the previous version usable while a running client still needs it.
+# Never remove or rewrite a previously installed directory on an update.
+mkdir -p -- "$bin"
+stage=$(mktemp -d "$base/.stage.XXXXXXXXXX")
+linkdir=
+cleanup() {
+    [[ -z $stage ]] || rm -rf -- "$stage"
+    [[ -z $linkdir ]] || rm -rf -- "$linkdir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+for file in "${files[@]}"; do
+    case $file in linux/*|"$launcher") mode=700 ;; *) mode=600 ;; esac
+    install -Dm "$mode" -- "$data/$file" "$stage/$file"
+done
+release="$base/$(digest "$stage")"
+if exists "$release"; then
+    managed "$release" || fail "変更済みのインストール先を確認してください。$release"
+else
+    mv -T -- "$stage" "$release"
+    stage=
+fi
+if [[ -z $old ]]; then
+    ln -sT -- "$release/$launcher" "$command_path"
+elif [[ $old != "$release/$launcher" ]]; then
+    linkdir=$(mktemp -d "$bin/.fuzukue.XXXXXXXXXX")
+    ln -s -- "$release/$launcher" "$linkdir/fuzukue"
+    [[ $(readlink -- "$command_path") == "$old" ]] || fail 'インストール中に起動コマンドが変わりました。'
+    mv -T -- "$linkdir/fuzukue" "$command_path"
+fi
+
+printf 'インストール先  %s\n' "$command_path"
+if [[ :$PATH: == *":$bin:"* ]]; then
+    echo '起動  fuzukue'
+else
+    echo '起動  "$HOME/.local/bin/fuzukue"'
+    echo 'fuzukue だけで起動するには ~/.local/bin を PATH に追加してください。'
+    echo '今のシェルでの設定例  export PATH="$HOME/.local/bin:$PATH"'
+fi
+echo 'WSL では Start-WSL.cmd と原稿を共有します。サーバーのロックがあるため、交互に起動してください。'

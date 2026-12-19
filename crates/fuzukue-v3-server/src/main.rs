@@ -107,9 +107,16 @@ impl Server {
                     }
                     Request::List => Ok(Reply::Files {
                         files: s.files()?,
+                        drafts: s.drafts()?,
                         threads: s.threads(),
                         demo: self.demo,
                     }),
+                    Request::CreateDraft { slides, source } => s.create_draft(slides, &source),
+                    Request::NameDraft {
+                        file,
+                        base,
+                        destination,
+                    } => s.name_draft(&file, &base, &destination),
                     Request::CreateThread => s.create_thread(),
                     Request::RenameThread {
                         file,

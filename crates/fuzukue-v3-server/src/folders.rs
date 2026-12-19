@@ -123,7 +123,47 @@ impl Folders {
         Ok(dir)
     }
 
+    /// Draft directories are siblings of the history store's index files.
+    /// They cannot be reached by browsing a public root.
+    pub(super) fn draft_root(&self) -> Result<PathBuf> {
+        let root = self.home.join("drafts");
+        match fs::create_dir(&root) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        let meta = root.symlink_metadata()?;
+        ensure!(meta.is_dir() && plain(&meta), "下書きの保存先が不正です");
+        Ok(root)
+    }
+
+    pub(super) fn new_manuscript(&self, destination: &str) -> Result<PathBuf> {
+        let (_, name) = destination
+            .rsplit_once('/')
+            .context("保存先を選んでください")?;
+        super::store::manuscript(name)?;
+        let file = self.resolve(destination, true)?;
+        ensure!(!file.try_exists()?, "保存先がすでに存在します");
+        Ok(file)
+    }
+
     pub fn manuscript(&self, file: &str) -> Result<PathBuf> {
+        if let Some(name) = file.strip_prefix(fuzukue_v3::DRAFT) {
+            super::store::manuscript(name)?;
+            let folder = self.draft_root()?.join(name);
+            let meta = folder.symlink_metadata()?;
+            ensure!(
+                meta.is_dir() && plain(&meta) && folder.canonicalize()? == folder,
+                "下書きの場所が不正です"
+            );
+            let path = folder.join(name);
+            ensure!(
+                path.try_exists()?,
+                "この下書きには別の端末で名前が付けられました。原稿を開き直してください"
+            );
+            ensure!(plain(&path.symlink_metadata()?), "下書きの形式が不正です");
+            return Ok(path);
+        }
         let leaf = file.rsplit('/').next().unwrap_or(file);
         super::store::manuscript(leaf)?;
         if !file.contains('/') {

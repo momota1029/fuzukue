@@ -102,6 +102,7 @@ def check_files(root, a, b):
     assert a("list", "files") == {
         "result": "files",
         "files": [],
+        "drafts": [],
         "demo": True,
         "threads": [{"key": ":dialogue", "title": ""}],
     }

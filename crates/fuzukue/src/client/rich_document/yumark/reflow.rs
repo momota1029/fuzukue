@@ -9,6 +9,7 @@ use super::mapping::{Kind, Site};
 use panels::{Panel, Panels};
 use serde::Deserialize;
 use std::ops::Range;
+use unicode_script::{Script, UnicodeScript as _};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Deserialize)]
@@ -178,6 +179,8 @@ pub(super) fn project_measured(
     let size = glyph.map_or(area.em, |(em, _)| em);
     let text_em = size / page.height_pt;
     let mut row = Row {
+        source: &source,
+        quarter: 0.25 * size / page.width_pt,
         panels: &panels,
         bottom,
         x: first.left,
@@ -192,12 +195,20 @@ pub(super) fn project_measured(
         ops: vec![],
         sites: vec![],
     };
-    for s in original
-        .iter()
-        .copied()
-        .filter(|s| s.range.end <= removed.start)
+    // Yumark includes a same-line quarter space in the *left* cluster's
+    // advance. Lift it out of a copied cluster before deciding the new
+    // neighbours and line breaks. Never copy this padding into a glyph.
+    let has_pad = |i: usize, s: &Site| {
+        original
+            .get(i + 1)
+            .is_some_and(|next| s.row == next.row && needs_quarter(old, s, next.kind, &next.range))
+    };
+    let clusters = original.iter().copied().enumerate();
+    for (i, s) in clusters
+        .clone()
+        .filter(|(_, s)| s.range.end <= removed.start)
     {
-        row.copy(s, s.range.clone())?;
+        row.copy(s, s.range.clone(), has_pad(i, s))?;
     }
     for (i, g) in added.grapheme_indices(true) {
         if row.y >= bottom {
@@ -225,15 +236,11 @@ pub(super) fn project_measured(
             )?;
         }
     }
-    for s in original
-        .iter()
-        .copied()
-        .filter(|s| s.range.start >= removed.end)
-    {
+    for (i, s) in clusters.filter(|(_, s)| s.range.start >= removed.end) {
         if row.y >= bottom {
             break;
         }
-        row.copy(s, rebase(&s.range)?)?;
+        row.copy(s, rebase(&s.range)?, has_pad(i, s))?;
     }
     let shift = if panels.is_empty() {
         (row.index as f32 - last.row as f32) * leading
@@ -323,8 +330,8 @@ pub(super) fn project_measured(
         });
     }
     Some(Projection {
-        source,
         sites: row.sites,
+        source,
         ops,
         #[cfg(all(target_os = "linux", feature = "headless-shot"))]
         shift,
@@ -356,7 +363,34 @@ fn difference(a: &str, b: &str, head: usize) -> Option<(Range<usize>, Range<usiz
     Some((start..a.len() - suffix, start..b.len() - suffix))
 }
 
+// Match Yumark's spacing::classify at literal cluster boundaries. Commands
+// may render something unrelated to their source, so leave their metrics alone.
+fn needs_quarter(source: &str, left: &Site, kind: Kind, right: &Range<usize>) -> bool {
+    if left.range.end != right.start || left.kind == Kind::Embedding || kind == Kind::Embedding {
+        return false;
+    }
+    let first = |range: &Range<usize>| source.get(range.clone())?.chars().next();
+    let (Some(a), Some(b)) = (first(&left.range), first(right)) else {
+        return false;
+    };
+    let japanese = |c: char| {
+        matches!(
+            c.script(),
+            Script::Han | Script::Hiragana | Script::Katakana
+        ) || matches!(c, '々' | '〆' | '〇' | 'ー')
+    };
+    let western = |c: char| {
+        c.is_ascii_digit()
+            || (c.script() == Script::Latin
+                && c.is_alphabetic()
+                && !matches!(c, 'Ａ'..='Ｚ' | 'ａ'..='ｚ'))
+    };
+    (japanese(a) && western(b)) || (western(a) && japanese(b))
+}
+
 struct Row<'a> {
+    source: &'a str,
+    quarter: f32,
     panels: &'a Panels,
     bottom: f32,
     x: f32,
@@ -379,8 +413,17 @@ impl Row<'_> {
         self.x = self.left;
     }
     fn place(&mut self, width: f32, height: f32, range: Range<usize>, kind: Kind) -> Option<Rect> {
+        let row = self.index;
+        let gap =
+            if self.sites.last().is_some_and(|prev| {
+                prev.row == row && needs_quarter(self.source, prev, kind, &range)
+            }) {
+                self.quarter
+            } else {
+                0.
+            };
         if self.panels.is_empty() {
-            if self.x > self.left && self.x + width > self.right + 0.0001 {
+            if self.x > self.left && self.x + gap + width > self.right + 0.0001 {
                 self.next();
             }
         } else {
@@ -395,7 +438,8 @@ impl Row<'_> {
                     bottom: self.y + height.max(self.em),
                 });
                 let start = self.x.max(left);
-                if start + width <= right + f32::EPSILON {
+                let pad = if row == self.index { gap } else { 0. };
+                if start + pad + width <= right + f32::EPSILON {
                     self.x = start;
                     break;
                 }
@@ -406,6 +450,10 @@ impl Row<'_> {
                     self.index += 1;
                 }
             }
+        }
+        if self.index == row && gap > 0. {
+            self.x += gap;
+            self.sites.last_mut()?.right = self.x;
         }
         let rect = Rect {
             left: self.x,
@@ -426,8 +474,13 @@ impl Row<'_> {
         self.x += width;
         Some(rect)
     }
-    fn copy(&mut self, s: &Site, range: Range<usize>) -> Option<()> {
-        let to = self.place((s.right - s.left).max(0.), s.bottom - s.top, range, s.kind)?;
+    fn copy(&mut self, s: &Site, range: Range<usize>, has_pad: bool) -> Option<()> {
+        let right = if has_pad && s.right - s.left > self.quarter {
+            s.right - self.quarter
+        } else {
+            s.right
+        };
+        let to = self.place((right - s.left).max(0.), s.bottom - s.top, range, s.kind)?;
         if let Some(Op::Copy { from, left, top }) = self.ops.last_mut() {
             if *top == to.top
                 && from.top == s.top
@@ -435,14 +488,14 @@ impl Row<'_> {
                 && from.right == s.left
                 && (*left + from.right - from.left - to.left).abs() < 0.00001
             {
-                from.right = s.right;
+                from.right = right;
                 return Some(());
             }
         }
         self.ops.push(Op::Copy {
             from: Rect {
                 left: s.left,
-                right: s.right,
+                right,
                 top: s.top,
                 bottom: s.bottom,
             },

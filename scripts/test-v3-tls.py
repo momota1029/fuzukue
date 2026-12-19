@@ -89,6 +89,7 @@ def main():
             if reply != {
                 "result": "files",
                 "files": ["main.yu"],
+                "drafts": [],
                 "demo": True,
                 "threads": [{"key": ":dialogue", "title": ""}],
             }:

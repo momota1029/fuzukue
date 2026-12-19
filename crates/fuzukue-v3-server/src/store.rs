@@ -1,3 +1,4 @@
+mod drafts;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{

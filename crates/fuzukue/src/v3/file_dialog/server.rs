@@ -80,7 +80,7 @@ pub(super) fn submit(
             };
             let target = entries.iter().find(|e| e.name == leaf);
             if !target.is_some_and(|e| e.folder) {
-                if let Purpose::Save(ext) = purpose {
+                if let Some(ext) = purpose.extension() {
                     ensure!(
                         !leaf.ends_with(['.', ' ']),
                         "ファイル名の末尾を確認してください。"
@@ -103,6 +103,12 @@ pub(super) fn submit(
                     else {
                         bail!("保存先を確認できません。")
                     };
+                    if matches!(purpose, Purpose::NameDraft(origin) if origin == server) {
+                        ensure!(
+                            current.is_none(),
+                            "同名の原稿があります。下書きには新しい名前を指定してください。"
+                        );
+                    }
                     current
                 } else {
                     None

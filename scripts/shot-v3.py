@@ -2,6 +2,7 @@
 
 import base64
 import ctypes as C
+import json
 import os
 import runpy
 import subprocess as sp
@@ -133,7 +134,28 @@ def exercise(api, directory):
     wait(lambda: current()["source"] == merged, "concurrent merge")
     time.sleep(1.3)
     other_edit(merged.replace("中央", "縦"), merged.replace("中央", "横"))
-    time.sleep(2.8)
+
+    # Wait for both choice rows before clicking. The server may still be
+    # typesetting the previous revision when the concurrent save arrives.
+    def conflict_ready():
+        return all(
+            sp.check_output(
+                [
+                    "import",
+                    "-window",
+                    "root",
+                    "-crop",
+                    f"1x1+622+{y}",
+                    "-depth",
+                    "8",
+                    "rgb:-",
+                ]
+            )
+            == bytes([226, 241, 235])
+            for y in (252, 353)
+        )
+
+    wait(conflict_ready, "conflict choices")
     shot("conflict")
     click(302, 253)
     time.sleep(1.8)
@@ -146,6 +168,15 @@ def exercise(api, directory):
     time.sleep(2)
     click(912, 63)
     time.sleep(0.7)
+    # The caret follows the previous whole-source paste when resizing the
+    # sheet. Bring the same two physical lines into view on every run.
+    move(489, 685)
+    for _ in range(16):
+        xt.XTestFakeButtonEvent(display, 4, 1, 0)
+        xt.XTestFakeButtonEvent(display, 4, 0, 0)
+    x.XFlush(display)
+    time.sleep(0.6)
+    shot("before-down")
     # Two visible rows of the same paragraph share one line in the source.
     click(489, 685)
     key("Down")
@@ -378,13 +409,282 @@ def exercise(api, directory):
     time.sleep(0.5)
     shot("source")
     click(198, 842)
+    time.sleep(1)
     shot("apps")
     click(83, 796)
-    time.sleep(0.6)
+    time.sleep(1.6)
     shot("market")
     assert current()["source"] == before == (directory / "papers" / PAPER).read_text()
     print(
         "v3 desktop: merge, paper, apps, shared dialogue, selection, materials, proposal, activation, generation, drag and undo passed"
+    )
+
+
+def mock_github(directory):
+    # Never consult the user's credentials or write to GitHub in a UI test.
+    source = ROOT / "crates/fuzukue/src/v3"
+    mock = directory / "offline"
+    mock.mkdir()
+    cli = mock / "gh"
+    cli.write_bytes((source / "tests/mock-gh.py").read_bytes())
+    cli.chmod(0o700)
+    (mock / "mode").write_text("ok")
+    files = [
+        (p.name, p.read_text())
+        for p in [source / "studio.yu", *(source / "apps").glob("*.yu")]
+    ]
+    (mock / "starters").write_text(json.dumps(files))
+    (mock / "python3").symlink_to(sys.executable)
+    return {"PATH": str(mock)}
+
+
+def exercise_starters(api, directory):
+    def writes():
+        calls = (directory / "offline/calls").read_text().splitlines()
+        return [json.loads(line)[1] for line in calls if json.loads(line)[0] == "POST"]
+
+    def current():
+        return api("sync", "snapshot", file=PAPER, app_id="studio")
+
+    before = (directory / "papers" / PAPER).read_text()
+    path = directory / "local/starter-links.json"
+    time.sleep(5)
+    click(198, 842)
+    time.sleep(0.75)
+    shot("apps")
+    click(82, 764)
+    time.sleep(1.8)
+    shot("check")
+    assert not path.exists() and not writes()
+    click(313, 420)
+    wait(path.exists, "starter apps linked")
+    time.sleep(0.7)
+    shot("linked")
+    linked = json.loads(path.read_text())
+    assert [e["file"] for e in linked] == [
+        "studio.yu",
+        "reading.yu",
+        "book.yu",
+        "research.yu",
+    ]
+    assert all(e["fork"]["slug"] == "me/fuzukue-apps" for e in linked)
+    assert writes() == ["/forks"]
+    click(1007, 64)
+    time.sleep(0.7)
+    key("Control_L", "l", delay=1)
+    click(399, 786)
+    paste("「校正待ち」を「確認待ち」に置換")
+    key("Control_L", "Return")
+    wait(lambda: any(t["phase"] == "proposed" for t in current()["chat"]), "proposal")
+    time.sleep(1.1)
+    shot("chat")
+    click(641, 270)
+    time.sleep(0.85)
+    shot("change")
+    click(818, 122)
+    time.sleep(0.85)
+    shot("draft-pr")
+    assert not list((directory / "local/enabled").glob("*.yu"))
+    assert current()["source"] == before and writes() == ["/forks"]
+    print("v3 desktop: four built-ins linked with one mocked fork, no publication")
+
+
+def exercise_versions(api, address, directory, previous):
+    """Two native clients, distinct profiles, one server and one paper."""
+
+    def state():
+        return api("sync", "snapshot", file=PAPER, app_id="studio")
+
+    def select_source(expected):
+        click(398, 265)
+        key("Control_L", "a")
+        sp.run(["xsel", "-ib"], input=b"unconfirmed", check=True)
+        key("Control_L", "c", delay=0.38)
+        assert sp.check_output(["xsel", "-ob"]).decode() == expected
+
+    time.sleep(5)
+    original = state()["source"]
+    initial = original.replace("成田てみ", "新しい端末")
+    revised = initial.replace("半分", "二分の一")
+    assert original != initial != revised
+    click(870, 64)
+    time.sleep(1)
+    select_source(original)
+    paste(initial)
+    wait(lambda: state()["source"] == initial, "current client saved")
+    click(1156, 842)
+    time.sleep(0.6)
+    click(1160, 158)
+    note = "図の根拠\n補題の位置"
+    paste(note)
+    wait(lambda: state()["app"] == [note, "0"], "current app saved")
+    shot("current")
+    home = directory / "previous"
+    home.mkdir()
+    other = sp.Popen(
+        [
+            previous,
+            "--connect",
+            f"{address[0]}:{address[1]}",
+            "--profile",
+            home / "profile",
+            "--file",
+            PAPER,
+        ],
+        env={**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")},
+    )
+    try:
+        time.sleep(5)
+        assert other.poll() is None
+        click(870, 64)
+        time.sleep(1)
+        select_source(initial)
+        paste(revised)
+        wait(lambda: state()["source"] == revised, "previous client saved")
+        click(1156, 842)
+        time.sleep(0.7)
+        click(1100, 371)
+        wait(lambda: state()["app"] == [note, "1"], "previous app preserved note")
+        shot("previous")
+        assert other.poll() is None
+        click(1338, 20)
+        assert other.wait(timeout=8) == 0
+    finally:
+        if other.poll() is None:
+            other.terminate()
+            other.wait(timeout=5)
+    time.sleep(1.4)
+    shot("resumed")
+    select_source(revised)
+    click(1100, 371)
+    wait(lambda: state()["app"] == [note, "2"], "current app received peer update")
+    assert state()["source"] == revised
+    shot("synced")
+    print("v3 desktop: old and new clients shared manuscript and notes concurrently")
+
+
+def exercise_tabs(api, directory):
+    def current():
+        return api("sync", "snapshot", file=PAPER, app_id="studio")
+
+    before = (directory / "papers" / PAPER).read_text()
+    time.sleep(5)
+    click(432, 414)
+    time.sleep(0.6)
+    shot("heading-caret")
+    paste("題A")
+    wait(lambda: "折り目題Aを数える" in current()["source"], "heading edit")
+    shot("heading-edited")
+    key("Control_L", "z")
+    wait(lambda: current()["source"] == before, "heading undo")
+    time.sleep(0.65)
+    click(190, 64)
+    time.sleep(0.5)
+    click(37, 146)
+    wait(lambda: bool(api("list", "files")["drafts"]), "new draft")
+    (draft,) = api("list", "files")["drafts"]
+
+    def saved():
+        return api("sync", "snapshot", file=draft)["source"]
+
+    time.sleep(1.2)
+    shot("created")
+    updated = saved().replace("ここから書き始めよう。", "新月の夜に空を見た。")
+    assert "新月の夜" in updated
+    click(870, 64)
+    time.sleep(0.8)
+    click(430, 265)
+    key("Control_L", "a")
+    paste(updated)
+    wait(lambda: saved() == updated, "draft autosave")
+    time.sleep(0.65)
+    click(870, 64)
+    time.sleep(0.7)
+    click(912, 64)
+    time.sleep(0.8)
+    shot("draft")
+    click(195, 237)
+    time.sleep(3.8)
+    shot("closed")
+    assert saved() == updated
+    click(192, 110)
+    time.sleep(0.6)
+    shot("history")
+    click(80, 150)
+    time.sleep(1.2)
+    shot("reopened")
+    key("Control_L", "s", delay=0.85)
+    click(350, 262)
+    time.sleep(0.75)
+
+    def submit_name(name):
+        click(617, 546)
+        key("Control_L", "a")
+        paste(name)
+        key("Return", delay=0.9)
+
+    submit_name(PAPER)
+    shot("collision")
+    assert current()["source"] == before and saved() == updated
+    submit_name("月の本")
+    wait(lambda: not api("list", "files")["drafts"], "draft promoted")
+    named = directory / "papers" / "月の本.yu"
+    assert named.read_text() == updated
+    time.sleep(0.8)
+    shot("named")
+    # Close during the typing debounce. Verify the tab actually switched by
+    # reading the next editor, then undo the close and check the saved text.
+    click(870, 64)
+    time.sleep(0.8)
+    click(430, 265)
+    key("Control_L", "a")
+    final = updated.replace("新月", "満月")
+    sp.run(["xsel", "-ib"], input=final.encode(), check=True)
+    key("Control_L", "v", delay=0.03)
+    key("Control_L", "w")
+    wait(lambda: named.read_text() == final, "save before close")
+    time.sleep(1.8)
+    shot("closed-after-typing")
+
+    def clipboard_source():
+        click(450, 259)
+        key("Control_L", "a")
+        key("Control_L", "c", delay=0.5)
+        return sp.check_output(["xsel", "-ob"]).decode()
+
+    previous = clipboard_source()
+    assert previous == before, repr(previous)
+    key("Control_L", "Shift_L", "t", delay=2)
+    reopened = clipboard_source()
+    assert reopened == final, repr(reopened)
+    key("Left")
+    click(870, 64)
+    time.sleep(0.65)
+    click(912, 64)
+    time.sleep(1.35)
+    shot("restored")
+    assert named.read_text() == final
+    click(129, 842)
+    time.sleep(1.2)
+    shot("book")
+    click(1253, 841)
+    time.sleep(0.7)
+    click(1132, 239)
+    paste("常体。記号は序章とそろえる。")
+    time.sleep(0.85)
+    click(1130, 364)
+    paste("一次関数は既習。符号が変わる所は式を一段展開する。")
+
+    def notes():
+        return api("sync", "snapshot", file=named.name, app_id="book")["app"]
+
+    wait(
+        lambda: len(notes()) == 11 and notes()[10].startswith("一次関数"), "book level"
+    )
+    assert notes()[9].startswith("常体")
+    shot("style")
+    print(
+        "v3 desktop: heading, undo, closing, autosave, restoring, name collision and naming passed"
     )
 
 
@@ -495,6 +795,7 @@ def check_templates(server, directory):
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
     multiple = os.environ.get("V3_SHOT_SERVERS") == "1"
+    starters = os.environ.get("V3_SHOT_STARTERS") == "1"
     if not multiple:
         check_templates(os.environ["V3SERVER"], d)
     root = d / "papers"
@@ -541,6 +842,7 @@ with tempfile.TemporaryDirectory() as tmp:
             ],
             env={
                 **os.environ,
+                **(mock_github(d) if starters else {}),
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(home / ".config"),
             },
@@ -548,6 +850,12 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             if second:
                 exercise_servers(addr, second, root / PAPER, target)
+            elif previous := os.environ.get("V3_SHOT_PREVIOUS"):
+                exercise_versions(api, addr, d, previous)
+            elif starters:
+                exercise_starters(api, d)
+            elif os.environ.get("V3_SHOT_TABS") == "1":
+                exercise_tabs(api, d)
             else:
                 exercise(api, d)
         finally:

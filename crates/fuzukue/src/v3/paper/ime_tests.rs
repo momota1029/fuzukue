@@ -132,8 +132,26 @@ fn marked_candidates_stay_on_paper_until_cancellation_or_one_commit() {
                     })
                     .unwrap();
             };
+            // The intermediate Latin keystroke in 前n後 takes a quarter
+            // em on each side. Neither gap is part of the marked text.
+            mark(cx, "n");
+            check(cx, "n", true, 0);
+            {
+                let local = paper.read(cx).local.as_ref().unwrap();
+                let ink = local
+                    .ops
+                    .iter()
+                    .find_map(|op| match op {
+                        ink::Op::Text { rect, .. } => Some(*rect),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!((ink.left - 0.225).abs() < 0.0001);
+                assert!((local.sites[3].left - ink.right - 0.025).abs() < 0.0001);
+            }
             mark(cx, "にほん");
             check(cx, "にほん", true, 0);
+            assert!((paper.read(cx).local.as_ref().unwrap().sites[2].left - 0.2).abs() < 0.0001);
             mark(cx, "日本");
             check(cx, "日本", true, 0);
             // A page composed before the first mark must not hide the candidate.

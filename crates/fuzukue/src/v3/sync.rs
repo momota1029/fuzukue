@@ -38,7 +38,7 @@ pub enum Operation {
         title: String,
     },
     Proposal(String),
-    Create(String, String),
+    CreateDraft(bool, String),
     Save(String),
 }
 impl Operation {
@@ -67,8 +67,8 @@ impl Operation {
                 previous: previous.clone(),
                 title: title.clone(),
             },
-            Self::Create(file, source) => Request::Create {
-                file: file.clone(),
+            Self::CreateDraft(slides, source) => Request::CreateDraft {
+                slides: *slides,
                 source: source.clone(),
             },
             Self::Save(source) => Request::Save {
@@ -84,7 +84,7 @@ impl Operation {
     }
 }
 enum Response {
-    List(Vec<String>, bool, Vec<Thread>),
+    List(Vec<String>, Vec<String>, bool, Vec<Thread>),
     Update(Snapshot),
     Operation(Operation, Reply),
 }
@@ -103,11 +103,12 @@ fn exchange(
     if list {
         if let Reply::Files {
             files,
+            drafts,
             demo,
             threads,
         } = remote.call(Request::List)?
         {
-            return Ok(Response::List(files, demo, threads));
+            return Ok(Response::List(files, drafts, demo, threads));
         }
     } else if let Reply::Snapshot(s) = remote.call(Request::Sync {
         file: file.into(),
@@ -122,7 +123,14 @@ fn exchange(
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
         let marked = self.paper.read(cx).composing() || w.has_marked_text(cx);
-        let settled = self.editing.elapsed() > Duration::from_millis(190) && !marked;
+        if self.tabs.close_after_save.is_some_and(|edit| {
+            edit != self.editing || marked || !self.online || !self.conflicts.is_empty()
+        }) {
+            self.tabs.close_after_save = None;
+        }
+        let settled = !marked
+            && (self.tabs.close_after_save.is_some()
+                || self.editing.elapsed() > Duration::from_millis(190));
         if !marked {
             if let Some(reply) = self.app_reply.take() {
                 self.apply_app(reply, w, cx)
@@ -179,7 +187,8 @@ impl Desk {
                 self.run_app(w, cx);
             }
         }
-        if self.sync_busy || !self.conflicts.is_empty() {
+        if self.sync_busy || !self.conflicts.is_empty() || (self.exporting && is_draft(&self.file))
+        {
             return;
         }
         let save = settled && self.dirty(cx) && self.online && self.unconfirmed.is_none();
@@ -264,17 +273,14 @@ impl Desk {
                             cx.notify();
                         }
                         match result {
-                            Response::List(files, demo, threads) => {
+                            Response::List(files, drafts, demo, threads) => {
                                 this.last_list = Instant::now();
                                 this.demo = demo;
-                                this.files = files;
-                                for name in &this.opened {
-                                    if !this.files.contains(name) {
-                                        this.files.push(name.clone());
-                                    }
-                                }
                                 this.threads = threads;
-                                if this.file.is_empty() && !this.files.is_empty() {
+                                let first =
+                                    this.tabs
+                                        .refresh(&mut this.files, &this.file, files, drafts);
+                                if first && this.file.is_empty() && !this.files.is_empty() {
                                     this.switch(this.files[0].clone(), this.active, w, cx);
                                 } else if !this.file.is_empty() {
                                     this.next_sync = Instant::now()
@@ -326,6 +332,16 @@ impl Desk {
                                         this.known.source = revision;
                                         this.base = src;
                                         this.status.clear();
+                                        if this.tabs.close_after_save.take() == Some(this.editing)
+                                            && !this.dirty(cx)
+                                            && !this.special()
+                                            && !this.chatting
+                                        {
+                                            this.close_tab(&file, w, cx);
+                                            if this.file != file {
+                                                return;
+                                            }
+                                        }
                                         if this.remote {
                                             this.invalidate()
                                         }
@@ -375,8 +391,8 @@ impl Desk {
                                             diff,
                                         });
                                     }
-                                    (Operation::Create(file, _), Reply::Saved { .. }) => {
-                                        this.files.push(file.clone());
+                                    (Operation::CreateDraft(..), Reply::Draft { file }) => {
+                                        this.tabs.saved.insert(0, file.clone());
                                         this.switch(file, this.active, w, cx);
                                     }
                                     _ => this.status = "操作を完了できませんでした".into(),

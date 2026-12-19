@@ -1,4 +1,5 @@
 use super::*;
+mod github;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
@@ -119,11 +120,12 @@ impl Desk {
         let shortcut = cx.intercept_keystrokes(move |event, w, cx| {
             let key = &event.keystroke;
             let mods = key.modifiers;
-            if key.key != "l"
-                || !mods.control
+            if !matches!(
+                (key.key.as_str(), mods.shift),
+                ("l" | "w" | "s", false) | ("t", true)
+            ) || !mods.control
                 || mods.alt
                 || mods.platform
-                || mods.shift
                 || w.window_handle().window_id() != window_id
                 || w.has_active_dialog(cx)
                 || w.has_marked_text(cx)
@@ -131,15 +133,23 @@ impl Desk {
                 return;
             }
             let _ = desk.update(cx, |this, cx| {
-                if this.special()
-                    || this.file.is_empty()
-                    || this.rename.is_some()
-                    || this.paper.read(cx).composing()
-                {
+                if this.special() || this.rename.is_some() || this.paper.read(cx).composing() {
                     return;
                 }
-                this.chatting = true;
-                w.focus(&this.prompt.read(cx).focus_handle(cx), cx);
+                match key.key.as_str() {
+                    "t" => {
+                        if let Some(file) = this.tabs.closed.last().cloned() {
+                            this.reopen_tab(file, w, cx);
+                        }
+                    }
+                    "w" => this.close_tab(&this.file.clone(), w, cx),
+                    "s" if is_draft(&this.file) => this.choose_manuscript(true, w, cx),
+                    "l" if !this.file.is_empty() => {
+                        this.chatting = true;
+                        w.focus(&this.prompt.read(cx).focus_handle(cx), cx);
+                    }
+                    _ => return,
+                }
                 cx.stop_propagation();
                 cx.notify();
             });
@@ -170,9 +180,29 @@ impl Desk {
             .px(px(10.))
             .gap_1();
         let global = is_dialogue(&self.file);
-        let entries: Vec<_> = if global {
+        let history = self.tabs.show_history;
+        let entries: Vec<_> = if history {
+            self.tabs
+                .archived(global)
+                .into_iter()
+                .map(|key| {
+                    let title = if global {
+                        self.threads
+                            .iter()
+                            .find(|t| t.key == *key)
+                            .map(|t| t.title.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("新しい対話")
+                    } else {
+                        key.as_str()
+                    };
+                    (key, title)
+                })
+                .collect()
+        } else if global {
             self.threads
                 .iter()
+                .filter(|t| !self.tabs.closed.contains(&t.key))
                 .map(|t| {
                     (
                         &t.key,
@@ -187,8 +217,20 @@ impl Desk {
         } else {
             self.files.iter().map(|f| (f, f.as_str())).collect()
         };
+        if history && entries.is_empty() {
+            files = files.child(
+                label(if global {
+                    "閉じた対話はありません"
+                } else {
+                    "下書き・閉じたタブはありません"
+                })
+                .p_2(),
+            );
+        }
         for (i, (file, title)) in entries.into_iter().enumerate() {
             let key = file.clone();
+            let close_key = key.clone();
+            let title = title.strip_prefix(fuzukue_v3::DRAFT).unwrap_or(title);
             let selected = self.file == *file;
             files = files.child(
                 h_flex()
@@ -197,7 +239,8 @@ impl Desk {
                     .flex_none()
                     .w_full()
                     .gap_2()
-                    .px_3()
+                    .pl_3()
+                    .pr_1()
                     .cursor_pointer()
                     .rounded_md()
                     .text_size(px(14.))
@@ -206,13 +249,32 @@ impl Desk {
                     .when(!selected, |v| v.hover(|s| s.bg(rgb(0xe9efec))))
                     .child(if global {
                         icon!("message-square")
+                    } else if is_draft(file) {
+                        icon!("file-pen-line")
                     } else {
                         icon!("file-text")
                     })
                     .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.switch(key.clone(), this.active, w, cx)
-                    })),
+                    .when(!history, |el| {
+                        el.child(
+                            h_flex()
+                                .id(format!("close-tab-{i}"))
+                                .size(px(24.))
+                                .flex_none()
+                                .justify_center()
+                                .rounded_md()
+                                .text_color(rgb(MUTED))
+                                .hover(|d| d.bg(rgb(0xd4e3de)).text_color(rgb(GREEN)))
+                                .child(icon!("x").with_size(px(14.)))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.close_tab(&close_key, w, cx)
+                                })),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.reopen_tab(key.clone(), w, cx)),
+                    ),
             );
         }
         let mut pane = v_flex()
@@ -256,19 +318,47 @@ impl Desk {
                                     s.schedule(sync::Operation::CreateThread, cx)
                                 }
                             } else {
+                                s.tabs.show_history = false;
                                 s.new_open = !s.new_open
                             }
                         },
                     )),
             )
             .child(
-                label(if global {
-                    "スレッド"
-                } else {
-                    "ワークスペース"
-                })
-                .px_4()
-                .py_3(),
+                h_flex()
+                    .h(px(42.))
+                    .flex_none()
+                    .pl_4()
+                    .pr_3()
+                    .justify_between()
+                    .child(label(match (history, global) {
+                        (true, true) => "閉じた対話",
+                        (true, false) => "下書き・閉じたタブ",
+                        (false, true) => "スレッド",
+                        (false, false) => "ワークスペース",
+                    }))
+                    .child(symbol(
+                        "tab-history",
+                        if history {
+                            "タブに戻る"
+                        } else if global {
+                            "閉じた対話"
+                        } else {
+                            "下書き・閉じたタブ"
+                        },
+                        icon!("archive"),
+                        history,
+                        cx,
+                        |s, _, cx| {
+                            s.tabs.show_history = !s.tabs.show_history;
+                            s.new_open = false;
+                            if s.tabs.show_history {
+                                s.last_list = Instant::now() - Duration::from_secs(5);
+                                s.next_sync = Instant::now();
+                            }
+                            cx.notify()
+                        },
+                    )),
             )
             .when(self.new_open, |d| {
                 d.child(
@@ -300,6 +390,13 @@ impl Desk {
                     move |s, w, cx| s.select_app(i, w, cx),
                 ));
             }
+            menu = menu.child(btn(
+                "starter-apps",
+                "標準アプリの連携",
+                false,
+                cx,
+                |s, w, cx| s.open_github(w, cx),
+            ));
             pane = pane.child(line()).child(menu.child(btn(
                 "acquire",
                 "＋ GitHub から追加",
@@ -356,13 +453,11 @@ impl Desk {
         .into_any_element()
     }
     fn create(&mut self, slides: bool, cx: &mut Cx) {
-        let stem = if slides { "スライド" } else { "文書" };
-        let name = (1..)
-            .map(|i| format!("{stem} {i}.yu"))
-            .find(|n| !self.files.contains(n))
-            .unwrap();
+        if !self.can_close(cx) {
+            return;
+        }
         self.schedule(
-            sync::Operation::Create(name, if slides { SLIDE } else { NEW }.into()),
+            sync::Operation::CreateDraft(slides, if slides { SLIDE } else { NEW }.into()),
             cx,
         )
     }
@@ -452,6 +547,7 @@ impl Desk {
                 let pic = match id.as_str() {
                     "chapters" | "policy" => icon!("layout-list"),
                     "inquiry" => icon!("v3-research"),
+                    "references" => icon!("book-open"),
                     "passage" => icon!("v3-reading"),
                     "cards" | "evidence" => icon!("library"),
                     "relations" => icon!("git-branch"),
@@ -832,8 +928,43 @@ impl Desk {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child("原稿を開く")
-                .child(label("左の ＋ から文書やスライドを作成できます"))
+                .child(
+                    div()
+                        .text_size(px(19.))
+                        .font_semibold()
+                        .child("作業を始める"),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(btn("blank-doc", "新しい文書", true, cx, |s, _, cx| {
+                            s.create(false, cx)
+                        }))
+                        .child(btn(
+                            "blank-slide",
+                            "新しいスライド",
+                            true,
+                            cx,
+                            |s, _, cx| s.create(true, cx),
+                        ))
+                        .child(btn(
+                            "open-file",
+                            "原稿を開く",
+                            false,
+                            cx,
+                            |s, w, cx| s.choose_manuscript(false, w, cx),
+                        )),
+                )
+                .child(label(
+                    "名前を付けるまでは、このサーバーの下書きに保存します。",
+                ))
+                .child(btn(
+                    "restore-tabs",
+                    "下書き・閉じたタブ",
+                    false,
+                    cx,
+                    |s, _, _| s.tabs.show_history = true,
+                ))
                 .into_any_element();
         }
         self.frame
@@ -922,7 +1053,7 @@ impl Desk {
         }
         list.into_any_element()
     }
-    fn special(&self) -> bool {
+    pub(super) fn special(&self) -> bool {
         self.settings
             || self.review.is_some()
             || self.market.is_some()
@@ -991,8 +1122,16 @@ impl Desk {
             "書き出し中"
         } else if !self.online {
             "再接続中"
+        } else if self.file.is_empty() {
+            ""
         } else if self.known.source.is_empty() {
             "同期中"
+        } else if is_draft(&self.file) {
+            if self.dirty(cx) || self.unconfirmed.is_some() {
+                "下書き保存中"
+            } else {
+                "下書き"
+            }
         } else {
             ""
         };
@@ -1034,11 +1173,12 @@ impl Desk {
             })
             .when(!is_dialogue(&self.file), |d| {
                 d.child(
-                    div()
-                        .truncate()
-                        .min_w_0()
-                        .font_semibold()
-                        .child(self.file.clone()),
+                    div().truncate().min_w_0().font_semibold().child(
+                        self.file
+                            .strip_prefix(fuzukue_v3::DRAFT)
+                            .unwrap_or(&self.file)
+                            .to_owned(),
+                    ),
                 )
             })
             .child(label(saving))
@@ -1286,6 +1426,7 @@ impl Desk {
                 cx,
                 |s, w, cx| {
                     s.settings = !s.settings;
+                    s.github.open = false;
                     s.models = None;
                     w.blur(cx)
                 },
@@ -1399,9 +1540,12 @@ impl Render for Desk {
                         .child(btn(
                             "memory-settings",
                             "記憶",
-                            self.models.is_none(),
+                            self.models.is_none() && !self.github.open,
                             cx,
-                            |s, _, _| s.models = None,
+                            |s, _, _| {
+                                s.models = None;
+                                s.github.open = false;
+                            },
                         ))
                         .child(btn(
                             "model-settings",
@@ -1409,6 +1553,7 @@ impl Render for Desk {
                             self.models.is_some(),
                             cx,
                             |s, w, cx| {
+                                s.github.open = false;
                                 if s.models.is_none() {
                                     let apps =
                                         std::iter::once((DIALOGUE.to_owned(), "対話".to_owned()))
@@ -1430,12 +1575,14 @@ impl Render for Desk {
                                 }
                             },
                         ))
-                        .child(btn("github", &self.github, false, cx, |s, _, cx| {
-                            s.github(cx)
+                        .child(btn("github", "GitHub", self.github.open, cx, |s, w, cx| {
+                            s.open_github(w, cx)
                         })),
                 )
                 .child(line());
-            if let Some(models) = &self.models {
+            if self.github.open {
+                panel = panel.child(self.github_panel(cx));
+            } else if let Some(models) = &self.models {
                 panel = panel.child(models.clone());
             } else {
                 panel = panel.child(

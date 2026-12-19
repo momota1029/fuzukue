@@ -1,5 +1,6 @@
 //! Opening a manuscript never uploads it to another server. An explicit
-//! Save As copies only the .yu source, leaving notes and history in place.
+//! Save As copies the .yu source, except when naming a draft on its own server.
+//! In that case the document, notes and history move together.
 use super::*;
 use anyhow::ensure;
 use file_dialog::{Choice, Servers};
@@ -63,7 +64,13 @@ impl Desk {
         self.new_open = false;
         let servers = self.servers.clone();
         let prompt = if save {
-            file_dialog::save_manuscript(servers.clone(), leaf(&self.file), w, cx)
+            file_dialog::save_manuscript(
+                servers.clone(),
+                leaf(&self.file),
+                is_draft(&self.file),
+                w,
+                cx,
+            )
         } else {
             file_dialog::open_manuscript(servers.clone(), w, cx)
         };
@@ -95,6 +102,24 @@ impl Desk {
                         );
                         Ok::<_, anyhow::Error>(this.base.clone())
                     })??;
+                    if server == servers.current && is_draft(&original) {
+                        let destination = path.clone();
+                        smol::unblock(move || {
+                            match endpoint.connection().call(Request::NameDraft {
+                                file: original,
+                                base: revision,
+                                destination,
+                            })? {
+                                Reply::Saved { .. } => Ok(()),
+                                Reply::Conflict => bail!(
+                                    "原稿が更新されました。内容を確認して再度保存してください"
+                                ),
+                                _ => bail!("下書きに名前を付けられませんでした"),
+                            }
+                        })
+                        .await?;
+                        return Ok(Some((server, file, true)));
+                    }
                     smol::unblock(move || choice.save(&servers, source.as_bytes())).await?;
                 }
                 // Save may have succeeded even when a concurrent change or a
@@ -117,7 +142,7 @@ impl Desk {
                 } else {
                     opened?;
                 }
-                Ok::<_, anyhow::Error>(Some((server, file)))
+                Ok::<_, anyhow::Error>(Some((server, file, false)))
             }
             .await;
             let _ = desk.update_in(cx, |s, w, cx| {
@@ -125,7 +150,22 @@ impl Desk {
                 s.status.clear();
                 match result {
                     Ok(None) => {}
-                    Ok(Some((server, file))) => {
+                    Ok(Some((_, file, true))) => {
+                        // Keep the live editors and undo stacks. Later local edits
+                        // now autosave against the same revision at its new key.
+                        let old = std::mem::replace(&mut s.file, file.clone());
+                        s.files.retain(|f| f != &file);
+                        for key in &mut s.files {
+                            if key == &old {
+                                *key = file.clone();
+                            }
+                        }
+                        s.tabs.saved.retain(|f| f != &old);
+                        s.tabs.activate(&file, &mut s.files);
+                        s.next_sync = Instant::now();
+                        s.invalidate();
+                    }
+                    Ok(Some((server, file, false))) => {
                         if server != s.servers.current {
                             // A separate window owns the endpoint's history, sync loop,
                             // compositor, and memory replica for its whole lifetime.
@@ -138,12 +178,6 @@ impl Desk {
                                 s.status = error.to_string();
                             }
                         } else {
-                            if file.contains('/') && !s.opened.contains(&file) {
-                                s.opened.push(file.clone());
-                            }
-                            if !s.files.contains(&file) {
-                                s.files.push(file.clone());
-                            }
                             s.switch(file, s.active, w, cx);
                         }
                     }

@@ -31,7 +31,9 @@ class Desk:
         assert workspace["children"] == [
             {"kind": "editor", "id": "manuscript", "value": ""}
         ]
-        expected = ["notes", "policy"] if source == STUDIO else None
+        expected = ["notes", "policy"] if '\\inbox("policy")' in source else None
+        if 'inbox("voice")' in source:
+            expected = ["chapters", "cards", "references", "voice"]
         if expected:
             assert [n["id"] for n in inboxes] == expected
         else:
@@ -169,6 +171,12 @@ def book(app):
     app.edit("key", "C1")
     assert "補題" not in app.value("hint")
     app.edit("draft", "未記録の例")
+    assert app.value("audience") == "高校生が式を自力で説明できる"
+    app.edit("style", "常体、句読点は「，」「．」\n記号は序章に合わせる")
+    app.edit("depth", "一次関数は既習。絶対値の符号の変化は詳しく")
+    assert app.state[9:] == [app.value("style"), app.value("depth")]
+    app.edit("goal", "別の読者")
+    assert app.value("audience") == "別の読者"
 
 
 def research(app):
@@ -214,12 +222,68 @@ def research(app):
     assert "再確認が必要" in app.value("status")
 
 
+def previous_apps(binary, previous):
+    """Run the actual apps from ce9f382640 against the installed VM."""
+    fixtures = [
+        ("studio", "memo", "本文\n校正", "terms", "定義の用語"),
+        ("reading", "summary", "同型\n写像", "question", "逆はあるか"),
+        ("book", "outline", "導入\n応用", "goal", "高校生\n例から説明"),
+        ("research", "question", "標本の範囲", "hypothesis", "独立\n同分布"),
+    ]
+    for key, first, v1, second, v2 in fixtures:
+        path = Path("studio.yu") if key == "studio" else Path("apps", f"{key}.yu")
+        old = (previous / path).read_text(encoding="utf-8")
+        new = (APPS.parent / path).read_text(encoding="utf-8")
+        with open_app(binary, old, []) as original:
+            original.edit(first, v1)
+            if key == "book":
+                original.edit("draft", "定義と例\n出典 p.1")
+                original.click("keep")
+                assert "【C1】" in original.value("cards-text")
+                assert len(original.state) == 9
+        with open_app(binary, new, original.state) as current:
+            assert current.state == original.state
+            current.edit(second, v2)
+        with open_app(binary, old, current.state) as restored:
+            assert restored.state == current.state
+            assert restored.value(first) == v1 and restored.value(second) == v2
+        print(f"{key}: previous app → current → previous preserved shared fields")
+        if key != "book":
+            continue
+        # Check the precise limit on downgrade. A failed resume must never
+        # be confused with a successful empty notebook.
+        with open_app(binary, new, current.state) as expanded:
+            expanded.edit("style", "常体")
+            expanded.edit("depth", "場合分けは省かない")
+        assert expanded.state == current.state + ["常体", "場合分けは省かない"]
+        request = {"op": "resume", "source": old, "state": expanded.state}
+        result = subprocess.run(
+            [binary, "desk-v3"],
+            input=json.dumps(request).encode() + b"\n",
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        rejected = json.loads(result.stdout)
+        assert "本の保存形式が異なります" in rejected["error"]
+        assert "screen" not in rejected
+        with open_app(binary, new, expanded.state) as recovered:
+            assert recovered.state == expanded.state
+            assert recovered.value("cards-text") == original.state[5]
+        print("book: old app rejected 11 fields, current app reopened all 11")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "binary", nargs="?", default=os.environ.get("FUZUKUE_YUMARK_APP", "yumark-app")
     )
+    parser.add_argument(
+        "--previous", type=Path, help="crates/fuzukue/src/v3 from ce9f382640"
+    )
     args = parser.parse_args()
+    if args.previous:
+        previous_apps(args.binary, args.previous)
     with open_app(args.binary, STUDIO, ["見直し", "1"]) as app:
         app.click("add")
         assert app.state == ["見直し", "2"]
@@ -253,12 +317,18 @@ def main():
         with open_app(args.binary, source, frame["state"]) as resumed:
             assert resumed.state == frame["state"]
             assert resumed.frame["screen"] == frame["screen"]
+        if name == "book":
+            indexed = frame["state"][:9]
+            with open_app(args.binary, source, indexed) as old:
+                assert old.state == indexed
+                old.edit("depth", "符号に注意")
+                assert old.state == indexed + ["", "符号に注意"]
         # Shorter arrays from the initial app definitions keep existing notes.
         count = {"reading": 4, "book": 6, "research": 5}[name]
         earlier = frame["state"][:count]
         with open_app(args.binary, source, earlier) as upgraded:
             assert upgraded.state == earlier
-            field = {"reading": "start", "book": "key", "research": "point"}[name]
+            field = {"reading": "start", "book": "style", "research": "point"}[name]
             upgraded.edit(field, "新しい欄")
             assert upgraded.state[:count] == earlier
             assert len(upgraded.state) == len(frame["state"])

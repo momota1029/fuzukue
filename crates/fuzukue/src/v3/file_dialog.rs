@@ -90,10 +90,16 @@ pub(super) fn open_manuscript(
 pub(super) fn save_manuscript(
     servers: Servers,
     suggested: &str,
+    draft: bool,
     w: &mut Window,
     cx: &mut App,
 ) -> oneshot::Receiver<Choice> {
-    save_as(servers, "yu", suggested, w, cx)
+    let purpose = if draft {
+        Purpose::NameDraft(servers.current)
+    } else {
+        Purpose::Save("yu")
+    };
+    choose(servers, purpose, suggested, w, cx)
 }
 
 pub(super) fn material(
@@ -203,6 +209,7 @@ fn choose(
         Purpose::Save("pdf") => "PDF を保存",
         Purpose::Save("tex") => "TeX を保存",
         Purpose::Save(_) => "原稿を保存",
+        Purpose::NameDraft(_) => "下書きに名前を付けて保存",
         Purpose::Manuscript => "原稿を開く",
         Purpose::Material => "資料を開く",
     };

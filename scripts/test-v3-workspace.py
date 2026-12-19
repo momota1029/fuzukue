@@ -2,6 +2,8 @@
 """Exercise a real local v3 server and its workspace MCP with an offline Codex stand-in.
 
 Linux: python3 scripts/test-v3-workspace.py /path/to/fuzukue-v3-server
+Add --apps-from crates/fuzukue/src/v3 to test the four bundled app sources.
+Use --allow-legacy-notes only with an older server that lacks notes.json.
 Only loopback, temporary files and Python's standard library are used.
 """
 
@@ -20,7 +22,7 @@ KIND = "test-app"
 SKILL = "SkillMarker"
 APP = f'-- skill: {SKILL}\nmy title = "AppMarker"\n'
 PAPER = "...\n\nManuscriptMarker\n"
-NOTES = ["NoteMarker", "次の観測"]
+NOTES = ["NoteMarker", "次の観測\n定義から始める", "", "常体"]
 QUOTE = "ExcerptMarker 海📚"
 PREFIX = "\ufeffBeforeMarker\r\n"
 SOURCE = PREFIX + QUOTE + "\nAfterMarker"
@@ -29,13 +31,66 @@ END = START + len(QUOTE.encode())
 WHOLE = "FullMarker"
 LOCAL = "LocalMarker"
 HIDDEN = "HiddenMarker"
+BUILTINS = ("studio", "reading", "book", "research")
 
 
 def stamp(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def read_snapshot(binary, snapshot, expected):
+def builtin(directory, kind):
+    assert kind in BUILTINS
+    base = Path(directory)
+    path = (base if kind == "studio" else base / "apps") / f"{kind}.yu"
+    app = path.read_bytes().decode("utf-8")
+    # Check every skill line, including any that a stray blank or a preceding
+    # comment would cause the server's leading-block parser to skip.
+    lines = app.splitlines()
+    header = [line for line in lines if line.startswith("-- skill: ")]
+    assert len(header) > 1 and lines[: len(header)] == header, path
+    skill = "\n".join(line.removeprefix("-- skill: ") for line in header)
+    notes = {
+        "studio": ["NoteMarker\nあとで確認", "2", "入門", "", "常体\n句点は。"],
+        "reading": [
+            "見本 p.2",
+            "NoteMarker\n補足",
+            "",
+            "要再読",
+            "A",
+            "B",
+            "",
+            "A → B",
+        ],
+        "book": [
+            "NoteMarker",
+            "はじめに\n\n応用",
+            "2",
+            "",
+            "下書き",
+            "【C1】\n定義",
+            "1",
+            "",
+            "応用 → C1",
+        ],
+        "research": [
+            "NoteMarker",
+            "",
+            "観察\n資料A",
+            "再測定",
+            "保留",
+            "",
+            "修正先",
+            "未対応",
+            "2",
+            "1",
+        ],
+    }[kind]
+    if kind == "book" and r'\editor("depth",' in app:
+        notes.extend(["常体\n数式を使う", "既習事項を明記"])
+    return app, skill, notes
+
+
+def read_snapshot(binary, snapshot, expected, allow_legacy_notes=False):
     """Drive the actual JSONL tool server. Reassemble even short entries in pages."""
     with subprocess.Popen(
         [binary, "workspace-mcp"],
@@ -71,6 +126,13 @@ def read_snapshot(binary, snapshot, expected):
             assert {t["name"] for t in tools} == {"workspace_list", "workspace_read"}
             assert all(t["annotations"]["readOnlyHint"] for t in tools)
             items = call("workspace_list")["items"]
+            if (
+                allow_legacy_notes
+                and "notes" in expected
+                and not any(item["name"] == "notes.json" for item in items)
+            ):
+                call("workspace_read", fail=True, name="notes.json")
+                expected.pop("notes.json")
             assert {i["name"]: i["length"] for i in items} == {
                 name: len(value) for name, value in expected.items()
             }
@@ -78,10 +140,11 @@ def read_snapshot(binary, snapshot, expected):
             result = {}
             for name, value in expected.items():
                 text = ""
-                for offset in range(0, len(value), 7):
-                    page = call("workspace_read", name=name, offset=offset, limit=7)
+                limit = 7 if len(value) < 1024 else 251
+                for offset in range(0, len(value), limit):
+                    page = call("workspace_read", name=name, offset=offset, limit=limit)
                     assert page["name"] == name and page["offset"] == offset
-                    assert page["text"] == value[offset : offset + 7]
+                    assert page["text"] == value[offset : offset + limit]
                     text += page["text"]
                     assert page["next"] == (
                         len(text) if len(text) < len(value) else None
@@ -96,7 +159,7 @@ def read_snapshot(binary, snapshot, expected):
             ):
                 call("workspace_read", fail=True, name=name)
             if "manuscript.yu" not in expected:
-                for name in ("notes", "skill", "manuscript.yu"):
+                for name in ("notes", "notes.json", "skill", "manuscript.yu"):
                     call("workspace_read", fail=True, name=name)
             call("workspace_read", fail=True, name="app.yu", limit=0)
             call("workspace_write", fail=True, name="app.yu", text="rejected")
@@ -109,7 +172,7 @@ def read_snapshot(binary, snapshot, expected):
                 proc.kill()
 
 
-def fake_codex(binary, argv, prompt):
+def fake_codex(binary, argv, prompt, apps_from=None, allow_legacy_notes=False):
     """Invoked by the server as a temporary executable instead of a real CLI."""
     assert argv[0] == "exec" and argv[-1] == "-"
     packet = json.loads(prompt.splitlines()[-1])
@@ -126,13 +189,22 @@ def fake_codex(binary, argv, prompt):
     expected = {"app.yu": APP}
     target = "app.yu"
     if packet["input"]["message"] == "edit paper":
-        assert packet["input"]["app"] == KIND
+        kind = packet["input"]["app"]
+        if kind == KIND:
+            skill, notes = SKILL, NOTES
+        else:
+            assert apps_from is not None
+            expected["app.yu"], skill, notes = builtin(apps_from, kind)
+            assert skill not in prompt
         target = "manuscript.yu"
         expected.update(
             {
                 target: PAPER,
-                "notes": "\n".join(NOTES),
-                "skill": SKILL,
+                "notes": "\n".join(notes),
+                "notes.json": json.dumps(
+                    notes, ensure_ascii=False, separators=(",", ":")
+                ),
+                "skill": skill,
                 f"material/資料.txt [{START}..{END}]": QUOTE,
                 "material/all.txt": WHOLE,
                 "material/extract.pdf": LOCAL,
@@ -141,7 +213,7 @@ def fake_codex(binary, argv, prompt):
     else:
         assert packet["input"]["message"] == "edit app"
         assert packet["input"]["app"] is None
-    docs = read_snapshot(binary, snapshot, expected)
+    docs = read_snapshot(binary, snapshot, expected, allow_legacy_notes)
     stage = packet["stage"]
     if stage["phase"] == "plan":
         return {"reply": "", "tasks": ["Check the target", "Review the references"]}
@@ -163,12 +235,11 @@ def check(call, root, until_complete, file):
     for name, text in [("資料.txt", SOURCE), ("all.txt", WHOLE), ("other.txt", HIDDEN)]:
         (root / name).write_bytes(text.encode())
     current = call("sync", "snapshot", app_id=KIND)
-    excerpt = {"name": "資料.txt", "sha256": stamp(SOURCE), "bytes": [START, END]}
-    attachment = {"name": "extract.pdf", "attachment": LOCAL, "sha256": stamp(LOCAL)}
+    excerpt, whole, attachment = selected()
     scope = {
         "app_id": KIND,
         "known": current["known"],
-        "selected": [excerpt, {"name": "all.txt", "sha256": stamp(WHOLE)}, attachment],
+        "selected": [excerpt, whole, attachment],
     }
 
     def reject(**changes):
@@ -215,10 +286,73 @@ def check(call, root, until_complete, file):
     assert call("list", "files")["files"] == [file]
 
 
+def selected():
+    return [
+        {"name": "資料.txt", "sha256": stamp(SOURCE), "bytes": [START, END]},
+        {"name": "all.txt", "sha256": stamp(WHOLE)},
+        {"name": "extract.pdf", "attachment": LOCAL, "sha256": stamp(LOCAL)},
+    ]
+
+
+def check_apps(call, until_complete, directory):
+    for kind in BUILTINS:
+        app, skill, notes = builtin(directory, kind)
+        file = f"{kind}.yu"
+        call("create", "saved", file=file, source=PAPER)
+        first = call("sync", "snapshot", file=file, app_id=kind)
+        call(
+            "state",
+            "saved",
+            file=file,
+            app_id=kind,
+            base=first["known"]["app"],
+            state=notes,
+        )
+        current = call("sync", "snapshot", file=file, app_id=kind)
+        assert current["app"] == notes
+        scope = {"app_id": kind, "known": current["known"], "selected": selected()}
+        call(
+            "ask",
+            "accepted",
+            file=file,
+            id=kind,
+            app=app,
+            scope=scope,
+            message="edit paper",
+        )
+        [turn] = until_complete(call, kind, file)["chat"]
+        assert turn["phase"] == "proposed" and turn["document_edit"], turn
+        assert turn["base"] == stamp(app) and turn["manuscript"] == stamp(PAPER)
+        assert [t["report"] for t in turn["tasks"]] == ["checked 0", "checked 1"]
+        assert (
+            call("proposal", "proposal", file=file, id=kind)["source"]
+            == PAPER + "proposal\n"
+        )
+        print(
+            f"{kind} ({len(skill)} skill characters, {len(notes)} input fields): "
+            "plan, both workers and synthesis read the full skill, notes and selected materials"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
-    binary = parser.parse_args().server.resolve(strict=True)
+    parser.add_argument(
+        "--apps-from", type=Path, help="v3 directory with studio.yu and apps/*.yu"
+    )
+    parser.add_argument(
+        "--allow-legacy-notes",
+        action="store_true",
+        help="permit only a missing notes.json entry on older servers",
+    )
+    args = parser.parse_args()
+    if args.allow_legacy_notes:
+        print(
+            "Legacy mode: joined notes are required, notes.json is optional. "
+            "Joined notes alone do not preserve field boundaries."
+        )
+    binary = args.server.resolve(strict=True)
+    apps_from = str(args.apps_from.resolve(strict=True)) if args.apps_from else None
     v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
@@ -228,7 +362,7 @@ def main():
         fake.write_text(
             "#!/usr/bin/env python3\nimport json, runpy, sys\n"
             f"invoke = runpy.run_path({str(Path(__file__).resolve())!r})['fake_codex']\n"
-            f"print(json.dumps(invoke({str(binary)!r}, sys.argv[1:], sys.stdin.read())))\n",
+            f"print(json.dumps(invoke({str(binary)!r}, sys.argv[1:], sys.stdin.read(), {apps_from!r}, {args.allow_legacy_notes})))\n",
             encoding="utf-8",
         )
         fake.chmod(0o700)
@@ -254,6 +388,8 @@ def main():
                 assert line.startswith("LISTEN 127.0.0.1:"), line
                 with v3["client"](("127.0.0.1", int(line.rsplit(":", 1)[1]))) as call:
                     check(call, root, v3["until_complete"], v3["FILE"])
+                    if apps_from:
+                        check_apps(call, v3["until_complete"], apps_from)
             finally:
                 timer.cancel()
                 server.kill()

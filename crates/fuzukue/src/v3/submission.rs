@@ -186,7 +186,10 @@ impl Render for Submission {
             .and_then(|c| c.problem)
             .or_else(|| problem(&self.title.read(cx).value(), &self.body.read(cx).value()));
         let (label, description) = if draft {
-            ("Draft PR を作成", "変更後のファイル全文を新しいブランチに送信します。タイトルはコミットの件名にも使われます。")
+            (
+                "Draft PR を作成",
+                "変更後のファイル全文を公開し、タイトルをコミットの件名にも使います。",
+            )
         } else {
             ("Issue を作成", "タイトルと本文だけを GitHub に送信します。")
         };
@@ -220,6 +223,30 @@ impl Render for Submission {
                     .whitespace_normal()
                     .child(description),
             )
+            .when(draft, |form| {
+                let branch = self
+                    .origin
+                    .fork
+                    .as_ref()
+                    .map(|fork| &fork.slug)
+                    .unwrap_or(&self.origin.slug);
+                form.child(
+                    v_flex()
+                        .gap_1()
+                        .bg(rgb(0xf0f8f5))
+                        .rounded_md()
+                        .p_2()
+                        .child(
+                            div()
+                                .whitespace_normal()
+                                .child(format!("新規ブランチ　{branch} / fuzukue/app-…")),
+                        )
+                        .child(div().whitespace_normal().child(format!(
+                            "Draft PR の宛先　{} / {}",
+                            self.origin.slug, self.origin.branch
+                        ))),
+                )
+            })
             .child(div().mt(px(8.)).font_semibold().child("タイトル"))
             .child(
                 Input::new(&self.title)

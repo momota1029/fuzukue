@@ -24,6 +24,8 @@ param(
     [switch]$WithWsl,
     [string]$WslServer,
     [string]$WslCanvas,
+    [string]$WslClient,
+    [string]$WslApp,
     [Alias('Home')][string]$ServerHome,
     [string]$Listen = '127.0.0.1:39741',
     [string]$Codex,
@@ -67,7 +69,8 @@ if ($Mode -eq 'Build') {
 if ($Mode -eq 'Package') {
     if (!$Destination -or !$Fonts) { throw 'Package needs -Destination DIR and -Fonts DIR.' }
     & (Join-Path $PSScriptRoot 'package-v3-windows.ps1') -Destination $Destination -Fonts $Fonts `
-        -Yulang $Yulang -FuzukueTarget $FuzukueTarget -YulangTarget $YulangTarget -WslServer $WslServer -WslCanvas $WslCanvas
+        -Yulang $Yulang -FuzukueTarget $FuzukueTarget -YulangTarget $YulangTarget `
+        -WslServer $WslServer -WslCanvas $WslCanvas -WslClient $WslClient -WslApp $WslApp
     return
 }
 
@@ -106,13 +109,21 @@ try {
     $demoServer = $null
     try {
         if ($Mode -eq 'Demo') {
-            # Leave edits in the new directory, never reuse an existing profile or server root.
-            $run = Join-Path $env:LOCALAPPDATA "Fuzukue-v3/demo/$([guid]::NewGuid())"
+            # This workspace is independent of earlier one-shot demo folders.
+            $run = Join-Path $env:LOCALAPPDATA 'Fuzukue-v3/desk'
             $docs = Join-Path $run 'documents'
             $ClientProfile = Join-Path $run 'client'
             $null = [IO.Directory]::CreateDirectory($docs)
-            [IO.File]::Copy((Join-Path $Yulang 'examples/yumark_structure/main.yu'), (Join-Path $docs '観察ノート.yu'))
-            [IO.File]::Copy((Join-Path $Yulang 'examples/yumark_slides/main.yu'), (Join-Path $docs '曲線.yu'))
+            $seeded = Join-Path $run 'examples-ready'
+            if (!(Test-Path -LiteralPath $seeded)) {
+                foreach ($pair in @(@('yumark_structure', '観察ノート.yu'), @('yumark_slides', '曲線.yu'))) {
+                    $example = Join-Path $docs $pair[1]
+                    if (!(Test-Path -LiteralPath $example)) {
+                        [IO.File]::Copy((Join-Path $Yulang "examples/$($pair[0])/main.yu"), $example)
+                    }
+                }
+                [IO.File]::WriteAllText($seeded, 'v1')
+            }
             Write-Host "Demo folder: $run"
 
             $start = [Diagnostics.ProcessStartInfo]::new()
@@ -150,7 +161,7 @@ try {
         }
 
         $options = @('--connect', $Connect, '--profile', $ClientProfile)
-        if ($Mode -eq 'Demo') { $options += @('--file', '観察ノート.yu') }
+        if ($Mode -eq 'Demo' -and (Test-Path -LiteralPath (Join-Path $docs '観察ノート.yu') -PathType Leaf)) { $options += @('--file', '観察ノート.yu') }
         elseif ($Tls) { $options += @('--tls', $Tls) }
         if ($Name) { $options += @('--name', $Name) }
         foreach ($item in $Peer) { $options += @('--server', $item) }

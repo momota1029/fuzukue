@@ -160,6 +160,17 @@ impl Canvas {
             .collect()
     }
 
+    /// Distinguish an actual em space from a visible full-width character.
+    #[allow(dead_code)]
+    pub(super) fn blank_em(&self, left: f32, top: f32, bottom: f32, width: f32) -> bool {
+        self.marks.iter().any(|mark| {
+            matches!(mark, Mark::Glyph(id, x, baseline, em, _)
+                if (x - left).abs() < 0.01 && (top..=bottom).contains(baseline)
+                && (em - width).abs() < 0.01
+                && self.glyphs.get(id).is_some_and(|glyph| glyph.path.is_none()))
+        })
+    }
+
     pub fn map(&self) -> &Map {
         &self.map
     }

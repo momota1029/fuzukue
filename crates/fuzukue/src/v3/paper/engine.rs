@@ -198,7 +198,7 @@ impl Canvas {
         }
         Ok(Page {
             image,
-            sites: self.state.map().for_source(name, source),
+            sites: super::headings::sites(&self.state, name, source, book.width, book.height),
             source: source.into(),
             features: Features {
                 revision,

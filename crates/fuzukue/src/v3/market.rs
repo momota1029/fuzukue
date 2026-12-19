@@ -1,5 +1,5 @@
-//! GitHub app picker. Selecting a row only reads the local source snapshot.
-use super::catalog;
+//! The public catalog supports a local copy or an explicitly confirmed personal fork.
+use super::{catalog, forge::ForkPlan};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -31,6 +31,7 @@ impl EventEmitter<Event> for Market {}
 enum State {
     Ready,
     Fetching,
+    Inspecting,
     Reading,
     Enabling,
 }
@@ -39,15 +40,20 @@ pub struct Market {
     profile: PathBuf,
     repo: Entity<InputState>,
     loaded: Option<String>,
+    fork: Option<Arc<ForkPlan>>,
     files: Vec<String>,
     selected: Option<(Arc<catalog::Selection>, Entity<EditorState>)>,
     state: State,
-    error: Option<&'static str>,
+    error: Option<String>,
 }
 
 impl Market {
     pub fn new(profile: PathBuf, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let repo = cx.new(|cx| InputState::new(w, cx).placeholder("owner/repo"));
+        let repo = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("owner/repo")
+                .default_value(super::starter::UPSTREAM)
+        });
         cx.subscribe(&repo, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.clear();
@@ -59,6 +65,7 @@ impl Market {
             profile,
             repo,
             loaded: None,
+            fork: None,
             files: Vec::new(),
             selected: None,
             state: State::Ready,
@@ -68,44 +75,57 @@ impl Market {
 
     fn clear(&mut self) {
         self.loaded = None;
+        self.fork = None;
         self.files.clear();
         self.selected = None;
         self.error = None;
     }
 
-    fn fetch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn fetch(&mut self, fork: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.state != State::Ready || w.has_marked_text(cx) {
             return;
         }
         self.clear();
         let slug = self.repo.read(cx).value().trim().to_owned();
         if catalog::validate_slug(&slug).is_err() {
-            self.error = Some("公開リポジトリを owner/repo の形で入力してください。");
+            self.error = Some("公開リポジトリを owner/repo の形で入力してください。".into());
             cx.notify();
             return;
         }
-        self.state = State::Fetching;
+        self.state = if fork {
+            State::Inspecting
+        } else {
+            State::Fetching
+        };
         cx.notify();
         let profile = self.profile.clone();
         cx.spawn(async move |view, cx| {
             let (slug, result) = smol::unblock(move || {
-                let result = catalog::fetch(&profile, &slug);
+                let result = if fork {
+                    ForkPlan::inspect(&slug).map(|plan| (plan.files(), Some(Arc::new(plan))))
+                } else {
+                    catalog::fetch(&profile, &slug).map(|files| (files, None))
+                };
                 (slug, result)
-            }).await;
+            })
+            .await;
             let _ = view.update(cx, |this, cx| {
                 this.state = State::Ready;
                 if this.repo.read(cx).value().trim() == slug {
                     match result {
-                        Ok(files) => {
+                        Ok((files, plan)) => {
+                            this.fork = plan;
                             this.loaded = Some(slug);
                             this.files = files;
                         }
-                        Err(_) => this.error = Some("取得できません。公開リポジトリ名、ネット接続、端末の Git を確認してください。"),
+                        Err(e) if fork => this.error = Some(format!("Fork を確認できません。{e:#}")),
+                        Err(_) => this.error = Some("取得できません。公開リポジトリ名、ネット接続、端末の Git を確認してください。".into()),
                     }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn select(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -120,8 +140,13 @@ impl Market {
         self.error = None;
         cx.notify();
         let profile = self.profile.clone();
+        let fork = self.fork.clone();
         cx.spawn_in(w, async move |view, cx| {
-            let result = smol::unblock(move || catalog::preview(&profile, &slug, &path)).await;
+            let result = smol::unblock(move || match fork {
+                Some(plan) => plan.preview(&path),
+                None => catalog::preview(&profile, &slug, &path),
+            })
+            .await;
             let _ = view.update_in(cx, |this, w, cx| {
                 this.state = State::Ready;
                 match result {
@@ -136,8 +161,9 @@ impl Market {
                     }
                     Ok(_) => {}
                     Err(_) => {
-                        this.error =
-                            Some("ファイルを読み込めません。リポジトリを取得し直してください。")
+                        this.error = Some(
+                            "ファイルを読み込めません。リポジトリを取得し直してください。".into(),
+                        )
                     }
                 }
                 cx.notify();
@@ -161,14 +187,25 @@ impl Market {
         self.state = State::Enabling;
         self.error = None;
         cx.notify();
+        let fork = self.fork.clone();
         cx.spawn(async move |view, cx| {
-            let result = smol::unblock(move || selection.enable(&profile)).await;
+            let result = smol::unblock(move || match fork {
+                Some(plan) => plan.enable(&profile, &selection),
+                None => selection.enable(&profile),
+            })
+            .await;
             let _ = view.update(cx, |this, cx| match result {
                 Ok(path) => cx.emit(Event::Enabled(path)),
-                Err(_) => {
+                Err(error) => {
                     this.state = State::Ready;
-                    this.error =
-                        Some("有効化できません。原稿の内容と端末の保存先を確認してください。");
+                    if this.fork.is_some() {
+                        this.clear();
+                        this.error = Some(format!("有効化を中止しました。{error:#}"));
+                    } else {
+                        this.error = Some(
+                            "有効化できません。原稿の内容と端末の保存先を確認してください。".into(),
+                        );
+                    }
                     cx.notify();
                 }
             });
@@ -177,13 +214,15 @@ impl Market {
     }
 
     fn status(&self) -> &'static str {
-        if let Some(error) = self.error {
-            return error;
-        }
         match self.state {
             State::Fetching => "GitHub から取得しています…",
+            State::Inspecting => "ログイン中のアカウントと既存の Fork を確認しています…",
+            State::Enabling if self.fork.is_some() => "Fork を確認して端末に保存しています…",
             State::Reading => "ファイルを開いています…",
             State::Enabling => "この端末に保存しています…",
+            State::Ready if self.selected.is_some() && self.fork.is_some() => {
+                "上記の公開先とアプリの内容を確認してください。"
+            }
             State::Ready if self.selected.is_some() => {
                 "表示中のファイルだけをこの端末で有効にします。"
             }
@@ -193,7 +232,9 @@ impl Market {
             State::Ready if self.loaded.is_some() => {
                 "一覧からファイルを選んで内容を確認してください。"
             }
-            State::Ready => "取得しただけではアプリは実行されません。",
+            State::Ready => {
+                "取得や Fork の確認だけではアプリの実行や GitHub への書き込みは行いません。"
+            }
         }
     }
 }
@@ -201,6 +242,11 @@ impl Market {
 impl Render for Market {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.state != State::Ready;
+        let enable_label = match &self.fork {
+            Some(plan) if plan.existing() => "既存の Fork で有効化",
+            Some(_) => "公開 Fork を作成して有効化",
+            None => "この端末で有効化",
+        };
         let can_fetch = !busy && !self.repo.read(cx).value().trim().is_empty();
         let green = ButtonCustomVariant::new(cx)
             .color(rgb(GREEN).into())
@@ -308,6 +354,7 @@ impl Render for Market {
         } else {
             let message = match self.state {
                 State::Fetching => "公開リポジトリを取得中…",
+                State::Inspecting => "公開先を確認中…",
                 State::Reading => "ファイルを読込中…",
                 _ if !self.files.is_empty() => "確認するファイルを選択",
                 _ if self.loaded.is_some() => "アプリが見つかりません",
@@ -404,9 +451,43 @@ impl Render for Market {
                                     .label("取得")
                                     .h(px(36.))
                                     .disabled(!can_fetch)
-                                    .on_click(cx.listener(|this, _, w, cx| this.fetch(w, cx))),
+                                    .on_click(cx.listener(|this, _, w, cx| this.fetch(false, w, cx))),
+                            )
+                            .child(
+                                Button::new("v3-market-fork")
+                                    .label("Fork を確認")
+                                    .h(px(36.))
+                                    .disabled(!can_fetch)
+                                    .on_click(cx.listener(|this, _, w, cx| this.fetch(true, w, cx))),
                             ),
                     )
+                    .when_some(self.fork.as_ref(), |pane, plan| {
+                        let note = if plan.existing() {
+                            "既存の公開 Fork を再利用します。今あるブランチには変更を加えません。"
+                        } else {
+                            "有効化すると自分の GitHub に既定ブランチ全体の公開 Fork を作成します。"
+                        };
+                        let target = format!(
+                            "取得元　{}　→　自分の Fork　{}",
+                            plan.upstream, plan.destination()
+                        );
+                        pane.child(
+                            v_flex()
+                                .flex_none()
+                                .bg(rgb(SOFT))
+                                .rounded_md()
+                                .p_3()
+                                .gap_1()
+                                .child(div().font_semibold().whitespace_normal().text_color(rgb(GREEN)).child(target))
+                                .child(div().whitespace_normal().child(note))
+                                .child(
+                                    div()
+                                        .whitespace_normal()
+                                        .text_color(rgb(MUTED))
+                                        .child("アプリは取得元の表示版を使います。Draft PR は後で確認して送信できます。"),
+                                ),
+                        )
+                    })
                     .child(body),
             )
             .child(
@@ -427,12 +508,12 @@ impl Render for Market {
                             } else {
                                 MUTED
                             }))
-                            .child(self.status()),
+                            .child(self.error.clone().unwrap_or_else(|| self.status().to_owned())),
                     )
                     .child(
                         Button::new("v3-market-enable")
                             .custom(green)
-                            .label("この端末で有効化")
+                            .label(enable_label)
                             .h(px(36.))
                             .disabled(busy || self.selected.is_none())
                             .on_click(cx.listener(|this, _, w, cx| this.enable(w, cx))),

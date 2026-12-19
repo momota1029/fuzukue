@@ -50,6 +50,8 @@ pub(super) struct Entry {
 
 #[derive(Clone, Deserialize)]
 struct Placement {
+    #[serde(default)]
+    bytes: Range<usize>,
     page: usize,
     #[serde(default)]
     paragraph: usize,
@@ -92,19 +94,30 @@ impl Map {
     /// Coordinates are fractions of the rendered page, independent of zoom.
     /// Ranges are bytes of the actual editor text, including any BOM or CRLFs.
     pub fn for_source(&self, name: &str, text: &str) -> Vec<Site> {
+        self.with_paragraph_bytes(name, text)
+            .map(|(site, _)| site)
+            .collect()
+    }
+
+    /// Paragraph bytes cover the rendered text, including generated prefixes.
+    /// Keep them separate from the editor offsets and from the hit-test sites.
+    pub(super) fn with_paragraph_bytes<'a>(
+        &'a self,
+        name: &'a str,
+        text: &'a str,
+    ) -> impl Iterator<Item = (Site, &'a Range<usize>)> + 'a {
         let original = original_offset(text);
-        self.entries
-            .iter()
-            .filter_map(|e| {
-                let p = &e.placement;
-                if e.file.as_deref().unwrap_or(&self.file) != name || p.page != self.page {
-                    return None;
-                }
-                let range = original(e.source.start)?..original(e.source.end)?;
-                if range.is_empty() || text.get(range.clone()).is_none() {
-                    return None;
-                }
-                Some(Site {
+        self.entries.iter().filter_map(move |e| {
+            let p = &e.placement;
+            if e.file.as_deref().unwrap_or(&self.file) != name || p.page != self.page {
+                return None;
+            }
+            let range = original(e.source.start)?..original(e.source.end)?;
+            if range.is_empty() || text.get(range.clone()).is_none() {
+                return None;
+            }
+            Some((
+                Site {
                     range,
                     kind: e.kind,
                     paragraph: p.paragraph,
@@ -113,9 +126,10 @@ impl Map {
                     right: p.right / self.width,
                     top: p.top / self.height,
                     bottom: p.bottom / self.height,
-                })
-            })
-            .collect()
+                },
+                &p.bytes,
+            ))
+        })
     }
 }
 

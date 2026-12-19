@@ -21,6 +21,14 @@ pub fn leaf(file: &str) -> &str {
     file.rsplit('/').next().unwrap_or(file)
 }
 
+/// Private server namespace. Unlike a public folder name this prefix contains
+/// a colon, which is never valid in a file picker path.
+pub const DRAFT: &str = ":draft/";
+
+pub fn is_draft(file: &str) -> bool {
+    file.starts_with(DRAFT)
+}
+
 pub const DIALOGUE: &str = ":dialogue";
 
 /// Conversation keys can never be legal manuscript filenames.
@@ -145,6 +153,15 @@ pub enum Request {
         records: Vec<Value>,
     },
     List,
+    CreateDraft {
+        slides: bool,
+        source: String,
+    },
+    NameDraft {
+        file: String,
+        base: String,
+        destination: String,
+    },
     CreateThread,
     RenameThread {
         file: String,
@@ -246,8 +263,13 @@ pub enum Reply {
     Records {
         records: Vec<Value>,
     },
+    Draft {
+        file: String,
+    },
     Files {
         files: Vec<String>,
+        #[serde(default)]
+        drafts: Vec<String>,
         demo: bool,
         #[serde(default)]
         threads: Vec<Thread>,

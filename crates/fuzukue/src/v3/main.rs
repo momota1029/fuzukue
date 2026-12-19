@@ -21,7 +21,9 @@ mod math_render;
 #[path = "../client/sizes.rs"]
 #[allow(dead_code)]
 mod sizes;
+mod starter;
 mod submission;
+mod tabs;
 #[cfg(test)]
 #[path = "../test_app.rs"]
 #[allow(dead_code)]
@@ -42,7 +44,8 @@ mod view;
 use anyhow::{bail, Context as _, Result};
 use engine::{AppEngine, Frame, Node, Renderer};
 use fuzukue_v3::{
-    is_dialogue, stamp, wire::Endpoint, Files, Known, Reply, Request, Thread, Turn, DIALOGUE,
+    is_dialogue, is_draft, stamp, wire::Endpoint, Files, Known, Reply, Request, Thread, Turn,
+    DIALOGUE,
 };
 use gpui_kit::{
     component::{
@@ -76,15 +79,14 @@ struct Application {
     key: String,
     origin: Option<catalog::Origin>,
 }
+const STARTERS: [(&str, &str, &str); 4] = [
+    ("studio", "執筆", include_str!("studio.yu")),
+    ("reading", "読解", include_str!("apps/reading.yu")),
+    ("book", "本", include_str!("apps/book.yu")),
+    ("research", "研究", include_str!("apps/research.yu")),
+];
+
 impl Application {
-    fn builtin() -> Self {
-        Self {
-            name: "執筆".into(),
-            source: include_str!("studio.yu").into(),
-            key: "studio".into(),
-            origin: None,
-        }
-    }
     fn load(profile: &std::path::Path, path: &std::path::Path) -> Result<Self> {
         let source = std::fs::read_to_string(path)?;
         let name = path
@@ -93,7 +95,7 @@ impl Application {
             .to_string_lossy()
             .into_owned();
         let origin = catalog::origin(profile, path)?;
-        let name = origin
+        let mut name = origin
             .as_ref()
             .map(|o| {
                 o.file
@@ -104,6 +106,9 @@ impl Application {
                     .to_owned()
             })
             .unwrap_or_else(|| name.trim_start_matches("app-").to_owned());
+        if origin.as_ref().is_some_and(|o| o.fork.is_some()) {
+            name = format!("{name} · Fork");
+        }
         Ok(Self {
             key: stamp(&source),
             name,
@@ -223,7 +228,7 @@ struct Review {
 }
 struct Desk {
     servers: file_dialog::Servers,
-    opened: Vec<String>,
+    tabs: tabs::Tabs,
     config: Settings,
     apps: Vec<Application>,
     active: usize,
@@ -242,7 +247,7 @@ struct Desk {
     prompt: Entity<gpui_kit::component::input::TextareaState>,
     market: Option<Entity<market::Market>>,
     submission: Option<Entity<submission::Submission>>,
-    github: String,
+    github: starter::Panel,
     memory_status: String,
     recall: Option<(PathBuf, Entity<recall::Recall>)>,
     paper: Entity<paper::Paper>,
@@ -311,20 +316,21 @@ impl Desk {
         let prompt = cx.new(|cx| chat_input::new(4, w, cx));
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
         let paper = cx.new(|cx| paper::Paper::new(source.clone(), w, cx));
-        let mut apps = vec![Application::builtin()];
-        for (key, name, source) in [
-            ("reading", "読解", include_str!("apps/reading.yu")),
-            ("book", "本", include_str!("apps/book.yu")),
-            ("research", "研究", include_str!("apps/research.yu")),
-        ] {
-            apps.push(Application {
+        let mut apps: Vec<_> = STARTERS
+            .iter()
+            .map(|&(key, name, source)| Application {
                 key: key.into(),
                 name: name.into(),
                 source: source.into(),
                 origin: None,
-            });
-        }
+            })
+            .collect();
         let mut status = String::new();
+        if let Err(e) = starter::restore(&config.profile, &mut apps) {
+            status = format!(
+                "標準アプリの連携を読み込めません。設定の GitHub で再確認してください。{e}"
+            );
+        }
         for path in catalog::list(&config.profile)
             .unwrap_or_default()
             .into_iter()
@@ -430,11 +436,7 @@ impl Desk {
         cx.observe(&materials, |_, _, cx| cx.notify()).detach();
         Self {
             servers,
-            opened: if config.file.contains('/') {
-                vec![config.file.clone()]
-            } else {
-                vec![]
-            },
+            tabs: Default::default(),
             file: config.file.clone(),
             handle: Some(config.endpoint.connection()),
             render: Some(Renderer::new(config.endpoint.connection())),
@@ -454,7 +456,7 @@ impl Desk {
             base: String::new(),
             market: None,
             submission: None,
-            github: "GitHub".into(),
+            github: Default::default(),
             memory_status: String::new(),
             recall: None,
             inputs: Default::default(),
@@ -552,6 +554,7 @@ impl Desk {
         }
         if self.file == file && self.active == app {
             self.chatting = false;
+            self.tabs.show_history = false;
             self.apps_open = false;
             self.review = None;
             self.market = None;
@@ -580,6 +583,7 @@ impl Desk {
         if is_dialogue(&file) {
             self.last_thread = file.clone();
         }
+        self.tabs.activate(&file, &mut self.files);
         self.file = file;
         self.status.clear();
         self.apps_open = false;
@@ -700,33 +704,6 @@ impl Desk {
         })
         .detach();
         self.submission = Some(form)
-    }
-    fn github(&mut self, cx: &mut Cx) {
-        if self.github == "接続中…" {
-            return;
-        }
-        self.github = "接続中…".into();
-        cx.spawn(async move|this,cx|{
-        let result=smol::unblock(||->Result<_>{
-            let out=std::process::Command::new("gh").args(["api","--hostname","github.com","user","--jq",".login"])
-                .stdin(std::process::Stdio::null()).output()?;
-            if !out.status.success(){bail!("端末で gh auth login --hostname github.com を実行してから再接続してください")}
-            Ok(String::from_utf8(out.stdout)?.trim().to_string())
-        }).await;
-        let _=this.update(cx,|s,cx|{
-            match result {
-                Ok(login) => {
-                    s.github=format!("@{login}");
-                    s.status.clear()
-                },
-                Err(err) => {
-                    s.github="GitHub".into();
-                    s.status=err.to_string()
-                }
-            }
-            cx.notify()
-        });
-    }).detach();
     }
     fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
         let message = self.prompt.read(cx).text().to_string();
