@@ -36,7 +36,7 @@
 | [issue-intake](../tests/shots/issue-intake.json) | client | Issue の受信設定、受信箱、転送前の確認 |
 | [issue-threads](../tests/shots/issue-threads.json) | client | 会話に紐づいた Issue の詳細と返信欄 |
 | [manuscript-math-selection](../tests/shots/manuscript-math-selection.json) | editor | TeX 原稿で数式のドラッグ選択、コピーと編集を検査 |
-| [manuscript-comments](../tests/shots/manuscript-comments.json) | manuscript-comments | TeX の引用、下書きと一括送信、研究机への保存、未保存の引用への同意、AI への 1 件送信と余白の結果、原稿への復帰 |
+| [manuscript-comments](../tests/shots/manuscript-comments.json) | manuscript-comments | TeX の引用、下書きと一括送信、ラウンジへの保存、未保存の引用への同意、AI への 1 件送信と余白の結果、原稿への復帰 |
 | [materials-folder-tree](../tests/shots/materials-folder-tree.json) | tree、editor | フォルダー内を移動して資料の PDF と文書を開く |
 | [math-select](../tests/shots/math-select.json) | editor | 数式の範囲選択と TeX のコピー |
 | [memos](../tests/shots/memos.json) | client、tabs | メモの自動保存と切断後の復元 |
@@ -55,7 +55,7 @@
 | [self-update](../tests/shots/self-update.json) | update | Dev の更新通知、保留、ビルド、失敗、切り戻しを模擬 |
 | [sidebar-materials-layout](../tests/shots/sidebar-materials-layout.json) | tabs | 文書とメモのタブの選択、ピン留め、英語と日本語の行表示 |
 | [sidebar-row-interactions](../tests/shots/sidebar-row-interactions.json) | tabs | 選択とホバー、タッチメニュー、ピン留めと解除 |
-| [sidebar](../tests/shots/sidebar.json) | sidebar | 会話タブの操作、ピン留め、明暗表示とマウス・タッチでの幅変更 |
+| [sidebar](../tests/shots/sidebar.json) | sidebar | ラウンジとの往復、作業タブの件数と復元、長い名前の混在表示、ピン留め、明暗表示とマウス・タッチでの幅変更 |
 | [sudare-editor](../tests/shots/sudare-editor.json) | editor | 数式を TeX に切り替えて編集し、組版と保存を確認 |
 | [sudare-japanese-editor](../tests/shots/sudare-japanese-editor.json) | japanese | 数式に日本語を含む分数を挿入し、取り消し、やり直し、組版を確認 |
 | [sudare-markdown-step4](../tests/shots/sudare-markdown-step4.json) | markdown | Markdown の装飾記号とカーソル、リンクを含む入力を確認 |

@@ -55,7 +55,7 @@ impl Runner {
     ) -> Result<()> {
         let key = format!("files-main-row-{name}");
         self.wait_visible(cx, &key).await?;
-        self.drag_card(cx, &key, "research-tab")?;
+        self.drag_card(cx, &key, "workspace-home")?;
         self.wait(cx, "Files drag adds one shortcut", |v| {
             v.research.resources().len() == count
         })
@@ -237,7 +237,7 @@ impl Runner {
                     ),
                 )?;
             }
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.close_project_tab(cx, &file).await?;
         }
         Ok(())
@@ -522,7 +522,7 @@ impl Runner {
         .await?;
         self.wait_visible(cx, "work-result").await?;
         self.capture(cx, "groups-result.png")?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         ensure!(
             day == self.desk_layout(cx)?,
             "opening a pin changed the layout"

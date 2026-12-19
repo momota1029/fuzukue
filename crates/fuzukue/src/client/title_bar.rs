@@ -72,7 +72,8 @@ impl Client {
         let below = available < px(770.);
         let layout = if below {
             if window.viewport_size().width >= px(420.) { Controls::Full } else { Controls::Icons }
-        } else if available >= px(980.) {
+        } else if available >= px(1040.) {
+            // Leave room to drag the window beside the localized Lounge label.
             Controls::Full
         } else if available >= px(880.) {
             Controls::Text

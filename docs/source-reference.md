@@ -3,7 +3,7 @@
 [`SourceReference`](../crates/fuzukue-server-protocol/src/source_reference.rs)
 pins one explicit selection to one saved edition. Moving the viewer leaves the
 selection unchanged. **A reference never grants access.** The
-[research desk](research-desk.md) can store thread-scoped references as
+[Lounge](research-desk.md) can store thread-scoped references as
 question metadata. An explicit chat handoff does not transmit them.
 
 ## Wire format

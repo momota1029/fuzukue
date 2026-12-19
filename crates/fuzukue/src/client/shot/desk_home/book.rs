@@ -78,18 +78,18 @@ impl Runner {
         self.desk_enter_folder(cx, BOOK).await?;
         self.desk_pin_file(cx, REFERENCE).await?;
         self.pin_chapters(cx).await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         ensure!(self.update(cx, |v, _, _| v.research.recent().is_empty())?);
 
         self.edit_chapter(cx, dir, &FIRST, base + 1).await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.desk_open(cx, base).await?;
         self.wait_editor(cx, "book reference", |v, cx| {
             v.remote_pdf().is_some_and(|p| p.read(cx).page_ready(0))
         })
         .await?;
         self.set_pdf_anchor(cx, REFERENCE_POSITION).await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
 
         self.edit_chapter(cx, dir, &SECOND, base + 2).await?;
         self.save_chapter(cx, dir, &SECOND).await?;
@@ -127,7 +127,7 @@ impl Runner {
         self.click(cx, "save-document-source")?;
         self.check_chapter(cx, dir, chapter, false).await?;
         ensure!(fs::read_to_string(chapter.path(dir))? == chapter.edited().0);
-        self.click(cx, "research-tab")
+        self.click(cx, "workspace-home")
     }
 
     pub(super) async fn check_chapter(
@@ -196,7 +196,7 @@ impl Runner {
         let reference = self.project_tab(cx, &dir.join(BOOK).join(REFERENCE))?;
         self.update(cx, |v, w, cx| v.activate_tab(reference, w, cx))?;
         self.check_pdf_anchor(cx, REFERENCE_POSITION).await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.click(cx, "desk-open-writing-0")?;
         self.check_chapter(cx, dir, &FIRST, false).await?;
         let other = self.project_tab(cx, &SECOND.path(dir))?;
@@ -244,8 +244,7 @@ impl Runner {
             .await?;
         self.resize_scenario(cx, 1280., 960.).await?;
         self.focus_editor_window(cx).await?;
-        self.click(cx, "title-add")?;
-        self.click(cx, "open-research")?;
+        self.click(cx, "workspace-home")?;
         self.wait_visible(cx, "desk-heading").await?;
         if std::env::var_os("FUZUKUE_SHOT_PLAN_REOPEN").is_some() {
             return self.reopen_textbook(cx).await;
@@ -254,6 +253,7 @@ impl Runner {
             v.research.overview_ready() && !v.fetching && v.threads.is_empty() && v.tabs.is_empty()
         })
         .await?;
+        self.check_lounge_tabs(cx, 0).await?;
         let root = PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?);
         let snapshot =
             PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("book-layout.json");
@@ -322,7 +322,7 @@ impl Runner {
                 self.desk_open(cx, pin).await?;
                 self.check_chapter(cx, &root, chapter, false).await?;
                 self.capture(cx, &format!("book-return-{name}.png"))?;
-                self.click(cx, "research-tab")?;
+                self.click(cx, "workspace-home")?;
                 if pin == 2 {
                     self.visit_book_reference(cx, true).await?;
                 }
@@ -333,7 +333,7 @@ impl Runner {
         } else {
             self.visit_book_notes(cx, &paths, false).await?;
             self.edit_chapter(cx, &root, &FIRST, 1).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.visit_book_reference(cx, false).await?;
             self.edit_chapter(cx, &root, &SECOND, 2).await?;
             self.save_chapter(cx, &root, &SECOND).await?;
@@ -345,7 +345,7 @@ impl Runner {
                 self.desk_open(cx, pin).await?;
                 self.check_chapter(cx, &root, chapter, false).await?;
                 self.capture(cx, &format!("book-day-{name}.png"))?;
-                self.click(cx, "research-tab")?;
+                self.click(cx, "workspace-home")?;
             }
             for path in &paths {
                 self.close_project_tab(cx, path).await?;
@@ -413,7 +413,7 @@ impl Runner {
             self.desk_enter_folder(cx, BOOK).await?;
             self.desk_pin_file(cx, REFERENCE).await?;
         }
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.create_desk_group(cx, title, 0).await?;
         for index in 0..5 {
             self.choose_move(cx, &format!("desk-move-pin-{index}"), "desk-to-0")
@@ -446,7 +446,7 @@ impl Runner {
             self.check_source_line(cx, &paths[index], line, !morning)
                 .await?;
             self.capture(cx, &format!("book-{stage}-{name}.png"))?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
         }
         Ok(())
     }
@@ -464,7 +464,7 @@ impl Runner {
             self.set_pdf_anchor(cx, EXAMPLE_PAGE).await?;
             self.capture(cx, "book-day-reference.png")?;
         }
-        self.click(cx, "research-tab")
+        self.click(cx, "workspace-home")
     }
 
     async fn capture_book_group(&self, cx: &mut AsyncApp, stage: &str) -> Result<()> {
@@ -587,7 +587,7 @@ impl Runner {
     ) -> Result<()> {
         use crate::shot::posted_messages;
         let edit = sample.edit;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         let Response::Thread { thread } = wire::command(
             address,
             &Request::CreateThread {

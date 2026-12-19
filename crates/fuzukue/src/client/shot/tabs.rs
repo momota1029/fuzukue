@@ -760,12 +760,12 @@ impl Runner {
     pub(super) async fn select_sidebar_tab(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
         self.wait(cx, "sidebar ready for selection", |view| !view.tab_busy).await?;
         if !self.update(cx, |view, _, _| {
-            view.files_panes.active.is_none() && view.active_tab == Some(index) && !view.sidebar_search.visible
+            !view.local_tab_active() && view.active_tab == Some(index) && !view.sidebar_search.visible
         })? {
             self.click(cx, &format!("tab-{index}"))?;
         }
         self.wait(cx, "sidebar tab selected", |view| {
-            view.files_panes.active.is_none() && view.active_tab == Some(index) && !view.sidebar_search.visible && !view.tab_busy
+            !view.local_tab_active() && view.active_tab == Some(index) && !view.sidebar_search.visible && !view.tab_busy
         })
         .await
     }
@@ -881,7 +881,7 @@ impl Runner {
 
         self.click(cx, &menu)?;
         self.assert_visible(cx, "tab-menu-pin", true)?;
-        // With Add to desk, the menu can cover the bottom left of the list.
+        // With Add to Lounge, the menu can cover the bottom left of the list.
         // The title drag area is outside the menu and has no click action.
         self.click(cx, "title-drag")?;
         self.assert_visible(cx, "tab-menu-pin", false)?;

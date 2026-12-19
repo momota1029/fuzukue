@@ -353,6 +353,8 @@ impl Client {
             if h.text != q.content.text || e.history.posts.len() > 1 {
                 section = section.child(div().whitespace_normal().text_sm().child(h.text.clone()));
             }
+            // Keep the links beside the handoff, above potentially long reports.
+            section = section.child(self.handoff_actions("resume", thread, id, cursor, h, cx));
             if let Some(step) = h.milestones.last().filter(|_| h.state() == State::Running) {
                 section = section.child(div().text_sm().whitespace_normal().child(step.clone()));
             }
@@ -387,8 +389,7 @@ impl Client {
                         .child(h.brief().to_owned()),
                 );
             }
-            card = card
-                .child(section.child(self.handoff_actions("resume", thread, id, cursor, h, cx)));
+            card = card.child(section);
         }
         card.into_any_element()
     }

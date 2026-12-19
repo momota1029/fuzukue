@@ -15,7 +15,7 @@ cargo run -p fuzukue-cards -- import-latex ~/manuscript/main.tex ~/my-book
 `card.md` がある。元の LaTeX ラベルは組版にも使う。GUI の「論文編集」で章順に開き、
 「PDF を作る」「PDF を開く」で全体を確認する。
 
-## 研究机で節の下書きを作る
+## ラウンジで節の下書きを作る
 
 [作業計画の教科書](research-desk.md#教科書の章と節を作る)で、グループに置いた `structure.yaml` を資料に選ぶ。
 ［教科書］を保存し、［structure.yaml から］を押すと、講義ノートと同じ読み取り処理で `sections` の順序、節の鍵、題名、`items` 内のカード ID と証明先を取り込める。プレビュー後に追加し、到達目標と合格の条件を調整する。

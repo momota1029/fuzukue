@@ -289,7 +289,7 @@ impl Runner {
                 e.replace_all("Keep this independent desk draft", w, cx);
             })
         })?;
-        self.click(cx, "research-close")?;
+        self.click(cx, "workspace-previous")?;
         self.wait(cx, "return from desk", |v| {
             v.selected.is_some() && v.tabs_available()
         })
@@ -693,7 +693,7 @@ impl Runner {
         .await?;
         // Close the manuscript, then explicitly return through Resume to the
         // reattached local mark. No saved SourceReference exists on this question.
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.wait(cx, "desk after result", |v| v.research.active && v.research.ready() && v.tabs_available()).await?;
         let opening = self.update(cx, |v, _, _| {
             v.tabs.iter().find(|t| t.document.as_ref().is_some_and(|d|

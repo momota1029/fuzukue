@@ -88,7 +88,7 @@ impl Client {
         self.work_history.previous(self.current_place().as_ref())
     }
 
-    fn is_open(&self, place: &Place) -> bool {
+    fn is_open_work_tab(&self, place: &Place) -> bool {
         match place {
             Place::Editor(opening) => self.tabs.iter().any(|t| t.opening == *opening),
             Place::Files(id) => self
@@ -96,7 +96,7 @@ impl Client {
                 .tabs
                 .iter()
                 .any(|tab| tab.entity_id() == *id),
-            Place::Desk => self.research.open,
+            Place::Desk => false,
         }
     }
 
@@ -122,8 +122,7 @@ impl Client {
                 self.activate_tab(index, window, cx);
             }
             Place::Files(id) => self.activate_files(*id, window, cx),
-            Place::Desk if self.research.open => self.open_research(false, window, cx),
-            _ => {}
+            Place::Desk => self.open_research(false, window, cx),
         }
     }
 
@@ -230,7 +229,7 @@ impl Client {
             Some(Place::Desk) => Some(self.locale.text("research-title").to_owned()),
             None => None,
         };
-        let count = self.tabs.len() + self.files_panes.tabs.len() + usize::from(self.research.open);
+        let count = self.work_tab_count();
         let control = |id, icon, label: Option<&'static str>, hint: String| {
             touch_button(id)
                 .ghost()
@@ -256,14 +255,32 @@ impl Client {
             .flex_none()
             .gap_1()
             .child(
-                control(
-                    "workspace-home",
-                    BOOK,
-                    Some(l.text("workspace-home")),
-                    l.text("workspace-home-hint").into(),
-                )
-                .selected(self.current_place() == Some(Place::Desk))
-                .on_click(cx.listener(|this, _, w, cx| this.workspace_home(w, cx))),
+                div()
+                    .flex_none()
+                    .rounded(px(4.))
+                    .drag_over::<crate::research::DeskDrag>(|s, _, _, cx| {
+                        s.bg(cx.theme().sidebar_accent).border_b_2().border_color(cx.theme().ring)
+                    })
+                    .on_drop(cx.listener(|this, drag: &crate::research::DeskDrag, w, cx| {
+                        this.drop_on_desk(drag, w, cx)
+                    }))
+                    .child(
+                        control(
+                            "workspace-home",
+                            BOOK,
+                            Some(l.text("workspace-home")),
+                            l.text("workspace-home-hint").into(),
+                        )
+                        .selected(self.current_place() == Some(Place::Desk))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            // Return to the last Lounge view. Press again for the overview.
+                            if this.research.active {
+                                this.workspace_home(w, cx);
+                            } else {
+                                this.navigate(&Place::Desk, w, cx);
+                            }
+                        })),
+                    ),
             )
             .child(
                 control(
@@ -306,11 +323,15 @@ impl Client {
             )
     }
 
+    pub(super) fn work_tab_count(&self) -> usize {
+        self.tabs.len() + self.files_panes.tabs.len()
+    }
+
     fn open_items(&self, cx: &Context<Self>) -> Vec<Item> {
         let current = self.current_place();
         let chats = self.desk_chats();
         let mut hints = self.open_tab_hints(cx);
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(self.work_tab_count());
         let mut push = |place: Place, icon, title: String, detail: String, path: String, mark: Option<&'static str>| {
             let mut notes = Vec::new();
             let active = (Some(&place) == current.as_ref()).then(|| self.locale.text("workspace-current"));
@@ -354,16 +375,6 @@ impl Client {
                     self.tab_mark(tab, cx),
                 );
             }
-        }
-        if self.research.open {
-            push(
-                Place::Desk,
-                BOOK,
-                self.locale.text("research-title").to_owned(),
-                String::new(),
-                String::new(),
-                None,
-            );
         }
         for (tab, label) in self
             .files_panes
@@ -490,7 +501,7 @@ impl Switcher {
         let _ = self.owner.update(cx, |client, cx| {
             if client.tab_busy || client.close_request.is_some() {
                 self.error = Some("fuzukue-client-updating-tabs");
-            } else if !client.is_open(&item.place) {
+            } else if !client.is_open_work_tab(&item.place) {
                 self.error = Some("workspace-missing");
             } else {
                 w.close_dialog(cx);
@@ -602,7 +613,26 @@ mod tests {
     }
 
     #[test]
-    fn previous_is_local_to_the_window_and_skips_the_desk() {
+    fn lounge_labels_agree_across_navigation_and_content() {
+        for (language, name) in [("ja", "ラウンジ"), ("en", "Lounge")] {
+            let locale = Locale::supported(language).unwrap();
+            for key in ["workspace-home", "research-title"] {
+                assert_eq!(locale.text(key), name);
+            }
+            for key in [
+                "workspace-home-hint",
+                "research-open",
+                "desk-add",
+                "desk-empty-pins",
+            ] {
+                assert!(locale.text(key).contains(name), "{language} {key}");
+            }
+            assert!(locale.text("workspace-home-hint").contains("Ctrl+Shift+H"));
+        }
+    }
+
+    #[test]
+    fn previous_is_local_to_the_window_and_skips_the_lounge() {
         let mut left = WorkHistory::default();
         let mut right = WorkHistory::default();
         let source = document("resolve", 1);

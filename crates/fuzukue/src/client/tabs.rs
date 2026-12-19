@@ -133,6 +133,13 @@ impl Client {
                     if mods.number_of_modifiers() == 0 && key.key == "escape" && this.main_menu_open {
                         this.close_main_menu(cx);
                         // The focused popover may also need to handle Escape.
+                    } else if mods.number_of_modifiers() == 0 && key.key == "escape"
+                        && this.sidebar.overlays_work(window) && !window.has_marked_text(cx)
+                        && this.close_request.is_none()
+                    {
+                        this.sidebar.dismiss_overlay(window);
+                        cx.notify();
+                        return true;
                     }
                     if mods.control && mods.number_of_modifiers() == 1 && key.key == "b"
                         && this.close_request.is_none()
@@ -790,6 +797,7 @@ impl Client {
             self.flush_desk_position(cx);
         }
         self.research.reveal = None;
+        self.sidebar.dismiss_overlay(window);
         self.leave_research(window, cx);
         self.files_panes.active = None;
         self.sidebar_search.visible = false;

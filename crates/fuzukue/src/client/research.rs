@@ -54,7 +54,6 @@ pub(super) struct Desk {
     identity: Option<(String, String)>,
     notebook: notebook::Notebook,
     pub reveal: Option<Subscription>,
-    pub open: bool,
     pub active: bool,
     // Hint from the conversation picker. Every actual save renegotiates.
     pub supported: Option<bool>,
@@ -245,11 +244,15 @@ impl Client {
     // A section being written or reviewed is a destination in its own right.
     // An ordinary visit to the desk still leaves the previous pair intact.
     pub(super) fn leave_research(&mut self, window: &Window, cx: &Context<Self>) {
-        if !std::mem::take(&mut self.research.active) || (self.research.questions && !self.research.breaks.open) {
+        if !std::mem::take(&mut self.research.active) {
             return;
         }
+        self.research.poll = None;
         if self.research.breaks.open {
             self.work_history.visit(crate::navigation::Place::Desk);
+            return;
+        }
+        if self.research.questions {
             return;
         }
         if let Some(s) = self.research.plan.as_mut().filter(|s| {
@@ -266,15 +269,16 @@ impl Client {
         self.research.active || self.files_panes.active.is_some()
     }
 
-    pub(super) fn open_research(&mut self, from_menu: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_research(&mut self, overview: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_request.is_some() {
             return;
         }
+        self.sidebar.dismiss_overlay(window);
         self.work_history.forget(&crate::navigation::Place::Desk);
         let thread = self
             .selected
             .clone()
-            .filter(|_| from_menu)
+            .filter(|_| overview)
             .or_else(|| self.research.thread.clone())
             .or_else(|| self.selected.clone())
             .or_else(|| self.threads.first().map(|t| t.id.clone()));
@@ -286,7 +290,7 @@ impl Client {
         if matches!(self.right_area, Some(RightArea::History | RightArea::Progress)) {
             self.select_right_area(None, cx);
         }
-        if from_menu || !self.research.open {
+        if overview {
             self.research.breaks.open = false;
             self.research.questions = false;
             self.research.resume.active = false;
@@ -295,7 +299,6 @@ impl Client {
             }
         }
         self.research.reveal = None;
-        self.research.open = true;
         self.research.active = true;
         self.research.jump = None;
         self.tab_focus.focus(window, cx);
@@ -372,20 +375,6 @@ impl Client {
                 break;
             }
         }));
-        cx.notify();
-    }
-
-    pub(super) fn close_research(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.work_history.forget(&crate::navigation::Place::Desk);
-        self.research.open = false;
-        self.research.poll = None;
-        if std::mem::take(&mut self.research.active) {
-            if let Some(index) = self.active_tab.or_else(|| (!self.tabs.is_empty()).then_some(0)) {
-                self.focus_tab(index, window, cx);
-            } else {
-                self.tab_focus.focus(window, cx);
-            }
-        }
         cx.notify();
     }
 

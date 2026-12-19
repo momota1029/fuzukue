@@ -364,14 +364,15 @@ impl Runner {
                 && v.files_panes.main().unwrap().read(cx).shot_state().0 == filer_core::SortState::None
         })?, "Same-name folders should have independent labels and sorting");
 
+        let row = |cx: &mut AsyncApp| {
+            self.update(cx, |_, w, _| w.shot_element_bounds("files-main-row-report.md"))?
+                .context("Missing narrow Files row")
+        };
+        let before = row(cx)?;
         self.key(cx, "ctrl-b")?;
         self.wait_visible(cx, &format!("files-sidebar-close-{survey}")).await?;
-        // The visible pane measures its width on the next GPUI frame.
-        let start = std::time::Instant::now();
-        while self.assert_visible(cx, "files-main-sort-Size", false).is_err() {
-            ensure!(start.elapsed().as_secs() < 5, "Narrow Files layout did not settle");
-            smol::Timer::after(std::time::Duration::from_millis(20)).await;
-        }
+        self.assert_visible(cx, "sidebar-backdrop", true)?;
+        ensure!(row(cx)? == before, "Opening the sidebar resized the narrow Files pane");
         self.capture(cx, "folder-tabs-sidebar-narrow.png")?;
         self.resize_scenario(cx, 1280., 900.).await?;
         self.wait_visible(cx, &format!("files-sidebar-close-{survey}")).await?;

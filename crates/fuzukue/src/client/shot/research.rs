@@ -79,7 +79,7 @@ impl Runner {
                 input.update(cx, |i, cx| i.replace_all("Private draft", w, cx))
             })?;
         }
-        self.click(cx, "research-close")?;
+        self.assert_visible(cx, "research-close", false)?;
         self.update(cx, |v, window, cx| {
             v.load_threads(Some(title.into()), window, cx)
         })?;
@@ -91,7 +91,7 @@ impl Runner {
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
         self.click(cx, "desk-questions")?;
-        self.wait(cx, "research desk", |v| {
+        self.wait(cx, "Lounge", |v| {
             v.research.active && v.research.ready()
         })
         .await?;
@@ -253,7 +253,7 @@ impl Runner {
         self.wait_visible(cx, "work-result").await?;
         self.resize_scenario(cx, 1280., 1150.).await?;
         self.capture(cx, "research-result.png")?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.wait(cx, "return to desk", |v| {
             v.research.active && v.research.ready()
         })
@@ -293,8 +293,7 @@ impl Runner {
                 })
         })
         .await?;
-        self.click(cx, "research-close")?;
-        self.assert_visible(cx, "research-tab", false)?;
+        self.assert_visible(cx, "workspace-home", true)?;
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
         self.click(cx, "note-0")?;
@@ -697,7 +696,7 @@ impl Runner {
             self.wait_visible(cx, "work-result").await?;
             self.wait_visible(cx, "work-result-chat").await?;
             self.capture(cx, &format!("parallel-result-{i}.png"))?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.wait(cx, "overview restored", |v| {
                 v.research.active && v.research.overview_ready() && v.tabs_available()
             })

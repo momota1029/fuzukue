@@ -514,7 +514,7 @@ impl Runner {
             v.threads.len() == 1 && v.tabs_available()
         })
         .await?;
-        ensure!(self.update(cx, |v, _, _| !v.research.open && !v.research.active)?);
+        ensure!(self.update(cx, |v, _, _| !v.research.active)?);
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
         self.click(cx, "desk-resume")?;
@@ -575,7 +575,7 @@ impl Runner {
                 })
         })
         .await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.wait(cx, "resume after result", |v| {
             v.research.active && v.research.ready() && v.tabs_available()
         })
@@ -716,7 +716,7 @@ impl Runner {
         // edition, even with (10) intact, must open the inspector without
         // guessing a new selection.
         let before = self.update(cx, |_, _, cx| manuscript.read(cx).selection())?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.wait(cx, "desk after writing", |v| {
             v.research.active && v.research.ready() && v.tabs_available()
         })

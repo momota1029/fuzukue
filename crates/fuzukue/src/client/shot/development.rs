@@ -1,4 +1,4 @@
-//! Ordinary chat through the loopback server. No plan, assignment or research tab.
+//! Ordinary chat through the loopback server. No plan, assignment or visit to the Lounge.
 use super::*;
 use gpui_kit::component::WindowExt as _;
 use smol::{
@@ -107,7 +107,7 @@ impl Runner {
         let thread = self.update(cx, |v, _, _| v.selected.clone().unwrap())?;
         let input = self.update(cx, |v, _, _| v.drafts[&thread].input.clone())?;
         // Preview and dismiss before any work exists. It must not post,
-        // open a desk tab, replace the editor or change a pre-existing draft.
+        // open the Lounge, replace the editor or change a pre-existing draft.
         self.wait(cx, "empty work snapshot", |v| v.open_work.is_object())
             .await?;
         self.update(cx, |_, w, cx| {
@@ -143,7 +143,7 @@ impl Runner {
                 self.wait_visible(cx, "chat-peek-quote").await?;
                 ensure!(
                     self.update(cx, |v, _, cx| input.read(cx).value().as_ref() == thought
-                        && !v.research.open
+                        && !v.research.active
                         && v.work_jobs().len() == 1)?
                 );
                 self.click(cx, "chat-peek-quote")?;
@@ -192,7 +192,7 @@ impl Runner {
                     ensure!(
                         v.selected.as_ref() == Some(&thread)
                             && v.tabs.len() == 1
-                            && !v.research.open
+                            && !v.research.active
                     );
                     ensure!(draft.input == input && draft.post.is_none() && v.can_send(draft));
                     ensure!(
@@ -254,7 +254,7 @@ impl Runner {
             })
             .await?;
             self.update(cx, |v, _, _| -> Result<()> {
-                ensure!(!v.research.open && v.selected.as_ref() == Some(&thread));
+                ensure!(!v.research.active && v.selected.as_ref() == Some(&thread));
                 let todos = v.open_work["todos"]
                     .as_array()
                     .context("missing chat TODOs")?;

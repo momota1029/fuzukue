@@ -1,5 +1,5 @@
 {
-  "comment": "TeX コメントの保存・一括送信、研究机への保存、引用の確認と同意、AI への 1 件送信、再試行と余白の結果を検査",
+  "comment": "TeX コメントの保存・一括送信、ラウンジへの保存、引用の確認と同意、AI への 1 件送信、再試行と余白の結果を検査",
   "steps": [
     {"action":"screenshot","suite":"manuscript-comments","name":"comment-selection"},
     {"action":"screenshot","suite":"manuscript-comments","name":"comment-draft"},

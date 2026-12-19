@@ -17,7 +17,7 @@ SUITES = {
     "client": ("", {}),
     "chat": ("", {"SCENARIO": "chat"}),
     "tree": ("", {"SCENARIO": "tree"}),
-    "sidebar": ("", {"SCENARIO": "sidebar"}),
+    "sidebar": ("", {"SCENARIO": "sidebar", "RESEARCH": "1"}),
     "followups": ("", {"FOLLOWUPS": "1"}),
     "context": ("", {"CONTEXT": "1"}),
     "markdown": ("", {"CHAT_MARKDOWN": "1"}),

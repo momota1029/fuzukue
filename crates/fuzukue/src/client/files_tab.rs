@@ -240,6 +240,7 @@ impl Client {
         let focus = tab.read(cx).focus.clone();
         self.flush_desk_position(cx);
         self.activating = None;
+        self.sidebar.dismiss_overlay(window);
         self.leave_research(window, cx);
         self.files_panes.active = Some(id);
         self.work_history.visit(crate::navigation::Place::Files(id));

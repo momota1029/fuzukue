@@ -111,6 +111,27 @@ impl Sidebar {
         !self.preferences.hidden && (!self.narrow || self.opened_on_narrow)
     }
 
+    // With less room than a sidebar and a composer, a manually opened
+    // sidebar floats over the work. Keep the user's saved width unchanged.
+    pub(super) fn overlays_work(&self, window: &Window) -> bool {
+        self.visible() && window.viewport_size().width < px(MIN_WIDTH + 340.)
+    }
+
+    pub(super) fn inset(&self, window: &Window) -> Pixels {
+        if self.overlays_work(window) {
+            px(0.)
+        } else {
+            self.width(window)
+        }
+    }
+
+    pub(super) fn dismiss_overlay(&mut self, window: &Window) {
+        if self.overlays_work(window) {
+            self.opened_on_narrow = false;
+            self.drag = None;
+        }
+    }
+
     pub(super) fn width(&self, window: &Window) -> Pixels {
         if self.visible() {
             px(self.preferences.width).min((window.viewport_size().width - px(160.)).max(px(MIN_WIDTH)))
@@ -368,24 +389,63 @@ fn icon_button(
         .accessibility_label(name.to_owned())
 }
 
-// Keep the whole first line for the name, including the desk's number for
-// similar titles. The icon and status share a line below the title so that
-// the menu, close button and resize grip keep their full touch targets.
+// Reserve the icon and the touch targets. Only the title may shrink. A dot
+// beside the icon stays visible even if the entire title is ellipsized.
 fn tab_content(
-    index: impl std::fmt::Display, label: String, detail: String,
-    data: &'static [u8], foreground: gpui_kit::Hsla,
+    index: impl std::fmt::Display,
+    label: String,
+    data: &'static [u8],
+    foreground: Hsla,
+    marked: bool,
 ) -> impl IntoElement {
-    v_flex()
+    h_flex()
         .id(format!("tab-content-{index}"))
         .w_full()
         .min_w_0()
+        .gap(px(6.))
         .text_left()
-        .line_height(px(19.))
-        .child(div().id(format!("tab-title-{index}")).text_sm().truncate().child(label))
-        .child(h_flex().w_full().min_w_0().gap_1().text_xs().text_color(foreground.opacity(0.8))
-            .child(div().id(format!("tab-icon-{index}")).flex_none()
-                .child(icon(data).with_size(px(15.))))
-            .child(div().min_w_0().truncate().child(detail)))
+        .child(
+            div()
+                .id(format!("tab-icon-{index}"))
+                .relative()
+                .flex_none()
+                .text_color(foreground.opacity(0.8))
+                .child(icon(data).with_size(crate::sizes::ICON_SIZE))
+                .when(marked, |icon| {
+                    icon.child(
+                        div()
+                            .id(format!("tab-mark-{index}"))
+                            .absolute()
+                            .top(-px(3.))
+                            .right(-px(3.))
+                            .size(crate::sizes::STATUS_DOT_SIZE)
+                            .rounded_full()
+                            .bg(foreground),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id(format!("tab-title-{index}"))
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .line_height(px(19.))
+                .truncate()
+                .child(label),
+        )
+}
+
+fn tab_hint(title: &str, kind: &str, mark: Option<&str>, detail: &str) -> String {
+    let mut parts = vec![title];
+    if title != kind {
+        parts.push(kind);
+    }
+    parts.extend(mark);
+    if !detail.is_empty() && !title.contains(detail) {
+        parts.push(detail);
+    }
+    parts.join(" · ")
 }
 
 fn sidebar_tab_button(id: impl Into<ElementId>, foreground: gpui_kit::Hsla, cx: &Context<Client>) -> Button {
@@ -439,6 +499,7 @@ impl Client {
         if window.has_marked_text(cx) {
             return;
         }
+        self.sidebar.dismiss_overlay(window);
         self.sidebar_search.visible = !self.sidebar_search.visible;
         cx.notify();
         if !self.sidebar_search.visible {
@@ -702,30 +763,6 @@ impl Client {
                     self.sidebar_tab(index, tab, label, cx)
                 }),
             )
-            .when(self.research.open, |tabs| {
-                let theme = cx.theme();
-                let selected = self.research.active && !self.sidebar_search.visible;
-                let fg = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
-                let label = self.locale.text("research-title");
-                let mut args = fuzukue_i18n::FluentArgs::new();
-                args.set("title", label);
-                let close = self.locale.format("fuzukue-client-close-tab", &args);
-                tabs.child(sidebar_tab_row()
-                    .id("research-sidebar-row")
-                    .drag_over::<crate::research::DeskDrag>(|s, _, _, cx| s.bg(cx.theme().sidebar_accent).border_b_2().border_color(cx.theme().ring))
-                    .on_drop(cx.listener(|this, drag: &crate::research::DeskDrag, w, cx| this.drop_on_desk(drag, w, cx)))
-                    .child(sidebar_tab_background(selected, fg, cx))
-                    .child(sidebar_tab_button("research-tab".to_owned(), fg, cx)
-                        .accessibility_label(label)
-                        .child(h_flex().w_full().gap_2()
-                            .child(icon(include_bytes!("../../assets/icons/book-open.svg"))
-                                .with_size(crate::sizes::ICON_SIZE).text_color(fg.opacity(0.7)))
-                            .child(div().truncate().child(label)))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_research(false, window, cx))))
-                    .child(icon_button("research-close".to_owned(), &close, CLOSE, fg, theme.ring)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(|this, _, window, cx| this.close_research(window, cx)))))
-            })
             .children(self.files_panes.tabs.iter().zip(self.files_panes.labels(cx))
                 .map(|(tab, label)| self.files_sidebar_tab(tab, label, cx)))
     }
@@ -737,16 +774,12 @@ impl Client {
         let mut args = fuzukue_i18n::FluentArgs::new();
         args.set("title", label.tooltip.clone());
         let close = self.locale.format("fuzukue-client-close-tab", &args);
-        let detail = if label.detail.is_empty() {
-            let key = if tab.read(cx).folder_location().is_none() {
-                "fuzukue-client-files-environment"
-            } else {
-                "desk-folder"
-            };
-            self.locale.text(key).to_owned()
+        let kind = if tab.read(cx).folder_location().is_none() {
+            "fuzukue-client-files-environment"
         } else {
-            label.detail
+            "desk-folder"
         };
+        let tooltip = tab_hint(&label.tooltip, self.locale.text(kind), None, &label.detail);
         let selected = self.files_panes.active == Some(id) && !self.sidebar_search.visible;
         let theme = cx.theme();
         let foreground = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
@@ -754,9 +787,9 @@ impl Client {
             .id(format!("files-sidebar-row-{id}"))
             .child(sidebar_tab_background(selected, foreground, cx))
             .child(sidebar_tab_button(format!("files-sidebar-tab-{id}"), foreground, cx)
-                .accessibility_label(label.tooltip.clone())
-                .tooltip(label.tooltip)
-                .child(tab_content(format!("files-{id}"), label.title, detail, desk_ui::FOLDER, foreground))
+                .accessibility_label(tooltip.clone())
+                .tooltip(tooltip)
+                .child(tab_content(format!("files-{id}"), label.title, desk_ui::FOLDER, foreground, false))
                 .on_click(cx.listener(move |this, _, window, cx| this.activate_files(id, window, cx))))
             .child(icon_button(format!("files-sidebar-close-{id}"), &close, CLOSE, foreground, theme.ring)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -767,30 +800,14 @@ impl Client {
         let opening = tab.opening.clone();
         let target = opening.target.clone();
         let label = title.unwrap_or_else(|| self.tab_label(tab, cx));
-        // At the default width even "Means.tex" and "Means.pdf" clip
-        // to the same prefix. Keep the extension visible on a second line.
-        let detail = tab.document.as_ref().and_then(|doc| {
-            let (_, ext) = doc.display_name.rsplit_once('.')?;
-            let parent = doc.locator.relative_path.rsplit(['/', '\\']).nth(1);
-            Some(match parent.filter(|p| !p.is_empty() && label == doc.display_name) {
-                Some(folder) => format!("{ext} · {folder}"),
-                None if label != doc.display_name => doc.display_name.clone(),
-                _ => ext.to_owned(),
-            })
-        });
-        let detail = match (self.tab_mark(tab, cx), detail) {
-            (Some(mark), Some(path)) => Some(format!("{mark} · {path}")),
-            (Some(mark), None) => Some(mark.to_owned()),
-            (None, path) => path,
-        }.unwrap_or_else(|| self.locale.text(match &target {
+        let mark = self.tab_mark(tab, cx);
+        let kind = self.locale.text(match &target {
             EditorTabTarget::Conversation { .. } => "research-chat",
             EditorTabTarget::Memo { .. } => "desk-memo",
             EditorTabTarget::Document { .. } => "desk-file",
-        }).to_owned());
-        let tooltip = tab.document.as_ref().map_or_else(
-            || label.clone(),
-            |document| document.locator.relative_path.clone(),
-        );
+        });
+        let path = tab.document.as_ref().map_or("", |d| d.locator.relative_path.as_str());
+        let tooltip = tab_hint(&label, kind, mark, path);
         let active = !self.sidebar_search.visible && !self.local_tab_active() && self.active_tab == Some(index);
         let theme = cx.theme();
         let foreground = if active { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
@@ -895,9 +912,9 @@ impl Client {
             .child(sidebar_tab_background(active, foreground, cx))
             .child(
                 sidebar_tab_button(format!("tab-{index}"), foreground, cx)
-                    .accessibility_label(format!("{label} · {detail}"))
+                    .accessibility_label(tooltip.clone())
                     .tooltip(tooltip)
-                    .child(tab_content(index, label, detail, icon_for(&target), foreground))
+                    .child(tab_content(index, label, icon_for(&target), foreground, mark.is_some()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this.tab_index(&target) {
                             this.activate_tab(index, window, cx);
@@ -1062,8 +1079,25 @@ impl Client {
 }
 
 #[cfg(test)]
-mod icon_tests {
-    use super::{FILE, PAPER};
+mod tests {
+    use super::{tab_hint, FILE, PAPER};
+
+    #[test]
+    fn tab_hints_keep_context_off_the_title_line() {
+        assert_eq!(
+            tab_hint("調査", "会話", Some("未送信"), ""),
+            "調査 · 会話 · 未送信"
+        );
+        assert_eq!(
+            tab_hint("章.md", "文書", Some("未保存"), "本/章.md"),
+            "章.md · 文書 · 未保存 · 本/章.md"
+        );
+        assert_eq!(
+            tab_hint("Notes / Drafts", "Folder", None, "Notes"),
+            "Notes / Drafts · Folder"
+        );
+        assert_eq!(tab_hint("Notes", "Folder", None, "#2"), "Notes · Folder · #2");
+    }
 
     #[test]
     fn memo_and_document_icons_are_distinct() {

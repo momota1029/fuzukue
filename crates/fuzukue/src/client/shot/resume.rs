@@ -17,7 +17,7 @@ impl Runner {
             v.threads.len() == 2 && v.tabs_available()
         })
         .await?;
-        ensure!(self.update(cx, |v, _, _| !v.research.open && !v.research.active)?);
+        ensure!(self.update(cx, |v, _, _| !v.research.active)?);
         let (thread, other) = self.update(cx, |v, _, _| {
             let thread = v.threads.iter().find(|t| t.title == title).unwrap();
             (

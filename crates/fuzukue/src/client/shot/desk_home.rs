@@ -142,7 +142,7 @@ impl Runner {
             self.wait_visible(cx, "tab-menu-desk").await?;
             self.capture(cx, "desk-tab-menu.png")?;
             self.click(cx, "tab-menu-desk")?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.assert_visible(cx, "desk-open-pin-8", false)?;
             self.scroll_area_to(cx, "desk-home", &["desk-remove-7"])?;
             self.click(cx, "desk-remove-7")?;
@@ -166,7 +166,7 @@ impl Runner {
             self.wait_visible(cx, "document-tex-preview").await?;
             self.key(cx, "ctrl-end")?;
             self.check_paper_caret(cx).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.scroll_area_to(cx, "desk-home", &["desk-add"])?;
             self.click(cx, "desk-add")?;
             self.desk_choose(cx, &dir.join("Methods.md")).await?;
@@ -179,7 +179,7 @@ impl Runner {
                     .is_some_and(|s| s.read(cx).cursor() > 10)
             })
             .await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.scroll_area_to(cx, "desk-home", &["desk-remove-7"])?;
             self.click(cx, "desk-remove-7")?;
             self.click(cx, "close-tab-1")?;
@@ -210,7 +210,7 @@ impl Runner {
                 Ok(())
             })??;
             self.check_notebook_scroll(cx).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.check_order(cx, &dir, &PINS)?;
         } else if restart == "1" {
             self.check_order(cx, &dir, &PINS)?;
@@ -228,7 +228,7 @@ impl Runner {
             self.desk_open(cx, 0).await?;
             self.wait_visible(cx, "files-main-row-Cargo.toml").await?;
             self.capture(cx, "desk-repo.png")?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             for (i, path) in [(1, SOURCE), (5, NOTES), (3, SPEC), (4, TESTS), (2, PROOF)] {
                 self.desk_text(cx, i, &dir.join(path)).await?;
                 if path == NOTES {
@@ -255,7 +255,7 @@ impl Runner {
                     self.desk_text(cx, i, &dir.join(path)).await?;
                 }
                 self.check_project_line(cx, &dir, path, true).await?;
-                self.click(cx, "research-tab")?;
+                self.click(cx, "workspace-home")?;
             }
             self.desk_open(cx, 6).await?;
             self.wait_editor(cx, "compiled PDF", |viewer, cx| {
@@ -266,7 +266,7 @@ impl Runner {
             .await?;
             self.capture(cx, "desk-pdf.png")?;
             self.set_pdf_anchor(cx, PAPER_POSITION).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.scroll_area_to(cx, "desk-home", &["desk-add"])?;
             self.click(cx, "desk-add")?;
             self.desk_choose(cx, &dir.join("Seminar.tex")).await?;
@@ -277,7 +277,7 @@ impl Runner {
             self.check_beamer_caret(cx)
                 .await
                 .context("initial Beamer selection")?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.scroll_area_to(cx, "desk-home", &["desk-remove-7"])?;
             self.click(cx, "desk-remove-7")?;
             self.scroll_area_to(cx, "desk-home", &["desk-add"])?;
@@ -305,7 +305,7 @@ impl Runner {
             let slides = self.project_tab(cx, &dir.join("Seminar.tex"))?;
             self.update(cx, |v, w, cx| v.activate_tab(slides, w, cx))?;
             self.check_beamer_caret(cx).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.close_project_tab(cx, &dir.join("Seminar.tex")).await?;
             // Leave just the two projects on the desk. The memo and slides
             // retain their original content when their suggestions are removed.
@@ -318,20 +318,20 @@ impl Runner {
             self.scroll_area_to(cx, "desk-home", &["desk-remove-0"])?;
             self.click(cx, "desk-remove-0")?;
             self.open_project_source(cx, &dir).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             let index = self.project_tab(cx, &dir.join(PDF))?;
             self.update(cx, |v, w, cx| v.activate_tab(index, w, cx))?;
             self.check_pdf_anchor(cx, PAPER_POSITION).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             for (pin, path) in [(1, SPEC), (3, NOTES), (2, TESTS), (0, PROOF)] {
                 self.desk_text(cx, pin, &dir.join(path)).await?;
                 self.check_project_line(cx, &dir, path, false).await?;
-                self.click(cx, "research-tab")?;
+                self.click(cx, "workspace-home")?;
             }
             let paper = self.project_tab(cx, &dir.join(PAPER))?;
             self.update(cx, |v, w, cx| v.activate_tab(paper, w, cx))?;
             self.check_paper_caret(cx).await?;
-            self.click(cx, "research-tab")?;
+            self.click(cx, "workspace-home")?;
             self.check_pdf_rebuild(cx, &dir).await?;
             let (handle, view) = cx.update(|cx| {
                 gpui_kit::open_window(window_options(cx), cx, |window, cx| {
@@ -523,7 +523,7 @@ impl Runner {
                 "Background build changed an entry, position or visit order"
             );
         }
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.close_project_tab(cx, &file).await?;
         ensure!(
             self.update(cx, |v, _, _| history(v))?? == before,
@@ -547,10 +547,10 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "desk-rebuilt-pdf.png")?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.desk_text(cx, 0, &dir.join(PROOF)).await?;
         self.check_project_line(cx, dir, PROOF, false).await?;
-        self.click(cx, "research-tab")
+        self.click(cx, "workspace-home")
     }
 
     async fn check_beamer_caret(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -600,7 +600,7 @@ impl Runner {
     async fn check_recent_work(&self, cx: &mut AsyncApp) -> Result<()> {
         self.click(cx, "desk-open-work-0")?;
         self.check_paper_caret(cx).await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.click(cx, "desk-add-reading-0")?;
         self.assert_visible(cx, "desk-reading", false)?;
         self.scroll_area_to(cx, "desk-home", &["desk-remove-7"])?;
@@ -613,7 +613,7 @@ impl Runner {
                 && v.shot_working_source(cx).starts_with("# Revised methods")
         })
         .await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         let index = self
             .update(cx, |v, _, _| v.active_tab)?
             .context("missing active editor")?;
@@ -636,7 +636,7 @@ impl Runner {
             .is_some_and(
                 |m| m.input.read(cx).cursor() == 2 && m.saved_text().starts_with("Morning notes")
             ))?);
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         let index = self
             .update(cx, |v, _, _| v.active_tab)?
             .context("missing active editor")?;
@@ -708,7 +708,7 @@ impl Runner {
             self.desk_pin_file(cx, "Means.pdf").await?;
         }
         self.desk_pin_file(cx, "Means.tex").await?;
-        self.click(cx, "research-tab")
+        self.click(cx, "workspace-home")
     }
 
     async fn desk_enter_folder(&self, cx: &mut AsyncApp, name: &str) -> Result<()> {
@@ -756,7 +756,7 @@ impl Runner {
             v.has_unsaved_changes(cx) && v.shot_working_source(cx).contains(edit)
         })
         .await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.desk_open(cx, index).await?;
         ensure!(self.update(cx, |v, _, cx| v.tabs.len() == count
             && v.active_document().and_then(Result::ok).as_ref() == Some(&viewer)
@@ -768,7 +768,7 @@ impl Runner {
             v.shot_working_source(cx) == before
         })
         .await?;
-        self.click(cx, "research-tab")
+        self.click(cx, "workspace-home")
     }
 
     async fn desk_memo(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -802,7 +802,7 @@ impl Runner {
         self.click(cx, "tab-menu-0")?;
         self.wait_visible(cx, "tab-menu-desk").await?;
         self.click(cx, "tab-menu-desk")?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.click(cx, "close-tab-0")?;
         self.wait(cx, "pinned memo closed", |v| {
             v.tabs.is_empty() && v.tabs_available()
@@ -816,7 +816,7 @@ impl Runner {
                     .is_some_and(|t| t.memo.as_ref().is_some_and(|m| m.saved_text() == text))
         })
         .await?;
-        self.click(cx, "research-tab")?;
+        self.click(cx, "workspace-home")?;
         self.click(cx, "desk-remove-0")?;
         self.wait_visible(cx, "desk-open-work-0").await?;
         self.click(cx, "close-tab-0")?;

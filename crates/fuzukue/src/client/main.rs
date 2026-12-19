@@ -1787,12 +1787,13 @@ impl Render for Client {
         self.sidebar.update_viewport(window);
         let sidebar_visible = self.sidebar.visible();
         let sidebar_width = self.sidebar.width(window);
+        let overlay = self.sidebar.overlays_work(window);
         let (right_area, below) = match self.right_area_content(window, cx) {
             Some((width, panel)) if width == px(0.) => (None, Some(panel)),
             side => (side, None),
         };
         let frame = gpui_kit::component::window_paddings(window);
-        let document_inset = sidebar_width + frame.left + frame.right
+        let document_inset = self.sidebar.inset(window) + frame.left + frame.right
             + right_area.as_ref().map_or(px(0.), |(width, _)| *width);
         let foreground = cx.theme().foreground;
         let (content, protect_sidebar_edge) = if let Some(search) = self.search_panel(cx) {
@@ -1831,7 +1832,7 @@ impl Render for Client {
                 None => (self.conversation(window.viewport_size().width - document_inset, window, cx).into_any_element(), false),
             }
         };
-        let (sidebar_grip, sidebar_line) = sidebar_visible
+        let (sidebar_grip, sidebar_line) = (sidebar_visible && !overlay)
             .then(|| self.sidebar_divider(sidebar_width, protect_sidebar_edge, cx))
             .unzip();
         let minor_notice = self.minor_notice(window, cx);
@@ -1855,7 +1856,7 @@ impl Render for Client {
                     .w_full()
                     // The tab scrollbar handles presses before the grip.
                     .children(sidebar_grip)
-                    .children(sidebar_visible.then(|| self.sidebar(sidebar_width, cx)))
+                    .children((sidebar_visible && !overlay).then(|| self.sidebar(sidebar_width, cx)))
                     .child(
                         v_flex().flex_1().size_full().min_w_0().child(
                             div().flex_1().min_h_0().w_full()
@@ -1871,7 +1872,20 @@ impl Render for Client {
                         ).children(below),
                     )
                     .children(right_area.map(|(_, panel)| panel))
-                    .children(sidebar_line),
+                    .children(sidebar_line)
+                    .when(overlay, |body| {
+                        let (grip, line) = self.sidebar_divider(sidebar_width, false, cx);
+                        body.child(div().absolute().inset_0().occlude()
+                            .child(div().id("sidebar-backdrop").absolute().inset_0().left(sidebar_width)
+                                .bg(gpui_kit::black().opacity(0.25))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.sidebar.dismiss_overlay(w);
+                                    cx.notify();
+                                })))
+                            .child(grip)
+                            .child(self.sidebar(sidebar_width, cx))
+                            .child(line))
+                    }),
             )
             .children(self.tab_notice(cx))
             .children(minor_notice)

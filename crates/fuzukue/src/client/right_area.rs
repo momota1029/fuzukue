@@ -454,7 +454,7 @@ impl Client {
     }
 
     pub(super) fn right_pane_widths(&self, area: RightArea, window: &Window) -> (Pixels, Pixels) {
-        let available = window.viewport_size().width - self.sidebar.width(window);
+        let available = window.viewport_size().width - self.sidebar.inset(window);
         // Saving a folder opens References alongside the current work. Keep room
         // for the composer and its actions, or use the full width below them.
         let maximum = if area == RightArea::References {
