@@ -67,6 +67,7 @@ enum TabAction {
     Startup(Option<PathBuf>),
     Refresh,
     OpenDocument { document_id: String, pin: bool },
+    OpenManuscriptPdf { document_id: String },
     OpenQuestion { document_id: String, thread: String, question: String },
     Open(EditorTabTarget),
     CreateMemo,
@@ -214,6 +215,15 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         self.change_tabs(TabAction::OpenDocument { document_id, pin: false }, window, cx);
+    }
+
+    pub(super) fn open_manuscript_pdf(
+        &mut self,
+        document_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::OpenManuscriptPdf { document_id }, window, cx);
     }
 
     pub(super) fn open_question_manuscript(
@@ -419,6 +429,7 @@ impl Client {
                         }
                     }
                     TabAction::OpenChatDocument { document_id, .. }
+                    | TabAction::OpenManuscriptPdf { document_id }
                     | TabAction::OpenQuestion { document_id, .. }
                     | TabAction::OpenDocument { document_id, .. } => Request::OpenEditorTab {
                         target: EditorTabTarget::Document { document_id: document_id.clone() },
@@ -586,6 +597,7 @@ impl Client {
                 };
                 let visit = focus.clone().filter(|_| matches!(action,
                     TabAction::Open(_) | TabAction::OpenDocument { pin: false, .. }
+                    | TabAction::OpenManuscriptPdf { .. }
                     | TabAction::OpenChatDocument { .. } | TabAction::OpenQuestion { .. }
                     | TabAction::Startup(Some(_)) | TabAction::CreateMemo | TabAction::Restore));
                 match snapshot {
@@ -597,6 +609,14 @@ impl Client {
                 if this.document_error.is_none() {
                     if let Some(index) = visit.as_ref().and_then(|target| this.tab_index(target)) {
                         this.desk_visit(index, cx);
+                        if let TabAction::OpenManuscriptPdf { document_id } = &action {
+                            let tab = &this.tabs[index];
+                            if tab.document.as_ref().is_some_and(|doc| doc.id == *document_id) {
+                                if let Some(viewer) = &tab.viewer {
+                                    viewer.update(cx, |viewer, cx| viewer.open_manuscript_pdf(window, cx));
+                                }
+                            }
+                        }
                     }
                     if let Some((document, thread, question)) = passage {
                         this.reveal_question_when_ready(document, thread, question, window, cx);

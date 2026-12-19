@@ -107,6 +107,8 @@ fuzukue-client-document-save = Save
 fuzukue-client-show-reference = Show reference pane
 fuzukue-client-document-manuscript = Manuscript
 fuzukue-client-show-in-pdf = Show in PDF
+fuzukue-client-pdf-ambiguous = Several PDFs match this manuscript. Choose the one to display.
+fuzukue-client-pdf-missing = No matching PDF was found. Choose a PDF or build the manuscript and try again.
 fuzukue-client-synctex-missing = No complete SyncTeX build for this PDF. Rebuild with -synctex=1 to generate .synctex.gz.
 fuzukue-client-synctex-unmapped = No matching source or PDF position was found.
 fuzukue-client-synctex-stale = The PDF or SyncTeX file changed. Try again after the PDF reloads.

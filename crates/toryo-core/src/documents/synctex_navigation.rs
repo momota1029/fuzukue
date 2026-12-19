@@ -2,7 +2,8 @@
 use super::*;
 use crate::synctex;
 use fuzukue_server_protocol::{
-    PdfRevision, PdfSourceLocation, SourceCard, SourcePdfLocation, ENVIRONMENT_DOCUMENT_ROOT,
+    synctex_navigation::manuscript_base, PdfRevision, PdfSourceLocation, SourceCard,
+    SourcePdfLocation, ENVIRONMENT_DOCUMENT_ROOT,
 };
 use std::{
     collections::BTreeMap,
@@ -199,6 +200,7 @@ struct Build {
     root: PathBuf,
     pdf: PathBuf,
     index: Index,
+    compiler: std::cell::OnceCell<PathBuf>,
 }
 
 impl Build {
@@ -239,36 +241,68 @@ impl Build {
         )
     }
 
+    // Resolve the compiler directory from the primary input once for the
+    // entire manuscript. An unrelated output/part.tex must never shadow a
+    // chapter or stand in for a missing input.
+    fn compiler_dir(&self) -> Result<&Path, Error> {
+        if let Some(dir) = self.compiler.get() {
+            return Ok(dir);
+        }
+        let dir = self.find_compiler_dir()?;
+        Ok(self.compiler.get_or_init(|| dir))
+    }
+
+    fn find_compiler_dir(&self) -> Result<PathBuf, Error> {
+        let primary = self.index.inputs.first().ok_or(Error::NotFound)?;
+        if primary.is_absolute() {
+            let main = self.resolve(&self.root, primary)?;
+            return Ok(main.parent().ok_or(Error::InvalidInput)?.to_owned());
+        }
+        if let Some(dir) = self.manuscript_dir() {
+            return Ok(dir);
+        }
+        let out = self.pdf.parent().ok_or(Error::InvalidInput)?;
+        let deck = self.deck();
+        let entries = deck.join("build/entries");
+        if let Ok(subdir) = out.strip_prefix(entries) {
+            let dir = deck.join(subdir);
+            if self.resolve(&dir, primary).is_ok() {
+                return Ok(dir);
+            }
+        }
+        // A build run *in* the output directory can record ../main.tex.
+        if primary.components().next() == Some(Component::ParentDir) {
+            self.resolve(out, primary)?;
+            return Ok(out.to_owned());
+        }
+        for dir in [deck, out, &self.root] {
+            match self.resolve(dir, primary) {
+                Ok(_) => return Ok(dir.to_owned()),
+                Err(Error::NotFound) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::NotFound)
+    }
+
     fn input(&self, path: &Path) -> Result<PathBuf, Error> {
         if path.is_absolute() {
             return self.resolve(&self.root, path);
         }
-        let out = self.pdf.parent().ok_or(Error::InvalidInput)?;
-        let main = self
-            .index
-            .inputs
-            .first()
-            .filter(|p| p.is_absolute())
-            .and_then(|p| p.parent())
-            .map(Path::to_owned)
-            .or_else(|| self.manuscript_dir());
-        for dir in [main.as_deref(), Some(out), out.parent(), Some(&self.root)]
-            .into_iter()
-            .flatten()
-        {
-            match self.resolve(dir, path) {
-                Err(Error::NotFound) => continue,
-                result => return result,
-            }
-        }
-        Err(Error::NotFound)
+        self.resolve(self.compiler_dir()?, path)
     }
 
     fn reverse(&self, (page, x, y): (usize, f32, f32)) -> Result<PdfSourceLocation, Error> {
         if page >= self.index.pages {
             return Err(Error::InvalidInput);
         }
-        let (file, line) = lookup(synctex::reverse(&self.root, &self.pdf, page, x, y))?;
+        let (file, line) = lookup(synctex::reverse(
+            self.compiler_dir()?,
+            &self.pdf,
+            page,
+            x,
+            y,
+        ))?;
         let file = self.input(Path::new(&file))?;
         regular(&file)?;
         if !self
@@ -306,7 +340,7 @@ impl Build {
             1
         };
         let hit = lookup(synctex::forward_location(
-            &self.root,
+            self.compiler_dir()?,
             &self.pdf,
             input,
             usize::try_from(mapped).map_err(|_| Error::InvalidInput)?,
@@ -341,6 +375,7 @@ impl ToryoCore {
         actor: &ActorId,
         workspace: &WorkspaceId,
         path: &str,
+        manuscript: Option<&str>,
         expected: PdfRevision,
         stale: T,
         query: impl FnOnce(&Build) -> Result<T, Error>,
@@ -349,14 +384,27 @@ impl ToryoCore {
         if binary_type(&pdf) != Some("application/pdf") {
             return Err(Error::InvalidInput);
         }
+        let main = manuscript
+            .map(|path| self.resolve_document_path(actor, workspace, path))
+            .transpose()?;
+        if let Some(main) = &main {
+            regular(main)?;
+            let dir = main.parent().ok_or(Error::InvalidInput)?;
+            if dir.parent().is_none()
+                || !pdf.starts_with(dir)
+                || !main
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("tex"))
+            {
+                return Err(Error::OutsideWorkspace);
+            }
+        }
         let root = if workspace.0 == ENVIRONMENT_DOCUMENT_ROOT {
-            let parent = pdf.parent().ok_or(Error::InvalidInput)?;
-            let build = parent
-                .ancestors()
-                .find(|p| p.ends_with("build/entries"))
+            main.as_deref()
                 .and_then(Path::parent)
-                .or_else(|| parent.ends_with("build").then_some(parent));
-            build.and_then(Path::parent).unwrap_or(parent).to_owned()
+                .or_else(|| manuscript_base(&pdf))
+                .ok_or(Error::InvalidInput)?
+                .to_owned()
         } else {
             self.document_root(actor, workspace)?
         };
@@ -375,11 +423,24 @@ impl ToryoCore {
             result => result?,
         };
         let result = Index::read(&sync).ok_or(Error::NotFound).and_then(|index| {
-            query(&Build {
+            let build = Build {
                 root,
                 pdf: pdf.clone(),
                 index,
-            })
+                compiler: Default::default(),
+            };
+            if let Some(main) = main {
+                // Even an explicit reference cannot substitute a same-name
+                // file for the primary input recorded in the displayed build.
+                let primary = build.index.inputs.first().ok_or(Error::NotFound)?;
+                let dir = [main.parent(), pdf.parent()]
+                    .into_iter()
+                    .flatten()
+                    .find(|dir| build.resolve(dir, primary).as_ref() == Ok(&main))
+                    .ok_or(Error::NotFound)?;
+                build.compiler.get_or_init(|| dir.to_owned());
+            }
+            query(&build)
         });
         if self.resolve_document_path(actor, workspace, path).as_ref() != Ok(&pdf)
             || current().as_ref() != Ok(&sync)
@@ -394,6 +455,7 @@ impl ToryoCore {
         actor: &ActorId,
         workspace: &WorkspaceId,
         path: &str,
+        manuscript: Option<&str>,
         revision: PdfRevision,
         point: (usize, f32, f32),
     ) -> Result<PdfSourceLocation, Error> {
@@ -404,9 +466,15 @@ impl ToryoCore {
             card: None,
             stale: true,
         };
-        self.with_build(actor, workspace, path, revision, stale, |build| {
-            build.reverse(point)
-        })
+        self.with_build(
+            actor,
+            workspace,
+            path,
+            manuscript,
+            revision,
+            stale,
+            |build| build.reverse(point),
+        )
     }
 
     pub(crate) fn locate_source_in_pdf(
@@ -414,6 +482,7 @@ impl ToryoCore {
         actor: &ActorId,
         workspace: &WorkspaceId,
         path: &str,
+        manuscript: Option<&str>,
         revision: PdfRevision,
         source: (&str, u64, Option<u64>),
     ) -> Result<SourcePdfLocation, Error> {
@@ -426,9 +495,15 @@ impl ToryoCore {
             height: None,
             stale: true,
         };
-        self.with_build(actor, workspace, path, revision, stale, |build| {
-            build.forward(source)
-        })
+        self.with_build(
+            actor,
+            workspace,
+            path,
+            manuscript,
+            revision,
+            stale,
+            |build| build.forward(source),
+        )
     }
 }
 

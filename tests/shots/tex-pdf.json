@@ -1,0 +1,12 @@
+{
+  "comment": "ファイル一覧で TeX のプレビューから別ディレクトリの PDF を開き、候補の重複・欠落と手動選択の復元を確認する",
+  "steps": [
+    {"action": "screenshot", "suite": "tex-pdf", "name": "tex-pdf-files", "locale": "ja"},
+    {"action": "screenshot", "suite": "tex-pdf", "name": "tex-pdf-output", "locale": "ja"},
+    {"action": "screenshot", "suite": "tex-pdf", "name": "tex-pdf-narrow", "locale": "ja"},
+    {"action": "screenshot", "suite": "tex-pdf", "name": "tex-pdf-ambiguous", "locale": "ja"},
+    {"action": "screenshot", "suite": "tex-pdf", "name": "tex-pdf-missing", "locale": "ja"},
+    {"action": "screenshot", "suite": "tex-pdf", "name": "tex-pdf-selected", "locale": "ja"},
+    {"action": "screenshot", "suite": "tex-pdf", "name": "tex-pdf-configured", "locale": "ja"}
+  ]
+}

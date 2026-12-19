@@ -337,6 +337,7 @@ mod tests {
         let citations = Request::CheckCitations { document: "root".into() };
         let locate = Request::LocatePdf {
             document: "pdf".into(),
+            manuscript: None,
             pdf_revision: fuzukue_server_protocol::PdfRevision::from_build(b"pdf", b"sync"),
             page: 0,
             x: 0.5_f32.try_into().unwrap(),

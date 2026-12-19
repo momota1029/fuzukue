@@ -71,6 +71,16 @@ fn writing_requests_and_replies_round_trip() {
             "file":"章.tex","line":2}),
         ),
         (
+            SYNCTEX_NAVIGATION,
+            json!({"op":"locate_pdf","document":"pdf","manuscript":"main","pdf_revision":build,
+            "page":0,"x":0.25,"y":0.75}),
+        ),
+        (
+            SYNCTEX_NAVIGATION,
+            json!({"op":"locate_source_in_pdf","document":"pdf","manuscript":"main",
+            "pdf_revision":build,"file":"sections/body.tex","line":3}),
+        ),
+        (
             CITATIONS,
             json!({"op":"search_citations","document":"root","query":"著者","limit":12}),
         ),

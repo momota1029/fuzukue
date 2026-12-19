@@ -22,14 +22,28 @@ A trailing `?` means the field may be omitted.
 
 | Capability | Request | Success reply |
 | --- | --- | --- |
-| `synctex_navigation` | `locate_pdf {document, pdf_revision, page, x, y}` | `pdf_source_location {file, line, column?, card?: {id, part}, stale}` |
-| `synctex_navigation` | `locate_source_in_pdf {document, pdf_revision, file, line, column?}` | `source_pdf_location {page, x, y, width?, height?, stale}` |
+| `synctex_navigation` | `locate_pdf {document, manuscript?, pdf_revision, page, x, y}` | `pdf_source_location {file, line, column?, card?: {id, part}, stale}` |
+| `synctex_navigation` | `locate_source_in_pdf {document, manuscript?, pdf_revision, file, line, column?}` | `source_pdf_location {page, x, y, width?, height?, stale}` |
 | `citations` | `search_citations {document, query, limit}` | `citation_matches {matches: [{key, title, authors, year, bib_file, span, usage?}]}` |
 | `citations` | `check_citations {document}` | `citation_diagnostics {undefined: [{key, file, range, line?, column?}], unused: [{key, bib_file, range, line?}]}` |
 | `citation_locations` | `list_citation_locations {document, key, bib_file?, offset}` | `citation_locations {root, definitions, locations: [{file, revision, line, column, range, preview, listed}], next_offset?}` |
 | `citation_literature` | `list_citation_literature {document, key, bib_file, offset}` | `citation_literature {revision, items, review_needed?, issues, next_offset?}` |
 
 For both navigation directions, `document` identifies the displayed PDF.
+The optional `manuscript` identifies the root TeX document when the PDF lives
+in a custom subdirectory. Both IDs must resolve to the same host and workspace.
+Toryo checks containment and the primary SyncTeX input before using that base.
+Project source paths remain workspace-relative. Environment paths in the
+query are relative to the manuscript directory, including for split inputs.
+
+Opening a TeX reference works independently of navigation. The Files preview
+and the TeX editor share **Show in PDF**. A saved reference wins, then a
+matching deck output or build entry. Otherwise the editor checks for an exact
+stem beside the manuscript, in `output/`, `out/`, `build/` and under the
+mirrored path in `build/entries/`. If no unique match exists, use the reference
+picker. Only a manual choice is saved. Native discovery stays inside the
+innermost saved folder or, for a directly opened file, its own directory.
+
 Ctrl-click (Command-click on macOS) prepares a reverse lookup. **Show in PDF**
 is the forward command for raw TeX, raw Markdown and the SudaRe manuscript.
 Pages start at zero. Coordinates and extents are fractions of page width and

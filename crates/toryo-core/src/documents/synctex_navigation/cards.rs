@@ -135,20 +135,18 @@ impl Build {
         }
     }
 
-    fn deck(&self) -> &Path {
+    pub(super) fn deck(&self) -> &Path {
         let dir = self.pdf.parent().unwrap();
-        dir.ancestors()
-            .take_while(|p| p.starts_with(&self.root))
-            .find(|p| p.ends_with("build"))
-            .and_then(|p| p.parent())
+        manuscript_base(&self.pdf)
             .filter(|p| p.starts_with(&self.root))
             .unwrap_or(dir)
     }
 
     fn config(&self, deck: &Path) -> Option<toml::Table> {
-        text(&self.resolve(deck, Path::new("deck.toml")).ok()?)?
-            .parse()
-            .ok()
+        let path = ["deck.toml", "cards.toml", "harness.toml"]
+            .into_iter()
+            .find_map(|name| self.resolve(deck, Path::new(name)).ok())?;
+        text(&path)?.parse().ok()
     }
 
     // A deck can build ./main.tex from a manuscript subdirectory, writing
@@ -168,10 +166,18 @@ impl Build {
             .find(|path| Path::new("build/entries").join(path).with_extension("pdf") == output);
         let root = entry.or_else(|| {
             let path = Path::new(build.get("tex_root")?.as_str()?);
-            (Path::new("build")
-                .join(path.file_name()?)
-                .with_extension("pdf")
-                == output)
+            let declared = config
+                .get("outputs")
+                .and_then(|o| o.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o.as_str())
+                .any(|name| Path::new(name) == output);
+            (declared
+                || Path::new("build")
+                    .join(path.file_name()?)
+                    .with_extension("pdf")
+                    == output)
                 .then_some(path)
         })?;
         if root.file_name() != self.index.inputs.first()?.file_name() {

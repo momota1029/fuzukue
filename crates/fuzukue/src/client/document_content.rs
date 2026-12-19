@@ -148,6 +148,22 @@ pub(super) enum Media {
 }
 
 impl DocumentFile {
+    /// A project listing is addressed by host. Confirm the ID still belongs
+    /// to this exact workspace and path before following a PDF association.
+    pub(super) async fn verify_locator(&self, address: SocketAddr) -> Result<()> {
+        let request = Request::GetDocument {
+            document_id: self.id.clone(),
+        };
+        match wire::command(address, &request).await? {
+            Response::Document { document }
+                if document.id == self.id && document.locator == self.locator =>
+            {
+                Ok(())
+            }
+            _ => anyhow::bail!("The document location changed"),
+        }
+    }
+
     pub fn media(&self) -> Media {
         match self
             .locator

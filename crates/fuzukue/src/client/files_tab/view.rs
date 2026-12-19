@@ -818,6 +818,22 @@ impl FilesTab {
                                 .font_semibold()
                                 .child(file.name.clone()),
                         )
+                        .when_some(file.file.as_ref().filter(|f| {
+                            f.locator.relative_path.to_ascii_lowercase().ends_with(".tex")
+                        }), |row, source| {
+                            let id = source.id.clone();
+                            let label = self.locale.text("fuzukue-client-show-in-pdf");
+                            row.child(touch_button(self.pane.id("show-in-pdf"))
+                                .ghost()
+                                .child("PDF")
+                                .accessibility_label(label)
+                                .tooltip(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let _ = this.client.update(cx, |client, cx| {
+                                        client.open_manuscript_pdf(id.clone(), window, cx)
+                                    });
+                                })))
+                        })
                         .when(
                             matches!(preview, Preview::Reader(r) if r.read(cx).is_pdf()),
                             |row| {

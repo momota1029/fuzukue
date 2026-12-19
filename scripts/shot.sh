@@ -663,6 +663,10 @@ elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]
     for stage in selection draft review narrow stale missing pin-light pin-dark pin-narrow-light pin-narrow-dark linked-light linked-dark linked-narrow-light linked-narrow-dark restart; do
         [[ -s $out/comment-$stage.png ]] || { echo "Missing comment capture $stage" >&2; exit 1; }
     done
+elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_TEX_PDF:-} == 1 ]]; then
+    for stage in files output narrow ambiguous missing selected configured; do
+        [[ -s $out/tex-pdf-$stage.png ]] || { echo "Missing TeX PDF capture $stage" >&2; exit 1; }
+    done
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_WRAP:-} == 1 ]]; then
     for editor in markdown manuscript tex; do
         for width in 420 1280; do

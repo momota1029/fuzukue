@@ -191,6 +191,9 @@ impl Runner {
         if std::env::var_os("FUZUKUE_SHOT_TEX_INPUTS").is_some() {
             return self.verify_split_tex(&dir, cx).await;
         }
+        if std::env::var_os("FUZUKUE_SHOT_TEX_PDF").is_some() {
+            return self.verify_tex_pdf(&dir, cx).await;
+        }
         ensure!(
             self.editor_element(cx, "document-toolbar")?
                 && self.editor_element(cx, "toggle-document-source")?,
@@ -594,6 +597,110 @@ impl Runner {
         self.verify_lists_and_tables(&dir, cx).await?;
         self.verify_inline_math(&dir, cx).await?;
         self.verify_large_root(&dir, cx).await
+    }
+
+    async fn verify_tex_pdf(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        use fuzukue_server_protocol::DocumentRoot;
+        let paper = dir.join("paper");
+        fs::create_dir_all(paper.join("output"))?;
+        fs::write(
+            paper.join("main.tex"),
+            r"\documentclass{article}
+\begin{document}
+\section{観測記録}
+\input{body}
+\end{document}",
+        )?;
+        fs::write(paper.join("body.tex"), "湖畔と橋の上で毎朝水温を測った。")?;
+        let pdf = paper.join("output/main.pdf");
+        fs::copy(dir.join("reference.pdf"), &pdf)?;
+        self.resize_scenario(cx, 1280., 880.).await?;
+        self.update(cx, |client, window, cx| {
+            let root = DocumentRoot {
+                toryo_id: "fixture-toryo".into(),
+                root_id: "documents".into(),
+                name: "Paper".into(),
+            };
+            client.open_folder_overview(root, "paper".into(), window, cx);
+        })?;
+        self.wait_visible(cx, "files-main-row-main.tex").await?;
+        self.click(cx, "files-main-row-main.tex")?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "files-main-preview-text").await?;
+        self.capture(cx, "tex-pdf-files.png")?;
+        self.click(cx, "files-main-show-in-pdf")?;
+        self.wait_for_pdf(cx).await?;
+        self.wait_editor(cx, "output/main.pdf", |v, cx| {
+            v.shot_reference_is("paper/output/main.pdf", cx)
+        })
+        .await?;
+        self.capture(cx, "tex-pdf-output.png")?;
+        self.capture_narrow_editor(cx, "tex-pdf-narrow.png").await?;
+
+        // An automatic choice must not turn into a saved preference.
+        self.click(cx, "toggle-document-reference")?;
+        fs::copy(&pdf, paper.join("main.pdf"))?;
+        self.click(cx, "show-in-pdf")?;
+        self.wait_editor(cx, "ambiguous output", |v, _| {
+            v.shot_pdf_message("fuzukue-client-pdf-ambiguous")
+        })
+        .await?;
+        self.capture(cx, "tex-pdf-ambiguous.png")?;
+        self.click(cx, "toggle-document-reference")?;
+        fs::remove_file(paper.join("main.pdf"))?;
+        fs::remove_file(&pdf)?;
+        self.click(cx, "show-in-pdf")?;
+        self.wait_editor(cx, "missing output", |v, _| {
+            v.shot_pdf_message("fuzukue-client-pdf-missing")
+        })
+        .await?;
+        self.capture(cx, "tex-pdf-missing.png")?;
+        self.click(cx, "pick-document-reference")?;
+        self.pick_editor_reference(cx, dir, "reference.pdf").await?;
+        self.wait_for_pdf(cx).await?;
+        self.click(cx, "toggle-document-reference")?;
+        fs::copy(dir.join("reference.pdf"), &pdf)?;
+        self.click(cx, "show-in-pdf")?;
+        let selected = dir.join("reference.pdf");
+        self.wait_editor(cx, "explicit choice restored", |v, cx| {
+            v.shot_reference_is(selected.to_str().unwrap(), cx)
+        })
+        .await?;
+        self.wait_for_pdf(cx).await?;
+        self.capture(cx, "tex-pdf-selected.png")?;
+
+        // Native listings have absolute paths and a separate document root.
+        // The configured output must win over the conventional candidate.
+        let native = dir.join("native");
+        fs::create_dir_all(native.join("release"))?;
+        fs::copy(paper.join("main.tex"), native.join("main.tex"))?;
+        fs::copy(paper.join("body.tex"), native.join("body.tex"))?;
+        fs::copy(&pdf, native.join("main.pdf"))?;
+        let configured = native.join("release/print.pdf");
+        fs::copy(&pdf, &configured)?;
+        fs::write(
+            native.join("deck.toml"),
+            "outputs = ['release/print.pdf']\n[build]\ntex_root = 'main.tex'\n",
+        )?;
+        self.update(cx, |client, window, cx| {
+            let root = DocumentRoot {
+                toryo_id: "fixture-toryo".into(),
+                root_id: fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT.into(),
+                name: "Native".into(),
+            };
+            client.open_folder_overview(root, native.to_str().unwrap().into(), window, cx);
+        })?;
+        self.wait_visible(cx, "files-main-row-main.tex").await?;
+        self.click(cx, "files-main-row-main.tex")?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "files-main-preview-text").await?;
+        self.click(cx, "files-main-show-in-pdf")?;
+        self.wait_editor(cx, "configured native output", |v, cx| {
+            v.shot_reference_is(configured.to_str().unwrap(), cx)
+        })
+        .await?;
+        self.wait_for_pdf(cx).await?;
+        self.capture(cx, "tex-pdf-configured.png")
     }
 
     async fn verify_tex_percent_comments(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {

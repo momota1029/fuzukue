@@ -11,6 +11,7 @@ scripts/shot.sh --check-deps
 scripts/shot.sh tests/shots/chat.json
 scripts/shot.sh tests/shots/file-browser-tree.json
 scripts/shot.sh tests/shots/files-reading.json
+scripts/shot.sh tests/shots/tex-pdf.json
 scripts/shot.sh tests/shots/open-document.json
 scripts/shot.sh tests/shots/citations.json
 scripts/shot.sh tests/shots/sidebar.json
@@ -255,6 +256,10 @@ python3 -I -B scripts/profile-tex.py --cases "$CASES" --out "$OUT"
 - `summary.tsv` に中央値と nearest-rank p95、全文組版の合計・最大・中央値を出力します。各回の `profile.tsv` では `builds` は編集用の全文組版、`preview_builds` は読み込み中の全文組版です。表のセルは別の全文組版として数えません。`cache_bytes` は数式のキー文字列、描画命令と字形メッシュ等の概算で、マップの管理領域や文書の行は含みません。`memory.tsv` の RSS はプロセス全体の KiB 値で、閉じた後もアロケーターや描画系が確保済みのメモリを保持することがあります。
 - 段落の差分組版を実行した回数は `incremental`、組み直した段落数は `rebuilt`、先頭・末尾から再利用した段落数は `retained_prefix` と `retained_suffix` です。各操作の値は `profile.tsv`、中央値は `summary.tsv` で比較します。全文組版のときも段落に分けられる場合は `rebuilt` に全段落数が入ります。変更なしの再描画ではこれらの値は 0 です。
 - ここでの段落は、折り返しの計算が独立する表示単位です。本文の改行（CR、LF、CRLF）で区切り、空行も数えます。インデントや列幅を共有するリストや表は一緒に組み直します。構文解析と投影は原稿全体に行い、参照番号やマクロ展開結果を含む差分の先頭から末尾までを組み直します。行の高さの累積、数式の整列、ソース順の索引も毎回更新します。
+
+## TeX と別のディレクトリにある PDF を開く
+
+`bash scripts/shot.sh tests/shots/tex-pdf.json` は、架空の分割原稿 `paper/main.tex` と `paper/output/main.pdf` を使います。SyncTeX は生成しません。ファイル一覧のプレビューから PDF を開き、`tex-pdf-files.png`、`tex-pdf-output.png` と `tex-pdf-narrow.png` で原稿と資料ペインを確認します。候補が複数の場合と見つからない場合は `tex-pdf-ambiguous.png`、`tex-pdf-missing.png`、手動選択した資料が自動検出より優先されることは `tex-pdf-selected.png` で確認します。作業環境では、同名の PDF よりも `deck.toml` の出力先が優先されることを `tex-pdf-configured.png` で確認します。
 
 ## 編集中の TeX 数式を同じ原稿で比較する
 

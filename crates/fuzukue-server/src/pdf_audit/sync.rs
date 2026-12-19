@@ -316,22 +316,24 @@ async fn run(tool: &Path, project: &Path, args: &[&str]) -> io::Result<Output> {
 }
 
 fn manuscript_directory(project: &Path, pdf: &Path) -> Option<PathBuf> {
-    let deck = if let Some(entries) = pdf.ancestors().find(|path| path.ends_with("build/entries")) {
-        entries.parent()?.parent()?
-    } else {
-        pdf.parent().filter(|dir| dir.ends_with("build"))?.parent()?
-    };
+    let deck = fuzukue_server_protocol::synctex_navigation::manuscript_base(pdf)?;
     if !deck.starts_with(project) {
         return None;
     }
-    let cfg = fuzukue_cards::DeckConfig::read(deck).ok()?;
-    let settings = cfg.meta.build.as_ref()?;
     let relative = pdf.strip_prefix(deck).ok()?;
+    configured_directory(project, deck, relative).or_else(|| Some(deck.to_owned()))
+}
+
+fn configured_directory(project: &Path, deck: &Path, relative: &Path) -> Option<PathBuf> {
+    let cfg = fuzukue_cards::DeckConfig::read_in_workspace(deck, project).ok()?;
+    let settings = cfg.meta.build.as_ref()?;
     let root = if let Some(entry) = settings.entry_for_pdf(relative) {
         &entry.tex_root
     } else {
         let root = settings.tex_root.as_ref()?;
-        if relative != Path::new("build").join(root.file_name()?).with_extension("pdf") {
+        if relative != Path::new("build").join(root.file_name()?).with_extension("pdf")
+            && !cfg.meta.outputs.iter().any(|path| path == relative)
+        {
             return None;
         }
         root
@@ -347,11 +349,14 @@ async fn sample_mapping(
     pages: usize,
     sample: &Sample,
 ) -> Result<()> {
+    let root = project.canonicalize()?;
+    let manuscript = manuscript_directory(&root, pdf);
+    let cwd = manuscript.as_deref().unwrap_or(&root);
     // Older SyncTeX CLIs interpret the optional page hint as part of the file name.
     let input = format!("{}:0:{}", sample.line, sample.input);
     let output = run(
         tool,
-        project,
+        cwd,
         &["view", "-i", &input, "-o", &pdf.to_string_lossy()],
     )
     .await?;
@@ -374,7 +379,7 @@ async fn sample_mapping(
     let y = coordinate("y:").context("Forward mapping returned no valid y coordinate")?;
 
     let target = format!("{page}:{x}:{y}:{}", pdf.display());
-    let output = run(tool, project, &["edit", "-o", &target]).await?;
+    let output = run(tool, cwd, &["edit", "-o", &target]).await?;
     ensure!(
         output.status.success(),
         "synctex edit exited with {}",
@@ -382,9 +387,8 @@ async fn sample_mapping(
     );
     let text = String::from_utf8_lossy(&output.stdout);
     let (file, line) = reverse_hit(&text)?;
-    let root = project.canonicalize()?;
     let build = pdf.parent().context("Missing PDF directory")?;
-    let source = manuscript_directory(&root, pdf).as_deref().unwrap_or(build).join(file)
+    let source = manuscript.as_deref().unwrap_or(build).join(file)
         .canonicalize().or_else(|_| root.join(file).canonicalize())
         .or_else(|_| build.join("..").join(file).canonicalize())?;
     let relative = source.strip_prefix(&root).context("SyncTeX source is outside the workspace")?;
@@ -452,9 +456,12 @@ mod tests {
     #[ignore = "requires the synctex executable"]
     async fn samples_forward_and_reverse_with_plain_and_gzip_sidecars() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let pdf = dir.path().join("paper.pdf");
+        let manuscript = dir.path().join("papers/one");
+        std::fs::create_dir_all(manuscript.join("output"))?;
+        let pdf = manuscript.join("output/paper.pdf");
+        assert_eq!(manuscript_directory(dir.path(), &pdf), Some(manuscript.clone()));
         std::fs::write(&pdf, crate::pdf_audit::tests::VALID_PDF)?;
-        std::fs::write(pdf.with_extension("tex"), "Source text\n")?;
+        std::fs::write(manuscript.join("paper.tex"), "Source text\n")?;
         let plain = pdf.with_extension("synctex");
         std::fs::write(&plain, SYNCTEX)?;
         let result = audit(dir.path(), &pdf, Some(1), Path::new("synctex")).await;

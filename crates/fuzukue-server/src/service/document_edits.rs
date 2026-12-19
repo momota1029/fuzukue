@@ -100,14 +100,14 @@ impl Server {
                     Err(response) => response,
                 }
             }
-            Request::LocatePdf { document, pdf_revision, page, x, y } => self
-                .writing_query(&document, "pdf_source_location", |workspace, relative_path| {
-                    AgentCall::LocatePdf { workspace, relative_path, pdf_revision, page, x, y }
+            Request::LocatePdf { document, manuscript, pdf_revision, page, x, y } => self
+                .writing_query_with_source(&document, manuscript, "pdf_source_location", |workspace, relative_path, manuscript| {
+                    AgentCall::LocatePdf { workspace, relative_path, manuscript, pdf_revision, page, x, y }
                 })
                 .await.map(Response::PdfSourceLocation).unwrap_or_else(|error| error),
-            Request::LocateSourceInPdf { document, pdf_revision, file, line, column } => self
-                .writing_query(&document, "source_pdf_location", |workspace, relative_path| {
-                    AgentCall::LocateSourceInPdf { workspace, relative_path, pdf_revision, file, line, column }
+            Request::LocateSourceInPdf { document, manuscript, pdf_revision, file, line, column } => self
+                .writing_query_with_source(&document, manuscript, "source_pdf_location", |workspace, relative_path, manuscript| {
+                    AgentCall::LocateSourceInPdf { workspace, relative_path, manuscript, pdf_revision, file, line, column }
                 })
                 .await.map(Response::SourcePdfLocation).unwrap_or_else(|error| error),
             Request::SearchCitations { document, query, limit } => self
@@ -385,9 +385,30 @@ impl Server {
         reply: &str,
         call: impl FnOnce(WorkspaceId, String) -> AgentCall,
     ) -> Result<T, Response> {
+        self.writing_query_with_source(id, None, reply, |workspace, path, _| call(workspace, path)).await
+    }
+
+    async fn writing_query_with_source<T: serde::de::DeserializeOwned>(
+        &self,
+        id: &str,
+        manuscript: Option<String>,
+        reply: &str,
+        call: impl FnOnce(WorkspaceId, String, Option<String>) -> AgentCall,
+    ) -> Result<T, Response> {
         let _paths = self.document_paths.read().await;
         let (locator, route) = self.document_route(id)?;
-        let call = call(WorkspaceId(locator.root_id), locator.relative_path);
+        // Both IDs are resolved under the same rename guard. Never let the
+        // client supply a source directory or switch workspaces for a PDF.
+        let source = if let Some(id) = manuscript {
+            let (source, _) = self.document_route(&id)?;
+            if !locator.is_manuscript_output(&source) {
+                return Err(error("forbidden", "The PDF is outside the manuscript folder"));
+            }
+            Some(source.relative_path)
+        } else {
+            None
+        };
+        let call = call(WorkspaceId(locator.root_id), locator.relative_path, source);
         let value = route.agent(json!(call), reply).await.map_err(|cause| {
             if cause.is::<crate::bridge::MissingCapability>() {
                 return error("unsupported_capability", "This Toryo has not implemented the requested writing capability");

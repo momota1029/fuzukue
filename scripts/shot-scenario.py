@@ -32,6 +32,7 @@ SUITES = {
     "editor": ("-editor", {}),
     "manuscript-comments": ("-editor", {"MANUSCRIPT_COMMENTS": "1"}),
     "editor-wrap": ("-editor", {"EDITOR_WRAP": "1"}),
+    "tex-pdf": ("-editor", {"TEX_PDF": "1"}),
     "japanese": ("-editor", {"FORMULA": "japanese"}),
     "matrix": ("-editor", {"FORMULA": "matrix"}),
     "citations": ("-editor", {"CITATIONS": "1"}),

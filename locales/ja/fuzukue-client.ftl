@@ -107,6 +107,8 @@ fuzukue-client-document-save = 保存
 fuzukue-client-show-reference = 資料を一緒に出す
 fuzukue-client-document-manuscript = 原稿表示
 fuzukue-client-show-in-pdf = PDF で表示
+fuzukue-client-pdf-ambiguous = この原稿に対応する PDF が複数あります。表示する PDF を選んでください。
+fuzukue-client-pdf-missing = 対応する PDF が見つかりません。PDF を選ぶか、原稿をビルドしてからもう一度お試しください。
 fuzukue-client-synctex-missing = この PDF の SyncTeX 情報が見つからないか、ビルドが未完了です。-synctex=1 で再ビルドして .synctex.gz を生成してください。
 fuzukue-client-synctex-unmapped = この位置に対応する箇所が見つかりません。
 fuzukue-client-synctex-stale = PDF または SyncTeX が更新されました。読み込み後にもう一度お試しください。

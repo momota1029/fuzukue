@@ -17,6 +17,7 @@ use gpui_pdf::{Highlight, NormRect, PdfEvent};
 #[derive(Default)]
 pub(super) struct Navigation {
     pub(super) owner: RefCell<Option<WeakEntity<Viewer>>>,
+    manuscript: Option<DocumentFile>,
     pending: Option<Task<()>>,
     source: Option<(String, Entity<EditorState>)>,
     pub(super) review_target: Option<crate::research::sources::Candidate>,
@@ -50,25 +51,42 @@ impl Viewer {
     }
 }
 
-fn source_prefix(pdf: &DocumentLocator) -> Option<&str> {
+fn source_prefix<'a>(
+    pdf: &'a DocumentLocator,
+    manuscript: Option<&'a DocumentFile>,
+) -> Option<&'a str> {
+    if manuscript.is_some_and(|main| !pdf.is_manuscript_output(&main.locator)) {
+        return None;
+    }
     if pdf.root_id != ENVIRONMENT_DOCUMENT_ROOT {
         return Some("");
     }
-    let (dir, _) = pdf.relative_path.rsplit_once('/')?;
-    let dir = dir
-        .rsplit_once("/build/entries/")
-        .map(|(root, _)| root)
-        .or_else(|| dir.strip_suffix("/build/entries"))
-        .or_else(|| dir.strip_suffix("/build"))
-        .unwrap_or(dir);
-    pdf.relative_path.get(..dir.len() + 1)
+    if let Some(main) = manuscript {
+        let (base, _) = main.locator.relative_path.rsplit_once('/')?;
+        return main.locator.relative_path.get(..base.len() + 1);
+    }
+    if !fuzukue_server_protocol::is_environment_path(&pdf.relative_path) {
+        return None;
+    }
+    let path = std::path::Path::new(&pdf.relative_path);
+    let base = fuzukue_server_protocol::synctex_navigation::manuscript_base(path)?;
+    let prefix = base.to_str()?.trim_end_matches('/');
+    pdf.relative_path
+        .get(..prefix.len() + 1)
+        .filter(|p| p.ends_with('/'))
 }
 
-fn source_path(pdf: &DocumentLocator, source: &DocumentLocator) -> Option<String> {
+fn source_path(
+    pdf: &DocumentLocator,
+    manuscript: Option<&DocumentFile>,
+    source: &DocumentLocator,
+) -> Option<String> {
     if pdf.toryo_id != source.toryo_id || pdf.root_id != source.root_id {
         return None;
     }
-    let file = source.relative_path.strip_prefix(source_prefix(pdf)?)?;
+    let file = source
+        .relative_path
+        .strip_prefix(source_prefix(pdf, manuscript)?)?;
     valid_path(file).then(|| file.to_owned())
 }
 
@@ -95,7 +113,7 @@ fn line_range(text: &str, line: u64) -> Option<Range<usize>> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Source {
+pub(super) struct Source {
     file: DocumentLocator,
     line: u64,
     column: u64,
@@ -222,6 +240,7 @@ impl remote::Remote {
         }
         Some(Request::LocatePdf {
             document: self.file.id.clone(),
+            manuscript: self.navigation.manuscript.as_ref().map(|m| m.id.clone()),
             pdf_revision: self.pdf_revision.clone()?,
             page,
             x: x.try_into().ok()?,
@@ -243,6 +262,21 @@ impl remote::Remote {
 }
 
 impl Viewer {
+    pub(super) fn associate_manuscript(&mut self, main: &DocumentFile) {
+        let Some(remote) = &mut self.remote else {
+            return;
+        };
+        let pdf = &remote.file.locator;
+        // Usually the PDF alone identifies the base. An explicit owner also
+        // disambiguates a manuscript that itself lives in a folder named out.
+        let base = fuzukue_server_protocol::synctex_navigation::manuscript_base(
+            std::path::Path::new(&pdf.relative_path),
+        );
+        let dir = std::path::Path::new(&main.locator.relative_path).parent();
+        remote.navigation.manuscript =
+            (dir != base && pdf.is_manuscript_output(&main.locator)).then(|| main.clone());
+    }
+
     pub(super) fn on_remote_pdf_event(
         &mut self,
         event: &PdfEvent,
@@ -271,7 +305,7 @@ impl Viewer {
         }
     }
 
-    fn source_caret(&self, cx: &App) -> Option<Source> {
+    pub(super) fn source_caret(&self, cx: &App) -> Option<Source> {
         let remote = self.remote.as_ref()?;
         if self.rename_pending || self.tex_composing(cx) || !remote.writing.synctex_navigation {
             return None;
@@ -314,9 +348,12 @@ impl Viewer {
         let Some(remote) = &reference.read(cx).remote else {
             return self.navigation_notice(Notice::Reference, cx);
         };
-        let Some(file) =
-            source_path(&remote.file.locator, &source.file).filter(|_| remote.pdf.is_some())
-        else {
+        let Some(file) = source_path(
+            &remote.file.locator,
+            remote.navigation.manuscript.as_ref(),
+            &source.file,
+        )
+        .filter(|_| remote.pdf.is_some()) else {
             return self.navigation_notice(Notice::Reference, cx);
         };
         if !remote.writing.synctex_navigation {
@@ -328,6 +365,7 @@ impl Viewer {
         };
         let request = Request::LocateSourceInPdf {
             document: remote.file.id.clone(),
+            manuscript: remote.navigation.manuscript.as_ref().map(|m| m.id.clone()),
             pdf_revision,
             file,
             line: source.line,
@@ -354,6 +392,7 @@ impl Viewer {
         };
         let address = remote.address;
         let pdf = remote.file.clone();
+        let manuscript = remote.navigation.manuscript.clone();
         self.notice = None;
         remote.clear_navigation(cx);
         remote.navigation.pending = Some(cx.spawn_in(window, async move |view, cx| {
@@ -369,10 +408,13 @@ impl Viewer {
                         let mut locator = pdf.locator.clone();
                         locator.relative_path = format!(
                             "{}{}",
-                            source_prefix(&locator).ok_or(Notice::Unmapped)?,
+                            source_prefix(&locator, manuscript.as_ref()).ok_or(Notice::Unmapped)?,
                             hit.file
                         );
                         let file = DocumentFile::resolve(address, locator)
+                            .await
+                            .map_err(|_| Notice::Unmapped)?;
+                        file.verify_locator(address)
                             .await
                             .map_err(|_| Notice::Unmapped)?;
                         let text = file
@@ -658,7 +700,7 @@ mod tests {
         assert!(remote.locate_request(&click(true, 2)).is_none());
         assert!(matches!(
             remote.locate_request(&modified),
-            Some(Request::LocatePdf { document, pdf_revision, page: 2, x, y })
+            Some(Request::LocatePdf { document, manuscript: None, pdf_revision, page: 2, x, y })
                 if document == "pdf" && pdf_revision == build
                     && f32::from(x) == 0.25 && f32::from(y) == 0.75
         ));
@@ -764,6 +806,40 @@ mod tests {
     }
 
     #[test]
+    fn output_paths_round_trip_split_inputs_within_the_same_root() {
+        for (root, prefix, input) in [
+            ("project", "papers/a/", "papers/a/chapters/body.tex"),
+            (ENVIRONMENT_DOCUMENT_ROOT, "/papers/a/", "chapters/body.tex"),
+            (
+                ENVIRONMENT_DOCUMENT_ROOT,
+                "D:/papers/a/",
+                "chapters/body.tex",
+            ),
+            (
+                ENVIRONMENT_DOCUMENT_ROOT,
+                "//server/share/papers/a/",
+                "chapters/body.tex",
+            ),
+        ] {
+            for output in ["", "output/", "out/", "build/", "build/entries/chapters/"] {
+                let mut pdf = locator(&format!("{prefix}{output}main.pdf"));
+                pdf.root_id = root.into();
+                let mut source = DocumentLocator {
+                    relative_path: format!("{prefix}chapters/body.tex"),
+                    ..pdf.clone()
+                };
+                assert_eq!(source_path(&pdf, None, &source).as_deref(), Some(input));
+                assert_eq!(
+                    format!("{}{input}", source_prefix(&pdf, None).unwrap()),
+                    source.relative_path
+                );
+                source.root_id = "another".into();
+                assert!(source_path(&pdf, None, &source).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn environment_paths_stay_under_the_pdf_project_on_the_same_host() {
         let mut pdf = locator("/papers/a/build/main.pdf");
         pdf.root_id = ENVIRONMENT_DOCUMENT_ROOT.into();
@@ -771,13 +847,68 @@ mod tests {
             relative_path: "/papers/a/notes.md".into(),
             ..pdf.clone()
         };
-        assert_eq!(source_path(&pdf, &input).as_deref(), Some("notes.md"));
+        assert_eq!(source_path(&pdf, None, &input).as_deref(), Some("notes.md"));
         pdf.relative_path = "/papers/a/build/entries/chapters/main.pdf".into();
-        assert_eq!(source_path(&pdf, &input).as_deref(), Some("notes.md"));
+        assert_eq!(source_path(&pdf, None, &input).as_deref(), Some("notes.md"));
         input.relative_path = "/papers/a/../b/notes.md".into();
-        assert_eq!(source_path(&pdf, &input), None);
+        assert_eq!(source_path(&pdf, None, &input), None);
         input.toryo_id = "elsewhere".into();
         input.relative_path = "/papers/a/notes.md".into();
-        assert_eq!(source_path(&pdf, &input), None);
+        assert_eq!(source_path(&pdf, None, &input), None);
+        for path in ["/output/main.pdf", "C:/out/main.pdf"] {
+            pdf.relative_path = path.into();
+            assert_eq!(source_prefix(&pdf, None), path.strip_suffix("main.pdf"));
+        }
+    }
+
+    #[test]
+    fn custom_folder_uses_the_registered_manuscript_in_both_directions() {
+        let mut pdf = locator("/papers/a/release/print/final.pdf");
+        pdf.root_id = ENVIRONMENT_DOCUMENT_ROOT.into();
+        let file = |id: &str, path: &str| DocumentFile {
+            id: id.into(),
+            locator: DocumentLocator {
+                relative_path: path.into(),
+                ..pdf.clone()
+            },
+        };
+        let main = file("main", "/papers/a/main.tex");
+        let chapter = file("chapter", "/papers/a/sections/part.tex");
+        let mut view = Viewer::remote(
+            "127.0.0.1:1".parse().unwrap(),
+            file("pdf", &pdf.relative_path),
+            Locale::JAPANESE,
+            px(0.),
+        );
+        view.associate_manuscript(&main);
+        let paired = view.remote.as_ref().unwrap().navigation.manuscript.as_ref();
+        assert_eq!(paired.unwrap().id, "main");
+        let source = source_path(&pdf, paired, &chapter.locator).unwrap();
+        assert_eq!(source, "sections/part.tex");
+        assert_eq!(
+            format!("{}{source}", source_prefix(&pdf, paired).unwrap()),
+            chapter.locator.relative_path
+        );
+        let mut unrelated = main.clone();
+        unrelated.locator.toryo_id = "other".into();
+        assert!(source_prefix(&pdf, Some(&unrelated)).is_none());
+        assert!(!pdf.is_manuscript_output(&file("other", "/papers/ab/main.tex").locator));
+        assert!(!pdf.is_manuscript_output(&file("other", "/main.tex").locator));
+        assert!(!pdf.is_manuscript_output(&file("other", "/papers/a/../main.tex").locator));
+
+        let local = file("local", "/papers/a/out/main.tex");
+        let output = file("output", "/papers/a/out/main.pdf");
+        let mut view = Viewer::remote(
+            "127.0.0.1:1".parse().unwrap(),
+            output,
+            Locale::JAPANESE,
+            px(0.),
+        );
+        view.associate_manuscript(&local);
+        let remote = view.remote.as_ref().unwrap();
+        assert_eq!(
+            source_prefix(&remote.file.locator, remote.navigation.manuscript.as_ref()),
+            Some("/papers/a/out/")
+        );
     }
 }

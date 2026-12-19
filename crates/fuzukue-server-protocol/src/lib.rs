@@ -647,6 +647,9 @@ pub enum Request {
     LocatePdf {
         /// Server-issued ID of the PDF document.
         document: DocumentId,
+        /// Registered root TeX document for a custom output folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manuscript: Option<DocumentId>,
         /// Identity received with the displayed PDF, including its SyncTeX data.
         pdf_revision: PdfRevision,
         /// Zero-based PDF page.
@@ -660,6 +663,9 @@ pub enum Request {
     LocateSourceInPdf {
         /// Server-issued ID of the target PDF document.
         document: DocumentId,
+        /// Same association as in LocatePdf, including for an input chapter.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manuscript: Option<DocumentId>,
         /// Same build identity as in LocatePdf.
         pdf_revision: PdfRevision,
         /// Source path relative to the host-resolved manuscript root.

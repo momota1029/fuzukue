@@ -215,7 +215,9 @@ impl DocumentBrowser {
             self.path_input.update(cx, |input, cx| input.set_value(path, window, cx));
             self.roots[*index].clone()
         });
-        let include_projects = self.select_folder.is_some();
+        // A project manuscript must be able to select a reference with
+        // the same root ID even when its host also offers native paths.
+        let include_projects = self.select_folder.is_some() || self.tab_owner.is_none();
         let request_id = rand::random();
         self.pending = Some(request_id);
         self.folder = folder.clone();
@@ -396,7 +398,9 @@ impl gpui_kit::Render for DocumentBrowser {
                     "fuzukue-client-files-workspace"
                 });
                 let detail = format!("{kind} · {}", root.toryo_id);
-                let route = if selection.is_some() && root.root_id != ENVIRONMENT_DOCUMENT_ROOT {
+                let route = if root.root_id != ENVIRONMENT_DOCUMENT_ROOT
+                    && (selection.is_some() || self.roots.iter().any(|other|
+                        other.toryo_id == root.toryo_id && other.root_id == ENVIRONMENT_DOCUMENT_ROOT)) {
                     "document-project"
                 } else { "document-toryo" };
                 touch_button(format!("{route}:{}", root.toryo_id))

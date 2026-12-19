@@ -66,6 +66,8 @@ pub enum AgentCall {
     LocatePdf {
         workspace: crate::WorkspaceId,
         relative_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manuscript: Option<String>,
         pdf_revision: fuzukue_server_protocol::PdfRevision,
         page: usize,
         x: fuzukue_server_protocol::PageFraction,
@@ -74,6 +76,8 @@ pub enum AgentCall {
     LocateSourceInPdf {
         workspace: crate::WorkspaceId,
         relative_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manuscript: Option<String>,
         pdf_revision: fuzukue_server_protocol::PdfRevision,
         file: String,
         line: u64,
@@ -389,11 +393,11 @@ pub(super) async fn serve(
             if !writing.citation_literature => Err(Error::NotImplemented),
         AgentCall::ListCitationLocations { .. }
             if !writing.citation_locations => Err(Error::NotImplemented),
-        AgentCall::LocatePdf { workspace, relative_path, pdf_revision, page, x, y } => session
-            .call(move |core, actor| core.locate_pdf(actor, &workspace, &relative_path, pdf_revision, (page, x.into(), y.into())))
+        AgentCall::LocatePdf { workspace, relative_path, manuscript, pdf_revision, page, x, y } => session
+            .call(move |core, actor| core.locate_pdf(actor, &workspace, &relative_path, manuscript.as_deref(), pdf_revision, (page, x.into(), y.into())))
             .await.map(Response::PdfSourceLocation),
-        AgentCall::LocateSourceInPdf { workspace, relative_path, pdf_revision, file, line, column } => session
-            .call(move |core, actor| core.locate_source_in_pdf(actor, &workspace, &relative_path, pdf_revision, (&file, line, column)))
+        AgentCall::LocateSourceInPdf { workspace, relative_path, manuscript, pdf_revision, file, line, column } => session
+            .call(move |core, actor| core.locate_source_in_pdf(actor, &workspace, &relative_path, manuscript.as_deref(), pdf_revision, (&file, line, column)))
             .await.map(Response::SourcePdfLocation),
         AgentCall::SearchCitations { workspace, relative_path, query, limit } => session
             .call(move |core, actor| core.search_citations(actor, &workspace, &relative_path, &query, limit))
