@@ -1,0 +1,68 @@
+#!/usr/bin/python3 -I
+"""Synthetic `codex exec` for tests. A barrier requires simultaneous workers."""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+assert args[0] == "exec" and args[-1] == "-"
+assert args[args.index("--sandbox") + 1] == "read-only"
+assert {
+    "--ignore-user-config",
+    "--ephemeral",
+    "--no-subagents",
+    "features.shell_tool=false",
+} <= set(args)
+schema = Path(args[args.index("--output-schema") + 1])
+assert schema.parent == Path.cwd()
+assert list(Path.cwd().iterdir()) == [schema]
+record = Path(__file__).parent
+data = json.loads(sys.stdin.read().splitlines()[-1])
+msg = data["input"]["message"]
+assert msg not in " ".join(args)
+stage = data["stage"]
+phase = stage["phase"]
+index = stage.get("index")
+key = phase if index is None else f"worker-{index}"
+(record / key).write_text(json.dumps([os.getpid(), str(Path.cwd())]))
+if msg == "timeout":
+    time.sleep(30)
+if msg == "oversize":
+    print("X" * (512 * 1024 + 1))
+    sys.exit(0)
+if msg == "invalid":
+    print("private malformed response")
+    sys.exit(0)
+if phase == "plan":
+    if msg == "direct":
+        answer = {"reply": data["input"]["history"][-1][1], "tasks": []}
+    elif msg == "too many":
+        answer = {"reply": "", "tasks": ["task"] * 5}
+    else:
+        answer = {"reply": "", "tasks": ["Part A", "Part B"]}
+elif phase == "worker":
+    deadline = time.monotonic() + 3
+    while not (record / f"worker-{1 - index}").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    if msg == "failure":
+        if index == 0:
+            print("private failure", file=sys.stderr)
+            sys.exit(17)
+        time.sleep(30)
+    answer = {"report": stage["task"] + " checked"}
+else:
+    assert phase == "synthesize"
+    assert stage["reports"] == ["Part A checked", "Part B checked"]
+    docs = data["input"]["documents"]
+    [path] = docs.keys()
+    edit = {"path": path, "text": docs[path].replace("旧", "新")}
+    if msg == "unknown":
+        edit["path"] = "outside.yu"
+    answer = {"reply": "Complete", "edits": [edit] * (2 if msg == "duplicate" else 1)}
+
+assert set(answer) == set(json.loads(schema.read_text())["required"])
+print(json.dumps(answer))

@@ -1,0 +1,198 @@
+//! The worker copies one local image to the manuscript owner. Only a successful
+//! receipt supplies the name for the editor's single insertion.
+use std::{
+    fs::File,
+    io::{Cursor, Read as _},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{bail, ensure, Context as _, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use fuzukue_server_protocol::{
+    yumark_images::{matches_image, valid_name},
+    MAX_YUMARK_IMAGE_BYTES,
+};
+use fuzukue_v3::{wire::Remote, Reply, Request};
+use image::ImageReader;
+
+struct Picture {
+    name: String,
+    bytes: Vec<u8>,
+    dimensions: (u32, u32),
+}
+
+fn local_picture(path: &Path) -> Result<Picture> {
+    const FORMAT: &str = "PNG または JPEG を選択してください";
+    ensure!(path.symlink_metadata()?.is_file(), "{FORMAT}");
+    let ext = path.extension().and_then(|s| s.to_str()).context(FORMAT)?;
+    // Reserve room for the owner's collision suffix (-999) within 180 bytes.
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| s.len() <= 176 && valid_name(s))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("image.{ext}"));
+    ensure!(valid_name(&name), "{FORMAT}");
+
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_YUMARK_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= MAX_YUMARK_IMAGE_BYTES,
+        "画像は 4 MiB までです"
+    );
+    ensure!(
+        matches_image(&name, &bytes),
+        "画像の形式と拡張子が異なります"
+    );
+    let format = image::ImageFormat::from_path(&name)?;
+    let (w, h) = ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions()?;
+    ensure!(
+        w > 0 && h > 0 && w <= 8192 && h <= 8192 && w * h <= 16_777_216,
+        "画像の寸法が大きすぎます"
+    );
+    // A header alone is insufficient. Reject damaged data before creating
+    // a file on the remote host, using the same decoder as the paper.
+    image::load_from_memory_with_format(&bytes, format)?;
+    Ok(Picture {
+        name,
+        bytes,
+        dimensions: (w, h),
+    })
+}
+
+pub fn upload(
+    remote: &mut Remote,
+    file: &str,
+    path: PathBuf,
+    sheet: (f32, f32),
+    center: (f32, f32),
+    source: &str,
+) -> Result<String> {
+    ensure!(
+        sheet.0.is_finite()
+            && sheet.1.is_finite()
+            && sheet.0 >= 1.
+            && sheet.1 >= 1.
+            && center.0.is_finite()
+            && center.1.is_finite(),
+        "配置位置を確認できません"
+    );
+    let picture = local_picture(&path)?;
+    let Reply::Imported { name } = remote.call(Request::Import {
+        file: file.to_owned(),
+        name: picture.name,
+        bytes: STANDARD.encode(&picture.bytes),
+    })?
+    else {
+        bail!("画像の保存を確認できません")
+    };
+    ensure!(
+        matches_image(&name, &picture.bytes),
+        "画像名を確認できません"
+    );
+    Ok(command(&name, picture.dimensions, sheet, center, source))
+}
+
+// The v3 drop event already carries the center in paper points.
+fn command(
+    name: &str,
+    dimensions: (u32, u32),
+    sheet: (f32, f32),
+    center: (f32, f32),
+    source: &str,
+) -> String {
+    let (w, h) = (dimensions.0 as f32, dimensions.1 as f32);
+    let factor = (sheet.0 / 3. / w).min(sheet.1 / 2. / h);
+    let width = (w * factor).round().max(1.) as u32;
+    let height = (h * factor).round().max(1.) as u32;
+    let axis = |page: f32, pos: f32, size: u32| {
+        ((pos - size as f32 / 2.).round() as u32).min((page as u32).saturating_sub(size))
+    };
+    let (x, y) = (
+        axis(sheet.0, center.0, width),
+        axis(sheet.1, center.1, height),
+    );
+    let nl = if source.contains("\r\n") {
+        "\r\n"
+    } else if source.contains('\r') {
+        "\r"
+    } else {
+        "\n"
+    };
+    format!(
+        r#"{nl}{nl}\place(x={x}, y={y}, width={width}, height={height}, wrap=false){{\image("{name}")}}{nl}{nl}"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fuzukue_v3::wire::{self, Endpoint};
+    use std::{fs, net::TcpListener};
+
+    #[test]
+    fn copy_uses_confirmed_name_and_paper_points() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("図.png");
+        image::RgbImage::new(20, 10).save(&path)?;
+        let expected = fs::read(&path)?;
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let mut remote = Endpoint::new(server.local_addr()?, None)?.connection();
+        let thread = std::thread::spawn(move || -> Result<()> {
+            let mut io: wire::Pipe = Box::new(server.accept()?.0);
+            let Request::Import { file, name, bytes } = wire::read(&mut io)? else {
+                bail!("expected import")
+            };
+            assert_eq!(file, "main.yu");
+            assert_eq!(name, "図.png");
+            assert_eq!(STANDARD.decode(bytes)?, expected);
+            wire::write(
+                &mut io,
+                &Reply::Imported {
+                    name: "図-2.png".into(),
+                },
+            )
+        });
+        let text = upload(
+            &mut remote,
+            "main.yu",
+            path,
+            (720., 405.),
+            (300., 120.),
+            "a\r\nb",
+        )?;
+        thread.join().unwrap()?;
+        assert_eq!(text,"\r\n\r\n\\place(x=180, y=60, width=240, height=120, wrap=false){\\image(\"図-2.png\")}\r\n\r\n");
+        assert_eq!(
+            command("x.png", (1200, 600), (720., 405.), (720., 405.), ""),
+            "\n\n\\place(x=480, y=285, width=240, height=120, wrap=false){\\image(\"x.png\")}\n\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_before_upload() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a (1).JPG");
+        image::RgbImage::new(10, 20).save(&path)?;
+        let photo = local_picture(&path)?;
+        assert_eq!(photo.name, "image.JPG");
+        assert_eq!(photo.dimensions, (10, 20));
+        let wrong = dir.path().join("bad.png");
+        fs::copy(&path, &wrong)?;
+        assert!(local_picture(&wrong).is_err());
+        fs::write(&wrong, b"\x89PNG\r\n\x1a\n")?;
+        assert!(local_picture(&wrong).is_err());
+        File::create(&wrong)?.set_len(MAX_YUMARK_IMAGE_BYTES as u64 + 1)?;
+        assert!(local_picture(&wrong).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("alias.jpg");
+            std::os::unix::fs::symlink(path, &link)?;
+            assert!(local_picture(&link).is_err());
+        }
+        Ok(())
+    }
+}

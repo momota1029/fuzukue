@@ -1,0 +1,331 @@
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use fuzukue_v3::{stamp, Files, Known, Phase, Reply, Snapshot, Turn};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+const MAX_TEXT: usize = 1024 * 1024;
+const MAX_IMAGE: usize = 4 * 1024 * 1024;
+const MAX_INPUTS: usize = 4 * 1024 * 1024;
+const MAX_CHAT: usize = 2 * 1024 * 1024;
+
+#[derive(Default, Serialize, Deserialize, Clone)]
+pub struct Document {
+    pub apps: HashMap<String, Vec<String>>,
+    pub turns: Vec<Turn>,
+}
+impl Document {
+    pub fn active(&self) -> bool {
+        self.turns.last().is_some_and(|t| t.phase.active())
+    }
+    pub fn trim(&mut self) -> Result<()> {
+        while self.turns.len() > 1
+            && (self.turns.len() > 100 || serde_json::to_vec(&self.turns)?.len() > MAX_CHAT)
+        {
+            self.turns.remove(0);
+        }
+        Ok(())
+    }
+}
+pub struct Store {
+    root: PathBuf,
+    home: PathBuf,
+    cache: HashMap<String, Document>,
+    _lock: File,
+}
+fn legal(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    !stem.is_empty()
+        && name.len() <= 180
+        && name == name.trim()
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        && !matches!(stem.trim(), "CON" | "PRN" | "AUX" | "NUL")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.trim()
+                .strip_prefix(prefix)
+                .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        })
+}
+fn picture(name: &str) -> bool {
+    legal(name)
+        && matches!(
+            name.rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "png" | "jpeg" | "jpg"
+        )
+}
+fn manuscript(name: &str) -> Result<()> {
+    ensure!(
+        legal(name) && name.ends_with(".yu"),
+        "原稿名には同じフォルダの .yu を指定してください"
+    );
+    Ok(())
+}
+fn regular(path: &Path, limit: usize) -> Result<()> {
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= limit as u64,
+        "ファイル形式またはサイズを確認してください"
+    );
+    Ok(())
+}
+fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+    let mut file = NamedTempFile::new_in(path.parent().context("missing parent")?)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    stage(path, bytes)?.persist(path)?;
+    Ok(())
+}
+pub fn key(value: &impl Serialize) -> Result<String> {
+    Ok(stamp(serde_json::to_vec(value)?))
+}
+impl Store {
+    pub fn open(root: &Path, home: &Path) -> Result<Self> {
+        fs::create_dir_all(home)?;
+        let root = root.canonicalize()?;
+        let home = home.canonicalize()?;
+        ensure!(
+            root.is_dir() && root != home,
+            "原稿と履歴には別のフォルダを指定してください"
+        );
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.join("server.lock"))?;
+        lock.try_lock()
+            .context("この保存先を使用中のサーバーがあります")?;
+        let binding = home.join("root");
+        let id = root.to_string_lossy();
+        if binding.try_exists()? {
+            ensure!(
+                fs::read_to_string(binding)? == id,
+                "保存先は別の原稿フォルダで使用中です"
+            )
+        } else {
+            replace(&binding, id.as_bytes())?
+        }
+        Ok(Self {
+            root,
+            home,
+            cache: HashMap::new(),
+            _lock: lock,
+        })
+    }
+    pub fn files(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let e = entry?;
+            if e.file_type()?.is_file() {
+                if let Some(name) = e.file_name().to_str().filter(|n| manuscript(n).is_ok()) {
+                    out.push(name.to_owned());
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+    pub fn source(&self, file: &str) -> Result<String> {
+        manuscript(file)?;
+        let path = self.root.join(file);
+        regular(&path, MAX_TEXT)?;
+        let text = fs::read_to_string(&path)?;
+        // Windows resolves case-insensitively. Require the real leaf name for state keys.
+        #[cfg(windows)]
+        ensure!(
+            path.canonicalize()?.file_name() == path.file_name(),
+            "原稿名の大文字と小文字を確認してください"
+        );
+        Ok(text)
+    }
+    fn inputs(&self, file: &str) -> Result<Files> {
+        let mut out = Files::new();
+        let mut total = 0;
+        for entry in fs::read_dir(&self.root)? {
+            let e = entry?;
+            let Some(name) = e.file_name().into_string().ok() else {
+                continue;
+            };
+            if file == name
+                || !legal(&name)
+                || !matches!(
+                    name.rsplit('.').next(),
+                    Some("yu" | "bib" | "toml" | "txt" | "csv")
+                )
+                || !e.file_type()?.is_file()
+            {
+                continue;
+            }
+            total += e.metadata()?.len();
+            ensure!(
+                total <= MAX_INPUTS as u64 && out.len() < 256,
+                "組版用ファイルが多すぎます"
+            );
+            out.insert(name, fs::read_to_string(e.path())?);
+        }
+        Ok(out)
+    }
+    pub fn layout(&self, file: &str, base: &str) -> Result<(String, Files)> {
+        let source = self.source(file)?;
+        ensure!(base == stamp(&source), "原稿が更新されました");
+        Ok((source, self.inputs(file)?))
+    }
+    fn path(&self, file: &str) -> PathBuf {
+        self.home.join(format!("{}.json", stamp(file)))
+    }
+    pub fn doc(&mut self, file: &str) -> Result<Document> {
+        if let Some(c) = self.cache.get(file) {
+            return Ok(c.clone());
+        }
+        let path = self.path(file);
+        let mut doc: Document = if path.try_exists()? {
+            serde_json::from_slice(&fs::read(path)?)?
+        } else {
+            Document::default()
+        };
+        if doc.active() {
+            let t = doc.turns.last_mut().unwrap();
+            t.phase = Phase::Failed;
+            t.reply = "サーバーの終了で処理が中断されました。原稿を確認してください。".into();
+            self.commit(file, doc.clone())?;
+        }
+        Ok(doc)
+    }
+    pub fn commit(&mut self, file: &str, mut doc: Document) -> Result<()> {
+        doc.trim()?;
+        replace(&self.path(file), &serde_json::to_vec(&doc)?)?;
+        self.cache.insert(file.to_owned(), doc);
+        Ok(())
+    }
+    pub fn sync(&mut self, file: &str, k: Known, app_id: &str) -> Result<Reply> {
+        let text = self.source(file)?;
+        let inputs = self.inputs(file)?;
+        let doc = self.doc(file)?;
+        let app = doc.apps.get(app_id).cloned().unwrap_or_default();
+        let known = Known {
+            source: stamp(&text),
+            app: key(&app)?,
+            chat: key(&doc.turns)?,
+            inputs: key(&inputs)?,
+        };
+        Ok(Reply::Snapshot(Box::new(Snapshot {
+            source: (known.source != k.source).then_some(text),
+            inputs: (known.inputs != k.inputs).then_some(inputs),
+            chat: (known.chat != k.chat).then_some(doc.turns),
+            app: (known.app != k.app).then_some(app),
+            known,
+        })))
+    }
+    pub fn state(
+        &mut self,
+        file: &str,
+        base: &str,
+        state: Vec<String>,
+        app_id: String,
+    ) -> Result<Reply> {
+        ensure!(
+            state.len() <= 256 && state.iter().map(String::len).sum::<usize>() <= MAX_TEXT,
+            "ノートの容量を超えました"
+        );
+        self.source(file)?;
+        let mut doc = self.doc(file)?;
+        ensure!(
+            app_id.len() <= 128 && (doc.apps.contains_key(&app_id) || doc.apps.len() < 64),
+            "アプリが多すぎます"
+        );
+        if key(doc.apps.entry(app_id.clone()).or_default())? != base {
+            return Ok(Reply::Conflict);
+        }
+        let revision = key(&state)?;
+        doc.apps.insert(app_id, state);
+        self.commit(file, doc)?;
+        Ok(Reply::Saved { revision })
+    }
+    pub fn save(&self, file: &str, base: Option<&str>, source: &str) -> Result<Reply> {
+        manuscript(file)?;
+        ensure!(source.len() <= MAX_TEXT, "原稿は 1 MiB までです");
+        let path = self.root.join(file);
+        let staged = stage(&path, source.as_bytes())?;
+        if let Some(base) = base {
+            if stamp(self.source(file)?) != base {
+                return Ok(Reply::Conflict);
+            }
+            staged
+                .as_file()
+                .set_permissions(fs::metadata(&path)?.permissions())?;
+            staged.persist(path)?;
+        } else {
+            staged.persist_noclobber(path)?;
+        }
+        Ok(Reply::Saved {
+            revision: stamp(source),
+        })
+    }
+    pub fn proposal(&self, file: &str, id: &str) -> PathBuf {
+        self.home
+            .join(format!("{}-{}.proposal", stamp(file), stamp(id)))
+    }
+    pub fn keep(&self, file: &str, id: &str, edit: &str) -> Result<()> {
+        replace(&self.proposal(file, id), edit.as_bytes())
+    }
+    pub fn import(&self, file: &str, name: &str, data: &str) -> Result<Reply> {
+        self.source(file)?;
+        ensure!(
+            picture(name) && data.len() <= MAX_IMAGE * 2,
+            "PNG または JPEG を選択してください"
+        );
+        let bytes = STANDARD.decode(data)?;
+        ensure!(bytes.len() <= MAX_IMAGE, "画像は 4 MiB までです");
+        let (stem, ext) = name.rsplit_once('.').unwrap();
+        ensure!(
+            if ext.eq_ignore_ascii_case("png") {
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            } else {
+                bytes.starts_with(&[0xff, 0xd8, 0xff])
+            },
+            "画像の形式と拡張子が異なります"
+        );
+        let mut temp = stage(&self.root.join(name), &bytes)?;
+        for n in 1..=999 {
+            let name = if n == 1 {
+                name.to_owned()
+            } else {
+                format!("{stem}-{n}.{ext}")
+            };
+            ensure!(picture(&name), "画像名が長すぎます");
+            match temp.persist_noclobber(self.root.join(&name)) {
+                Ok(_) => return Ok(Reply::Imported { name }),
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        bail!("同名画像が多すぎます")
+    }
+    pub fn image(&self, file: &str, name: &str) -> Result<Reply> {
+        self.source(file)?;
+        ensure!(picture(name), "不正な画像名");
+        let path = self.root.join(name);
+        regular(&path, MAX_IMAGE)?;
+        Ok(Reply::Image {
+            bytes: STANDARD.encode(fs::read(path)?),
+        })
+    }
+}

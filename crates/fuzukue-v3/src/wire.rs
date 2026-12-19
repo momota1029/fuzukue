@@ -1,0 +1,176 @@
+//! A persistent connection carries one ordered stream of bounded frames.
+//! The sender never retries a mutation on an ambiguous disconnect.
+use crate::{Reply, Request};
+use anyhow::{bail, ensure, Result};
+use rustls::{
+    client::ClientConnection,
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    server::{ServerConnection, WebPkiClientVerifier},
+    ClientConfig, RootCertStore, ServerConfig, StreamOwned,
+};
+use serde::{de::DeserializeOwned, Serialize};
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+const LIMIT: usize = 32 * 1024 * 1024;
+const ID: &str = "fuzukue.local";
+pub trait Channel: Read + Write + Send {}
+impl<T: Read + Write + Send> Channel for T {}
+pub type Pipe = Box<dyn Channel>;
+
+pub fn read<T: DeserializeOwned>(io: &mut Pipe) -> Result<T> {
+    let mut length = [0; 4];
+    io.read_exact(&mut length)?;
+    let n = u32::from_be_bytes(length) as usize;
+    ensure!((1..=LIMIT).contains(&n), "frame size out of range");
+    let mut data = vec![0; n];
+    io.read_exact(&mut data)?;
+    Ok(serde_json::from_slice(&data)?)
+}
+pub fn write(io: &mut Pipe, msg: &impl Serialize) -> Result<()> {
+    let data = serde_json::to_vec(msg)?;
+    ensure!(data.len() <= LIMIT, "frame too large");
+    io.write_all(&(data.len() as u32).to_be_bytes())?;
+    io.write_all(&data)?;
+    io.flush()?;
+    Ok(())
+}
+
+fn identity(
+    dir: &Path,
+) -> Result<(
+    RootCertStore,
+    Vec<CertificateDer<'static>>,
+    PrivateKeyDer<'static>,
+)> {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_file(dir.join("ca.pem"))?)?;
+    Ok((
+        roots,
+        vec![CertificateDer::from_pem_file(dir.join("cert.pem"))?],
+        PrivateKeyDer::from_pem_file(dir.join("key.pem"))?,
+    ))
+}
+fn setup(t: &TcpStream) -> Result<()> {
+    t.set_nodelay(true)?;
+    t.set_read_timeout(Some(Duration::from_secs(45)))?;
+    t.set_write_timeout(Some(Duration::from_secs(15)))?;
+    Ok(())
+}
+#[derive(Clone)]
+pub struct Listener(Option<Arc<ServerConfig>>);
+impl Listener {
+    pub fn new(addr: SocketAddr, dir: Option<&Path>) -> Result<Self> {
+        if let Some(dir) = dir {
+            let (roots, cert, key) = identity(dir)?;
+            let verifier = WebPkiClientVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::new(rustls::crypto::ring::default_provider()),
+            )
+            .build()?;
+            let cfg = ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(cert, key)?;
+            return Ok(Self(Some(Arc::new(cfg))));
+        }
+        ensure!(addr.ip().is_loopback(), "use --tls DIR for remote clients");
+        Ok(Self(None))
+    }
+    pub fn accept(&self, t: TcpStream) -> Result<Pipe> {
+        setup(&t)?;
+        Ok(match &self.0 {
+            Some(cfg) => Box::new(StreamOwned::new(ServerConnection::new(cfg.clone())?, t)),
+            None => Box::new(t),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Endpoint {
+    addr: SocketAddr,
+    tls: Option<Arc<ClientConfig>>,
+}
+impl Endpoint {
+    pub fn new(addr: SocketAddr, dir: Option<&Path>) -> Result<Self> {
+        let tls = if let Some(dir) = dir {
+            let (roots, cert, key) = identity(dir)?;
+            Some(Arc::new(
+                ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_client_auth_cert(cert, key)?,
+            ))
+        } else {
+            ensure!(addr.ip().is_loopback(), "use --tls DIR for remote servers");
+            None
+        };
+        Ok(Self { addr, tls })
+    }
+    pub fn connection(&self) -> Remote {
+        Remote {
+            endpoint: self.clone(),
+            pipe: None,
+        }
+    }
+    fn connect(&self) -> Result<Pipe> {
+        let t = TcpStream::connect_timeout(&self.addr, Duration::from_secs(4))?;
+        setup(&t)?;
+        Ok(match &self.tls {
+            Some(cfg) => Box::new(StreamOwned::new(
+                ClientConnection::new(cfg.clone(), ID.try_into()?)?,
+                t,
+            )),
+            None => Box::new(t),
+        })
+    }
+}
+pub struct Remote {
+    endpoint: Endpoint,
+    pipe: Option<Pipe>,
+}
+impl Remote {
+    pub fn call(&mut self, req: Request) -> Result<Reply> {
+        let retry = self.pipe.is_some()
+            && matches!(
+                req,
+                Request::Sync { .. }
+                    | Request::View { .. }
+                    | Request::Image { .. }
+                    | Request::Proposal { .. }
+                    | Request::List
+                    | Request::MemorySpace
+                    | Request::MemoryIds
+                    | Request::MemoryExport { .. }
+            );
+        let operation = |p: &mut Pipe| -> Result<Reply> {
+            write(p, &req)?;
+            read(p)
+        };
+        let mut p = match self.pipe.take() {
+            Some(p) => p,
+            None => self.endpoint.connect()?,
+        };
+        let reply = match operation(&mut p) {
+            Err(e) if retry && e.downcast_ref::<std::io::Error>().is_some() => {
+                p = self.endpoint.connect()?;
+                operation(&mut p)?
+            }
+            other => other?,
+        };
+        self.pipe = Some(p);
+        if let Reply::Error { message } = reply {
+            bail!("{message}")
+        }
+        Ok(reply)
+    }
+}

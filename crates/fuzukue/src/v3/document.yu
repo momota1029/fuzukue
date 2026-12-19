@@ -1,0 +1,12 @@
+use std::mark::format::*
+use std::mark::article::*
+use std::mark::jlreq::*
+
+write_japanese(running="新しい原稿", manuscript::get())
+
+...
+
+\title: 新しい原稿
+
+# はじめに
+ここから書き始めよう。

@@ -885,6 +885,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuzukue-v3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "fuzukue-v3-chat"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fuzukue-v3-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "fuzukue-v3",
+ "fuzukue-v3-chat",
+ "rand",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "fuzukue-view"
 version = "0.1.0"
 dependencies = [

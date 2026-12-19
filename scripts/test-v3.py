@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Exercise a local v3 server, two independent clients and a real Yumark canvas.
+
+Run with FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS set:
+    python3 scripts/test-v3.py /path/to/fuzukue-v3-server
+
+Only the offline demo chat is used. The documents and server state are temporary.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Timer
+
+APP = "旧 アプリ"
+FILE = "原稿.yu"
+MEMO = ["句読点の確認\n図の番号", "1"]
+PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAAFElEQVQY02P8z0AaYCJR/agGogAA"
+    "k1ABD9jine4AAAAASUVORK5CYII="
+)
+SLIDE = r"""use std::mark::format::*
+use std::mark::slides::*
+
+write_presentation manuscript::get()
+
+...
+
+\slide[見本]{
+\place(x=42, y=55, width=240, height=180, wrap=false){\image("図.png")}
+
+旧 表示
+}
+"""
+
+
+@contextmanager
+def server(executable, root, home):
+    cmd = [
+        executable,
+        "--root",
+        root,
+        "--home",
+        home,
+        "--listen",
+        "127.0.0.1:0",
+        "--demo",
+    ]
+    with subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
+    ) as process:
+        timer = Timer(15, process.kill)
+        timer.start()
+        try:
+            line = process.stdout.readline().decode().strip()
+            timer.cancel()
+            assert line.startswith("LISTEN 127.0.0.1:"), line
+            yield "127.0.0.1", int(line.rsplit(":", 1)[1])
+        finally:
+            timer.cancel()
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+@contextmanager
+def client(address):
+    with (
+        socket.create_connection(address, timeout=45) as sock,
+        sock.makefile("rb") as stream,
+    ):
+
+        def call(op, expect, *, file=FILE, **args):
+            request = {"op": op, **args}
+            if op != "list":
+                request["file"] = file
+            data = json.dumps(request, ensure_ascii=False).encode()
+            sock.sendall(len(data).to_bytes(4, "big") + data)
+            length = int.from_bytes(stream.read(4), "big")
+            assert 0 < length <= 32 << 20, (op, length)
+            reply = json.loads(stream.read(length))
+            assert reply["result"] == expect, (op, expect, str(reply)[:300])
+            if expect == "error":
+                assert reply["message"], op
+            return reply
+
+        yield call
+
+
+def check_files(root, a, b):
+    assert a("list", "files") == {"result": "files", "files": [], "demo": True}
+    for name in (
+        "../other.yu",
+        "a/b.yu",
+        r"a\b.yu",
+        ".hidden.yu",
+        "NUL.yu",
+        "book.txt",
+    ):
+        a("create", "error", file=name, source="invalid")
+    assert not (root.parent / "other.yu").exists()
+    created = a("create", "saved", source=SLIDE)["revision"]
+    b("create", "error", source="duplicate")
+    assert b("list", "files")["files"] == [FILE]
+    first = b("sync", "snapshot")
+    assert first["known"]["source"] == created
+    assert first["source"] == SLIDE and first["app"] == first["chat"] == []
+    assert first["inputs"] == {}
+    known = first["known"]
+    unchanged = b("sync", "snapshot", known=known)
+    assert unchanged["known"] == known
+    assert all(unchanged[field] is None for field in known)
+
+    # Source and notebook have independent compare-and-swap tokens.
+    text = SLIDE.replace("旧 表示", "旧 原稿")
+    saved = a("save", "saved", base=created, source=text)["revision"]
+    notes = b("state", "saved", base=known["app"], state=MEMO)["revision"]
+    b("save", "conflict", base=created, source="stale")
+    a("state", "conflict", base=known["app"], state=["stale"])
+    a("save", "error", base=saved, source="x" * (1024 * 1024 + 1))
+    b("state", "error", base=notes, state=[""] * 257)
+    changed = a("sync", "snapshot", known=known)
+    assert changed["source"] == text and changed["app"] == MEMO
+    assert changed["known"] == {**known, "source": saved, "app": notes}
+    assert changed["chat"] is None and changed["inputs"] is None
+    assert (root / FILE).read_bytes() == text.encode()
+    (root / "補足.txt").write_text("補足", encoding="utf-8")
+    inputs = b("sync", "snapshot", known=changed["known"])
+    assert inputs["inputs"] == {"補足.txt": "補足"}
+    assert inputs["source"] is inputs["chat"] is inputs["app"] is None
+    return saved, text
+
+
+def check_images(a, b):
+    for name, data in (("../図.png", PNG), ("図.jpg", PNG), ("図.png", "%%%")):
+        a("import", "error", name=name, bytes=data)
+    for name in ("図.png", "図-2.png"):
+        assert a("import", "imported", name="図.png", bytes=PNG)["name"] == name
+        assert b("image", "image", name=name)["bytes"] == PNG
+    a("image", "error", name=FILE)
+    b("image", "error", name="missing.png")
+
+
+def until_complete(client, turn_id):
+    deadline = time.monotonic() + 20
+    while True:
+        snapshot = client("sync", "snapshot")
+        turn = snapshot["chat"][-1]
+        assert turn["id"] == turn_id, turn
+        if turn["phase"] not in ("planning", "running", "synthesizing"):
+            return snapshot
+        assert time.monotonic() < deadline, turn
+        time.sleep(0.05)
+
+
+def check_chat(a, b, base, text):
+    message = "「旧」を「新」に置換"
+    a("ask", "accepted", app=APP, message=message, id="replace-1")
+    snapshot = until_complete(b, "replace-1")
+    [turn] = snapshot["chat"]
+    assert (
+        turn["phase"] == "proposed"
+        and turn["base"] == hashlib.sha256(APP.encode()).hexdigest()
+    ), turn
+    assert turn["message"] == message and turn["reply"]
+    assert len(turn["tasks"]) == 2
+    assert all(t["started"] and t["report"] for t in turn["tasks"])
+    assert snapshot["source"] == text
+    assert b("proposal", "proposal", id="replace-1")["source"] == "新 アプリ"
+    assert snapshot["app"] == MEMO
+    # An acknowledged ID survives an uncertain delivery, even after the edit.
+    b("ask", "accepted", app=APP, message=message, id="replace-1")
+    b("ask", "error", app=APP, message="別の依頼", id="replace-1")
+    assert a("sync", "snapshot") == snapshot
+    # A second, read-only turn retains the first turn and the document.
+    b("ask", "accepted", message="文字数は？", id="count-2")
+    latest = until_complete(a, "count-2")
+    first, second = latest["chat"]
+    assert first == turn and second["phase"] == "done" and second["reply"]
+    assert latest["source"] == snapshot["source"] and latest["app"] == MEMO
+    b("save", "saved", base=base, source=text.replace("旧", "新"))
+    return a("sync", "snapshot")
+
+
+def read_page(client, base, expected, *, previous=None, patch=False):
+    page = client("view", "view", base=base, page=0, previous=previous)
+    assert page["page"] == 0 and page["count"] == 1
+    assert json.loads(page["info"])["slides"][0]["title"] == "見本"
+    frame = page["frame"]
+    assert frame["patch"] is patch
+    [runs] = frame["selection"]
+    assert expected in "".join(item[-1] for item in runs)
+    return page["revision"], json.loads(frame["view"]), frame["paths"]
+
+
+def splice(old, delta):
+    start, end = delta["start"], delta["end"]
+    assert 0 <= start <= end <= len(old)
+    return old[:start] + delta["items"] + old[end:]
+
+
+def export(client, file, known, fmt, expect="export"):
+    reply = client(
+        "export",
+        expect,
+        file=file,
+        base=known["source"],
+        inputs=known["inputs"],
+        format=fmt,
+    )
+    if expect == "error":
+        return reply["message"]
+    data = base64.b64decode(reply["bytes"], validate=True)
+    assert 0 < len(data) <= 20 << 20
+    if fmt == "tex":
+        return data.decode()
+    assert data.startswith(b"%PDF-") and data.rstrip().endswith(b"%%EOF")
+    return data
+
+
+def check_exports(root, client):
+    # Export a book directly on a fresh revision, without first viewing a page.
+    file = "main.yu"
+    paper = r"""use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::article::*
+
+write_article manuscript::get()
+
+...
+
+\title: Survey
+
+\embed mod chapter
+"""
+    chapter = "emit manuscript::get()\n\n...\n\n測点 $x_1^2+1$ の記録。Spring tides.\n"
+    client("create", "saved", file=file, source=paper)
+    client("create", "saved", file="chapter.yu", source=chapter)
+    known = client("sync", "snapshot", file=file)["known"]
+    before = {path.name for path in root.iterdir()}
+    export(client, file, known, "html", "error")
+    pdf = export(client, file, known, "pdf")
+    tex = export(client, file, known, "tex")
+    assert r"\title{Survey}" in tex and "測点" in tex and "Spring tides" in tex
+    assert "x_{1}^{2}" in tex and r"\end{document}" in tex
+    if shutil.which("pdftotext"):
+        text = subprocess.check_output(
+            ["pdftotext", "-enc", "UTF-8", "-", "-"], input=pdf
+        )
+        assert "Springtides" in "".join(text.decode().split())
+
+    # A new chapter invalidates both formats even with an identical root text.
+    (root / "chapter.yu").write_text(
+        chapter.replace("Spring", "Neap"), encoding="utf-8"
+    )
+    for fmt in ("pdf", "tex"):
+        export(client, file, known, fmt, "error")
+    updated = client("sync", "snapshot", file=file)["known"]
+    assert updated["source"] == known["source"] and updated["inputs"] != known["inputs"]
+    assert "Neap tides" in export(client, file, updated, "tex")
+    assert export(client, file, updated, "pdf") != pdf
+
+    # A failed build must not return the last successful book.
+    broken = client("save", "saved", file=file, base=known["source"], source="my =")[
+        "revision"
+    ]
+    export(client, file, updated, "tex", "error")
+    for fmt in ("pdf", "tex"):
+        export(client, file, {**updated, "source": broken}, fmt, "error")
+    repaired = client(
+        "save", "saved", file=file, base=broken, source=paper.replace("Survey", "Coast")
+    )
+    updated["source"] = repaired["revision"]
+    export(client, file, updated, "pdf")
+    assert r"\title{Coast}" in export(client, file, updated, "tex")
+    assert before == {path.name for path in root.iterdir()}
+
+
+def check_session(address, root):
+    with client(address) as a, client(address) as b:
+        base, text = check_files(root, a, b)
+        check_images(a, b)
+        rev, full, paths = read_page(a, base, "旧")
+        assert paths and [-4, 42, 55, 240, 180, "図.png"] in full["pages"][0]
+        known = a("sync", "snapshot")["known"]
+        assert "画像" in export(a, FILE, known, "pdf", "error")
+        slides = export(a, FILE, known, "tex")
+        assert "{beamer}" in slides and "{図.png}" in slides and "旧 原稿" in slides
+        # Export (including a rejected one) must preserve the canvas patch base.
+        latest = check_chat(a, b, base, text)
+        current = latest["known"]["source"]
+        assert current != base
+        b("view", "error", base=base, page=0)
+        new_rev, delta, extra = read_page(a, current, "新", previous=rev, patch=True)
+        assert new_rev > rev
+        # A new transport has no baseline. Its complete page must agree with
+        # the previous connection's patch, including the source map.
+        with client(address) as fresh:
+            _, view, all_paths = read_page(fresh, current, "新", previous=new_rev)
+        assert view["first"] == delta["first"] == 0
+        assert view["pages"][0] == splice(full["pages"][0], delta["pages"][0])
+        assert view["map"]["entries"] == splice(
+            full["map"]["entries"], delta["entries"]
+        )
+        assert 0 < len(extra) < len(all_paths)
+        assert dict(extra).keys().isdisjoint(dict(paths))
+        cached = {**dict(paths), **dict(extra)}
+        assert all(cached[key] == glyph for key, glyph in all_paths)
+        return latest
+
+
+def check_restart(client, latest):
+    first = latest["chat"][0]
+    client("ask", "accepted", app=APP, message=first["message"], id=first["id"])
+    assert client("sync", "snapshot") == latest
+    assert client("image", "image", name="図.png")["bytes"] == PNG
+
+    # Identical manuscripts still own distinct notebooks and chat histories.
+    copy = "複製.yu"
+    client("create", "saved", file=copy, source=latest["source"])
+    blank = client("sync", "snapshot", file=copy)
+    assert blank["app"] == blank["chat"] == []
+    client("state", "saved", file=copy, base=blank["known"]["app"], state=["別紙", "0"])
+    document = client("sync", "snapshot")
+    assert document["app"] == MEMO and document["chat"] == latest["chat"]
+    assert document["inputs"][copy] == document["source"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path)
+    args = parser.parse_args()
+    for variable in ("FUZUKUE_YUMARK_CANVAS", "YUMARK_FONTS"):
+        if not os.environ.get(variable):
+            parser.error(f"set {variable}")
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp) / "documents"
+        home = Path(temp) / "home"
+        root.mkdir()
+        with server(args.server, root, home) as address:
+            latest = check_session(address, root)
+        with server(args.server, root, home) as address, client(address) as after:
+            check_restart(after, latest)
+            check_exports(root, after)
+            assert (root / FILE).read_bytes() == latest["source"].encode()
+    print(
+        "v3 server: two clients, CAS, imports, canvas patches, PDF/TeX, demo chat and restart passed"
+    )
+
+
+if __name__ == "__main__":
+    main()

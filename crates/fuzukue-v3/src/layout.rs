@@ -1,0 +1,268 @@
+use crate::{Files, View};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Read, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
+
+// Leave room for base64 and the JSON envelope in one 32 MiB wire frame.
+const MAX_EXPORT: usize = 20 * 1024 * 1024;
+const MAX_LINE: u64 = 32 * 1024 * 1024;
+
+fn read_reply(reader: &mut impl BufRead, pdf: bool) -> Result<(Value, Vec<u8>)> {
+    let mut line = Vec::new();
+    reader.take(MAX_LINE).read_until(b'\n', &mut line)?;
+    ensure!(line.ends_with(b"\n"), "host reply missing or too large");
+    let reply: Value = serde_json::from_slice(&line)?;
+    let mut payload = Vec::new();
+    // Only a successful PDF request switches from JSONL to an exact-length
+    // binary payload. Preserve any buffered bytes for the next request.
+    if pdf && reply.get("error").is_none() {
+        let count = reply["bytes"].as_u64().context("missing PDF size")?;
+        ensure!(
+            (1..=MAX_EXPORT as u64).contains(&count),
+            "PDF のサイズが範囲外です（上限 20 MiB）"
+        );
+        payload.resize(count as usize, 0);
+        reader.read_exact(&mut payload)?;
+        ensure!(payload.starts_with(b"%PDF-"), "invalid PDF reply");
+    }
+    Ok((reply, payload))
+}
+
+/// One owner per stdio session. Never inherit the transport's input or stdout.
+pub struct Host {
+    child: Child,
+    commands: mpsc::SyncSender<(Vec<u8>, bool)>,
+    replies: mpsc::Receiver<Result<(Value, Vec<u8>)>>,
+}
+impl Host {
+    pub fn launch(var: &str, args: &[&str]) -> Result<Self> {
+        let exe = std::env::var_os(var).with_context(|| format!("{var} が未設定"))?;
+        let mut cmd = Command::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("{var} の起動に失敗"))?;
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut writer = child.stdin.take().unwrap();
+        let (commands, rx) = mpsc::sync_channel::<(Vec<u8>, bool)>(1);
+        let (tx, replies) = mpsc::sync_channel(1);
+        // A single deadline covers writing the request, reading its header
+        // and reading the entire payload. A protocol failure ends the session.
+        std::thread::spawn(move || {
+            while let Ok((bytes, pdf)) = rx.recv() {
+                let reply = (|| {
+                    writer.write_all(&bytes)?;
+                    writer.flush()?;
+                    read_reply(&mut reader, pdf)
+                })();
+                let failed = reply.is_err();
+                if tx.send(reply).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            commands,
+            replies,
+        })
+    }
+    fn exchange(&mut self, req: Value, pdf: bool) -> Result<(Value, Vec<u8>)> {
+        let mut bytes = serde_json::to_vec(&req)?;
+        bytes.push(b'\n');
+        self.commands
+            .send((bytes, pdf))
+            .map_err(|_| anyhow::anyhow!("host is closed"))?;
+        self.replies
+            .recv_timeout(Duration::from_secs(30))
+            .context("host did not respond")?
+    }
+    pub fn request(&mut self, req: Value) -> Result<Value> {
+        Ok(self.exchange(req, false)?.0)
+    }
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Session {
+    host: Host,
+    entry: String,
+    sent: Files,
+    info: Option<String>,
+    revision: u64,
+    delivered: Option<u64>,
+}
+#[derive(Default)]
+pub struct Composer(Option<Session>);
+fn normalize(text: &str) -> String {
+    text.trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+impl Composer {
+    fn prepare(&mut self, file: &str, source: &str, inputs: &Files) -> Result<Session> {
+        if self.0.as_ref().is_none_or(|s| s.entry != file) {
+            let fonts = std::env::var("YUMARK_FONTS").context("YUMARK_FONTS が未設定")?;
+            self.0 = Some(Session {
+                host: Host::launch("FUZUKUE_YUMARK_CANVAS", &[file, &fonts, ""])?,
+                entry: file.to_owned(),
+                sent: Files::new(),
+                info: None,
+                revision: 0,
+                delivered: None,
+            });
+        }
+        let mut s = self.0.take().unwrap();
+        let mut next = inputs
+            .iter()
+            .map(|(k, v)| (k.clone(), normalize(v)))
+            .collect::<Files>();
+        next.insert(file.into(), normalize(source));
+        if s.info.is_none() || next != s.sent {
+            let mut changes = BTreeMap::new();
+            for (key, text) in &next {
+                if s.sent.get(key) != Some(text) {
+                    changes.insert(key, Some(text));
+                }
+            }
+            for key in s.sent.keys() {
+                if !next.contains_key(key) {
+                    changes.insert(key, None);
+                }
+            }
+            s.revision += 1;
+            let reply = s.host.request(
+                json!({"op":"build","revision":s.revision,"changes":changes,"english":false}),
+            )?;
+            s.sent = next;
+            s.info = reply["info"].as_str().map(str::to_owned);
+            if let Some(e) = reply.get("error") {
+                self.0 = Some(s);
+                bail!("{e}")
+            }
+        }
+        ensure!(s.info.is_some(), "missing frame info");
+        Ok(s)
+    }
+
+    /// Export the canonical book without requesting a frame or changing
+    /// the canvas patch baseline. A failed build never exports the old book.
+    pub fn export(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        format: &str,
+    ) -> Result<Vec<u8>> {
+        let op = match format {
+            "pdf" => "pdf",
+            "tex" => "latex",
+            _ => bail!("書き出せる形式は pdf と tex です"),
+        };
+        let mut s = self.prepare(file, source, inputs)?;
+        let (mut reply, bytes) = s
+            .host
+            .exchange(json!({"op":op,"revision":s.revision}), op == "pdf")?;
+        self.0 = Some(s);
+        if let Some(error) = reply.get("error") {
+            if op == "pdf"
+                && error
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("slide image "))
+            {
+                bail!("画像を含むスライドの PDF は yulang コマンドで書き出してください。");
+            }
+            if let Some(message) = error.as_str() {
+                bail!("{message}")
+            }
+            bail!("{error}")
+        }
+        if op == "pdf" {
+            return Ok(bytes);
+        }
+        let Some(Value::String(text)) = reply.get_mut("latex").map(Value::take) else {
+            bail!("missing LaTeX source")
+        };
+        ensure!(
+            (1..=MAX_EXPORT).contains(&text.len()),
+            "TeX のサイズが範囲外です（上限 20 MiB）"
+        );
+        Ok(text.into_bytes())
+    }
+
+    pub fn view(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        page: usize,
+        previous: Option<u64>,
+    ) -> Result<View> {
+        let mut s = self.prepare(file, source, inputs)?;
+        let info = s.info.clone().context("missing frame info")?;
+        let count = serde_json::from_str::<Value>(&info)?["count"]
+            .as_u64()
+            .context("missing page count")? as usize;
+        ensure!(count > 0, "空の紙面");
+        let page = page.min(count - 1);
+        let revision = s.revision;
+        let reset = previous.is_none() || previous != s.delivered;
+        let frame=s.host.request(json!({"op":"view","revision":revision,"first":page,"end":page+1,"base":previous,"reset":reset}))?;
+        if let Some(e) = frame.get("error") {
+            bail!("{e}")
+        }
+        s.delivered = Some(revision);
+        self.0 = Some(s);
+        Ok(View {
+            revision,
+            page,
+            count,
+            info,
+            frame,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_payload_allows_newlines_and_preserves_next_json() -> Result<()> {
+        let mut stream = &b"{\"bytes\":9}\n%PDF-\n\0\xff\n{\"latex\":\"next\"}\n"[..];
+        assert_eq!(read_reply(&mut stream, true)?.1, b"%PDF-\n\0\xff\n");
+        assert_eq!(read_reply(&mut stream, false)?.0["latex"], "next");
+        let mut stream = &b"{\"error\":\"unknown\"}\n{\"bytes\":7}\n"[..];
+        assert_eq!(read_reply(&mut stream, true)?.0["error"], "unknown");
+        assert_eq!(read_reply(&mut stream, false)?.0["bytes"], 7);
+        Ok(())
+    }
+
+    #[test]
+    fn reject_oversized_truncated_or_invalid_pdf() {
+        let line = format!("{{\"bytes\":{}}}\n", MAX_EXPORT + 1);
+        assert!(read_reply(&mut line.as_bytes(), true)
+            .unwrap_err()
+            .to_string()
+            .contains("20 MiB"));
+        assert!(read_reply(&mut &b"{\"bytes\":99}\n%PDF-"[..], true).is_err());
+        assert!(read_reply(&mut &b"{\"bytes\":5}\nwrong"[..], true).is_err());
+    }
+}

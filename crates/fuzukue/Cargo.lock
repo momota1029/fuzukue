@@ -2350,6 +2350,7 @@ dependencies = [
  "fuzukue-rich-document",
  "fuzukue-server",
  "fuzukue-server-protocol",
+ "fuzukue-v3",
  "fuzukue-view",
  "gpui-kit",
  "gpui-pdf",
@@ -2523,6 +2524,18 @@ dependencies = [
  "tokio-rustls",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "fuzukue-v3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

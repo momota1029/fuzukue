@@ -1,0 +1,215 @@
+//! One document root, many independent conversations and layout sessions.
+mod chat;
+mod store;
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use fuzukue_v3::{layout::Composer, wire, Reply, Request};
+use fuzukue_v3_chat::Config;
+use std::{
+    net::{SocketAddr, TcpListener},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use store::Store;
+use tokio::{runtime::Handle, sync::Semaphore};
+
+#[derive(Clone)]
+struct Server {
+    store: Arc<Mutex<Store>>,
+    home: PathBuf,
+    space: String,
+    demo: bool,
+    chat: Config,
+    runtime: Handle,
+    jobs: Arc<Semaphore>,
+}
+impl Server {
+    fn process(&self, composer: &mut Composer, r: Request) -> Result<Reply> {
+        match r {
+            Request::MemorySpace => Ok(Reply::MemorySpace {
+                key: self.space.clone(),
+            }),
+            Request::MemoryIds => Ok(Reply::MemoryIds {
+                ids: fuzukue_v3::memory::ids(&self.home)?,
+            }),
+            Request::MemoryExport { ids } => Ok(Reply::Records {
+                records: fuzukue_v3::memory::export(&self.home, &ids)?,
+            }),
+            Request::MemoryImport { records } => {
+                fuzukue_v3::memory::import(&self.home, &records)?;
+                Ok(Reply::Accepted)
+            }
+            Request::Ask {
+                file,
+                app,
+                message,
+                id,
+            } => self.ask(file, app, message, id),
+            Request::Export {
+                file,
+                base,
+                inputs,
+                format,
+            } => {
+                // Store::layout checks the source token under the lock. Check the
+                // companion files from that same snapshot before starting the host.
+                let (source, files) = self.store.lock().unwrap().layout(&file, &base)?;
+                ensure!(
+                    store::key(&files)? == inputs,
+                    "組版用ファイルが更新されました"
+                );
+                let bytes = composer.export(&file, &source, &files, &format)?;
+                Ok(Reply::Export {
+                    bytes: STANDARD.encode(bytes),
+                })
+            }
+            Request::View {
+                file,
+                base,
+                page,
+                previous,
+            } => {
+                let (source, inputs) = self.store.lock().unwrap().layout(&file, &base)?;
+                Ok(Reply::View(
+                    composer.view(&file, &source, &inputs, page, previous)?,
+                ))
+            }
+            r => {
+                let mut s = self.store.lock().unwrap();
+                match r {
+                    Request::List => Ok(Reply::Files {
+                        files: s.files()?,
+                        demo: self.demo,
+                    }),
+                    Request::Create { file, source } => s.save(&file, None, &source),
+                    Request::Sync {
+                        file,
+                        known,
+                        app_id,
+                    } => s.sync(&file, known, &app_id),
+                    Request::Save { file, base, source } => s.save(&file, Some(&base), &source),
+                    Request::State {
+                        file,
+                        base,
+                        state,
+                        app_id,
+                    } => s.state(&file, &base, state, app_id),
+                    Request::Proposal { file, id } => {
+                        s.source(&file)?;
+                        Ok(Reply::Proposal {
+                            source: std::fs::read_to_string(s.proposal(&file, &id))?,
+                        })
+                    }
+                    Request::Image { file, name } => s.image(&file, &name),
+                    Request::Import { file, name, bytes } => s.import(&file, &name, &bytes),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+    fn serve(&self, mut pipe: wire::Pipe) -> Result<()> {
+        let mut layout = Composer::default();
+        loop {
+            let r = wire::read(&mut pipe)?;
+            let reply = self
+                .process(&mut layout, r)
+                .unwrap_or_else(|e| Reply::Error {
+                    message: format!("{e:#}"),
+                });
+            wire::write(&mut pipe, &reply)?;
+        }
+    }
+}
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let mst = std::env::args()
+        .nth(1)
+        .filter(|arg| matches!(arg.as_str(), "memory-mcp" | "memory-sync"));
+    if mst.is_some() {
+        args.next();
+    }
+    let mut addr: SocketAddr = "127.0.0.1:39741".parse()?;
+    let (mut root, mut home, mut tls, mut codex, mut demo) = (None, None, None, None, false);
+    while let Some(option) = args.next() {
+        let mut path = || args.next().map(PathBuf::from).context("expected path");
+        match option.as_str() {
+            "--root" => root = Some(path()?),
+            "--home" => home = Some(path()?),
+            "--tls" => tls = Some(path()?),
+            "--codex" => codex = Some(path()?),
+            "--demo" => demo = true,
+            "--connect" | "--listen" => addr = args.next().context("expected ip:port")?.parse()?,
+            _ => bail!("usage: fuzukue-v3-server --root DIR --home DIR [--listen IP:PORT] [--tls DIR] (--demo | --codex EXE)"),
+        }
+    }
+    let home = home.context("--home DIR")?;
+    if let Some(mode) = mst {
+        if mode == "memory-mcp" {
+            return fuzukue_v3::memory::serve(&home);
+        }
+        let endpoint = wire::Endpoint::new(addr, tls.as_deref())?;
+        return fuzukue_v3::replica::sync(&mut endpoint.connection(), &home);
+    }
+    let listener = wire::Listener::new(addr, tls.as_deref())?;
+    ensure!(demo != codex.is_some(), "choose --demo or --codex EXE");
+    let chat = if let Some(path) = codex {
+        ensure!(
+            path.is_absolute() && path.is_file(),
+            "--codex needs an absolute executable path"
+        );
+        Config::codex(path)
+    } else {
+        Config::demo()
+    };
+    let store = Store::open(&root.context("--root DIR")?, &home)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?;
+    // An address may later be reused by an unrelated server. Never use it
+    // alone as the identity of an automatically synchronized memory store.
+    let identity = home.join("space");
+    if !identity.try_exists()? {
+        let mut tmp = tempfile::NamedTempFile::new_in(&home)?;
+        std::io::Write::write_all(
+            &mut tmp,
+            format!("{:032x}", rand::random::<u128>()).as_bytes(),
+        )?;
+        tmp.persist_noclobber(&identity)?;
+    }
+    let space = std::fs::read_to_string(identity)?;
+    ensure!(
+        space.len() == 32 && space.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid memory space"
+    );
+    let server = Server {
+        space,
+        store: Arc::new(Mutex::new(store)),
+        home,
+        demo,
+        chat,
+        runtime: runtime.handle().clone(),
+        jobs: Arc::new(Semaphore::new(8)),
+    };
+    let socket = TcpListener::bind(addr)?;
+    println!("LISTEN {}", socket.local_addr()?);
+    let limit = Arc::new(Semaphore::new(24));
+    for stream in socket.incoming() {
+        let stream = stream?;
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            continue;
+        };
+        let server = server.clone();
+        let listener = listener.clone();
+        std::thread::spawn(move || {
+            let _permit = permit;
+            let result = listener.accept(stream).and_then(|pipe| server.serve(pipe));
+            if let Err(e) = result {
+                if e.downcast_ref::<std::io::Error>().is_none() {
+                    eprintln!("connection: {e:#}");
+                }
+            }
+        });
+    }
+    Ok(())
+}

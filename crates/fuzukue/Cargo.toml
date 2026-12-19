@@ -6,6 +6,11 @@ license = "MIT OR Apache-2.0"
 default-run = "fuzukue-client"
 
 [[bin]]
+name = "fuzukue-v3-client"
+path = "src/v3/main.rs"
+required-features = ["fuzukue-client"]
+
+[[bin]]
 name = "fuzukue-client"
 path = "src/client/main.rs"
 required-features = ["fuzukue-client"]
@@ -44,6 +49,7 @@ toryo-core = { path = "../toryo-core", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Media_Audio", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dependencies]
+fuzukue-v3 = {path = "../fuzukue-v3"}
 filer-core = { path = "../filer-core", optional = true }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 raw-window-handle = "0.6"

@@ -2,6 +2,11 @@
 # Capture the Linux GPUI client on a private virtual display.
 set -euo pipefail
 
+if [[ ${1:-} == --fuzukue-v3 ]]; then
+    shift
+    exec bash "$(dirname "$0")/shot-v3.sh" "$@"
+fi
+
 usage() {
     echo "usage: scripts/shot.sh [--scenario | <project-dir>] <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --all [out-dir]" >&2

@@ -1,0 +1,679 @@
+//! fuzukue v3. GPUI owns the editors and the local application VM.
+mod catalog;
+#[path = "../client/chat_input.rs"]
+mod chat_input;
+#[path = "../chat_ui.rs"]
+#[allow(dead_code)]
+mod chat_ui;
+mod forge;
+#[cfg(test)]
+#[path = "../i18n.rs"]
+#[allow(dead_code)]
+mod i18n;
+#[path = "../markdown_editor.rs"]
+#[allow(dead_code)]
+mod markdown_editor;
+mod market;
+#[path = "../math/render.rs"]
+#[allow(dead_code, unused_imports)]
+mod math_render;
+#[path = "../client/sizes.rs"]
+#[allow(dead_code)]
+mod sizes;
+mod submission;
+#[cfg(test)]
+#[path = "../test_app.rs"]
+#[allow(dead_code)]
+mod test_app;
+
+mod conversation;
+mod engine;
+mod export;
+mod merge;
+mod paper;
+mod picture;
+mod recall;
+mod sync;
+mod view;
+use anyhow::{bail, Context as _, Result};
+use engine::{AppEngine, Frame, Node, Renderer};
+use fuzukue_v3::{stamp, wire::Endpoint, Files, Known, Reply, Request, Turn};
+use gpui_kit::{
+    component::{
+        input::{EditorState, InputEvent},
+        Theme, ThemeMode,
+    },
+    prelude::*,
+    px, size, Bounds, Context, Entity, Window, WindowBounds, WindowOptions,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+struct Settings {
+    endpoint: Endpoint,
+    profile: PathBuf,
+    app: Option<PathBuf>,
+    file: String,
+    local: bool,
+    addr: SocketAddr,
+}
+struct Application {
+    name: String,
+    source: String,
+    key: String,
+    origin: Option<catalog::Origin>,
+}
+impl Application {
+    fn builtin() -> Self {
+        Self {
+            name: "執筆".into(),
+            source: include_str!("studio.yu").into(),
+            key: "studio".into(),
+            origin: None,
+        }
+    }
+    fn load(profile: &std::path::Path, path: &std::path::Path) -> Result<Self> {
+        let source = std::fs::read_to_string(path)?;
+        let name = path
+            .file_stem()
+            .context("アプリ名が不明です")?
+            .to_string_lossy()
+            .into_owned();
+        let origin = catalog::origin(profile, path)?;
+        let name = origin
+            .as_ref()
+            .map(|o| {
+                o.file
+                    .split('/')
+                    .next_back()
+                    .unwrap_or(&o.file)
+                    .trim_end_matches(".yu")
+                    .to_owned()
+            })
+            .unwrap_or_else(|| name.trim_start_matches("app-").to_owned());
+        Ok(Self {
+            key: stamp(&source),
+            name,
+            source,
+            origin,
+        })
+    }
+}
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let mut addr = "127.0.0.1:39741".parse()?;
+    let (mut tls, mut app, mut file, mut local) = (None, None, String::new(), false);
+    let mut profile = dirs::data_local_dir()
+        .context("profile directory")?
+        .join("fuzukue-v3");
+    let mut fetch = None;
+    let mut enable = None;
+    while let Some(key) = args.next() {
+        let mut arg = || {
+            args.next()
+                .with_context(|| format!("missing value for {key}"))
+        };
+        match key.as_str() {
+            "--github-login" => {
+                let result = std::process::Command::new("gh")
+                    .args(["auth", "login", "--hostname", "github.com", "--web"])
+                    .status()?;
+                if !result.success() {
+                    bail!("GitHub login failed")
+                }
+                return Ok(());
+            }
+            "--connect" => addr = arg()?.parse()?,
+            "--tls" => tls = Some(PathBuf::from(arg()?)),
+            "--local" => local = true,
+            "--file" => file = arg()?,
+            "--app" => app = Some(PathBuf::from(arg()?)),
+            "--profile" => profile = arg()?.into(),
+            "--fetch" => fetch = Some(arg()?),
+            "--enable" => enable = Some((arg()?, arg()?)),
+            _ => bail!(concat!(
+                "fuzukue-v3-client [--connect IP:PORT] [--tls DIR] [--profile DIR] ",
+                "[--local] [--file NAME] [--app PATH] [--github-login] ",
+                "[--fetch OWNER/REPO | --enable OWNER/REPO FILE]"
+            )),
+        }
+    }
+    std::fs::create_dir_all(&profile)?;
+    if let Some(slug) = fetch {
+        for f in catalog::fetch(&profile, &slug)? {
+            println!("{f}")
+        }
+        return Ok(());
+    }
+    if let Some((slug, path)) = enable {
+        println!("{}", catalog::enable(&profile, &slug, &path)?.display());
+        return Ok(());
+    }
+    let config = Settings {
+        endpoint: Endpoint::new(addr, tls.as_deref())?,
+        profile,
+        app,
+        file,
+        local,
+        addr,
+    };
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            math_render::init(cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+            let bounds = Bounds::centered(None, size(px(1360.), px(866.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    window.set_window_title("fuzukue  /  Studio");
+                    Theme::change(ThemeMode::Light, Some(window), cx);
+                    cx.new(|cx| Desk::new(config, window, cx))
+                },
+            )
+            .expect("open v3 window");
+        });
+    Ok(())
+}
+
+type Input = Entity<EditorState>;
+type Cx<'a> = Context<'a, Desk>;
+struct Review {
+    id: String,
+    source: Input,
+    diff: Option<submission::Change>,
+    full: bool,
+}
+struct Desk {
+    config: Settings,
+    apps: Vec<Application>,
+    active: usize,
+    apps_open: bool,
+    files: Vec<String>,
+    file: String,
+    known: Known,
+    base: String,
+    inputs: Files,
+    chat: Vec<Turn>,
+    demo: bool,
+    source: Input,
+    prompt: Entity<gpui_kit::component::input::TextareaState>,
+    market: Option<Entity<market::Market>>,
+    submission: Option<Entity<submission::Submission>>,
+    github: String,
+    memory_status: String,
+    recall: Option<(PathBuf, Entity<recall::Recall>)>,
+    paper: Entity<paper::Paper>,
+    app_inputs: HashMap<String, Input>,
+    frame: Frame,
+    app_state: Vec<String>,
+    vm: Option<AppEngine>,
+    resume: bool,
+    app_event: Option<Value>,
+    render: Option<Renderer>,
+    redraw: bool,
+    draw_id: u64,
+    page: usize,
+    pages: usize,
+    sheet: (f32, f32),
+    remote: bool,
+    split: bool,
+    chat_open: bool,
+    make_app: bool,
+    inbox: String,
+    new_open: bool,
+    review: Option<Review>,
+    drafts: HashMap<String, String>,
+    last_list: Instant,
+    next_sync: Instant,
+    editing: Instant,
+    sync_busy: bool,
+    online: bool,
+    status: String,
+    layout_error: String,
+    app_error: String,
+    pending: Option<sync::Operation>,
+    sending: bool,
+    exporting: bool,
+    unconfirmed: Option<String>,
+    app_reply: Option<sync::AppReply>,
+    retry_preview: Option<Instant>,
+    conflicts: Vec<merge::Merge>,
+    handle: Option<fuzukue_v3::wire::Remote>,
+}
+fn input(window: &mut Window, cx: &mut Cx, value: &str) -> Input {
+    cx.new(|cx| {
+        EditorState::new(window, cx)
+            .soft_wrap(true)
+            .line_number(false)
+            .default_value(value.to_string())
+    })
+}
+fn text(e: &Input, cx: &Cx) -> String {
+    e.read(cx).text().to_string()
+}
+fn replace(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
+    if e.read(cx).text() != value {
+        e.update(cx, |state, cx| state.set_value(value.to_string(), w, cx));
+    }
+}
+impl Desk {
+    fn new(config: Settings, w: &mut Window, cx: &mut Cx) -> Self {
+        let source = input(w, cx, "");
+        let prompt = cx.new(|cx| chat_input::new(4, w, cx));
+        cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
+        let paper = cx.new(|cx| paper::Paper::new(source.clone(), cx));
+        let mut apps = vec![Application::builtin()];
+        let mut status = String::new();
+        for path in catalog::list(&config.profile)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(config.app.clone())
+        {
+            match Application::load(&config.profile, &path) {
+                Ok(a) => apps.push(a),
+                Err(e) => status = e.to_string(),
+            }
+        }
+        let active = if config.app.is_some() {
+            apps.len() - 1
+        } else {
+            0
+        };
+        cx.subscribe_in(&source, w, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.edited();
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&paper, w, |this, _, event: &paper::Action, w, cx| {
+            match event.clone() {
+                paper::Action::OpenSource => this.split = true,
+                paper::Action::Drop { path, x, y, at } => this.drop_image(path, (x, y), at, w, cx),
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.spawn_in(w, async move |entity, cx| loop {
+            if entity
+                .update_in(cx, |this, w, cx| this.tick(w, cx))
+                .is_err()
+            {
+                break;
+            }
+            smol::Timer::after(Duration::from_millis(60)).await;
+        })
+        .detach();
+        let mut remote = config.endpoint.connection();
+        let mut memory = config.profile.join("peers");
+        cx.spawn_in(w, async move |entity, cx| loop {
+            let (r, m, count) = smol::unblock(move || {
+                let result = (|| -> Result<(PathBuf, usize)> {
+                    let Reply::MemorySpace { key } = remote.call(Request::MemorySpace)? else {
+                        bail!("missing memory space")
+                    };
+                    anyhow::ensure!(
+                        key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "invalid memory space"
+                    );
+                    let home = memory.join(key);
+                    fuzukue_v3::replica::sync(&mut remote, &home)?;
+                    let n = fuzukue_v3::memory::ids(&home)?.len();
+                    Ok((home, n))
+                })();
+                (remote, memory, result)
+            })
+            .await;
+            remote = r;
+            if entity
+                .update_in(cx, |s, w, cx| {
+                    let current = match count {
+                        Ok((home, n)) => {
+                            if s.recall.as_ref().is_none_or(|(dir, _)| dir != &home) {
+                                s.recall = Some((
+                                    home.clone(),
+                                    cx.new(|cx| recall::Recall::new(home, w, cx)),
+                                ));
+                                cx.notify();
+                            }
+                            format!("記憶  {n} 件")
+                        }
+                        Err(e) => {
+                            eprintln!("memory sync: {e:#}");
+                            "記憶  未同期".into()
+                        }
+                    };
+                    if s.memory_status != current {
+                        s.memory_status = current;
+                        cx.notify()
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+            smol::Timer::after(Duration::from_secs(10)).await;
+            memory = m;
+        })
+        .detach();
+        let weak = cx.weak_entity();
+        w.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| {
+                if this.busy()
+                    || this.dirty(cx)
+                    || !this.conflicts.is_empty()
+                    || this.app_dirty(cx).is_some()
+                    || this.app_event.is_some()
+                    || this.vm.is_none()
+                {
+                    this.status = "未保存の変更あり。同期を待つか競合を解決してください".into();
+                    cx.notify();
+                    false
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
+        Self {
+            file: config.file.clone(),
+            handle: Some(config.endpoint.connection()),
+            render: Some(Renderer::new(config.endpoint.connection())),
+            remote: !config.local,
+            config,
+            apps,
+            active,
+            apps_open: false,
+            files: vec![],
+            known: Default::default(),
+            base: String::new(),
+            market: None,
+            submission: None,
+            github: "GitHub".into(),
+            memory_status: String::new(),
+            recall: None,
+            inputs: Default::default(),
+            chat: vec![],
+            demo: true,
+            source,
+            prompt,
+            paper,
+            app_inputs: Default::default(),
+            frame: Default::default(),
+            app_state: vec![],
+            vm: Some(Default::default()),
+            resume: false,
+            app_event: None,
+            redraw: false,
+            draw_id: 0,
+            page: 0,
+            pages: 0,
+            sheet: (0., 0.),
+            split: false,
+            chat_open: false,
+            make_app: false,
+            inbox: "chat".into(),
+            new_open: false,
+            review: None,
+            drafts: Default::default(),
+            last_list: Instant::now(),
+            next_sync: Instant::now(),
+            editing: Instant::now(),
+            sync_busy: false,
+            online: false,
+            status,
+            layout_error: String::new(),
+            app_error: String::new(),
+            pending: None,
+            sending: false,
+            exporting: false,
+            unconfirmed: None,
+            app_reply: None,
+            retry_preview: None,
+            conflicts: vec![],
+        }
+    }
+    fn busy(&self) -> bool {
+        self.exporting
+            || self.pending.is_some()
+            || self.sending
+            || self.unconfirmed.is_some()
+            || self.app_reply.is_some()
+    }
+    fn edited(&mut self) {
+        self.editing = Instant::now();
+        self.invalidate()
+    }
+    fn invalidate(&mut self) {
+        self.retry_preview = None;
+        self.redraw = true;
+        self.draw_id += 1;
+    }
+    fn dirty(&self, cx: &Cx) -> bool {
+        !self.known.source.is_empty() && self.source.read(cx).text() != self.base.as_str()
+    }
+    fn switch(&mut self, file: String, app: usize, w: &mut Window, cx: &mut Cx) {
+        if self.busy()
+            || self.submission.is_some()
+            || self.dirty(cx)
+            || self.vm.is_none()
+            || self.app_event.is_some()
+            || self.app_dirty(cx).is_some()
+            || !self.conflicts.is_empty()
+            || w.has_marked_text(cx)
+        {
+            self.status = "変更を保存してから切り替えてください".into();
+            cx.notify();
+            return;
+        }
+        self.drafts
+            .insert(self.file.clone(), self.prompt.read(cx).text().to_string());
+        self.prompt.update(cx, |e, cx| {
+            e.set_value(self.drafts.get(&file).cloned().unwrap_or_default(), w, cx)
+        });
+        self.market = None;
+        self.active = app;
+        self.file = file;
+        self.chat_open = false;
+        self.split = false;
+        self.status.clear();
+        self.apps_open = false;
+        self.new_open = false;
+        self.known = Default::default();
+        self.frame = Default::default();
+        self.app_inputs.clear();
+        self.app_state.clear();
+        self.base.clear();
+        self.chat.clear();
+        self.inputs.clear();
+        self.inbox = "chat".into();
+        self.review = None;
+        self.resume = false;
+        self.app_error.clear();
+        self.layout_error.clear();
+        self.retry_preview = None;
+        self.page = 0;
+        self.pages = 0;
+        self.draw_id += 1;
+        self.redraw = false;
+        self.paper.update(cx, |p, cx| p.clear(w, cx));
+        replace(&self.source, "", w, cx);
+        self.next_sync = Instant::now();
+        cx.notify();
+    }
+    fn schedule(&mut self, op: sync::Operation, cx: &mut Cx) {
+        if !self.busy() {
+            self.pending = Some(op);
+            self.next_sync = Instant::now();
+            self.status.clear();
+            cx.notify()
+        }
+    }
+    fn show_proposal(&mut self, id: String, _: &mut Window, cx: &mut Cx) {
+        self.schedule(sync::Operation::Proposal(id), cx);
+    }
+    fn acquire(&mut self, w: &mut Window, cx: &mut Cx) {
+        let form = cx.new(|cx| market::Market::new(self.config.profile.clone(), w, cx));
+        cx.subscribe_in(&form, w, |this, _, event: &market::Event, w, cx| {
+            this.market = None;
+            if let market::Event::Enabled(path) = event {
+                match Application::load(&this.config.profile, path) {
+                    Ok(app) => {
+                        let i = this
+                            .apps
+                            .iter()
+                            .position(|a| a.key == app.key && a.origin == app.origin)
+                            .unwrap_or_else(|| {
+                                this.apps.push(app);
+                                this.apps.len() - 1
+                            });
+                        this.switch(this.file.clone(), i, w, cx);
+                    }
+                    Err(e) => this.status = e.to_string(),
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.apps_open = false;
+        self.market = Some(form);
+    }
+    fn submit(&mut self, pr: bool, w: &mut Window, cx: &mut Cx) {
+        let app = &self.apps[self.active];
+        let Some(origin) = app.origin.clone() else {
+            return;
+        };
+        let change = if pr {
+            let Some(Review {
+                id,
+                source: proposal,
+                ..
+            }) = &self.review
+            else {
+                return;
+            };
+            if !self
+                .chat
+                .iter()
+                .any(|t| t.id == *id && t.base == origin.digest)
+                || stamp(&app.source) != origin.digest
+            {
+                self.status = "このアプリの取得版と変更元が異なります".into();
+                return;
+            }
+            Some((app.source.clone(), text(proposal, cx)))
+        } else {
+            None
+        };
+        let form = cx.new(|cx| submission::Submission::new(origin, change, w, cx));
+        cx.subscribe(&form, |this, _, _: &submission::Close, cx| {
+            this.submission = None;
+            cx.notify();
+        })
+        .detach();
+        self.submission = Some(form)
+    }
+    fn github(&mut self, cx: &mut Cx) {
+        if self.github == "接続中…" {
+            return;
+        }
+        self.github = "接続中…".into();
+        cx.spawn(async move|this,cx|{
+        let result=smol::unblock(||->Result<_>{
+            let out=std::process::Command::new("gh").args(["api","--hostname","github.com","user","--jq",".login"])
+                .stdin(std::process::Stdio::null()).output()?;
+            if !out.status.success(){bail!("端末で gh auth login --hostname github.com を実行してから再接続してください")}
+            Ok(String::from_utf8(out.stdout)?.trim().to_string())
+        }).await;
+        let _=this.update(cx,|s,cx|{
+            match result {
+                Ok(login) => {
+                    s.github=format!("@{login}");
+                    s.status.clear()
+                },
+                Err(err) => {
+                    s.github="GitHub".into();
+                    s.status=err.to_string()
+                }
+            }
+            cx.notify()
+        });
+    }).detach();
+    }
+    fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
+        let message = self.prompt.read(cx).text().to_string();
+        if !w.has_marked_text(cx)
+            && !message.trim().is_empty()
+            && !self.known.source.is_empty()
+            && !self.chat.last().is_some_and(|t| t.phase.active())
+        {
+            self.inbox = "chat".into();
+            self.review = None;
+            self.schedule(
+                sync::Operation::Ask {
+                    message,
+                    app: self.make_app.then(|| self.apps[self.active].source.clone()),
+                    id: format!("{:032x}", rand::random::<u128>()),
+                },
+                cx,
+            )
+        }
+    }
+    fn drop_image(
+        &mut self,
+        path: PathBuf,
+        point: (f32, f32),
+        at: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if w.has_marked_text(cx) || !self.conflicts.is_empty() {
+            return;
+        }
+        let file = self.file.clone();
+        let sheet = self.sheet;
+        let source = text(&self.source, cx);
+        if !source.is_char_boundary(at) {
+            return;
+        }
+        let mut remote = self.config.endpoint.connection();
+        cx.spawn_in(w, async move |view, cx| {
+            let result = smol::unblock(move || {
+                let r = picture::upload(&mut remote, &file, path, sheet, point, &source);
+                (file, source, r)
+            })
+            .await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                let (file, source, r) = result;
+                match r {
+                    Ok(code)
+                        if this.file == file
+                            && this.source.read(cx).text() == source.as_str()
+                            && !w.has_marked_text(cx)
+                            && this.conflicts.is_empty() =>
+                    {
+                        this.source.update(cx, |s, cx| {
+                            s.focus(w, cx);
+                            s.replace_range_atomically(at..at, &code, w, cx);
+                        });
+                    }
+                    Ok(_) => this.status = "原稿が変わったため画像だけ保存しました".into(),
+                    Err(e) => this.status = e.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

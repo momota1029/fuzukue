@@ -1,0 +1,10 @@
+use std::mark::format::*
+use std::mark::slides::*
+
+write_presentation manuscript::get()
+
+...
+
+\slide[新しいスライド]{
+ここから書き始めよう。
+}

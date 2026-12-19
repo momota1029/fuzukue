@@ -1,0 +1,560 @@
+use super::*;
+use anyhow::ensure;
+use fuzukue_v3::{wire::Remote, Snapshot};
+
+pub struct AppReply {
+    result: Result<(Frame, String)>,
+    // Only fields that were clean or submitted may be replaced on success.
+    replaceable: HashMap<String, String>,
+}
+
+fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
+    let state = e.read(cx);
+    if state.text() == value {
+        return;
+    }
+    let selection = merge::relocate(&state.text().to_string(), value, state.selected_range());
+    let reversed = state.is_selection_reversed();
+    let offset = state.scroll_offset();
+    e.update(cx, |state, cx| {
+        // The previous undo chain targets a different remote revision.
+        state.set_value(value.to_owned(), w, cx);
+        state.set_selected_range_with_direction(selection, reversed, cx);
+        state.set_scroll_offset(offset, cx);
+    });
+}
+
+pub enum Operation {
+    Ask {
+        message: String,
+        app: Option<String>,
+        id: String,
+    },
+    Proposal(String),
+    Create(String, String),
+    Save(String),
+}
+impl Operation {
+    fn request(&self, file: &str, k: &Known) -> Request {
+        let file = file.to_string();
+        match self {
+            Self::Ask { message, app, id } => Request::Ask {
+                file,
+                message: message.clone(),
+                app: app.clone(),
+                id: id.clone(),
+            },
+            Self::Create(file, source) => Request::Create {
+                file: file.clone(),
+                source: source.clone(),
+            },
+            Self::Save(source) => Request::Save {
+                file,
+                base: k.source.clone(),
+                source: source.clone(),
+            },
+            Self::Proposal(id) => Request::Proposal {
+                file,
+                id: id.clone(),
+            },
+        }
+    }
+}
+enum Response {
+    List(Vec<String>, bool),
+    Update(Snapshot),
+    Operation(Operation, Reply),
+}
+fn exchange(
+    remote: &mut Remote,
+    file: &str,
+    app: &str,
+    known: Known,
+    op: Option<Operation>,
+    list: bool,
+) -> Result<Response> {
+    if let Some(op) = op {
+        let reply = remote.call(op.request(file, &known))?;
+        return Ok(Response::Operation(op, reply));
+    }
+    if list {
+        if let Reply::Files { files, demo } = remote.call(Request::List)? {
+            return Ok(Response::List(files, demo));
+        }
+    } else if let Reply::Snapshot(s) = remote.call(Request::Sync {
+        file: file.into(),
+        app_id: app.into(),
+        known,
+    })? {
+        return Ok(Response::Update(*s));
+    }
+    bail!("unexpected reply")
+}
+
+impl Desk {
+    pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
+        let marked = w.has_marked_text(cx);
+        let settled = self.editing.elapsed() > Duration::from_millis(190) && !marked;
+        if !marked {
+            if let Some(reply) = self.app_reply.take() {
+                self.apply_app(reply, w, cx)
+            }
+        }
+        if self
+            .retry_preview
+            .is_some_and(|when| Instant::now() >= when)
+            && self.online
+        {
+            self.invalidate()
+        }
+        if !self.known.source.is_empty() {
+            if self.redraw
+                && self.render.is_some()
+                && (!self.remote || !self.dirty(cx))
+                && (self.pages == 0 || self.editing.elapsed() > Duration::from_millis(80))
+            {
+                self.preview(w, cx);
+            }
+            if !marked
+                && self.vm.is_some()
+                && self.app_reply.is_none()
+                && (self.resume
+                    || self.app_event.is_some()
+                    || (settled && self.app_error.is_empty() && self.app_dirty(cx).is_some()))
+            {
+                self.run_app(w, cx);
+            }
+        }
+        if self.sync_busy || !self.conflicts.is_empty() {
+            return;
+        }
+        let save = settled && self.dirty(cx) && self.online && self.unconfirmed.is_none();
+        if !save && self.pending.is_none() && Instant::now() < self.next_sync {
+            return;
+        }
+        let Some(mut remote) = self.handle.take() else {
+            return;
+        };
+        let file = self.file.clone();
+        let app = self.apps[self.active].key.clone();
+        let known = self.known.clone();
+        let list = self.unconfirmed.is_none()
+            && (self.files.is_empty()
+                || self.file.is_empty()
+                || self.last_list.elapsed() > Duration::from_secs(4));
+        let op = if save {
+            let source = text(&self.source, cx);
+            self.unconfirmed = Some(source.clone());
+            Some(Operation::Save(source))
+        } else if self.unconfirmed.is_some() {
+            None
+        } else {
+            self.pending.take()
+        };
+        self.sending = op.is_some();
+        self.sync_busy = true;
+        cx.spawn_in(w, async move |view, cx| {
+            let (remote, r, file, app, known) = smol::unblock(move || {
+                let r = exchange(&mut remote, &file, &app, known.clone(), op, list);
+                (remote, r, file, app, known)
+            })
+            .await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.sync_busy = false;
+                this.sending = false;
+                this.handle = Some(remote);
+                if file != this.file || app != this.apps[this.active].key {
+                    return;
+                }
+                let active = this.chat.last().is_some_and(|t| t.phase.active());
+                this.next_sync = Instant::now()
+                    + Duration::from_millis(if active {
+                        230
+                    } else if file.is_empty() {
+                        1300
+                    } else {
+                        700
+                    });
+                match r {
+                    Err(e) => {
+                        this.online = false;
+                        this.status = format!("{e:#}");
+                        this.next_sync = Instant::now() + Duration::from_secs(2);
+                        cx.notify();
+                    }
+                    Ok(result) => {
+                        if !this.online {
+                            this.online = true;
+                            this.status.clear();
+                            cx.notify();
+                        }
+                        match result {
+                            Response::List(files, demo) => {
+                                this.last_list = Instant::now();
+                                this.demo = demo;
+                                this.files = files;
+                                if this.file.is_empty() && !this.files.is_empty() {
+                                    this.switch(this.files[0].clone(), this.active, w, cx);
+                                } else if !this.file.is_empty() {
+                                    this.next_sync = Instant::now()
+                                }
+                                cx.notify()
+                            }
+                            Response::Update(s) => {
+                                if w.has_marked_text(cx) || this.known != known {
+                                    return;
+                                }
+                                // A disconnected save may have reached the server. Keep
+                                // any subsequent keystrokes (including Undo back to
+                                // the old base) when that revision comes back.
+                                if let Some(sent) = this.unconfirmed.take() {
+                                    if s.source.as_ref() == Some(&sent) {
+                                        this.known.source = s.known.source.clone();
+                                        this.base = sent;
+                                        if this.remote {
+                                            this.invalidate()
+                                        }
+                                    }
+                                    cx.notify();
+                                }
+                                this.apply(s, w, cx)
+                            }
+                            Response::Operation(op, result) => {
+                                match (op, result) {
+                                    (Operation::Save(src), Reply::Saved { revision }) => {
+                                        this.unconfirmed = None;
+                                        this.known.source = revision;
+                                        this.base = src;
+                                        this.status.clear();
+                                        if this.remote {
+                                            this.invalidate()
+                                        }
+                                    }
+                                    (Operation::Save(_), Reply::Conflict) => {
+                                        this.unconfirmed = None;
+                                        this.online = false;
+                                        this.status = "他の端末の変更を取得中".into();
+                                    }
+                                    (Operation::Ask { message, .. }, Reply::Accepted) => {
+                                        if this.prompt.read(cx).text() == message.as_str()
+                                            && !w.has_marked_text(cx)
+                                        {
+                                            this.prompt.update(cx, |e, cx| e.set_value("", w, cx));
+                                        }
+                                        this.inbox = "chat".into();
+                                    }
+                                    (Operation::Proposal(id), Reply::Proposal { source }) => {
+                                        let original = &this.apps[this.active].source;
+                                        let digest = stamp(original);
+                                        let diff = this
+                                            .chat
+                                            .iter()
+                                            .any(|t| t.id == id && t.base == digest)
+                                            .then(|| {
+                                                submission::Change::new(
+                                                    &digest,
+                                                    original.clone(),
+                                                    source.clone(),
+                                                )
+                                            });
+                                        this.review = Some(Review {
+                                            id,
+                                            source: input(w, cx, &source),
+                                            full: diff.is_none(),
+                                            diff,
+                                        });
+                                    }
+                                    (Operation::Create(file, _), Reply::Saved { .. }) => {
+                                        this.files.push(file.clone());
+                                        this.switch(file, this.active, w, cx);
+                                    }
+                                    _ => this.status = "操作を完了できませんでした".into(),
+                                }
+                                this.next_sync = Instant::now();
+                                cx.notify()
+                            }
+                        }
+                    }
+                }
+            });
+        })
+        .detach()
+    }
+    fn apply(&mut self, s: Snapshot, w: &mut Window, cx: &mut Cx) {
+        if self.known == s.known {
+            return;
+        }
+        if let Some(source) = s.source.filter(|_| self.known.source != s.known.source) {
+            if !self.dirty(cx) {
+                rebase(&self.source, &source, w, cx);
+            } else {
+                let local = text(&self.source, cx);
+                let parts = merge::chunks(&self.base, &local, &source);
+                if parts
+                    .iter()
+                    .any(|c| matches!(c, merge::Merge::Conflict { .. }))
+                {
+                    self.conflicts = parts;
+                } else {
+                    let merged = parts
+                        .iter()
+                        .filter_map(|p| match p {
+                            merge::Merge::Clean(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect::<String>();
+                    rebase(&self.source, &merged, w, cx);
+                }
+            }
+            self.base = source;
+            self.known.source = s.known.source;
+            self.invalidate()
+        }
+        if let Some(i) = s.inputs {
+            self.inputs = i;
+            self.known.inputs = s.known.inputs;
+            self.invalidate()
+        }
+        if let Some(chat) = s.chat {
+            self.chat = chat;
+            self.known.chat = s.known.chat;
+        }
+        if let Some(app) = s.app {
+            if self.vm.is_some()
+                && self.app_reply.is_none()
+                && self.app_dirty(cx).is_none()
+                && self.app_event.is_none()
+            {
+                self.app_state = app;
+                self.known.app = s.known.app;
+                self.resume = true;
+            }
+        }
+        cx.notify();
+    }
+    pub fn resolve(&mut self, remote: bool, w: &mut Window, cx: &mut Cx) {
+        if let Some(chunk) = self
+            .conflicts
+            .iter_mut()
+            .find(|c| matches!(c, merge::Merge::Conflict { .. }))
+        {
+            if let merge::Merge::Conflict {
+                local,
+                remote: other,
+            } = chunk
+            {
+                *chunk = merge::Merge::Clean(if remote { other } else { local }.clone())
+            }
+        }
+        if self
+            .conflicts
+            .iter()
+            .all(|c| matches!(c, merge::Merge::Clean(_)))
+        {
+            let result = self
+                .conflicts
+                .drain(..)
+                .filter_map(|c| match c {
+                    merge::Merge::Clean(s) => Some(s),
+                    _ => None,
+                })
+                .collect::<String>();
+            rebase(&self.source, &result, w, cx);
+            self.invalidate()
+        }
+        cx.notify()
+    }
+    fn preview(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(mut renderer) = self.render.take() else {
+            return;
+        };
+        let request = engine::Draw {
+            file: self.file.clone(),
+            source: text(&self.source, cx),
+            page: self.page,
+            remote: self.remote,
+            revision: self.known.source.clone(),
+            inputs: if self.remote {
+                Files::new()
+            } else {
+                self.inputs.clone()
+            },
+        };
+        let id = self.draw_id;
+        self.redraw = false;
+        cx.spawn_in(w, async move |view, cx| {
+            let (renderer, result) = smol::unblock(move || {
+                let r = renderer.draw(&request);
+                (renderer, r)
+            })
+            .await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.render = Some(renderer);
+                if id != this.draw_id {
+                    return;
+                }
+                match result {
+                    Ok(page) => {
+                        this.layout_error.clear();
+                        this.page = page.index;
+                        this.pages = page.count;
+                        this.sheet = (page.width_pt, page.height_pt);
+                        this.paper.update(cx, |p, cx| p.show(page, w, cx))
+                    }
+                    Err(e) => {
+                        if e.downcast_ref::<std::io::Error>().is_some() {
+                            this.retry_preview = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                        this.layout_error = format!("{e:#}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach()
+    }
+
+    fn app_editors(&self) -> Vec<(&str, &str)> {
+        let mut nodes = self.frame.screen.iter().collect::<Vec<_>>();
+        let mut values = vec![];
+        while let Some(node) = nodes.pop() {
+            if let Node::Editor {
+                id,
+                value,
+                action: Some(_),
+            } = node
+            {
+                values.push((id.as_str(), value.as_str()))
+            }
+            nodes.extend(node.children());
+        }
+        values
+    }
+    pub fn changed_fields(&self, cx: &Cx) -> Vec<(String, String)> {
+        self.app_editors()
+            .into_iter()
+            .filter_map(|(id, v)| {
+                let input = self.app_inputs.get(id)?;
+                (input.read(cx).text() != v).then(|| (id.into(), text(input, cx)))
+            })
+            .collect()
+    }
+    pub fn app_dirty(&self, cx: &Cx) -> Option<(String, String)> {
+        self.app_editors().into_iter().find_map(|(id, v)| {
+            let input = self.app_inputs.get(id)?;
+            (input.read(cx).text() != v).then(|| (id.into(), text(input, cx)))
+        })
+    }
+    fn run_app(&mut self, w: &mut Window, cx: &mut Cx) {
+        let changed = self.changed_fields(cx);
+        let mut submitted = None;
+        let (req, change) = if self.resume {
+            self.resume = false;
+            (
+                engine::resume(&self.apps[self.active].source, &self.app_state),
+                false,
+            )
+        } else if let Some((id, value)) = changed.first() {
+            submitted = Some(id);
+            (
+                json!({"op":"edit","revision":self.frame.revision,"id":id,"value":value}),
+                true,
+            )
+        } else if let Some(mut r) = self.app_event.take() {
+            r["revision"] = json!(self.frame.revision);
+            (r, true)
+        } else {
+            return;
+        };
+        let mut vm = self.vm.take().unwrap();
+        let mut remote = self.config.endpoint.connection();
+        let (file, base, app_id) = (
+            self.file.clone(),
+            self.known.app.clone(),
+            self.apps[self.active].key.clone(),
+        );
+        let replaceable = self
+            .app_inputs
+            .iter()
+            .filter(|(k, _)| submitted == Some(*k) || !changed.iter().any(|(id, _)| id == *k))
+            .map(|(k, v)| (k.clone(), text(v, cx)))
+            .collect();
+        cx.spawn_in(w, async move |view, cx| {
+            let (vm, result) = smol::unblock(move || {
+                let run = (|| -> Result<_> {
+                    let frame = vm.run(req)?;
+                    let mut rev = base.clone();
+                    if change {
+                        let r = remote.call(Request::State {
+                            file,
+                            base,
+                            app_id,
+                            state: frame.state.clone(),
+                        })?;
+                        ensure!(
+                            !matches!(r, Reply::Conflict),
+                            "別の端末でノートが変わりました。下書きを残しています"
+                        );
+                        let Reply::Saved { revision } = r else {
+                            bail!("保存に失敗")
+                        };
+                        rev = revision;
+                    }
+                    Ok((frame, rev))
+                })();
+                (vm, run)
+            })
+            .await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.vm = Some(vm);
+                let reply = AppReply {
+                    result,
+                    replaceable,
+                };
+                if w.has_marked_text(cx) {
+                    this.app_reply = Some(reply)
+                } else {
+                    this.apply_app(reply, w, cx)
+                }
+            });
+        })
+        .detach()
+    }
+    fn apply_app(&mut self, reply: AppReply, w: &mut Window, cx: &mut Cx) {
+        match reply.result {
+            Ok((frame, rev)) => {
+                self.known.app = rev;
+                self.app_error.clear();
+                self.app_state = frame.state.clone();
+                self.frame = frame;
+                let values = self
+                    .app_editors()
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect::<Vec<_>>();
+                for (id, value) in values {
+                    if let Some(e) = self.app_inputs.get(&id) {
+                        if reply.replaceable.get(&id) == Some(&text(e, cx)) {
+                            rebase(e, &value, w, cx);
+                        }
+                    } else {
+                        let e = input(w, cx, &value);
+                        cx.subscribe(&e, |this, _, ev: &InputEvent, cx| {
+                            if matches!(ev, InputEvent::Change) {
+                                this.editing = Instant::now();
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        self.app_inputs.insert(id, e);
+                    }
+                }
+            }
+            Err(e) => {
+                self.app_event = None;
+                self.app_error = format!("{e:#}");
+            }
+        }
+        cx.notify();
+    }
+}
