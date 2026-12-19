@@ -105,7 +105,8 @@ ENUM_MAP["Check"]={
 HANDLERS.update(
     open_chat_document="open_file（文書リンク）", open_conversation="tab_focus（開いた会話）",
     preview_document_edit="document_compare", compare_draft="editor_compare", toggle_yumark="yumark_toggle",
-    yumark_mut="yumark_page / yumark_zoom", open_manuscript_pdf="files_output_pdf",
+    yumark_mut="yumark_zoom", turn_yumark="yumark_page",
+    toggle_slide_list="手動（スライド一覧の開閉）", open_manuscript_pdf="files_output_pdf",
     open_in_other_pane="files_other_pane", open_search_result="search_open", get_result="work_result",
     close_files="tab_close", activate_files="tab_focus", set_desk_pin="research_pin（タブ）",
     preview_research="research_preview", edit_research="research_create / research_edit",

@@ -18,6 +18,8 @@ pub(super) struct Book {
     pub height: f32,
     pub area: Option<super::reflow::Area>,
     pub count: usize,
+    #[serde(default)]
+    pub slides: super::slides::Slides,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +272,7 @@ mod tests {
     #[test]
     fn vector_fill_and_source_only_patch_keep_the_previous_map_snapshot() {
         let book = Book {
+            slides: Default::default(),
             area: None,
             width: 1200.,
             height: 100.,
@@ -314,6 +317,7 @@ mod tests {
     #[test]
     fn reuses_outlines_across_patches_and_checks_page_and_splice_bounds() {
         let book = Book {
+            slides: Default::default(),
             area: None,
             width: 1200.,
             height: 80.,

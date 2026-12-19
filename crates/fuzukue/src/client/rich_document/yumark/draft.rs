@@ -137,6 +137,7 @@ impl Ticket {
         preview.local = None;
         preview.draft.generation += 1;
         preview.draft.deferred = Some(runs);
+        preview.page_revision = None;
         if let Some(old) = preview.page.replace(page) {
             cx.drop_image(old.image, Some(window));
         }

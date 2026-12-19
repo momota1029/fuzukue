@@ -35,6 +35,15 @@ editor-yumark-output = Typeset preview
 editor-yumark-building = Typesetting…
 editor-yumark-local = Draft · Esc to typeset
 editor-yumark-previous = Showing the last successful preview
+editor-yumark-list = Slides
+editor-yumark-toggle-list = Show or hide the slide list
+editor-yumark-untitled = Untitled
+editor-yumark-steps = { $count ->
+    [one] 1 step
+   *[other] { $count } steps
+    }
+editor-yumark-prev-step = Previous step
+editor-yumark-next-step = Next step
 editor-yumark-prev = Previous page
 editor-yumark-export = Save a local LaTeX file…
 editor-yumark-exporting = Exporting TeX…

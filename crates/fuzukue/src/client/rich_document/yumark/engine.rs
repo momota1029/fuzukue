@@ -25,6 +25,7 @@ use super::canvas::{Book, Canvas, Frame};
 use super::inputs::{normalize, Files};
 
 use super::mapping::{normalized_range, Site};
+use super::slides::Anchor;
 
 fn runtime() -> Result<(PathBuf, PathBuf)> {
     let name = format!("yumark_canvas{}", env::consts::EXE_SUFFIX);
@@ -124,6 +125,7 @@ pub(super) struct Features {
 }
 
 pub(super) struct Page {
+    pub slides: super::slides::Slides,
     pub image: Arc<RenderImage>,
     pub sites: Vec<Site>,
     pub source: Arc<str>,
@@ -135,13 +137,20 @@ pub(super) struct Page {
     pub count: usize,
 }
 
+// Source offsets, even for identical pixels, belong to one accepted build.
+struct Accepted {
+    revision: u64,
+    book: Book,
+    source: Arc<str>,
+}
+
 pub(super) struct Engine {
     child: Child,
     diagnostics: smol::Task<String>,
     output: BufReader<ChildStdout>,
     entry: String,
     sent: Files,
-    book: Option<(u64, Book)>,
+    accepted: Option<Accepted>,
     canvas: Canvas,
     features: Features,
 }
@@ -203,7 +212,7 @@ impl Engine {
             output,
             entry: entry.to_owned(),
             sent: Files::new(),
-            book: None,
+            accepted: None,
             canvas: Canvas::default(),
             features: Features::default(),
         })
@@ -254,7 +263,7 @@ impl Engine {
         locale: Locale,
     ) -> Result<Result<Arc<RenderImage>, String>> {
         ensure!(
-            self.features.place && self.book.as_ref().is_some_and(|(id, _)| *id == revision),
+            self.features.place && self.revision() == Some(revision),
             "Yumark · stale placement"
         );
         let request = json!({"op":"place","revision":revision,"panel":panel,"x":x,"y":y});
@@ -290,7 +299,7 @@ impl Engine {
         range: Range<usize>,
         locale: Locale,
     ) -> Result<Option<(Page, usize)>> {
-        if !self.features.draft || !self.book.as_ref().is_some_and(|(id, _)| *id == revision) {
+        if !self.features.draft || self.revision() != Some(revision) {
             return Ok(None);
         }
         let Some(raw) = source.get(range) else {
@@ -301,6 +310,7 @@ impl Engine {
             return Ok(None);
         };
         let book: Book = serde_json::from_str(&result.info)?;
+        book.slides.validate(book.count)?;
         if page >= book.count {
             return Ok(None);
         }
@@ -308,6 +318,7 @@ impl Engine {
         let image = canvas.draw(revision, page, &book, result.frame)?;
         Ok(Some((
             Page {
+                slides: book.slides,
                 image,
                 width_pt: book.width,
                 height_pt: book.height,
@@ -326,7 +337,7 @@ impl Engine {
     // file as a fallback for an unavailable or out-of-date draft.
     pub async fn latex(&mut self, revision: u64, locale: Locale) -> Result<Result<String, String>> {
         ensure!(
-            self.features.latex && self.book.as_ref().is_some_and(|(r, _)| *r == revision),
+            self.features.latex && self.revision() == Some(revision),
             "Outdated Yumark revision"
         );
         let request = json!({"op":"latex","revision":revision});
@@ -341,18 +352,18 @@ impl Engine {
     pub async fn render(
         &mut self,
         revision: u64,
-        page: usize,
+        anchor: Anchor,
         source: &str,
         mut inputs: Files,
         reveal: Option<Range<usize>>,
         locale: Locale,
     ) -> Result<Result<Page, String>> {
-        if self.book.as_ref().map(|(id, _)| *id) != Some(revision) {
+        if self.revision() != Some(revision) {
             inputs.insert(self.entry.clone(), normalize(source));
             let changes = delta(&self.sent, &inputs);
             // Even a failed build has applied its changes to the engine's input map.
             self.sent = inputs;
-            self.book = None;
+            self.accepted = None;
             let mut request = json!({"op":"build","revision":revision,"english":locale != Locale::JAPANESE,"changes":changes});
             if let Some(range) = reveal.and_then(|r| normalized_range(source, r)) {
                 request["reveal"] =
@@ -370,28 +381,47 @@ impl Engine {
                 place: built.features.iter().any(|name| name == "place"),
                 draft: built.features.iter().any(|name| name == "draft"),
             };
-            self.book = Some((revision, book));
+            book.slides.validate(book.count)?;
+            self.accepted = Some(Accepted {
+                revision,
+                book,
+                source: source.into(),
+            });
         }
-        let count = self.book.as_ref().unwrap().1.count;
-        let index = page.min(count - 1);
+        self.view(revision, anchor, locale).await.map(Ok)
+    }
+
+    pub fn revision(&self) -> Option<u64> {
+        self.accepted.as_ref().map(|a| a.revision)
+    }
+
+    /// The wire patch base stays on the last page fetched from this build.
+    pub async fn view(&mut self, revision: u64, anchor: Anchor, locale: Locale) -> Result<Page> {
+        let accepted = self.accepted.as_ref().context("Missing Yumark book")?;
+        ensure!(accepted.revision == revision, "Outdated Yumark revision");
+        let index = anchor
+            .resolve(&accepted.book.slides)
+            .min(accepted.book.count - 1);
         let request = json!({"op":"view","revision":revision,"first":index,"end":index+1,"base":self.canvas.base(index)});
         let frame = match self.request::<Frame>(request, locale).await? {
             Reply::Error { error } => bail!("{}", error.message()),
             Reply::Data(frame) => frame,
         };
-        let book = &self.book.as_ref().unwrap().1;
+        let accepted = self.accepted.as_ref().unwrap();
+        let book = &accepted.book;
         let image = self.canvas.draw(revision, index, book, frame)?;
-        Ok(Ok(Page {
+        Ok(Page {
             image,
             width_pt: book.width,
             height_pt: book.height,
+            slides: book.slides.clone(),
             area: book.area.clone(),
-            sites: self.canvas.map().for_source(&self.entry, source),
-            source: source.into(),
+            sites: self.canvas.map().for_source(&self.entry, &accepted.source),
+            source: accepted.source.clone(),
             features: self.features,
             index,
-            count,
-        }))
+            count: book.count,
+        })
     }
 }
 
@@ -499,22 +529,36 @@ mod tests {
             let mut engine = Engine::start(&binary, dir.path(), "main.yu")?;
             let locale = Locale::JAPANESE;
             assert!(engine
-                .render(1, 0, "\u{feff}a\r\nb\r", inputs.clone(), None, locale)
+                .render(
+                    1,
+                    Anchor::default(),
+                    "\u{feff}a\r\nb\r",
+                    inputs.clone(),
+                    None,
+                    locale
+                )
                 .await?
                 .is_ok());
             let diagnostic = engine
-                .render(2, 0, "oops", inputs.clone(), None, locale)
+                .render(2, Anchor::default(), "oops", inputs.clone(), None, locale)
                 .await?
                 .err()
                 .unwrap();
             assert!(diagnostic.contains("main.yu:1") && diagnostic.contains("Unknown name"));
             assert!(engine.latex(1, locale).await.is_err());
             assert!(engine
-                .render(3, 0, "a\nb\n", inputs.clone(), None, locale)
+                .render(3, Anchor::default(), "a\nb\n", inputs.clone(), None, locale)
                 .await?
                 .is_ok());
             let rendered = engine
-                .render(4, 0, "\u{feff}a\r\nb\r", inputs, Some(6..7), locale)
+                .render(
+                    4,
+                    Anchor::default(),
+                    "\u{feff}a\r\nb\r",
+                    inputs,
+                    Some(6..7),
+                    locale,
+                )
                 .await?
                 .unwrap();
             assert!(rendered.features.latex && rendered.features.reveal);
@@ -536,7 +580,7 @@ mod tests {
             assert_eq!(page.source, source);
             assert_eq!((page.count, page.width_pt, runs), (2, 700., 3));
             assert_eq!(engine.canvas.base(0), Some(4));
-            assert_eq!(engine.book.as_ref().unwrap().1.width, 1200.);
+            assert_eq!(engine.accepted.as_ref().unwrap().book.width, 1200.);
             assert_eq!(engine.sent, sent);
             assert!(engine.latex(3, locale).await.is_err());
             assert_eq!(engine.latex(4, locale).await?, Err("cannot export".into()));

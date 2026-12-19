@@ -22,12 +22,23 @@ pub(super) struct Panels(Vec<(Range<usize>, Rect)>);
 impl Panels {
     pub fn on(page: &Page, area: &Area, paragraph: usize) -> Option<Self> {
         let mut obstacles = vec![];
-        for p in area.panels.iter().filter(|p| p.page == page.index) {
+        // Text keeps its position through all steps. Even a picture that
+        // appears later reserves its rectangle. Only visible overlays can
+        // share pixels with the body in this flattened image.
+        let last = page.slides.final_step(page.index);
+        for p in &area.panels {
+            if !p.wrap {
+                if p.page == page.index {
+                    return None;
+                }
+                continue;
+            }
+            if p.page != last {
+                continue;
+            }
             let paragraphs = p.first..p.end;
-            // An overlay can share pixels with body text. A flattened image
-            // cannot separate them. Also leave edits inside a fixed panel to
-            // the compositor rather than treating them as part of the flow.
-            if !p.wrap || paragraphs.contains(&paragraph) {
+            // Leave edits inside a fixed panel to the compositor.
+            if paragraphs.contains(&paragraph) {
                 return None;
             }
             obstacles.push((

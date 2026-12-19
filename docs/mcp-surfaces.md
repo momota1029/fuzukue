@@ -159,7 +159,7 @@
 | title_bar.rs | MenuGroup | View | — | menu_view |
 | title_bar.rs | MenuGroup | Developer | — | menu_developer |
 
-## 画面のイベント登録 516 箇所
+## 画面のイベント登録 518 箇所
 
 | ソース | 関数 | イベント | 近傍の処理 | 表示・識別子候補 | 関連操作・未対応候補 |
 |---|---|---|---|---|---|
@@ -558,9 +558,11 @@
 | [rich_document/yumark/paper.rs:134](../crates/fuzukue/src/client/rich_document/yumark/paper.rs#L134) | sheet | on_mouse_down | press_paper | — | 手動（紙面の選択・編集） |
 | [rich_document/yumark/placement.rs:335](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L335) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
 | [rich_document/yumark/placement.rs:349](../crates/fuzukue/src/client/rich_document/yumark/placement.rs#L349) | capture | on_mouse_event | track_placement | — | 手動（配置枠のドラッグ・確定） |
-| [rich_document/yumark.rs:210](../crates/fuzukue/src/client/rich_document/yumark.rs#L210) | pane | on_click | editor-yumark-export | LaTeX として手元に保存… | 本人 |
-| [rich_document/yumark.rs:221](../crates/fuzukue/src/client/rich_document/yumark.rs#L221) | pane | on_click | yumark_mut | yumark-zoom | yumark_page / yumark_zoom |
-| [rich_document/yumark.rs:237](../crates/fuzukue/src/client/rich_document/yumark.rs#L237) | pane | on_click | yumark_mut | — | yumark_page / yumark_zoom |
+| [rich_document/yumark/slides.rs:166](../crates/fuzukue/src/client/rich_document/yumark/slides.rs#L166) | slide_list | on_click | turn_yumark | — | yumark_page |
+| [rich_document/yumark.rs:267](../crates/fuzukue/src/client/rich_document/yumark.rs#L267) | pane | on_click | toggle_slide_list | スライド一覧を開く・閉じる | 手動（スライド一覧の開閉） |
+| [rich_document/yumark.rs:280](../crates/fuzukue/src/client/rich_document/yumark.rs#L280) | pane | on_click | editor-yumark-export | LaTeX として手元に保存… | 本人 |
+| [rich_document/yumark.rs:291](../crates/fuzukue/src/client/rich_document/yumark.rs#L291) | pane | on_click | yumark_mut | yumark-zoom | yumark_zoom |
+| [rich_document/yumark.rs:308](../crates/fuzukue/src/client/rich_document/yumark.rs#L308) | pane | on_click | turn_yumark | — | yumark_page |
 | [rich_document.rs:526](../crates/fuzukue/src/client/rich_document.rs#L526) | markdown | on_link_click | — | — | 手動（原稿の図・資料・表示・編集確定） |
 | [rich_document.rs:706](../crates/fuzukue/src/client/rich_document.rs#L706) | element | on_click | open_origin | 元の文書 | 手動（原稿の図・資料・表示・編集確定） |
 | [rich_document.rs:720](../crates/fuzukue/src/client/rich_document.rs#L720) | element | on_click | edit_block | ブロックを編集 | markdown_edit |
@@ -813,7 +815,7 @@
 | ResearchAction | Save | question_id, expected_revision, content | research_create / research_edit / research_archive |
 | ResearchAction | Post | question_id, expected_revision, client_request_id, text, attachment_ids | 本人 |
 
-## クライアントで参照した翻訳キー 1328 件
+## クライアントで参照した翻訳キー 1334 件
 
 日本語と英語の静的キーを照合。表示専用の文言や警告も含む。複数行の文言は先頭行のみ。
 
@@ -1269,14 +1271,20 @@
 | editor-yumark-fit | 幅に合わせる | Fit width |
 | editor-yumark-hide | Yumark プレビューを閉じる | Close Yumark preview |
 | editor-yumark-inputs | 同じフォルダーの関連ファイルを読み込めませんでした。 | Could not load the manuscript’s companion files. |
+| editor-yumark-list | 一覧 | Slides |
 | editor-yumark-local | 仮表示 · Esc で組版 | Draft · Esc to typeset |
 | editor-yumark-next | 次のページ | Next page |
+| editor-yumark-next-step | 次の段階 | Next step |
 | editor-yumark-output | 組版結果 | Typeset preview |
 | editor-yumark-prev | 前のページ | Previous page |
+| editor-yumark-prev-step | 前の段階 | Previous step |
 | editor-yumark-previous | 前回の組版結果を表示中 | Showing the last successful preview |
 | editor-yumark-setup | yumark_canvas とフォントの設定を確認し、プレビューを開き直してください。 | Check yumark_canvas and its fonts. Close and reopen the preview to retry. |
 | editor-yumark-show | ソースの横に Yumark の組版結果を表示 | Show Yumark beside the source |
+| editor-yumark-steps | { $count } 段階 | { $count -> |
 | editor-yumark-timeout | Yumark が応答しません。原稿を編集するか、プレビューを開き直してください。 | Yumark stopped responding. Edit the source or reopen the preview to retry. |
+| editor-yumark-toggle-list | スライド一覧を開く・閉じる | Show or hide the slide list |
+| editor-yumark-untitled | 無題 | Untitled |
 | file-browser-back | 親フォルダーに戻る | Back to parent folder |
 | file-browser-hide-hidden | 隠しファイルを隠す | Hide hidden files |
 | file-browser-recent | 最近開いたファイル | Recent files |

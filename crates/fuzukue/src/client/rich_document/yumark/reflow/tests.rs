@@ -15,6 +15,7 @@ fn page(wrap: bool) -> Page {
         bottom,
     };
     Page {
+        slides: Default::default(),
         index: 0,
         count: 2,
         width_pt: 100.,
@@ -78,6 +79,41 @@ fn fixed_picture_retains_its_pixels_and_source_when_the_next_paragraph_moves() {
             }
         }
     }
+}
+
+#[test]
+fn future_pictures_reserve_space_but_only_visible_overlays_block_reflow() {
+    let mut page = page(true);
+    page.slides = serde_json::from_value(json!([
+        {"title":"Test", "first":0, "end":2}
+    ]))
+    .unwrap();
+    page.sites.retain(|site| site.paragraph != 2);
+    let area = page.area.as_mut().unwrap();
+    // Both the picture and the overlay are revealed at the second step.
+    area.panels[1].page = 1;
+    let edit = "AあいうえおB!C";
+    let reflow = |page: &Page| project(page, edit.into(), edit.find('B').unwrap(), None);
+    let projection = reflow(&page).unwrap();
+    let b = projection
+        .sites
+        .iter()
+        .find(|s| &edit[s.range.clone()] == "B")
+        .unwrap();
+    assert_eq!(b.top, 0.2);
+    assert!(projection.sites.iter().all(|s| s.right <= 0.6));
+    page.index = 1;
+    assert!(reflow(&page).is_none());
+    page.area.as_mut().unwrap().panels.remove(0);
+    let visible = reflow(&page).unwrap();
+    // Both the edited text and the following paragraph must stay in place.
+    let positions = |p: &Projection| {
+        p.sites
+            .iter()
+            .map(|s| (s.range.clone(), s.left, s.top, s.right, s.bottom))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&visible), positions(&projection));
 }
 
 #[test]

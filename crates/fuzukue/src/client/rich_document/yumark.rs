@@ -9,6 +9,7 @@ mod mapping;
 mod paper;
 mod placement;
 mod reflow;
+mod slides;
 use inputs::Tracking;
 pub(crate) use inputs::YumarkDrafts;
 
@@ -32,8 +33,12 @@ pub(super) struct Preview {
     requested: Request,
     pending: bool,
     page: Option<Page>,
+    page_revision: Option<u64>,
+    recent: Vec<Page>,
     error: Option<String>,
     actual_size: bool,
+    show_slides: bool,
+    slide_scroll: ScrollHandle,
     scroll: ScrollHandle,
     wake: channel::Sender<()>,
     _worker: Task<()>,
@@ -57,8 +62,12 @@ impl Preview {
             requested: Request::default(),
             pending: true,
             page: None,
+            page_revision: None,
+            recent: Vec::new(),
             error: None,
             actual_size: false,
+            show_slides: false,
+            slide_scroll: ScrollHandle::new(),
             scroll: ScrollHandle::new(),
             wake,
             _worker: worker,
@@ -102,36 +111,71 @@ impl Preview {
         let _ = self.wake.try_send(());
     }
 
-    // Only the page displaced by an accepted result needs atlas eviction.
-    fn finish(&mut self, request: Request, result: Result<Page, String>) -> Option<Page> {
+    // Return only images that are no longer needed in the window's atlas.
+    fn finish(&mut self, request: Request, result: Result<Page, String>) -> Vec<Page> {
         if request != self.requested || self.holding {
-            return None;
+            return Vec::new();
         }
         self.pending = false;
+        let same_book = self.page_revision == Some(request.revision);
+        let mut retired = if same_book && result.is_ok() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.recent)
+        };
         match result {
-            Err(message) => self.error = Some(message),
+            Err(message) => {
+                self.error = Some(message);
+                self.page_revision = None;
+            }
             Ok(page) => {
-                self.local = None;
-                self.requested.page = page.index;
-                if !page.sites.iter().any(|s| s.kind == mapping::Kind::Spelling) {
-                    self.reveal = None;
-                }
-                if self
+                self.page_revision = Some(request.revision);
+                let changed = self
                     .page
                     .as_ref()
-                    .is_some_and(|old| old.index != page.index)
-                {
-                    self.scroll.set_offset(Default::default());
+                    .is_some_and(|old| old.index != page.index);
+                if let Some(old) = self.present(page) {
+                    if same_book && changed {
+                        self.recent.push(old);
+                        // Keep the displayed page and its two most recent neighbours.
+                        // A 16:9 slide takes about 3.1 MiB at the preview scale.
+                        if self.recent.len() > 2 {
+                            retired.push(self.recent.remove(0));
+                        }
+                    } else {
+                        retired.push(old);
+                    }
                 }
-                return self.page.replace(page);
             }
         }
-        None
+        retired
+    }
+
+    fn present(&mut self, page: Page) -> Option<Page> {
+        self.local = None;
+        self.requested.page = page.index;
+        if page.slides.is_empty() {
+            self.show_slides = false;
+        } else if self.show_slides {
+            self.slide_scroll
+                .scroll_to_item(page.slides.index(page.index));
+        }
+        if !page.sites.iter().any(|s| s.kind == mapping::Kind::Spelling) {
+            self.reveal = None;
+        }
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|old| old.index != page.index)
+        {
+            self.scroll.set_offset(Default::default());
+        }
+        self.page.replace(page)
     }
 
     // Toolbar and desk actions must leave an in-progress paper edit, drag or export intact.
-    fn turn_page(&mut self, index: usize) -> Status {
-        if !self.ready() {
+    fn turn_page(&mut self, frame: Request, index: usize) -> Status {
+        if !self.ready() || self.requested != frame {
             return Status::Busy;
         }
         let current = self.page.as_ref().unwrap();
@@ -145,9 +189,21 @@ impl Preview {
         self.selected = None;
         if self.reveal.take().is_some() {
             self.edited();
-        } else {
-            self.schedule();
+            return Status::Queued;
         }
+        // A cache hit leaves the worker's patch base on the last page it fetched.
+        if self.page_revision == Some(frame.revision) {
+            if let Some(i) = self.recent.iter().position(|p| p.index == index) {
+                self.message = None;
+                self.draft.clear();
+                let page = self.recent.remove(i);
+                if let Some(old) = self.present(page) {
+                    self.recent.push(old);
+                }
+                return Status::Applied;
+            }
+        }
+        self.schedule();
         Status::Queued
     }
 
@@ -197,6 +253,20 @@ impl Preview {
                 "editor-yumark-actual"
             });
             let disabled = !self.ready();
+            let is_slide = !page.slides.is_empty();
+            if is_slide {
+                header = header.child(
+                    touch_button("yumark-list")
+                        .ghost()
+                        .selected(self.show_slides)
+                        .disabled(disabled)
+                        .flex_none()
+                        .label(locale.text("editor-yumark-list"))
+                        .tooltip(locale.text("editor-yumark-toggle-list"))
+                        .accessibility_label(locale.text("editor-yumark-toggle-list"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_slide_list(cx))),
+                );
+            }
             if page.features.latex {
                 let label = locale.text("editor-yumark-export");
                 header = header.child(
@@ -226,6 +296,7 @@ impl Preview {
                     })),
             );
 
+            let frame = self.requested;
             let turn = |id, key, label, index: usize, end| {
                 touch_button(id)
                     .ghost()
@@ -235,28 +306,33 @@ impl Preview {
                     .tooltip(locale.text(key))
                     .accessibility_label(locale.text(key))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(preview) = this.yumark_mut() {
-                            preview.turn_page(index);
-                            cx.notify();
-                        }
+                        this.turn_yumark(frame, index, cx);
                     }))
             };
             header = header
                 .child(turn(
                     "yumark-prev",
-                    "editor-yumark-prev",
+                    if is_slide {
+                        "editor-yumark-prev-step"
+                    } else {
+                        "editor-yumark-prev"
+                    },
                     "‹",
                     page.index.saturating_sub(1),
                     page.index == 0,
                 ))
-                .child(div().whitespace_nowrap().child(format!(
-                    "{} / {}",
-                    page.index + 1,
-                    page.count
-                )))
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .child(page.slides.counter(page.index, page.count)),
+                )
                 .child(turn(
                     "yumark-next",
-                    "editor-yumark-next",
+                    if is_slide {
+                        "editor-yumark-next-step"
+                    } else {
+                        "editor-yumark-next"
+                    },
                     "›",
                     page.index + 1,
                     page.index + 1 >= page.count,
@@ -276,6 +352,7 @@ impl Preview {
             .border_color(theme.border)
             .bg(theme.muted)
             .child(header)
+            .children(self.slide_list(locale, cx))
             .children(self.message.as_ref().map(|message| {
                 div()
                     .px_3()
@@ -331,7 +408,7 @@ impl Viewer {
         };
         let status = match page {
             Some(0) => Status::OutOfRange,
-            Some(page) => preview.turn_page(page as usize - 1),
+            Some(page) => preview.turn_page(preview.requested, page as usize - 1),
             None => preview.toggle_zoom(),
         };
         if matches!(status, Status::Applied | Status::Queued) {
@@ -353,7 +430,7 @@ impl Viewer {
             if let Some(drag) = preview.drag {
                 drag.dispose(window, cx);
             }
-            if let Some(page) = preview.page {
+            for page in preview.page.into_iter().chain(preview.recent) {
                 cx.drop_image(page.image, Some(window));
             }
             // Dropping the task cancels outstanding I/O and kills/reaps the child.
@@ -373,9 +450,12 @@ impl Viewer {
                 while changes.recv().await.is_ok() {
                     // Bound latency even during sustained typing. No second build
                     // can overtake one that is still on the wire.
+                    let accepted = engine.as_ref().and_then(Engine::revision);
                     let Ok(Some(delay)) = viewer.update(cx, |this, _| {
                         this.yumark_mut().map(|p| {
-                            if p.drag.is_some() {
+                            if p.pending && Some(p.requested.revision) == accepted {
+                                Duration::ZERO
+                            } else if p.drag.is_some() {
                                 Duration::from_millis(4)
                             } else {
                                 p.draft.delay()
@@ -384,7 +464,9 @@ impl Viewer {
                     }) else {
                         break;
                     };
-                    smol::Timer::after(delay).await;
+                    if !delay.is_zero() {
+                        smol::Timer::after(delay).await;
+                    }
                     let _ = changes.try_recv();
                     let Ok(placement) = viewer.update(cx, |this, _| {
                         this.yumark_mut().and_then(Preview::take_placement)
@@ -476,25 +558,37 @@ impl Viewer {
                     }
                     let Ok(work) = viewer.update(cx, |this, cx| {
                         let workspace = this.workspace.as_mut()?;
-                        let text = workspace.source_input()?.read(cx).text().clone();
+                        let input = workspace.source_input()?.clone();
                         let preview = workspace.yumark.as_mut()?;
                         if preview.holding || !preview.pending {
                             return None;
                         }
+                        let anchor = slides::Anchor::at(
+                            preview.page.as_ref().map(|p| &p.slides),
+                            preview.requested.page,
+                        );
+                        // Leave companion invalidations for the next real build.
+                        if Some(preview.requested.revision) == accepted {
+                            return Some((preview.requested, anchor, None));
+                        }
+                        let text = input.read(cx).text().clone();
                         let snapshot = preview
                             .tracking
                             .snapshot(&file, workspace.yumark_drafts.read(cx))?;
                         Some((
                             preview.requested,
-                            text,
-                            snapshot,
-                            preview.reveal.as_ref().map(|r| r.range.clone()),
+                            anchor,
+                            Some((
+                                text,
+                                snapshot,
+                                preview.reveal.as_ref().map(|r| r.range.clone()),
+                            )),
                         ))
                     }) else {
                         break;
                     };
                     // The initial directory reply will wake us if it hasn't arrived.
-                    let Some((request, text, snapshot, reveal)) = work else {
+                    let Some((request, anchor, build)) = work else {
                         continue;
                     };
                     let entry = file
@@ -506,6 +600,14 @@ impl Viewer {
                         .to_owned();
                     let (next_cache, session, result, retry_read) = cx
                         .background_spawn(async move {
+                            let Some((text, snapshot, reveal)) = build else {
+                                // The matching revision above guarantees the engine exists.
+                                let session = engine.as_mut().unwrap();
+                                return match session.view(request.revision, anchor, locale).await {
+                                    Ok(page) => (cache, engine, Ok(page), false),
+                                    Err(error) => (cache, None, Err(format!("{error:#}")), false),
+                                };
+                            };
                             let inputs = match cache.load(snapshot).await {
                                 Ok(inputs) => inputs,
                                 Err(err) => {
@@ -522,7 +624,7 @@ impl Viewer {
                                 session
                                     .render(
                                         request.revision,
-                                        request.page,
+                                        anchor,
                                         &text.to_string(),
                                         inputs,
                                         reveal,
@@ -545,7 +647,7 @@ impl Viewer {
                                 if request == preview.requested {
                                     preview.tracking.retry_read = retry_read;
                                 }
-                                if let Some(old) = preview.finish(request, result) {
+                                for old in preview.finish(request, result) {
                                     cx.drop_image(old.image, Some(window));
                                 }
                                 cx.notify();
@@ -678,6 +780,7 @@ mod tests {
 
     fn page() -> Page {
         Page {
+            slides: Default::default(),
             index: 0,
             count: 1,
             width_pt: 1.,
@@ -709,23 +812,65 @@ mod tests {
             head: 1,
         });
         preview.holding = true;
-        assert_eq!(preview.turn_page(1), Status::Busy);
+        let frame = preview.requested;
+        assert_eq!(preview.turn_page(frame, 1), Status::Busy);
         assert_eq!(preview.toggle_zoom(), Status::Busy);
         assert!(!preview.actual_size && changes.is_empty());
         preview.holding = false;
         preview.export = Some(export::State::Queued);
-        assert_eq!(preview.turn_page(1), Status::Busy);
+        assert_eq!(preview.turn_page(frame, 1), Status::Busy);
         preview.export = None;
-        assert_eq!(preview.turn_page(2), Status::OutOfRange);
-        assert_eq!(preview.turn_page(0), Status::Applied);
+        assert_eq!(preview.turn_page(frame, 2), Status::OutOfRange);
+        assert_eq!(preview.turn_page(frame, 0), Status::Applied);
         assert!(preview.selected.is_some() && preview.reveal.is_some());
         assert_eq!(preview.toggle_zoom(), Status::Applied);
         assert!(preview.actual_size);
-        assert_eq!(preview.turn_page(1), Status::Queued);
+        assert_eq!(preview.turn_page(frame, 1), Status::Queued);
         assert_eq!(preview.requested.page, 1);
         assert_eq!(preview.requested.revision, 1);
         assert!(preview.selected.is_none() && preview.reveal.is_none());
         assert_eq!(changes.len(), 1);
+    }
+
+    #[test]
+    fn recent_pages_switch_without_waking_the_worker_and_expire_on_edit() {
+        let (wake, changes) = channel::bounded(1);
+        let mut preview = Preview::new(wake, Task::ready(()), Tracking::default());
+        let respond = |preview: &mut Preview| {
+            changes.try_recv().unwrap();
+            let mut next = page();
+            next.index = preview.requested.page;
+            next.count = 4;
+            preview.finish(preview.requested, Ok(next))
+        };
+        assert!(respond(&mut preview).is_empty());
+        let original = preview.page.as_ref().unwrap().image.clone();
+        for index in [1, 2] {
+            assert_eq!(preview.turn_page(preview.requested, index), Status::Queued);
+            assert!(respond(&mut preview).is_empty());
+        }
+        assert_eq!(preview.turn_page(preview.requested, 0), Status::Applied);
+        assert!(changes.is_empty() && !preview.pending);
+        assert!(Arc::ptr_eq(
+            &preview.page.as_ref().unwrap().image,
+            &original
+        ));
+        assert_eq!(preview.turn_page(preview.requested, 3), Status::Queued);
+        let retired = respond(&mut preview);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].index, 1);
+        let stale = preview.requested;
+        preview.edited();
+        assert_eq!(respond(&mut preview).len(), 3);
+        assert_eq!(preview.turn_page(stale, 0), Status::Busy);
+        assert!(changes.is_empty());
+        assert_eq!(preview.turn_page(preview.requested, 0), Status::Queued);
+        assert!(preview.pending);
+        assert!(respond(&mut preview).is_empty());
+        assert!(!Arc::ptr_eq(
+            &preview.page.as_ref().unwrap().image,
+            &original
+        ));
     }
 
     #[test]
@@ -753,7 +898,7 @@ mod tests {
             &preview.page.as_ref().unwrap().image
         ));
         preview.edited();
-        let old = preview.finish(preview.requested, Ok(page())).unwrap();
+        let old = preview.finish(preview.requested, Ok(page())).pop().unwrap();
         assert!(Arc::ptr_eq(&original, &old.image));
         assert!(!preview.pending && preview.error.is_none());
         drop(preview);

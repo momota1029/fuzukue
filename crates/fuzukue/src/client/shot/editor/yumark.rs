@@ -8,6 +8,7 @@ use super::Runner;
 use crate::shot::manuscripts::yumark as sample;
 
 mod placement;
+mod slides;
 
 impl Runner {
     fn click_paper(&self, cx: &mut AsyncApp, offset: usize) -> Result<()> {
@@ -293,6 +294,7 @@ impl Runner {
             })
             .await?;
             self.verify_placement(cx, &slides).await?;
+            self.verify_steps(cx, &slides).await?;
         }
         Ok(())
     }
@@ -360,6 +362,10 @@ impl Runner {
         );
         self.click(cx, "toggle-yumark-preview")?;
         let first = self.yumark_page(cx, 0, false).await?;
+        ensure!(
+            !self.editor_element(cx, "yumark-list")?,
+            "An article exposed the slide list"
+        );
         let source = self
             .editor_bounds(cx, "document-source-editor")?
             .context("Missing source")?;
