@@ -11,6 +11,8 @@ pub mod resident;
 pub mod rate_limits;
 mod document_edit;
 pub mod document_text;
+pub mod yumark_images;
+pub use yumark_images::MAX_YUMARK_IMAGE_BYTES;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
 mod document_merge;
@@ -630,6 +632,11 @@ pub enum Request {
     /// One-based, inclusive. Up to 16 pages of an approved PDF revision.
     /// A short response means the last requested page was past EOF.
     ReadPdfBatch { document_id: DocumentId, revision: String, first: u32, last: u32 },
+    /// Read one PNG or JPEG in the registered manuscript's directory.
+    ReadYumarkImage { document_id: DocumentId, locator: DocumentLocator, name: String },
+    /// Follow this header with exactly `size` bytes in ordered YumarkImageData frames.
+    ImportYumarkImage { document_id: DocumentId, locator: DocumentLocator, name: String, size: usize },
+    YumarkImageData { offset: usize, data: String },
     ReadFileChunk { document_id: DocumentId, offset: u64 },
     /// One immutable snapshot on a dedicated connection. FileChunk responses
     /// start at offset zero and end when size bytes have been received.
@@ -1251,6 +1258,7 @@ pub enum Response {
     },
     DocumentRoots { roots: Vec<DocumentRoot> },
     FileCreated { document: Option<Document> },
+    YumarkImageImported { name: String },
     LegacyTabDocuments { documents: Vec<Document> },
     FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
     EnvironmentPath { local_path: Option<String> },

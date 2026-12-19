@@ -129,12 +129,17 @@ async fn handle(
     };
     let plan = turn.as_ref().is_some_and(|turn| turn.permission_mode == PermissionMode::Plan);
     let completion = turn.as_ref().and_then(jobs::tools::CompletionNotice::from_turn);
-    let allowed = |tool: &Value| !plan
-        || tool["annotations"]["readOnlyHint"] == true
-        // ui_tool checks each action's own policy before delivery.
-        || tool["name"] == "ui_action"
-        || tool["name"] == "delegate"
-        || tool["name"] == "start_job";
+    let allowed = |tool: &Value| {
+        if server.settings.is_workspace_host() && tool["name"] == "folder_grants" {
+            return false;
+        }
+        !plan
+            || tool["annotations"]["readOnlyHint"] == true
+            // ui_tool checks each action's own policy before delivery.
+            || tool["name"] == "ui_action"
+            || tool["name"] == "delegate"
+            || tool["name"] == "start_job"
+    };
     let result = match input["method"].as_str() {
         Some("initialize") => json!({
             "protocolVersion":input["params"]["protocolVersion"],
@@ -179,6 +184,8 @@ async fn handle(
                 server.ui_tool(turn.as_ref(), post, name, args).await
             } else if name == "open_paper" {
                 server.open_paper(turn.as_ref(), args).await
+            } else if name == "folder_grants" && server.settings.is_workspace_host() {
+                Err(anyhow::anyhow!("Only the registered workspace is available on this host"))
             } else if name == "folder_grants" {
                 #[cfg(unix)]
                 { crate::folder_grants::call(&server, turn.as_ref(), args).await }

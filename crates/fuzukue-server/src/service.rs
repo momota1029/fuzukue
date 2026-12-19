@@ -33,10 +33,14 @@ use tokio::{
     time::{interval, sleep, MissedTickBehavior},
 };
 
+mod workspace_host;
+pub use workspace_host::run_workspace;
+
 mod chat_titles;
 mod compaction;
 pub(crate) mod client_updates;
 mod document_edits;
+mod yumark_images;
 mod operator;
 mod research;
 mod fixture_research;
@@ -273,10 +277,14 @@ fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<
             let (listener, memory_mcp) = memory::bind().await?;
             let server = Arc::new(Server {
                 #[cfg(unix)]
-                mail: crate::mail::Store::load(&home).unwrap_or_else(|_| {
-                    eprintln!("Mail disabled: check mail.toml");
+                mail: if settings.is_workspace_host() {
                     None
-                }),
+                } else {
+                    crate::mail::Store::load(&home).unwrap_or_else(|_| {
+                        eprintln!("Mail disabled: check mail.toml");
+                        None
+                    })
+                },
                 #[cfg(unix)]
                 grants: std::sync::Mutex::new(crate::folder_grants::Store::load(&home)),
                 home,
@@ -354,6 +362,9 @@ fn tailnet_listener(
     settings: &Settings,
     native: Option<&NativeService<'_>>,
 ) -> Result<Option<(SocketAddr, PathBuf)>> {
+    if settings.is_workspace_host() {
+        return Ok(None);
+    }
     let address = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN").ok();
     let root = match native {
         Some(native) => Some(remote_enrollment::native_enrollment_root(native.root)),
@@ -384,7 +395,12 @@ fn tailnet_listener(
 
 impl Server {
     pub(crate) fn front_instructions(&self, cwd: &Path) -> Result<String> {
-        let instructions = jobs::front_instructions(cwd)?;
+        let source = if self.settings.is_workspace_host() {
+            workspace_host::SOURCE_INSTRUCTIONS
+        } else {
+            crate::desk::SOURCE_INSTRUCTIONS
+        };
+        let instructions = jobs::front_instructions(cwd, source)?;
         #[cfg(unix)]
         if self.mail_enabled() {
             return Ok(instructions + crate::mail::prompt());
@@ -472,6 +488,7 @@ impl Server {
         let requests = Arc::new(RwLock::new(false));
         let operator = match native {
             Some(native) => Some(operator::Operator::local(native.root.to_owned())),
+            None if self.settings.is_workspace_host() => None,
             None => operator::Operator::configured()?,
         };
         let operator_requests = Arc::clone(&requests);
@@ -484,7 +501,7 @@ impl Server {
         tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
         #[cfg(all(feature = "dev-relay", target_os = "linux"))]
-        if dev_relay::enabled() {
+        if !self.settings.is_workspace_host() && dev_relay::enabled() {
             anyhow::ensure!(native.is_none() && self.settings.listen_address == Ipv4Addr::LOCALHOST
                 && self.settings.port == 0 && self.settings.client_update.is_none(),
                 "Expected isolated Dev settings");
@@ -1081,6 +1098,27 @@ impl Server {
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
                     return self.watch_file(&mut input, &mut output, document_id, revision).await;
+                }
+                Ok(ref request) if !writing.yumark_images
+                    && request.writing_capability() == Some(negotiation::YUMARK_IMAGES) =>
+                {
+                    return send(&mut output, error("unsupported_capability", "Negotiate Yumark images first")).await;
+                }
+                Ok(Request::YumarkImageData { .. }) => {
+                    return send(&mut output, error("invalid_request", "Missing image header")).await;
+                }
+                Ok(Request::ReadYumarkImage { document_id, locator, name }) => {
+                    permit.take();
+                    return self.send_yumark_image(document_id, &locator, &name, &mut output).await;
+                }
+                Ok(Request::ImportYumarkImage { document_id, locator, name, size }) => {
+                    // Receive the bounded image before taking the document rename guard.
+                    let Ok(data) = fuzukue_server_protocol::yumark_images::receive(&mut input, size).await else {
+                        return send(&mut output, error("invalid_request", "Invalid image transfer")).await;
+                    };
+                    access.check()?;
+                    let response = self.import_yumark_image(&document_id, &locator, &name, &data).await;
+                    return send(&mut output, response).await;
                 }
                 Ok(Request::ReadFileStream { document_id }) => {
                     if !file_stream {
@@ -1753,6 +1791,7 @@ impl Server {
             Request::AddDevelopmentEnvironment { .. } | Request::AddReferenceFolder { .. }
             | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::CreateFile { .. } | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
+            | Request::ReadYumarkImage { .. } | Request::ImportYumarkImage { .. } | Request::YumarkImageData { .. }
             | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
             | Request::ReadPdfBatch { .. } | Request::ReadDocumentRange { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }

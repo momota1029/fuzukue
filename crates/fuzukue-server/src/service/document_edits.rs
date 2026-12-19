@@ -243,7 +243,7 @@ impl Server {
         Response::FileCreated { document }
     }
 
-    fn document_route(&self, id: &str) -> Result<(DocumentLocator, Toryo), Response> {
+    pub(super) fn document_route(&self, id: &str) -> Result<(DocumentLocator, Toryo), Response> {
         match self.store.unresolved_document_rename(id)
             .map_err(|_| error("storage", "Conversation storage is unavailable"))?
             .as_deref()
@@ -319,11 +319,18 @@ impl Server {
     pub(super) async fn send_file_stream(
         &self, id: String, output: &mut (impl tokio::io::AsyncWrite + Unpin),
     ) -> anyhow::Result<()> {
-        use fuzukue_server_protocol::{FILE_CHUNK_BYTES, MAX_FILE_BYTES};
-        let (mut stream, mut chunk) = match self.open_file_stream(&id).await {
+        let (stream, chunk) = match self.open_file_stream(&id).await {
             Ok(pair) => pair,
             Err(response) => return super::send(output, response).await,
         };
+        Self::send_snapshot(id, stream, chunk, output).await
+    }
+
+    pub(super) async fn send_snapshot(
+        id: String, mut stream: crate::bridge::Session, mut chunk: fuzukue_server_protocol::FileChunk,
+        output: &mut (impl tokio::io::AsyncWrite + Unpin),
+    ) -> anyhow::Result<()> {
+        use fuzukue_server_protocol::{FILE_CHUNK_BYTES, MAX_FILE_BYTES};
         let size = chunk.size;
         let revision = chunk.revision.clone();
         let pdf_revision = chunk.pdf_revision.clone();
@@ -508,7 +515,7 @@ impl Server {
 }
 
 fn local_environment_path(route: &Toryo, path: &str) -> Option<String> {
-    if !is_environment_path(path) {
+    if route.embedded.is_some() || !is_environment_path(path) {
         return None;
     }
     let distro = match &route.connection {

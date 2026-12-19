@@ -279,6 +279,33 @@ impl Toryo {
         }))).await?
     }
 
+    pub(super) async fn import_yumark_image(
+        &self, locator: &fuzukue_server_protocol::DocumentLocator, names: &[String], bytes: &[u8],
+    ) -> Result<String> {
+        timeout(DEADLINE, async {
+            let mut session = self.connect("command", json!({
+                "op":"import_yumark_image", "workspace":locator.root_id,
+                "relative_path":locator.relative_path, "names":names, "size":bytes.len(),
+            })).await?;
+            for part in fuzukue_server_protocol::yumark_images::parts(bytes) {
+                let mut frame = serde_json::to_vec(&part)?;
+                frame.push(b'\n');
+                session.input.write_all(&frame).await?;
+            }
+            session.input.flush().await?;
+            Ok(serde_json::from_value(session.next().await?.expect("file_created")?)?)
+        }).await?
+    }
+
+    pub(super) async fn yumark_image_stream(
+        &self, locator: &fuzukue_server_protocol::DocumentLocator, name: &str,
+    ) -> Result<Session> {
+        timeout(DEADLINE, self.connect("command", json!({
+            "op":"read_yumark_image", "workspace":locator.root_id,
+            "relative_path":locator.relative_path, "name":name,
+        }))).await?
+    }
+
     pub async fn events(&self, job: &str, after: Option<u64>) -> Result<Session> {
         timeout(
             DEADLINE,
@@ -290,7 +317,16 @@ impl Toryo {
 
     async fn connect(&self, scope: &str, call: Value) -> Result<Session> {
         let from_file;
-        let key = if let Some(key) = self.stdin_owner_key.as_deref() {
+        let key = if let Some(embedded) = &self.embedded {
+            // A workspace host does not expose the machine-wide environment
+            // namespace or create ad-hoc workspaces from absolute paths.
+            ensure!(call["workspace"].as_str().is_none_or(|id| id == self.project_workspace)
+                && !matches!(call["op"].as_str(), Some("environment_info" | "open_directory"
+                    | "list_environment_files" | "inspect_environment_source"
+                    | "environment_git_history" | "register_workspace")),
+                "This host serves the registered workspace only");
+            embedded.owner_key()
+        } else if let Some(key) = self.stdin_owner_key.as_deref() {
             key
         } else {
             from_file = tokio::fs::read_to_string(&self.owner_key_file)
@@ -314,6 +350,8 @@ impl Toryo {
             Some("retry_integration") => Some(INTEGRATION_RETRY),
             Some("prepare_conflict_resolution" | "reconcile_conflict_resolution") => Some(CONFLICT_RESOLUTION),
             Some("read_pdf_batch") => Some(fuzukue_server_protocol::negotiation::PDF_BATCH),
+            Some("import_yumark_image" | "read_yumark_image") =>
+                Some(fuzukue_server_protocol::negotiation::YUMARK_IMAGES),
             Some("read_file_stream" | "watch_file_revision") => Some(FILE_STREAM),
             Some("locate_pdf" | "locate_source_in_pdf") => Some(SYNCTEX_NAVIGATION),
             Some("search_citations" | "check_citations") => Some(CITATIONS),
@@ -332,6 +370,10 @@ impl Toryo {
             "Toryo request exceeds its 1 MiB frame limit"
         );
 
+        if let Some(embedded) = &self.embedded {
+            let (reader, writer) = tokio::io::split(embedded.connect());
+            return Session::start(reader, writer, None, &frame, required_capability).await;
+        }
         if let Some(connection) = &self.connection {
             use fuzukue_server_protocol::EnvironmentConnection;
             return match connection {

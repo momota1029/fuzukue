@@ -144,12 +144,12 @@ fn empty_reply_message(server: &Server, turn: &Turn) -> Result<String> {
     Ok(if japanese { "返答を生成できなかったよ。" } else { "Could not generate a reply." }.into())
 }
 
-pub(crate) fn front_instructions(cwd: &std::path::Path) -> Result<String> {
+pub(crate) fn front_instructions(cwd: &std::path::Path, source: &str) -> Result<String> {
     let mut developer = settings::role_instructions(cwd, "front", FRONT)?;
     developer.push_str("\n\n");
     developer.push_str(REPLY_DIAGRAMS);
     developer.push_str("\n\n");
-    developer.push_str(desk::SOURCE_INSTRUCTIONS);
+    developer.push_str(source);
     developer.push_str("\n\n");
     developer.push_str(crate::service::paper::GUIDANCE);
     developer.push_str("\n\n");
@@ -2194,7 +2194,7 @@ mod tests {
     #[test]
     fn development_chat_prompt_separates_requests_from_discussion() -> Result<()> {
         let home = tempfile::tempdir()?;
-        let prompt = front_instructions(home.path())?;
+        let prompt = front_instructions(home.path(), crate::desk::SOURCE_INSTRUCTIONS)?;
         for rule in [
             "A casual remark, quoted progress or a personal win alone must never create or edit TODOs",
             "Let work already underway continue",
@@ -2432,7 +2432,7 @@ mod tests {
         std::fs::create_dir(home.path().join("front"))?;
         std::fs::write(home.path().join("AGENTS.md"), "Local rule A")?;
         std::fs::write(home.path().join("front/AGENTS.md"), "Local rule B")?;
-        let instructions = front_instructions(home.path())?;
+        let instructions = front_instructions(home.path(), crate::desk::SOURCE_INSTRUCTIONS)?;
         for rule in ["Local rule A", "Local rule B", "without asking for verbal approval",
                      "native approval card", "Routine work needs no consultation"] {
             assert!(instructions.contains(rule));

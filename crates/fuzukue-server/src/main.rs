@@ -917,6 +917,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("serve") => return fuzukue_server::service::run(),
+        Some("workspace") => return fuzukue_server::service::run_workspace(std::env::args_os().skip(2)),
         #[cfg(windows)]
         Some("native-serve") => {
             let args: Vec<_> = std::env::args_os().skip(2).collect();

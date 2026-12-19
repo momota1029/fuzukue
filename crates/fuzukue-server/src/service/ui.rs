@@ -292,7 +292,7 @@ struct File {
     page: Option<u32>,
 }
 
-fn protected(path: &str, rule: &std::path::Path) -> bool {
+pub(super) fn protected(path: &str, rule: &std::path::Path) -> bool {
     // An absolute environment path cannot escape a project-relative block
     // by acquiring a drive or directory prefix.
     let normalized = path.replace('\\', "/").to_lowercase();
@@ -303,7 +303,7 @@ fn protected(path: &str, rule: &std::path::Path) -> bool {
         || format!("/{normalized}/").contains(&format!("/{pattern}/"))
 }
 
-fn safe_path(path: &str) -> bool {
+pub(super) fn safe_path(path: &str) -> bool {
     let path = path
         .strip_prefix("//")
         .or_else(|| path.strip_prefix('/'))

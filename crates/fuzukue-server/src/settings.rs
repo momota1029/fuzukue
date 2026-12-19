@@ -160,6 +160,8 @@ pub struct Toryo {
     pub owner_key_file: PathBuf,
     #[serde(skip)]
     pub stdin_owner_key: Option<String>,
+    #[serde(skip)]
+    pub(crate) embedded: Option<toryo_core::local::Embedded>,
     // Accepted for existing homes created before the server ran its own desk.
     #[serde(rename = "desk_workspace")]
     _desk_workspace: Option<String>,
@@ -213,7 +215,7 @@ impl Settings {
         Self::load_with_routes(home, endpoints.as_deref())
     }
 
-    pub(crate) fn load_with_routes(home: &Path, endpoints: Option<&Path>) -> Result<Self> {
+    fn load_base(home: &Path) -> Result<Self> {
         let path = home.join("config.toml");
         let mut settings: Self = toml::from_str(
             &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
@@ -241,6 +243,11 @@ impl Settings {
             defaults.toryo_slots_per_workspace = slots;
         }
         *settings.chat_defaults_override.get_mut().unwrap() = Some(defaults);
+        Ok(settings)
+    }
+
+    pub(crate) fn load_with_routes(home: &Path, endpoints: Option<&Path>) -> Result<Self> {
+        let mut settings = Self::load_base(home)?;
         let route_home = if let Some(path) = endpoints {
             let routes: EnvironmentRoutes = toml::from_str(&fs::read_to_string(path)
                 .with_context(|| format!("Read Toryo endpoints from {}", path.display()))?)?;
@@ -301,6 +308,39 @@ impl Settings {
             );
         }
         Ok(settings)
+    }
+
+    pub(crate) fn load_workspace(home: &Path, name: String) -> Result<Self> {
+        let mut settings = Self::load_base(home)?;
+        ensure!(settings.toryo.as_slice().is_empty() && settings.default_workspace.is_none()
+            && settings.recurring.is_empty() && settings.client_update.is_none(),
+            "Use a dedicated workspace home without routes, recurring jobs or client updates");
+        ensure!(settings.listen_address.is_loopback(), "The workspace host listens on loopback only");
+        ensure!(!home.join("conversations.sqlite3").try_exists()? || home.join("toryo").is_dir(),
+            "Use a dedicated home for the workspace and its conversations");
+        ensure!(!settings.models.front.trim().is_empty(), "The front desk model must be nonempty");
+        ensure!(!name.is_empty() && name.len() <= 128 && name.bytes().all(|byte|
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')), "Invalid workspace name");
+        settings.default_workspace = Some(name);
+        Ok(settings)
+    }
+
+    pub(crate) fn attach_workspace(&mut self, workspace: String, core: toryo_core::local::Embedded) {
+        let host = self.default_workspace.clone().expect("workspace name");
+        self.toryo = ToryoRoutes::Legacy(Box::new(Toryo {
+            name: None, host, management_directory: None, distro: String::new(), user: String::new(),
+            bridge: String::new(), socket: String::new(), connection: None, owner_key_file: PathBuf::new(),
+            stdin_owner_key: None, embedded: Some(core), _desk_workspace: None, _desk_snapshot: None,
+            project_workspace: workspace, environment_policy_from_project: false,
+            project_model: self.models.front.clone(), project_adapter: self.desk.adapter.clone(),
+            project_effort: self.models.front_effort.clone(), project_skills: None, allow_network: false,
+            writable: true, test: None, integration_branch: None, integration_checkout_branch: None,
+            protected_paths: Vec::new(), auto_resolve_conflicts: auto_resolve_conflicts_default(),
+        }));
+    }
+
+    pub(crate) fn is_workspace_host(&self) -> bool {
+        self.toryo.as_slice().iter().any(|route| route.embedded.is_some())
     }
 
     fn configured_chat_defaults(&self) -> ChatDefaults {
@@ -442,6 +482,12 @@ impl Settings {
     pub(crate) async fn available_environments(&self) -> Vec<fuzukue_server_protocol::DocumentRoot> {
         use fuzukue_server_protocol::{DocumentRoot, ENVIRONMENT_DOCUMENT_ROOT};
         use serde_json::json;
+        if let [route] = self.toryo.as_slice() {
+            if route.embedded.is_some() {
+                return vec![DocumentRoot { toryo_id: route.host.clone(),
+                    root_id: route.project_workspace.clone(), name: route.name().into() }];
+            }
+        }
         let mut probes = tokio::task::JoinSet::new();
         for (index, route) in self.workspaces().into_iter().enumerate() {
             probes.spawn(async move {
@@ -487,6 +533,7 @@ impl Settings {
     }
 
     pub(crate) fn environment_route(&self, home: &Path, environment: &DevelopmentEnvironment) -> Result<Toryo> {
+        ensure!(!self.is_workspace_host(), "A workspace host has exactly one Toryo");
         let path = |value: &str| !value.is_empty() && value.len() <= 4096 && !value.contains(['\0', '\r', '\n']);
         let identifier = |value: &str| !value.is_empty() && value.len() <= 128 && value.bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
@@ -512,7 +559,7 @@ impl Settings {
             name: Some(environment.name.clone()), host: environment.name.clone(),
             management_directory: None, distro: String::new(), user: String::new(),
             bridge, socket: String::new(), connection: Some(environment.connection.clone()),
-            owner_key_file: home.join(&environment.owner_key_file), stdin_owner_key: None,
+            owner_key_file: home.join(&environment.owner_key_file), stdin_owner_key: None, embedded: None,
             _desk_workspace: None, _desk_snapshot: None, project_workspace: environment.project.clone(),
             environment_policy_from_project: false,
             project_model: environment.model.clone(), project_adapter: None, project_effort: None,

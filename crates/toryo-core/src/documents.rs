@@ -21,6 +21,7 @@ pub(crate) mod source;
 mod pdf;
 pub(crate) mod preflight;
 mod ranges;
+mod yumark_images;
 pub(crate) use ranges::SnapshotCache;
 
 #[cfg(target_os = "macos")]

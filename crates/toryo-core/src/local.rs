@@ -5,6 +5,8 @@ mod pipe;
 #[cfg(windows)]
 pub use pipe::{connect_pipe, discover_pipe, LocalServer};
 mod agent;
+mod embedded;
+pub use embedded::Embedded;
 pub use agent::AgentCall;
 pub use crate::documents::source::{SourceInspection, SourceQuery};
 
@@ -107,6 +109,17 @@ pub enum Request {
     ReadLog {
         artifact: ArtifactId,
         bytes: u64,
+    },
+    ImportYumarkImage {
+        workspace: WorkspaceId,
+        relative_path: String,
+        names: Vec<String>,
+        size: usize,
+    },
+    ReadYumarkImage {
+        workspace: WorkspaceId,
+        relative_path: String,
+        name: String,
     },
     CreateFile {
         workspace: WorkspaceId,
@@ -372,6 +385,26 @@ async fn serve_connection(
         return serve_owned_job(&mut reader, &mut writer, &session, target).await;
     }
 
+    // Consume continuation frames on this connection before the usual
+    // disconnect monitor starts reading. No partial file or upload ID exists.
+    if let Request::OwnerCommand { owner_key: key, command } = &request {
+        if let Request::ImportYumarkImage { workspace, relative_path, names, size } = command.as_ref() {
+            if !owner_key.as_deref().is_some_and(|owner| owner.matches(key)) {
+                return send(&mut writer, Response::Error(Error::Forbidden)).await;
+            }
+            if !writing.yumark_images {
+                return send(&mut writer, Response::Error(Error::NotImplemented)).await;
+            }
+            let Ok(data) = fuzukue_server_protocol::yumark_images::receive(&mut reader, *size).await else {
+                return send(&mut writer, Response::Error(Error::InvalidInput)).await;
+            };
+            let (workspace, path, names) = (workspace.clone(), relative_path.clone(), names.clone());
+            let result = session.call(move |core, actor| {
+                core.import_yumark_image(actor, &workspace, &path, &names, &data)
+            }).await;
+            return send(&mut writer, result.map(Response::FileCreated).unwrap_or_else(Response::Error)).await;
+        }
+    }
     let can_ack = durable_replay && match &request {
         Request::Agent { call: AgentCall::Events { .. } | AgentCall::CommonEvents { .. }, .. }
         | Request::Events { .. } => true,
@@ -518,6 +551,8 @@ async fn serve_request(
                         | Request::ObserveCommit { .. }
                         | Request::Submit { command: crate::Command { placement: crate::Placement::ConfiguredBuild | crate::Placement::ReleaseBuild, .. }, .. }
                         | Request::ReadSavedFile { .. }
+                        | Request::ImportYumarkImage { .. }
+                        | Request::ReadYumarkImage { .. }
                         | Request::CreateFile { .. }
                         | Request::WriteDocument { .. }
                         | Request::RenameDocument { .. }
@@ -596,6 +631,26 @@ async fn serve_request(
         Request::Result { job } => session.result(job).await.map(Response::Result),
         Request::ReadLog { artifact, bytes } => {
             session.read_log(artifact, bytes).await.map(Response::Log)
+        }
+        Request::ImportYumarkImage { .. } => Err(Error::InvalidInput),
+        Request::ReadYumarkImage { .. } if !writing.yumark_images => Err(Error::NotImplemented),
+        Request::ReadYumarkImage { workspace, relative_path, name } => {
+            let snapshot = match session.call(move |core, actor| {
+                core.read_yumark_image(actor, &workspace, &relative_path, &name)
+            }).await {
+                Ok(snapshot) => snapshot,
+                Err(error) => return send(writer, Response::Error(error)).await,
+            };
+            let mut offset = 0;
+            loop {
+                let chunk = match snapshot.chunk(offset) {
+                    Ok(chunk) => chunk,
+                    Err(error) => break Err(error),
+                };
+                offset += fuzukue_server_protocol::FILE_CHUNK_BYTES as u64;
+                if offset >= chunk.size { break Ok(Response::FileChunk(chunk)); }
+                send(writer, Response::FileChunk(chunk)).await?;
+            }
         }
         Request::CreateFile { workspace, reference, dir, name } => session
             .call(move |core, actor| core.create_file(actor, &workspace, reference.as_deref(), &dir, &name))
