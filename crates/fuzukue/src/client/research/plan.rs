@@ -17,6 +17,8 @@ mod control;
 mod run;
 pub(super) use run::*;
 mod editor;
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+mod shot;
 pub(super) use editor::*;
 #[cfg(test)]
 mod tests;

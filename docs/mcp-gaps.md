@@ -69,6 +69,22 @@
 | フォントの選択 | `font_select` | ui・editing の書体（default で標準）とサイズを指定 |
 | 使用量・上限の照会 | `usage_refresh` | 使用量・上限を再取得して表示を更新 |
 
+### 旧一覧のうち正常系の受領記録がなかった 20 操作
+
+[隔離撮影](headless.md#受付-mcp-からの画面操作) での検査対象を示す。実接続で操作を依頼し、次の状態で検査する。本人の判断で止まる操作では、その先の動作は検査しない。
+
+| 操作 | 照合する状態 |
+|---|---|
+| `search_open`、`pdf_outline_goto` | 検索結果の文書タブが選択される。目次の項目から PDF の 2 ページ目に移る |
+| `editor_compare`、`document_compare` | 競合を再現した原稿の差分、模擬の編集提案を比較した本文 |
+| `document_new_chat`、`document_reconnect` | 同じ文書の親会話が新規会話に変わり、指定した既存会話に再度変わる |
+| `tex_inverse`、`citation_select`、`citation_bibliography` | 模擬 SyncTeX 応答の該当行、2 番目の引用候補、文献キーに対応する根拠の行 |
+| `supplements_open`、`supplements_return`、`supplements_link`、`supplements_toggle` | 手元の資料の描画、別ページからのしおり復帰、保存された図のラベル・リンク・解説対象 |
+| `chat_archive`、`chat_followup`、`work_result`、`github_issues` | 一時 DB に記録されたアーカイブ対象の会話 ID、変更前の依頼と未反映の入力、模擬結果の本文と紐付け済み課題 |
+| `editor_save_all`、`editor_save_environment`、`editor_replace_all` | 対象ファイルを示す承認待ち。保存・置換の成功には数えない |
+
+ほかに `editor_replace`、`editor_save`、`editor_undo`、`editor_redo` も承認待ちまで。確認後の変更、実サービスとの通信、OS の選択結果は検査しない。履歴と資料検索の続行は末尾での拒否も検査する。
+
 ## 追加の操作と制限
 
 - `tab_move` の位置は固定区分ごとに 1 から数える。順序はその窓で再取得後も維持する。終了時の保存や別の窓への反映は行わない。

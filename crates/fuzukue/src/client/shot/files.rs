@@ -196,6 +196,9 @@ impl Runner {
         })
         .await?;
         let source = self.update(cx, |v, _, _| v.tabs[v.active_tab.unwrap()].opening.clone())?;
+        if let Ok(name) = std::env::var("FUZUKUE_SHOT_MCP_PROMPT") {
+            return self.inspect_prompt(cx, &name).await;
+        }
         for text in ["Mention observations.pdf", "Fixture live UI"] {
             self.update(cx, |v, w, cx| {
                 let input = &v.drafts[v.selected.as_ref().unwrap()].input;
@@ -276,10 +279,17 @@ impl Runner {
             let index = v.tabs.iter().position(|t| t.opening == source).unwrap();
             v.activate_tab(index, w, cx);
         })?;
+        if std::env::var_os("FUZUKUE_SHOT_MCP_AUDIT").is_some() {
+            self.audit_desktop(cx, &source, &trace).await?;
+            eprintln!("Live fixture receipts\n{}", std::fs::read_to_string(&trace)?);
+            return Ok(());
+        }
         for group in 0..3 {
             self.wait(cx, "guard source", |v| {
                 v.tabs_available()
+                    && v.activating.is_none()
                     && v.selected_opening.as_ref() == Some(&source)
+                    && v.selected.as_ref().is_some_and(|id| v.drafts[id].post.is_none())
                     && v.transcript.as_ref().is_some_and(|t| !t.active)
             })
             .await?;
@@ -323,7 +333,7 @@ impl Runner {
             })?;
             let start = std::time::Instant::now();
             loop {
-                let log = std::fs::read_to_string(&trace).unwrap_or_default();
+                let log = std::fs::read_to_string(&trace)?;
                 if log.contains("tex_output_pdf ok") && !trace.with_file_name("tex-ready").exists()
                 {
                     self.wait_editor(cx, "MCP split TeX output", |viewer, cx| {

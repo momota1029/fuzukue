@@ -32,11 +32,21 @@ scripts/shot.sh --all /tmp/lab-shots
 
 ```sh
 FUZUKUE_SHOT_MCP=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-folder-actions /tmp/desk-ui
+FUZUKUE_SHOT_MCP=1 FUZUKUE_SHOT_MCP_AUDIT=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-folder-actions /tmp/desk-ui/audit
 ```
 
 `mcp-open-file.png` でソース、画像、PDF、.yu の各タブが一つずつ開き、.yu の「星の色」が選択されてタブが固定された状態を確認します。受付役が実際の MCP エンドポイントを呼び出し、再試行、ペインの状態、一覧の選択と並べ替え、タブ復元後の旧ハンドル拒否、範囲外、送信元の保護も検査します。
 
 [Yumark の設定](yumark.md) で `FUZUKUE_YUMARK_CANVAS` を指定した場合はページの描画・ページ指定・倍率切替も検査します。未指定時は組版環境がない場合の診断も受け付けます。`mcp-tex-output.png` では子ファイルを含む TeX 原稿と描画済みの出力 PDF、`mcp-draft.png` では未送信の追記、`mcp-plan.png` では上書きを拒否した目標欄を確認します。
+
+どちらの撮影でも `ui-actions.log` に操作名と応答区分だけを残します。2 番目のコマンドは別の一時環境で次の検査を行い、`audit/` に画像とログを保存します。受付と画面側が各場面で待ち合わせ、次の操作に進む前に状態を検査します。
+
+- 横断検索の移動先、アーカイブした会話の ID、履歴の件数と末尾、模擬 GitHub 課題の表示（`mcp-issues.png`）、目次から移動した PDF のページ（`mcp-outline.png`）を確認します。
+- 引用候補（`mcp-citation.png`）、引用文献（`mcp-bibliography.png`）、模擬 SyncTeX 応答による PDF とソースの移動（`mcp-forward.png`、`mcp-inverse.png`）、会話の再接続、保存競合の差分（`mcp-conflict.png`）、編集提案の比較を検査します。編集を採用したり引用を挿入したりしません。
+- 補足資料の関連付け、解説対象の保存、ローカル資料の表示（`mcp-supplement.png`）、しおりへの復帰を検査します。外部資料の取得や OS のファイル選択は確定しません。
+- 模擬の仕事、結果（`mcp-result.png`）、後続依頼の変更案（`mcp-followup.png`）、問いのプレビュー（`mcp-research_preview.png`）、保存済みの計画を使います。実行準備（`mcp-plan_prepare.png`）と引用を含む原稿（`mcp-plan_cite.png`）は送信前に検査します。ページ検索の続行には模擬の抽出結果を使います。
+
+承認を要する編集操作を含む実行方法は [テスト手順](testing.md#受付の-mcp) を参照してください。各承認画面は `<操作名>/mcp-<操作名>.png` に保存します。本人への確認で止め、承認・拒否のどちらも送らず、その一時環境を終了します。OS 通知の到着と OS 標準の選択画面の内容はこの検査の対象外です。
 
 既定プロジェクトのない環境、旧プレビューのハンドル、解説と注釈、スライド、補足資料、研究の問いも一時データで検査します。ダイアログ中の拒否検査は投稿ごとの上限を守るために分割します。ログの ok は受領、blocked は拒否検査、rejected は範囲外や読込中などの不受理を示します。実行時に使用した引数や本文は操作ログに書きません。
 

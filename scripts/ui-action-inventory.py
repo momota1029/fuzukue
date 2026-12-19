@@ -13,6 +13,8 @@ FUNCTION = re.compile(r'\bfn\s+(\w+)\b')
 ID = re.compile(r'(?:touch_button|Button::new|item|menu_action|\.id|desk_ui::action|\.label|\.text|\.tooltip)\(\s*(?:format!\()?"([^"\n]+)"')
 HANDLER = re.compile(r'\b(?:this|client|viewer|editor|input|setting|self)\.(\w+)\(|(?:Client|Self|Action|Tool|TabAction)::(\w+)')
 UI = ROW.findall((PROTO / "ui.rs").read_text())
+YUMARK = {"yumark_page", "yumark_zoom"}
+PROMPTS = {name for _, name, _, policy, *_ in UI if policy == "Confirm"}
 SHORTCUTS = [
     ("Ctrl/Cmd+Shift+K（引用対応の原稿）","citation_picker"),
     ("Alt+←（読取プレビュー）","preview_back"), ("↑ / ↓（読取プレビュー）","preview_scroll_up / preview_scroll_down"),
@@ -242,12 +244,15 @@ def inventory():
         "",f"## ui_action の {len(UI)} 操作","",
         "全行に action と request_id が必須。表には追加引数を示す。tab は同じ投稿の ui_state で取得する。画面遷移中、変換中、ダイアログ表示中は実行を止める。",
         "Plan モードでは表示のみ。要承認は同じ投稿で開いた書込可能な登録先に限定。環境パスへの保存は editor_save_environment に限る。本人の承認後に選択・本文・子ファイル・リビジョン・タブ世代を再照合する。",
-        "型検査は catalog_matches_wire_actions_and_rejects_undeclared_arguments。通信は ui_round_trip、撮影は verify_live_ui の検証対象。全操作の型と、ダイアログ表示中の実接続での拒否を検査する（一部はサーバーで拒否）。「受領」はさらに正常系の要求がある行。Yumark のページと倍率は外部エンジン指定時のみ。受領は画像の目視検査や非同期処理の完了を保証しない。", ""]
+        "型検査は catalog_matches_wire_actions_and_rejects_undeclared_arguments、通信は ui_round_trip、実接続での検査は [desktop_mcp](testing.md#受付の-mcp) を参照。全操作でダイアログ表示中の拒否を検査する（一部はサーバーで拒否）。",
+        "「受領」は正常系の応答を照合する操作。ダイアログ表示や非同期処理の開始を含む。完了や画面の検査範囲は [撮影手順](headless.md#受付-mcp-からの画面操作) を参照。「条件付受領」は外部の Yumark エンジン指定時のみ。「承認待ち」は別々の一時環境で本人向けの承認表示と原本の不変を照合し、返答せず終了する。承認後の編集・保存は未検査。", ""]
     rows += table("action 追加引数 必要な状態 権限 効果 検査 制限")
     scope_label = {"Window":"送信窓","Chat":"送信元会話を選択","Files":"表示中の一覧","Tab":"開いているタブ","Active":"同一投稿の open_file で開いた選択文書"}
     policy_label = {"View":"表示","Change":"変更","Confirm":"要承認"}
     fixture=(ROOT/"crates/fuzukue-server/tests/resident_desk.py").read_text()
     shot=fixture.split('if original in ("Fixture live UI",')[1].split('if original == "Fixture discuss observations":')[0]
+    shot+=(ROOT/"crates/fuzukue-server/tests/desktop_mcp.py").read_text()
+    prompts=(ROOT/"crates/fuzukue-server/tests/desktop_mcp.rs").read_text()
     if "catalog[group::3]" not in fixture or "expect_error=True,**args" not in fixture:
         raise ValueError("Missing modal rejection sweep")
     handlers = "\n".join((CLIENT/p).read_text() for p in ["ui.rs","rich_document/workspace/desk_actions.rs","files_tab.rs","files_tab/reader.rs","files_tab/reader/paper.rs","files_tab/reader/studio.rs","research/desk_actions.rs"])
@@ -257,7 +262,12 @@ def inventory():
             raise ValueError(f"{name} has no client reference")
         args = (["tab"] if scope in ["Tab","Active","Files"] else []) + fields.replace(","," ").split()
         check = "型＋拒否"
-        if name=="settings_open" or (name!="editor_undo" and '"'+name+'"' in shot):
+        if name in PROMPTS:
+            if '"'+name+'"' in prompts:
+                check += "＋承認待ち"
+        elif name in YUMARK:
+            check += "＋条件付受領"
+        elif name=="settings_open" or '"'+name+'"' in shot:
             check += "＋受領"
         gap = {
             "files_preview":"query は行の完全なパス。新しい tab は受領結果で取得",
@@ -289,6 +299,9 @@ def inventory():
             "supplements_import":"OS の選択と取込は本人",
             "plan_field":"line は入力欄番号、text は内容。既存の入力は置換不可",
             "plan_prepare":"確認画面の準備のみ。実行・承認は本人",
+            "plan_continue":"同じ投稿で開いた下書きで未検索のページが残る場合のみ",
+            "history_more":"履歴ペインを開き、読み込み完了後に続きがある場合のみ",
+            "history_refresh":"履歴ペインの読み込み中は拒否",
             "plan_open":"line はグループ番号。新規なら目標入力から開始",
             "citation_search":"query は検索語。挿入は本人","citation_key":"query は引用キー",
             "memo_open":"query は memo_search の id","memo_focus":"選択中のメモのみ",
@@ -316,7 +329,7 @@ def inventory():
             else: gap="受領状態を確認"
         rows.append(row(f"\x60{name}\x60",", ".join(args) or "なし",scope_label[scope],policy_label[policy],label,check,gap))
     rows += ["", "## 検査範囲", ""]
-    for label in ["型＋拒否＋受領","型＋拒否"]:
+    for label in ["型＋拒否＋受領","型＋拒否＋条件付受領","型＋拒否＋承認待ち","型＋拒否"]:
         count = sum(f"| {label} |" in line for line in rows)
         if count:
             rows.append(f"- {label} は {count} 件")
@@ -417,18 +430,29 @@ def surfaces():
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--check",action="store_true")
-    parser.add_argument("--live-log", type=Path, help="Verify the full MCP shot trace including Yumark")
+    parser.add_argument("--live-log", type=Path, help="Verify the combined desktop MCP trace")
+    parser.add_argument("--without-yumark", action="store_true", help="Expect no external typesetting engine")
     args=parser.parse_args()
     check=args.check
+    if args.without_yumark and not args.live_log:
+        parser.error("--without-yumark requires --live-log")
     if args.live_log:
         log=args.live_log.read_text()
         expected={name for _,name,*_ in UI}
         blocked=set(re.findall(r"^(\w+) blocked$",log,re.M))
         accepted=set(re.findall(r"^(\w+) ok$",log,re.M)) & expected
+        pending=set(re.findall(r"^(\w+) prompt$",log,re.M))
         documented=set(re.findall(r"^\| `(\w+)` .*型＋拒否＋受領",inventory(),re.M))
-        if blocked!=expected or accepted!=documented or " unexpected" in log:
-            raise SystemExit(f"Modal rejection mismatch {sorted(blocked ^ expected)}, receipt mismatch {sorted(accepted ^ documented)}")
-        print(f"Verified {len(accepted)} positive receipts and {len(blocked)} rejections")
+        if not args.without_yumark:
+            documented |= YUMARK
+        if (blocked != expected or accepted != documented or pending != PROMPTS
+                or accepted & PROMPTS or " unexpected" in log or "Inspection failed " in log
+                or "Scene failure " in log):
+            raise SystemExit(f"Modal rejection mismatch {sorted(blocked ^ expected)}, "
+                             f"receipt mismatch {sorted(accepted ^ documented)}, "
+                             f"prompt mismatch {sorted(pending ^ PROMPTS)}")
+        print(f"Verified {len(accepted)} positive receipts, {len(pending)} pending approvals "
+              f"and {len(blocked)} rejections")
     for name,text in [("mcp-matrix",inventory()),("mcp-surfaces",surfaces())]:
         path=ROOT/"docs"/(name+".md")
         if check:

@@ -16,6 +16,7 @@ mod sources;
 mod document_rename;
 mod editor;
 mod files;
+mod desktop_mcp;
 #[path = "../../../../tests/shots/fixtures/manuscripts.rs"]
 mod manuscripts;
 mod workspace_entry;

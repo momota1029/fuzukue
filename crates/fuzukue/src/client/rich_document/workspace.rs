@@ -1113,6 +1113,17 @@ impl Viewer {
             .is_some_and(|v| v.read(cx).shot_content_ready())
     }
 
+    pub(crate) fn shot_citations_ready(&self) -> bool {
+        self.remote.as_ref().is_some_and(|r| r.writing.citations)
+    }
+
+    pub(crate) fn shot_reference_position(&self, cx: &App) -> Option<(usize, f32, bool)> {
+        let reference = self.workspace.as_ref()?.reference.as_ref()?;
+        let pdf = reference.read(cx).remote_pdf()?.read(cx);
+        let position = pdf.reading_position()?;
+        Some((position.page, position.y, pdf.page_visible(1) && pdf.page_ready(1)))
+    }
+
     pub(crate) fn shot_reference_is(&self, relative_path: &str, cx: &App) -> bool {
         self.shot_document_reference_ready(cx)
             && self

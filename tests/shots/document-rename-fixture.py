@@ -89,6 +89,15 @@ class ClientConnection(FixtureConnection):
                 if not request:
                     return
                 value = json.loads(request)
+                if self.server.mcp:
+                    import desktop_mcp
+                    reply = desktop_mcp.response(value)
+                    if reply is None:
+                        upstream.sendall(request)
+                        self.relay(upstream, replies)
+                    else:
+                        self.wfile.write(frame(reply))
+                    return
                 assert value["op"] != "watch_thread", "Fixture does not open threads"
                 upstream.sendall(request)
                 if value.get("destination") != "renamed.md":
@@ -111,6 +120,13 @@ class ClientConnection(FixtureConnection):
         def forward():
             with contextlib.suppress(OSError, ValueError):
                 for data in iter(self.rfile.readline, b""):
+                    # Read-only requests may reuse a negotiated socket.
+                    if self.server.mcp:
+                        import desktop_mcp
+                        reply = desktop_mcp.response(json.loads(data))
+                        if reply is not None:
+                            self.wfile.write(frame(reply))
+                            continue
                     upstream.sendall(data)
                 upstream.shutdown(socket.SHUT_WR)
 
@@ -132,6 +148,10 @@ def run(target, run_dir):
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
         (root / "observations.pdf").write_bytes((fixtures / "reading-companion/synthetic/note/main.pdf").read_bytes())
         if os.environ.get("FUZUKUE_SHOT_MCP") == "1":
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/fuzukue-server/tests"))
+            sys.dont_write_bytecode = True
+            import desktop_mcp
+            desktop_mcp.prepare(root, fixtures)
             (root / "paper.tex").write_text(r"""\documentclass{article}
 \begin{document}
 Here is some prose with $x+y$.
@@ -262,13 +282,15 @@ project_model = 'fixture'
         (config / "document-roots.json").write_bytes(frame([
             {"toryo_id": "fixture-toryo", "root_id": routes[0][1], "path": str(root)},
         ]))
-        if folder_actions:
+        mcp = folder_actions and os.environ.get("FUZUKUE_SHOT_MCP") == "1"
+        if folder_actions and not mcp:
             print(f"fixture listening on 127.0.0.1:{address[1]}", flush=True)
             server.wait()
             return
         socketserver.ThreadingTCPServer.daemon_threads = True
         client = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), ClientConnection))
         client.upstream = ("127.0.0.1", int(address[1]))
+        client.mcp = mcp
         client.confirmed = None
         print(f"fixture listening on 127.0.0.1:{client.server_address[1]}", flush=True)
         client.serve_forever()
