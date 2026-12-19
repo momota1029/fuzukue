@@ -360,7 +360,7 @@ for _ in range(500):
     git("remote", "add", "origin", origin, cwd=fork)
     git("remote", "add", "upstream", upstream, cwd=fork)
     for file in ["scripts/dev-self-build.py", "scripts/dev-launcher.py", "scripts/dev-launcher.rs", "scripts/install-dev.sh", "scripts/install-dev.ps1",
-                 "crates/fuzukue/src/client/developer.rs"]:
+                 "crates/fuzukue/src/client/developer.rs", "crates/fuzukue/assets/app-icon/macos/fuzukue.icns"]:
         (fork / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file, fork / file)
     for name in ["Cargo.lock", "crates/fuzukue/Cargo.lock"]:
@@ -485,6 +485,10 @@ elif tool == "open":
     assert sys.argv[1:] == [str(path)]
     plist = plistlib.loads((path / "Contents/Info.plist").read_bytes())
     assert plist["CFBundleName"] == "fuzukue Dev"
+    assert plist["CFBundleIconFile"] == "fuzukue.icns"
+    checkout = Path(json.loads((root / "versions.json").read_text())["checkout"])
+    icon = checkout / "crates/fuzukue/assets/app-icon/macos/fuzukue.icns"
+    assert (path / "Contents/Resources/fuzukue.icns").read_bytes() == icon.read_bytes()
     executable = path / "Contents/MacOS" / plist["CFBundleExecutable"]
     assert os.access(executable, os.X_OK) and str(launcher) in executable.read_text()
 elif tool == "gio":
@@ -716,6 +720,7 @@ if os.environ['FAKE_OS'] == 'linux':
     assert os.environ['RUST_FONTCONFIG_DLOPEN'] == '1'
 if os.environ['FAKE_OS'] == 'darwin':
     assert os.environ['MACOSX_DEPLOYMENT_TARGET'] == '15.0'
+    assert Path('crates/fuzukue/assets/app-icon/macos/fuzukue.icns').read_bytes().startswith(b'icns')
 windows = sys.argv[0].endswith('.exe')
 assert windows == (os.environ['FAKE_OS'] == 'windows' and 'fuzukue-client' in sys.argv)
 if windows:

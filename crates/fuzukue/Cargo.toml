@@ -31,8 +31,9 @@ open = { version = "5", optional = true }
 gpui-shot = { package = "gpui-pre", version = "=0.3.12", features = ["shot-element-bounds"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSSound"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder", "NSSound"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSData", "NSString"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-pre-macos = { version = "=0.3.12", features = ["test-support"] }

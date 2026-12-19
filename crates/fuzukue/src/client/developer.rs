@@ -3,6 +3,36 @@ use fuzukue_server_protocol::enrollment::dev::control::{Detail, Hold, Phase, Pro
 use gpui_kit::{base::StyledExt as _, Role};
 use std::fs;
 
+#[cfg(target_os = "macos")]
+fn dock_icon() -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::NSData;
+
+    let data = NSData::with_bytes(include_bytes!("../../assets/app-icon/macos/fuzukue.icns"));
+    NSImage::initWithData(NSImage::alloc(), &data)
+}
+
+// Finder's app exits after handing off to the supervisor. Each GUI runs
+// from a version directory outside that bundle, including resident reopens.
+#[cfg(target_os = "macos")]
+pub(super) fn set_dock_icon() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    if Panel::start_allowed().is_none() || std::env::var_os("FUZUKUE_V2_PROFILE").is_some() {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if let Some(icon) = dock_icon() {
+        let app = NSApplication::sharedApplication(mtm);
+        // SAFETY: The setter receives a non-nil NSImage on the AppKit main thread.
+        unsafe { app.setApplicationIconImage(Some(&icon)) };
+    }
+}
+
 #[derive(serde::Deserialize, PartialEq, Default)]
 struct Status {
     checkout: String,
@@ -634,6 +664,12 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn appkit_decodes_the_embedded_dev_dock_icon() {
+        assert!(dock_icon().is_some_and(|image| image.isValid()));
+    }
 
     #[test]
     fn rollback_label_uses_the_running_build_even_when_head_has_moved() {

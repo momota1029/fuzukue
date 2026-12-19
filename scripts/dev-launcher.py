@@ -7,6 +7,7 @@ import pwd
 import re
 import shlex
 import shutil
+import stat
 import subprocess as sp
 import tempfile
 
@@ -46,49 +47,89 @@ def linux_entry(launcher):
     return entry
 
 
-def mac_bundle(launcher):
+def mac_bundle(launcher, icon):
     app = Path.home() / "Applications" / (NAME + ".app")
-    info = plistlib.dumps({
+    metadata = {
         "CFBundleIdentifier": "com.fuzukue.developer",
         "CFBundleName": NAME,
         "CFBundleDisplayName": NAME,
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "fuzukue-dev",
         "CFBundleVersion": "1",
-    })
+    }
+    resource = Path("Contents/Resources/fuzukue.icns")
+    info = plistlib.dumps(dict(metadata, CFBundleIconFile=resource.name))
     entry = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
     script = (entry + " --finder\n").encode()
     plist = Path("Contents/Info.plist")
     executable = Path("Contents/MacOS/fuzukue-dev")
-    app.parent.mkdir(parents=True, exist_ok=True)
-    if app.is_symlink():
-        occupied(app)
-    if app.exists():
-        for relative in (plist, executable):
-            path = app / relative
-            if not path.is_file() or path.resolve() != app.parent.resolve() / app.name / relative:
-                occupied(app)
-        path = app / executable
-        if (app / plist).read_bytes() != info or not os.access(path, os.X_OK):
+
+    def owned(path):
+        try:
+            item = path.lstat()
+        except FileNotFoundError:
+            occupied(app)
+        if item.st_uid != os.getuid():
+            occupied(app)
+        return item
+
+    def check_directory(path):
+        if not stat.S_ISDIR(owned(path).st_mode):
+            occupied(app)
+
+    def recognized(relative, *expected):
+        path = app / relative
+        item = owned(path)
+        if (not stat.S_ISREG(item.st_mode) or item.st_nlink != 1
+                or item.st_size not in map(len, expected)):
             occupied(app)
         current = path.read_bytes()
-        if current == (entry + "\n").encode():
-            # Only migrate our exact old entry for this profile.
-            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-                staged = Path(tmp) / path.name
-                staged.write_bytes(script)
-                staged.chmod(0o700)
-                staged.replace(path)
-        elif current != script:
+        if current not in expected:
             occupied(app)
-    else:
-        with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
-            staged = Path(tmp) / app.name
-            (staged / executable).parent.mkdir(parents=True)
-            (staged / plist).write_bytes(info)
-            (staged / executable).write_bytes(script)
-            (staged / executable).chmod(0o700)
+        return current
+
+    if not os.path.lexists(app.parent):
+        app.parent.mkdir(parents=True)
+    check_directory(app.parent)
+    installed = os.path.lexists(app)
+    if installed:
+        # Validate every component and both historical entries for this exact
+        # profile before changing anything, including a missing resource.
+        for directory in (app, app / "Contents", (app / executable).parent):
+            check_directory(directory)
+        old_info = recognized(plist, info, plistlib.dumps(metadata))
+        old_script = recognized(executable, script, (entry + "\n").encode())
+        if not os.access(app / executable, os.X_OK):
+            occupied(app)
+        if os.path.lexists((app / resource).parent):
+            check_directory((app / resource).parent)
+        has_icon = os.path.lexists(app / resource)
+        if has_icon:
+            recognized(resource, icon)
+        if has_icon and old_info == info and old_script == script:
+            return app
+
+    with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+        staged = Path(tmp) / app.name
+        (staged / executable).parent.mkdir(parents=True)
+        (staged / resource).parent.mkdir()
+        (staged / resource).write_bytes(icon)
+        (staged / executable).write_bytes(script)
+        (staged / executable).chmod(0o700)
+        (staged / plist).write_bytes(info)
+        if not installed:
             staged.rename(app)
+        else:
+            # Publish the icon before the plist. An interrupted migration can
+            # resume with either known script and the exact same icon.
+            if not has_icon:
+                (app / resource).parent.mkdir(exist_ok=True)
+                os.link(staged / resource, app / resource)
+            if old_script != script:
+                (staged / executable).replace(app / executable)
+            if old_info != info:
+                (staged / plist).replace(app / plist)
+            os.utime(app, follow_symlinks=False)
     return app
 
 
@@ -163,7 +204,7 @@ def windows_command(launcher, launch):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", payload]
 
 
-def register(platform, launcher, first_launch):
+def register(platform, launcher, first_launch, *, mac_icon=None):
     """Return the desktop launch command. The installer runs it after unlocking."""
     remote = any(os.environ.get(k) for k in ("SSH_CONNECTION", "SSH_TTY", "CI"))
     interactive = first_launch and not remote
@@ -175,7 +216,7 @@ def register(platform, launcher, first_launch):
         if interactive and state == "desktop":
             return windows_command(launcher, True)
     elif platform == "darwin":
-        app = mac_bundle(launcher)
+        app = mac_bundle(launcher, mac_icon)
         print(f"Application: {app}")
         if (interactive and shutil.which("launchctl") and shutil.which("open")
                 and sp.run(["launchctl", "print", f"gui/{os.getuid()}"],

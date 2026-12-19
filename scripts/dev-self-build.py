@@ -1281,6 +1281,14 @@ class Developer:
         for name in ("Cargo.lock", "crates/fuzukue/Cargo.lock", "scripts/dev-self-build.py",
                      "scripts/dev-launcher.py", "crates/fuzukue/src/client/developer.rs"):
             self.git("cat-file", "-e", f"{sha}:{name}")
+        mac_icon = None
+        if self.platform == "darwin":
+            # Pin Finder's resource to the same tree as the standalone client,
+            # including on dry runs and installs that reuse a verified build.
+            icon = "crates/fuzukue/assets/app-icon/macos/fuzukue.icns"
+            mac_icon = sp.check_output(["git", "-C", self.repo, "cat-file", "blob", f"{sha}:{icon}"])
+            require(mac_icon.startswith(b"icns") and len(mac_icon) > 8
+                    and int.from_bytes(mac_icon[4:8], "big") == len(mac_icon), f"Invalid icon: {icon}")
         prerequisites(self.platform)
         print(f"Sync source: {source} → {CANONICAL}" if source else "Local HEAD only / 取得元なし")
         print(f"{self.platform}  {self.repo} [{branch}] {sha}\n"
@@ -1357,7 +1365,7 @@ class Developer:
             self.launcher.replace(target)
             self.launcher = target
             self.publish(launcher_hash=digest(target))
-        command = desktop["register"](self.platform, launcher, first_launch)
+        command = desktop["register"](self.platform, launcher, first_launch, mac_icon=mac_icon)
         self.publish(next=choice if choice == "pending" else None, desktop_installed=True)
         if not command:
             print("Automatic launch skipped. Open fuzukue Dev from the desktop menu or run manually.")

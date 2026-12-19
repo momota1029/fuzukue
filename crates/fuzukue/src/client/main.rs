@@ -2086,6 +2086,8 @@ fn main() -> Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            #[cfg(target_os = "macos")]
+            developer::set_dock_icon();
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             #[cfg(windows)]
             if let Some(local) = local {
