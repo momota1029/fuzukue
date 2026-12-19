@@ -2,7 +2,7 @@
 //! takes the center's place and its switcher stays on the bottom edge.
 use super::*;
 use fuzukue_i18n::Locale;
-use gpui_kit::{component::h_flex, Stateful};
+use gpui_kit::{component::h_flex, relative, Stateful};
 
 pub(super) struct Layout {
     left: Pixels,
@@ -93,6 +93,9 @@ impl Panel {
                     .flex_col()
                     .w_full()
                     .max_w(px(820.))
+                    // Let the workspace fill the area above the chat handle.
+                    // Taller content still scrolls with its bottom padding.
+                    .min_h(relative(1.))
                     .gap_3()
                     .px(px(if layout.compact { 14. } else { 28. }))
                     .pt_6()

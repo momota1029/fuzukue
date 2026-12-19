@@ -107,6 +107,7 @@ enum Origin {
 }
 
 pub(super) struct Viewer {
+    bundled_app: bool,
     path: PathBuf,
     pub(super) horizontal_inset: Pixels,
     workspace: Option<Workspace>,
@@ -162,12 +163,17 @@ struct Region {
 }
 
 impl Viewer {
+    pub(crate) fn apps_configured() -> bool {
+        yumark_app::configured()
+    }
+
     fn from_source(path: PathBuf, horizontal_inset: Pixels, source: String) -> Self {
         let document = Document::parse(source);
         let opened_details = reader::default_open(&document);
         Self {
             path,
             horizontal_inset,
+            bundled_app: false,
             workspace: None,
             remote: None,
             read_only: false,
@@ -1023,6 +1029,15 @@ impl Render for Viewer {
                 return div().size_full().bg(cx.theme().background).child(source);
             }
         }
+        if self.bundled_app {
+            // The source is a bundled resource, never a file in the user's project.
+            let width = window.viewport_size().width - self.horizontal_inset;
+            let w = self.workspace.as_ref().unwrap();
+            return div().flex().flex_col().size_full().bg(cx.theme().background)
+                .when_some(w.yumark_app.as_ref(), |d, app| {
+                    d.child(app.active().pane(w.locale, width, div().id("app-no-source"), cx))
+                });
+        }
         self.enable_citations(cx);
         let available = window.viewport_size().width - self.horizontal_inset;
         let reference_width = self.reference_width(available);
@@ -1156,7 +1171,7 @@ impl Render for Viewer {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .when(self.workspace.is_some(), |root| {
+            .when(self.workspace.is_some() && !self.app_in_foreground(), |root| {
                 root.child(self.workspace_toolbar(editor_width, cx))
             })
             .when(

@@ -1,18 +1,11 @@
-//! Local consent belongs to one running panel, independent of the post's tab handle.
+//! Each workspace has a separate session. The UI dispatcher first checks
+//! that the post originated from the active workspace's own chat.
 use super::*;
 use fuzukue_server_protocol::ui::{AppSnapshot, Status};
 
-impl Panel {
-    pub(super) fn toggle_share(&mut self) {
-        if self.sharing.take().is_none() && self.frame.is_some() && !self.busy() {
-            self.sharing = Some(format!("{:032x}", rand::random::<u128>()));
-        }
-    }
-}
-
 impl Viewer {
     pub(crate) fn desk_app_session(&self) -> Option<&str> {
-        self.app()?.sharing.as_deref()
+        self.app()?.session.as_deref()
     }
 
     pub(crate) fn desk_app_view(&self) -> Result<AppSnapshot, Status> {
@@ -50,7 +43,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Result<channel::Receiver<Result<u64, ()>>, Status> {
         let panel = self.app_mut().ok_or(Status::Unavailable)?;
-        if panel.sharing.as_deref() != Some(session) {
+        if panel.session.as_deref() != Some(session) {
             return Err(Status::Stale);
         }
         if panel.busy() {

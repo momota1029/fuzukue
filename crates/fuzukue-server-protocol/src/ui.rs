@@ -367,6 +367,8 @@ pub enum Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    /// A local built-in app, with its own handle distinct from any document.
+    App,
     Document,
     Memo,
     Conversation,

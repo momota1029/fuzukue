@@ -253,6 +253,10 @@ FUZUKUE_SHOT_YUMARK_APP="$YULANG/apps/yumark-app/examples/book.yu" \
 scripts/shot.sh --fuzukue-client-editor /tmp/yumark-app
 ```
 
+`yumark-app-book.png` と `yumark-app-book-chat.png` では、開発用のファイルを開く前に左下の［本］から起動し、
+中央の原稿入力、右の章操作、チャットの展開を確認します。［＋］で別の本を開き、最初の本を閉じる操作を
+取り消して、本文と章が残っていることも検査します。続いて開発用ファイルで次の検査を行います。
+
 `yumark-app-initial.png` と `yumark-app-added.png` は起動時と章追加後、
 `yumark-app-error.png` は型エラーの間も前の目次を表示した状態です。
 `yumark-app-recovered.png` では未保存の変更から新しいボタンが生まれ、
@@ -266,7 +270,7 @@ scripts/shot.sh --fuzukue-client-editor /tmp/yumark-app
 チャットの下書きが独立していることを確認します。`yumark-app-compact.png` は狭い画面で
 Inbox に切り替えた状態です。
 
-`yumark-app-edited.png` は変換中の入力を送らず、確定後に本文と Inbox を更新した画面です。
+`yumark-app-edited.png` は変換中の入力を送らず、確定後に目次と通知を更新した画面です。
 `yumark-app-draft.png` はアプリに拒否された入力を下書きとして保持した状態です。
 
 同じ見本で、ローカルのテスト用受付と実際の MCP 通信を使えます。外部の AI には接続しません。
@@ -278,15 +282,15 @@ FUZUKUE_SHOT_YUMARK_APP="$YULANG/apps/yumark-app/examples/book.yu" \
 scripts/shot.sh --fuzukue-client-folder-actions /tmp/yumark-app-mcp
 ```
 
-`mcp-yumark-app-private.png` と `mcp-yumark-app-shared.png` で共有前と受付経由での追加後を比較します。
-続いて画面のボタンで追加し、受付で取り消す動作を `mcp-yumark-app-button.png` と
-`mcp-yumark-app-undo.png` で確認します。共有停止後は `mcp-yumark-app-unshared.png`、
-再共有し目次を直接編集した画面は `mcp-yumark-app-edited.png` に残ります。
-再送、古い版、共有し直す前のセッション、IME 変換中の読み書きも検査します。
-最後に下端のチャットからテスト用の本文だけを送信します。選択していない Inbox の内容が
-応答に含まれないことを検査し、受付から「付録」を追加した結果を `mcp-yumark-app-posted.png` に残します。
-`mcp-yumark-app-other.png` は二冊目を共有した画面です。一冊目から投稿した受付が
-二冊目を読み書きできず、一冊目に戻ると元のセッションで読めることも検査します。
+`mcp-yumark-app-private.png` の画面は通常の会話から取得・変更できないことを確認します。
+開発用のファイルで作業領域のチャットから依頼し、受付経由の章の追加、画面のボタンによる追加、受付経由の
+取り消しを `mcp-yumark-app-chat.png`、`mcp-yumark-app-button.png`、`mcp-yumark-app-undo.png` で確認します。
+再送、古い版、異なるセッション、IME 変換中の読み書きも検査します。
+
+同梱版ではチャットの本文だけを送信します。選択していない Inbox の内容が応答に含まれないことを検査し、
+受付から原稿を書いて「付録」を追加した結果を `mcp-yumark-app-posted.png` に残します。
+`mcp-yumark-app-other.png` は二冊目の画面です。一冊目の投稿から二冊目を読み書きできず、一冊目に戻ると
+新しい画面ハンドルで同じ原稿を読めること、会話が一冊ずつ分かれ、再送信先が元の会話になることも検査します。
 
 ## Yumark の原稿と組版結果を並べる
 

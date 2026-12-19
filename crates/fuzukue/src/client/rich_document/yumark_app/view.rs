@@ -85,6 +85,21 @@ impl Panel {
                 .flex_col()
                 .min_w_0()
                 .flex_none()
+                // Only direct editors in the center take the remaining height.
+                // Keep the Inbox, rows and nested control groups content-sized.
+                .when(
+                    matches!(node, Node::Workspace { .. })
+                        && children.iter().any(|child| {
+                            matches!(
+                                child,
+                                Node::Editor {
+                                    action: Some(_),
+                                    ..
+                                }
+                            )
+                        }),
+                    |v| v.flex_grow(1.).min_h(px(200.)),
+                )
                 .gap_3()
                 .children(
                     children
@@ -128,7 +143,8 @@ impl Panel {
                 div()
                     .id(format!("yumark-app-editor-{id}"))
                     .min_w(px(88.))
-                    .flex_grow(1.)
+                    .when(root, |v| v.flex_none())
+                    .when(!root, |v| v.flex_grow(1.))
                     .h(height)
                     .rounded_md()
                     .border_1()
@@ -181,7 +197,6 @@ impl Panel {
         let layout = self.layout(width);
         let compact = width < px(550.);
         let theme = cx.theme();
-        let shared = self.sharing.is_some();
         let failed = self.draft.as_ref().filter(|d| d.failed || !self.bound(d));
         let status = if self.disconnected.is_some() {
             "editor-app-stopped"
@@ -223,66 +238,66 @@ impl Panel {
                     .border_b_1()
                     .border_color(theme.border)
                     .text_sm()
-                    .when(!compact, |row| {
+                    .when(!compact || self.bundled_app, |row| {
                         row.child(crate::desk_ui::icon(crate::desk_ui::BOOK, cx))
                             .child(div().font_semibold().child(workspace_label(locale, number)))
                     })
-                    .child(
-                        touch_button("app-source")
-                            .ghost()
-                            .selected(self.source_open)
-                            .toggled(self.source_open)
-                            .label(locale.text("editor-app-source"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if window.has_marked_text(cx) {
-                                    return;
-                                }
-                                if let Some(panel) = this.app_mut().filter(|p| p.number == number) {
-                                    panel.source_open = !panel.source_open;
-                                    panel.compact_inbox = false;
-                                    if let Some(focus) = this.edit_focus(cx) {
-                                        focus.focus(window, cx);
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(theme.muted_foreground)
-                            .child(locale.text(status)),
+                            .when(
+                                self.source_open || diagnostic.is_some() || self.frame.is_none(),
+                                |v| v.child(locale.text(status)),
+                            ),
                     )
-                    .children(self.frame.as_ref().map(|frame| {
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("v{}", frame.revision))
-                    }))
-                    .child(
-                        touch_button("share-yumark-app")
-                            .ghost()
-                            .selected(shared)
-                            .disabled(!shared && (self.busy() || self.frame.is_none()))
-                            .tooltip(locale.text(if shared {
-                                "editor-app-unshare-hint"
-                            } else {
-                                "editor-app-share-hint"
-                            }))
-                            .child(locale.text(if shared {
-                                "editor-app-shared"
-                            } else {
-                                "editor-app-share"
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(panel) = this.app_mut().filter(|p| p.number == number) {
-                                    panel.toggle_share();
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                    .when(self.bundled_app && !compact, |row| {
+                        row.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(locale.text("editor-app-memory")),
+                        )
+                    })
+                    .when(self.source_open, |row| {
+                        row.children(self.frame.as_ref().map(|frame| {
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("v{}", frame.revision))
+                        }))
+                    })
+                    .when(!self.bundled_app, |row| {
+                        row.child(
+                            touch_button("app-source")
+                                .ghost()
+                                .selected(self.source_open)
+                                .toggled(self.source_open)
+                                .accessibility_label(locale.text("editor-app-source"))
+                                .tooltip(locale.text("editor-app-source"))
+                                .child(crate::desk_ui::icon(
+                                    include_bytes!("../../../../assets/icons/settings.svg"),
+                                    cx,
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if window.has_marked_text(cx) {
+                                        return;
+                                    }
+                                    if let Some(panel) =
+                                        this.app_mut().filter(|p| p.number == number)
+                                    {
+                                        panel.source_open = !panel.source_open;
+                                        panel.compact_inbox = false;
+                                        if let Some(focus) = this.edit_focus(cx) {
+                                            focus.focus(window, cx);
+                                        }
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
             )
             .children(failed.map(|d| {
                 let bound = self.bound(d);

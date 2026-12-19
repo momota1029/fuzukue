@@ -1,0 +1,110 @@
+-- 目次に章を追加する。
+struct chapter derives mcp::Input:
+    -- 新しい章の題名。
+    title: str
+
+-- 章数が一致するときだけ末尾の章を取り消す。
+struct removal derives mcp::Input:
+    -- 画面に表示された章の数。
+    count: int
+    -- 取り消す場合に true を渡す。
+    confirm: bool
+
+-- 目次全体を編集する。
+struct replacement derives mcp::Input:
+    -- 改行で区切った章題。空文字列で目次を空にする。
+    text: str
+
+-- 原稿の本文を編集する。
+struct manuscript_edit derives mcp::Input:
+    -- 改行を含む原稿の全文。
+    text: str
+
+act draft:
+    our replace: str -> ()
+
+act outline:
+    our append: str -> ()
+    our remove: int -> ()
+    our replace: str -> ()
+
+act activity:
+    our notice: str -> ()
+
+my add_chapter(ch: chapter) =
+    if ch.title == "": builtin::abort "章題を入力してください"
+    else: outline::append ch.title
+
+my undo_chapter(req: removal) =
+    if req.confirm: outline::remove req.count
+    else: builtin::abort "取り消しの確認が必要"
+
+my edit_outline(req: replacement) = outline::replace req.text
+
+my edit_manuscript(req: manuscript_edit) = draft::replace req.text
+
+my tools() =
+    mcp::tool "add_chapter" add_chapter
+    mcp::tool "undo_chapter" undo_chapter
+    mcp::tool "edit_outline" edit_outline
+    mcp::tool "edit_manuscript" edit_manuscript
+
+my book(request: [_] _, titles: list str, body: str) = catch request:
+    draft::replace text, k ->
+        activity::notice "原稿を編集"
+        book(k(), titles, text)
+    outline::append title, k ->
+        activity::notice: "追加　" + title
+        book(k(), titles + [title], body)
+    outline::remove count, k ->
+        if not (count == builtin::length titles): builtin::abort "目次が更新されている"
+        else: case titles:
+            [..remaining, last_title] ->
+                activity::notice: "取り消し　" + last_title
+                book(k(), remaining, body)
+            [] -> builtin::abort "取り消せる章がない"
+    outline::replace text, k ->
+        // 一行を一章とする。既存の章題に含まれる改行も編集時に章の境界になる。
+        my edited = if text == "": [] else: text.split "\n"
+        activity::notice "目次を編集"
+        book(k(), edited, body)
+    _ -> {items:titles, body:body}
+
+my collect_notices(request: [_] _, message: str) = catch request:
+    activity::notice title, k -> collect_notices k() title
+    result -> {items:result.items, body:result.body, note:message}
+
+// 先頭の一要素に原稿の全文を入れ、二つ目から章題を並べる。
+my previous = case mcp::state():
+    [] -> {body:"", items:[]}
+    [body, ..items] -> {body:body, items:items}
+
+my model = collect_notices(book(tools(), previous.items, previous.body), "待機")
+my state = [model.body] + model.items
+my toc = model.items.join "\n"
+my count = builtin::length model.items
+my next_chapter = chapter {title:"第%{count + 1}章",}
+
+show_app state: \f -> f.render manuscript::get()
+
+...
+
+\workspace{
+# 原稿
+\editor("manuscript", model.body, "edit_manuscript")
+}
+
+\inbox("tasks")[作業]{
+\row("actions"){
+\button("add", "add_chapter", next_chapter)[章を追加]
+}
+
+\editor("status", model.note)
+
+# 目次
+\editor("outline", toc, "edit_outline")
+}
+
+\inbox("chapters")[章一覧]{
+\editor("chapters-list", toc)
+}

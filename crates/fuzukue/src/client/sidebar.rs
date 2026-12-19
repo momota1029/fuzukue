@@ -742,6 +742,14 @@ impl Client {
         let mut documents = Vec::new();
         let mut applications = Vec::new();
         let mut workspaces = Vec::new();
+        if self.book.is_some() || crate::rich_document::Viewer::apps_configured() {
+            applications.push(self.book_launcher(cx));
+        }
+        if let Some(book) = self.book.as_ref().filter(|_| self.book_active && !self.sidebar_search.visible) {
+            if let Some(app) = apps::AppTabs::for_viewer(self, book, cx) {
+                workspaces.push(app.workspaces(self, cx));
+            }
+        }
         for (index, tab) in [true, false].into_iter().flat_map(|pinned| {
             self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
         }) {
@@ -760,10 +768,12 @@ impl Client {
             if let Some(app) = app {
                 applications.push(app.switcher(self, index, tab, cx));
                 if self.sidebar_active(index) {
-                    workspaces.push(row);
+                    if !tab.viewer.as_ref().is_some_and(|v| v.read(cx).app_in_foreground()) {
+                        workspaces.push(row);
+                    }
                     workspaces.push(app.workspaces(self, cx));
                 }
-            } else {
+            } else if !self.book_active {
                 documents.push(row);
             }
         }
@@ -779,6 +789,7 @@ impl Client {
             .children(workspaces)
             .children(documents)
             .children(self.files_panes.tabs.iter().zip(self.files_panes.labels(cx))
+                .filter(|_| !self.book_active)
                 .map(|(tab, label)| self.files_sidebar_tab(tab, label, cx)));
         if applications.is_empty() {
             return tabs.into_any_element();

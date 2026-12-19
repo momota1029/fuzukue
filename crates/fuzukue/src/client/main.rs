@@ -181,7 +181,9 @@ struct Client {
     document_error: Option<String>,
     creation_notice: Option<String>,
     manuscript_comments: HashMap<String, manuscript_comments::Comments>,
-    app_chats: HashMap<(String, u64), app_chat::AppChat>,
+    book: Option<Entity<rich_document::Viewer>>,
+    book_active: bool,
+    app_chats: HashMap<app_chat::AppKey, app_chat::AppChat>,
     document_commands: HashMap<String, document_commands::DocumentCommand>,
     edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
@@ -318,6 +320,8 @@ impl Client {
             document_error: None,
             creation_notice: None,
             manuscript_comments: HashMap::new(),
+            book: None,
+            book_active: false,
             app_chats: HashMap::new(),
             document_commands: HashMap::new(),
             edit_reviews: HashMap::new(),
@@ -1862,7 +1866,8 @@ impl Render for Client {
         } else if let Some(memo) = self.active_memo(cx) {
             (memo, true)
         } else {
-            match self.active_document() {
+            let current = if self.book_active { self.book.clone().map(Ok) } else { self.active_document() };
+            match current {
                 Some(Ok(viewer)) => {
                     if viewer.read(cx).horizontal_inset != document_inset {
                         viewer.update(cx, |viewer, cx| {

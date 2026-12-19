@@ -178,7 +178,7 @@ fn format(path: &Path) -> Format {
 
 pub(super) struct Workspace {
     format: Format,
-    locale: Locale,
+    pub(super) locale: Locale,
     settings_path: PathBuf,
     settings: Preferences,
     settings_error: Option<String>,
@@ -232,11 +232,21 @@ impl Workspace {
             )
         });
         Self {
-            format: format(Path::new(&file.locator.relative_path)),
-            locale,
             settings_path,
             settings: settings.unwrap_or_default(),
             settings_error,
+            paths,
+            ..Self::empty(format(Path::new(&file.locator.relative_path)), locale, yumark_drafts)
+        }
+    }
+
+    fn empty(format: Format, locale: Locale, yumark_drafts: Entity<YumarkDrafts>) -> Self {
+        Self {
+            format,
+            locale,
+            settings_path: PathBuf::new(),
+            settings: Preferences::default(),
+            settings_error: None,
             source: None,
             yumark: None,
             yumark_app: None,
@@ -250,7 +260,7 @@ impl Workspace {
             reference_task: None,
             jump: None,
             reference_observer: None,
-            paths,
+            paths: None,
         }
     }
 
@@ -350,6 +360,19 @@ impl Viewer {
             self.load_reference(window, cx);
             cx.notify();
         }
+    }
+
+    pub(crate) fn book(
+        locale: Locale, drafts: Entity<YumarkDrafts>, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Self {
+        let mut viewer = Self::from_source(PathBuf::new(), px(0.), String::new());
+        viewer.bundled_app = true;
+        let mut workspace = Workspace::empty(Format::Source, locale, drafts);
+        workspace.source = Some(cx.new(|cx| EditorState::new(window, cx)
+            .default_value(include_str!("../../../assets/apps/book.yu"))));
+        viewer.workspace = Some(workspace);
+        viewer.toggle_yumark_app(window, cx);
+        viewer
     }
 
     pub(crate) fn start_workspace(

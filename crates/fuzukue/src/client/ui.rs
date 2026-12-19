@@ -13,13 +13,14 @@ use std::collections::HashMap;
 #[derive(Clone, PartialEq)]
 enum Target {
     Editor(EditorTab),
+    App(super::app_chat::AppKey),
     Files(EntityId, Option<String>),
 }
 
 #[derive(Default)]
 pub(super) struct Session {
     // An app-originated post must never follow the user to a different VM.
-    workspace: Option<(EditorTab, u64)>,
+    workspace: Option<super::app_chat::AppKey>,
     handles: HashMap<u32, Target>,
     issued: std::collections::HashSet<u32>,
     // Never serialize draft text, locator, selection or the fingerprint.
@@ -31,8 +32,8 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn for_workspace(opening: EditorTab, number: u64) -> Self {
-        Self { workspace: Some((opening, number)), ..Self::default() }
+    pub(super) fn for_workspace(key: super::app_chat::AppKey) -> Self {
+        Self { workspace: Some(key), ..Self::default() }
     }
 
     fn handle(&mut self, target: Target) -> u32 {
@@ -110,6 +111,25 @@ impl Session {
                 pinned: t.pinned,
                 dirty: client.tab_has_draft(t, cx),
             });
+        }
+        // A bundled app has no server document. Issue this handle only to the
+        // originating workspace post and revoke it once another VM is selected.
+        if let Some(key) = self.workspace {
+            if let Some(book) = client.book.as_ref().filter(|book| {
+                client.book_active && !client.sidebar_search.visible
+                    && client.right_area != Some(RightArea::History)
+                    && book.entity_id() == key.0
+                    && book.read(cx).app_workspace_number() == Some(key.1)
+            }) {
+                tabs.push(Tab {
+                    tab: self.handle(Target::App(key)),
+                    kind: Kind::App,
+                    active: true,
+                    source: false,
+                    pinned: false,
+                    dirty: book.read(cx).app_has_draft(),
+                });
+            }
         }
         for t in client
             .files_panes
@@ -305,24 +325,23 @@ impl Session {
             }
             _ if Self::blocked(client, window, cx) => Status::Busy,
             Command::AppView { tab } | Command::AppCall { tab, .. } => {
-                if client.local_tab_active() || client.main_menu_open || client.add_menu_open
-                    || client.sidebar_search.visible
+                if client.main_menu_open || client.add_menu_open || client.sidebar_search.visible
+                    || client.right_area == Some(RightArea::History)
                 {
                     Status::Busy
-                } else if let Some(viewer) = client.active_tab.and_then(|i| client.tabs.get(i))
-                    .filter(|t| {
-                        self.handles.get(tab) == Some(&Target::Editor(t.opening.clone()))
-                            && self.workspace.as_ref().is_none_or(|(opening, number)| {
-                                t.opening == *opening && t.viewer.as_ref().is_some_and(|v| {
-                                    v.read(cx).app_workspace_number() == Some(*number)
-                                })
-                            })
+                } else if let Some((viewer, _)) = client.active_app_host().filter(|(viewer, opening)| {
+                    let Some(number) = viewer.read(cx).app_workspace_number() else { return false };
+                    let key = (viewer.entity_id(), number);
+                    if self.workspace != Some(key) { return false; }
+                    match opening {
+                        None => self.handles.get(tab) == Some(&Target::App(key)),
+                        Some(editor) => self.handles.get(tab) == Some(&Target::Editor((*editor).clone()))
                             && self.edit.as_ref().is_some_and(|(id, locator, _)| {
-                                id == tab && t.document.as_ref().is_some_and(|d| &d.locator == locator)
-                            })
-                    })
-                    .and_then(|t| t.viewer.as_ref())
-                {
+                                id == tab && client.active_tab.and_then(|i| client.tabs.get(i))
+                                    .and_then(|t| t.document.as_ref()).is_some_and(|d| &d.locator == locator)
+                            }),
+                    }
+                }) {
                     let result = match command {
                         Command::AppView { .. } => viewer.read(cx).desk_app_view(),
                         Command::AppCall { session, revision, name, arguments, .. } => {
@@ -759,7 +778,7 @@ impl Session {
                         }
                         return status;
                     }
-                    None => return Stale,
+                    Some(Target::App(_)) | None => return Stale,
                 }
             }
             _ => {}

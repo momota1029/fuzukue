@@ -248,6 +248,7 @@ impl Client {
         self.activating = None;
         self.sidebar.dismiss_overlay(window);
         self.leave_research(window, cx);
+        self.book_active = false;
         self.files_panes.active = Some(id);
         self.work_history.visit(crate::navigation::Place::Files(id));
         self.local_selection_version += 1;

@@ -111,7 +111,7 @@ def active(state, kind):
     return next(t["tab"] for t in state["tabs"] if t["active"] and t["kind"] == kind)
 
 
-def shared_app(tab, call, check, *, posted=False):
+def workspace_app(tab, call, check, *, bundled=False):
     """Use one active post, one document handle and the user's live app."""
     def walk(nodes):
         for node in nodes:
@@ -145,26 +145,29 @@ def shared_app(tab, call, check, *, posted=False):
         assert updated["session"] == app["session"] and updated["revision"] > app["revision"]
         return receipt
 
-    if posted:
-        current = view("序論\n本文", "目次を編集")
-        updated = apply(current, invoke(current, "appendix", "add_chapter", title="付録"))
-        assert view("序論\n本文\n付録", "追加　付録")["revision"] == updated["app"]["revision"]
+    if bundled:
+        current = view("", "待機")
+        body = "ある朝、机の上に一冊の本があった。"
+        apply(current, invoke(current, "body", "edit_manuscript", text=body))
+        written = view("", "原稿を編集")
+        assert next(n for n in walk(written["screen"]) if n.get("id") == "manuscript")["value"] == body
+        updated = apply(written, invoke(written, "appendix", "add_chapter", title="付録"))
+        assert view("付録", "追加　付録")["revision"] == updated["app"]["revision"]
         check("yumark-app-posted")
-        # Another VM is also shared. A post from this composer is still scoped
-        # to the workspace that submitted it, even when both use the same tab.
         check("yumark-app-other")
         call("yumark_app_view", tab=tab, expect_error=True)
         call("yumark_app_call", **invoke(updated["app"], "wrong-book", "add_chapter", title="他"), expect_error=True)
+        assert all(t["kind"] != "app" for t in call("ui_state")["tabs"])
         check("yumark-app-back")
-        assert view("序論\n本文\n付録", "追加　付録")["session"] == current["session"]
+        old = tab
+        tab = active(call("ui_state"), "app")
+        assert old != tab
+        assert view("付録", "追加　付録")["session"] == current["session"]
         return
 
-    check("yumark-app-open")
-    call("yumark_app_view", tab=tab, expect_error=True)
-    check("yumark-app-share")
     first = view("", "待機")
     tools = {tool["name"]: tool["inputSchema"] for tool in first["tools"]}
-    assert set(tools) == {"add_chapter", "undo_chapter", "edit_outline"}
+    assert set(tools) == {"add_chapter", "undo_chapter", "edit_outline", "edit_manuscript"}
     assert tools["edit_outline"]["properties"]["text"]["type"] == "string"
     assert tools["add_chapter"]["properties"]["title"]["type"] == "string"
     assert tools["undo_chapter"]["properties"]["count"]["type"] == "integer"
@@ -190,15 +193,10 @@ def shared_app(tab, call, check, *, posted=False):
     undone = apply(both, undo)
     last = view("第1章", "取り消し　第2章")
     assert last["revision"] == undone["app"]["revision"]
-    check("yumark-app-revoke")
-    call("yumark_app_view", tab=tab, expect_error=True)
-    blocked = invoke(last, "revoked", "add_chapter", title="Not shared")
-    call("yumark_app_call", **blocked, expect_error=True)
-    check("yumark-app-private")
-    check("yumark-app-share")
+    check("yumark-app-undo")
     fresh = view("第1章", "取り消し　第2章")
-    assert fresh["revision"] == last["revision"] and fresh["session"] != last["session"]
-    call("yumark_app_call", **dict(blocked, request_id="old-session"), expect_error=True)
+    blocked = invoke(fresh, "wrong-session", "add_chapter", title="Rejected")
+    call("yumark_app_call", **dict(blocked, session="0"*32), expect_error=True)
     edited = apply(fresh, invoke(fresh, "edit", "edit_outline", text="序論\n結論"))
     current = view("序論\n結論", "目次を編集")
     assert current["revision"] == edited["app"]["revision"]
@@ -254,8 +252,9 @@ def run(scene, root, call):
         check(name)
         settled(lambda _: True)
 
-    if scene == "app_post":
-        state = settled(lambda v: any(t["active"] and t["kind"] == "document" for t in v["tabs"]))
+    if scene.startswith("app_"):
+        kind = "document" if scene == "app_file" else "app"
+        state = settled(lambda v: any(t["active"] and t["kind"] == kind for t in v["tabs"]))
         assert not any(t["source"] and t["active"] for t in state["tabs"])
     else:
         state = settled(lambda v: any(t["source"] and t["active"] for t in v["tabs"]))
@@ -277,13 +276,24 @@ def run(scene, root, call):
                    "editor_replace_all": dict(query="main", text="fixture")}
         act(scene, tab=doc, **options.get(scene, {}))
         raise AssertionError("An approval-gated command completed")
-    elif scene in ("yumark_app", "app_post"):
+    elif scene in ("app_second", "app_return"):
+        app = call("yumark_app_view", tab=active(state, "app"))["app"]
+        expected = "" if scene == "app_second" else "ある朝、机の上に一冊の本があった。"
+        assert next(n["value"] for n in app["screen"][0]["children"] if n.get("id") == "manuscript") == expected
+    elif scene == "app_post":
+        workspace_app(active(state, "app"), call, check, bundled=True)
+    elif scene in ("yumark_app", "app_file"):
         book = root / "book.yu"
         original = book.read_bytes()
         tab = document("book.yu")
-        if scene == "app_post":
+        if scene == "yumark_app":
+            check("yumark-app-open")
+            call("yumark_app_view", tab=tab, expect_error=True)
+            call("yumark_app_call", tab=tab, session="0"*32, revision=1, name="add_chapter",
+                 arguments={"title":"Rejected"}, request_id="unrelated", expect_error=True)
+        else:
             assert tab == active(state, "document")
-        shared_app(tab, call, check, posted=scene == "app_post")
+            workspace_app(tab, call, check)
         assert book.read_bytes() == original
     elif scene == "window":
         for name in ["github_issues", "github_report_dialog", "switch_work", "connection_dialog",

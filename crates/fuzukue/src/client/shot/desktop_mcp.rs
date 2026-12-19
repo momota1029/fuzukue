@@ -71,7 +71,7 @@ impl Runner {
         let scenes: &[&str] = if std::env::var_os("FUZUKUE_SHOT_YUMARK_APP").is_some() {
             self.resize_scenario(cx, 1600., 1120.).await?;
             self.focus_editor_window(cx).await?;
-            &["yumark_app", "app_post"]
+            &["yumark_app", "app_file", "app_post", "app_second", "app_return"]
         } else {
             &[
                 "window", "search", "archive", "editor", "sync", "connect", "conflict", "papers",
@@ -87,8 +87,8 @@ impl Runner {
                     && v.transcript.as_ref().is_some_and(|t| !t.active)
             })
             .await?;
-            if scene == "app_post" {
-                self.send_app_post(cx).await?;
+            if scene.starts_with("app_") {
+                self.send_app_post(cx,scene).await?;
             } else {
                 self.update(cx, |v, w, cx| {
                     let input = &v.drafts[thread_id].input;

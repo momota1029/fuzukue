@@ -290,9 +290,9 @@ def codex_fixture():
                 import desktop_mcp
                 scene = original.split()[-1]
                 try:
-                    if scene == "app_post":
+                    if scene.startswith("app_"):
                         assert received["request_source"] == "user"
-                        assert received["original_request"] == "Fixture audit app_post"
+                        assert received["original_request"] == f"Fixture audit {scene}"
                         assert not received.get("attachments") and "document" not in received
                         assert "document_edit" not in received and len(params["input"]) == 1
                     desktop_mcp.run(scene, Path(sys.argv[2]),

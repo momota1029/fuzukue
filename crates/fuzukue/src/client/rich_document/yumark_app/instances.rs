@@ -1,4 +1,4 @@
-//! One document supplies the program. Each workspace owns its VM, consent,
+//! One document supplies the program. Each workspace owns its VM, session,
 //! widget state and in-flight messages. The selected index is only for display.
 use super::*;
 
@@ -39,11 +39,7 @@ impl Instances {
     }
 
     fn can_close(&self, panel: &Panel) -> bool {
-        self.panels.len() > 1
-            && !panel.chat_pending
-            && !panel.loading
-            && panel.draft.is_none()
-            && panel.sharing.is_none()
+        self.panels.len() > 1 && !panel.chat_pending && !panel.loading && panel.draft.is_none()
     }
 }
 
@@ -81,6 +77,24 @@ impl Panel {
 }
 
 impl Viewer {
+    // The built-in app has no save target. Only a new, untouched book can
+    // be dropped without asking. Reloading source is a developer-only action.
+    pub(crate) fn edited_book(&self, number: Option<u64>) -> bool {
+        self.bundled_app
+            && self
+                .workspace
+                .as_ref()
+                .and_then(|w| w.yumark_app.as_ref())
+                .is_some_and(|all| {
+                    all.panels.iter().any(|p| {
+                        number.is_none_or(|n| n == p.number)
+                            && p.frame
+                                .as_ref()
+                                .is_some_and(|frame| frame.revision > 1 || p.loading)
+                    })
+                })
+    }
+
     pub(crate) fn app_has_draft(&self) -> bool {
         self.workspace
             .as_ref()
@@ -104,13 +118,21 @@ impl Viewer {
             .map(|a| a.focus.clone())
     }
 
+    pub(crate) fn app_in_foreground(&self) -> bool {
+        self.app().is_some_and(|a| !a.source_open)
+    }
+
     pub(crate) fn app_workspace_number(&self) -> Option<u64> {
         self.app().map(|a| a.number)
     }
 
     pub(crate) fn app_workspaces(&self) -> Option<(String, bool, Vec<(u64, bool, bool)>)> {
         let all = self.workspace.as_ref()?.yumark_app.as_ref()?;
-        let name = self.path.file_stem()?.to_string_lossy().to_string();
+        let name = if self.bundled_app {
+            self.locale().text("editor-app-book").to_owned()
+        } else {
+            self.path.file_stem()?.to_string_lossy().to_string()
+        };
         Some((
             name,
             all.active().can_start(),

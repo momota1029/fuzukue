@@ -48,7 +48,7 @@ impl Client {
                 ))
                 .unwrap_or_default(),
             EditorTabTarget::Document { document_id } => {
-                let (chat_draft, chat_sending) = self.app_chat_state(document_id, cx);
+                let (chat_draft, chat_sending) = self.app_chat_state(tab.viewer.as_ref(), cx);
                 let command = self.document_commands.get(document_id);
                 let comments = self.manuscript_comments.get(document_id);
                 (

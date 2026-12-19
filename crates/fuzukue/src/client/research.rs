@@ -266,7 +266,7 @@ impl Client {
     }
 
     pub(super) fn local_tab_active(&self) -> bool {
-        self.research.active || self.files_panes.active.is_some()
+        self.book_active || self.research.active || self.files_panes.active.is_some()
     }
 
     pub(super) fn open_research(&mut self, overview: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,6 +299,7 @@ impl Client {
             }
         }
         self.research.reveal = None;
+        self.book_active = false;
         self.research.active = true;
         self.research.jump = None;
         self.tab_focus.focus(window, cx);

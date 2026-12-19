@@ -40,6 +40,7 @@ pub(super) enum Controls {
 pub(super) enum Place {
     Editor(EditorTab),
     Files(EntityId),
+    Book,
     Desk,
 }
 
@@ -78,6 +79,8 @@ impl Client {
             Some(Place::Desk)
         } else if let Some(id) = self.files_panes.active {
             Some(Place::Files(id))
+        } else if self.book_active {
+            Some(Place::Book)
         } else {
             self.active_tab
                 .map(|i| Place::Editor(self.tabs[i].opening.clone()))
@@ -96,6 +99,7 @@ impl Client {
                 .tabs
                 .iter()
                 .any(|tab| tab.entity_id() == *id),
+            Place::Book => self.book.is_some(),
             Place::Desk => false,
         }
     }
@@ -122,6 +126,7 @@ impl Client {
                 self.activate_tab(index, window, cx);
             }
             Place::Files(id) => self.activate_files(*id, window, cx),
+            Place::Book => self.open_book(window, cx),
             Place::Desk => self.open_research(false, window, cx),
         }
     }
@@ -169,6 +174,7 @@ impl Client {
     pub(super) fn work_caption(&self, cx: &Context<Self>) -> Option<String> {
         if self.sidebar_search.visible
             || self.research.active
+            || self.book_active
             || self.right_area == Some(RightArea::History)
         {
             return None;
@@ -177,6 +183,9 @@ impl Client {
             return Some(tab.read(cx).sidebar_title());
         }
         let tab = &self.tabs[self.active_tab?];
+        if tab.viewer.as_ref().is_some_and(|v| v.read(cx).app_in_foreground()) {
+            return None;
+        }
         Some(self.contextual_tab_label(tab, cx))
     }
 
@@ -230,6 +239,7 @@ impl Client {
                 .iter()
                 .find(|t| t.entity_id() == *id)
                 .map(|t| t.read(cx).sidebar_title()),
+            Some(Place::Book) => Some(self.locale.text("editor-app-book").to_owned()),
             Some(Place::Desk) => Some(self.locale.text("research-title").to_owned()),
             None => None,
         };
@@ -401,6 +411,10 @@ impl Client {
                 label.tooltip,
                 None,
             );
+        }
+        if self.book.is_some() {
+            push(Place::Book, BOOK, self.locale.text("editor-app-book").to_owned(),
+                String::new(), String::new(), None);
         }
         items
     }

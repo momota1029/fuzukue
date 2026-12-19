@@ -42,6 +42,7 @@ enum Request {
 
 pub(super) struct Panel {
     number: u64,
+    bundled_app: bool,
     source_open: bool,
     chat_pending: bool,
     selected_inbox: Option<String>,
@@ -56,7 +57,7 @@ pub(super) struct Panel {
     disconnected: Option<String>,
     loading: bool,
     dirty: bool,
-    sharing: Option<String>,
+    session: Option<String>,
     draft: Option<Draft>,
     debounce: Option<Task<()>>,
     send: channel::Sender<Request>,
@@ -103,15 +104,21 @@ impl Panel {
         self.action_error = None;
         match result {
             Err(err) => {
-                self.sharing = None;
+                self.session = None;
                 self.disconnected = Some(format!("{err:#}"));
             }
-            Ok(Err(message)) if reload => self.source_error = Some(message),
+            Ok(Err(message)) if reload => {
+                self.session = None;
+                self.source_error = Some(message);
+            }
             Ok(Err(message)) => self.action_error = Some(message),
             Ok(Ok(frame)) => {
                 // The child retains this version even if the next draft is
                 // invalid. Keep its controls and revision together.
                 if reload {
+                    // A workspace chat can keep using this VM across edits and
+                    // actions, but never reuse a handle from a previous program.
+                    self.session = Some(format!("{:032x}", rand::random::<u128>()));
                     self.source_error = None;
                 }
                 self.update_inbox(&frame.screen);
@@ -242,6 +249,7 @@ impl Viewer {
         });
         let mut panel = Panel {
             number,
+            bundled_app: self.bundled_app,
             source_open: false,
             chat_pending: false,
             selected_inbox: None,
@@ -256,7 +264,7 @@ impl Viewer {
             disconnected: None,
             loading: false,
             dirty: false,
-            sharing: None,
+            session: None,
             draft: None,
             debounce: None,
             send,

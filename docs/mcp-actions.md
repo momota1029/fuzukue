@@ -30,11 +30,14 @@ Codex と Claude Code の受付で `fuzukue_memory` の `tools/list` を参照�
 
 ## Yumark アプリ
 
-`desk_yumark_app_v1` を合意した接続で、本人が起動し共有したアプリを扱う。
-`open_file` で同じ投稿内に開いた保護対象外の `.yu` の選択タブだけが対象となる。
-作業領域ごとに共有セッションを発行する。中央下のチャットからの投稿では、
-送信元の作業領域を選択中に限りアプリの取得と操作を許可する。
-起動と共有の切り替えは本人が行う。アプリを開いている間は受付からのソースの置換・取消・やり直しを拒否する。
+`desk_yumark_app_v2` を合意した接続で、作業領域の下端から送った投稿を扱う。
+送信元のウィンドウでその作業領域を選択している間だけ、画面の読み取りとアプリの操作を許可する。
+通常の会話から送った投稿には同じ会話 ID でも権限がない。起動は本人が行う。
+
+- 同梱版の［本］は `ui_state` の `tabs` で `kind` が `app`、`active` が真の `tab` を使う。
+  作業領域の切り替えで失効したら、元の作業領域で `ui_state` を再取得する。
+- 開発用のプログラムは同じ投稿内で `open_file` が開いた保護対象外の `.yu` の選択タブを使う。
+  実行中は受付からのソースの置換・取消・やり直しを拒否する。
 
 1. `yumark_app_view` に `tab` を渡す。応答の `app.screen` は画面の木で、エディタの確定した文字列を含む。
    中央と選択中の Inbox のみを返す。別の Inbox、チャットの下書き、ソースは含めない。
@@ -44,7 +47,7 @@ Codex と Claude Code の受付で `fuzukue_memory` の `tools/list` を参照�
    入力オブジェクト `arguments`、再送識別子 `request_id` を渡す。Plan では実行できない。
    操作はアプリのメモリ内の状態を更新する。成功時は `app.session` と新版の `app.revision` が返る。
    同じ ID と引数による再送は前の受領結果を返す。
-3. `stale` は版や共有セッションが変わった場合に返る。`queued` は時間内に完了を確認できなかった場合を表す。
+3. `stale` は版やセッションが変わった場合に返る。`queued` は時間内に完了を確認できなかった場合を表す。
    次の操作の前に画面を読み直す。操作入力は要求の署名を含め 32 KiB まで、
    取得する画面はツール一覧と受領情報を含む 1 行 128 KiB まで。上限を超えた画面は返さない。
 
@@ -63,8 +66,8 @@ Codex と Claude Code の受付で `fuzukue_memory` の `tools/list` を参照�
 |---|---|---|---|
 | `ui_catalog` | なし | 利用モードに応じた操作名、引数、対象、権限、効果を列挙 | 通信・撮影。各画面での利用可否は実行時に照合 |
 | `ui_state` | なし | 送信窓の状態とタブを取得 | 通信・撮影。値は投稿内のみ有効 |
-| `yumark_app_view` | tab | 本人が共有した実行中の Yumark アプリの画面（エディタの確定値を含む）、操作、共有セッション、版を取得 | 通信・撮影。応答は再利用しない |
-| `yumark_app_call` | tab, session, revision, name, arguments, request_id | 同じタブの同じ版で登録済み操作を実行 | 通信・撮影。成功時は共有セッションと新版だけを返す |
+| `yumark_app_view` | tab | 送信元の作業領域で実行中の Yumark アプリの画面（エディタの確定値を含む）、操作、セッション、版を取得 | 通信・撮影。応答は再利用しない |
+| `yumark_app_call` | tab, session, revision, name, arguments, request_id | 同じタブの同じ版で登録済み操作を実行 | 通信・撮影。成功時はセッションと新版だけを返す |
 | `ui_action` | action, request_id, tab?, line?, column?, end_line?, end_column?, page?, text?, query? | [対応表](mcp-matrix.md) の各行で必須項目を確定 | 通信・撮影。余分な引数は拒否 |
 | `open_file` | path, workspace?, working_directory?, line?, column?, page?, request_id? | 読取可能な既存ファイルを開いて位置を指定 | 通信・撮影。形式と読込制限は上記 |
 | `open_paper` | path, workspace? | 登録済みプロジェクトの PDF、TeX、md、markdown を表示依頼 | 既存の論文シナリオ。一投稿一件 |

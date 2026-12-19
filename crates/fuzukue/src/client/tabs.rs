@@ -60,6 +60,7 @@ impl Tab {
 }
 
 pub(super) enum CloseRequest {
+    Book(super::app_chat::AppKey),
     Document(EditorTab),
     Window,
 }
@@ -400,6 +401,7 @@ impl Client {
         }
         cx.notify();
 
+        let locale = self.locale;
         let address = self.address;
         let mut session = self.take_tab_session();
         let paths = self.document_paths.clone();
@@ -445,9 +447,11 @@ impl Client {
                         client_request_id,
                     },
                     TabAction::AppChat(post) => {
-                        // Refresh the parent even for an already-loaded viewer.
-                        loaded.retain(|tab| tab != &post.opening);
-                        let target = post.target(address).await?;
+                        let target = post.target(address, locale).await?;
+                        let bound = view.update(cx, |this, _| {
+                            this.address == address && this.bind_app_thread(post, &target)
+                        }).unwrap_or(false);
+                        anyhow::ensure!(bound, "Workspace closed before the conversation opened");
                         app_target = Some(target.clone());
                         Request::OpenEditorTab { target, client_request_id }
                     }
@@ -625,9 +629,7 @@ impl Client {
                 if let TabAction::AppChat(post) = &action {
                     let current = snapshot.as_ref().is_ok_and(|tabs| {
                         tabs.iter().any(|(tab, _, _)| Some(tab) == app_source.as_ref())
-                            && tabs.iter().any(|(tab, _, content)| {
-                                tab == &post.opening && matches!(content, Some(Ok(TabContent::Document(_))))
-                            })
+                            && post.opening.as_ref().is_none_or(|editor| tabs.iter().any(|(tab, _, _)| tab == editor))
                     });
                     if !current || this.address != address {
                         app_source = None;
@@ -753,11 +755,9 @@ impl Client {
                                 }
                                 if let Some(index) = this.tabs.iter().position(|t| t.viewer.as_ref() == Some(&viewer)) {
                                     if viewer.read(cx).app_workspace_number().is_none() {
-                                        if let Some(doc) = &this.tabs[index].document {
-                                            this.app_chats.retain(|(id, _), chat| {
-                                                id != &doc.id || chat.sending || chat.input.read(cx).text().len() > 0
-                                            });
-                                        }
+                                        this.app_chats.retain(|(id, _), chat| {
+                                            *id != viewer.entity_id() || chat.sending || chat.input.read(cx).text().len() > 0
+                                        });
                                     }
                                     this.desk_editor_changed(index, cx);
                                 }
@@ -794,9 +794,7 @@ impl Client {
             if self.tab_has_draft(&tab, cx) {
                 self.tabs.push(tab);
             } else if let Some(viewer) = tab.viewer {
-                if let EditorTabTarget::Document { document_id } = &tab.opening.target {
-                    self.app_chats.retain(|(id, _), _| id != document_id);
-                }
+                self.app_chats.retain(|(id, _), _| *id != viewer.entity_id());
                 viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
             }
         }
@@ -876,6 +874,7 @@ impl Client {
         if self.right_area == Some(RightArea::History) {
             self.select_right_area(None, cx);
         }
+        self.book_active = false;
         self.active_tab = Some(index);
         let opening = self.tabs[index].opening.clone();
         self.work_history.visit(crate::navigation::Place::Editor(opening.clone()));
@@ -934,9 +933,9 @@ impl Client {
         let index = self.tabs.iter().position(|tab| &tab.opening == opening)?;
         if let EditorTabTarget::Document { document_id } = &opening.target {
             self.manuscript_comments.remove(document_id);
-            self.app_chats.retain(|(id, _), _| id != document_id);
         }
         if let Some(viewer) = self.tabs.remove(index).viewer {
+            self.app_chats.retain(|(id, _), _| *id != viewer.entity_id());
             viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
         }
         self.work_history.forget(&crate::navigation::Place::Editor(opening.clone()));
@@ -967,7 +966,7 @@ impl Client {
     fn editing_note(&self, tab: &Tab, cx: &Context<Self>) -> bool {
         tab.document.as_ref().is_some_and(|d| {
             self.manuscript_comments.get(&d.id).is_some_and(|s| s.editing())
-                || self.app_chat_state(&d.id, cx).0
+                || self.app_chat_state(tab.viewer.as_ref(), cx).0
                 || tab.viewer.as_ref().is_some_and(|v| v.read(cx).app_has_draft())
         })
     }
@@ -975,16 +974,18 @@ impl Client {
     fn sending_note(&self, tab: &Tab, cx: &Context<Self>) -> bool {
         tab.document.as_ref().is_some_and(|d| {
             self.manuscript_comments.get(&d.id).is_some_and(|s| s.sending)
-                || self.app_chat_state(&d.id, cx).1
+                || self.app_chat_state(tab.viewer.as_ref(), cx).1
         })
     }
 
     pub(super) fn window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
         self.flush_desk_position(cx);
-        if self.research.writing() || self.tabs.iter().any(|tab| tab.is_saving(cx) || self.sending_note(tab, cx)) {
+        let (draft, sending) = self.app_chat_state(self.book.as_ref(), cx);
+        if sending || self.research.writing() || self.tabs.iter().any(|tab| tab.is_saving(cx) || self.sending_note(tab, cx)) {
             return false;
         }
-        if self.research.unsaved() || self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx) || self.editing_note(tab, cx)) {
+        if draft || self.book.as_ref().is_some_and(|v| v.read(cx).app_has_draft() || v.read(cx).edited_book(None))
+            || self.research.unsaved() || self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx) || self.editing_note(tab, cx)) {
             self.close_request = Some(CloseRequest::Window);
             cx.notify();
             return false;
@@ -997,6 +998,7 @@ impl Client {
             Some(CloseRequest::Document(tab)) => {
                 self.change_tabs(TabAction::Close(tab), window, cx)
             }
+            Some(CloseRequest::Book(key)) => self.discard_book(key, window, cx),
             Some(CloseRequest::Window) => window.remove_window(),
             None => {}
         }
@@ -1031,6 +1033,12 @@ impl Client {
                         .unwrap_or_default();
                     let mut args = fuzukue_i18n::FluentArgs::new();
                     args.set("name", name.as_str());
+                    self.locale.format("editor-discard-unsaved-document", &args)
+                }
+                CloseRequest::Book((_, number)) => {
+                    let mut args = fuzukue_i18n::FluentArgs::new();
+                    args.set("number", number.to_string());
+                    args.set("name", self.locale.format("editor-app-workspace", &args));
                     self.locale.format("editor-discard-unsaved-document", &args)
                 }
                 CloseRequest::Window => self.locale.text("editor-discard-unsaved-window").into(),

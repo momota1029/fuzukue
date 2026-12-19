@@ -182,6 +182,7 @@ impl Client {
     }
 
     pub(super) fn active_memo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.local_tab_active() { return None; }
         let tab = self.tabs.get(self.active_tab?)?;
         if !matches!(tab.opening.target, EditorTabTarget::Memo { .. }) {
             return None;

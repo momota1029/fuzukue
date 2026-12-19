@@ -20,9 +20,9 @@ use gpui_kit::{
 use std::time::Duration;
 
 impl Client {
-    pub(super) fn app_chat_pending(&self, id: &str, number: u64, cx: &App) -> bool {
+    pub(super) fn app_chat_pending(&self, id: gpui_kit::EntityId, number: u64, cx: &App) -> bool {
         self.app_chats
-            .get(&(id.to_owned(), number))
+            .get(&(id, number))
             .is_some_and(|chat| chat.sending || chat.input.read(cx).text().len() != 0)
     }
 
@@ -35,15 +35,20 @@ impl Client {
     ) -> Option<AnyElement> {
         let number = viewer.read(cx).app_workspace_number()?;
         let (left, right, bottom) = viewer.read(cx).app_chat_insets(width)?;
-        let doc = self.tabs.get(self.active_tab?)?.document.as_ref()?;
-        let key = (doc.id.clone(), number);
-        let title = doc.parent.as_ref().map(|p| p.title.clone());
-        self.ensure_app_chat(&key.0, number, viewer, window, cx);
+        let key = (viewer.entity_id(), number);
+        self.ensure_app_chat(number, viewer, window, cx);
         let chat = &self.app_chats[&key];
+        let title = chat.thread.as_ref().map(|id| {
+            self.threads
+                .iter()
+                .find(|t| &t.id == id)
+                .map(|t| t.title.clone())
+                .unwrap_or_else(|| self.locale.text("fuzukue-client-new-thread").into())
+        });
         let input = chat.input.clone();
         let focus = input.read(cx).focus_handle(cx);
         let expanded = chat.hovered || chat.pinned || focus.is_focused(window) || chat.sending;
-        let reveal = Presence::new(format!("app-chat-{}-{number}", key.0), expanded)
+        let reveal = Presence::new(format!("app-chat-{:?}-{number}", key.0), expanded)
             .transition(Transition::new(Duration::from_millis(160)))
             .sample(window, cx);
         let locale = self.locale;
@@ -52,14 +57,14 @@ impl Client {
             && !self.tab_busy
             && self.close_request.is_none()
             && !input.read(cx).value().trim().is_empty();
-        let hover = key.clone();
-        let click = key.clone();
-        let close = key.clone();
+        let hover = key;
+        let click = key;
+        let close = key;
         let owner = self.tab_focus.clone();
         let editor = input.clone();
         let stop = self.tab_focus.clone();
-        let clear = key.clone();
-        let keyboard_owner = key.clone();
+        let clear = key;
+        let keyboard_owner = key;
         let icon = if expanded {
             include_bytes!("../../assets/icons/chevron-down.svg").as_slice()
         } else {
@@ -147,6 +152,13 @@ impl Client {
                         .w_full()
                         .py_1()
                         .gap_1()
+                        .child(
+                            div()
+                                .pl_2()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(locale.text("fuzukue-client-app-chat-scope")),
+                        )
                         .children(
                             chat.error.clone().map(|message| {
                                 div().text_sm().text_color(theme.danger).child(message)

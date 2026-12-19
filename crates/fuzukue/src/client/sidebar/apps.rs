@@ -1,6 +1,7 @@
 //! Running documents stay in the same tab session as ordinary documents.
 //! The app owns its workspace numbers. Never use their row indices as keys.
 use super::*;
+use crate::rich_document::Viewer;
 use gpui_kit::{base::Selectable as _, EntityId};
 
 pub(super) const ICON: &[u8] = include_bytes!("../../../assets/icons/panels-top-left.svg");
@@ -31,9 +32,16 @@ pub(super) fn section(rows: Vec<AnyElement>, cx: &Context<Client>) -> impl IntoE
 
 impl AppTabs {
     pub(super) fn read(client: &Client, tab: &Tab, cx: &Context<Client>) -> Option<Self> {
-        let viewer = tab.viewer.as_ref()?;
+        Self::for_viewer(client, tab.viewer.as_ref()?, cx)
+    }
+
+    pub(super) fn for_viewer(
+        client: &Client,
+        viewer: &Entity<Viewer>,
+        cx: &Context<Client>,
+    ) -> Option<Self> {
         let (title, can_add, mut rows) = viewer.read(cx).app_workspaces()?;
-        let id = &tab.document.as_ref()?.id;
+        let id = viewer.entity_id();
         let mut chat_pending = false;
         let multiple = rows.len() > 1;
         for (number, _, can_close) in &mut rows {
@@ -188,9 +196,71 @@ enum Action {
     Add,
     Select(u64),
     Close(u64),
+    Discard(u64),
 }
 
 impl Client {
+    pub(super) fn book_launcher(&self, cx: &Context<Self>) -> AnyElement {
+        let label = self.locale.text("editor-app-book");
+        touch_button("launch-book")
+            .ghost()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .selected(self.book_active)
+            .toggled(self.book_active)
+            .disabled(!self.tabs_available())
+            .accessibility_label(label)
+            .tooltip(label)
+            .child(desk_ui::icon(
+                include_bytes!("../../../assets/icons/book-open.svg"),
+                cx,
+            ))
+            .child(div().text_sm().child(label))
+            .on_click(cx.listener(|this, _, w, cx| this.open_book(w, cx)))
+            .into_any_element()
+    }
+
+    pub(crate) fn open_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs_available()
+            || self.activating.is_some()
+            || window.has_marked_text(cx)
+            || !Viewer::apps_configured()
+        {
+            return;
+        }
+        self.flush_desk_position(cx);
+        self.local_selection_version += 1;
+        self.sidebar.dismiss_overlay(window);
+        self.leave_research(window, cx);
+        self.files_panes.active = None;
+        self.sidebar_search.visible = false;
+        self.clear_conversation();
+        self.select_right_area(None, cx);
+        self.book_active = true;
+        self.work_history.visit(crate::navigation::Place::Book);
+        if let Some(viewer) = &self.book {
+            if let Some(focus) = viewer.read(cx).edit_focus(cx) {
+                focus.focus(window, cx);
+            }
+        } else {
+            let viewer =
+                cx.new(|cx| Viewer::book(self.locale, self.yumark_drafts.clone(), window, cx));
+            cx.observe(&viewer, |_, _, cx| cx.notify()).detach();
+            self.book = Some(viewer);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn discard_book(
+        &mut self,
+        key: crate::app_chat::AppKey,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace_action(key.0, Action::Discard(key.1), w, cx);
+    }
+
     fn workspace_action(
         &mut self,
         owner: EntityId,
@@ -198,8 +268,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.active_tab else { return };
-        if !self.sidebar_active(index)
+        if self.sidebar_search.visible
             || !self.tabs_available()
             || self.activating.is_some()
             || window.has_marked_text(cx)
@@ -207,31 +276,39 @@ impl Client {
             return;
         }
         // The tab, draft or pending send may have changed after painting.
-        let Some(tab) = self.tabs.get(index) else {
+        let Some((viewer, _)) = self.active_app_host() else {
             return;
         };
-        let Some(app) = AppTabs::read(self, tab, cx).filter(|app| app.owner == owner) else {
+        let Some(app) = AppTabs::for_viewer(self, viewer, cx).filter(|app| app.owner == owner)
+        else {
             return;
         };
         let allowed = match action {
             Action::Add => app.can_add,
             Action::Select(n) => app.rows.iter().any(|&(id, _, _)| id == n),
-            Action::Close(n) => app.rows.iter().any(|&(id, _, close)| id == n && close),
+            Action::Close(n) | Action::Discard(n) => {
+                app.rows.iter().any(|&(id, _, close)| id == n && close)
+            }
         };
         if !allowed {
             return;
         }
-        let Some(viewer) = tab.viewer.clone() else {
-            return;
-        };
+        let viewer = viewer.clone();
         self.sidebar.dismiss_overlay(window);
-        if let (Action::Close(n), Some(document)) = (&action, &tab.document) {
-            self.app_chats.remove(&(document.id.clone(), *n));
+        if let Action::Close(n) = &action {
+            if viewer.read(cx).edited_book(Some(*n)) {
+                self.close_request = Some(crate::tabs::CloseRequest::Book((owner, *n)));
+                cx.notify();
+                return;
+            }
+        }
+        if let Action::Close(n) | Action::Discard(n) = &action {
+            self.app_chats.remove(&(owner, *n));
         }
         viewer.update(cx, |viewer, cx| match action {
             Action::Add => viewer.add_app_workspace(window, cx),
             Action::Select(n) => viewer.select_app_workspace(n, window, cx),
-            Action::Close(n) => viewer.close_app_workspace(n, window, cx),
+            Action::Close(n) | Action::Discard(n) => viewer.close_app_workspace(n, window, cx),
         });
         cx.notify();
     }
