@@ -90,6 +90,8 @@ ratex-types = "0.1.16"
 sudare-gpui = { path = "../../vendor/sudare/crates/sudare-gpui", optional = true }
 sudare-math = { path = "../../vendor/sudare/crates/sudare-math" }
 ttf-parser = "0.25"
+svgtypes = "0.16"
+tiny-skia = "0.11"
 markdown = "1.0.0"
 serde = { version = "1", features = ["derive", "rc"] }
 fontdb = "0.23"

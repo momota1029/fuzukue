@@ -645,6 +645,10 @@ elif [[ -n $desk_path ]]; then
             [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
         done
     done
+elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_ARTICLE:-} ]]; then
+    for stage in split actual second draft error recovered compact companions chapter bibliography discard external sibling-error sibling-recovered; do
+        [[ -s $out/yumark-$stage.png ]] || { echo "Missing Yumark capture $stage" >&2; exit 1; }
+    done
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_TEX_PROFILE:-} ]]; then
     [[ -s $out/profile.tsv && -s $out/memory.tsv ]] || { echo "Missing TeX profile" >&2; exit 1; }
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then

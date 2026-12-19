@@ -10,6 +10,8 @@ Follow the [Dev setup guide](docs/bootstrap-dev.md) for macOS, Linux or Windows 
 
 ## Research tools
 
+Open an editable `.yu` manuscript and select **Yumark preview** to typeset your unsaved draft beside the source. The preview follows edits to chapters and bibliographies in other tabs in the same folder. See [Yumark runtime setup](docs/yumark.md#runtime-setup).
+
 Select [Lounge](docs/research-desk.md#lounge-navigation) in the top bar or press Ctrl+Shift+H for the overview. Group code and tests, a proof and its sources, or chapters of a book. Use Ctrl+Tab to return to your work. You can write and review drafts without starting a chat.
 
 Build the server with `cargo build --locked -p fuzukue-server`. On Linux, WSL or macOS, run the following from the checkout. Use a new directory name for the skill export.

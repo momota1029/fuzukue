@@ -154,6 +154,7 @@ struct Client {
     threads: Vec<ThreadSummary>,
     selected: Option<String>,
     tabs: Vec<Tab>,
+    yumark_drafts: Entity<rich_document::YumarkDrafts>,
     active_tab: Option<usize>,
     work_history: navigation::WorkHistory,
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
@@ -287,6 +288,7 @@ impl Client {
             threads: Vec::new(),
             selected: None,
             tabs: Vec::new(),
+            yumark_drafts: cx.new(|_| Default::default()),
             active_tab: None,
             work_history: Default::default(),
             #[cfg(all(target_os = "linux", feature = "headless-shot"))]

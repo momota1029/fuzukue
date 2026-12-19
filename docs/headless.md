@@ -213,6 +213,30 @@ Toryo の Linux テストで出力先を省略した場合、エディタのシ�
 
 サーバー再起動をまたぐタブの動作は `bash scripts/shot.sh --fuzukue-client-restart <出力先>` で確認できます。ハーネスがフィクスチャサーバーと実サーバー（Toryo フィクスチャ付き）を起動・停止し、再起動後の会話の履歴と結果、メモ、文書の検索、Ctrl+Shift+T での復元、未保存時の確認を検証します。続いてウィンドウごとに接続を切り、下書きや保存中のタブが保護されること、最終利用を 8 日前にしたほかのタブが切断中の再起動で閉じること、切断中に初めて入力した下書きが元の ID で復旧すること、明示して閉じたタブが閉じたままになること、保存後に新しいクライアントプロセスで復元できることを確かめます。隔離した実サーバーのデータベースは `python3` で読み書きし、Toryo の Unix ソケットは `/tmp` に置きます。
 
+## Yumark の原稿と組版結果を並べる
+
+[Yumark の実行環境](yumark.md)を準備し、`YULANG` に Yulang のチェックアウトの絶対パスを指定します。原稿の標準ライブラリと同じ版の Linux 用エンジンが必要です。例えば `std::mark` と `std::yumark` の名前が異なる版では、エンジンの配布時点に合わせたサンプルを使います。次の検証は明示的に実行したときだけ、公開サンプルの直下にある通常の `.yu` ファイルを一時フォルダーにコピーして使います。
+
+```sh
+bash scripts/shot.sh --check-deps
+FUZUKUE_HARNESS_LANG=ja \
+FUZUKUE_SHOT_YUMARK_ARTICLE="$YULANG/examples/yumark_article" \
+  bash scripts/shot.sh --fuzukue-client-editor
+```
+
+`yumark-split.png` で左右の配置と見出し、`yumark-actual.png` で 100% 表示、`yumark-second.png` で次のページを確認します。`yumark-compact.png` は幅 980 px に縮めた状態です。題名を連続で書き換えた `yumark-draft.png`、`write_article` を未定義の名前に変えた `yumark-error.png`、修正後の `yumark-recovered.png` を比べます。エラー中は直前の画像を保持し、修正後は連続入力の最後の題名と同じ画素に戻ること、プレビューを閉じても下書きが残り、ファイルには書き込まれないことを検査します。
+
+同じプレビューを開いたまま、一時フォルダーに追加した `chapter.yu` と `refs.bib` を読み込む短い原稿でも検証します。主原稿のタブを選び直す前に、組版結果の画素が変わったことを検査します。最後に章を削除しても直前の紙面が残り、ファイルを再作成すると自動で組版が再開されることも検査します。
+
+| 画像 | 比較する箇所 |
+| --- | --- |
+| `yumark-companions.png` → `yumark-chapter.png` | 未保存の章見出し |
+| `yumark-bibliography.png` | 章の下書きと未保存の文献名。別の端末からの保存を再現した後も両方が残る |
+| `yumark-discard.png` → `yumark-external.png` | 文献の破棄後は最新の保存版。タブを閉じたまま再度書き換えると文献名だけが戻る |
+| `yumark-sibling-error.png` → `yumark-sibling-recovered.png` | 章を保存して閉じ、ファイル上で壊したときの診断と直前の紙面。修正後は最初の紙面に戻る |
+
+Windows 実機では日本語の IME 確定後の反映、WSL 側での保存、拡大時のスクロールも確認します。
+
 ## TeX 原稿の表示時間を比較する
 
 Linux で明示的に実行する計測です。通常の撮影や `--all` では起動しません。リポジトリの外に専用の入力ディレクトリを用意し、`small`、`large`、`split` の各サブディレクトリに原稿のコピーを `audit.tex` として置きます。`split` では子ファイルも相対位置を保ってコピーします。各ケースでフォルダーの先頭付近にルートファイルが表示され、冒頭で左右移動と英字入力ができ、5 回分スクロールできる原稿を使います。`introduction.md` は撮影用に予約しています。出力先は入力ともリポジトリとも別の未作成のディレクトリにします。原稿名や本文が含まれる可能性のあるログや画像は非公開で管理してください。

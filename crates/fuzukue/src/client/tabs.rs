@@ -679,7 +679,7 @@ impl Client {
                             let viewer = cx.new(|cx| {
                                 let mut viewer = Viewer::remote(address, file, locale, px(SIDEBAR_WIDTH));
                                 viewer.set_rename_pending(rename_pending, cx);
-                                viewer.start_workspace(paths, window, cx);
+                                viewer.start_workspace(paths, self.yumark_drafts.clone(), window, cx);
                                 viewer
                             });
                             let mut waiting_for_editor = true;

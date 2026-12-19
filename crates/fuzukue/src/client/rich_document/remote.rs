@@ -411,7 +411,7 @@ impl Viewer {
         self.update_document(source);
         if self.reading_only() {
             self.reader_focus.get_or_insert_with(|| cx.focus_handle());
-            self.close_source_editor();
+            self.close_source_editor(window, cx);
         } else if let Some(input) = self
             .workspace
             .as_ref()
@@ -421,6 +421,8 @@ impl Viewer {
             input.update(cx, |input, cx| {
                 input.set_value(self.document.source.clone(), window, cx)
             });
+            // Programmatic replacements suppress InputEvent::Change.
+            self.yumark_changed(cx);
         }
         self.restore_source_editor(window, cx);
     }
@@ -749,6 +751,7 @@ impl Viewer {
             Err(notice) => notice,
         };
         self.remote.as_mut().unwrap().save_notice = Some(notice);
+        self.publish_yumark_draft(cx);
         self.watch(window, cx);
         cx.notify();
     }
