@@ -71,6 +71,21 @@ intro-draft に移して」と頼む。取りまとめ担当が節の位置と�
 ［変更案を見る］で各項目の原文、下書き、文献の仮表示などを比較できる。
 その下に出力ファイルの全文も表示する。
 
+数式の変換記録があるときは、冒頭に変換した式と原文のまま残した式の件数が出る。
+たとえば一つの段落に数式が二つあり、一方だけが未対応なら「数式 2 件　変換 1 件　原文のまま 1 件」
+となる。未変換の式は項目番号、理由、TeX の式、変換前後の位置を照らし合わせる。
+位置は各ファイルの先頭を 0 とした UTF-8 バイト範囲 `[開始, 終了)` で、終了位置を含まない。
+項目番号は画面で 1 始まり、対応表の `item` では 0 始まり。
+生成した定義にはマクロ名、引数の数、Yulang での名前と定義、使用箇所が並ぶ。
+別の定義から使われている場合は、呼び出した定義名が使用箇所の先頭に出る。
+旧版の対応表に `math` がないときは従来どおり項目ごとの比較を表示する。
+
+`project_tex_draft` の応答では `draft.math` に数式の総数 `formulas`、変換数 `converted`、
+原文保持数 `literal`、生成した定義数 `definitions`、マクロの使用箇所数 `uses`、
+種類別の件数 `kinds` と未変換理由別の件数 `reasons` を返す。
+`draft.flagged` は注意のある項目を一つずつ数える。式の数とは一致しない場合がある。
+これらは下書きの確認用で、数式の正しさや翻訳の承認を示すものではない。
+
 ［新規保存］で原本の版を読み直し、`yumark_canvas --check-map` で対応表を照合する。
 保存先は登録したプロジェクト直下の新しいフォルダで、次の二つをまとめて作成する。
 
@@ -124,7 +139,9 @@ kyogo yumark-diff papers/example.tex intro-draft/main.yu intro-draft/main.yu.map
 起動元のサーバー自体を終了すると作業も終了する。終了後の自動再開はない。
 
 TeX の一対の保存は対応版の `FUZUKUE_YUMARK_CANVAS` を設定し、`scripts/test-v3-project.py` と
-`V3_SHOT_PROJECT=1 V3_SHOT_TEX=1 bash scripts/shot-v3.sh` で確認する。
+`V3_SHOT_PROJECT=1 V3_SHOT_TEX=1 bash scripts/shot.sh --fuzukue-v3` で確認する。
+数式対応版で `V3_SHOT_TEX=math` に切り替えると、生成した定義と未対応のコマンドを含む
+`tex-math-review.png` を撮り、保存された原稿と対応表で各バイト範囲を照合する。
 検査は `scripts/test-v3-project.py`、`V3_SHOT_PROJECT=1`、`V3_SHOT_WORKSPACES=1` で実行できる。
 一時フォルダの架空の資料と検査用 CLI で実際の MCP 通信、未選択キーの拒否、原本の保持、
 別端末の競合、再起動、画面での承認を確認する。外部のモデルや研究原稿は使わない。

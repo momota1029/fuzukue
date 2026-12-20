@@ -1,6 +1,7 @@
 //! An endpoint can publish several named folders. State tokens are scoped to a document.
 pub mod layout;
 pub mod memory;
+pub mod migration;
 pub mod replica;
 pub mod wire;
 use serde::{Deserialize, Serialize};

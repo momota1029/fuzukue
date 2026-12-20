@@ -20,6 +20,9 @@ Use this migration skill only when the user asks to migrate a project to Yumark.
    changed, list again. For a standalone manuscript without a source map use
    project_yumark. Use the project's Yumark conventions. Keep paragraphs independently
    editable. Do not copy executable TeX or invent translations for unknown commands.
-   Report exactly what still needs manual work. Leave all originals untouched.
+   When draft.math is present, report converted and literal formula counts,
+   generated definitions and uses, and the reasons for literal formulas.
+   These counts are per occurrence. Avoid equating them with flagged items.
+   For older maps omit those counts. Leave all originals untouched.
 4. For a file already saved, offer project_open with the user's target app.
    A proposal does not establish that the user saved or opened a file.

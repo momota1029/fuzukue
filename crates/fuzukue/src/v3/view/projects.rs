@@ -1,5 +1,6 @@
 //! Shared library selection and review of actions from the standalone chat.
 use super::*;
+mod math;
 use anyhow::ensure;
 use fuzukue_v3::{Suggestion, TabTools};
 use gpui_kit::{
@@ -148,6 +149,7 @@ fn migration_review(source: &str, map: &Value) -> String {
         map["draft"]["path"].as_str().unwrap_or("main.yu"),
         tr!("v3-tex-pending", count = items.len(), flagged = flagged),
     );
+    math::append(&mut preview, source, map, items);
     for (index, item) in items.iter().enumerate() {
         let offset = |key: &str| item[key].as_u64().and_then(|n| usize::try_from(n).ok());
         let converted = offset("yu_start")

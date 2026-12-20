@@ -115,8 +115,12 @@ def exercise_project(api, directory):
     click(452, 828)
     if os.environ.get("V3_SHOT_TEX"):
         original = "\\section{準備}\n\n\\begin{lemma}\n$x^2 \\geq 0$\n\\end{lemma}\n\n参考文献は \\cite{demo}。"
+        math = os.environ["V3_SHOT_TEX"] == "math"
+        if math:
+            project_test = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
+            original = project_test["TEX_MATH"]
         (directory / "papers/study/main.tex").write_text(original)
-        paste("TeX の最初の節を Yumark に移して")
+        paste("TeX の準備の節を Yumark に移して" if math else "TeX の最初の節を Yumark に移して")
         key("Control_L", "Return")
         wait(lambda: any(turn.get("suggestions") for turn in api("sync", "snapshot", file=":dialogue")["chat"]),
              "missing TeX proposal")
@@ -124,12 +128,15 @@ def exercise_project(api, directory):
         shot("tex-proposal")
         click(595, 207)
         time.sleep(0.7)
-        shot("tex-review")
+        shot("tex-math-review" if math else "tex-review")
         destination = directory / "papers/study/translation"
         assert not destination.exists()
         click(983, 116)
         wait(lambda: (destination / "main.yu.map.json").exists(), "paired save")
         assert (destination / "main.yu").is_file()
+        if math:
+            mapping = json.loads((destination / "main.yu.map.json").read_text())
+            project_test["check_math_map"](mapping, original, (destination / "main.yu").read_text())
         assert (destination.parent / "main.tex").read_text() == original
         return
     paste("補題を原稿にまとめて、読解の要約も更新して")

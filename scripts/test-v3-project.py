@@ -14,6 +14,23 @@ v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
 THREAD = ":dialogue"
 PROJECT = "原稿/study"
 LIBRARY = "原稿/reference"
+# One supported macro, a literal fallback and a display in the selected section.
+TEX_MATH = r"""\newcommand{\sq}[1]{#1^2}
+\begin{document}
+\section{序論}
+
+Excluded.
+
+\section{準備}
+
+A lemma. $\sq{x}$ と $\unknown{x}$。
+
+$$
+x^2 \geq 0
+$$
+\end{document}
+"""
+
 SAMPLE = """use std::mark::format::*
 use std::mark::typeset::*
 use std::mark::article::*
@@ -97,6 +114,10 @@ def invoke(argv, prompt):
                 result = call("project_tex_draft", workspace="lab", path="root.tex",
                               revision=index["revision"], section=index["sections"][0]["start"],
                               folder="chapter")
+                if "math" in result["draft"]:
+                    assert result["draft"].pop("math") == dict(
+                        formulas=0, converted=0, literal=0, definitions=0, uses=0, kinds={}, reasons={}
+                    )
                 assert result["draft"] == dict(path="chapter/main.yu", items=2, flagged=1,
                     warnings={"bibliography placeholder":1}, review="pending"), result
                 proc.stdin.close()
@@ -113,6 +134,8 @@ def invoke(argv, prompt):
             result = call("project_tex_draft", **draft)
             assert result["pending_user_review"] and not result["applied"]
             proc.stdin.close()
+            if packet["input"]["message"] == "TeX 準備":
+                return {"tasks": [], "reply": json.dumps(result["draft"])}
             return {"tasks": [], "reply": "下書きと対応表を用意したよ。"}
         if packet["input"]["message"] in ("desktop", "registered"):
             assert "project_roots" in tools and "project_read" in tools, tools
@@ -423,6 +446,22 @@ def test(server):
     )
 
 
+def check_math_map(mapping, tex, yu):
+    report = mapping["math"]
+    (definition,) = report["definitions"]
+    assert (definition["name"], definition["yu_name"], definition["arity"]) == ("sq", "texmsq", 1)
+    assert "texmsq" in yu.encode()[definition["yu_start"]:definition["yu_end"]].decode()
+    converted, literal, display = report["formulas"]
+    assert converted["kind"] == "inline" and display["kind"] == "display"
+    (usage,) = converted["uses"]
+    assert tex.encode()[usage["start"]:usage["end"]].decode() == r"\sq"
+    assert yu.encode()[usage["yu_start"]:usage["yu_end"]].decode() == "texmsq"
+    assert tex.encode()[literal["start"]:literal["end"]].decode() == r"$\unknown{x}$"
+    assert literal["reason"] == r"unsupported command: \unknown"
+    assert not literal["uses"]
+    assert "literal TeX" in mapping["items"][literal["item"]]["review"]
+
+
 def test_tex(server):
     """Real local canvas, project MCP, server commit, and stale revisions."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -430,7 +469,7 @@ def test_tex(server):
         root = d / "documents"
         fake = fixture(d, root)
         path = root / "study/main.tex"
-        text = "\\section{序論}\n\nExcluded.\n\n\\section{準備}\n\nA lemma.\n"
+        text = TEX_MATH
         path.write_bytes(text.encode())
         target = path.parent / "translation"
         with (v3["server"](server, root, d / "state", desktop={}, codex=fake) as addr,
@@ -447,7 +486,16 @@ def test_tex(server):
             assert mapping["draft"]["path"] == "translation/main.yu"
             assert mapping["draft"]["source"] == source
             assert mapping["draft"]["review"] == "pending"
-            assert mapping["origin"]["section_start"] == text.encode().index(b"\\section", 1)
+            assert mapping["origin"]["section_start"] == text.encode().rindex(b"\\section")
+            summary = json.loads(turn["reply"])
+            assert ("math" in summary) == ("math" in mapping)
+            if "math" in mapping:
+                assert summary["math"] == dict(
+                    formulas=3, converted=2, literal=1, definitions=1, uses=1,
+                    kinds={"inline": 2, "display": 1}, reasons={r"unsupported command: \unknown": 1}
+                ), summary
+                assert "literal TeX" in summary["warnings"]
+                check_math_map(mapping, text, source)
             for item in mapping["items"]:
                 assert text.encode()[item["start"]:item["end"]].decode() == item["original"]
                 assert source.encode()[item["yu_start"]:item["yu_end"]].decode().strip()
@@ -458,6 +506,10 @@ def test_tex(server):
             invalid = json.loads(json.dumps(mapping))
             invalid["items"][0]["yu_start"] = 0
             api("save_migration", "error", **{**cmd, "map": invalid})
+            if "math" in mapping:
+                invalid = json.loads(json.dumps(mapping))
+                invalid["math"]["formulas"][1]["reason"] = "edited"
+                api("save_migration", "error", **{**cmd, "map": invalid})
             assert not target.exists()
             path.write_bytes((text + "edit").encode())
             api("save_migration", "error", **cmd)

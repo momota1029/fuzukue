@@ -361,7 +361,7 @@ impl Bridge {
             tool("project_tex_sections", "List TeX section titles and UTF-8 byte starts without executing TeX. Return the file revision for project_tex_draft.",
                 json!({"workspace":target, "path":{"type":"string"}}), required(vec!["path"]));
             if propose {
-                tool("project_tex_draft", "Propose one TeX section as a new folder containing main.yu and main.yu.map.json. Pass revision and section start from project_tex_sections. A person reviews both before saving. Does not confirm translations.",
+                tool("project_tex_draft", "Propose one TeX section as a new folder containing main.yu and main.yu.map.json. Pass revision and section start from project_tex_sections. The optional draft.math summary counts converted and literal formulas, generated definitions and uses, and groups formulas by kind and failure reason. A person reviews both files before saving. Does not confirm translations.",
                     json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"section":{"type":"integer","minimum":0},"folder":{"type":"string","description":"New single directory name at workspace root"}}),
                     required(vec!["path","revision","section","folder"]));
                 if !self.apps.is_empty() {
@@ -544,6 +544,9 @@ impl Bridge {
             }
             outcome["draft"] = json!({"path":map["draft"]["path"], "items":items.len(),
                 "flagged":flagged, "warnings":warnings, "review":"pending"});
+            if let Some(report) = fuzukue_v3::migration::MathReport::from_map(map)? {
+                outcome["draft"]["math"] = json!(report.summary());
+            }
         }
         let mut actions = collect(queue)?;
         if !actions.contains(&proposal) {
