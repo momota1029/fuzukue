@@ -9,6 +9,37 @@ v3 は別のプロファイルを使う。旧版の原稿や会話を自動で�
 git worktree add --detach ../fuzukue-legacy e1c5d8d96bd2ff4536261d870863f7bb32868bf3
 ```
 
+## v3 のビルドに残っていた依存
+
+[整理前の配布ビルド](https://github.com/momota1029/fuzukue/actions/runs/50676289388)では
+Windows のデスクトップを作るときに `fuzukue-server` と `toryo-core` もコンパイルしていた。
+4 環境とも `gpui-pdf` と `fuzukue-server-protocol` を含んでいた。
+[整理後の配布ビルド](https://github.com/momota1029/fuzukue/actions/runs/50679282175)では
+この 4 パッケージがいずれもデスクトップの依存から外れている。
+
+| 対象 | 整理前のパッケージ数 | 整理後のパッケージ数 | 整理前の時間 | 整理後の時間 |
+| --- | ---: | ---: | ---: | ---: |
+| Windows x64 | 575 | 479 | 13分46秒 | 12分58秒 |
+| Linux x64（WSL） | 651 | 590 | 12分01秒 | 9分40秒 |
+| Mac（Apple Silicon） | 559 | 490 | 8分04秒 | 5分45秒 |
+| Mac（Intel） | 562 | 493 | 22分20秒 | 15分33秒 |
+
+時間は各ビルドログのデスクトップ用 `cargo build --release` が報告した値で、各 1 回。
+整理前の Windows はこの後の Yulang のビルドで失敗した。
+実行マシン、ビルド順、共有するコンパイル済みの依存が異なるため、
+時間差には旧コード削除以外の影響も含まれる。
+
+パッケージ数は各版のデスクトップ本体と通常依存・ビルド依存をバージョン別に数えた。
+`target` を `x86_64-pc-windows-msvc`、`x86_64-unknown-linux-gnu`、`aarch64-apple-darwin`、
+`x86_64-apple-darwin` に切り替えて確認できる。
+
+```sh
+target=x86_64-pc-windows-msvc
+cargo tree --locked --manifest-path crates/fuzukue/Cargo.toml \
+    --prefix none --edges normal,build --target "$target" --format '{p}' |
+    sed 's/ (\*)$//' | LC_ALL=C sort -u | wc -l
+```
+
 ## 旧版を扱う設計カードの参照先
 
 ### agent-backends

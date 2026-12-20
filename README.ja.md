@@ -6,9 +6,11 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.3)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリ、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.4)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリ、ローカルサーバー、書体を同梱しています。
 
 デモではオフラインで原稿を編集し、PDF を書き出せます。Codex を使う場合はサーバー側の Codex CLI にログインします。契約に応じて利用料がかかります。対話中に AI が登録済みの作業領域や選んだ資料を参照できます。
+
+［対話］→［プロジェクト］でフォルダを選び、［TeX 一括移行］を開くと、[複数の原稿をまとめて下書きに変換](docs/experiments/project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)できます。
 
 ## ソースからのビルド
 
@@ -19,6 +21,6 @@ cargo build --locked --release --target-dir target
 cargo build --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml
 ```
 
-組版に必要な Yulang と書体は[起動手順](docs/experiments/fuzukue-v3.md)と[配布版のビルド設定](.github/workflows/v3-demo.yml)を参照してください。開発版では、［対話］→［プロジェクト］でフォルダを選び、［TeX 一括移行］から[原本を残して下書きと対応表を作成](docs/experiments/project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)できます。
+組版に必要な Yulang と書体は[起動手順](docs/experiments/fuzukue-v3.md)と[配布版のビルド設定](.github/workflows/v3-demo.yml)を参照してください。
 
 [開発に参加する](CONTRIBUTING.ja.md) · [旧版の取り出し方](docs/legacy.md) · [MIT](LICENSE-MIT) または [Apache 2.0](LICENSE-APACHE)

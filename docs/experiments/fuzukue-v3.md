@@ -9,20 +9,26 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.3](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.3) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.4](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.4) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。
 [チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
+［対話］の［プロジェクト］からフォルダを選ぶと、[TeX 一括移行](project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)で複数の原稿を下書きにできる。
 
 導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。全環境の照合値は同じ Release の `SHA256SUMS` にもある。
 Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
 組織のポリシーなどで実行できない場合は、設定を変えずにソースからのビルドを検討する。
 
-### preview.1 または preview.2 から更新する
+### 以前の v3 から更新する
 
 原稿を保存し、起動中の v3 を終了してから下のコマンドを実行する。各端末の v3 の原稿と会話は引き継がれる。
 Mac は先に `~/Applications/Fuzukue v3.app` を別の場所に移しておく。インストーラーは既存の異なるアプリを上書きしない。
 Windows と WSL ではインストーラーが管理するファイルに変更がなければ、そのまま更新できる。
+
+以前の原稿でモジュール名のエラーが出た場合は、原稿の先頭にある `use` を見直す。
+定理・証明の `std::mark::theorem::*` は `std::mark::ams::theorem::*` に変わった。
+旧 `std::mark::amsmath::*` で英語の論文と数式を一緒に使う場合は `std::mark::ams::*`、
+数式だけの場合は `std::mark::ams::math::*` を使う。英語の論文では用紙や改ページも変わり得る。
 
 ### Mac と WSL から導入する
 
@@ -30,7 +36,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.3/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.4/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -48,7 +54,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.3/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.4/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -71,7 +77,7 @@ powershell -NoProfile -File .\Install.ps1
 
 ユーザーの `%LOCALAPPDATA%\Programs\Fuzukue-v3` に配置し、その場所をユーザーの PATH に加える。
 ターミナルを開き直して `fuzukue` で起動する。WSL 版のサーバーを含む配布物では
-開発版の起動時に［Windows］か［Windows + WSL］を選べる。
+初回の起動時に［Windows］か［Windows + WSL］を選べる。
 `fuzukue --wsl` は後者を選んだ状態で起動する。PATH を変更しない場合は
 `-NoPath` を付け、表示された `fuzukue.cmd` を起動する。
 
@@ -85,9 +91,9 @@ PATH に含まれていなければ直接実行する。`fuzukue --connect IP:PO
 インストール済みの内容に変更がある場合も自動で置き換えない。
 インストールせず試すには配布フォルダから直接起動する。
 
-### 開発版のタスクバーと Dock
+### タスクバーと Dock
 
-このソースから作る配布物では、アプリの起動と編集画面に同じ実行ファイルを使う。
+preview.4 からは、アプリの起動と編集画面に同じ実行ファイルを使う。
 起動時には同梱スクリプトで接続先を準備する。原稿と会話の保存場所は変わらない。
 
 - Windows のスタートメニューと `fuzukue` コマンドは、どちらも
@@ -129,7 +135,7 @@ Linux では `~/.local/share/fuzukue-v3/client` がプロファイルになる�
 
 デモを試す場合は手順 2 から始める。
 
-preview.2 でログイン済みでも送信直後に `exit code: 2` になった場合は、preview.3 に更新して再度送信する。
+preview.2 でログイン済みでも送信直後に `exit code: 2` になった場合は、preview.3 以降に更新して再度送信する。
 初回の送信前に、サーバーが `codex exec --help` で `--no-subagents` に対応するかを判定する。
 失敗した依頼の自動再送は行わない。Codex CLI 自体を更新したときもサーバーを再起動する。
 
@@ -139,7 +145,7 @@ preview.2 でログイン済みでも送信直後に `exit code: 2` になった
    Mac の Finder から起動したときだけ CLI が見つからない場合は、ターミナルで
    `codex login status` を確認し、同じターミナルで `~/.local/bin/fuzukue --codex` を実行する。
 2. 「Fuzukue v3」のショートカットまたは `fuzukue` を開き、［Codex で開く］か［デモで開く］を選ぶ。
-   開発版は前回の選択を再利用する。選択画面を閉じるとサーバーを起動せずに終了する。
+   2 回目からは前回の選択を再利用する。選択画面を閉じるとサーバーを起動せずに終了する。
    Windows と WSL を一緒に使う場合はそれぞれで CLI を探し、使える側を表示する。CLI のない側はデモになる。
    Mac と WSL の端末では `--codex` または `--demo` を付けて直接起動できる。
 3. 原稿下の入力欄か独立した対話から送信する。画面上部に現在のモードを示す。
@@ -153,9 +159,9 @@ Codex では契約に応じて利用料がかかる。投稿すると依頼文�
 
 ## Windows のデモ
 
-開発版の起動用フォルダでは `Start.exe` をダブルクリックする。
+起動用フォルダでは `Start.exe` をダブルクリックする。
 インストーラーは独自の起動先、引数、アイコンを設定したショートカットを保持する。
-旧版のピンを更新する手順は[開発版のタスクバーと Dock](#開発版のタスクバーと-dock)を参照。
+旧版のピンを更新する手順は[タスクバーと Dock](#タスクバーと-dock)を参照。
 
 Rust と Windows SDK が使える x64 Developer PowerShell で fuzukue のルートから実行する。
 `-Fonts` のフォルダには `latinmodern-math.otf`、`HaranoAjiMincho-Regular.otf`、
@@ -689,7 +695,7 @@ Windows は展開後に一時ディレクトリでインストールと更新を
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.3
+python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.4
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 

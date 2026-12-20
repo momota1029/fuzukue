@@ -6,9 +6,11 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.3) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.4) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
 Use the offline demo to edit a sample or export a PDF. To use Codex, sign in to the Codex CLI on the server. Charges may apply. Codex can read registered desktop workspaces and selected materials during a conversation.
+
+Open a conversation, select a project folder and choose **Import TeX** to review and save Yumark drafts with source maps. Original files are preserved. [Project workflow](docs/experiments/project-dialogue.md)
 
 ## Build from source
 
@@ -19,6 +21,6 @@ cargo build --locked --release --target-dir target
 cargo build --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml
 ```
 
-For the Yulang tools and fonts, see [the build and run guide](docs/experiments/fuzukue-v3.md) and [the pinned build](.github/workflows/v3-demo.yml). On this branch, open a conversation, select a project folder and choose **Import TeX** to review and save Yumark drafts with source maps. Original files are preserved. [Project workflow](docs/experiments/project-dialogue.md)
+For the Yulang tools and fonts, see [the build and run guide](docs/experiments/fuzukue-v3.md) and [the pinned build](.github/workflows/v3-demo.yml).
 
 [Contributing](CONTRIBUTING.md) · [Previous versions and source history](docs/legacy.md) · [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE)
