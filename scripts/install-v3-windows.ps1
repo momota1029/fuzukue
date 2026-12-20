@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# Distributed as Install.ps1 beside Start.cmd, optional Start-WSL.cmd and data.
+# Distributed as Install.ps1 beside Start.exe, the command shims and data.
 # No elevation, startup services or changes to the document/profile directory.
 [CmdletBinding()]
 param(
@@ -115,7 +115,7 @@ $update = Test-Path -LiteralPath $destination
 if ($update) { Assert-V3Install $destination }
 $wsl = Test-Path -LiteralPath "$PSScriptRoot\Start-WSL.cmd" -PathType Leaf
 $required = @(
-    'Start.cmd', 'data\scripts\fuzukue-v3.ps1',
+    'Start.exe', 'Start.cmd', 'data\scripts\fuzukue-v3.ps1',
     'data\target\release\fuzukue-v3-client.exe', 'data\target\release\fuzukue-v3-server.exe',
     'data\target\release\yulang-lsp.exe', 'data\target\release\yumark-app.exe', 'data\target\release\examples\yumark_canvas.exe',
     'data\fonts\latinmodern-math.otf', 'data\fonts\HaranoAjiMincho-Regular.otf',
@@ -150,9 +150,10 @@ if exist "%~dp0Start-WSL.cmd" goto launch_wsl
 echo This package does not include Start-WSL.cmd. Install the WSL edition. 1>&2
 exit /b 1
 :launch_wsl
-"%~dp0Start-WSL.cmd"
+start "" "%~dp0Start.exe" --wsl
+exit /b %errorlevel%
 :local
-"%~dp0Start.cmd"
+start "" "%~dp0Start.exe"
 '@
 
 Test-V3PlainItem ([IO.Directory]::CreateDirectory($programs))
@@ -165,7 +166,7 @@ try {
     $data = Join-Path $PSScriptRoot 'data'
     $null = [IO.Directory]::CreateDirectory((Join-Path $stage 'data'))
     $items = @(Get-V3Contents $data)
-    foreach ($name in 'Start.cmd','Start-WSL.cmd','README.txt') {
+    foreach ($name in 'Start.exe','Start.cmd','Start-WSL.cmd','README.txt') {
         $item = [IO.FileInfo]::new((Join-Path $PSScriptRoot $name))
         if ($item.Exists) { Test-V3PlainItem $item; $items += $item }
     }
@@ -204,17 +205,25 @@ if ($update) {
     }
 }
 
-# Keep an existing link, even if customized by the user. The target is
-# stable across updates. Stage the new link before a no-clobber move.
+# Migrate only our original shortcut. Do not replace custom links.
 if ($ShortcutDirectory) {
     $shortcut = Join-Path $ShortcutDirectory 'Fuzukue v3.lnk'
     $pending = Join-Path $ShortcutDirectory "Fuzukue-$tag.lnk"
     try {
-        if (!(Test-Path -LiteralPath $shortcut)) {
+        if (Test-Path -LiteralPath $shortcut -PathType Leaf) {
+            $shell = New-Object -ComObject WScript.Shell
+            $link = $shell.CreateShortcut($shortcut)
+            if ($update -and $link.TargetPath -eq (Join-Path $destination 'Start.cmd') -and
+                    !$link.Arguments -and $link.WorkingDirectory -eq $destination -and
+                    $link.Description -eq 'Fuzukue v3') {
+                $link.TargetPath = Join-Path $destination 'Start.exe'
+                $link.Save()
+            }
+        } elseif (!(Test-Path -LiteralPath $shortcut)) {
             $null = [IO.Directory]::CreateDirectory($ShortcutDirectory)
             $shell = New-Object -ComObject WScript.Shell
             $link = $shell.CreateShortcut($pending)
-            $link.TargetPath = Join-Path $destination 'Start.cmd'
+            $link.TargetPath = Join-Path $destination 'Start.exe'
             $link.WorkingDirectory = $destination
             $link.IconLocation = (Join-Path $destination 'data\target\release\fuzukue-v3-client.exe') + ',0'
             $link.Description = 'Fuzukue v3'
@@ -236,5 +245,5 @@ if ($NoPath) {
     Add-V3UserPath $destination
     Write-Host 'ターミナルを閉じて開き直し、fuzukue を実行してください。'
 }
-if ($wsl) { Write-Host 'WSL も使う場合は fuzukue --wsl を実行してください。' }
+if ($wsl) { Write-Host '起動時に［Windows + WSL］を選ぶと、両方の原稿を開けます。' }
 Write-Host 'GitHub にログインするには GitHub CLI を用意し、fuzukue --github-login を実行してください。'

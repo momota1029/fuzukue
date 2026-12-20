@@ -12,8 +12,10 @@ usage() {
         '  fuzukue --demo                  デモで起動' \
         '  fuzukue --codex                 この端末の Codex CLI を使用' \
         '  fuzukue --github-login          GitHub CLI でログイン' \
-        '  fuzukue --connect IP:PORT [--tls DIR]  起動済みの v3 に接続' \
-        '同じ WSL の原稿を使う Start-WSL.cmd とは交互に起動してください。'
+        '  fuzukue --connect IP:PORT [--tls DIR]  起動済みの v3 に接続'
+    if [[ $OSTYPE == linux* ]]; then
+        echo 'Windows から両方の作業先を開くには、Windows 版で［Windows + WSL］を選びます。'
+    fi
 }
 case ${1-} in
     --help|-h) usage; exit 0 ;;
@@ -110,7 +112,7 @@ for ((i = 0; i < 300; i++)); do
     sleep 0.1
 done
 if [[ ! $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)$ ]]; then
-    fail 'サーバーを起動できません。同じ原稿を使う fuzukue や Start-WSL.cmd が起動中なら終了してください。'
+    fail 'サーバーを起動できません。同じ作業先を使用中の fuzukue があれば、そちらを閉じてから起動してください。'
 fi
 address=${BASH_REMATCH[1]}
 "$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "$@" &

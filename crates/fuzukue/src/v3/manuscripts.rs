@@ -49,6 +49,37 @@ pub(super) fn servers(
 }
 
 impl Desk {
+    fn desk_at(&self, server: usize, file: String, cx: &mut Cx) -> Result<()> {
+        let mut config = self.config.clone();
+        config.servers.current = server;
+        config.endpoint = config.servers.endpoint(server)?.clone();
+        config.addr = config.endpoint.address();
+        config.file = file;
+        open_desk(config, cx)
+    }
+
+    pub(super) fn show_server(&mut self, server: usize, cx: &mut Cx) {
+        if server == self.servers.current {
+            return;
+        }
+        // Switching locations must leave unsent chat, composition, and
+        // unsaved drafts in their original window. Never send a source path.
+        let existing = self.config.windows.borrow().get(&server).copied();
+        if let Some(handle) = existing {
+            if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
+                return;
+            }
+        }
+        let file = if is_dialogue(&self.file) {
+            DIALOGUE.to_owned()
+        } else {
+            String::new()
+        };
+        if let Err(error) = self.desk_at(server, file, cx) {
+            self.status = error.to_string()
+        }
+    }
+
     pub(super) fn choose_manuscript(&mut self, save: bool, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_close(cx) {
             return;
@@ -167,12 +198,7 @@ impl Desk {
                         if server != s.servers.current {
                             // A separate window owns the endpoint's history, sync loop,
                             // compositor, and memory replica for its whole lifetime.
-                            let mut config = s.config.clone();
-                            config.servers.current = server;
-                            config.endpoint = config.servers.items[server].1.clone();
-                            config.addr = config.endpoint.address();
-                            config.file = file;
-                            if let Err(error) = open_desk(config, cx) {
+                            if let Err(error) = s.desk_at(server, file, cx) {
                                 s.status = error.to_string();
                             }
                         } else {

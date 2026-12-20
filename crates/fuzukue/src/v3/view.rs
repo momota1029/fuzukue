@@ -338,6 +338,19 @@ impl Desk {
                         },
                     )),
             )
+            .when(self.servers.items.len() > 1, |pane| {
+                let mut locations = h_flex().px_2().pt_1().flex_wrap().flex_none();
+                for (i, (name, _)) in self.servers.items.iter().enumerate() {
+                    locations = locations.child(btn(
+                        &format!("location-{i}"),
+                        name.clone(),
+                        self.servers.current == i,
+                        cx,
+                        move |s, _, cx| s.show_server(i, cx),
+                    ));
+                }
+                pane.child(locations)
+            })
             .child(
                 h_flex()
                     .h(px(42.))
@@ -422,9 +435,19 @@ impl Desk {
         if self.layout.invite && self.apps[0].origin.is_none() && !self.apps_open {
             pane = pane.child(self.github_invite(cx));
         }
+        // The panel border, margins and dock padding take 21 px. Reserve
+        // one button each for global chat and the always accessible menu.
+        let seats = ((width - 21.) / 33.) as usize;
+        let icons = [
+            icon!("file-pen-line"),
+            icon!("v3-reading"),
+            icon!("book-open"),
+            icon!("v3-research"),
+        ];
+        let visible = layout::visible(self.apps.len(), seats.saturating_sub(2), self.active);
+        let overflow = visible.len() < self.apps.len();
         let mut tabs = h_flex()
             .id("app-dock")
-            .overflow_x_scroll()
             .h(px(44.))
             .bg(rgb(PAPER))
             .border_1()
@@ -442,15 +465,8 @@ impl Desk {
                 cx,
                 |s, w, cx| s.switch(s.last_thread.clone(), 0, w, cx),
             ));
-        for (i, icon) in [
-            icon!("file-pen-line"),
-            icon!("v3-reading"),
-            icon!("book-open"),
-            icon!("v3-research"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for i in visible {
+            let icon = icons.get(i).cloned();
             tabs = tabs.child(layout::dock(
                 &format!("tool-{i}"),
                 &self.apps[i].name,
@@ -473,8 +489,12 @@ impl Desk {
                 .child(tabs.child(layout::dock(
                     "apps",
                     tr!("v3-library"),
-                    icon!("panels-top-left"),
-                    self.apps_open || self.active >= 4,
+                    if overflow {
+                        icon!("ellipsis")
+                    } else {
+                        icon!("panels-top-left")
+                    },
+                    self.apps_open,
                     cx,
                     |s, _, _| s.apps_open = !s.apps_open,
                 ))),
@@ -601,10 +621,10 @@ impl Desk {
         let mut tabs = h_flex()
             .id("panes")
             .h(px(BAR))
-            .px_3()
-            .gap_1()
-            .flex_none()
-            .overflow_x_scroll();
+            .px(px(12.))
+            .gap(px(4.))
+            .flex_none();
+        let mut panels = Vec::new();
         let mut content = None;
         let mut section = "TODO";
         for (key, title, pic) in [
@@ -642,18 +662,7 @@ impl Desk {
                 None
             }
         })) {
-            let name = key.to_owned();
-            if self.inbox == name {
-                section = title
-            }
-            tabs = tabs.child(symbol(
-                &format!("inbox-{name}"),
-                title,
-                pic,
-                self.inbox == key,
-                cx,
-                move |s, _, _| s.inbox = name.clone(),
-            ));
+            panels.push((key, title, pic));
         }
         for n in &self.frame.screen {
             if let Node::Inbox { id, .. } = n {
@@ -672,14 +681,7 @@ impl Desk {
             }
         }
         if !self.file.is_empty() && !is_dialogue(&self.file) {
-            tabs = tabs.child(symbol(
-                "review-notes",
-                tr!("v3-comments"),
-                icon!("message-square"),
-                self.inbox == "@comments",
-                cx,
-                |s, _, _| s.inbox = "@comments".into(),
-            ));
+            panels.push(("@comments", tr!("v3-comments"), icon!("message-square")));
             if self.inbox == "@comments" {
                 section = tr!("v3-comments");
                 content = Some(self.comment_panel(cx));
@@ -687,6 +689,61 @@ impl Desk {
         }
         if self.inbox == "materials" {
             content = Some(self.materials.clone().into_any_element())
+        }
+        let seats = ((width - 21.) / 37.) as usize;
+        let overflow = panels.len() > seats;
+        let active = panels.iter().position(|p| p.0 == self.inbox).unwrap_or(0);
+        let mut more = v_flex()
+            .id("all-panels")
+            .max_h(px(222.))
+            .overflow_y_scroll()
+            .p_2();
+        for i in layout::visible(
+            panels.len(),
+            seats.saturating_sub(usize::from(overflow)),
+            active,
+        ) {
+            let (key, title, pic) = &panels[i];
+            let name = key.to_string();
+            if self.inbox == name {
+                section = title;
+            }
+            tabs = tabs.child(symbol(
+                &format!("inbox-{name}"),
+                title,
+                pic.clone(),
+                self.inbox == name,
+                cx,
+                move |s, _, _| {
+                    s.inbox = name.clone();
+                    s.more_panels = false;
+                },
+            ));
+        }
+        if overflow {
+            tabs = tabs.child(symbol(
+                "inbox-more",
+                tr!("v3-more-panels"),
+                icon!("ellipsis"),
+                self.more_panels,
+                cx,
+                |s, _, _| s.more_panels = !s.more_panels,
+            ));
+            if self.more_panels {
+                for (i, (key, title, _)) in panels.iter().enumerate() {
+                    let name = key.to_string();
+                    more = more.child(btn(
+                        &format!("panel-{i}"),
+                        *title,
+                        self.inbox == name,
+                        cx,
+                        move |s, _, _| {
+                            s.inbox = name.clone();
+                            s.more_panels = false;
+                        },
+                    ));
+                }
+            }
         }
         v_flex()
             .w(px(width))
@@ -933,6 +990,7 @@ impl Desk {
                 )
             })
             .child(line())
+            .when(overflow && self.more_panels, |d| d.child(more))
             .child(tabs)
             .into_any_element()
     }

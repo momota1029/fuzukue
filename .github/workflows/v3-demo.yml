@@ -175,6 +175,10 @@ jobs:
           $env:LOCALAPPDATA = "$env:RUNNER_TEMP\preview"
           .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory "$env:LOCALAPPDATA\menu"
           if (!(Test-Path "$env:LOCALAPPDATA\menu\Fuzukue v3.lnk")) { throw 'Missing shortcut' }
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:LOCALAPPDATA\menu\Fuzukue v3.lnk")
+          if ($link.TargetPath -ne "$env:LOCALAPPDATA\Programs\Fuzukue-v3\Start.exe") { throw 'Unexpected shortcut target' }
+          $image = [IO.File]::ReadAllBytes($link.TargetPath)
+          if ([BitConverter]::ToUInt16($image, [BitConverter]::ToInt32($image, 60) + 92) -ne 2) { throw 'Expected Windows GUI launcher' }
           if (!(Test-Path "$env:LOCALAPPDATA\Programs\Fuzukue-v3\fuzukue.cmd")) { throw 'Missing launcher' }
       - uses: actions/upload-artifact@v7
         with:

@@ -52,7 +52,7 @@ if ($LASTEXITCODE -eq 0) { & $p }
 ```
 
 スタートメニューの「Fuzukue v3」で起動する。ターミナルを開き直すと `fuzukue` でも起動できる。
-`fuzukue --wsl` で Windows と WSL の両方の原稿を開ける。既存のショートカットは残す。
+`fuzukue --wsl` で Windows と WSL の両方の原稿を開ける。
 
 ### 配布ファイルから手動で導入する
 
@@ -67,7 +67,8 @@ powershell -NoProfile -File .\Install.ps1
 
 ユーザーの `%LOCALAPPDATA%\Programs\Fuzukue-v3` に配置し、その場所をユーザーの PATH に加える。
 ターミナルを開き直して `fuzukue` で起動する。WSL 版のサーバーを含む配布物では
-`fuzukue --wsl` で Windows と WSL の両方に接続できる。PATH を変更しない場合は
+開発版の起動時に［Windows］か［Windows + WSL］を選べる。
+`fuzukue --wsl` は後者を選んだ状態で起動する。PATH を変更しない場合は
 `-NoPath` を付け、表示された `fuzukue.cmd` を起動する。
 
 Linux クライアントも含む配布物では、WSL の端末で配布フォルダに移動して
@@ -102,7 +103,8 @@ Codex では契約に応じて利用料がかかる。投稿すると依頼文�
 
 ## Windows のデモ
 
-起動用フォルダがある場合は `Start.cmd` をダブルクリックする。ソースから作る場合は次の手順を使う。
+開発版の起動用フォルダでは `Start.exe` をダブルクリックする。
+旧版の標準ショートカットはインストーラーがこの GUI 起動先に変更する。独自の起動先と引数は保持する。ソースから作る場合は次の手順を使う。
 
 Rust と Windows SDK が使える x64 Developer PowerShell で fuzukue のルートから実行する。
 `-Fonts` のフォルダには `latinmodern-math.otf`、`HaranoAjiMincho-Regular.otf`、
@@ -117,7 +119,7 @@ Rust と Windows SDK が使える x64 Developer PowerShell で fuzukue のルー
 
 Windows と WSL の両方で試す場合は、Package に `-WslServer C:\build\linux\fuzukue-v3-server`
 と `-WslCanvas C:\build\linux\yumark_canvas` を加える。既定の WSL で動く Linux バイナリを
-Windows から読める場所に用意しておく。生成された `Start-WSL.cmd` から起動し、
+Windows から読める場所に用意しておく。生成された `Start.exe` で［Windows + WSL］を選び、
 左上のフォルダで［WSL］→［原稿］→［数学］→［月までの距離.yu］を選ぶ。
 ［講義］にはスライドがある。このデモには WSL の localhost 経由の接続が必要。
 WSL にもコマンドを入れたいときは、さらに `-WslClient C:\build\linux\fuzukue-v3-client`
@@ -126,8 +128,10 @@ WSL にもコマンドを入れたいときは、さらに `-WslClient C:\build\
 Windows は `%LOCALAPPDATA%\Fuzukue-v3\desk`、WSL は `~/.local/share/fuzukue-v3/desk`
 を再利用する。見本は初回だけコピーする。以前の版のフォルダは移動しない。
 原稿は `documents`、講義用スライドは WSL の `course`、無題の原稿は `server/drafts` に残る。
-サーバーはループバックで動き、ウィンドウを閉じると停止する。
-同じ保存先でサーバーを二つ起動できないため、WSL 版と `Start-WSL.cmd` は交互に使う。
+両方を選んだ場合は左上に［Windows］と［WSL］が並ぶ。作業先ごとにウィンドウを分け、
+すでに開いた作業先を選ぶとそのウィンドウを前面に戻す。［＋］や会話はその窓の作業先に属する。
+サーバーはループバックで動き、最後のウィンドウを閉じると停止する。
+同じ保存先でサーバーを二つ起動できないため、WSL で直接起動する場合は Windows 版の［Windows + WSL］と交互に使う。
 デモの会話には外部の LLM を使わない。
 
 1. 左の縦タブで「観察ノート.yu」と「曲線.yu」を切り替える。［＋］から文書やスライドを新規作成できる。
@@ -137,7 +141,7 @@ Windows は `%LOCALAPPDATA%\Fuzukue-v3\desk`、WSL は `~/.local/share/fuzukue-v
    下書きで Ctrl+S を押し、同じサーバーで未使用の名前を付けると、ノート、画像、会話、
    変更案を引き継ぐ。ほかの端末で開いていた古い下書きは閉じて新しい名前の原稿を開く。
 2. 紙面の本文や標準の見出しの題をクリックして編集する。右上の紙面とコードのアイコンで表示を切り替える。スライドでは数値で配置した枠がポインターを追い、本文が後から回り込み直す。ボタンを放すと座標が一度だけ変わる。Esc で中止し、確定後は Ctrl+Z で戻せる。計算式の配置はソースで編集する。
-3. 左下の記号は順に対話、執筆、読解、本、研究、アプリ一覧。記号にポインターを置くと名前が出る。[各アプリの手順と内蔵の手引き](../../crates/fuzukue/src/v3/apps/README.md)も参照。右下のタブは TODO、材料、アプリ固有のパネル。TODO で各担当の進捗と提案を見られる。
+3. 左下の記号は順に対話、執筆、読解、本、研究、アプリ一覧。記号にポインターを置くと名前が出る。左右どちらの列も、収まらないときは［…］から選ぶ。選択中の項目は列に残る。[各アプリの手順と内蔵の手引き](../../crates/fuzukue/src/v3/apps/README.md)も参照。右下のタブは TODO、材料、アプリ固有のパネル。TODO で各担当の進捗と提案を見られる。
 4. 執筆のノートでメモや校正待ちの件数を変更する。中央下の入力欄をクリックするか Ctrl+L でフォーカスを移すと、中央が会話に切り替わる。ポインターを置くだけなら紙面のまま。Ctrl+Enter で送信、Esc または［原稿に戻る］で編集に戻る。質問から返答までまとめて選択してコピーできる。
 5. 執筆の会話で `「校正待ち」を「確認待ち」に置換` と送る。［変更案を見る］で差分と全文を確認し、［この端末で有効化］で別のアプリとして登録する。左下の吹き出しから開く対話は原稿と独立しており、`読書記録アプリを作って` も試せる。
 6. 読解で［材料］からテキストの全文か一部を追加し、［図解を依頼］で文面を確認して Ctrl+Enter で送る。差分を見て［原稿に反映］を押して初めて本文が変わる。Ctrl+Z で元に戻せる。元の原稿の版が変わったときはそのまま適用できない。全体の記憶はタイトルバーの歯車から検索、追加できる。
@@ -236,7 +240,7 @@ fuzukue-v3-server --demo --listen 127.0.0.1:39741 \
 
 ### Windows で見本以外の原稿を開く
 
-同梱版の場合は `Start.cmd` のあるフォルダから PowerShell を二つ開く。
+同梱版の場合は `Start.exe` のあるフォルダから PowerShell を二つ開く。
 一つ目では原稿を置く既存フォルダを指定する。履歴用の `-Home` はこのサーバー専用にする。
 
 ```powershell

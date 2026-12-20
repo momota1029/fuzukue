@@ -752,6 +752,46 @@ def exercise_tabs(api, directory):
     )
 
 
+def exercise_dock(primary, second, source, target):
+    initial = source.read_bytes(), target.read_bytes()
+    time.sleep(4)
+    shot("windows")
+    click(114, 108)
+    time.sleep(3)
+    shot("wsl")
+    for start, end in [(222, 164), (1050, 1170)]:
+        move(start, 440)
+        mouse(True)
+        move(end, 440)
+        mouse(False)
+    move(458, 355)
+    shot("compact")
+    click(153, 840)
+    shot("overflow")
+    click(55, 690)  # Book, hidden in the compact dock
+    time.sleep(1)
+    shot("book-dock")
+    with helpers["client"](second) as wsl:
+        click(550, 460)
+        wait(lambda: len(wsl("list", "files")["drafts"]) == 1, "draft on WSL")
+        assert not primary("list", "files")["drafts"]
+        time.sleep(2)
+        shot("book-draft")
+        click(1315, 841)
+        shot("more-panels")
+        click(1191, 770)  # Writing style, beyond the visible Inbox slots
+        shot("selected-panel")
+        # Returning to an existing server must not open a third desk.
+        def desks():
+            return sp.check_output(["xwininfo", "-tree", "-root"]).count(b"fuzukue  /  ")
+        assert desks() == 2
+        click(47, 108)
+        time.sleep(0.7)
+        assert desks() == 2
+    print("v3 dock: paired launcher, separate desks, draft location and compact menus passed")
+    assert (source.read_bytes(), target.read_bytes()) == initial
+
+
 def exercise_servers(addr, second, source, target):
     # Two private loopback servers stand in for the Windows and WSL peers.
     settings = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))["settings"]
@@ -1009,7 +1049,21 @@ with tempfile.TemporaryDirectory() as tmp:
         exercise_chat(d)
         sys.exit(0)
     model_test = os.environ.get("V3_SHOT_MODELS") == "1"
-    multiple = os.environ.get("V3_SHOT_SERVERS") == "1"
+    dock = os.environ.get("V3_SHOT_DOCK") == "1"
+    multiple = dock or os.environ.get("V3_SHOT_SERVERS") == "1"
+    if dock:
+        with sp.Popen([os.environ["V3CLIENT"], "--choose-chat", "offer-local"],
+                      env={**os.environ, "HOME": str(d)}, stdout=sp.PIPE) as client:
+            try:
+                time.sleep(2)
+                shot("choice")
+                click(596, 426)
+                shot("paired")
+                click(760, 605)
+                assert client.communicate(timeout=4)[0].strip() == b"FUZUKUE_CHAT=demo+wsl"
+            finally:
+                if client.poll() is None:
+                    client.terminate()
     starters = os.environ.get("V3_SHOT_STARTERS") == "1"
     if not multiple and not model_test:
         check_templates(os.environ["V3SERVER"], d)
@@ -1050,6 +1104,8 @@ with tempfile.TemporaryDirectory() as tmp:
         (docs / "読書メモ.txt").write_text("資料の覚え書き。")
         (docs / "参考文献.bib").write_text("")
         extras = ["--server", f"WSL={second[0]}:{second[1]}"] if second else []
+        if dock:
+            extras.extend(["--name", "Windows"])
         client = sp.Popen(
             [
                 os.environ["V3CLIENT"],
@@ -1071,6 +1127,8 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             if model_test:
                 exercise_models(addr, models["settings"])
+            elif dock:
+                exercise_dock(api, second, root / PAPER, target)
             elif second:
                 exercise_servers(addr, second, root / PAPER, target)
             elif previous := os.environ.get("V3_SHOT_PREVIOUS"):

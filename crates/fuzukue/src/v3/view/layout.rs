@@ -159,10 +159,22 @@ pub(super) fn capture(cx: &Cx) -> impl IntoElement {
     .size(px(0.))
 }
 
+// Keep the current choice on the strip. The menu owns a permanent slot
+// on the app side and uses one on the Inbox side only when necessary.
+pub(super) fn visible(count: usize, slots: usize, active: usize) -> Vec<usize> {
+    let mut indices: Vec<_> = (0..count.min(slots)).collect();
+    if active < count && active >= slots {
+        if let Some(last) = indices.last_mut() {
+            *last = active
+        }
+    }
+    indices
+}
+
 pub(super) fn dock(
     id: &str,
     title: &str,
-    icon: Icon,
+    icon: impl Into<Option<Icon>>,
     active: bool,
     cx: &Cx,
     f: impl Fn(&mut Desk, &mut Window, &mut Cx) + 'static,
@@ -176,6 +188,11 @@ pub(super) fn dock(
         "apps" => 0x516469,
         _ => GREEN,
     };
+    let button = Button::new(id.to_owned()).ghost().size(px(31.));
+    let button = match icon.into() {
+        Some(icon) => button.icon(icon.with_size(px(19.)).text_color(rgb(color))),
+        None => button.label(title.trim().chars().take(1).collect::<String>()),
+    };
     v_flex()
         .flex_none()
         .items_center()
@@ -187,12 +204,9 @@ pub(super) fn dock(
                 .id(format!("dock-{id}"))
                 .rounded_lg()
                 .bg(rgb(if active { SOFT } else { 0xf3f6f5 }))
-                .hover(|s| s.shadow_md().relative().bottom(px(3.)))
+                .hover(|s| s.bg(rgb(0xddebe8)))
                 .child(
-                    Button::new(id.to_owned())
-                        .ghost()
-                        .size(px(31.))
-                        .icon(icon.with_size(px(19.)).text_color(rgb(color)))
+                    button
                         .tooltip(title.to_owned())
                         .accessibility_label(title.to_owned())
                         .on_click(cx.listener(move |s, _, w, cx| {
@@ -214,6 +228,13 @@ pub(super) fn dock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn overflow_keeps_the_current_entry_visible() {
+        assert_eq!(visible(7, 3, 5), [0, 1, 5]);
+        assert_eq!(visible(7, 3, 1), [0, 1, 2]);
+        assert_eq!(visible(2, 3, 1), [0, 1]);
+        assert!(visible(2, 0, 1).is_empty());
+    }
     #[test]
     fn narrow_desk_does_not_lose_preferred_widths() {
         let dir = tempfile::tempdir().unwrap();

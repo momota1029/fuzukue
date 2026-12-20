@@ -116,20 +116,30 @@ try {
             if ($LASTEXITCODE) { throw 'Failed to locate the Codex CLI.' }
             $windowsReady = $available -eq 'local'
             $wslReady = $false
+            $paired = Test-Path -LiteralPath (Join-Path $Yulang 'scripts/demo-v3-wsl.sh') -PathType Leaf
             if ($WithWsl) {
-                Push-Location -LiteralPath $Yulang
-                try {
-                    $probe = & "$env:SystemRoot\System32\wsl.exe" --exec /bin/bash scripts/demo-v3-wsl.sh --check-codex
-                    if ($LASTEXITCODE) { throw 'Failed to check the WSL installation.' }
-                    $wslReady = $probe -eq 'local'
-                } finally { Pop-Location }
-                if ($windowsReady -and $wslReady) { $available = 'both' }
-                elseif ($windowsReady) { $available = 'windows' }
-                elseif ($wslReady) { $available = 'wsl' }
+                if (!$paired) { throw 'WSL files are missing.' }
+                $available = "include-$available"
+            } elseif ($paired) {
+                $available = "offer-$available"
             }
             $choice = & $client --choose-chat $available
             if ($LASTEXITCODE) { throw 'Failed to select the chat mode.' }
             if (!$choice) { return }
+            $WithWsl = $paired -and $choice -cin @('FUZUKUE_CHAT=codex+wsl','FUZUKUE_CHAT=demo+wsl')
+            if ($WithWsl) {
+                $choice = $choice.Split('+')[0]
+                if ($choice -ceq 'FUZUKUE_CHAT=codex') {
+                    Push-Location -LiteralPath $Yulang
+                    try {
+                        $probe = & "$env:SystemRoot\System32\wsl.exe" --exec /bin/bash scripts/demo-v3-wsl.sh --check-codex
+                        if ($LASTEXITCODE) { throw 'WSL could not start. Check the default distribution or select Windows.' }
+                        $wslReady = $probe -eq 'local'
+                    } finally { Pop-Location }
+                    if (!$windowsReady -and !$wslReady) { throw 'Codex CLI was not found on Windows or WSL.' }
+                }
+            }
+            if (!$Name) { $Name = 'Windows' }
             if ($choice -ceq 'FUZUKUE_CHAT=codex' -and ($windowsReady -or $wslReady)) {
                 if ($windowsReady) { $chatBackend = '--local-codex' }
                 if ($wslReady) { $wslBackend = '--local-codex' }
@@ -178,7 +188,7 @@ try {
                 $wslDemo = [Diagnostics.Process]::Start($wsl)
                 $remote = $wslDemo.StandardOutput.ReadLineAsync()
                 if (!$remote.Wait(30000) -or $remote.Result -notmatch '^LISTEN (127\.0\.0\.1:\d+)$') {
-                    throw 'WSL demo unavailable. Check the default distribution or use Start.cmd.'
+                    throw 'WSL could not start. Check the default distribution or select Windows.'
                 }
                 if ($Connect -eq $Matches[1]) { throw 'Demo servers chose the same port. Try again.' }
                 $Peer += "WSL=$($Matches[1])"

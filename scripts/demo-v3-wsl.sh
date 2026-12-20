@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by Start-WSL.cmd in the packaged data directory. Keep edits after exit.
+# Run when Windows + WSL is selected in the packaged data directory. Keep edits after exit.
 set -eu
 umask 077
 run="${FUZUKUE_V3_WSL_DEMO_ROOT:-$HOME/.local/share/fuzukue-v3/desk}"

@@ -78,6 +78,9 @@ use std::{
 
 #[derive(Clone)]
 struct Settings {
+    // Window handles do not own the desks. The last window for a server
+    // remains reachable from other desks without sharing any editing state.
+    windows: std::rc::Rc<std::cell::RefCell<HashMap<usize, gpui_kit::AnyWindowHandle>>>,
     servers: file_dialog::Servers,
     endpoint: Endpoint,
     profile: PathBuf,
@@ -194,6 +197,7 @@ fn main() -> Result<()> {
     let endpoint = Endpoint::new(addr, tls.as_deref())?;
     let servers = manuscripts::servers(name, endpoint.clone(), names, identities)?;
     let config = Settings {
+        windows: Default::default(),
         servers,
         endpoint,
         profile,
@@ -215,7 +219,9 @@ fn main() -> Result<()> {
 
 fn open_desk(config: Settings, cx: &mut gpui_kit::App) -> Result<()> {
     let bounds = Bounds::centered(None, size(px(1360.), px(866.)), cx);
-    gpui_kit::open_window(
+    let registry = config.windows.clone();
+    let current = config.servers.current;
+    let (handle, _) = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_decorations: Some(gpui_kit::WindowDecorations::Client),
@@ -231,6 +237,7 @@ fn open_desk(config: Settings, cx: &mut gpui_kit::App) -> Result<()> {
             cx.new(|cx| Desk::new(config, window, cx))
         },
     )?;
+    registry.borrow_mut().insert(current, handle);
     Ok(())
 }
 
@@ -250,6 +257,7 @@ struct Desk {
     apps: Vec<Application>,
     active: usize,
     apps_open: bool,
+    more_panels: bool,
     layout: view::Layout,
     comments: view::Comments,
     files: Vec<String>,
@@ -487,6 +495,7 @@ impl Desk {
             apps,
             active,
             apps_open: false,
+            more_panels: false,
             files: vec![],
             threads: vec![],
             last_thread: DIALOGUE.to_owned(),
@@ -613,6 +622,7 @@ impl Desk {
             self.chatting = false;
             self.tabs.show_history = false;
             self.apps_open = false;
+            self.more_panels = false;
             self.review = None;
             self.market = None;
             self.settings = false;
@@ -661,6 +671,7 @@ impl Desk {
         self.file = file;
         self.status.clear();
         self.apps_open = false;
+        self.more_panels = false;
         self.new_open = false;
         self.insert_open = false;
         self.known = Default::default();
@@ -752,6 +763,7 @@ impl Desk {
         })
         .detach();
         self.apps_open = false;
+        self.more_panels = false;
         self.market = Some(form);
     }
     fn submit(&mut self, pr: bool, w: &mut Window, cx: &mut Cx) {

@@ -131,4 +131,4 @@ else
     echo 'fuzukue だけで起動するには ~/.local/bin を PATH に追加してください。'
     echo '今のシェルでの設定例  export PATH="$HOME/.local/bin:$PATH"'
 fi
-echo 'WSL では Start-WSL.cmd と原稿を共有します。サーバーのロックがあるため、交互に起動してください。'
+echo 'Windows 版で［Windows + WSL］を選ぶと両方の原稿を開けます。同じ WSL に直接起動する場合は、先に Windows 版を閉じてください。'

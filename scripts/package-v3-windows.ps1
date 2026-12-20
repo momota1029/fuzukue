@@ -75,4 +75,7 @@ foreach ($file in $files.GetEnumerator()) {
         [IO.File]::Copy($file.Value, $path)
     }
 }
-Write-Host "Demo: $Destination\Start.cmd"
+# Build a Windows GUI entry point. The installed application does not need Rust.
+& rustc.exe --edition=2021 -C opt-level=s -C strip=symbols (Join-Path $PSScriptRoot 'release/start-v3-windows.rs') -o (Join-Path $Destination 'Start.exe')
+if ($LASTEXITCODE) { throw "Failed to build Start.exe ($LASTEXITCODE)" }
+Write-Host "Start: $Destination\Start.exe"
