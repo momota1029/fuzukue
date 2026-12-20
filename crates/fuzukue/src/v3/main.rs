@@ -54,6 +54,7 @@ mod picture;
 mod recall;
 mod sync;
 mod view;
+mod workspace;
 use anyhow::{bail, Context as _, Result};
 use engine::{AppEngine, Frame, Node, Renderer};
 use fuzukue_v3::{
@@ -75,12 +76,10 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+use workspace::Workspace;
 
 #[derive(Clone)]
 struct Settings {
-    // Window handles do not own the desks. The last window for a server
-    // remains reachable from other desks without sharing any editing state.
-    windows: std::rc::Rc<std::cell::RefCell<HashMap<usize, gpui_kit::AnyWindowHandle>>>,
     servers: file_dialog::Servers,
     endpoint: Endpoint,
     profile: PathBuf,
@@ -197,7 +196,6 @@ fn main() -> Result<()> {
     let endpoint = Endpoint::new(addr, tls.as_deref())?;
     let servers = manuscripts::servers(name, endpoint.clone(), names, identities)?;
     let config = Settings {
-        windows: Default::default(),
         servers,
         endpoint,
         profile,
@@ -219,9 +217,7 @@ fn main() -> Result<()> {
 
 fn open_desk(config: Settings, cx: &mut gpui_kit::App) -> Result<()> {
     let bounds = Bounds::centered(None, size(px(1360.), px(866.)), cx);
-    let registry = config.windows.clone();
-    let current = config.servers.current;
-    let (handle, _) = gpui_kit::open_window(
+    gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_decorations: Some(gpui_kit::WindowDecorations::Client),
@@ -234,10 +230,9 @@ fn open_desk(config: Settings, cx: &mut gpui_kit::App) -> Result<()> {
                 config.servers.items[config.servers.current].0
             ));
             Theme::change(ThemeMode::Light, Some(window), cx);
-            cx.new(|cx| Desk::new(config, window, cx))
+            cx.new(|cx| Workspace::new(config, window, cx))
         },
     )?;
-    registry.borrow_mut().insert(current, handle);
     Ok(())
 }
 
@@ -251,6 +246,8 @@ struct Review {
     manuscript: Option<String>,
 }
 struct Desk {
+    workspace: gpui_kit::WeakEntity<Workspace>,
+    foreground: bool,
     servers: file_dialog::Servers,
     tabs: tabs::Tabs,
     config: Settings,
@@ -344,7 +341,12 @@ fn replace(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
     }
 }
 impl Desk {
-    fn new(config: Settings, w: &mut Window, cx: &mut Cx) -> Self {
+    fn new(
+        config: Settings,
+        workspace: gpui_kit::WeakEntity<Workspace>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Self {
         let servers = config.servers.clone();
         Self::bind_chat(w, cx);
         let source = input(w, cx, "");
@@ -470,14 +472,11 @@ impl Desk {
             memory = m;
         })
         .detach();
-        let weak = cx.weak_entity();
-        w.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| this.can_close(cx))
-                .unwrap_or(true)
-        });
         let materials = cx.new(|_| materials::Materials::new(servers.clone()));
         cx.observe(&materials, |_, _, cx| cx.notify()).detach();
         Self {
+            workspace,
+            foreground: true,
             servers,
             tabs: Default::default(),
             file: config.file.clone(),
@@ -626,7 +625,9 @@ impl Desk {
             self.review = None;
             self.market = None;
             self.settings = false;
-            w.blur(cx);
+            if self.foreground {
+                w.blur(cx);
+            }
             cx.notify();
             return;
         }
@@ -657,7 +658,9 @@ impl Desk {
                 shelf
             });
         self.market = None;
-        w.blur(cx);
+        if self.foreground {
+            w.blur(cx);
+        }
         self.active = app;
         self.rename = None;
         if is_dialogue(&file) {
@@ -701,7 +704,9 @@ impl Desk {
         replace(&self.source, "", w, cx);
         if self.research() {
             self.chatting = true;
-            self.prompt.update(cx, |input, cx| input.focus(w, cx));
+            if self.foreground {
+                self.prompt.update(cx, |input, cx| input.focus(w, cx));
+            }
         }
         self.next_sync = Instant::now();
         cx.notify();
@@ -871,7 +876,9 @@ impl Desk {
                             && this.conflicts.is_empty() =>
                     {
                         this.source.update(cx, |s, cx| {
-                            s.focus(w, cx);
+                            if this.foreground {
+                                s.focus(w, cx);
+                            }
                             s.replace_range_atomically(at..at, &code, w, cx);
                         });
                     }

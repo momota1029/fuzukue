@@ -139,7 +139,11 @@ impl Desk {
                 return;
             }
             let _ = desk.update(cx, |this, cx| {
-                if this.special() || this.rename.is_some() || this.paper.read(cx).composing() {
+                if !this.foreground
+                    || this.special()
+                    || this.rename.is_some()
+                    || this.paper.read(cx).composing()
+                {
                     return;
                 }
                 match key.key.as_str() {
@@ -150,11 +154,7 @@ impl Desk {
                         this.language.complete()
                     }
                     "m" if !this.dialogue() && this.panes.paper() => this.start_note(w, cx),
-                    "t" => {
-                        if let Some(file) = this.tabs.closed.last().cloned() {
-                            this.reopen_tab(file, w, cx);
-                        }
-                    }
+                    "t" => this.reopen_last(w, cx),
                     "w" => this.close_tab(&this.file.clone(), w, cx),
                     "s" if is_draft(&this.file) => this.choose_manuscript(true, w, cx),
                     "l" if !this.file.is_empty() => {
@@ -194,42 +194,8 @@ impl Desk {
             .gap_1();
         let global = is_dialogue(&self.file);
         let history = self.tabs.show_history;
-        let entries: Vec<_> = if history {
-            self.tabs
-                .archived(global)
-                .into_iter()
-                .map(|key| {
-                    let title = if global {
-                        self.threads
-                            .iter()
-                            .find(|t| t.key == *key)
-                            .map(|t| t.title.as_str())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(tr!("v3-new-chat"))
-                    } else {
-                        key.as_str()
-                    };
-                    (key, title)
-                })
-                .collect()
-        } else if global {
-            self.threads
-                .iter()
-                .filter(|t| !self.tabs.closed.contains(&t.key))
-                .map(|t| {
-                    (
-                        &t.key,
-                        if t.title.is_empty() {
-                            tr!("v3-new-chat")
-                        } else {
-                            t.title.as_str()
-                        },
-                    )
-                })
-                .collect()
-        } else {
-            self.files.iter().map(|f| (f, f.as_str())).collect()
-        };
+        let entries = self.entries(global, history, cx);
+        let mixed = self.servers.items.len() > 1;
         if history && entries.is_empty() {
             files = files.child(
                 label(if global {
@@ -240,14 +206,13 @@ impl Desk {
                 .p_2(),
             );
         }
-        for (i, (file, title)) in entries.into_iter().enumerate() {
-            let key = file.clone();
+        for (server, key, title) in entries {
             let close_key = key.clone();
-            let title = title.strip_prefix(fuzukue_v3::DRAFT).unwrap_or(title);
-            let selected = self.file == *file;
+            let title = title.strip_prefix(fuzukue_v3::DRAFT).unwrap_or(&title);
+            let selected = server == self.servers.current && self.file == key;
             files = files.child(
                 h_flex()
-                    .id(format!("file-{i}"))
+                    .id(format!("file-{server}-{key}"))
                     .h(px(40.))
                     .flex_none()
                     .w_full()
@@ -262,16 +227,30 @@ impl Desk {
                     .when(!selected, |v| v.hover(|s| s.bg(rgb(0xe9efec))))
                     .child(if global {
                         icon!("message-square")
-                    } else if is_draft(file) {
+                    } else if is_draft(&key) {
                         icon!("file-pen-line")
                     } else {
                         icon!("file-text")
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(title.to_owned()))
+                            .when(mixed, |v| {
+                                v.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(MUTED))
+                                        .truncate()
+                                        .child(self.servers.name(server).to_owned()),
+                                )
+                            }),
+                    )
                     .when(!history, |el| {
                         el.child(
                             h_flex()
-                                .id(format!("close-tab-{i}"))
+                                .id(format!("close-tab-{server}-{key}"))
                                 .size(px(24.))
                                 .flex_none()
                                 .justify_center()
@@ -281,13 +260,13 @@ impl Desk {
                                 .child(icon!("x").with_size(px(14.)))
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
-                                    s.close_tab(&close_key, w, cx)
+                                    s.close_at(server, close_key.clone(), w, cx)
                                 })),
                         )
                     })
-                    .on_click(
-                        cx.listener(move |this, _, w, cx| this.reopen_tab(key.clone(), w, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.visit(server, Some(key.clone()), w, cx)
+                    })),
             );
         }
         let mut pane = v_flex()
@@ -346,7 +325,7 @@ impl Desk {
                         name.clone(),
                         self.servers.current == i,
                         cx,
-                        move |s, _, cx| s.show_server(i, cx),
+                        move |s, w, cx| s.visit(i, None, w, cx),
                     ));
                 }
                 pane.child(locations)
@@ -1894,11 +1873,7 @@ impl Desk {
                 Icon::new(IconName::WindowClose),
                 false,
                 cx,
-                |s, w, cx| {
-                    if s.can_close(cx) {
-                        w.remove_window()
-                    }
-                },
+                |s, w, cx| s.close_workspace(w, cx),
             ),
         ))
         .into_any_element()

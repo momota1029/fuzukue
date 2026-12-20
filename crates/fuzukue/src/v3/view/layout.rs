@@ -7,7 +7,7 @@ const MIN: [f32; 2] = [180., 220.];
 const MAX: f32 = 650.;
 const FILE: &str = "desk-layout.json";
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Layout {
     preferred: [f32; 2],
     pub(super) invite: bool,

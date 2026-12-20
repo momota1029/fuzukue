@@ -130,8 +130,18 @@ fn exchange(
 
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
-        let marked = self.paper.read(cx).composing() || w.has_marked_text(cx);
-        if !marked {
+        // Finish background writes on their original connection. A hidden
+        // desk does not need layout, completions or an idle polling loop.
+        if !self.foreground
+            && !self.busy()
+            && !self.dirty(cx)
+            && self.app_event.is_none()
+            && self.app_dirty(cx).is_none()
+        {
+            return;
+        }
+        let marked = self.paper.read(cx).composing() || (self.foreground && w.has_marked_text(cx));
+        if !marked && self.foreground {
             if self.paper.read(cx).editing_formula(self.page) {
                 self.paper
                     .update(cx, |p, cx| p.close_unfocused_formula(w, cx));
@@ -160,6 +170,7 @@ impl Desk {
         }
         if !self.known.source.is_empty() && !is_dialogue(&self.file) {
             if !marked
+                && self.foreground
                 && self.panes.paper()
                 && !self.redraw
                 && self.pages > 0
@@ -184,6 +195,7 @@ impl Desk {
                 }
             }
             if !marked
+                && self.foreground
                 && self.panes.paper()
                 && self.redraw
                 && !self.paper.read(cx).editing_formula(self.page)
@@ -331,7 +343,7 @@ impl Desk {
                                     (Operation::CreateThread, Reply::Thread { thread }) => {
                                         this.threads.insert(0, thread.clone());
                                         this.switch(thread.key, 0, w, cx);
-                                        if is_dialogue(&this.file) {
+                                        if this.foreground && is_dialogue(&this.file) {
                                             w.focus(&this.prompt.read(cx).focus_handle(cx), cx)
                                         }
                                     }
@@ -342,7 +354,9 @@ impl Desk {
                                             *t = thread;
                                         }
                                         this.rename = None;
-                                        w.blur(cx);
+                                        if this.foreground {
+                                            w.blur(cx);
+                                        }
                                     }
                                     (Operation::Save(src), Reply::Saved { revision }) => {
                                         this.unconfirmed = None;

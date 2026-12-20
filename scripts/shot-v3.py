@@ -781,15 +781,123 @@ def exercise_dock(primary, second, source, target):
         shot("more-panels")
         click(1191, 770)  # Writing style, beyond the visible Inbox slots
         shot("selected-panel")
-        # Returning to an existing server must not open a third desk.
+        # Both locations share the same native window.
         def desks():
             return sp.check_output(["xwininfo", "-tree", "-root"]).count(b"fuzukue  /  ")
-        assert desks() == 2
+        assert desks() == 1
         click(47, 108)
         time.sleep(0.7)
-        assert desks() == 2
-    print("v3 dock: paired launcher, separate desks, draft location and compact menus passed")
+        assert desks() == 1
+    print("v3 dock: paired launcher, one window, draft location and compact menus passed")
     assert (source.read_bytes(), target.read_bytes()) == initial
+
+
+def exercise_mixed(source, other):
+    def on(server):
+        tree = sp.check_output(["xwininfo", "-tree", "-root"])
+        assert tree.count(b"fuzukue  /  ") == 1
+        return b"fuzukue  /  " + server.encode() in tree
+
+    def selected_text():
+        sp.run(["xsel", "-ib"], input=b"waiting for editor", check=True)
+        key("Control_L", "a")
+        key("Control_L", "c", delay=0.45)
+        return sp.check_output(["xsel", "-ob"]).decode()
+
+    def source_is_ready():
+        click(430, 265)
+        return selected_text() == peer
+
+    time.sleep(4)
+    original, peer = source.read_text(), other.read_text()
+    assert original != peer and source.name == other.name
+    click(103, 108)
+    wait(lambda: on("WSL"), "WSL in the same window")
+    time.sleep(3.5)
+    shot("same-name")
+    key("Control_L", "l")
+    paste("WSL の未送信メモ")
+    click(76, 228)
+    wait(lambda: on("Windows"), "select Windows tab")
+    key("Control_L", "l")
+    paste("Windows の未送信メモ")
+    click(75, 272)
+    wait(lambda: on("WSL"), "return to WSL")
+    shot("unsent")
+    key("Control_L", "l")
+    assert selected_text() == "WSL の未送信メモ"
+    key("Escape", delay=0.65)
+    click(870, 64)
+    time.sleep(1.1)
+    wait(source_is_ready, "selected the peer's source")
+    updated = peer.replace("WSL サーバーの原稿", "WSL の編集")
+    assert updated != peer
+    sp.run(["xsel", "-ib"], input=updated.encode(), check=True)
+    move(80, 228)
+    key("Control_L", "v", delay=0.02)
+    mouse(True)
+    mouse(False)
+    wait(lambda: on("Windows"), "switch before debounce")
+    wait(lambda: other.read_text() == updated, "autosave background document")
+    assert source.read_text() == original
+    key("Control_L", "l")
+    assert selected_text() == "Windows の未送信メモ"
+    key("Escape", delay=0.55)
+    click(80, 272)
+    wait(lambda: on("WSL"), "return to peer editor")
+    click(430, 265)
+    key("Control_L", "z")
+    wait(lambda: other.read_text() == peer, "undo on original server")
+    click(80, 228)
+    wait(lambda: on("Windows"), "select same name")
+    click(197, 272)  # Close the other desk's current tab.
+    shot("peer-closed")
+    assert on("Windows")
+    key("Control_L", "Shift_L", "t", delay=1.5)
+    wait(lambda: on("WSL"), "reopen peer from primary")
+    wait(source_is_ready, "restored the peer's source")
+    key("Left")
+    shot("reopened")
+    # A pending local comment on a hidden tab vetoes closing the whole
+    # workspace. The tab that needs attention should become visible.
+    click(870, 64)
+    time.sleep(1.3)
+    click(432, 414)
+    key("Shift_L", "Right")
+    key("Control_L", "m")
+    paste("WSL のコメントを書きかけ")
+    shot("editing-comment")
+    click(80, 228)
+    wait(lambda: on("Windows"), "switch away from unfinished comment")
+    click(1336, 20)
+    wait(lambda: on("WSL"), "focused blocked tab")
+    shot("pending")
+    click(1135, 338)  # Cancel this test comment.
+    key("Control_L", "w")
+    wait(lambda: on("Windows"), "close the last WSL tab")
+    key("Control_L", "Shift_L", "t", delay=1.5)
+    wait(lambda: on("WSL"), "undo close across locations")
+    assert source.read_text() == original and other.read_text() == peer
+    # Each server has a root dialogue with exactly the same protocol key.
+    click(26, 842)
+    time.sleep(1.2)
+    click(415, 796)
+    paste("WSL の独立した対話")
+    click(70, 184)
+    wait(lambda: on("Windows"), "primary dialogue")
+    time.sleep(0.8)
+    click(415, 796)
+    paste("Windows の独立した対話")
+    shot("threads")
+    key("Control_L", "w")
+    wait(lambda: on("WSL"), "move to the next open dialogue")
+    click(415, 796)
+    assert selected_text() == "WSL の独立した対話"
+    key("Control_L", "Shift_L", "t", delay=1.2)
+    wait(lambda: on("Windows"), "restore primary dialogue")
+    click(415, 796)
+    assert selected_text() == "Windows の独立した対話"
+    print("v3 mixed tabs: one window, same names, chat drafts, background save, undo, close guard and reopen passed")
 
 
 def exercise_servers(addr, second, source, target):
@@ -1050,7 +1158,8 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.exit(0)
     model_test = os.environ.get("V3_SHOT_MODELS") == "1"
     dock = os.environ.get("V3_SHOT_DOCK") == "1"
-    multiple = dock or os.environ.get("V3_SHOT_SERVERS") == "1"
+    mixed = os.environ.get("V3_SHOT_MIXED") == "1"
+    multiple = dock or mixed or os.environ.get("V3_SHOT_SERVERS") == "1"
     if dock:
         with sp.Popen([os.environ["V3CLIENT"], "--choose-chat", "offer-local"],
                       env={**os.environ, "HOME": str(d)}, stdout=sp.PIPE) as client:
@@ -1080,6 +1189,8 @@ with tempfile.TemporaryDirectory() as tmp:
         target.write_text(
             (root / PAPER).read_text().replace("成田てみ", "WSL サーバーの原稿")
         )
+        if mixed:
+            (other / PAPER).write_bytes(target.read_bytes())
         peer = helpers["server"](os.environ["V3SERVER"], other, d / "other-home")
     if model_test:
         models = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))
@@ -1104,7 +1215,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (docs / "読書メモ.txt").write_text("資料の覚え書き。")
         (docs / "参考文献.bib").write_text("")
         extras = ["--server", f"WSL={second[0]}:{second[1]}"] if second else []
-        if dock:
+        if dock or mixed:
             extras.extend(["--name", "Windows"])
         client = sp.Popen(
             [
@@ -1127,6 +1238,8 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             if model_test:
                 exercise_models(addr, models["settings"])
+            elif mixed:
+                exercise_mixed(root / PAPER, other / PAPER)
             elif dock:
                 exercise_dock(api, second, root / PAPER, target)
             elif second:

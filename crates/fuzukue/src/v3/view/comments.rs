@@ -179,7 +179,9 @@ impl Desk {
         };
         self.prompt.update(cx, |e, cx| e.set_value(draft, w, cx));
         self.chatting = true;
-        w.focus(&self.prompt.read(cx).focus_handle(cx), cx);
+        if self.foreground {
+            w.focus(&self.prompt.read(cx).focus_handle(cx), cx);
+        }
         cx.notify();
     }
     pub(super) fn comment_panel(&self, cx: &Cx) -> AnyElement {

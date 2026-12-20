@@ -33,7 +33,7 @@ pub fn rgb(color: u32) -> gpui_kit::Rgba {
     gpui_kit::rgb(if DARK.get() { night } else { color })
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Style {
     pub dark: bool,
     ui: String,

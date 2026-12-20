@@ -69,12 +69,86 @@ fn neighbor<'a>(mut available: impl Iterator<Item = &'a str>, file: &str) -> Opt
 }
 
 impl Desk {
+    // A rail entry's identity is the pair (server index, server-local
+    // document key). A title is for display only, including in history.
+    pub(super) fn entries(
+        &self,
+        global: bool,
+        history: bool,
+        cx: &Cx,
+    ) -> Vec<(usize, String, String)> {
+        let mut rows = Vec::new();
+        let Some(host) = self.workspace.upgrade() else {
+            return rows;
+        };
+        for (&server, entity) in &host.read(cx).desks {
+            let desk = if server == self.servers.current {
+                self
+            } else {
+                entity.read(cx)
+            };
+            let title = |name: &str| {
+                if name.is_empty() {
+                    tr!("v3-new-chat").to_owned()
+                } else {
+                    name.to_owned()
+                }
+            };
+            if history {
+                for key in desk.tabs.archived(global) {
+                    let text = if global {
+                        title(
+                            desk.threads
+                                .iter()
+                                .find(|t| t.key == *key)
+                                .map_or("", |t| t.title.as_str()),
+                        )
+                    } else {
+                        key.clone()
+                    };
+                    rows.push((server, key.clone(), text));
+                }
+            } else if global {
+                for t in &desk.threads {
+                    if !desk.tabs.closed.contains(&t.key) {
+                        rows.push((server, t.key.clone(), title(&t.title)));
+                    }
+                }
+            } else {
+                rows.extend(
+                    desk.files
+                        .iter()
+                        .map(|key| (server, key.clone(), key.clone())),
+                );
+            }
+        }
+        rows
+    }
+    pub(super) fn edge_tab(&self, global: bool, first: bool) -> Option<&String> {
+        if global {
+            let mut open = self
+                .threads
+                .iter()
+                .map(|t| &t.key)
+                .filter(|k| !self.tabs.closed.contains(k));
+            if first {
+                open.next()
+            } else {
+                open.next_back()
+            }
+        } else if first {
+            self.files.first()
+        } else {
+            self.files.last()
+        }
+    }
     pub fn close_tab(&mut self, key: &str, w: &mut Window, cx: &mut Cx) {
         if key.is_empty() || self.tabs.closed.iter().any(|k| k == key) {
             return;
         }
         let global = is_dialogue(key);
-        if key == self.file {
+        let current = key == self.file;
+        if current {
             if self.paper.read(cx).composing() || w.has_marked_text(cx) {
                 return;
             }
@@ -120,6 +194,7 @@ impl Desk {
         }
         self.files.retain(|f| f != key);
         self.tabs.closed.push(key.to_owned());
+        self.tab_closed(key.to_owned(), current, w, cx);
         if key == self.last_thread {
             self.last_thread = self
                 .threads
