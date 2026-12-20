@@ -59,7 +59,6 @@ impl Workspace {
         w.blur(cx);
         let (layout, appearance) = self.desks[self.active].update(cx, |old, _| {
             old.foreground = false;
-            old.new_open = false;
             (old.layout.clone(), old.appearance.clone())
         });
         self.active = server;
@@ -84,7 +83,6 @@ impl Workspace {
             } else {
                 desk.tabs.show_history = false;
                 desk.apps_open = false;
-                desk.new_open = false;
             }
         });
     }
@@ -143,7 +141,6 @@ impl Desk {
         {
             return;
         }
-        self.new_open = false;
         self.with_workspace(w, cx, move |s, w, cx| {
             s.activate(server, w, cx);
             s.desks[server].update(cx, |desk, cx| {

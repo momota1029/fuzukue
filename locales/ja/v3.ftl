@@ -49,6 +49,7 @@ v3-folder-path = フォルダのパス
 v3-up = 上へ
 v3-overwrite = 上書き保存
 v3-save-draft-as = 下書きに名前を付けて保存
+v3-draft-copy-hint = .yu だけをコピーします。下書き・画像・ノート・会話は元の場所に残ります。
 v3-save = 保存
 v3-shared = 公開フォルダ
 v3-no-shares = 公開フォルダがありません。

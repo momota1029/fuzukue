@@ -49,6 +49,7 @@ v3-folder-path = Folder path
 v3-up = Up
 v3-overwrite = Overwrite
 v3-save-draft-as = Save draft as
+v3-draft-copy-hint = Only the .yu file is copied. The draft, images, notes and chat stay here.
 v3-save = Save
 v3-shared = Shared folders
 v3-no-shares = No shared folders.

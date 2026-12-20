@@ -295,27 +295,7 @@ impl Desk {
                             |s, w, cx| s.choose_manuscript(false, w, cx),
                         ))
                     })
-                    .child(symbol(
-                        "new",
-                        if global {
-                            tr!("v3-new-chat")
-                        } else {
-                            tr!("v3-new")
-                        },
-                        icon!("plus"),
-                        self.new_open,
-                        cx,
-                        move |s, w, cx| {
-                            if global && !mixed {
-                                if !w.has_marked_text(cx) {
-                                    s.schedule(sync::Operation::CreateThread, cx)
-                                }
-                            } else {
-                                s.tabs.show_history = false;
-                                s.new_open = !s.new_open
-                            }
-                        },
-                    )),
+                    .child(self.new_menu(global, cx)),
             )
             .child(
                 h_flex()
@@ -344,7 +324,6 @@ impl Desk {
                         cx,
                         |s, _, cx| {
                             s.tabs.show_history = !s.tabs.show_history;
-                            s.new_open = false;
                             if s.tabs.show_history {
                                 s.last_list = Instant::now() - Duration::from_secs(5);
                                 s.next_sync = Instant::now();
@@ -353,51 +332,6 @@ impl Desk {
                         },
                     )),
             )
-            .when(self.new_open, |d| {
-                let mut menu = v_flex()
-                    .id("new-tabs")
-                    .max_h(px(218.))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .pb_2()
-                    .gap_1();
-                for (i, (name, _)) in self.servers.items.iter().enumerate() {
-                    if mixed {
-                        menu = menu.child(label(name.clone()).truncate());
-                    }
-                    if global {
-                        menu = menu.child(btn(
-                            &format!("thread-{i}"),
-                            tr!("v3-new-chat"),
-                            true,
-                            cx,
-                            move |s, w, cx| s.create_at(i, sync::Operation::CreateThread, w, cx),
-                        ));
-                    } else {
-                        menu = menu.child(
-                            h_flex()
-                                .flex_none()
-                                .flex_wrap()
-                                .gap_1()
-                                .child(btn(
-                                    &format!("document-{i}"),
-                                    tr!("v3-document"),
-                                    true,
-                                    cx,
-                                    move |s, w, cx| s.new_manuscript(i, false, w, cx),
-                                ))
-                                .child(btn(
-                                    &format!("slide-{i}"),
-                                    tr!("v3-slides"),
-                                    true,
-                                    cx,
-                                    move |s, w, cx| s.new_manuscript(i, true, w, cx),
-                                )),
-                        )
-                    }
-                }
-                d.child(menu)
-            })
             .child(files);
         if self.apps_open {
             let mut menu = v_flex()
@@ -513,7 +447,71 @@ impl Desk {
             s.replace_range_atomically(at..end, "", w, cx);
         });
     }
-    fn new_manuscript(&mut self, server: usize, slides: bool, w: &mut Window, cx: &mut Cx) {
+    fn new_menu(&self, global: bool, cx: &Cx) -> AnyElement {
+        use gpui_kit::component::{
+            button::{Button, ButtonVariants as _},
+            menu::{DropdownMenu as _, PopupMenuItem},
+        };
+
+        let desk = cx.weak_entity();
+        let title = if global {
+            tr!("v3-new-chat")
+        } else {
+            tr!("v3-new")
+        };
+        Button::new("new")
+            .ghost()
+            .size(px(33.))
+            .icon(icon!("plus").with_size(px(18.)).text_color(rgb(MUTED)))
+            .tooltip(title.to_owned())
+            .accessibility_label(title.to_owned())
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, cx| {
+                menu = menu.min_w(px(154.));
+                if global {
+                    // A thread belongs to the chosen host and has no Save As.
+                    let Some(owner) = desk.upgrade() else {
+                        return menu;
+                    };
+                    let servers = &owner.read(cx).servers;
+                    if servers.items.len() > 1 {
+                        menu = menu.label(tr!("v3-new-chat").to_owned());
+                    }
+                    for (i, (name, _)) in servers.items.iter().enumerate() {
+                        let label = if servers.items.len() == 1 {
+                            tr!("v3-new-chat").to_owned()
+                        } else {
+                            name.clone()
+                        };
+                        let desk = desk.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .icon(icon!("message-square"))
+                                .on_click(move |_, w, cx| {
+                                    let _ = desk.update(cx, |s, cx| {
+                                        s.create_at(i, sync::Operation::CreateThread, w, cx)
+                                    });
+                                }),
+                        );
+                    }
+                } else {
+                    for (slides, label, icon) in [
+                        (false, tr!("v3-document"), icon!("file-text")),
+                        (true, tr!("v3-slides"), icon!("panels-top-left")),
+                    ] {
+                        let desk = desk.clone();
+                        menu = menu.item(PopupMenuItem::new(label.to_owned()).icon(icon).on_click(
+                            move |_, w, cx| {
+                                let _ = desk.update(cx, |s, cx| s.new_manuscript(slides, w, cx));
+                            },
+                        ));
+                    }
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    fn new_manuscript(&mut self, slides: bool, w: &mut Window, cx: &mut Cx) {
         let app = self.apps[self.active].key.clone();
         let source = if slides {
             SLIDE
@@ -522,8 +520,10 @@ impl Desk {
         } else {
             NEW
         };
+        // The launcher always puts the primary host (Windows in paired mode)
+        // first. Visiting a peer does not change the home for new drafts.
         self.create_at(
-            server,
+            0,
             sync::Operation::CreateDraft {
                 slides,
                 source: source.into(),
@@ -1247,14 +1247,14 @@ impl Desk {
                             tr!("v3-new-document"),
                             true,
                             cx,
-                            |s, w, cx| s.new_manuscript(s.servers.current, false, w, cx),
+                            |s, w, cx| s.new_manuscript(false, w, cx),
                         ))
                         .child(btn(
                             "blank-slide",
                             tr!("v3-new-slides"),
                             true,
                             cx,
-                            |s, w, cx| s.new_manuscript(s.servers.current, true, w, cx),
+                            |s, w, cx| s.new_manuscript(true, w, cx),
                         ))
                         .child(btn(
                             "open-file",

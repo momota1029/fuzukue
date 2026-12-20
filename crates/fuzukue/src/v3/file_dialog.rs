@@ -612,6 +612,9 @@ impl Render for Picker {
             e.clone()
         } else if matches!(&self.folder, Folder::Server(path) if path.is_empty()) {
             tr!("v3-shared-hint").into()
+        } else if matches!(self.purpose, Purpose::NameDraft(origin) if origin != self.servers.current)
+        {
+            tr!("v3-draft-copy-hint").into()
         } else {
             tr!("v3-file-count", count = self.entries.len())
         };

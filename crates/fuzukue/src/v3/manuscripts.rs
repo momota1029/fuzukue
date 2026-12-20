@@ -58,7 +58,6 @@ impl Desk {
             self.status = tr!("v3-await-load").into();
             return;
         }
-        self.new_open = false;
         let servers = self.servers.clone();
         let prompt = if save {
             file_dialog::save_manuscript(

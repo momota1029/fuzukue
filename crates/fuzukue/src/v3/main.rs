@@ -300,7 +300,6 @@ struct Desk {
     last_file: String,
     last_app: usize,
     inbox: String,
-    new_open: bool,
     insert_open: bool,
     reading_more: bool,
     research_more: bool,
@@ -491,7 +490,6 @@ impl Desk {
             last_file: String::new(),
             last_app: active,
             inbox: "todo".into(),
-            new_open: false,
             insert_open: false,
             reading_more: false,
             research_more: false,
@@ -688,7 +686,6 @@ impl Desk {
         self.status.clear();
         self.apps_open = false;
         self.more_panels = false;
-        self.new_open = false;
         self.insert_open = false;
         self.known = Default::default();
         self.frame = Default::default();

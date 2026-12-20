@@ -326,6 +326,7 @@ def exercise(api, directory):
     time.sleep(1.1)
     shot("dialogue")
     click(193, 67)
+    click(103, 103)
     wait(lambda: len(api("list", "files")["threads"]) == 2, "new thread")
     time.sleep(1.0)
     thread = api("list", "files")["threads"][0]["key"]
@@ -611,7 +612,7 @@ def exercise_tabs(api, directory):
     time.sleep(0.65)
     click(190, 64)
     time.sleep(0.5)
-    click(37, 146)
+    click(103, 103)
     wait(lambda: bool(api("list", "files")["drafts"]), "new draft")
     (draft,) = api("list", "files")["drafts"]
 
@@ -717,7 +718,7 @@ def exercise_tabs(api, directory):
     time.sleep(1.3)
     click(190, 64)
     time.sleep(.5)
-    click(37, 146)
+    click(103, 103)
     time.sleep(1.7)
     shot("research-start")
     draft = api("list", "files")["drafts"][0]
@@ -769,10 +770,30 @@ def exercise_bottom_tabs(primary, second, source, target):
     shot("book-tabs")
     with helpers["client"](second) as wsl:
         click(148, 64)
-        shot("locations")
-        click(44, 217)  # Document under WSL, even if that server has no open tabs.
-        wait(lambda: len(wsl("list", "files")["drafts"]) == 1, "draft on WSL")
+        shot("new-menu")
+        # The selected row sits just below the popup. Its pixels, including
+        # the filename and background, must stay put when the menu opens.
+        row = "[165x40+10+174]"
+        sp.run(
+            [
+                "compare", "-metric", "AE",
+                str(OUT / "book-tabs.png") + row,
+                str(OUT / "new-menu.png") + row,
+                "null:",
+            ],
+            check=True,
+            stderr=sp.PIPE,
+        )
+        key("Escape")
+        click(148, 64)
+        click(434, 95)
         assert not primary("list", "files")["drafts"]
+        assert not wsl("list", "files")["drafts"]
+        click(148, 64)
+        click(82, 103)
+        wait(lambda: len(primary("list", "files")["drafts"]) == 1, "draft on Windows")
+        (book,) = primary("list", "files")["drafts"]
+        assert not wsl("list", "files")["drafts"]
         time.sleep(2)
         shot("book-draft")
         click(1300, 841)
@@ -785,7 +806,26 @@ def exercise_bottom_tabs(primary, second, source, target):
             assert tree.count(b"fuzukue  /  ") == 1
             return b"fuzukue  /  " + server.encode() in tree
 
-        assert on("WSL")
+        assert on("Windows")
+        # Save the untitled manuscript to WSL. No file is sent until Save.
+        text = primary("sync", "snapshot", file=book)["source"]
+        copy = target.parent.parent / "月の本.yu"
+        key("Control_L", "s", delay=0.85)
+        click(375, 228)
+        time.sleep(0.7)
+        click(370, 296)
+        time.sleep(0.7)
+        click(617, 546)
+        key("Control_L", "a")
+        paste(copy.stem)
+        shot("save-on-wsl")
+        assert not copy.exists()
+        key("Return", delay=0.9)
+        wait(lambda: copy.is_file() and on("WSL"), "open saved WSL copy")
+        assert copy.read_text() == text
+        assert primary("list", "files")["drafts"] == [book]
+        assert not (source.parent / copy.name).exists()
+        shot("wsl-copy")
         click(47, 194)
         wait(lambda: on("Windows"), "back to the Windows manuscript")
         click(26, 842)
@@ -794,23 +834,24 @@ def exercise_bottom_tabs(primary, second, source, target):
         count = len(wsl("list", "files")["threads"])
         click(148, 64)
         shot("thread-locations")
-        click(61, 220)
+        click(82, 166)
         wait(lambda: len(wsl("list", "files")["threads"]) == count + 1, "thread on WSL")
         assert primary("list", "files")["threads"] == previous
         assert on("WSL")
         shot("thread-created")
         click(58, 842)
         time.sleep(1)
+        assert on("WSL")
         click(148, 64)
-        click(96, 165)
-        wait(lambda: len(primary("list", "files")["drafts"]) == 1, "slides on Windows")
-        draft = primary("list", "files")["drafts"][0]
+        click(82, 130)
+        wait(lambda: len(primary("list", "files")["drafts"]) == 2, "slides on Windows")
+        (draft,) = set(primary("list", "files")["drafts"]) - {book}
         assert "write_presentation" in primary("sync", "snapshot", file=draft)["source"]
-        assert len(wsl("list", "files")["drafts"]) == 1
+        assert not wsl("list", "files")["drafts"]
         assert on("Windows")
         time.sleep(1)
         shot("slide-created")
-    print("v3 bottom tabs: one window, compact menus and new document, thread and slides on chosen servers passed")
+    print("v3 bottom tabs: popup, Windows drafts, Save As on WSL and thread location passed")
     assert (source.read_bytes(), target.read_bytes()) == initial
 
 
