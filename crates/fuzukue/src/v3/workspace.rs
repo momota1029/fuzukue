@@ -1,17 +1,16 @@
-//! One native window owns one live Desk per visited server. An editor and
+//! One native window owns one live Desk per configured server. An editor and
 //! its async replies never change endpoint. Only the rendered child changes.
 use super::*;
-use std::collections::BTreeMap;
 
 pub(super) struct Workspace {
-    pub(super) desks: BTreeMap<usize, Entity<Desk>>,
+    pub(super) desks: Vec<Entity<Desk>>,
     active: usize,
     closed: Vec<(usize, String)>,
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.desks[&self.active].clone()
+        self.desks[self.active].clone()
     }
 }
 
@@ -23,27 +22,34 @@ impl Workspace {
                 .update(cx, |s, cx| s.can_close(w, cx))
                 .unwrap_or(true)
         });
-        let mut ws = Self {
-            desks: BTreeMap::new(),
-            active: config.servers.current,
-            closed: Vec::new(),
-        };
-        ws.add(config, w, cx);
-        ws
-    }
-
-    fn add(&mut self, config: Settings, w: &mut Window, cx: &mut Context<Self>) {
-        let id = config.servers.current;
-        let parent = cx.weak_entity();
-        let desk = cx.new(|cx| Desk::new(config, parent, w, cx));
-        // Delayed saves can remove tabs even while a different desk is shown.
-        cx.observe(&desk, move |s, _, cx| {
-            if s.active != id {
-                cx.notify();
+        let active = config.servers.current;
+        let appearance = appearance::Style::load(&config.profile, w, cx);
+        let mut desks = Vec::with_capacity(config.servers.items.len());
+        for (id, (_, endpoint)) in config.servers.items.iter().enumerate() {
+            let mut settings = config.clone();
+            settings.servers.current = id;
+            settings.endpoint = endpoint.clone();
+            settings.addr = endpoint.address();
+            if id != active {
+                settings.file.clear();
             }
-        })
-        .detach();
-        self.desks.insert(id, desk);
+            let parent = cx.weak_entity();
+            let desk =
+                cx.new(|cx| Desk::new(settings, parent, id == active, appearance.clone(), w, cx));
+            // The initial listing and delayed saves can change hidden tabs.
+            cx.observe(&desk, move |s, _, cx| {
+                if s.active != id {
+                    cx.notify();
+                }
+            })
+            .detach();
+            desks.push(desk);
+        }
+        Self {
+            desks,
+            active,
+            closed: Vec::new(),
+        }
     }
 
     fn activate(&mut self, server: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -51,12 +57,13 @@ impl Workspace {
             return;
         }
         w.blur(cx);
-        let (layout, appearance) = self.desks[&self.active].update(cx, |old, _| {
+        let (layout, appearance) = self.desks[self.active].update(cx, |old, _| {
             old.foreground = false;
+            old.new_open = false;
             (old.layout.clone(), old.appearance.clone())
         });
         self.active = server;
-        self.desks[&server].update(cx, |next, cx| {
+        self.desks[server].update(cx, |next, cx| {
             next.foreground = true;
             next.layout = layout;
             next.appearance = appearance;
@@ -67,53 +74,28 @@ impl Workspace {
         cx.notify();
     }
 
-    fn visit(
-        &mut self,
-        server: usize,
-        file: Option<String>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let new = !self.desks.contains_key(&server);
-        if new {
-            let from = self.desks[&self.active].read(cx);
-            let mut config = from.config.clone();
-            config.servers.current = server;
-            config.endpoint = config.servers.items[server].1.clone();
-            config.addr = config.endpoint.address();
-            config.file = file.clone().unwrap_or_else(|| {
-                if is_dialogue(&from.file) {
-                    DIALOGUE.into()
-                } else {
-                    String::new()
-                }
-            });
-            self.add(config, w, cx);
-        }
+    fn visit(&mut self, server: usize, key: String, w: &mut Window, cx: &mut Context<Self>) {
         let returning = self.active != server;
         self.activate(server, w, cx);
-        if let Some(key) = file.filter(|_| !new) {
-            self.desks[&server].update(cx, |desk, cx| {
-                // A cross-server round trip to the same tab preserves its
-                // unsent composer, selection, editor undo stack and Inbox.
-                if !returning || key != desk.file || desk.special() {
-                    desk.reopen_tab(key, w, cx);
-                } else {
-                    desk.tabs.show_history = false;
-                    desk.apps_open = false;
-                    desk.new_open = false;
-                }
-            });
-        }
+        self.desks[server].update(cx, |desk, cx| {
+            // Preserve unsent text, selection, undo and Inbox on a round trip.
+            if !returning || key != desk.file || desk.special() {
+                desk.reopen_tab(key, w, cx);
+            } else {
+                desk.tabs.show_history = false;
+                desk.apps_open = false;
+                desk.new_open = false;
+            }
+        });
     }
 
     fn can_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if w.has_marked_text(cx) || self.desks[&self.active].read(cx).paper.read(cx).composing() {
+        if w.has_marked_text(cx) || self.desks[self.active].read(cx).paper.read(cx).composing() {
             return false;
         }
         let blocked = std::iter::once(self.active)
-            .chain(self.desks.keys().copied().filter(|&i| i != self.active))
-            .find(|i| !self.desks[i].update(cx, |s, cx| s.can_close(cx)));
+            .chain((0..self.desks.len()).filter(|&i| i != self.active))
+            .find(|i| !self.desks[*i].update(cx, |s, cx| s.can_close(cx)));
         if let Some(id) = blocked {
             self.activate(id, w, cx);
             return false;
@@ -136,13 +118,7 @@ impl Desk {
         });
     }
 
-    pub(super) fn visit(
-        &mut self,
-        server: usize,
-        file: Option<String>,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
+    pub(super) fn visit(&mut self, server: usize, file: String, w: &mut Window, cx: &mut Cx) {
         if !self.foreground
             || self.exporting
             || w.has_marked_text(cx)
@@ -153,12 +129,37 @@ impl Desk {
         self.with_workspace(w, cx, move |s, w, cx| s.visit(server, file, w, cx));
     }
 
+    pub(super) fn create_at(
+        &mut self,
+        server: usize,
+        op: sync::Operation,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if !self.foreground
+            || self.exporting
+            || w.has_marked_text(cx)
+            || self.paper.read(cx).composing()
+        {
+            return;
+        }
+        self.new_open = false;
+        self.with_workspace(w, cx, move |s, w, cx| {
+            s.activate(server, w, cx);
+            s.desks[server].update(cx, |desk, cx| {
+                if desk.can_close(cx) {
+                    desk.schedule(op, cx);
+                }
+            });
+        });
+    }
+
     pub(super) fn close_at(&self, server: usize, key: String, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || self.paper.read(cx).composing() {
             return;
         }
         self.with_workspace(w, cx, move |s, w, cx| {
-            let blocked = s.desks[&server].update(cx, |d, cx| {
+            let blocked = s.desks[server].update(cx, |d, cx| {
                 d.close_tab(&key, w, cx);
                 d.file == key && d.tabs.close_after_save.is_none()
             });
@@ -175,19 +176,21 @@ impl Desk {
             s.closed.retain(|(i, file)| *i != id || *file != key);
             let global = is_dialogue(&key);
             s.closed.push((id, key));
-            if current && id == s.active && s.desks[&id].read(cx).edge_tab(global, true).is_none() {
+            if current && id == s.active && s.desks[id].read(cx).edge_tab(global, true).is_none() {
                 // Match the local close policy across server boundaries.
                 let next = s
                     .desks
-                    .range(id + 1..)
-                    .find_map(|(&i, d)| d.read(cx).edge_tab(global, true).map(|f| (i, f.clone())))
+                    .iter()
+                    .enumerate()
+                    .skip(id + 1)
+                    .find_map(|(i, d)| d.read(cx).edge_tab(global, true).map(|f| (i, f.clone())))
                     .or_else(|| {
-                        s.desks.range(..id).rev().find_map(|(&i, d)| {
+                        s.desks[..id].iter().enumerate().rev().find_map(|(i, d)| {
                             d.read(cx).edge_tab(global, false).map(|f| (i, f.clone()))
                         })
                     });
                 if let Some((i, file)) = next {
-                    s.visit(i, Some(file), w, cx);
+                    s.visit(i, file, w, cx);
                 }
             }
             cx.notify();
@@ -200,8 +203,8 @@ impl Desk {
         }
         self.with_workspace(w, cx, |s, w, cx| {
             while let Some((i, key)) = s.closed.last().cloned() {
-                if s.desks[&i].read(cx).tabs.closed.contains(&key) {
-                    s.visit(i, Some(key), w, cx);
+                if s.desks[i].read(cx).tabs.closed.contains(&key) {
+                    s.visit(i, key, w, cx);
                     break;
                 }
                 s.closed.pop();

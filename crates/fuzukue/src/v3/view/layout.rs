@@ -171,7 +171,26 @@ pub(super) fn visible(count: usize, slots: usize, active: usize) -> Vec<usize> {
     indices
 }
 
-pub(super) fn dock(
+// Both sidebars end flush with the window. The same width calculation drives
+// rendering and overflow so even the narrowest pane keeps its menu visible.
+const TAB_WIDTH: f32 = 34.;
+const INSET: f32 = 8.;
+
+pub(super) fn seats(width: f32) -> usize {
+    ((width - 1. - 2. * INSET) / TAB_WIDTH) as usize
+}
+
+pub(super) fn strip() -> Div {
+    h_flex()
+        .h(px(BAR))
+        .px(px(INSET))
+        .flex_none()
+        .bg(rgb(PAPER))
+        .border_t_1()
+        .border_color(rgb(LINE))
+}
+
+pub(super) fn tab(
     id: &str,
     title: &str,
     icon: impl Into<Option<Icon>>,
@@ -180,47 +199,30 @@ pub(super) fn dock(
     f: impl Fn(&mut Desk, &mut Window, &mut Cx) + 'static,
 ) -> AnyElement {
     use gpui_kit::component::button::{Button, ButtonVariants as _};
-    let color = match id {
-        "tool-1" => 0x4167a0,
-        "tool-2" => 0x995322,
-        "tool-3" => 0x754999,
-        "dialogue" => 0x276780,
-        "apps" => 0x516469,
-        _ => GREEN,
-    };
-    let button = Button::new(id.to_owned()).ghost().size(px(31.));
+    let color = rgb(if active { GREEN } else { MUTED });
+    let button = Button::new(id.to_owned()).ghost().size(px(TAB_WIDTH));
     let button = match icon.into() {
-        Some(icon) => button.icon(icon.with_size(px(19.)).text_color(rgb(color))),
+        Some(icon) => button.icon(icon.with_size(px(18.)).text_color(color)),
         None => button.label(title.trim().chars().take(1).collect::<String>()),
     };
     v_flex()
         .flex_none()
+        .h_full()
+        .w(px(TAB_WIDTH))
         .items_center()
-        .w(px(33.))
-        .gap(px(2.))
-        .pt(px(3.))
+        .justify_center()
+        .relative()
+        .when(active, |d| {
+            d.child(div().absolute().top_0().w_full().h(px(2.)).bg(color))
+        })
         .child(
-            div()
-                .id(format!("dock-{id}"))
-                .rounded_lg()
-                .bg(rgb(if active { SOFT } else { 0xf3f6f5 }))
-                .hover(|s| s.bg(rgb(0xddebe8)))
-                .child(
-                    button
-                        .tooltip(title.to_owned())
-                        .accessibility_label(title.to_owned())
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            f(s, w, cx);
-                            cx.notify()
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .w(px(6.))
-                .h(px(3.))
-                .rounded_full()
-                .when(active, |d| d.bg(rgb(color))),
+            button
+                .tooltip(title.to_owned())
+                .accessibility_label(title.to_owned())
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    f(s, w, cx);
+                    cx.notify()
+                })),
         )
         .into_any_element()
 }
@@ -228,6 +230,14 @@ pub(super) fn dock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bottom_tabs_fit_both_sidebar_widths() {
+        assert_eq!(seats(DEFAULT[0]), 6);
+        assert_eq!(seats(MIN[0]), 4);
+        assert_eq!(seats(MIN[1]), 5);
+        assert_eq!(seats(221.), 6);
+        assert_eq!(seats(220.9), 5);
+    }
     #[test]
     fn overflow_keeps_the_current_entry_visible() {
         assert_eq!(visible(7, 3, 5), [0, 1, 5]);

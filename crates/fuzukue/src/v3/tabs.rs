@@ -3,7 +3,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Tabs {
-    initialized: bool,
+    pub initialized: bool,
     pub saved: Vec<String>,
     pub closed: Vec<String>,
     pub show_history: bool,
@@ -81,7 +81,7 @@ impl Desk {
         let Some(host) = self.workspace.upgrade() else {
             return rows;
         };
-        for (&server, entity) in &host.read(cx).desks {
+        for (server, entity) in host.read(cx).desks.iter().enumerate() {
             let desk = if server == self.servers.current {
                 self
             } else {

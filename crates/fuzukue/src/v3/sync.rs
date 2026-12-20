@@ -38,7 +38,11 @@ pub enum Operation {
         title: String,
     },
     Proposal(String),
-    CreateDraft(bool, String),
+    CreateDraft {
+        slides: bool,
+        source: String,
+        app: String,
+    },
     SlidesFromReading(Vec<(String, String)>),
     Save(String),
 }
@@ -73,7 +77,7 @@ impl Operation {
                 slides: true,
                 source: include_str!("slides.yu").into(),
             },
-            Self::CreateDraft(slides, source) => Request::CreateDraft {
+            Self::CreateDraft { slides, source, .. } => Request::CreateDraft {
                 slides: *slides,
                 source: source.clone(),
             },
@@ -133,6 +137,7 @@ impl Desk {
         // Finish background writes on their original connection. A hidden
         // desk does not need layout, completions or an idle polling loop.
         if !self.foreground
+            && self.tabs.initialized
             && !self.busy()
             && !self.dirty(cx)
             && self.app_event.is_none()
@@ -309,7 +314,11 @@ impl Desk {
                                 let first =
                                     this.tabs
                                         .refresh(&mut this.files, &this.file, files, drafts);
-                                if first && this.file.is_empty() && !this.files.is_empty() {
+                                if first
+                                    && this.foreground
+                                    && this.file.is_empty()
+                                    && !this.files.is_empty()
+                                {
                                     this.switch(this.files[0].clone(), this.active, w, cx);
                                 } else if !this.file.is_empty() {
                                     this.next_sync = Instant::now()
@@ -444,9 +453,14 @@ impl Desk {
                                             }
                                         }
                                     }
-                                    (Operation::CreateDraft(..), Reply::Draft { file }) => {
+                                    (Operation::CreateDraft { app, .. }, Reply::Draft { file }) => {
                                         this.tabs.saved.insert(0, file.clone());
-                                        this.switch(file, this.active, w, cx);
+                                        let index = this
+                                            .apps
+                                            .iter()
+                                            .position(|a| a.key == app)
+                                            .unwrap_or(0);
+                                        this.switch(file, index, w, cx);
                                     }
                                     _ => this.status = tr!("v3-action-failed").into(),
                                 }

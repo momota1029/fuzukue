@@ -43,7 +43,7 @@ pub(crate) struct Style {
 }
 
 impl Style {
-    pub fn load(profile: &Path, w: &mut Window, cx: &mut Cx) -> Self {
+    pub fn load(profile: &Path, w: &mut Window, cx: &mut gpui_kit::App) -> Self {
         let mut style: Self = std::fs::read(profile.join("appearance.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -55,7 +55,7 @@ impl Style {
         style.apply(w, cx);
         style
     }
-    fn apply(&self, w: &mut Window, cx: &mut Cx) {
+    fn apply(&self, w: &mut Window, cx: &mut gpui_kit::App) {
         DARK.set(self.dark);
         Theme::change(
             if self.dark {

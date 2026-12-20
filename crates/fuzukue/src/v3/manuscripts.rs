@@ -164,7 +164,7 @@ impl Desk {
                         s.invalidate();
                     }
                     Ok(Some((server, file, false))) => {
-                        s.visit(server, Some(file), w, cx);
+                        s.visit(server, file, w, cx);
                     }
                     Err(error) => s.status = format!("{error:#}"),
                 }

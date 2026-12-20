@@ -344,6 +344,8 @@ impl Desk {
     fn new(
         config: Settings,
         workspace: gpui_kit::WeakEntity<Workspace>,
+        foreground: bool,
+        appearance: appearance::Style,
         w: &mut Window,
         cx: &mut Cx,
     ) -> Self {
@@ -409,9 +411,18 @@ impl Desk {
             cx.notify();
         })
         .detach();
+        // Inactive endpoints only list tabs. Start the local memory replica
+        // when a tab on this server first enters the foreground.
+        let mut first_visit = true;
         cx.spawn_in(w, async move |entity, cx| loop {
             if entity
-                .update_in(cx, |this, w, cx| this.tick(w, cx))
+                .update_in(cx, |this, w, cx| {
+                    if first_visit && this.foreground {
+                        this.sync_memory(w, cx);
+                        first_visit = false;
+                    }
+                    this.tick(w, cx);
+                })
                 .is_err()
             {
                 break;
@@ -419,64 +430,11 @@ impl Desk {
             smol::Timer::after(Duration::from_millis(60)).await;
         })
         .detach();
-        let mut remote = config.endpoint.connection();
-        let mut memory = config.profile.join("peers");
-        cx.spawn_in(w, async move |entity, cx| loop {
-            let (r, m, count) = smol::unblock(move || {
-                let result = (|| -> Result<(PathBuf, usize)> {
-                    let Reply::MemorySpace { key } = remote.call(Request::MemorySpace)? else {
-                        bail!("missing memory space")
-                    };
-                    anyhow::ensure!(
-                        key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
-                        "invalid memory space"
-                    );
-                    let home = memory.join(key);
-                    fuzukue_v3::replica::sync(&mut remote, &home)?;
-                    let n = fuzukue_v3::memory::ids(&home)?.len();
-                    Ok((home, n))
-                })();
-                (remote, memory, result)
-            })
-            .await;
-            remote = r;
-            if entity
-                .update_in(cx, |s, w, cx| {
-                    let current = match count {
-                        Ok((home, n)) => {
-                            if s.recall.as_ref().is_none_or(|(dir, _)| dir != &home) {
-                                s.comments.bind(&s.config.profile, &home, &s.file, false);
-                                s.recall = Some((
-                                    home.clone(),
-                                    cx.new(|cx| recall::Recall::new(home, w, cx)),
-                                ));
-                                cx.notify();
-                            }
-                            tr!("v3-memory-count", n = n)
-                        }
-                        Err(e) => {
-                            eprintln!("memory sync: {e:#}");
-                            tr!("v3-memory-offline").into()
-                        }
-                    };
-                    if s.memory_status != current {
-                        s.memory_status = current;
-                        cx.notify()
-                    }
-                })
-                .is_err()
-            {
-                break;
-            }
-            smol::Timer::after(Duration::from_secs(10)).await;
-            memory = m;
-        })
-        .detach();
         let materials = cx.new(|_| materials::Materials::new(servers.clone()));
         cx.observe(&materials, |_, _, cx| cx.notify()).detach();
         Self {
             workspace,
-            foreground: true,
+            foreground,
             servers,
             tabs: Default::default(),
             file: config.file.clone(),
@@ -486,7 +444,7 @@ impl Desk {
                 && !(std::env::var_os("FUZUKUE_YUMARK_CANVAS")
                     .is_some_and(|p| PathBuf::from(p).is_file())
                     && std::env::var_os("YUMARK_FONTS").is_some_and(|p| PathBuf::from(p).is_dir())),
-            appearance: appearance::Style::load(&config.profile, w, cx),
+            appearance,
             style_open: false,
             layout: view::Layout::load(&config.profile),
             comments: view::Comments::default(),
@@ -556,6 +514,61 @@ impl Desk {
             retry_preview: None,
             conflicts: vec![],
         }
+    }
+    fn sync_memory(&self, w: &Window, cx: &mut Cx) {
+        let mut remote = self.config.endpoint.connection();
+        let mut memory = self.config.profile.join("peers");
+        cx.spawn_in(w, async move |entity, cx| loop {
+            let (r, m, count) = smol::unblock(move || {
+                let result = (|| -> Result<(PathBuf, usize)> {
+                    let Reply::MemorySpace { key } = remote.call(Request::MemorySpace)? else {
+                        bail!("missing memory space")
+                    };
+                    anyhow::ensure!(
+                        key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "invalid memory space"
+                    );
+                    let home = memory.join(key);
+                    fuzukue_v3::replica::sync(&mut remote, &home)?;
+                    let n = fuzukue_v3::memory::ids(&home)?.len();
+                    Ok((home, n))
+                })();
+                (remote, memory, result)
+            })
+            .await;
+            remote = r;
+            if entity
+                .update_in(cx, |s, w, cx| {
+                    let current = match count {
+                        Ok((home, n)) => {
+                            if s.recall.as_ref().is_none_or(|(dir, _)| dir != &home) {
+                                s.comments.bind(&s.config.profile, &home, &s.file, false);
+                                s.recall = Some((
+                                    home.clone(),
+                                    cx.new(|cx| recall::Recall::new(home, w, cx)),
+                                ));
+                                cx.notify();
+                            }
+                            tr!("v3-memory-count", n = n)
+                        }
+                        Err(e) => {
+                            eprintln!("memory sync: {e:#}");
+                            tr!("v3-memory-offline").into()
+                        }
+                    };
+                    if s.memory_status != current {
+                        s.memory_status = current;
+                        cx.notify()
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+            smol::Timer::after(Duration::from_secs(10)).await;
+            memory = m;
+        })
+        .detach();
     }
     fn can_close(&mut self, cx: &mut Cx) -> bool {
         if self.comments.pending(cx) {

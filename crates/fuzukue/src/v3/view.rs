@@ -264,9 +264,9 @@ impl Desk {
                                 })),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.visit(server, Some(key.clone()), w, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.visit(server, key.clone(), w, cx)),
+                    ),
             );
         }
         let mut pane = v_flex()
@@ -306,7 +306,7 @@ impl Desk {
                         self.new_open,
                         cx,
                         move |s, w, cx| {
-                            if global {
+                            if global && !mixed {
                                 if !w.has_marked_text(cx) {
                                     s.schedule(sync::Operation::CreateThread, cx)
                                 }
@@ -317,19 +317,6 @@ impl Desk {
                         },
                     )),
             )
-            .when(self.servers.items.len() > 1, |pane| {
-                let mut locations = h_flex().px_2().pt_1().flex_wrap().flex_none();
-                for (i, (name, _)) in self.servers.items.iter().enumerate() {
-                    locations = locations.child(btn(
-                        &format!("location-{i}"),
-                        name.clone(),
-                        self.servers.current == i,
-                        cx,
-                        move |s, w, cx| s.visit(i, None, w, cx),
-                    ));
-                }
-                pane.child(locations)
-            })
             .child(
                 h_flex()
                     .h(px(42.))
@@ -367,17 +354,49 @@ impl Desk {
                     )),
             )
             .when(self.new_open, |d| {
-                d.child(
-                    h_flex()
-                        .px_3()
-                        .pb_2()
-                        .child(btn("document", tr!("v3-document"), true, cx, |s, _, cx| {
-                            s.create(false, cx)
-                        }))
-                        .child(btn("slide", tr!("v3-slides"), true, cx, |s, _, cx| {
-                            s.create(true, cx)
-                        })),
-                )
+                let mut menu = v_flex()
+                    .id("new-tabs")
+                    .max_h(px(218.))
+                    .overflow_y_scroll()
+                    .px_3()
+                    .pb_2()
+                    .gap_1();
+                for (i, (name, _)) in self.servers.items.iter().enumerate() {
+                    if mixed {
+                        menu = menu.child(label(name.clone()).truncate());
+                    }
+                    if global {
+                        menu = menu.child(btn(
+                            &format!("thread-{i}"),
+                            tr!("v3-new-chat"),
+                            true,
+                            cx,
+                            move |s, w, cx| s.create_at(i, sync::Operation::CreateThread, w, cx),
+                        ));
+                    } else {
+                        menu = menu.child(
+                            h_flex()
+                                .flex_none()
+                                .flex_wrap()
+                                .gap_1()
+                                .child(btn(
+                                    &format!("document-{i}"),
+                                    tr!("v3-document"),
+                                    true,
+                                    cx,
+                                    move |s, w, cx| s.new_manuscript(i, false, w, cx),
+                                ))
+                                .child(btn(
+                                    &format!("slide-{i}"),
+                                    tr!("v3-slides"),
+                                    true,
+                                    cx,
+                                    move |s, w, cx| s.new_manuscript(i, true, w, cx),
+                                )),
+                        )
+                    }
+                }
+                d.child(menu)
             })
             .child(files);
         if self.apps_open {
@@ -414,9 +433,8 @@ impl Desk {
         if self.layout.invite && self.apps[0].origin.is_none() && !self.apps_open {
             pane = pane.child(self.github_invite(cx));
         }
-        // The panel border, margins and dock padding take 21 px. Reserve
-        // one button each for global chat and the always accessible menu.
-        let seats = ((width - 21.) / 33.) as usize;
+        // Reserve slots for global chat and the app menu.
+        let seats = layout::seats(width);
         let icons = [
             icon!("file-pen-line"),
             icon!("v3-reading"),
@@ -425,28 +443,17 @@ impl Desk {
         ];
         let visible = layout::visible(self.apps.len(), seats.saturating_sub(2), self.active);
         let overflow = visible.len() < self.apps.len();
-        let mut tabs = h_flex()
-            .id("app-dock")
-            .h(px(44.))
-            .bg(rgb(PAPER))
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded_xl()
-            .shadow_sm()
-            .px(px(3.))
-            .justify_between()
-            .flex_none()
-            .child(layout::dock(
-                "dialogue",
-                tr!("v3-dialogue"),
-                icon!("message-square"),
-                is_dialogue(&self.file),
-                cx,
-                |s, w, cx| s.switch(s.last_thread.clone(), 0, w, cx),
-            ));
+        let mut tabs = layout::strip().child(layout::tab(
+            "dialogue",
+            tr!("v3-dialogue"),
+            icon!("message-square"),
+            is_dialogue(&self.file),
+            cx,
+            |s, w, cx| s.switch(s.last_thread.clone(), 0, w, cx),
+        ));
         for i in visible {
             let icon = icons.get(i).cloned();
-            tabs = tabs.child(layout::dock(
+            tabs = tabs.child(layout::tab(
                 &format!("tool-{i}"),
                 &self.apps[i].name,
                 icon,
@@ -460,24 +467,18 @@ impl Desk {
                 s.submit(false, w, cx)
             }))
         })
-        .child(
-            div()
-                .flex_none()
-                .px(px(6.))
-                .py(px(4.))
-                .child(tabs.child(layout::dock(
-                    "apps",
-                    tr!("v3-library"),
-                    if overflow {
-                        icon!("ellipsis")
-                    } else {
-                        icon!("panels-top-left")
-                    },
-                    self.apps_open,
-                    cx,
-                    |s, _, _| s.apps_open = !s.apps_open,
-                ))),
-        )
+        .child(tabs.child(layout::tab(
+            "apps",
+            tr!("v3-library"),
+            if overflow {
+                icon!("ellipsis")
+            } else {
+                icon!("panels-top-left")
+            },
+            self.apps_open,
+            cx,
+            |s, _, _| s.apps_open = !s.apps_open,
+        )))
         .into_any_element()
     }
     fn last_entry(&self, cx: &Cx) -> Option<(&str, usize)> {
@@ -512,22 +513,23 @@ impl Desk {
             s.replace_range_atomically(at..end, "", w, cx);
         });
     }
-    fn create(&mut self, slides: bool, cx: &mut Cx) {
-        if !self.can_close(cx) {
-            return;
-        }
-        self.schedule(
-            sync::Operation::CreateDraft(
+    fn new_manuscript(&mut self, server: usize, slides: bool, w: &mut Window, cx: &mut Cx) {
+        let app = self.apps[self.active].key.clone();
+        let source = if slides {
+            SLIDE
+        } else if app == "research" {
+            include_str!("notebook.yu")
+        } else {
+            NEW
+        };
+        self.create_at(
+            server,
+            sync::Operation::CreateDraft {
                 slides,
-                if slides {
-                    SLIDE
-                } else if self.research() {
-                    include_str!("notebook.yu")
-                } else {
-                    NEW
-                }
-                .into(),
-            ),
+                source: source.into(),
+                app,
+            },
+            w,
             cx,
         )
     }
@@ -597,12 +599,7 @@ impl Desk {
         }
     }
     fn inbox(&self, width: f32, cx: &mut Cx) -> AnyElement {
-        let mut tabs = h_flex()
-            .id("panes")
-            .h(px(BAR))
-            .px(px(12.))
-            .gap(px(4.))
-            .flex_none();
+        let mut tabs = layout::strip();
         let mut panels = Vec::new();
         let mut content = None;
         let mut section = "TODO";
@@ -669,7 +666,7 @@ impl Desk {
         if self.inbox == "materials" {
             content = Some(self.materials.clone().into_any_element())
         }
-        let seats = ((width - 21.) / 37.) as usize;
+        let seats = layout::seats(width);
         let overflow = panels.len() > seats;
         let active = panels.iter().position(|p| p.0 == self.inbox).unwrap_or(0);
         let mut more = v_flex()
@@ -687,7 +684,7 @@ impl Desk {
             if self.inbox == name {
                 section = title;
             }
-            tabs = tabs.child(symbol(
+            tabs = tabs.child(layout::tab(
                 &format!("inbox-{name}"),
                 title,
                 pic.clone(),
@@ -700,7 +697,7 @@ impl Desk {
             ));
         }
         if overflow {
-            tabs = tabs.child(symbol(
+            tabs = tabs.child(layout::tab(
                 "inbox-more",
                 tr!("v3-more-panels"),
                 icon!("ellipsis"),
@@ -968,8 +965,9 @@ impl Desk {
                         ),
                 )
             })
-            .child(line())
-            .when(overflow && self.more_panels, |d| d.child(more))
+            .when(overflow && self.more_panels, |d| {
+                d.child(line()).child(more)
+            })
             .child(tabs)
             .into_any_element()
     }
@@ -1249,14 +1247,14 @@ impl Desk {
                             tr!("v3-new-document"),
                             true,
                             cx,
-                            |s, _, cx| s.create(false, cx),
+                            |s, w, cx| s.new_manuscript(s.servers.current, false, w, cx),
                         ))
                         .child(btn(
                             "blank-slide",
                             tr!("v3-new-slides"),
                             true,
                             cx,
-                            |s, _, cx| s.create(true, cx),
+                            |s, w, cx| s.new_manuscript(s.servers.current, true, w, cx),
                         ))
                         .child(btn(
                             "open-file",

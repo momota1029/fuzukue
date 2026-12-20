@@ -216,7 +216,7 @@ def exercise(api, directory):
     key("Control_L", "z")
     wait(lambda: current()["source"] == before, "undo paper typing")
     time.sleep(0.7)
-    click(1156, 842)
+    click(1145, 842)
     shot("notes")
     click(1160, 158)
     paste("図の位置と本文の折り返しを確認する。")
@@ -292,7 +292,7 @@ def exercise(api, directory):
         "app installation",
     )
     time.sleep(1.4)
-    click(1156, 840)
+    click(1145, 840)
     shot("approved")
 
     # Separate cross-device conversation without any manuscript context.
@@ -543,7 +543,7 @@ def exercise_versions(api, address, directory, previous):
     select_source(original)
     paste(initial)
     wait(lambda: state()["source"] == initial, "current client saved")
-    click(1156, 842)
+    click(1145, 842)
     time.sleep(0.6)
     click(1160, 158)
     note = "図の根拠\n補題の位置"
@@ -572,7 +572,7 @@ def exercise_versions(api, address, directory, previous):
         select_source(initial)
         paste(revised)
         wait(lambda: state()["source"] == revised, "previous client saved")
-        click(1156, 842)
+        click(1145, 842)
         time.sleep(0.7)
         click(1100, 371)
         wait(lambda: state()["app"] == [note, "1"], "previous app preserved note")
@@ -698,17 +698,16 @@ def exercise_tabs(api, directory):
     click(129, 842)
     time.sleep(1.2)
     shot("book")
-    click(1253, 841)
+    click(1245, 841)
     time.sleep(0.7)
-    click(1132, 239)
-    paste("常体。記号は序章とそろえる。")
-    time.sleep(0.85)
-    click(1130, 364)
-    paste("一次関数は既習。符号が変わる所は式を一段展開する。")
-
     def notes():
         return api("sync", "snapshot", file=named.name, app_id="book")["app"]
 
+    click(1132, 239)
+    paste("常体。記号は序章とそろえる。")
+    wait(lambda: len(notes()) == 11 and notes()[9].startswith("常体"), "book style")
+    click(1130, 364)
+    paste("一次関数は既習。符号が変わる所は式を一段展開する。")
     wait(
         lambda: len(notes()) == 11 and notes()[10].startswith("一次関数"), "book level"
     )
@@ -752,13 +751,10 @@ def exercise_tabs(api, directory):
     )
 
 
-def exercise_dock(primary, second, source, target):
+def exercise_bottom_tabs(primary, second, source, target):
     initial = source.read_bytes(), target.read_bytes()
     time.sleep(4)
     shot("windows")
-    click(114, 108)
-    time.sleep(3)
-    shot("wsl")
     for start, end in [(222, 164), (1050, 1170)]:
         move(start, 440)
         mouse(True)
@@ -766,29 +762,55 @@ def exercise_dock(primary, second, source, target):
         mouse(False)
     move(458, 355)
     shot("compact")
-    click(153, 840)
+    click(127, 840)
     shot("overflow")
-    click(55, 690)  # Book, hidden in the compact dock
+    click(55, 690)  # Book, hidden in the compact tab strip
     time.sleep(1)
-    shot("book-dock")
+    shot("book-tabs")
     with helpers["client"](second) as wsl:
-        click(550, 460)
+        click(148, 64)
+        shot("locations")
+        click(44, 217)  # Document under WSL, even if that server has no open tabs.
         wait(lambda: len(wsl("list", "files")["drafts"]) == 1, "draft on WSL")
         assert not primary("list", "files")["drafts"]
         time.sleep(2)
         shot("book-draft")
-        click(1315, 841)
+        click(1300, 841)
         shot("more-panels")
         click(1191, 770)  # Writing style, beyond the visible Inbox slots
         shot("selected-panel")
         # Both locations share the same native window.
-        def desks():
-            return sp.check_output(["xwininfo", "-tree", "-root"]).count(b"fuzukue  /  ")
-        assert desks() == 1
-        click(47, 108)
-        time.sleep(0.7)
-        assert desks() == 1
-    print("v3 dock: paired launcher, one window, draft location and compact menus passed")
+        def on(server):
+            tree = sp.check_output(["xwininfo", "-tree", "-root"])
+            assert tree.count(b"fuzukue  /  ") == 1
+            return b"fuzukue  /  " + server.encode() in tree
+
+        assert on("WSL")
+        click(47, 194)
+        wait(lambda: on("Windows"), "back to the Windows manuscript")
+        click(26, 842)
+        time.sleep(1)
+        previous = primary("list", "files")["threads"]
+        count = len(wsl("list", "files")["threads"])
+        click(148, 64)
+        shot("thread-locations")
+        click(61, 220)
+        wait(lambda: len(wsl("list", "files")["threads"]) == count + 1, "thread on WSL")
+        assert primary("list", "files")["threads"] == previous
+        assert on("WSL")
+        shot("thread-created")
+        click(58, 842)
+        time.sleep(1)
+        click(148, 64)
+        click(96, 165)
+        wait(lambda: len(primary("list", "files")["drafts"]) == 1, "slides on Windows")
+        draft = primary("list", "files")["drafts"][0]
+        assert "write_presentation" in primary("sync", "snapshot", file=draft)["source"]
+        assert len(wsl("list", "files")["drafts"]) == 1
+        assert on("Windows")
+        time.sleep(1)
+        shot("slide-created")
+    print("v3 bottom tabs: one window, compact menus and new document, thread and slides on chosen servers passed")
     assert (source.read_bytes(), target.read_bytes()) == initial
 
 
@@ -811,17 +833,18 @@ def exercise_mixed(source, other):
     time.sleep(4)
     original, peer = source.read_text(), other.read_text()
     assert original != peer and source.name == other.name
-    click(103, 108)
+    shot("startup")
+    click(75, 238)  # Listed automatically before any visit to WSL.
     wait(lambda: on("WSL"), "WSL in the same window")
     time.sleep(3.5)
     shot("same-name")
     key("Control_L", "l")
     paste("WSL の未送信メモ")
-    click(76, 228)
+    click(76, 194)
     wait(lambda: on("Windows"), "select Windows tab")
     key("Control_L", "l")
     paste("Windows の未送信メモ")
-    click(75, 272)
+    click(75, 238)
     wait(lambda: on("WSL"), "return to WSL")
     shot("unsent")
     key("Control_L", "l")
@@ -833,7 +856,7 @@ def exercise_mixed(source, other):
     updated = peer.replace("WSL サーバーの原稿", "WSL の編集")
     assert updated != peer
     sp.run(["xsel", "-ib"], input=updated.encode(), check=True)
-    move(80, 228)
+    move(80, 194)
     key("Control_L", "v", delay=0.02)
     mouse(True)
     mouse(False)
@@ -843,14 +866,14 @@ def exercise_mixed(source, other):
     key("Control_L", "l")
     assert selected_text() == "Windows の未送信メモ"
     key("Escape", delay=0.55)
-    click(80, 272)
+    click(80, 238)
     wait(lambda: on("WSL"), "return to peer editor")
     click(430, 265)
     key("Control_L", "z")
     wait(lambda: other.read_text() == peer, "undo on original server")
-    click(80, 228)
+    click(80, 194)
     wait(lambda: on("Windows"), "select same name")
-    click(197, 272)  # Close the other desk's current tab.
+    click(197, 238)  # Close the other desk's current tab.
     shot("peer-closed")
     assert on("Windows")
     key("Control_L", "Shift_L", "t", delay=1.5)
@@ -867,7 +890,7 @@ def exercise_mixed(source, other):
     key("Control_L", "m")
     paste("WSL のコメントを書きかけ")
     shot("editing-comment")
-    click(80, 228)
+    click(80, 194)
     wait(lambda: on("Windows"), "switch away from unfinished comment")
     click(1336, 20)
     wait(lambda: on("WSL"), "focused blocked tab")
@@ -883,7 +906,7 @@ def exercise_mixed(source, other):
     time.sleep(1.2)
     click(415, 796)
     paste("WSL の独立した対話")
-    click(70, 184)
+    click(70, 150)
     wait(lambda: on("Windows"), "primary dialogue")
     time.sleep(0.8)
     click(415, 796)
@@ -1241,7 +1264,7 @@ with tempfile.TemporaryDirectory() as tmp:
             elif mixed:
                 exercise_mixed(root / PAPER, other / PAPER)
             elif dock:
-                exercise_dock(api, second, root / PAPER, target)
+                exercise_bottom_tabs(api, second, root / PAPER, target)
             elif second:
                 exercise_servers(addr, second, root / PAPER, target)
             elif previous := os.environ.get("V3_SHOT_PREVIOUS"):
