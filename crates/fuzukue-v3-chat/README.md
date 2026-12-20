@@ -59,8 +59,12 @@ v3 サーバーでは［使用モデル］で保存した設定を `--home` の 
 - 基本の対話の対象は `app.yu` の見本。通常のアプリでは `app.yu`、`manuscript.yu`、`skill`、`notes`、選択した `material/…` が対象。ツールはスナップショット内のキーを使い、変更の適用や追加のパス探索は行わない。
 - [複数の公開フォルダ](../../docs/experiments/fuzukue-v3.md#サーバーにフォルダを追加する)があるときも、サーバーが投稿先の原稿を選び、同じ `manuscript.yu` という名前で渡す。モデルは公開フォルダのファイル一覧を取得できない。
 
-`--ephemeral --ignore-user-config --ignore-rules --no-subagents --sandbox read-only` が使え、
-標準出力に最終回答の JSON を返す CLI を用いる。ユーザーの追加設定は読み込まず、
+`--ephemeral --ignore-user-config --ignore-rules --sandbox read-only` が使え、
+標準出力に最終回答の JSON を返す CLI を用いる。最初の依頼の前に、依頼内容を渡さず
+`codex exec --help` で起動オプションを調べ、サーバー内で結果を共有する。
+`features.multi_agent` と `features.multi_agent_v2` をともに無効にし、
+対応する版では `--no-subagents` も指定する。CLI 更新後はサーバーを再起動する。
+引数エラーで依頼を再送することはない。ユーザーの追加設定は読み込まず、
 指定されたモデル ID は `--model` に渡し、認証は CLI に任せる。実行に必要なホーム、認証、TLS、プロキシ等の
 環境変数だけを引き継ぎ、シェルと追加エージェントは無効にする。Web 検索は通常無効。
 読解で先頭行に明示した `/supplement` の検索だけ、公開論文の題名または DOI を別の CLI に渡す。

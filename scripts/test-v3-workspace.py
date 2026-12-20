@@ -361,6 +361,7 @@ def main():
         fake = temp / "fake-codex"
         fake.write_text(
             "#!/usr/bin/env python3\nimport json, runpy, sys\n"
+            "if sys.argv[1:] == ['exec', '--help']: print('--no-subagents'); sys.exit()\n"
             f"invoke = runpy.run_path({str(Path(__file__).resolve())!r})['fake_codex']\n"
             f"print(json.dumps(invoke({str(binary)!r}, sys.argv[1:], sys.stdin.read(), {apps_from!r}, {args.allow_legacy_notes})))\n",
             encoding="utf-8",

@@ -8,18 +8,28 @@ import time
 from pathlib import Path
 
 args = sys.argv[1:]
+record = Path(__file__).parent
+legacy = (record / "legacy").exists()
+if args == ["exec", "--help"]:
+    assert not sys.stdin.read() and not list(Path.cwd().iterdir())
+    (record / "probe").touch(exist_ok=False)
+    print("  --sandbox <MODE>")
+    print("  --subagents     See --no-subagents" if legacy else "  --no-subagents")
+    sys.exit(0)
 assert args[0] == "exec" and args[-1] == "-"
+assert ("--no-subagents" in args) == (not legacy)
 assert args[args.index("--sandbox") + 1] == "read-only"
 assert {
     "--ignore-user-config",
     "--ephemeral",
-    "--no-subagents",
+    "--ignore-rules",
+    "features.multi_agent=false",
+    "features.multi_agent_v2=false",
     "features.shell_tool=false",
 } <= set(args)
 schema = Path(args[args.index("--output-schema") + 1])
 assert schema.parent == Path.cwd()
 assert list(Path.cwd().iterdir()) == [schema]
-record = Path(__file__).parent
 prompt = sys.stdin.read()
 data = json.loads(prompt.splitlines()[-1])
 if data["stage"]["phase"] == "supplement":
@@ -31,6 +41,11 @@ if data["stage"]["phase"] == "supplement":
     sys.exit(0)
 assert 'web_search="disabled"' in args
 msg = data["input"]["message"]
+if msg == "usage error":
+    with (record / "requests").open("a") as log:
+        print("one", file=log)
+    print("private failure", file=sys.stderr)
+    sys.exit(2)
 if msg == "research summary":
     assert "working research notebook" in prompt
     assert "note" in json.loads(schema.read_text())["required"]

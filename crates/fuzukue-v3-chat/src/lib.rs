@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
-    sync::{mpsc, Semaphore},
+    sync::{mpsc, OnceCell, Semaphore},
     task::JoinSet,
     time::timeout,
 };
@@ -32,6 +32,7 @@ pub struct Config {
     memory: Arc<str>,
     models: Arc<models::Models>,
     executable: Option<PathBuf>,
+    supports_no_subagents: Arc<OnceCell<bool>>,
     slots: Arc<Semaphore>,
     process_limit: Duration,
 }
@@ -80,6 +81,7 @@ impl Config {
             memory: Arc::from(""),
             models: Default::default(),
             executable: None,
+            supports_no_subagents: Arc::default(),
             slots: Arc::new(Semaphore::new(WORKERS)),
             process_limit: Duration::from_secs(75),
         }

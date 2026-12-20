@@ -161,6 +161,7 @@ def fixture(folder):
     fake = folder / "fake-codex"
     fake.write_text(
         "#!/usr/bin/env python3\nimport json, runpy, sys\n"
+        "if sys.argv[1:] == ['exec', '--help']: print('--sandbox <MODE>'); sys.exit()\n"
         f"tools = runpy.run_path({str(Path(__file__).resolve())!r})\n"
         "if sys.argv[1]=='app-server': tools['catalog'](sys.stdin);sys.exit()\n"
         "mock = tools['mock']\n"

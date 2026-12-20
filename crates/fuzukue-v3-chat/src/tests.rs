@@ -100,6 +100,35 @@ mod cli {
     }
 
     #[tokio::test]
+    async fn legacy_cli_uses_feature_overrides_and_probes_once_across_turns() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        fs::write(dir.path().join("legacy"), "").unwrap();
+        for _ in 0..2 {
+            let out = run(config.clone(), input("direct"), discard_events())
+                .await
+                .unwrap();
+            assert_eq!(out.reply, "Earlier answer");
+        }
+        assert!(dir.path().join("probe").is_file());
+    }
+
+    #[tokio::test]
+    async fn usage_error_is_private_and_never_replays_the_request() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        let error = run(config, input("usage error"), discard_events())
+            .await
+            .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("codex exec --help") && !text.contains("private"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("requests")).unwrap(),
+            "one\n"
+        );
+    }
+
+    #[tokio::test]
     async fn concurrent_workers_have_unique_processes_and_temporary_directories() {
         let _guard = MOCK.lock().await;
         let (dir, config) = mock();

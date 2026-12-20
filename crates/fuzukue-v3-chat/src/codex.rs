@@ -70,6 +70,29 @@ impl Stage<'_> {
     }
 }
 
+// Probe once per server, before writing the schema or preparing any workspace
+// data. Never retry an actual turn to negotiate command-line options.
+async fn supports_no_subagents(config: &Config, path: &Path, work: &Path) -> Result<bool> {
+    let supported = config
+        .supports_no_subagents
+        .get_or_try_init(|| async {
+            let mut help = Command::new(path);
+            help.env_clear().current_dir(work).args(["exec", "--help"]);
+            configure_cli(&mut help, work);
+            let output = timeout(config.process_limit, exchange(&mut help, &[]))
+                .await
+                .context("Codex CLI help timed out")?
+                .context("Could not check codex exec options")?;
+            Ok::<_, anyhow::Error>(
+                String::from_utf8_lossy(&output)
+                    .lines()
+                    .any(|line| line.split_ascii_whitespace().next() == Some("--no-subagents")),
+            )
+        })
+        .await?;
+    Ok(*supported)
+}
+
 pub(super) async fn invoke<T: DeserializeOwned>(
     config: &Config,
     path: &Path,
@@ -88,6 +111,7 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     );
     let _slot = config.slots.acquire().await?;
     let dir = tempfile::Builder::new().prefix("v3-chat-").tempdir()?;
+    let no_subagents = supports_no_subagents(config, path, dir.path()).await?;
     let schema = dir.path().join("response.json");
     let mut response = stage.schema();
     if config.journal && matches!(stage, Stage::Plan | Stage::Synthesize { .. }) {
@@ -145,12 +169,14 @@ pub(super) async fn invoke<T: DeserializeOwned>(
             "--skip-git-repo-check",
             "--sandbox",
             "read-only",
-            "--no-subagents",
             "--color",
             "never",
             "--output-schema",
         ])
         .arg(schema);
+    if no_subagents {
+        command.arg("--no-subagents");
+    }
     if !config.models.default.is_empty() {
         command.arg("--model").arg(&config.models.default);
     }
@@ -312,6 +338,10 @@ async fn exchange(command: &mut Command, prompt: &[u8]) -> Result<Vec<u8>> {
     {
         group.0 = None;
     }
+    ensure!(
+        status.code() != Some(2),
+        "Codex exited unsuccessfully ({status}). Check the server's Codex CLI options and version with codex exec --help."
+    );
     ensure!(status.success(), "Codex exited unsuccessfully ({status}). Check codex login status, network access and the selected model on the server.");
     Ok(bytes)
 }
