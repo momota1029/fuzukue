@@ -1,4 +1,5 @@
 use super::*;
+mod chat_files;
 mod comments;
 mod github;
 mod insert;
@@ -27,13 +28,17 @@ macro_rules! icon {
     ($name:literal) => {
         Icon::default()
             .data(include_bytes!(concat!(
-                "../../assets/icons/",
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/icons/",
                 $name,
                 ".svg"
             )))
             .with_size(px(16.))
     };
 }
+mod tree;
+pub(crate) use tree::Tree;
+
 fn label(t: impl Into<String>) -> Div {
     div()
         .text_size(px(12.))
@@ -506,6 +511,18 @@ impl Desk {
                         ));
                     }
                 }
+                if let Some(owner) = desk
+                    .upgrade()
+                    .filter(|d| roots::available(&d.read(cx).servers))
+                {
+                    menu = menu.item(
+                        PopupMenuItem::new(tr!("v3-manage-roots").to_owned())
+                            .icon(icon!("folder"))
+                            .on_click(move |_, w, cx| {
+                                roots::open(owner.read(cx).servers.clone(), None, w, cx)
+                            }),
+                    );
+                }
                 menu
             })
             .into_any_element()
@@ -656,11 +673,24 @@ impl Desk {
                 }
             }
         }
+        if !self.file.is_empty() {
+            panels.push(("@files", tr!("v3-attachments"), icon!("file-text")));
+            if self.inbox == "@files" {
+                section = tr!("v3-attachments");
+                content = Some(self.chat_files(cx));
+            }
+        }
         if !self.file.is_empty() && !is_dialogue(&self.file) {
             panels.push(("@comments", tr!("v3-comments"), icon!("message-square")));
             if self.inbox == "@comments" {
                 section = tr!("v3-comments");
                 content = Some(self.comment_panel(cx));
+            }
+        }
+        if tree::directory(&self.file).is_some() {
+            panels.push(("@tree", tr!("v3-tree"), icon!("folder-git")));
+            if self.inbox == "@tree" {
+                content = Some(self.file_tree(cx));
             }
         }
         if self.inbox == "materials" {
@@ -690,10 +720,7 @@ impl Desk {
                 pic.clone(),
                 self.inbox == name,
                 cx,
-                move |s, _, _| {
-                    s.inbox = name.clone();
-                    s.more_panels = false;
-                },
+                move |s, _, cx| s.select_panel(&name, cx),
             ));
         }
         if overflow {
@@ -713,10 +740,7 @@ impl Desk {
                         *title,
                         self.inbox == name,
                         cx,
-                        move |s, _, _| {
-                            s.inbox = name.clone();
-                            s.more_panels = false;
-                        },
+                        move |s, _, cx| s.select_panel(&name, cx),
                     ));
                 }
             }
@@ -1373,9 +1397,6 @@ impl Desk {
         }
         w.blur(cx);
         self.chatting = false;
-        if is_dialogue(&self.file) {
-            self.select_app(self.last_app, w, cx)
-        }
         cx.notify()
     }
     fn language_bar(&self, cx: &Cx) -> Option<AnyElement> {
@@ -1546,7 +1567,7 @@ impl Desk {
             .child(div().flex_1())
             .when(dialogue, |d| {
                 d.child(label(if self.demo { tr!("v3-demo") } else { "Codex" }))
-                    .when(!is_dialogue(&self.file) || !self.files.is_empty(), |d| {
+                    .when(!is_dialogue(&self.file), |d| {
                         d.child(btn(
                             "exit-chat",
                             tr!("v3-back-manuscript"),
@@ -1632,58 +1653,43 @@ impl Desk {
             .into_any_element()
     }
     fn composer(&self, cx: &mut Cx) -> AnyElement {
-        let mut d = v_flex()
-            .id("composer")
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .occlude()
-            .bg(rgb(PAPER))
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .px_4();
+        use gpui_kit::{
+            base::Disableable as _,
+            component::{button::ButtonVariants as _, IconName},
+        };
+        let mut d = v_flex().id("composer").w_full().flex_none().bg(rgb(PAPER));
         if self.dialogue() {
             let count = self.materials.read(cx).count();
+            let files = self.uploads.pending(&self.file);
+            let loading = self.uploads.loading(&self.file);
+            let busy = self.chat.last().is_some_and(|t| t.phase.active())
+                || self.pending.is_some()
+                || self.sending;
+            let enabled = !busy
+                && !loading
+                && self.online
+                && (!files.is_empty()
+                    || !self.prompt.read(cx).text().to_string().trim().is_empty());
             d = d
-                .h(px(110.))
-                .overflow_hidden()
-                .pt_2()
+                .max_w(px(conversation::WIDTH))
+                .mx_auto()
+                .px(px(20.))
+                .pb_2()
+                .gap_1()
+                .when(loading, |d| d.child(label(tr!("v3-loading-attachments"))))
+                .when(!files.is_empty(), |d| {
+                    d.child(self.attachment_chips(cx))
+                        .child(label(tr!("v3-keep-files")).whitespace_normal())
+                })
                 .child(
                     h_flex()
-                        .h(px(72.))
-                        .flex_none()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(LINE))
-                                .overflow_hidden()
-                                .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
-                                    if event.keystroke.key == "enter"
-                                        && (event.keystroke.modifiers.control
-                                            || event.keystroke.modifiers.platform)
-                                    {
-                                        s.ask(w, cx)
-                                    }
-                                }))
-                                .child(sizes::touch_textarea(&self.prompt, tr!("v3-compose"))),
-                        )
-                        .child(btn("send", tr!("v3-send"), true, cx, |s, w, cx| {
-                            s.ask(w, cx)
-                        })),
-                )
-                .child(
-                    h_flex()
-                        .h(px(26.))
-                        .gap_2()
+                        .id("chat-options")
+                        .h(px(30.))
+                        .gap_1()
+                        .overflow_x_scroll()
                         .when(!is_dialogue(&self.file), |d| {
                             d.child(btn(
-                                "attach",
+                                "material-picker",
                                 tr!("v3-add-material"),
                                 false,
                                 cx,
@@ -1722,9 +1728,76 @@ impl Desk {
                             ))
                         })
                         .child(div().flex_1())
-                        .child(label("Ctrl + Enter")),
+                        .child(
+                            label(tr!(
+                                "v3-chat-key",
+                                key = if cfg!(target_os = "macos") {
+                                    "⌘ Enter"
+                                } else {
+                                    "Ctrl + Enter"
+                                }
+                            ))
+                            .flex_none(),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .id("chat-input-box")
+                        .w_full()
+                        .items_end()
+                        .gap(sizes::TARGET_GAP)
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .p(sizes::TARGET_GAP)
+                        .child(
+                            sizes::touch_button("attach")
+                                .icon(IconName::Plus)
+                                .outline()
+                                .tooltip(tr!("v3-attach"))
+                                .accessibility_label(tr!("v3-attach"))
+                                .disabled(loading || files.len() >= fuzukue_v3::UPLOAD_COUNT)
+                                .on_click(cx.listener(|s, _, w, cx| s.pick_attachment(w, cx))),
+                        )
+                        .child(
+                            v_flex()
+                                .min_h(sizes::CONTROL_HEIGHT)
+                                .justify_center()
+                                .flex_1()
+                                .min_w_0()
+                                .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                                    if event.keystroke.key == "enter"
+                                        && !event.keystroke.modifiers.shift
+                                        && (event.keystroke.modifiers.control
+                                            || event.keystroke.modifiers.platform)
+                                    {
+                                        s.ask(w, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
+                                .child(
+                                    sizes::touch_textarea(&self.prompt, tr!("v3-compose"))
+                                        .on_paste({
+                                            let desk = cx.weak_entity();
+                                            move |item, _, cx| {
+                                                desk.update(cx, |s, cx| s.paste_files(item, cx))
+                                                    .unwrap_or(false)
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            sizes::touch_button("send")
+                                .icon(IconName::ArrowUp)
+                                .primary()
+                                .disabled(!enabled)
+                                .tooltip(tr!("v3-send"))
+                                .accessibility_label(tr!("v3-send"))
+                                .on_click(cx.listener(|s, _, w, cx| s.ask(w, cx))),
+                        ),
                 );
         } else {
+            d = d.border_t_1().border_color(rgb(LINE)).px_4();
             d = d
                 .cursor_pointer()
                 .on_click(cx.listener(|s, _, w, cx| {
@@ -1921,7 +1994,7 @@ impl Render for Desk {
                     h_flex()
                         .gap_2()
                         .child(icon!("server"))
-                        .child(label(self.config.addr.to_string()))
+                        .child(label(self.config.addr.to_string()).min_w_0().truncate())
                         .child(btn(
                             "memory-settings",
                             tr!("v3-memory"),
@@ -1960,6 +2033,15 @@ impl Render for Desk {
                                 }
                             },
                         ))
+                        .when(roots::available(&self.servers), |row| {
+                            row.child(btn(
+                                "root-settings",
+                                tr!("v3-manage-roots"),
+                                false,
+                                cx,
+                                |s, w, cx| roots::open(s.servers.clone(), None, w, cx),
+                            ))
+                        })
                         .child(btn("github", "GitHub", self.github.open, cx, |s, w, cx| {
                             s.open_github(w, cx)
                         }))
@@ -2050,12 +2132,11 @@ impl Render for Desk {
                     .child(content),
             )
             .when(!self.special() && !self.file.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .h(px(if self.dialogue() { 110. } else { BAR }))
-                        .flex_none(),
-                )
+                d.when(self.dialogue(), |d| {
+                    d.on_drop(cx.listener(|s, paths: &gpui_kit::ExternalPaths, _, cx| {
+                        s.drop_files(paths.paths(), cx)
+                    }))
+                })
                 .child(self.composer(cx))
             });
         let (left, right) = self.layout.widths(w);

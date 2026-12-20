@@ -189,6 +189,111 @@ def check_document(a, b, directory, prefix, marker):
     return file, state
 
 
+def check_copy(addr, call, work):
+    target = work / "lab" / "report"
+    source = "...\n\n本文"
+    upload = {"name": "main.yu", "data": encoded(b"example")}
+
+    def begin():
+        call("start_folder", "accepted", path="研究室/report", source=source, count=1)
+
+    # A partial copy is not visible, and another client cannot commit it.
+    begin()
+    with client(addr) as other:
+        other("finish_folder", "error")
+    call("finish_folder", "error")
+    assert not target.exists()
+    begin()
+    call("add_to_folder", "error", upload={**upload, "name": "../outside"})
+    assert not target.exists()
+    begin()
+    call("add_to_folder", "accepted", upload=upload)
+    assert not target.exists()
+    target.mkdir()
+    call("finish_folder", "error")
+    assert not list(target.iterdir())
+    target.rmdir()
+    begin()
+    call("add_to_folder", "accepted", upload=upload)
+    call("finish_folder", "saved")
+    assert (target / "main.yu").read_text() == source
+    assert (target / "inbox" / "main.yu").read_bytes() == b"example"
+    assert {p.name for p in target.iterdir()} == {"main.yu", "inbox"}
+    call("start_folder", "error", path="研究室/report", source="new", count=0)
+    assert (target / "main.yu").read_text() == source
+    assert not list(target.parent.glob(".fuzukue-*"))
+
+
+def check_desktop(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        docs, home = work / "docs", work / "home"
+        docs.mkdir()
+        project = work / "lab"
+        project.mkdir()
+        (project / "Proof.lean").write_text("#check Nat")
+        (project / "paper.yu").write_text("old")
+        keys = {}
+
+        def browse(key):
+            return dict(key=key, action={"kind": "browse", "path": "~/lab"})
+
+        def launch_desktop():
+            return V3["server"](binary, docs, home, desktop=keys)
+
+        with launch_desktop() as addr, client(addr) as call:
+            key = next(iter(keys.values()))
+            call("desktop_folders", "error", **browse("invalid"))
+            folder = call("desktop_folders", "desktop_folders", **browse(key))
+            assert folder["folder"] == str(project.resolve())
+            action = {"kind": "add", "name": "研究室", "path": folder["folder"]}
+            call(
+                "desktop_folders",
+                "error",
+                key=key,
+                action={**action, "path": str(docs)},
+            )
+            call("desktop_folders", "desktop_folders", key=key, action=action)
+            assert call("roots", "roots")["roots"] == ["原稿", "研究室"]
+            check_copy(addr, call, work)
+            assert call("read_material", "material", path="研究室/Proof.lean")[
+                "bytes"
+            ] == encoded(b"#check Nat")
+            assert call("sync", "snapshot", file="研究室/paper.yu")["source"] == "old"
+            call(
+                "desktop_folders",
+                "error",
+                key=key,
+                action={"kind": "remove", "name": "原稿"},
+            )
+
+        # No startup key on an ordinary server, not even with the same home.
+        with V3["server"](binary, docs, home) as addr, client(addr) as call:
+            assert call("roots", "roots")["roots"] == ["原稿"]
+            call("desktop_folders", "error", **browse(key))
+
+        with launch_desktop() as addr, client(addr) as call:
+            assert call("roots", "roots")["roots"] == ["原稿", "研究室"]
+            call("desktop_folders", "error", **browse(key))
+            new = keys["%s:%s" % addr]
+            call(
+                "desktop_folders",
+                "desktop_folders",
+                key=new,
+                action={"kind": "remove", "name": "研究室"},
+            )
+            call("read_material", "error", path="研究室/Proof.lean")
+            call(
+                "desktop_folders",
+                "error",
+                key=new,
+                action={**action, "path": str(work)},
+            )
+            assert (project / "paper.yu").read_text() == "old"
+        with launch_desktop() as addr, client(addr) as call:
+            assert call("roots", "roots")["roots"] == ["原稿"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
@@ -196,6 +301,7 @@ def main():
     for variable in ("FUZUKUE_YUMARK_CANVAS", "YUMARK_FONTS"):
         if not os.environ.get(variable):
             parser.error(f"set {variable}")
+    check_desktop(binary)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         for name in FOLDERS.values():

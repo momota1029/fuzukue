@@ -1,6 +1,7 @@
 //! Named document roots with independent conversations and layout sessions.
 mod chat;
 mod folders;
+mod inbox;
 mod local_codex;
 mod store;
 use anyhow::{bail, ensure, Context, Result};
@@ -17,7 +18,7 @@ use tokio::{runtime::Handle, sync::Semaphore};
 
 #[derive(Clone)]
 struct Server {
-    folders: folders::Folders,
+    desktop: Option<String>,
     store: Arc<Mutex<Store>>,
     home: PathBuf,
     space: String,
@@ -27,6 +28,9 @@ struct Server {
     jobs: Arc<Semaphore>,
 }
 impl Server {
+    fn folders(&self) -> folders::Folders {
+        self.store.lock().unwrap().folders.clone()
+    }
     fn process(&self, composer: &mut Composer, r: Request) -> Result<Reply> {
         match r {
             Request::ModelCatalog => {
@@ -43,12 +47,22 @@ impl Server {
                     .collect();
                 Ok(Reply::ModelCatalog { options })
             }
+            Request::DesktopFolders { key, action } => {
+                ensure!(
+                    self.desktop.as_ref() == Some(&key),
+                    "フォルダの管理は起動した端末に限られます"
+                );
+                if let fuzukue_v3::FolderAction::Browse { path } = action {
+                    return self.folders().desktop_browse(&path);
+                }
+                self.store.lock().unwrap().folders.change(action)
+            }
             Request::Roots => Ok(Reply::Roots {
-                roots: self.folders.names(),
+                roots: self.folders().names(),
             }),
-            Request::Browse { path } => self.folders.browse(&path),
-            Request::ReadMaterial { path } => self.folders.material(&path),
-            Request::CheckDestination { path } => self.folders.check(&path),
+            Request::Browse { path } => self.folders().browse(&path),
+            Request::ReadMaterial { path } => self.folders().material(&path),
+            Request::CheckDestination { path } => self.folders().check(&path),
             Request::MemorySpace => Ok(Reply::MemorySpace {
                 key: self.space.clone(),
             }),
@@ -62,13 +76,21 @@ impl Server {
                 fuzukue_v3::memory::import(&self.home, &records)?;
                 Ok(Reply::Accepted)
             }
+            Request::ReadInbox { file, name } => {
+                let mut store = self.store.lock().unwrap();
+                store.check_target(&file)?;
+                let doc = store.doc(&file)?;
+                drop(store);
+                inbox::read(&self.home, &doc, &name)
+            }
             Request::Ask {
+                attachments,
                 file,
                 app,
                 scope,
                 message,
                 id,
-            } => self.ask(file, app, message, id, scope),
+            } => self.ask(file, app, message, id, scope, attachments),
             Request::Export {
                 file,
                 base,
@@ -121,9 +143,7 @@ impl Server {
                         s.set_models(&base, models, false)
                     }
                     Request::SetModels { base, models } => s.set_models(&base, models, true),
-                    Request::WriteFile { path, base, bytes } => {
-                        self.folders.write(&path, base, bytes)
-                    }
+                    Request::WriteFile { path, base, bytes } => s.folders.write(&path, base, bytes),
                     Request::List => Ok(Reply::Files {
                         journal: true,
                         files: s.files()?,
@@ -171,13 +191,39 @@ impl Server {
     }
     fn serve(&self, mut pipe: wire::Pipe) -> Result<()> {
         let mut layout = Composer::default();
+        let mut copy: Option<folders::FolderCopy> = None;
         loop {
             let r = wire::read(&mut pipe)?;
-            let reply = self
-                .process(&mut layout, r)
-                .unwrap_or_else(|e| Reply::Error {
+            let reply = (|| -> Result<Reply> {
+                match r {
+                    Request::StartFolder {
+                        path,
+                        source,
+                        count,
+                    } => {
+                        ensure!(copy.is_none(), "保存処理が進行中です");
+                        copy = Some(self.folders().start_copy(path, source, count)?);
+                        Ok(Reply::Accepted)
+                    }
+                    Request::AddToFolder { upload } => {
+                        copy.as_mut()
+                            .context("保存先を選択してください")?
+                            .add(upload)?;
+                        Ok(Reply::Accepted)
+                    }
+                    Request::FinishFolder => {
+                        let pending = copy.take().context("保存先を選択してください")?;
+                        pending.finish(&self.store.lock().unwrap().folders)
+                    }
+                    _ => self.process(&mut layout, r),
+                }
+            })()
+            .unwrap_or_else(|e| {
+                copy = None;
+                Reply::Error {
                     message: format!("{e:#}"),
-                });
+                }
+            });
             wire::write(&mut pipe, &reply)?;
         }
     }
@@ -207,9 +253,11 @@ fn main() -> Result<()> {
     let mut addr: SocketAddr = "127.0.0.1:39741".parse()?;
     let (mut root, mut home, mut tls, mut codex, mut demo) = (None, None, None, None, false);
     let mut extra = Vec::new();
+    let mut desktop = None;
     while let Some(option) = args.next() {
         let mut path = || args.next().map(PathBuf::from).context("expected path");
         match option.as_str() {
+            "--desktop" => desktop=Some(format!("{:032x}",rand::random::<u128>())),
             "--folder" => extra.push(args.next().context("--folder NAME=DIR")?),
             "--root" => root = Some(path()?),
             "--home" => home = Some(path()?),
@@ -229,6 +277,10 @@ fn main() -> Result<()> {
         let endpoint = wire::Endpoint::new(addr, tls.as_deref())?;
         return fuzukue_v3::replica::sync(&mut endpoint.connection(), &home);
     }
+    ensure!(
+        desktop.is_none() || (addr.ip().is_loopback() && addr.port() == 0 && tls.is_none()),
+        "--desktop requires a private ephemeral loopback listener"
+    );
     let listener = wire::Listener::new(addr, tls.as_deref())?;
     ensure!(demo != codex.is_some(), "choose --demo or --codex EXE");
     let chat = if let Some(path) = codex {
@@ -242,6 +294,9 @@ fn main() -> Result<()> {
     };
     let mut store = Store::open(&root.context("--root DIR")?, &home)?;
     store.folders.register(extra)?;
+    if desktop.is_some() {
+        store.folders.restore_desktop()?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -263,7 +318,7 @@ fn main() -> Result<()> {
         "invalid memory space"
     );
     let server = Server {
-        folders: store.folders.clone(),
+        desktop,
         space,
         store: Arc::new(Mutex::new(store)),
         home,
@@ -273,7 +328,11 @@ fn main() -> Result<()> {
         jobs: Arc::new(Semaphore::new(8)),
     };
     let socket = TcpListener::bind(addr)?;
-    println!("LISTEN {}", socket.local_addr()?);
+    if let Some(key) = &server.desktop {
+        println!("LISTEN {} {key}", socket.local_addr()?);
+    } else {
+        println!("LISTEN {}", socket.local_addr()?);
+    }
     let limit = Arc::new(Semaphore::new(24));
     for stream in socket.incoming() {
         let stream = stream?;

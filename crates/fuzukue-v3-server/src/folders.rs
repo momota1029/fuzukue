@@ -10,12 +10,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod copy;
+pub(super) use copy::FolderCopy;
+
 const LIMIT: usize = 20 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Folders {
     roots: Vec<(String, PathBuf)>,
     home: PathBuf,
+    registered: BTreeMap<String, PathBuf>,
 }
 
 fn plain(meta: &fs::Metadata) -> bool {
@@ -34,6 +38,7 @@ impl Folders {
         Self {
             roots: vec![(PRIMARY.to_owned(), root.to_owned())],
             home: home.to_owned(),
+            registered: BTreeMap::new(),
         }
     }
 
@@ -279,4 +284,128 @@ impl Folders {
             revision: stamp(&data),
         })
     }
+}
+
+// "folders.json" reserves identities even after removal. Only explicitly
+// enabled desktop roots are restored, and never by a remote server.
+impl Folders {
+    fn index(&self) -> PathBuf {
+        self.home.join("desktop-folders.json")
+    }
+    pub fn restore_desktop(&mut self) -> Result<()> {
+        if !self.index().try_exists()? {
+            return Ok(());
+        }
+        let saved: BTreeMap<String, PathBuf> = serde_json::from_slice(&fs::read(self.index())?)?;
+        for (name, path) in saved {
+            if self.roots.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            // Removable media may be missing. Keep its registration visible,
+            // without retargeting an existing name to a replacement link.
+            if path.canonicalize().is_ok_and(|p| p == path) && !self.home.starts_with(&path) {
+                let _ = self.register(vec![format!("{name}={}", path.display())]);
+            }
+            self.registered.insert(name, path);
+        }
+        Ok(())
+    }
+    fn registered(&self) -> fuzukue_v3::DesktopFolders {
+        fuzukue_v3::DesktopFolders {
+            registered: self
+                .registered
+                .iter()
+                .map(|(n, p)| (n.clone(), display(p)))
+                .collect(),
+            ..Default::default()
+        }
+    }
+    pub fn change(&mut self, action: fuzukue_v3::FolderAction) -> Result<Reply> {
+        use fuzukue_v3::FolderAction;
+        let mut next = self.clone();
+        match action {
+            FolderAction::Add { path, name } => {
+                ensure!(
+                    !name.contains('=')
+                        && !name.ends_with('.')
+                        && !next.registered.contains_key(&name)
+                        && next.registered.len() < 64,
+                    "別の登録名を指定してください（上限 64 件）"
+                );
+                let dir = desktop_path(&path)?;
+                ensure!(
+                    dir.parent().is_some() && !self.home.starts_with(&dir) && display(&dir) == path,
+                    "登録先をもう一度開いてください"
+                );
+                next.register(vec![format!("{name}={}", dir.display())])?;
+                next.registered.insert(name, dir);
+            }
+            FolderAction::Remove { name } => {
+                next.registered
+                    .remove(&name)
+                    .context("このフォルダは解除できません")?;
+                next.roots.retain(|(key, _)| key != &name);
+            }
+            FolderAction::Browse { .. } => unreachable!(),
+        }
+        replace(&self.index(), &serde_json::to_vec(&next.registered)?)?;
+        *self = next;
+        Ok(Reply::DesktopFolders(self.registered()))
+    }
+    pub fn desktop_browse(&self, path: &str) -> Result<Reply> {
+        let dir = desktop_path(path)?;
+        ensure!(!dir.starts_with(&self.home), "履歴の保存先は登録できません");
+        let mut reply = self.registered();
+        reply.folder = display(&dir);
+        reply.parent = dir.parent().map(display);
+        for entry in fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            if path == self.home || !entry.file_name().to_str().is_some_and(legal) {
+                continue;
+            }
+            if let Ok(m) = entry.path().symlink_metadata() {
+                if m.is_dir() && plain(&m) {
+                    reply.children.push(display(&path));
+                }
+            }
+            if reply.children.len() >= 512 {
+                break;
+            }
+        }
+        reply.children.sort();
+        Ok(Reply::DesktopFolders(reply))
+    }
+}
+
+fn display(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    #[cfg(windows)]
+    if let Some(short) = s.strip_prefix(r"\\?\") {
+        if !short.starts_with("UNC\\") {
+            return short.to_owned();
+        }
+    }
+    s.into_owned()
+}
+
+fn desktop_path(path: &str) -> Result<PathBuf> {
+    let dir = if path.is_empty() || path == "~" || path.starts_with("~/") {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .context("ホームが見つかりません")?;
+        PathBuf::from(home).join(path.strip_prefix("~/").unwrap_or_default())
+    } else {
+        PathBuf::from(path)
+    };
+    ensure!(dir.is_absolute(), "絶対パスを指定してください");
+    #[cfg(windows)]
+    ensure!(
+        matches!(dir.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))),
+        "ローカルドライブを指定してください"
+    );
+    let dir = dir.canonicalize()?;
+    ensure!(
+        dir.is_dir() && dir.to_str().is_some(),
+        "フォルダを選択してください"
+    );
+    Ok(dir)
 }

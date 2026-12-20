@@ -44,7 +44,7 @@ write_presentation manuscript::get()
 
 
 @contextmanager
-def server(executable, root, home):
+def server(executable, root, home, *, desktop=None):
     cmd = [
         executable,
         "--root",
@@ -55,8 +55,12 @@ def server(executable, root, home):
         "127.0.0.1:0",
         "--demo",
     ]
+    env = os.environ.copy()
+    if desktop is not None:
+        cmd.append("--desktop")
+        env["HOME"] = str(root.parent)
     with subprocess.Popen(
-        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env
     ) as process:
         timer = Timer(15, process.kill)
         timer.start()
@@ -64,6 +68,10 @@ def server(executable, root, home):
             line = process.stdout.readline().decode().strip()
             timer.cancel()
             assert line.startswith("LISTEN 127.0.0.1:"), line
+            if desktop is not None:
+                line, key = line.rsplit(" ", 1)
+                assert len(key) == 32
+                desktop[line.split()[1]] = key
             yield "127.0.0.1", int(line.rsplit(":", 1)[1])
         finally:
             timer.cancel()

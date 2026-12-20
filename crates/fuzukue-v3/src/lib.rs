@@ -163,6 +163,10 @@ pub enum Request {
         models: Models,
     },
     Roots,
+    DesktopFolders {
+        key: String,
+        action: FolderAction,
+    },
     Browse {
         path: String,
     },
@@ -172,6 +176,16 @@ pub enum Request {
     CheckDestination {
         path: String,
     },
+    // A folder copy is staged on this connection. Closing it abandons the copy.
+    StartFolder {
+        path: String,
+        source: String,
+        count: usize,
+    },
+    AddToFolder {
+        upload: Upload,
+    },
+    FinishFolder,
     WriteFile {
         path: String,
         base: Option<String>,
@@ -224,7 +238,13 @@ pub enum Request {
         base: String,
         state: Vec<String>,
     },
+    ReadInbox {
+        file: String,
+        name: String,
+    },
     Ask {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Upload>,
         file: String,
         app: Option<String>,
         #[serde(default)]
@@ -278,6 +298,7 @@ pub enum Reply {
         revision: String,
         models: Models,
     },
+    DesktopFolders(DesktopFolders),
     Roots {
         roots: Vec<String>,
     },
@@ -349,6 +370,8 @@ pub struct Known {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<Vec<InboxItem>>,
     pub known: Known,
     pub source: Option<String>,
     pub app: Option<Vec<String>>,
@@ -364,6 +387,8 @@ pub struct JournalEntry {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
     /// Revision and prior byte length of a successful, append-only entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<JournalEntry>,
@@ -414,4 +439,38 @@ pub struct View {
     pub count: usize,
     pub info: String,
     pub frame: Value,
+}
+
+pub const UPLOAD_LIMIT: usize = 12 * 1024 * 1024;
+pub const UPLOAD_COUNT: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Upload {
+    pub name: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InboxItem {
+    pub name: String,
+    pub sha256: String,
+    pub bytes: usize,
+    pub mime: String,
+}
+
+/// Only available to the launcher of a private desktop server.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FolderAction {
+    Browse { path: String },
+    Add { path: String, name: String },
+    Remove { name: String },
+}
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DesktopFolders {
+    pub registered: BTreeMap<String, String>,
+    pub folder: String,
+    pub parent: Option<String>,
+    pub children: Vec<String>,
 }

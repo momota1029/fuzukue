@@ -6,6 +6,16 @@ from pathlib import Path
 
 root = Path(__file__).parent
 mode = (root / "mode").read_text()
+if sys.argv[1:] == ["auth", "login", "--hostname", "github.com", "--web"]:
+    import time
+
+    assert mode == "signed-out"
+    print("! First copy your one-time code: TEST-1234", file=sys.stderr, flush=True)
+    time.sleep(2.5)
+    (root / "mode").write_text("ok")
+    sys.exit(0)
+if mode == "signed-out":
+    sys.exit(1)
 assert sys.argv[1:5] == ["api", "--hostname", "github.com", "--method"]
 method, route = sys.argv[5:7]
 starters = root / "starters"

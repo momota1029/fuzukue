@@ -21,6 +21,10 @@ impl Desk {
         if self.github.busy() {
             return;
         }
+        self.inspect_github(cx);
+    }
+
+    fn inspect_github(&mut self, cx: &mut Cx) {
         self.github.state = State::Checking;
         // Read the current gh identity only after opening this panel. Neither
         // startup nor the other settings tabs should contact GitHub.
@@ -32,6 +36,43 @@ impl Desk {
                     Err(e) => State::Error(format!("{e:#}")),
                 };
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_in(&mut self, cx: &mut Cx) {
+        if self.github.busy() {
+            return;
+        }
+        let login = starter::Login::default();
+        let cancelled = login.cancelled.clone();
+        let stop = cancelled.clone();
+        self.github.state = State::SigningIn(login);
+        let (tx, rx) = smol::channel::bounded(1);
+        cx.spawn(async move |desk, cx| {
+            let task = smol::spawn(smol::unblock(move || {
+                starter::sign_in(crate::forge::cli_path(), stop, tx)
+            }));
+            if let Ok(code) = rx.recv().await {
+                let _ = desk.update(cx, |s, cx| {
+                    if let State::SigningIn(login) = &mut s.github.state {
+                        if std::sync::Arc::ptr_eq(&login.cancelled, &cancelled) {
+                            login.code = Some(code);
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+            let result = task.await;
+            let _ = desk.update(cx, |s, cx| {
+                if !cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                    match result {
+                        Ok(()) => s.inspect_github(cx),
+                        Err(e) => s.github.state = State::Error(format!("{e:#}")),
+                    }
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -158,18 +199,64 @@ impl Desk {
                         ),
                 );
             }
+            State::SigningIn(login) => {
+                panel = panel.child(tr!("v3-login-wait"));
+                if let Some(code) = &login.code {
+                    let copy = code.clone();
+                    panel = panel.child(
+                        v_flex()
+                            .gap_2()
+                            .p_3()
+                            .rounded_md()
+                            .bg(rgb(SOFT))
+                            .child(div().text_size(px(24.)).font_semibold().child(code.clone()))
+                            .child(label(tr!("v3-login-hint")))
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(btn(
+                                        "copy-login-code",
+                                        tr!("v3-copy-code"),
+                                        false,
+                                        cx,
+                                        move |_, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui_kit::ClipboardItem::new_string(copy.clone()),
+                                            )
+                                        },
+                                    ))
+                                    .child(btn(
+                                        "open-login",
+                                        tr!("v3-login-browser"),
+                                        true,
+                                        cx,
+                                        |_, _, cx| {
+                                            cx.open_url("https://github.com/login/device");
+                                        },
+                                    )),
+                            ),
+                    );
+                }
+                panel = panel.child(btn(
+                    "cancel-login",
+                    tr!("v3-cancel"),
+                    false,
+                    cx,
+                    |s, _, _| s.github.state = State::Idle,
+                ));
+            }
             State::Error(reason) => {
                 panel = panel
                     .child(div().text_color(rgb(0x9a462a)).child(reason.clone()))
                     .child(tr!("v3-github-info"))
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded_md()
-                            .bg(rgb(SOFT))
-                            .child("fuzukue --github-login"),
-                    )
-                    .child(label(tr!("v3-login-hint")));
+                    .child(btn(
+                        "get-gh",
+                        tr!("v3-install-gh"),
+                        false,
+                        cx,
+                        |_, _, cx| cx.open_url("https://cli.github.com/"),
+                    ));
             }
             State::Idle if linked.is_none() => panel = panel.child(tr!("v3-local-only")),
             State::Idle => {}
@@ -178,6 +265,11 @@ impl Desk {
             let actions = h_flex()
                 .flex_wrap()
                 .gap_2()
+                .when(!matches!(self.github.state, State::Review(_)), |a| {
+                    a.child(btn("sign-in", tr!("v3-login"), true, cx, |s, _, cx| {
+                        s.sign_in(cx)
+                    }))
+                })
                 .child(btn(
                     "check-starters",
                     tr!("v3-check-account"),

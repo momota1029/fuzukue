@@ -102,7 +102,7 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-"$bin/fuzukue-v3-server" --root "$run/documents" --folder "講義=$run/course" \
+"$bin/fuzukue-v3-server" --desktop --root "$run/documents" --folder "講義=$run/course" \
     --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null >"$ready" &
 server_pid=$!
 line=
@@ -111,11 +111,12 @@ for ((i = 0; i < 300; i++)); do
     kill -0 "$server_pid" 2>/dev/null || break
     sleep 0.1
 done
-if [[ ! $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)$ ]]; then
+if [[ ! $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)\ ([a-f0-9]{32})$ ]]; then
     fail 'サーバーを起動できません。同じ作業先を使用中の fuzukue があれば、そちらを閉じてから起動してください。'
 fi
 address=${BASH_REMATCH[1]}
-"$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "$@" &
+rm -f -- "$ready"
+FUZUKUE_DESKTOP="$address=${BASH_REMATCH[2]}" "$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "$@" &
 client_pid=$!
 status=0
 wait "$client_pid" || status=$?

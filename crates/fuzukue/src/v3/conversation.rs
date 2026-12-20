@@ -17,6 +17,7 @@ use gpui_kit::{
     px, AnyElement, App, ClipboardItem, Context, Div, RenderOnce, SharedString, Stateful, Window,
 };
 
+pub(super) const WIDTH: f32 = 900.;
 const INK: u32 = 0x203138;
 const MUTED: u32 = 0x657876;
 const GREEN: u32 = 0x126759;
@@ -35,7 +36,17 @@ impl RenderOnce for Transcript {
                 TextSelectionScopeId::new()
             })
             .read(cx);
-        self.0.text_selection_region(scope)
+        let scroll = window
+            .use_keyed_state(format!("v3-history-scroll-{}", self.1), cx, |_, _| {
+                gpui_kit::ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        // Follow replies only while the reader is already at the bottom.
+        if scroll.max_offset().y + scroll.offset().y <= px(1.) {
+            scroll.scroll_to_bottom();
+        }
+        self.0.track_scroll(&scroll).text_selection_region(scope)
     }
 }
 
@@ -54,7 +65,7 @@ pub fn conversation<T: 'static>(
         .min_w_0()
         .min_h_0()
         .overflow_y_scroll()
-        .px(px(16.))
+        .px(px(20.))
         .text_color(rgb(INK))
         .text_size(px(14.))
         .line_height(px(22.));
@@ -62,36 +73,56 @@ pub fn conversation<T: 'static>(
         return history.child(empty(key, demo, app)).into_any_element();
     }
 
-    for (index, turn) in turns.iter().rev().enumerate() {
+    for turn in turns {
         let reply = SharedString::from(turn.reply.clone());
         let mut entry = v_flex()
             .flex_none()
             .w_full()
             .min_w_0()
+            .max_w(px(WIDTH - 40.))
+            .mx_auto()
             .py(px(16.))
             .gap(px(10.))
-            .when(index > 0, |v| v.border_t_1().border_color(rgb(RULE)))
             .child(
-                div()
-                    .id(format!("v3-question-{}", turn.id))
-                    .min_w_0()
-                    .ml(px(18.))
-                    .px(px(12.))
-                    .py(px(9.))
-                    .rounded(px(10.))
-                    .bg(rgb(SOFT))
-                    .whitespace_normal()
-                    .child(markup::message(
-                        format!("v3-user-{}", turn.id),
-                        turn.message.clone(),
-                        true,
-                    )),
-            )
-            .child(header(turn, reply.clone()));
+                div().w_full().min_w_0().flex().justify_end().child(
+                    crate::chat_ui::style_user_bubble(
+                        v_flex()
+                            .id(format!("v3-question-{}", turn.id))
+                            .gap_2()
+                            .min_w_0()
+                            .max_w(gpui_kit::relative(0.82))
+                            .px_4()
+                            .py_3()
+                            .bg(rgb(SOFT)),
+                        gpui_kit::rems(0.75),
+                    )
+                    .when(turn.message != "📎" || turn.attachments.is_empty(), |d| {
+                        d.child(markup::message(
+                            format!("v3-user-{}", turn.id),
+                            turn.message.clone(),
+                            true,
+                        ))
+                    })
+                    .children(turn.attachments.iter().map(|name| {
+                        h_flex()
+                            .gap_1()
+                            .text_color(rgb(GREEN))
+                            .child(
+                                Icon::default()
+                                    .data(include_bytes!("../../assets/icons/file-text.svg"))
+                                    .small(),
+                            )
+                            .child(div().min_w_0().truncate().child(name.clone()))
+                    })),
+                ),
+            );
+        if turn.phase.active() || (turn.phase == Phase::Failed && reply.is_empty()) {
+            entry = entry.child(header(turn, SharedString::default()));
+        }
 
         if !reply.is_empty() {
             entry = entry.child(div().id(format!("v3-answer-{}", turn.id)).min_w_0().child(
-                markup::message(format!("v3-reply-{}", turn.id), reply, false),
+                markup::message(format!("v3-reply-{}", turn.id), reply.clone(), false),
             ));
         }
         if let Some(note) = &turn.journal {
@@ -146,7 +177,10 @@ pub fn conversation<T: 'static>(
                         })),
                 );
         }
-        if !turn.tasks.is_empty() {
+        if !reply.is_empty() {
+            entry = entry.child(header(turn, reply));
+        }
+        if !turn.tasks.is_empty() && turn.phase.active() {
             entry = entry.child(
                 v_flex()
                     .gap(px(10.))

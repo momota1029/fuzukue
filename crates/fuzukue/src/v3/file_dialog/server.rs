@@ -73,6 +73,14 @@ pub(super) fn submit(
                 bail!(tr!("v3-folder-error"))
             };
             let target = entries.iter().find(|e| e.name == leaf);
+            if matches!(purpose, Purpose::FolderCopy) {
+                ensure!(target.is_none(), tr!("v3-copy-exists"));
+                return Ok(Outcome::File(Choice::Server {
+                    server,
+                    path,
+                    base: None,
+                }));
+            }
             if !target.is_some_and(|e| e.folder) {
                 if let Some(ext) = purpose.extension() {
                     ensure!(!leaf.ends_with(['.', ' ']), tr!("v3-check-extension"));
@@ -109,7 +117,11 @@ pub(super) fn submit(
     else {
         bail!(tr!("v3-folder-error"))
     };
-    entries.retain(|e| component(&e.name) && (e.folder || allowed(purpose, &e.name, all)));
+    entries.retain(|e| {
+        component(&e.name)
+            && (e.folder
+                || (!matches!(purpose, Purpose::FolderCopy) && allowed(purpose, &e.name, all)))
+    });
     entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
     Ok(Outcome::Listing(Folder::Server(path), entries))
 }

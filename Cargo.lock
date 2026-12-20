@@ -901,9 +901,11 @@ name = "fuzukue-v3-chat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
@@ -918,6 +920,7 @@ dependencies = [
  "fuzukue-v3",
  "fuzukue-v3-chat",
  "rand",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

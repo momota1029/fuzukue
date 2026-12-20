@@ -246,4 +246,4 @@ if ($NoPath) {
     Write-Host 'ターミナルを閉じて開き直し、fuzukue を実行してください。'
 }
 if ($wsl) { Write-Host '起動時に［Windows + WSL］を選ぶと、両方の原稿を開けます。' }
-Write-Host 'GitHub にログインするには GitHub CLI を用意し、fuzukue --github-login を実行してください。'
+Write-Host 'GitHub CLI を用意すると、設定の［GitHub］からログインできます。端末では fuzukue --github-login も使えます。'

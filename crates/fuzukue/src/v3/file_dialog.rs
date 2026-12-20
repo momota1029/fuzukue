@@ -126,6 +126,14 @@ pub(super) fn material(
     choose(servers, Purpose::Material, "", w, cx)
 }
 
+pub(super) fn copy_folder(
+    servers: Servers,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    choose(servers, Purpose::FolderCopy, "", w, cx)
+}
+
 pub(super) fn save_as(
     servers: Servers,
     format: &'static str,
@@ -169,7 +177,11 @@ fn choose(
         let address = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-folder-path")));
         let name = cx.new(|cx| {
             InputState::new(w, cx)
-                .placeholder(tr!("v3-name-or-path"))
+                .placeholder(if matches!(purpose, Purpose::FolderCopy) {
+                    tr!("v3-folder-copy-name")
+                } else {
+                    tr!("v3-name-or-path")
+                })
                 .default_value(suggested.to_owned())
         });
         for (field, location) in [(&address, true), (&name, false)] {
@@ -222,6 +234,7 @@ fn choose(
         }
     });
     let title = match purpose {
+        Purpose::FolderCopy => tr!("v3-folder-copy"),
         Purpose::Save("pdf") => tr!("v3-save-pdf"),
         Purpose::Save("tex") => tr!("v3-save-tex"),
         Purpose::Save(_) => tr!("v3-save-manuscript"),
@@ -578,6 +591,26 @@ impl Render for Picker {
                     tr!("v3-location")
                 }),
         );
+        if server && crate::roots::available(&self.servers) {
+            places = places.child(
+                Button::new("manage-roots")
+                    .ghost()
+                    .justify_start()
+                    .flex_none()
+                    .label(tr!("v3-manage-roots"))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        let picker = cx.weak_entity();
+                        crate::roots::open(
+                            s.servers.clone(),
+                            Some(Rc::new(move |id, w, cx| {
+                                let _ = picker.update(cx, |s, cx| s.switch(Some(id), w, cx));
+                            })),
+                            w,
+                            cx,
+                        )
+                    })),
+            );
+        }
         let locations: Vec<_> = if server {
             self.roots
                 .iter()
@@ -612,6 +645,8 @@ impl Render for Picker {
             e.clone()
         } else if matches!(&self.folder, Folder::Server(path) if path.is_empty()) {
             tr!("v3-shared-hint").into()
+        } else if matches!(self.purpose, Purpose::FolderCopy) {
+            tr!("v3-folder-copy-hint").into()
         } else if matches!(self.purpose, Purpose::NameDraft(origin) if origin != self.servers.current)
         {
             tr!("v3-draft-copy-hint").into()
@@ -620,6 +655,7 @@ impl Render for Picker {
         };
         let height = (w.viewport_size().height - px(312.)).clamp(px(88.), px(344.));
         let filter = match self.purpose.filter() {
+            _ if matches!(self.purpose, Purpose::FolderCopy) => tr!("v3-folder-copy-name"),
             Some("yu") => tr!("v3-yu-file"),
             Some("pdf") => "PDF（.pdf）",
             Some(_) => "TeX（.tex）",
@@ -729,11 +765,15 @@ impl Render for Picker {
                     )
                     .child(
                         Button::new("files-choose")
-                            .label(if self.purpose.extension().is_some() {
-                                tr!("v3-save")
-                            } else {
-                                tr!("v3-open")
-                            })
+                            .label(
+                                if self.purpose.extension().is_some()
+                                    || matches!(self.purpose, Purpose::FolderCopy)
+                                {
+                                    tr!("v3-save")
+                                } else {
+                                    tr!("v3-open")
+                                },
+                            )
                             .disabled(self.pending.is_some())
                             .on_click(cx.listener(|this, _, w, cx| this.submit(false, w, cx))),
                     ),

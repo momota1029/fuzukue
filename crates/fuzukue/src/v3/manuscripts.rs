@@ -70,12 +70,35 @@ impl Desk {
         } else {
             file_dialog::open_manuscript(servers.clone(), w, cx)
         };
+        self.handle_manuscript_choice(save, async move { prompt.await.ok() }, w, cx);
+    }
+
+    pub(super) fn open_from_tree(&mut self, path: String, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_close(cx) {
+            return;
+        }
+        let choice = Choice::Server {
+            server: self.servers.current,
+            path,
+            base: None,
+        };
+        self.handle_manuscript_choice(false, std::future::ready(Some(choice)), w, cx)
+    }
+
+    fn handle_manuscript_choice(
+        &mut self,
+        save: bool,
+        prompt: impl std::future::Future<Output = Option<Choice>> + 'static,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let servers = self.servers.clone();
         let original = self.file.clone();
         let revision = self.known.source.clone();
         self.exporting = true;
         cx.spawn_in(w, async move |desk, cx| {
             let result = async {
-                let Ok(choice) = prompt.await else {
+                let Some(choice) = prompt.await else {
                     return Ok(None);
                 };
                 let Choice::Server {
@@ -92,6 +115,7 @@ impl Desk {
                             this.file == original
                                 && this.known.source == revision
                                 && !this.dirty(cx)
+                                && !this.uploads.loading(&original)
                                 && !this.paper.read(cx).composing()
                                 && !w.has_marked_text(cx),
                             tr!("v3-save-retry")
@@ -148,6 +172,7 @@ impl Desk {
                         // Keep the live editors and undo stacks. Later local edits
                         // now autosave against the same revision at its new key.
                         let old = std::mem::replace(&mut s.file, file.clone());
+                        s.uploads.rename(&old, &file);
                         if let Some((home, _)) = &s.recall {
                             s.comments.bind(&s.config.profile, home, &file, true);
                         }

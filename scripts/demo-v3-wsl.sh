@@ -30,7 +30,7 @@ bin=$(mktemp -d "$run/bin.XXXXXXXXXX")
 # A mounted Windows drive may not permit direct execution.
 install -m 700 linux/fuzukue-v3-server linux/yumark_canvas "$bin/"
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas" YUMARK_FONTS="$PWD/fonts"
-"$bin/fuzukue-v3-server" --root "$run/documents" --folder "講義=$run/course" \
+"$bin/fuzukue-v3-server" --desktop --root "$run/documents" --folder "講義=$run/course" \
     --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null &
 pid=$!
 finish_demo() {

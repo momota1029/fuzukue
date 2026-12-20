@@ -247,7 +247,7 @@ async fn read_import(choice: Choice, servers: Servers) -> Result<(String, String
     }
 }
 
-async fn imported(name: String, bytes: Vec<u8>) -> Result<(String, String)> {
+pub(super) async fn imported(name: String, bytes: Vec<u8>) -> Result<(String, String)> {
     ensure!(
         name.len() <= 512 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control),
         tr!("v3-source-name-invalid")

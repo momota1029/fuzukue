@@ -8,6 +8,7 @@ Only loopback, temporary files and Python's standard library are used.
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ from pathlib import Path
 from threading import Timer
 
 DIALOGUE = ":dialogue"
+PNG = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))["PNG"]
 KIND = "test-app"
 SKILL = "SkillMarker"
 APP = f'-- skill: {SKILL}\nmy title = "AppMarker"\n'
@@ -90,7 +92,7 @@ def builtin(directory, kind):
     return app, skill, notes
 
 
-def read_snapshot(binary, snapshot, expected, allow_legacy_notes=False):
+def read_snapshot(binary, snapshot, expected, allow_legacy_notes=False, inbox=False):
     """Drive the actual JSONL tool server. Reassemble even short entries in pages."""
     with subprocess.Popen(
         [binary, "workspace-mcp"],
@@ -133,6 +135,26 @@ def read_snapshot(binary, snapshot, expected, allow_legacy_notes=False):
             ):
                 call("workspace_read", fail=True, name="notes.json")
                 expected.pop("notes.json")
+            if inbox:
+                by_name = {i["name"]: i for i in items}
+                assert by_name["inbox/図.png"]["mime"] == "image/png"
+                assert by_name["inbox/Proof.lean"]["mime"] == "text/plain"
+                pages = call(
+                    "workspace_read", name="inbox/Proof.lean", offset=1, limit=5
+                )
+                assert pages["text"] == "Proof" and pages["next"] == 6
+                result = send(
+                    "tools/call",
+                    4,
+                    name="workspace_read",
+                    arguments={"name": "inbox/図.png"},
+                )
+                assert result["content"] == [
+                    {"type": "image", "data": PNG, "mimeType": "image/png"}
+                ]
+                call("workspace_read", fail=True, name="inbox/../Proof.lean")
+                assert not any("path" in i for i in items)
+                items = [i for i in items if not i["name"].startswith("inbox/")]
             assert {i["name"]: i["length"] for i in items} == {
                 name: len(value) for name, value in expected.items()
             }
@@ -186,6 +208,11 @@ def fake_codex(binary, argv, prompt, apps_from=None, allow_legacy_notes=False):
     assert json.loads(opts["mcp_servers.fuzukue.command"]) == binary
     assert json.loads(opts["mcp_servers.fuzukue.args"]) == ["workspace-mcp"]
     snapshot = json.loads(opts["mcp_servers.fuzukue.env.FUZUKUE_WORKSPACE"])
+    if packet["input"]["message"] in ("upload", "follow up"):
+        assert PNG not in prompt and "ProofMarker" not in prompt
+        assert ("Proof.lean" in prompt) == (packet["input"]["message"] == "upload")
+        read_snapshot(binary, snapshot, {"app.yu": APP}, inbox=True)
+        return {"reply": "read", "tasks": []}
     expected = {"app.yu": APP}
     target = "app.yu"
     if packet["input"]["message"] == "edit paper":
@@ -284,6 +311,38 @@ def check(call, root, until_complete, file):
     assert global_call("proposal", "proposal", id="app")["source"] == APP + "proposal\n"
     assert call("sync", "snapshot")["chat"] == [turn]
     assert call("list", "files")["files"] == [file]
+
+
+def check_inbox(call, wait):
+    files = [
+        {"name": "図.png", "data": PNG},
+        {"name": "Proof.lean", "data": base64.b64encode(b"#ProofMarker").decode()},
+    ]
+
+    def ask(status, **args):
+        call("ask", status, file=DIALOGUE, app=APP, **args)
+
+    for invalid in ("../file", "dir/file", "x\\file", "a\nb", ""):
+        ask(
+            "error",
+            id="bad",
+            message="upload",
+            attachments=[files[0], {"name": invalid, "data": PNG}],
+        )
+    assert not call("sync", "snapshot", file=DIALOGUE)["inbox"]
+    ask("accepted", id="upload", message="upload", attachments=files)
+    first = wait(call, "upload", DIALOGUE)
+    assert first["chat"][-1]["reply"] == "read", first["chat"][-1]
+    assert first["chat"][-1]["attachments"] == ["図.png", "Proof.lean"]
+    ask("accepted", id="upload", message="upload", attachments=files)
+    ask("error", id="upload", message="upload", attachments=files[:1])
+    call("read_inbox", "error", name="図.png")
+    assert call("read_inbox", "material", file=DIALOGUE, name="図.png")["bytes"] == PNG
+    ask("accepted", id="later", message="follow up")
+    later = wait(call, "later", DIALOGUE)
+    assert later["chat"][-1]["reply"] == "read"
+    assert later["inbox"] == first["inbox"]
+    assert "inbox" not in call("sync", "snapshot", file=DIALOGUE, known=later["known"])
 
 
 def selected():
@@ -389,11 +448,51 @@ def main():
                 assert line.startswith("LISTEN 127.0.0.1:"), line
                 with v3["client"](("127.0.0.1", int(line.rsplit(":", 1)[1]))) as call:
                     check(call, root, v3["until_complete"], v3["FILE"])
+                    if not args.allow_legacy_notes:
+                        check_inbox(call, v3["until_complete"])
                     if apps_from:
                         check_apps(call, v3["until_complete"], apps_from)
             finally:
                 timer.cancel()
                 server.kill()
+        if not args.allow_legacy_notes:
+            with (
+                v3["server"](binary, root, temp / "state") as addr,
+                v3["client"](addr) as restored,
+            ):
+                assert (
+                    restored("read_inbox", "material", file=DIALOGUE, name="図.png")[
+                        "bytes"
+                    ]
+                    == PNG
+                )
+                restored(
+                    "ask",
+                    "accepted",
+                    file=DIALOGUE,
+                    id="copy",
+                    message="files",
+                    app=APP,
+                    attachments=[
+                        {"name": "図.png", "data": PNG},
+                        {
+                            "name": "図.png",
+                            "data": base64.b64encode(b"another").decode(),
+                        },
+                    ],
+                )
+                done = v3["until_complete"](restored, "copy", DIALOGUE)
+                assert [item["name"] for item in done["inbox"]] == [
+                    "図.png",
+                    "Proof.lean",
+                    "(2) 図.png",
+                ]
+                assert (
+                    restored("read_inbox", "material", file=DIALOGUE, name="図.png")[
+                        "bytes"
+                    ]
+                    == PNG
+                )
     print(
         "v3 workspace MCP: offline CLI, scoped excerpts, stale editions, dialogue and proposals passed"
     )

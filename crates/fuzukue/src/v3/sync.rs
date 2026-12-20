@@ -27,6 +27,7 @@ fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
 
 pub enum Operation {
     Ask {
+        attachments: Vec<fuzukue_v3::Upload>,
         message: String,
         app: Option<String>,
         selected: Vec<fuzukue_v3::Selection>,
@@ -55,7 +56,9 @@ impl Operation {
                 app,
                 id,
                 selected,
+                attachments,
             } => Request::Ask {
+                attachments: attachments.clone(),
                 scope: (!is_dialogue(&file)).then(|| fuzukue_v3::Scope {
                     app_id: app_id.to_string(),
                     journal: journal && app_id == "research",
@@ -391,7 +394,19 @@ impl Desk {
                                         this.online = false;
                                         this.status = tr!("v3-receiving").into();
                                     }
-                                    (Operation::Ask { message, .. }, Reply::Accepted) => {
+                                    (
+                                        Operation::Ask {
+                                            message,
+                                            attachments,
+                                            ..
+                                        },
+                                        Reply::Accepted,
+                                    ) => {
+                                        this.uploads.accept(&file, &attachments);
+                                        if !attachments.is_empty() {
+                                            this.uploads.close_preview();
+                                            this.inbox = "@files".into();
+                                        }
                                         if is_dialogue(&this.file) {
                                             this.last_list =
                                                 Instant::now() - Duration::from_secs(5);
@@ -527,6 +542,12 @@ impl Desk {
             self.inputs = i;
             self.known.inputs = s.known.inputs;
             self.invalidate()
+        }
+        // Older servers omit inbox even on a complete chat update. Never send
+        // a message that an older server might accept without its files.
+        if s.chat.is_some() {
+            self.uploads.supported = s.inbox.is_some();
+            self.uploads.items = s.inbox.unwrap_or_default();
         }
         if let Some(chat) = s.chat {
             self.chat = chat;

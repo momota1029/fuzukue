@@ -57,8 +57,15 @@ fn drag_copies_markdown_across_the_two_messages_and_code_copies_literally() {
                 .update(cx, |_, window, cx| {
                     window.draw(cx).clear(cx);
                     let question = window.shot_element_bounds("v3-question-text").unwrap();
+                    assert!(
+                        window
+                            .shot_element_bounds("v3-answer-code")
+                            .unwrap()
+                            .bottom()
+                            <= question.top()
+                    );
                     let answer = window.shot_element_bounds("v3-answer-text").unwrap();
-                    let a = point(question.left() + px(13.), question.center().y);
+                    let a = point(question.left() + px(17.), question.center().y);
                     let b = point(answer.right() - px(2.), answer.center().y);
                     for event in [
                         PlatformInput::MouseDown(MouseDownEvent {

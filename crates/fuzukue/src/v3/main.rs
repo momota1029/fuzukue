@@ -30,6 +30,7 @@ mod materials;
 #[path = "../math/render.rs"]
 #[allow(dead_code, unused_imports)]
 mod math_render;
+mod roots;
 #[path = "../client/sizes.rs"]
 #[allow(dead_code)]
 mod sizes;
@@ -40,11 +41,13 @@ mod tabs;
 #[path = "../test_app.rs"]
 #[allow(dead_code)]
 mod test_app;
+mod uploads;
 
 mod conversation;
 mod engine;
 mod export;
 mod file_dialog;
+mod folder_copy;
 mod language;
 mod manuscripts;
 mod merge;
@@ -133,6 +136,7 @@ impl Application {
     }
 }
 fn main() -> Result<()> {
+    roots::init();
     if let Ok(tag) = std::env::var("FUZUKUE_V3_LANGUAGE") {
         i18n::apply(&tag);
     }
@@ -155,7 +159,7 @@ fn main() -> Result<()> {
         match key.as_str() {
             "--choose-chat" => return chat_start::choose(&arg()?),
             "--github-login" => {
-                let result = std::process::Command::new("gh")
+                let result = std::process::Command::new(forge::cli_path())
                     .args(["auth", "login", "--hostname", "github.com", "--web"])
                     .status()?;
                 if !result.success() {
@@ -266,6 +270,8 @@ struct Desk {
     base: String,
     inputs: Files,
     chat: Vec<Turn>,
+    tree: view::Tree,
+    uploads: uploads::Shelf,
     demo: bool,
     source: Input,
     language: language::Support,
@@ -465,6 +471,8 @@ impl Desk {
             recall: None,
             inputs: Default::default(),
             chat: vec![],
+            tree: Default::default(),
+            uploads: Default::default(),
             demo: true,
             source,
             language,
@@ -693,14 +701,24 @@ impl Desk {
         self.app_state.clear();
         self.base.clear();
         self.chat.clear();
+        self.uploads.switch();
         self.inputs.clear();
-        self.inbox = match self.apps[self.active].key.as_str() {
-            "reading" => "materials",
-            "book" => "chapters",
-            "research" => "materials",
-            _ => "todo",
+        if self.inbox == "@tree"
+            && !is_dialogue(&self.file)
+            && !is_draft(&self.file)
+            && !self.file.is_empty()
+        {
+            self.select_panel("@tree", cx);
+        } else {
+            self.inbox = match self.apps[self.active].key.as_str() {
+                _ if is_dialogue(&self.file) => "@files",
+                "reading" => "materials",
+                "book" => "chapters",
+                "research" => "materials",
+                _ => "todo",
+            }
+            .into();
         }
-        .into();
         self.review = None;
         self.resume = false;
         self.app_error.clear();
@@ -826,7 +844,23 @@ impl Desk {
             cx.notify();
             return;
         }
-        if !w.has_marked_text(cx) && !message.trim().is_empty() {
+        if self.uploads.loading(&self.file) {
+            self.status = tr!("v3-loading-attachments").into();
+            cx.notify();
+            return;
+        }
+        if !self.uploads.supported && !self.uploads.pending(&self.file).is_empty() {
+            self.status = tr!("v3-attachment-upgrade").into();
+            cx.notify();
+            return;
+        }
+        let attachments = self
+            .uploads
+            .pending(&self.file)
+            .iter()
+            .map(|p| p.upload.clone())
+            .collect::<Vec<_>>();
+        if !w.has_marked_text(cx) && (!message.trim().is_empty() || !attachments.is_empty()) {
             let selected = match self.materials.read(cx).selection() {
                 Ok(s) => s,
                 Err(e) => {
@@ -839,6 +873,7 @@ impl Desk {
             self.review = None;
             self.schedule(
                 sync::Operation::Ask {
+                    attachments,
                     message,
                     app: Some(if is_dialogue(&self.file) {
                         include_str!("studio.yu").into()

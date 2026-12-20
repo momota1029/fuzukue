@@ -127,6 +127,18 @@ impl Desk {
         self.with_workspace(w, cx, move |s, w, cx| s.visit(server, file, w, cx));
     }
 
+    pub(super) fn visit_copy(&mut self, server: usize, file: String, w: &mut Window, cx: &mut Cx) {
+        self.with_workspace(w, cx, move |workspace, w, cx| {
+            workspace.visit(server, file.clone(), w, cx);
+            workspace.desks[server].update(cx, |d, cx| {
+                if d.file == file {
+                    d.select_panel("@tree", cx);
+                    d.reveal_inbox(cx);
+                    cx.notify()
+                }
+            });
+        })
+    }
     pub(super) fn create_at(
         &mut self,
         server: usize,

@@ -88,6 +88,7 @@ def main():
             reply = list_files(address, pair / "client", True)
             if reply != {
                 "result": "files",
+                "journal": True,
                 "files": ["main.yu"],
                 "drafts": [],
                 "demo": True,

@@ -75,6 +75,172 @@ def wait(fn, why):
         time.sleep(0.15)
 
 
+def exercise_login(directory):
+    time.sleep(3)
+    click(198, 842)
+    time.sleep(0.7)
+    click(82, 764)
+    time.sleep(0.7)
+    shot("signed-out")
+    click(315, 400)
+    time.sleep(0.65)
+    shot("login")
+    time.sleep(3)
+    shot("login-ready")
+    assert (directory / "offline/mode").read_text() == "ok"
+    assert not (directory / "local/starter-links.json").exists()
+    assert all(
+        json.loads(line)[0] == "GET"
+        for line in (directory / "offline/calls").read_text().splitlines()
+    )
+
+
+def exercise_roots(api, peer, directory):
+    time.sleep(3)
+    click(193, 67)
+    time.sleep(0.35)
+    shot("add-menu")
+    click(117, 156)
+    time.sleep(0.8)
+    shot("folders")
+    click(444, 151)  # register on WSL only, while the open document is on Windows
+    time.sleep(0.55)
+    click(615, 250)
+    key("Control_L", "a")
+    paste("~/lab")
+    key("Return", delay=0.7)
+    shot("lab")
+    click(889, 574)
+    time.sleep(0.8)
+    shot("registered")
+    assert "lab" in peer("roots", "roots")["roots"]
+    assert "lab" not in api("roots", "roots")["roots"]
+    click(1005, 573)
+    time.sleep(0.6)
+    click(193, 67)
+    time.sleep(0.35)
+    click(98, 101)
+    time.sleep(1.2)
+    (draft,) = api("list", "files")["drafts"]
+    key("Control_L", "l", delay=0.5)
+    picture = directory / "figure.png"
+    picture.write_bytes(base64.b64decode(helpers["PNG"]))
+    click(453, 821)
+    paste_image(picture)
+    key("Control_L", "Return", delay=1.4)
+    shot("untitled")
+    original = api("sync", "snapshot", file=draft)
+    (item,) = original["inbox"]
+    click(1167, 117)
+    time.sleep(0.7)
+    click(334, 225)
+    time.sleep(0.6)
+    shot("copy-dialog")
+    click(496, 549)
+    key("Control_L", "a")
+    paste("lab/papers/project")
+    key("Return", delay=1.6)
+    shot("saved")
+    project = directory / "lab/papers/project"
+    assert (project / "main.yu").read_text() == original["source"]
+    sent = api("read_inbox", "material", file=draft, name=item["name"])
+    assert (project / "inbox" / item["name"]).read_bytes() == base64.b64decode(
+        sent["bytes"]
+    )
+    assert api("sync", "snapshot", file=draft)["inbox"] == [item]
+    click(1076, 112)
+    time.sleep(0.6)
+    click(1076, 112)
+    time.sleep(0.6)
+    shot("parents")
+    click(1198, 329)
+    time.sleep(0.5)
+    shot("tree-preview")
+    click(1332, 115)
+    time.sleep(0.4)
+    click(1341, 328)
+    time.sleep(0.7)
+    shot("tree-attach")
+    path = "lab/papers/project/main.yu"
+    assert not peer("sync", "snapshot", file=path)["inbox"]
+    key("Control_L", "Return", delay=1.5)
+    assert peer("sync", "snapshot", file=path)["inbox"] == [item]
+    assert api("sync", "snapshot", file=draft)["inbox"] == [item]
+
+
+def paste_image(path):
+    # Give the X server a real image selection without touching the desktop clipboard.
+    owner = """
+import ctypes as c, os, sys
+os.environ["GDK_BACKEND"]="x11"
+gtk = c.CDLL("libgtk-3.so.0")
+ptr = c.c_void_p
+gtk.gtk_init(None,None)
+gtk.gdk_atom_intern_static_string.restype = ptr
+gtk.gtk_clipboard_get.restype = ptr
+gtk.gdk_pixbuf_new_from_file.restype = ptr
+clip = gtk.gtk_clipboard_get(ptr(gtk.gdk_atom_intern_static_string(b"CLIPBOARD")))
+pix = gtk.gdk_pixbuf_new_from_file(os.fsencode(sys.argv[1]),None)
+assert pix
+gtk.gtk_clipboard_set_image(ptr(clip),ptr(pix))
+gtk.gtk_main()
+"""
+    with sp.Popen([sys.executable, "-c", owner, path]) as process:
+        try:
+            time.sleep(0.6)
+            assert process.poll() is None
+            key("Control_L", "v", delay=0.6)
+        finally:
+            process.terminate()
+
+
+def exercise_attachments(api, directory):
+    time.sleep(3)
+    key("Control_L", "l", delay=0.45)
+    shot("manuscript-chat")
+    key("Escape", delay=0.4)
+    click(26, 842)
+    time.sleep(1)
+    shot("empty-thread")
+
+    def current():
+        return api("sync", "snapshot", file=":dialogue")
+
+    click(289, 826)
+    time.sleep(0.8)
+    shot("choose")
+    source = directory / "議事録.txt"
+    source.write_text("10:00 輪読会\n13:00 実験")
+    key("Control_L", "a")
+    paste(str(source))
+    key("Return", delay=1)
+    shot("pending")
+    assert not current()["inbox"]
+    click(481, 828)
+    paste("予定を整理\n13:00 実験\n10:00 輪読会")
+    key("Control_L", "Return", delay=1)
+    shot("first")
+    assert current()["inbox"][0]["name"] == source.name
+    click(481, 828)
+    paste("メールの下書き")
+    key("Control_L", "Return", delay=1)
+    shot("conversation")
+    assert len(current()["chat"]) == 2
+    assert api("sync", "snapshot", file=PAPER)["inbox"] == []
+    image = directory / "figure.png"
+    image.write_bytes(base64.b64decode(helpers["PNG"]))
+    click(440, 828)
+    paste_image(image)
+    shot("pasted")
+    assert len(current()["inbox"]) == 1
+    key("Control_L", "Return", delay=1.3)
+    shot("image-sent")
+    assert current()["inbox"][1]["mime"] == "image/png"
+    click(1156, 182)
+    time.sleep(0.6)
+    shot("image-preview")
+
+
 def exercise(api, directory):
     def current():
         return api("sync", "snapshot", file=PAPER, app_id="studio")
@@ -256,7 +422,7 @@ def exercise(api, directory):
     shot("writing")
     material = directory / "資料.txt"
     material.write_text("端末から読んだ文章。")
-    click(287, 851)
+    click(287, 780)
     time.sleep(0.85)
     shot("open-dialog")
     key("Control_L", "a")
@@ -266,24 +432,24 @@ def exercise(api, directory):
     assert not current()["chat"]
     click(1137, 703)
     sp.run(["xsel", "-ib"], input="資料の抜粋".encode(), check=True)
-    click(389, 852)
+    click(389, 780)
     shot("clip")
     assert current()["chat"] == []
     click(1137, 703)
-    click(510, 852)
+    click(500, 780)
     time.sleep(0.55)
     shot("policy")
-    click(399, 786)
+    click(399, 828)
     paste("「校正待ち」を「確認待ち」に置換")
     shot("prompt")
-    click(1001, 800)
+    click(1001, 828)
     wait(
         lambda: any(t["phase"] == "proposed" for t in current()["chat"]),
         "missing proposal",
     )
     time.sleep(1.2)
     shot("chat")
-    click(641, 270)
+    click(641, 242)
     time.sleep(0.7)
     shot("review")
     click(926, 110)
@@ -301,25 +467,25 @@ def exercise(api, directory):
 
     click(26, 842)
     time.sleep(0.95)
-    click(415, 796)
+    click(415, 828)
     paste("**折り目** と $x^2$\n\n" + chr(96) * 3 + "yu\nsay 42\n" + chr(96) * 3)
-    click(1003, 799)
+    click(1003, 828)
     wait(lambda: len(dialogue()) == 1, "chat history")
     time.sleep(1.2)
     assert len(current()["chat"]) == 1
     shot("markdown")
-    move(282, 123)
+    move(904, 126)
     mouse(True)
-    move(399, 198)
-    move(829, 289)
+    move(924, 208)
+    move(810, 262)
     mouse(False)
     key("Control_L", "c")
     shot("selection")
     copied = sp.check_output(["xsel", "-ob"], timeout=5).decode()
     assert "say 42" in copied and "こんにちは" in copied, repr(copied)
-    click(975, 168)
+    click(965, 173)
     assert sp.check_output(["xsel", "-ob"], timeout=5).decode().strip() == "say 42"
-    click(418, 795)
+    click(418, 828)
     paste("読書記録アプリを作って")
     key("Control_L", "Return")
     wait(lambda: any(t["phase"] == "proposed" for t in dialogue()), "global proposal")
@@ -334,7 +500,7 @@ def exercise(api, directory):
     def turns():
         return api("sync", "snapshot", file=thread)["chat"]
 
-    click(423, 792)
+    click(423, 828)
     paste("予定を整理\n15:00 面談\n9:00 読書")
     key("Control_L", "Return")
     wait(lambda: turns() and turns()[0]["phase"] == "done", "schedule thread")
@@ -342,7 +508,7 @@ def exercise(api, directory):
     assert reply.index("9:00") < reply.index("15:00"), reply
     time.sleep(1.1)
     shot("threads")
-    click(415, 790)
+    click(415, 828)
     paste("未送信の下書き")
     click(106, 193)
     time.sleep(1.15)
@@ -504,13 +670,13 @@ def exercise_starters(api, directory):
     click(1007, 64)
     time.sleep(0.7)
     key("Control_L", "l", delay=1)
-    click(399, 786)
+    click(399, 828)
     paste("「校正待ち」を「確認待ち」に置換")
     key("Control_L", "Return")
     wait(lambda: any(t["phase"] == "proposed" for t in current()["chat"]), "proposal")
     time.sleep(1.1)
     shot("chat")
-    click(641, 270)
+    click(641, 242)
     time.sleep(0.85)
     shot("change")
     click(818, 122)
@@ -945,21 +1111,21 @@ def exercise_mixed(source, other):
     # Each server has a root dialogue with exactly the same protocol key.
     click(26, 842)
     time.sleep(1.2)
-    click(415, 796)
+    click(415, 828)
     paste("WSL の独立した対話")
     click(70, 150)
     wait(lambda: on("Windows"), "primary dialogue")
     time.sleep(0.8)
-    click(415, 796)
+    click(415, 828)
     paste("Windows の独立した対話")
     shot("threads")
     key("Control_L", "w")
     wait(lambda: on("WSL"), "move to the next open dialogue")
-    click(415, 796)
+    click(415, 828)
     assert selected_text() == "WSL の独立した対話"
     key("Control_L", "Shift_L", "t", delay=1.2)
     wait(lambda: on("Windows"), "restore primary dialogue")
-    click(415, 796)
+    click(415, 828)
     assert selected_text() == "Windows の独立した対話"
     print("v3 mixed tabs: one window, same names, chat drafts, background save, undo, close guard and reopen passed")
 
@@ -1128,8 +1294,18 @@ def exercise_chat(folder):
     data = folder / "data"
     linux = data / "linux"
     linux.mkdir(parents=True)
+    # The private startup line is deleted as soon as the launcher reads
+    # it. Observe the public address passed to the actual client instead.
+    ready = folder / "address"
+    launcher = linux / "fuzukue-v3-client"
+    binary = str(Path(os.environ["V3CLIENT"]).resolve())
+    launcher.write_text(
+        "#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\n"
+        f"if '--connect' in sys.argv: Path({str(ready)!r}).write_text(sys.argv[sys.argv.index('--connect')+1])\n"
+        f"os.execv({binary!r}, [{binary!r}, *sys.argv[1:]])\n"
+    )
+    launcher.chmod(0o700)
     for name, variable in (
-        ("fuzukue-v3-client", "V3CLIENT"),
         ("fuzukue-v3-server", "V3SERVER"),
         ("yumark-app", "FUZUKUE_YUMARK_APP"),
         ("yumark_canvas", "FUZUKUE_YUMARK_CANVAS"),
@@ -1173,22 +1349,16 @@ def exercise_chat(folder):
                         shot("startup")
                         assert not list(run.glob(".listen.*"))
                         click(760 if demo else 852, 563)
-                        wait(
-                            lambda: list(run.glob(".listen.*")),
-                            "launcher did not start",
-                        )
-                        ready = next(run.glob(".listen.*"))
-                        wait(
-                            lambda ready=ready: ready.read_text().startswith("LISTEN "),
-                            "server did not listen",
-                        )
+                        wait(lambda: ready.exists() and ready.read_text().startswith("127.0.0.1:"), "launcher did not start")
                         addr = ("127.0.0.1", int(ready.read_text().split(":")[-1]))
+                        ready.unlink()
+                        assert not list(run.glob(".listen.*"))
                         with helpers["client"](addr) as call:
                             assert call("list", "files")["demo"] == demo
                             time.sleep(4)
                             key("Control_L", "l", delay=1)
                             if not demo:
-                                click(399, 786)
+                                click(399, 828)
                                 paste(fixture["PROMPT"])
                                 key("Control_L", "Return")
 
@@ -1220,20 +1390,29 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get("V3_SHOT_CHAT") == "1":
         exercise_chat(d)
         sys.exit(0)
+    keys = {} if os.environ.get("V3_SHOT_ROOTS") else None
+    login = os.environ.get("V3_SHOT_LOGIN")
     model_test = os.environ.get("V3_SHOT_MODELS") == "1"
     dock = os.environ.get("V3_SHOT_DOCK") == "1"
     mixed = os.environ.get("V3_SHOT_MIXED") == "1"
-    multiple = dock or mixed or os.environ.get("V3_SHOT_SERVERS") == "1"
+    multiple = (
+        keys is not None or dock or mixed or os.environ.get("V3_SHOT_SERVERS") == "1"
+    )
     if dock:
-        with sp.Popen([os.environ["V3CLIENT"], "--choose-chat", "offer-local"],
-                      env={**os.environ, "HOME": str(d)}, stdout=sp.PIPE) as client:
+        with sp.Popen(
+            [os.environ["V3CLIENT"], "--choose-chat", "offer-local"],
+            env={**os.environ, "HOME": str(d)},
+            stdout=sp.PIPE,
+        ) as client:
             try:
                 time.sleep(2)
                 shot("choice")
                 click(596, 426)
                 shot("paired")
                 click(760, 605)
-                assert client.communicate(timeout=4)[0].strip() == b"FUZUKUE_CHAT=demo+wsl"
+                assert (
+                    client.communicate(timeout=4)[0].strip() == b"FUZUKUE_CHAT=demo+wsl"
+                )
             finally:
                 if client.poll() is None:
                     client.terminate()
@@ -1255,13 +1434,20 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         if mixed:
             (other / PAPER).write_bytes(target.read_bytes())
-        peer = helpers["server"](os.environ["V3SERVER"], other, d / "other-home")
+        (d / "lab" / "papers").mkdir(parents=True)
+        (d / "lab" / "research").mkdir()
+        (d / "lab" / "lean").mkdir()
+        peer = helpers["server"](
+            os.environ["V3SERVER"], other, d / "other-home", desktop=keys
+        )
     if model_test:
         models = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))
         _, fake = models["fixture"](d)
         primary = models["server"](os.environ["V3SERVER"], d, fake)
     else:
-        primary = helpers["server"](os.environ["V3SERVER"], root, d / "home")
+        primary = helpers["server"](
+            os.environ["V3SERVER"], root, d / "home", desktop=keys
+        )
     with (
         peer as second,
         primary as addr,
@@ -1279,8 +1465,11 @@ with tempfile.TemporaryDirectory() as tmp:
         (docs / "読書メモ.txt").write_text("資料の覚え書き。")
         (docs / "参考文献.bib").write_text("")
         extras = ["--server", f"WSL={second[0]}:{second[1]}"] if second else []
-        if dock or mixed:
+        if dock or mixed or keys is not None:
             extras.extend(["--name", "Windows"])
+        cli = mock_github(d) if starters or login else {}
+        if login:
+            (d / "offline/mode").write_text("signed-out")
         client = sp.Popen(
             [
                 os.environ["V3CLIENT"],
@@ -1294,13 +1483,27 @@ with tempfile.TemporaryDirectory() as tmp:
             ],
             env={
                 **os.environ,
-                **(mock_github(d) if starters else {}),
+                **cli,
+                "FUZUKUE_DESKTOP": ";".join(
+                    f"{addr}={k}" for addr, k in (keys or {}).items()
+                ),
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(home / ".config"),
             },
         )
         try:
-            if model_test:
+            if keys is not None:
+                folders = runpy.run_path(str(ROOT / "scripts/test-v3-folders.py"))
+                with (
+                    folders["client"](addr) as local,
+                    folders["client"](second) as other_api,
+                ):
+                    exercise_roots(local, other_api, d)
+            elif login:
+                exercise_login(d)
+            elif os.environ.get("V3_SHOT_FILES"):
+                exercise_attachments(api, d)
+            elif model_test:
                 exercise_models(addr, models["settings"])
             elif mixed:
                 exercise_mixed(root / PAPER, other / PAPER)

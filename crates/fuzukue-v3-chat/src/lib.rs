@@ -12,7 +12,7 @@ mod codex;
 mod demo;
 mod models;
 mod workspace;
-pub use workspace::serve_workspace;
+pub use workspace::{serve_workspace, InboxFile};
 #[derive(Serialize, Deserialize)]
 pub struct References {
     pub skill: String,
@@ -28,6 +28,8 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    inbox: Arc<BTreeMap<String, InboxFile>>,
+    attached: Arc<Vec<String>>,
     journal: bool,
     memory: Arc<str>,
     models: Arc<models::Models>,
@@ -65,6 +67,12 @@ impl Config {
         self
     }
 
+    pub fn with_inbox(mut self, inbox: BTreeMap<String, InboxFile>, names: Vec<String>) -> Self {
+        self.inbox = Arc::new(inbox);
+        self.attached = Arc::new(names);
+        self
+    }
+
     pub fn with_journal(mut self, enabled: bool) -> Self {
         self.journal = enabled;
         self
@@ -77,6 +85,8 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            inbox: Default::default(),
+            attached: Default::default(),
             journal: false,
             memory: Arc::from(""),
             models: Default::default(),

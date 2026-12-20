@@ -1,0 +1,350 @@
+//! The launcher hands this process a separate key for each server it owns.
+//! A normal --connect session, even over loopback, has no folder controls.
+use super::*;
+use crate::appearance::rgb;
+use file_dialog::Servers;
+use fuzukue_v3::{DesktopFolders, FolderAction};
+use gpui_kit::{
+    base::{Disableable as _, StyledExt as _},
+    component::{
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputState},
+        v_flex, WindowExt as _,
+    },
+    div, App,
+};
+use std::sync::OnceLock;
+
+static KEYS: OnceLock<HashMap<SocketAddr, String>> = OnceLock::new();
+
+pub fn init() {
+    // Before GPUI, background threads, or launching any child process.
+    if let Ok(value) = std::env::var("FUZUKUE_DESKTOP") {
+        std::env::remove_var("FUZUKUE_DESKTOP");
+        let keys = value
+            .split(';')
+            .filter_map(|item| {
+                let (addr, key) = item.split_once('=')?;
+                let addr = addr.parse::<SocketAddr>().ok()?;
+                (addr.ip().is_loopback()
+                    && key.len() == 32
+                    && key.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| (addr, key.to_owned()))
+            })
+            .collect();
+        let _ = KEYS.set(keys);
+    }
+}
+
+fn key(server: &Endpoint) -> Option<&'static String> {
+    KEYS.get()?.get(&server.address())
+}
+pub fn available(servers: &Servers) -> bool {
+    servers
+        .items
+        .iter()
+        .any(|(_, server)| key(server).is_some())
+}
+type Done = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+pub fn open(mut servers: Servers, done: Option<Done>, w: &mut Window, cx: &mut App) {
+    if servers
+        .items
+        .get(servers.current)
+        .is_none_or(|(_, s)| key(s).is_none())
+    {
+        let Some(i) = servers.items.iter().position(|(_, s)| key(s).is_some()) else {
+            return;
+        };
+        servers.current = i;
+    }
+    let panel = cx.new(|cx: &mut Context<Manager>| {
+        let address = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-folder-path")));
+        let name = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-root-name")));
+        cx.subscribe_in(&address, w, |s, _, e, w, cx| match e {
+            InputEvent::PressEnter { .. } if !w.has_marked_text(cx) => s.go(w, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        cx.observe(&name, |_, _, cx| cx.notify()).detach();
+        let mut s = Manager {
+            servers,
+            address,
+            name,
+            listing: Default::default(),
+            busy: false,
+            error: String::new(),
+            removing: None,
+            done,
+        };
+        s.browse("", w, cx);
+        s
+    });
+    w.open_dialog(cx, move |d, w, _| {
+        let close = panel.clone();
+        d.title(tr!("v3-manage-roots"))
+            .w((w.viewport_size().width - px(44.)).min(px(740.)))
+            .on_ok(|_, _, _| false)
+            .on_close(move |_, w, cx| {
+                let s = close.read(cx);
+                if let Some(done) = s.done.clone() {
+                    let id = s.servers.current;
+                    done(id, w, cx)
+                }
+            })
+            .child(panel.clone())
+    });
+}
+
+struct Manager {
+    servers: Servers,
+    address: Entity<InputState>,
+    name: Entity<InputState>,
+    listing: DesktopFolders,
+    busy: bool,
+    error: String,
+    removing: Option<String>,
+    done: Option<Done>,
+}
+
+impl Manager {
+    fn go(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let path = self.address.read(cx).value();
+        self.browse(&path, w, cx);
+    }
+    fn browse(&mut self, path: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.send(
+            FolderAction::Browse {
+                path: path.to_owned(),
+            },
+            w,
+            cx,
+        )
+    }
+    fn send(&mut self, action: FolderAction, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let endpoint = &self.servers.items[self.servers.current].1;
+        let Some(key) = key(endpoint).cloned() else {
+            return;
+        };
+        let mut remote = endpoint.connection();
+        let browsing = matches!(action, FolderAction::Browse { .. });
+        self.busy = true;
+        self.removing = None;
+        self.error.clear();
+        cx.notify();
+        cx.spawn_in(w, async move |manager, cx| {
+            let reply =
+                smol::unblock(move || remote.call(Request::DesktopFolders { key, action })).await;
+            let _ = manager.update_in(cx, |s, w, cx| {
+                s.busy = false;
+                match reply {
+                    Ok(Reply::DesktopFolders(info)) if browsing => {
+                        let label = leaf(&info.folder);
+                        s.address
+                            .update(cx, |e, cx| e.set_value(info.folder.clone(), w, cx));
+                        s.name
+                            .update(cx, |e, cx| e.set_value(label.to_owned(), w, cx));
+                        s.listing = info;
+                    }
+                    Ok(Reply::DesktopFolders(info)) => s.listing.registered = info.registered,
+                    Ok(Reply::Error { message }) => s.error = message,
+                    Err(e) => s.error = e.to_string(),
+                    _ => s.error = tr!("v3-action-failed").into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+fn leaf(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+impl Render for Manager {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut tabs = h_flex().gap_2();
+        for (id, (name, endpoint)) in self.servers.items.iter().enumerate() {
+            if key(endpoint).is_none() {
+                continue;
+            }
+            tabs = tabs.child(
+                Button::new(format!("root-host-{id}"))
+                    .label(name.clone())
+                    .disabled(self.busy)
+                    .when(self.servers.current == id, |b| b.primary())
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.servers.current = id;
+                        s.listing = DesktopFolders::default();
+                        s.browse("", w, cx);
+                    })),
+            );
+        }
+        let mut folders = v_flex()
+            .id("folder-children")
+            .overflow_y_scroll()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .gap_1();
+        for (i, path) in self.listing.children.iter().enumerate() {
+            let path = path.clone();
+            folders = folders.child(
+                Button::new(format!("folder-child-{i}"))
+                    .ghost()
+                    .flex_none()
+                    .justify_start()
+                    .disabled(self.busy)
+                    .label(leaf(&path).to_owned())
+                    .on_click(cx.listener(move |s, _, w, cx| s.browse(&path, w, cx))),
+            );
+        }
+        let mut roots = v_flex()
+            .id("registered-roots")
+            .overflow_y_scroll()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .gap_2()
+            .when(self.listing.registered.is_empty(), |v| {
+                v.child(tr!("v3-root-none"))
+            });
+        for (i, (name, path)) in self.listing.registered.iter().enumerate() {
+            let name = name.clone();
+            let remove = self.removing.as_ref() == Some(&name);
+            roots = roots.child(
+                v_flex()
+                    .flex_none()
+                    .items_start()
+                    .gap_1()
+                    .rounded_md()
+                    .p_2()
+                    .bg(rgb(0xf6f8f7))
+                    .child(div().font_semibold().child(name.clone()))
+                    .child(div().text_sm().whitespace_normal().child(path.clone()))
+                    .when(remove, |d| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .whitespace_normal()
+                                .child(tr!("v3-root-remove-tip")),
+                        )
+                    })
+                    .child(
+                        Button::new(format!("remove-root-{i}"))
+                            .label(tr!("v3-root-remove"))
+                            .disabled(self.busy)
+                            .when(remove, |b| b.danger())
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if remove {
+                                    s.send(FolderAction::Remove { name: name.clone() }, w, cx)
+                                } else {
+                                    s.removing = Some(name.clone());
+                                    cx.notify()
+                                }
+                            })),
+                    ),
+            );
+        }
+        let can_add = !self.busy
+            && self.listing.parent.is_some()
+            && self.address.read(cx).value().as_str() == self.listing.folder
+            && !self.name.read(cx).value().trim().is_empty()
+            && !self
+                .listing
+                .registered
+                .values()
+                .any(|p| p == &self.listing.folder);
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(tabs)
+            .child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .child(tr!("v3-root-hint")),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("root-home")
+                            .label(tr!("v3-root-home"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| s.browse("", w, cx))),
+                    )
+                    .child(
+                        Button::new("root-parent")
+                            .label("↑")
+                            .disabled(self.busy || self.listing.parent.is_none())
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(path) = s.listing.parent.clone() {
+                                    s.browse(&path, w, cx)
+                                }
+                            })),
+                    )
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.address)))
+                    .child(
+                        Button::new("root-go")
+                            .label(tr!("v3-root-go"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| s.go(w, cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h((w.viewport_size().height - px(390.)).clamp(px(88.), px(268.)))
+                    .gap_3()
+                    .child(folders)
+                    .child(roots),
+            )
+            .when(self.busy, |d| d.child(tr!("v3-loading")))
+            .when(!self.error.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(0xa2372b))
+                        .whitespace_normal()
+                        .child(self.error.clone()),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.name)))
+                    .child(
+                        Button::new("root-add")
+                            .primary()
+                            .label(tr!("v3-root-add"))
+                            .disabled(!can_add)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.send(
+                                    FolderAction::Add {
+                                        path: s.listing.folder.clone(),
+                                        name: s.name.read(cx).value().trim().to_owned(),
+                                    },
+                                    w,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new("root-close")
+                            .label(tr!("v3-root-done"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.close_dialog(cx);
+                                if let Some(done) = s.done.take() {
+                                    done(s.servers.current, w, cx)
+                                }
+                            })),
+                    ),
+            )
+    }
+}

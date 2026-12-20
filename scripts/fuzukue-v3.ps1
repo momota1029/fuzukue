@@ -80,6 +80,7 @@ function Get-V3Binary([string]$Target, [string]$Name) {
     return $exe
 }
 
+$desktop = $null
 $previous = $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YULANG_LSP, $env:YUMARK_FONTS
 try {
     if ($Mode -ne 'Client') { $server = Get-V3Binary $FuzukueTarget 'fuzukue-v3-server' }
@@ -165,16 +166,17 @@ try {
 
             $start = [Diagnostics.ProcessStartInfo]::new()
             $start.FileName = $server
-            $start.Arguments = '--home "{0}" --root "{1}" --listen 127.0.0.1:0 {2}' -f (Join-Path $run 'server'), $docs, $chatBackend
+            $start.Arguments = '--desktop --home "{0}" --root "{1}" --listen 127.0.0.1:0 {2}' -f (Join-Path $run 'server'), $docs, $chatBackend
             $start.UseShellExecute = $false
             $start.RedirectStandardOutput = $true
             $start.CreateNoWindow = $true
             $demoServer = [Diagnostics.Process]::Start($start)
             $ready = $demoServer.StandardOutput.ReadLineAsync()
-            if (!$ready.Wait(15000) -or $ready.Result -notmatch '^LISTEN (127\.0\.0\.1:\d+)$') {
+            if (!$ready.Wait(15000) -or $ready.Result -notmatch '^LISTEN (127\.0\.0\.1:\d+) ([0-9a-f]{32})$') {
                 throw 'Demo server did not announce its loopback address.'
             }
             $Connect = $Matches[1]
+            $desktop = "$Connect=$($Matches[2])"
             if ($WithWsl) {
                 # The directory is passed by the OS. No user paths are interpolated into a shell command.
                 $wsl = [Diagnostics.ProcessStartInfo]::new()
@@ -187,10 +189,11 @@ try {
                 $wsl.CreateNoWindow = $true
                 $wslDemo = [Diagnostics.Process]::Start($wsl)
                 $remote = $wslDemo.StandardOutput.ReadLineAsync()
-                if (!$remote.Wait(30000) -or $remote.Result -notmatch '^LISTEN (127\.0\.0\.1:\d+)$') {
+                if (!$remote.Wait(30000) -or $remote.Result -notmatch '^LISTEN (127\.0\.0\.1:\d+) ([0-9a-f]{32})$') {
                     throw 'WSL could not start. Check the default distribution or select Windows.'
                 }
                 if ($Connect -eq $Matches[1]) { throw 'Demo servers chose the same port. Try again.' }
+                $desktop += ";$($Matches[1])=$($Matches[2])"
                 $Peer += "WSL=$($Matches[1])"
             }
         } elseif (!$ClientProfile) {
@@ -204,7 +207,11 @@ try {
         foreach ($item in $Peer) { $options += @('--server', $item) }
         foreach ($item in $PeerTls) { $options += @('--server-tls', $item) }
         if ($Local) { $options += '--local' }
-        & $client @options | Out-Host
+        $previousDesktop = $env:FUZUKUE_DESKTOP
+        try {
+            $env:FUZUKUE_DESKTOP = $desktop
+            & $client @options | Out-Host
+        } finally { $env:FUZUKUE_DESKTOP = $previousDesktop }
         if ($LASTEXITCODE) { throw "Client exited with code $LASTEXITCODE" }
     } finally {
         if ($demoServer) {

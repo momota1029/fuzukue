@@ -15,7 +15,7 @@ use std::{
 
 pub fn draft(origin: &Origin, source: &str, title: &str, body: &str) -> Result<String> {
     Github {
-        cli: Path::new("gh"),
+        cli: cli_path(),
         origin,
     }
     .draft(source, title, body)
@@ -23,7 +23,7 @@ pub fn draft(origin: &Origin, source: &str, title: &str, body: &str) -> Result<S
 
 pub fn issue(origin: &Origin, title: &str, body: &str) -> Result<String> {
     Github {
-        cli: Path::new("gh"),
+        cli: cli_path(),
         origin,
     }
     .issue(title, body)
@@ -402,7 +402,7 @@ pub(super) struct ForkPlan {
 
 impl ForkPlan {
     pub fn inspect(slug: &str) -> Result<Self> {
-        Self::inspect_with(Path::new("gh"), slug)
+        Self::inspect_with(cli_path(), slug)
     }
 
     fn inspect_with(cli: &Path, slug: &str) -> Result<Self> {
@@ -466,7 +466,7 @@ impl ForkPlan {
     }
 
     pub fn preview(&self, path: &str) -> Result<Selection> {
-        self.preview_with(Path::new("gh"), path)
+        self.preview_with(cli_path(), path)
     }
     fn preview_with(&self, cli: &Path, path: &str) -> Result<Selection> {
         let (sha, size) = self.entries.get(path).context(tr!("v3-no-selection"))?;
@@ -492,7 +492,7 @@ impl ForkPlan {
     /// Only called by the explicit confirmation button. Recheck the identity
     /// and revision because the gh login or repository could have changed.
     pub fn enable(&self, profile: &Path, selected: &Selection) -> Result<std::path::PathBuf> {
-        let app = self.confirm(Path::new("gh"), selected)?;
+        let app = self.confirm(cli_path(), selected)?;
         app.enable(profile)
             .with_context(|| tr!("v3-fork-unsaved", repo = self.destination()))
     }
@@ -552,7 +552,7 @@ pub(super) struct StarterPlan(ForkPlan);
 
 impl StarterPlan {
     pub fn inspect() -> Result<Self> {
-        Self::inspect_with(Path::new("gh"))
+        Self::inspect_with(cli_path())
     }
 
     fn inspect_with(cli: &Path) -> Result<Self> {
@@ -576,7 +576,7 @@ impl StarterPlan {
     }
 
     pub fn confirm(&self) -> Result<Vec<Origin>> {
-        self.confirm_with(Path::new("gh"))
+        self.confirm_with(cli_path())
     }
 
     fn confirm_with(&self, cli: &Path) -> Result<Vec<Origin>> {
@@ -943,4 +943,15 @@ mod tests {
         assert!(writes(&temp)?.is_empty());
         Ok(())
     }
+}
+
+// Finder does not normally inherit Homebrew's PATH.
+pub fn cli_path() -> &'static Path {
+    #[cfg(target_os = "macos")]
+    for path in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"] {
+        if Path::new(path).is_file() {
+            return Path::new(path);
+        }
+    }
+    Path::new("gh")
 }

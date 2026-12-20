@@ -19,6 +19,7 @@ pub(super) enum State {
     #[default]
     Idle,
     Checking,
+    SigningIn(Login),
     Review(StarterPlan),
     Saving,
     Error(String),
@@ -26,7 +27,10 @@ pub(super) enum State {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        matches!(self.state, State::Checking | State::Saving)
+        matches!(
+            self.state,
+            State::Checking | State::SigningIn(_) | State::Saving
+        )
     }
 }
 
@@ -154,5 +158,86 @@ mod tests {
         restore(profile, &mut apps)?;
         assert!(apps.iter().all(|app| app.origin.is_none()));
         Ok(())
+    }
+}
+
+// gh owns authentication and credential storage. Keep only the short-lived
+// device code in this window, never forward the CLI's output to the log.
+#[derive(Default)]
+pub struct Login {
+    pub code: Option<String>,
+    pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn device_code(line: &str) -> Option<&str> {
+    let code = line.split_whitespace().last()?;
+    (line.contains("one-time code:")
+        && code.len() == 9
+        && code.as_bytes()[4] == b'-'
+        && code
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| i == 4 || c.is_ascii_uppercase() || c.is_ascii_digit()))
+    .then_some(code)
+}
+
+pub fn sign_in(
+    cli: &Path,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    codes: smol::channel::Sender<String>,
+) -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Read},
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let mut command = Command::new(cli);
+    command
+        .args(["auth", "login", "--hostname", "github.com", "--web"])
+        .env_remove("GH_DEBUG")
+        .env("NO_COLOR", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().context(tr!("v3-gh-start"))?;
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr.take(32 * 1024))
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Some(code) = device_code(&line) {
+                let _ = codes.try_send(code.to_owned());
+            }
+        }
+    });
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().context(tr!("v3-login-failed"))? {
+            ensure!(status.success(), tr!("v3-login-failed"));
+            return Ok(());
+        }
+        if cancelled.load(std::sync::atomic::Ordering::Acquire)
+            || start.elapsed() > Duration::from_secs(900)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!(tr!("v3-login-failed"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }

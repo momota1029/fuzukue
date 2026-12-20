@@ -13,14 +13,20 @@ impl Server {
         message: String,
         id: String,
         scope: Option<fuzukue_v3::Scope>,
+        attachments: Vec<fuzukue_v3::Upload>,
     ) -> Result<Reply> {
         ensure!(
             !id.is_empty()
                 && id.len() <= 128
-                && !message.trim().is_empty()
+                && (!message.trim().is_empty() || !attachments.is_empty())
                 && message.len() <= 16384,
             "依頼または識別子が不正です"
         );
+        let message = if message.trim().is_empty() {
+            "📎".to_string()
+        } else {
+            message
+        };
         let mut store = self.store.lock().unwrap();
         let mut documents = std::collections::BTreeMap::new();
         let mut manuscript = String::new();
@@ -114,9 +120,17 @@ impl Server {
         );
         let base = app.as_ref().map(stamp).unwrap_or_default();
         let mut doc = store.doc(&file)?;
+        let pending = super::inbox::prepare(&mut doc, attachments)?;
+        let names = pending
+            .iter()
+            .map(|(i, _)| i.name.clone())
+            .collect::<Vec<_>>();
         if let Some(t) = doc.turns.iter().find(|t| t.id == id) {
             ensure!(
-                t.base == base && t.message == message && t.manuscript == manuscript,
+                t.attachments == names
+                    && t.base == base
+                    && t.message == message
+                    && t.manuscript == manuscript,
                 "同じ識別子の依頼が存在します"
             );
             return Ok(Reply::Accepted);
@@ -145,7 +159,9 @@ impl Server {
             .map(|t| (t.message.clone(), t.reply.clone()))
             .collect::<Vec<_>>();
         history.reverse();
+        let inbox = super::inbox::persist(&self.home, &doc, pending)?;
         doc.turns.push(Turn {
+            attachments: names.clone(),
             demo: Some(self.demo),
             id: id.clone(),
             base,
@@ -159,7 +175,8 @@ impl Server {
             .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());
         let config = store
             .configured(self.chat.clone(), app_id)
-            .with_journal(journal);
+            .with_journal(journal)
+            .with_inbox(inbox, names);
         drop(store);
         if let Some(app) = app {
             documents.insert("app.yu".into(), app);

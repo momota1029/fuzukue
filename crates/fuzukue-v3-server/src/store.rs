@@ -20,6 +20,8 @@ const MAX_CHAT: usize = 2 * 1024 * 1024;
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbox: Vec<fuzukue_v3::InboxItem>,
     pub apps: HashMap<String, Vec<String>>,
     pub turns: Vec<Turn>,
 }
@@ -459,12 +461,13 @@ impl Store {
         let known = Known {
             source: stamp(&text),
             app: key(&app)?,
-            chat: key(&doc.turns)?,
+            chat: key(&(&doc.turns, &doc.inbox))?,
             inputs: key(&inputs)?,
         };
         Ok(Reply::Snapshot(Box::new(Snapshot {
             source: (known.source != k.source).then_some(text),
             inputs: (known.inputs != k.inputs).then_some(inputs),
+            inbox: (known.chat != k.chat).then_some(doc.inbox),
             chat: (known.chat != k.chat).then_some(doc.turns),
             app: (known.app != k.app).then_some(app),
             known,

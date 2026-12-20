@@ -73,6 +73,7 @@ def create(a, b):
         id="one",
         app=v3["APP"],
         message="「旧」を「新」に置換",
+        attachments=[{"name": "reference.png", "data": v3["PNG"]}],
     )
     (turn,) = v3["until_complete"](a, "one", slides)["chat"]
     assert turn["phase"] == "proposed"
@@ -83,6 +84,10 @@ def create(a, b):
 
 
 def check_deck(call, key, state):
+    assert (
+        call("read_inbox", "material", file=key, name="reference.png")["bytes"]
+        == v3["PNG"]
+    )
     assert call("sync", "snapshot", file=key, app_id="studio") == state
     proposal = call("proposal", "proposal", file=key, id="one")
     assert proposal["source"] == "新 アプリ"
