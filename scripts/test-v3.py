@@ -91,7 +91,7 @@ def client(address):
 
         def call(op, expect, *, file=FILE, **args):
             request = {"op": op, **args}
-            if op not in ("list", "create_thread", "library", "bind_library"):
+            if op not in ("list", "create_thread", "create_research", "library", "bind_library"):
                 request["file"] = file
             data = json.dumps(request, ensure_ascii=False).encode()
             sock.sendall(len(data).to_bytes(4, "big") + data)
@@ -111,6 +111,7 @@ def check_files(root, a, b):
         "result": "files",
         "files": [],
         "journal": True,
+        "thread_settings": True,
         "drafts": [],
         "demo": True,
         "threads": [{"key": ":dialogue", "title": ""}],
@@ -278,6 +279,47 @@ def check_journal(a, b):
     export(b, file, second["known"], "pdf")
     a("save", "saved", file=file, source=first["source"], base=second["known"]["source"])
     assert b("sync", "snapshot", file=file)["source"] == first["source"]
+
+
+def check_research(a, b):
+    thread = a("create_research", "thread")["thread"]
+    assert thread["research"] and "notebook" not in thread
+    file = thread["key"]
+    book = "observations.yu"
+    text = "write_article manuscript::get()\n\n...\n\nHello"
+    a("create", "saved", file=book, source=text)
+
+    def ask(turn, notebook=""):
+        a("ask", "accepted", file=file, id=turn, message="観察 A", notebook=notebook)
+        return until_complete(b, turn, file)["chat"][-1]
+
+    assert "journal" not in ask("without")
+    a("set_notebook", "error", file=":dialogue", previous="", notebook=book)
+    a("set_notebook", "error", file=file, previous="", notebook="missing.yu")
+    assert (
+        a("set_notebook", "thread", file=file, previous="", notebook=book)["thread"][
+            "notebook"
+        ]
+        == book
+    )
+    b("ask", "error", file=file, message="stale", id="stale")
+    assert ask("record", book)["journal"]["text"]
+    assert b("sync", "snapshot", file=book)["source"].startswith(text + "\n")
+    b("undo_record", "accepted", file=file, id="record")
+    assert a("sync", "snapshot", file=book)["source"] == text
+    assert ask("again", book)["journal"]["text"]
+    s = b("sync", "snapshot", file=book)
+    b(
+        "save",
+        "saved",
+        file=book,
+        base=s["known"]["source"],
+        source=s["source"] + "changed",
+    )
+    a("undo_record", "error", file=file, id="again")
+    a("set_notebook", "thread", file=file, previous=book, notebook="")
+    assert "journal" not in ask("stopped")
+    assert a("sync", "snapshot", file=book)["source"].endswith("changed")
 
 
 def check_exports(root, client):
@@ -476,11 +518,17 @@ def main():
         with server(args.server, root, home) as address:
             latest = check_session(address, root)
             mail, plan = check_threads(address)
+            with client(address) as call:
+                call("archive_thread", "thread", file=mail, archived=True)
+                call("archive_thread", "error", file=FILE, archived=True)
         with server(args.server, root, home) as address, client(address) as after:
             assert after("list", "files")["threads"][0] == {
                 "key": plan,
                 "title": "予定",
             }
+            assert after("list", "files")["threads"][1]["archived"]
+            after("archive_thread", "thread", file=mail, archived=False)
+            assert "archived" not in after("list", "files")["threads"][1]
             assert len(after("sync", "snapshot", file=mail)["chat"]) == 1
             assert (
                 after("proposal", "proposal", file=plan, id="m")["source"]
@@ -490,6 +538,7 @@ def main():
             check_exports(root, after)
             with client(address) as peer:
                 check_journal(after, peer)
+                check_research(after, peer)
             assert (root / FILE).read_bytes() == latest["source"].encode()
     print(
         "v3 server: two clients, CAS, imports, canvas patches, PDF/TeX, concurrent threads, demo chat, research journal and restart passed"

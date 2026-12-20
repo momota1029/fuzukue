@@ -276,6 +276,9 @@ impl Store {
             // The original standalone conversation keeps its history and proposals.
             vec![Thread {
                 key: DIALOGUE.to_owned(),
+                archived: false,
+                research: false,
+                notebook: String::new(),
                 project: String::new(),
                 title: String::new(),
             }]
@@ -363,7 +366,36 @@ impl Store {
         thread.project = project;
         self.publish_thread(thread)
     }
-    pub fn create_thread(&mut self) -> Result<Reply> {
+    pub fn archive_thread(&mut self, file: &str, archived: bool) -> Result<Reply> {
+        let mut thread = self.thread(file)?.clone();
+        thread.archived = archived;
+        self.publish_thread(thread)
+    }
+    pub fn set_notebook(&mut self, file: &str, previous: &str, notebook: String) -> Result<Reply> {
+        let mut thread = self.thread(file)?.clone();
+        ensure!(
+            thread.research && thread.notebook == previous,
+            "研究の記録先が変更されました"
+        );
+        ensure!(
+            !self.doc(file)?.active(),
+            "対話が完了してから変更してください"
+        );
+        if !notebook.is_empty() {
+            ensure!(
+                !is_dialogue(&notebook) && !fuzukue_v3::is_draft(&notebook),
+                "保存済みの原稿を選んでください"
+            );
+            let source = self.source(&notebook)?;
+            ensure!(
+                fuzukue_v3_chat::supports_journal(&source),
+                "記録先には文書の原稿を選んでください"
+            );
+        }
+        thread.notebook = notebook;
+        self.publish_thread(thread)
+    }
+    pub fn create_thread(&mut self, research: bool) -> Result<Reply> {
         let key = format!("{DIALOGUE}:{:032x}", rand::random::<u128>());
         ensure!(
             !self.threads.iter().any(|t| t.key == key),
@@ -371,6 +403,9 @@ impl Store {
         );
         self.publish_thread(Thread {
             key,
+            archived: false,
+            research,
+            notebook: String::new(),
             project: String::new(),
             title: String::new(),
         })
@@ -390,9 +425,9 @@ impl Store {
             "対話名は1行、80文字以内で指定してください"
         );
         self.publish_thread(Thread {
-            project: current.project.clone(),
             key: file,
             title: title.into(),
+            ..current.clone()
         })
     }
     pub fn files(&self) -> Result<Vec<String>> {

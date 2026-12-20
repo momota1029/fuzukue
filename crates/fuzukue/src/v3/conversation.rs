@@ -7,7 +7,7 @@ mod markup;
 use crate::appearance::rgb;
 use fuzukue_v3::{Phase, Turn, Worker};
 use gpui_kit::{
-    base::{ElementExt as _, StyledExt as _, TextSelectionScopeId},
+    base::{ElementExt as _, Scrollbar, ScrollbarMode, StyledExt as _, TextSelectionScopeId},
     component::{
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
         h_flex, v_flex, Icon, Sizable as _,
@@ -27,32 +27,49 @@ const RULE: u32 = 0xe1e8e5;
 // Keep a single selection across messages without borrowing the host Desk
 // while its render method is running. The identity survives chat polling.
 #[derive(IntoElement)]
-struct Transcript(Stateful<Div>, String);
+struct Transcript {
+    history: Stateful<Div>,
+    key: String,
+    show_sent: bool,
+}
 
 impl RenderOnce for Transcript {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scope = *window
-            .use_keyed_state(format!("v3-history-selection-{}", self.1), cx, |_, _| {
+            .use_keyed_state(format!("v3-history-selection-{}", self.key), cx, |_, _| {
                 TextSelectionScopeId::new()
             })
             .read(cx);
         let scroll = window
-            .use_keyed_state(format!("v3-history-scroll-{}", self.1), cx, |_, _| {
+            .use_keyed_state(format!("v3-history-scroll-{}", self.key), cx, |_, _| {
                 gpui_kit::ScrollHandle::new()
             })
             .read(cx)
             .clone();
-        // Follow replies only while the reader is already at the bottom.
-        if scroll.max_offset().y + scroll.offset().y <= px(1.) {
+        // Before layout these offsets describe the previous frame. Follow the
+        // tail on first open, on our own send or if we were already reading it.
+        if self.show_sent || scroll.max_offset().y + scroll.offset().y <= px(1.) {
             scroll.scroll_to_bottom();
         }
-        self.0.track_scroll(&scroll).text_selection_region(scope)
+        v_flex()
+            .relative()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(
+                self.history
+                    .track_scroll(&scroll)
+                    .text_selection_region(scope),
+            )
+            .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always))
     }
 }
 
 pub fn conversation<T: 'static>(
     key: &str,
     turns: &[Turn],
+    show_sent: bool,
     demo: bool,
     app: &str,
     proposal: Option<fn(&mut T, String, Option<usize>, &mut Window, &mut Context<T>)>,
@@ -181,6 +198,12 @@ pub fn conversation<T: 'static>(
             for (i, task) in turn.suggestions.iter().enumerate() {
                 let id = turn.id.clone();
                 let name = match task {
+                    fuzukue_v3::Suggestion::Open {
+                        project,
+                        path,
+                        title,
+                        ..
+                    } => format!("{title} · {project}/{path}"),
                     fuzukue_v3::Suggestion::Call { name, .. } => name.clone(),
                     fuzukue_v3::Suggestion::Manuscript { project, name, .. } => {
                         format!("{project}/{name}")
@@ -189,7 +212,14 @@ pub fn conversation<T: 'static>(
                 entry = entry.child(
                     Button::new(format!("task-{id}-{i}"))
                         .w_full()
-                        .label(format!("{} · {name}", tr!("v3-review-proposal")))
+                        .label(format!(
+                            "{} · {name}",
+                            if matches!(task, fuzukue_v3::Suggestion::Open { .. }) {
+                                tr!("v3-open")
+                            } else {
+                                tr!("v3-review-proposal")
+                            }
+                        ))
                         .on_click(
                             cx.listener(move |s, _, w, cx| review(s, id.clone(), Some(i), w, cx)),
                         ),
@@ -199,25 +229,18 @@ pub fn conversation<T: 'static>(
         if !reply.is_empty() {
             entry = entry.child(header(turn, reply));
         }
-        if !turn.tasks.is_empty() && turn.phase.active() {
-            entry = entry.child(
-                v_flex()
-                    .gap(px(10.))
-                    .border_l_1()
-                    .border_color(rgb(RULE))
-                    .pl(px(12.))
-                    .children(turn.tasks.iter().enumerate().map(|(n, worker)| {
-                        task(format!("v3-worker-{n}-{}", turn.id), worker, turn.phase)
-                    })),
-            );
-        }
         history = history.child(entry);
     }
-    Transcript(history, key.to_owned()).into_any_element()
+    Transcript {
+        history,
+        key: key.to_owned(),
+        show_sent,
+    }
+    .into_any_element()
 }
 
 fn empty(key: &str, demo: bool, app: &str) -> Div {
-    let (title, prompt) = if fuzukue_v3::is_dialogue(key) {
+    let (title, prompt) = if fuzukue_v3::is_dialogue(key) && app != "research" {
         (tr!("v3-new-chat"), tr!("v3-chat-hint"))
     } else if app == "research" {
         (tr!("v3-research-start"), tr!("v3-research-hint"))
@@ -259,7 +282,7 @@ fn empty(key: &str, demo: bool, app: &str) -> Div {
         )
         .when(demo, |d| {
             d.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(
-                if fuzukue_v3::is_dialogue(key) {
+                if fuzukue_v3::is_dialogue(key) && app != "research" {
                     tr!("v3-demo-chat")
                 } else {
                     if app == "research" {
@@ -336,7 +359,7 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
         })
 }
 
-fn task(id: String, worker: &Worker, phase: Phase) -> Div {
+pub(super) fn task(id: String, worker: &Worker, phase: Phase) -> Div {
     let (status, color) = if worker.report.is_some() {
         (tr!("v3-done"), GREEN)
     } else if phase == Phase::Failed {

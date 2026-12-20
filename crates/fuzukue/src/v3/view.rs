@@ -1,6 +1,8 @@
 use super::*;
 mod chat_files;
 mod projects;
+pub(super) mod scroll;
+mod templates;
 pub(crate) use projects::{Library, TaskReview};
 mod comments;
 mod github;
@@ -199,7 +201,7 @@ impl Desk {
             .overflow_y_scroll()
             .px(px(10.))
             .gap_1();
-        let global = is_dialogue(&self.file);
+        let global = self.tab_app().is_empty();
         let history = self.tabs.show_history;
         let entries = self.entries(global, history, cx);
         let mixed = self.servers.items.len() > 1;
@@ -232,7 +234,7 @@ impl Desk {
                     .text_color(rgb(if selected { GREEN } else { INK }))
                     .when(selected, |v| v.bg(rgb(0xddeee7)).font_semibold())
                     .when(!selected, |v| v.hover(|s| s.bg(rgb(0xe9efec))))
-                    .child(if global {
+                    .child(if is_dialogue(&key) {
                         icon!("message-square")
                     } else if is_draft(&key) {
                         icon!("file-pen-line")
@@ -276,6 +278,44 @@ impl Desk {
                     ),
             );
         }
+        if !history && !global {
+            if let Some(host) = self.workspace.upgrade() {
+                for (i, desk) in host.read(cx).desks.iter().enumerate() {
+                    let other = if self.servers.current == i {
+                        self
+                    } else {
+                        desk.read(cx)
+                    };
+                    for (j, alias) in other.tabs.workspaces.iter().enumerate() {
+                        let name = alias.clone();
+                        let caption = if mixed {
+                            format!("{} · {}", self.servers.name(i), alias)
+                        } else {
+                            alias.clone()
+                        };
+                        files = files.child(
+                            h_flex()
+                                .id(format!("workspace-{i}-{j}"))
+                                .flex_none()
+                                .cursor_pointer()
+                                .gap_2()
+                                .rounded_md()
+                                .p_2()
+                                .text_color(rgb(GREEN))
+                                .hover(|d| d.bg(rgb(SOFT)))
+                                .child(icon!("folder"))
+                                .child(div().text_sm().truncate().child(caption))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.open_workspace(i, &name, w, cx)
+                                })),
+                        );
+                    }
+                }
+            }
+        }
+        if !history && roots::available(&self.servers) {
+            files = files.child(self.add_workspace("rail-add", false, cx));
+        }
         let mut pane = v_flex()
             .w(px(width))
             .overflow_hidden()
@@ -286,7 +326,7 @@ impl Desk {
             .border_color(rgb(LINE))
             .child(
                 bar()
-                    .child(div().font_semibold().child(if is_dialogue(&self.file) {
+                    .child(div().font_semibold().child(if global {
                         tr!("v3-dialogue").to_string()
                     } else {
                         self.apps[self.active].name.clone()
@@ -388,9 +428,9 @@ impl Desk {
             "dialogue",
             tr!("v3-dialogue"),
             icon!("message-square"),
-            is_dialogue(&self.file),
+            global,
             cx,
-            |s, w, cx| s.switch(s.last_thread.clone(), 0, w, cx),
+            |s, w, cx| s.open_dialogue(w, cx),
         ));
         for i in visible {
             let icon = icons.get(i).cloned();
@@ -398,7 +438,7 @@ impl Desk {
                 &format!("tool-{i}"),
                 &self.apps[i].name,
                 icon,
-                !is_dialogue(&self.file) && self.active == i,
+                !global && self.active == i,
                 cx,
                 move |s, w, cx| s.choose_app(i, w, cx),
             ));
@@ -454,6 +494,15 @@ impl Desk {
             s.replace_range_atomically(at..end, "", w, cx);
         });
     }
+    fn add_workspace(&self, id: &str, active: bool, cx: &Cx) -> AnyElement {
+        btn(
+            id,
+            format!("＋ {}", tr!("v3-manage-roots")),
+            active,
+            cx,
+            |s, w, cx| roots::open(s.servers.clone(), None, w, cx),
+        )
+    }
     fn new_menu(&self, global: bool, cx: &Cx) -> AnyElement {
         use gpui_kit::component::{
             button::{Button, ButtonVariants as _},
@@ -501,6 +550,25 @@ impl Desk {
                         );
                     }
                 } else {
+                    if desk.upgrade().is_some_and(|d| {
+                        d.read(cx).tab_app() == "research" && d.read(cx).tabs.thread_settings
+                    }) {
+                        let desk = desk.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(tr!("v3-new-study").to_owned())
+                                .icon(icon!("message-square"))
+                                .on_click(move |_, w, cx| {
+                                    let _ = desk.update(cx, |s, cx| {
+                                        s.create_at(
+                                            s.servers.current,
+                                            sync::Operation::CreateResearch,
+                                            w,
+                                            cx,
+                                        )
+                                    });
+                                }),
+                        );
+                    }
                     for (slides, label, icon) in [
                         (false, tr!("v3-document"), icon!("file-text")),
                         (true, tr!("v3-slides"), icon!("panels-top-left")),
@@ -525,11 +593,63 @@ impl Desk {
                             }),
                     );
                 }
-                menu
+                if !global
+                    && std::env::var_os("FUZUKUE_YUMARK_EXAMPLES").is_some_and(|x| !x.is_empty())
+                {
+                    for (slides, label) in [
+                        (false, tr!("v3-sample-paper")),
+                        (true, tr!("v3-sample-slides")),
+                    ] {
+                        let desk = desk.clone();
+                        menu = menu.item(PopupMenuItem::new(label.to_owned()).on_click(
+                            move |_, w, cx| {
+                                let _ = desk.update(cx, |s, cx| {
+                                    s.sample(s.tab_app().to_owned(), slides, w, cx)
+                                });
+                            },
+                        ));
+                    }
+                }
+                let desk = desk.clone();
+                menu.item(
+                    PopupMenuItem::new(tr!("v3-template").to_owned())
+                        .icon(icon!("book-open"))
+                        .on_click(move |_, w, cx| {
+                            let _ = desk.update(cx, |s, cx| s.templates(w, cx));
+                        }),
+                )
             })
             .into_any_element()
     }
 
+    fn sample(&mut self, app: String, slides: bool, w: &mut Window, cx: &mut Cx) {
+        let example = if slides {
+            "yumark_slides"
+        } else {
+            "yumark_structure"
+        };
+        let source = match std::env::var_os("FUZUKUE_YUMARK_EXAMPLES").filter(|dir| !dir.is_empty())
+        {
+            Some(dir) => std::fs::read_to_string(PathBuf::from(dir).join(example).join("main.yu")),
+            None => Ok(if slides { SLIDE } else { NEW }.to_owned()),
+        };
+        match source {
+            Ok(source) => self.create_at(
+                0,
+                sync::Operation::CreateDraft {
+                    slides,
+                    source,
+                    app,
+                },
+                w,
+                cx,
+            ),
+            Err(e) => {
+                self.status = e.to_string();
+                cx.notify();
+            }
+        }
+    }
     fn new_manuscript(&mut self, slides: bool, w: &mut Window, cx: &mut Cx) {
         let app = self.apps[self.active].key.clone();
         let source = if slides {
@@ -1054,7 +1174,15 @@ impl Desk {
                 .flex_none()
                 .child(self.paper.clone()),
         );
-        panes.child(canvas).into_any_element()
+        let handle = scroll::Pages::new(
+            self.paper.read(cx).scroll_handle(),
+            self.page,
+            self.pages,
+            self.seek.clone(),
+        );
+        panes
+            .child(scroll::frame(canvas, &handle))
+            .into_any_element()
     }
     fn approve(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(Review { source: draft, .. }) = &self.review else {
@@ -1265,6 +1393,29 @@ impl Desk {
                         .font_semibold()
                         .child(tr!("v3-start")),
                 )
+                .when(roots::available(&self.servers), |v| {
+                    v.child(label(tr!("v3-workspace-hint")))
+                        .child(self.add_workspace("home-add", true, cx))
+                })
+                .when(
+                    self.tab_app() == "research" && self.tabs.thread_settings,
+                    |v| {
+                        v.child(btn(
+                            "home-study",
+                            tr!("v3-new-study"),
+                            true,
+                            cx,
+                            |s, w, cx| {
+                                s.create_at(
+                                    s.servers.current,
+                                    sync::Operation::CreateResearch,
+                                    w,
+                                    cx,
+                                )
+                            },
+                        ))
+                    },
+                )
                 .child(
                     h_flex()
                         .gap_2()
@@ -1290,6 +1441,13 @@ impl Desk {
                             |s, w, cx| s.choose_manuscript(false, w, cx),
                         )),
                 )
+                .child(btn(
+                    "home-templates",
+                    tr!("v3-template"),
+                    false,
+                    cx,
+                    |s, w, cx| s.templates(w, cx),
+                ))
                 .child(label(tr!("v3-auto-save")))
                 .child(btn(
                     "restore-tabs",
@@ -1332,25 +1490,11 @@ impl Desk {
                     .whitespace_normal()
                     .child(turn.message.clone()),
             );
-            for task in &turn.tasks {
+            for (n, task) in turn.tasks.iter().enumerate() {
                 list = list.child(
-                    h_flex()
-                        .items_start()
-                        .gap_2()
-                        .text_color(rgb(if task.report.is_some() { GREEN } else { MUTED }))
-                        .child(if task.report.is_some() {
-                            icon!("check")
-                        } else {
-                            icon!("minus")
-                        })
-                        .child(
-                            div()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_size(px(13.))
-                                .child(task.task.clone()),
-                        ),
-                )
+                    conversation::task(format!("inbox-{}-{n}", turn.id), task, turn.phase)
+                        .flex_none(),
+                );
             }
             if turn.phase == fuzukue_v3::Phase::Proposed {
                 let id = turn.id.clone();
@@ -1381,7 +1525,11 @@ impl Desk {
                 )
                 .child(label(tr!("v3-tasks-hint")).whitespace_normal());
         }
-        list.into_any_element()
+        scroll::Panel {
+            id: format!("tasks-{}", self.room_key()),
+            body: list,
+        }
+        .into_any_element()
     }
     pub(super) fn special(&self) -> bool {
         self.settings
@@ -1920,7 +2068,7 @@ impl Desk {
     fn title(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         use gpui_kit::{assets::IconName, MouseButton, WindowControlArea as Area};
         let drag = w.use_keyed_state("v3-title-drag", cx, |_, _| std::cell::Cell::new(false));
-        let title = if is_dialogue(&self.file) {
+        let title = if self.tab_app().is_empty() {
             tr!("v3-dialogue").to_owned()
         } else {
             self.apps[self.active].name.clone()
@@ -2179,9 +2327,19 @@ impl Render for Desk {
             } else {
                 (self.room_key(), &self.chat)
             };
+            // Acceptance can precede the snapshot that contains our question.
+            let show_sent = self.archive.is_none()
+                && self
+                    .sent_turn
+                    .as_ref()
+                    .is_some_and(|id| history.iter().rev().any(|turn| &turn.id == id));
+            if show_sent {
+                self.sent_turn = None;
+            }
             conversation::conversation(
                 &key,
                 history,
+                show_sent,
                 self.demo,
                 &self.apps[self.active].key,
                 if self.archive.is_none() {

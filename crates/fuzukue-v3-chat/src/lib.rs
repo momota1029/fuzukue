@@ -15,6 +15,12 @@ mod demo;
 mod models;
 mod workspace;
 pub use workspace::{serve_workspace, InboxFile};
+
+/// A research log appends paragraphs to a manuscript body, never to a slide deck.
+pub fn supports_journal(source: &str) -> bool {
+    source.lines().any(|line| line.trim() == "...") && !demo::slides(source)
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct References {
     pub skill: String,
@@ -264,7 +270,7 @@ async fn execute(
         && input
             .documents
             .get("manuscript.yu")
-            .is_some_and(|text| text.lines().any(|l| l.trim() == "...") && !demo::slides(text));
+            .is_none_or(|text| supports_journal(text));
     if let Some(path) = config
         .executable
         .as_deref()

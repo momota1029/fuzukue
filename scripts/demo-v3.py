@@ -8,7 +8,6 @@ and YUMARK_FONTS to the built programs, Yulang checkout and fonts.
 import os
 import re
 import select
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -16,21 +15,14 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-PAPER = "観察ノート.yu"
-SLIDES = "曲線.yu"
 
-
-def copy_samples():
-    yu = Path(os.environ["YULANG_DIR"]) / "examples"
+def new_workspace():
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     demos = data / "fuzukue-v3/demo"
     demos.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=demos))
     print(f"Demo folder: {run}", flush=True)
-    docs = run / "documents"
-    docs.mkdir()
-    shutil.copyfile(yu / "yumark_structure/main.yu", docs / PAPER)
-    shutil.copyfile(yu / "yumark_slides/main.yu", docs / SLIDES)
+    (run / "documents").mkdir()
     return run
 
 
@@ -91,7 +83,10 @@ def main():
 
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
-    run = copy_samples()
+    run = new_workspace()
+    os.environ["FUZUKUE_YUMARK_EXAMPLES"] = str(
+        Path(os.environ["YULANG_DIR"]).resolve() / "examples"
+    )
     server = [
         os.environ["V3SERVER"],
         "--root",
@@ -111,8 +106,6 @@ def main():
                 address,
                 "--profile",
                 run / "client",
-                "--file",
-                PAPER,
             ]
             with launch(client) as window:
                 while not interrupted:

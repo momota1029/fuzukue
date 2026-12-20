@@ -49,6 +49,22 @@ pub(super) fn servers(
 }
 
 impl Desk {
+    pub(super) fn open_workspace(&mut self, id: usize, alias: &str, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_close(cx) {
+            return;
+        }
+        let mut servers = self.servers.clone();
+        servers.current = id;
+        let prompt = file_dialog::in_workspace(servers, alias, w, cx);
+        self.handle_manuscript_choice(
+            false,
+            self.apps[self.active].key.clone(),
+            async move { prompt.await.ok() },
+            w,
+            cx,
+        );
+    }
+
     pub(super) fn choose_manuscript(&mut self, save: bool, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_close(cx) {
             return;
@@ -70,7 +86,13 @@ impl Desk {
         } else {
             file_dialog::open_manuscript(servers.clone(), w, cx)
         };
-        self.handle_manuscript_choice(save, async move { prompt.await.ok() }, w, cx);
+        self.handle_manuscript_choice(
+            save,
+            self.apps[self.active].key.clone(),
+            async move { prompt.await.ok() },
+            w,
+            cx,
+        );
     }
 
     pub(super) fn open_from_tree(&mut self, path: String, w: &mut Window, cx: &mut Cx) {
@@ -82,12 +104,26 @@ impl Desk {
             path,
             base: None,
         };
-        self.handle_manuscript_choice(false, std::future::ready(Some(choice)), w, cx)
+        self.handle_manuscript_choice(
+            false,
+            self.apps[self.active].key.clone(),
+            std::future::ready(Some(choice)),
+            w,
+            cx,
+        )
     }
 
+    pub(super) fn from_template(&mut self, app: String, w: &mut Window, cx: &mut Cx) {
+        if !self.can_close(cx) || w.has_marked_text(cx) {
+            return;
+        }
+        let prompt = file_dialog::open_manuscript(self.servers.clone(), w, cx);
+        self.handle_manuscript_choice(false, app, async move { prompt.await.ok() }, w, cx);
+    }
     fn handle_manuscript_choice(
         &mut self,
         save: bool,
+        app: String,
         prompt: impl std::future::Future<Output = Option<Choice>> + 'static,
         w: &mut Window,
         cx: &mut Cx,
@@ -188,7 +224,7 @@ impl Desk {
                         s.invalidate();
                     }
                     Ok(Some((server, file, false))) => {
-                        s.visit(server, file, w, cx);
+                        s.open_as(server, app, file, w, cx);
                     }
                     Err(error) => s.status = format!("{error:#}"),
                 }

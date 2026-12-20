@@ -24,6 +24,7 @@ impl Render for Chat {
         v_flex().size_full().child(conversation(
             ":dialogue",
             &turns,
+            false,
             true,
             "studio",
             Some(|_, _, _, _, _| {}),

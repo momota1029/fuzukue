@@ -18,6 +18,8 @@ impl Server {
         project: String,
         tabs: Vec<fuzukue_v3::TabTools>,
         references: Vec<String>,
+        open_apps: std::collections::BTreeMap<String, String>,
+        notebook: String,
     ) -> Result<Reply> {
         ensure!(
             !id.is_empty()
@@ -45,12 +47,34 @@ impl Server {
             );
             Some(store.folders.project(&project)?)
         };
-        let bridge = chat::Bridge::new(project, tabs, store.folders.references(&references)?)?;
+        let research = fuzukue_v3::is_dialogue(&file) && store.thread(&file)?.research;
+        ensure!(
+            if research {
+                store.thread(&file)?.notebook == notebook
+            } else {
+                notebook.is_empty()
+            },
+            "研究の記録先が変わりました。再確認してください"
+        );
+        let bridge = chat::Bridge::new(project, tabs, store.folders.references(&references)?)?
+            .with_apps(open_apps)?;
         let mut documents = std::collections::BTreeMap::new();
         let mut manuscript = String::new();
-        let journal = scope
-            .as_ref()
-            .is_some_and(|s| s.journal && s.app_id == "research");
+        let journal = !notebook.is_empty()
+            || scope
+                .as_ref()
+                .is_some_and(|s| s.journal && s.app_id == "research");
+        ensure!(
+            app.as_ref().is_none_or(|s| s.len() <= 256 * 1024),
+            "アプリの定義が大きすぎます"
+        );
+        let skill = app
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .map_while(|line| line.strip_prefix("-- skill: "))
+            .collect::<Vec<_>>()
+            .join("\n");
         let references = if let Some(scope) = scope {
             ensure!(
                 !fuzukue_v3::is_dialogue(&file) && scope.selected.len() <= 64,
@@ -115,30 +139,37 @@ impl Server {
             }
             manuscript = scope.known.source;
             documents.insert("manuscript.yu".into(), text);
-            let skill = app
-                .as_deref()
-                .unwrap_or_default()
-                .lines()
-                .map_while(|line| line.strip_prefix("-- skill: "))
-                .collect::<Vec<_>>()
-                .join("\n");
             Some(chat::References {
                 kind: scope.app_id,
                 notes,
                 materials,
                 skill,
             })
+        } else if research {
+            // No manuscript is needed. A notebook authorizes only an append
+            // against this revision. Do not put its contents in chat input.
+            if !notebook.is_empty() {
+                let source = store.source(&notebook)?;
+                ensure!(
+                    chat::supports_journal(&source),
+                    "記録先には文書の原稿を選んでください"
+                );
+                manuscript = stamp(&source);
+            }
+            Some(chat::References {
+                kind: "research".into(),
+                notes: Default::default(),
+                materials: Default::default(),
+                skill,
+            })
         } else {
             store.check_target(&file)?;
             None
         };
-        ensure!(
-            app.as_ref().is_none_or(|s| s.len() <= 256 * 1024),
-            "アプリの定義が大きすぎます"
-        );
         let base = app.as_ref().map(stamp).unwrap_or_default();
         let room = references
             .as_ref()
+            .filter(|_| !research)
             .map(|r| r.kind.clone())
             .unwrap_or_default();
         let mut document = store.doc(&file)?;
@@ -151,6 +182,7 @@ impl Server {
         if let Some(t) = doc.turns.iter().find(|t| t.id == id) {
             ensure!(
                 t.attachments == names
+                    && t.notebook == notebook
                     && t.base == base
                     && t.message == message
                     && t.manuscript == manuscript,
@@ -184,6 +216,7 @@ impl Server {
         history.reverse();
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
+            notebook,
             attachments: names.clone(),
             demo: Some(self.demo),
             id: id.clone(),
@@ -312,7 +345,9 @@ fn finish(
                         .edits
                         .keys()
                         .all(|k| (!t.base.is_empty() && k == "app.yu")
-                            || (!t.manuscript.is_empty() && k == "manuscript.yu")),
+                            || (t.notebook.is_empty()
+                                && !t.manuscript.is_empty()
+                                && k == "manuscript.yu")),
                 "変更先が依頼の範囲外です"
             );
             ensure!(out.reply.len() <= 512 * 1024, "返答が長すぎます");
@@ -337,7 +372,12 @@ fn finish(
             } else {
                 let note = out.note.trim();
                 if !note.is_empty() && !t.manuscript.is_empty() {
-                    match append_note(store, file, &t.manuscript, note) {
+                    let destination = if t.notebook.is_empty() {
+                        file
+                    } else {
+                        &t.notebook
+                    };
+                    match append_note(store, destination, &t.manuscript, note) {
                         Ok((revision, offset)) => {
                             t.journal = Some(fuzukue_v3::JournalEntry {
                                 revision,
@@ -388,6 +428,37 @@ fn paragraph(text: &str) -> String {
         out.push_str("\", 1);");
     }
     out
+}
+
+pub(super) fn undo_record(store: &mut Store, file: &str, id: &str) -> Result<Reply> {
+    ensure!(store.thread(file)?.research, "研究の対話を選んでください");
+    let mut doc = store.doc(file)?;
+    let turn = doc
+        .room_mut("")?
+        .turns
+        .iter_mut()
+        .find(|t| t.id == id)
+        .context("記録がありません")?;
+    let entry = turn.journal.as_ref().context("追記はありません")?;
+    ensure!(!turn.notebook.is_empty(), "記録先がありません");
+    let source = store.source(&turn.notebook)?;
+    let old = source
+        .get(..entry.offset)
+        .context("記録先の内容が変わりました")?;
+    ensure!(
+        stamp(old) == turn.manuscript && stamp(&source) == entry.revision,
+        "記録先の内容が変わりました"
+    );
+    ensure!(
+        matches!(
+            store.save(&turn.notebook, Some(&entry.revision), old)?,
+            Reply::Saved { .. }
+        ),
+        "記録先の版が変わりました"
+    );
+    turn.journal = None;
+    store.commit(file, doc)?;
+    Ok(Reply::Accepted)
 }
 
 fn append_note(store: &Store, file: &str, base: &str, note: &str) -> Result<(String, usize)> {

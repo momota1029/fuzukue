@@ -14,7 +14,15 @@ use gpui_kit::{
     },
     div, App,
 };
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    OnceLock,
+};
+
+static VERSION: AtomicUsize = AtomicUsize::new(0);
+pub fn version() -> usize {
+    VERSION.load(Ordering::Relaxed)
+}
 
 static KEYS: OnceLock<HashMap<SocketAddr, String>> = OnceLock::new();
 
@@ -151,7 +159,10 @@ impl Manager {
                             .update(cx, |e, cx| e.set_value(label.to_owned(), w, cx));
                         s.listing = info;
                     }
-                    Ok(Reply::DesktopFolders(info)) => s.listing.registered = info.registered,
+                    Ok(Reply::DesktopFolders(info)) => {
+                        s.listing.registered = info.registered;
+                        VERSION.fetch_add(1, Ordering::Relaxed);
+                    }
                     Ok(Reply::Error { message }) => s.error = message,
                     Err(e) => s.error = e.to_string(),
                     _ => s.error = tr!("v3-action-failed").into(),
@@ -164,6 +175,16 @@ impl Manager {
 }
 fn leaf(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn copy_path(id: String, path: &str) -> Button {
+    let path = path.to_owned();
+    Button::new(id)
+        .ghost()
+        .label(tr!("v3-copy"))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(path.clone()))
+        })
 }
 
 impl Render for Manager {
@@ -211,9 +232,10 @@ impl Render for Manager {
             .h_full()
             .min_w_0()
             .gap_2()
-            .when(self.listing.registered.is_empty(), |v| {
-                v.child(tr!("v3-root-none"))
-            });
+            .when(
+                self.listing.registered.is_empty() && self.listing.fixed.is_empty(),
+                |v| v.child(tr!("v3-root-none")),
+            );
         for (i, (name, path)) in self.listing.registered.iter().enumerate() {
             let name = name.clone();
             let remove = self.removing.as_ref() == Some(&name);
@@ -225,7 +247,12 @@ impl Render for Manager {
                     .rounded_md()
                     .p_2()
                     .bg(rgb(0xf6f8f7))
-                    .child(div().font_semibold().child(name.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().font_semibold().child(name.clone()))
+                            .child(copy_path(format!("copy-user-{i}"), path)),
+                    )
                     .child(div().text_sm().whitespace_normal().child(path.clone()))
                     .when(remove, |d| {
                         d.child(
@@ -251,6 +278,35 @@ impl Render for Manager {
                     ),
             );
         }
+        for (i, (name, path)) in self
+            .listing
+            .fixed
+            .iter()
+            .map(|(n, p)| (n.as_str(), p))
+            .chain(std::iter::once((
+                tr!("v3-draft-folder"),
+                &self.listing.drafts,
+            )))
+            .filter(|(_, p)| !p.is_empty())
+            .enumerate()
+        {
+            roots = roots.child(
+                v_flex()
+                    .flex_none()
+                    .p_2()
+                    .gap_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0xe1e8e5))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().font_semibold().child(name.to_owned()))
+                            .child(copy_path(format!("copy-built-in-{i}"), path)),
+                    )
+                    .child(div().text_sm().whitespace_normal().child(path.clone())),
+            );
+        }
         let can_add = !self.busy
             && self.listing.parent.is_some()
             && self.address.read(cx).value().as_str() == self.listing.folder
@@ -259,6 +315,7 @@ impl Render for Manager {
                 .listing
                 .registered
                 .values()
+                .chain(self.listing.fixed.values())
                 .any(|p| p == &self.listing.folder);
         v_flex()
             .w_full()

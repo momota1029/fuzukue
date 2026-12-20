@@ -269,6 +269,7 @@ struct Desk {
     base: String,
     inputs: Files,
     chat: Vec<Turn>,
+    sent_turn: Option<String>,
     // None indicates a server without per-app transcripts.
     previous: Option<bool>,
     archive: Option<(Vec<Turn>, Vec<fuzukue_v3::InboxItem>)>,
@@ -293,6 +294,7 @@ struct Desk {
     render: Option<Renderer>,
     redraw: bool,
     draw_id: u64,
+    seek: view::scroll::Seek,
     page: usize,
     pages: usize,
     sheet: (f32, f32),
@@ -474,6 +476,7 @@ impl Desk {
             recall: None,
             inputs: Default::default(),
             chat: vec![],
+            sent_turn: None,
             previous: None,
             archive: None,
             tree: Default::default(),
@@ -491,6 +494,7 @@ impl Desk {
             app_event: None,
             redraw: false,
             draw_id: 0,
+            seek: Default::default(),
             page: 0,
             pages: 0,
             sheet: (0., 0.),
@@ -707,17 +711,12 @@ impl Desk {
         }
         self.active = app;
         self.rename = None;
-        if is_dialogue(&file) {
+        let dialogue = is_dialogue(&file) && self.apps[app].key != "research";
+        if dialogue {
             self.last_thread = file.clone();
         }
-        self.tabs.activate(
-            if is_dialogue(&file) {
-                ""
-            } else {
-                &self.apps[app].key
-            },
-            &file,
-        );
+        self.tabs
+            .activate(if dialogue { "" } else { &self.apps[app].key }, &file);
         self.archive = None;
         self.previous = None;
         self.comments = view::Comments::default();
@@ -736,6 +735,7 @@ impl Desk {
         self.app_state.clear();
         self.base.clear();
         self.chat.clear();
+        self.sent_turn = None;
         self.uploads.switch();
         self.inputs.clear();
         if !changed_app
@@ -762,6 +762,7 @@ impl Desk {
         self.app_error.clear();
         self.layout_error.clear();
         self.retry_preview = None;
+        self.seek = Default::default();
         self.page = 0;
         self.pages = 0;
         self.draw_id += 1;
@@ -928,6 +929,15 @@ impl Desk {
             self.review = None;
             self.schedule(
                 sync::Operation::Ask {
+                    notebook: self.notebook().to_owned(),
+                    open_apps: if self.tabs.thread_settings && !self.project().is_empty() {
+                        self.apps
+                            .iter()
+                            .map(|a| (a.key.clone(), a.name.clone()))
+                            .collect()
+                    } else {
+                        Default::default()
+                    },
                     tabs: if is_dialogue(&self.file) && self.previous.is_some() {
                         self.open_tools(cx)
                     } else {
@@ -941,7 +951,7 @@ impl Desk {
                         .unwrap_or_default(),
                     attachments,
                     message,
-                    app: Some(if is_dialogue(&self.file) {
+                    app: Some(if is_dialogue(&self.file) && !self.research_thread() {
                         include_str!("studio.yu").into()
                     } else {
                         self.apps[self.active].source.clone()

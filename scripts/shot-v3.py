@@ -96,6 +96,14 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
+    time.sleep(0.6)
+    click(1133, 114)
+    time.sleep(0.7)
+    shot("migration")
+    assert not api("sync", "snapshot", file=":dialogue")["chat"]
+    key("Control_L", "a")
+    key("BackSpace")
+    time.sleep(0.5)
     click(274, 778)
     click(943, 116)
     folder("原稿/reference")
@@ -109,7 +117,7 @@ def exercise_project(api, directory):
     key("Control_L", "Return", delay=2)
     shot("choices")
     turn = api("sync", "snapshot", file=":dialogue")["chat"][-1]
-    assert turn["phase"] == "done" and len(turn["suggestions"]) == 2, turn
+    assert turn["phase"] == "done" and len(turn["suggestions"]) == 3, turn
 
     def state():
         return api("sync", "snapshot", file=PAPER, app_id="reading")["app"]
@@ -133,6 +141,10 @@ def exercise_project(api, directory):
     wait(path.exists, "new manuscript")
     assert "First lemma" in path.read_text()
     assert (path.parent / "main.tex").read_text() == r"\section{First lemma}"
+    click(1026, 107)
+    click(605, 298)
+    time.sleep(1.4)
+    shot("opened-book")
     print(
         "v3 UI: selected references, project, suggestions and separate approval passed"
     )
@@ -155,6 +167,63 @@ def exercise_login(directory):
     assert all(
         json.loads(line)[0] == "GET"
         for line in (directory / "offline/calls").read_text().splitlines()
+    )
+
+
+def exercise_comments(api):
+    time.sleep(5)
+    for i, (x, y) in enumerate([(712, 446), (528, 618)]):
+        click(x, y)
+        for _ in range(4):
+            key("Shift_L", "Right")
+        shot(f"select-{i}")
+        time.sleep(0.3)
+        key("Control_L", "m", delay=0.55)
+        paste(f"この箇所の確認 {i + 1}")
+        shot(f"comment-{i}")
+        click(1088, 338)
+        time.sleep(0.4)
+    shot("notes")
+    click(1092, 215)
+    shot("selected")
+    click(1197, 215)
+    shot("draft")
+    assert not api("sync", "snapshot", file=PAPER, app_id="studio")["chat"]
+    key("Control_L", "Return", delay=1.25)
+    (turn,) = api("sync", "snapshot", file=PAPER, app_id="studio")["chat"]
+    assert turn["message"].index("確認 1") < turn["message"].index("確認 2")
+    shot("combined")
+
+
+def exercise_scroll(api):
+    time.sleep(3)
+    shot("paper")
+
+    def add(n):
+        message = f"Turn {n} · メモを残す"
+        api("ask", "accepted", file=":dialogue", id=f"scroll-{n}", message=message)
+        helpers["until_complete"](api, f"scroll-{n}", ":dialogue")
+
+    for n in range(1, 11):
+        add(n)
+    click(26, 842)
+    time.sleep(1.1)
+    shot("latest")
+    move(1046, 672)
+    mouse(True)
+    move(1046, 112)
+    mouse(False)
+    shot("earlier")
+    add(11)
+    time.sleep(1.4)
+    shot("read")
+    click(459, 822)
+    paste("Last · 下へ")
+    key("Control_L", "Return", delay=1.5)
+    shot("sent")
+    assert (
+        api("sync", "snapshot", file=":dialogue")["chat"][-1]["message"]
+        == "Last · 下へ"
     )
 
 
@@ -1532,7 +1601,11 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get("V3_SHOT_CHAT") == "1":
         exercise_chat(d)
         sys.exit(0)
-    keys = {} if os.environ.get("V3_SHOT_ROOTS") else None
+    keys = (
+        {}
+        if os.environ.get("V3_SHOT_ROOTS") or os.environ.get("V3_SHOT_HOME")
+        else None
+    )
     login = os.environ.get("V3_SHOT_LOGIN")
     model_test = os.environ.get("V3_SHOT_MODELS") == "1"
     dock = os.environ.get("V3_SHOT_DOCK") == "1"
@@ -1629,12 +1702,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 *extras,
                 "--profile",
                 d / "local",
-                "--file",
-                PAPER,
+                *([] if os.environ.get("V3_SHOT_HOME") else ["--file", PAPER]),
             ],
             env={
                 **os.environ,
                 **cli,
+                "FUZUKUE_YUMARK_EXAMPLES": str(
+                    Path(os.environ["YULANG_DIR"]) / "examples"
+                )
+                if os.environ.get("V3_SHOT_HOME")
+                else "",
                 "FUZUKUE_DESKTOP": ";".join(
                     f"{addr}={k}" for addr, k in (keys or {}).items()
                 ),
@@ -1643,7 +1720,88 @@ with tempfile.TemporaryDirectory() as tmp:
             },
         )
         try:
-            if project:
+            if os.environ.get("V3_SHOT_HOME"):
+                time.sleep(3)
+                shot("home")
+                click(639, 520)
+                shot("templates")
+                click(785, 296)
+                time.sleep(0.6)
+                click(601, 548)
+                key("Control_L", "a")
+                paste("原稿/" + PAPER)
+                key("Return", delay=3.3)
+                shot("template-file")
+                click(61, 842)
+                time.sleep(0.5)
+                click(639, 520)
+                time.sleep(0.8)
+                click(890, 229)
+                time.sleep(1.7)
+                shot("sample")
+                move(1046, 333)
+                mouse(True)
+                move(1046, 781)
+                mouse(False)
+                time.sleep(1.2)
+                shot("sample-end")
+                (draft,) = api("list", "files")["drafts"]
+                assert (
+                    "write_presentation"
+                    in api("sync", "snapshot", file=draft, app_id="studio")["source"]
+                )
+                click(163, 842)
+                time.sleep(1.6)
+                shot("study")
+                research = next(
+                    t for t in api("list", "files")["threads"] if t.get("research")
+                )
+                paste("観察 A")
+                key("Control_L", "Return", delay=1.25)
+                (turn,) = api("sync", "snapshot", file=research["key"])["chat"]
+                assert "journal" not in turn
+                click(1121, 171)
+                time.sleep(0.5)
+                click(601, 548)
+                key("Control_L", "a")
+                paste("原稿/" + PAPER)
+                key("Return", delay=1.1)
+                shot("bound")
+                click(515, 821)
+                paste("仮説 B")
+                key("Control_L", "Return", delay=1.7)
+                shot("recorded")
+                assert api("sync", "snapshot", file=research["key"])["chat"][-1][
+                    "journal"
+                ]
+                click(1105, 268)
+                time.sleep(1)
+                assert (
+                    "journal"
+                    not in api("sync", "snapshot", file=research["key"])["chat"][-1]
+                )
+                click(26, 842)
+                time.sleep(1)
+                click(194, 150)
+                time.sleep(1.1)
+                assert next(
+                    t
+                    for t in api("list", "files")["threads"]
+                    if t["key"] == ":dialogue"
+                )["archived"]
+                click(26, 842)
+                time.sleep(1.1)
+                shot("after-archive")
+                assert next(
+                    t
+                    for t in api("list", "files")["threads"]
+                    if t["key"] == ":dialogue"
+                )["archived"]
+            elif os.environ.get("V3_SHOT_COMMENTS"):
+                exercise_comments(api)
+            elif os.environ.get("V3_SHOT_SCROLL"):
+                exercise_scroll(api)
+            elif project:
                 exercise_project(api, d)
             elif keys is not None:
                 folders = runpy.run_path(str(ROOT / "scripts/test-v3-folders.py"))

@@ -246,6 +246,9 @@ def check_desktop(binary):
             call("desktop_folders", "error", **browse("invalid"))
             folder = call("desktop_folders", "desktop_folders", **browse(key))
             assert folder["folder"] == str(project.resolve())
+            assert folder["fixed"] == {"原稿": str(docs.resolve())}
+            assert folder["drafts"] == str(home.resolve() / "drafts")
+            assert "workspaces" not in call("list", "files")
             action = {"kind": "add", "name": "研究室", "path": folder["folder"]}
             call(
                 "desktop_folders",
@@ -255,6 +258,7 @@ def check_desktop(binary):
             )
             call("desktop_folders", "desktop_folders", key=key, action=action)
             assert call("roots", "roots")["roots"] == ["原稿", "研究室"]
+            assert call("list", "files")["workspaces"] == ["研究室"]
             check_copy(addr, call, work)
             assert call("read_material", "material", path="研究室/Proof.lean")[
                 "bytes"

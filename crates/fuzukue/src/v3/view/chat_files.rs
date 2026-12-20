@@ -72,22 +72,25 @@ impl Desk {
                     s.uploads.close_preview()
                 })),
         );
-        return body
-            .child(match preview {
-                Preview::Loading => label(tr!("v3-loading-attachments")).into_any_element(),
-                Preview::Image(image) => img(image.clone())
+        let body = body.child(match preview {
+            Preview::Loading => label(tr!("v3-loading-attachments")).into_any_element(),
+            Preview::Image(image) => img(image.clone())
+                .w_full()
+                .h(px(260.))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            Preview::Text(text) => {
+                gpui_kit::base::text::TextView::plain("file-excerpt", text.clone())
                     .w_full()
-                    .h(px(260.))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                Preview::Text(text) => {
-                    gpui_kit::base::text::TextView::plain("file-excerpt", text.clone())
-                        .w_full()
-                        .min_w_0()
-                        .into_any_element()
-                }
-            })
-            .into_any_element();
+                    .min_w_0()
+                    .into_any_element()
+            }
+        });
+        scroll::Panel {
+            id: format!("preview-{}-{name}", self.room_key()),
+            body,
+        }
+        .into_any_element()
     }
     pub(super) fn chat_files(&self, cx: &Cx) -> AnyElement {
         let mut body = v_flex()
@@ -106,6 +109,97 @@ impl Desk {
         } else {
             &self.uploads.items
         };
+        if is_dialogue(&self.file) && !self.project().is_empty() {
+            body = body.child(btn(
+                "migration",
+                tr!("v3-migrate"),
+                false,
+                cx,
+                |s, w, cx| s.compose_request(tr!("v3-migrate-prompt"), w, cx),
+            ));
+        }
+        if self.research_thread() {
+            let notebook = self.notebook();
+            body = body
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .gap_1()
+                        .child(label(tr!("v3-study-files")))
+                        .child(btn(
+                            "research-material",
+                            format!("＋ {}", tr!("v3-attachments")),
+                            false,
+                            cx,
+                            |s, w, cx| s.pick_attachment(w, cx),
+                        ))
+                        .child(btn(
+                            "choose-notebook",
+                            tr!("v3-study-notebook"),
+                            true,
+                            cx,
+                            |s, w, cx| s.choose_notebook(w, cx),
+                        ))
+                        .when(!notebook.is_empty(), |panel| {
+                            let path = notebook.to_owned();
+                            let mut panel = panel
+                                .child(div().text_sm().whitespace_normal().child(path.clone()))
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .child(btn(
+                                            "see-notebook",
+                                            tr!("v3-open"),
+                                            false,
+                                            cx,
+                                            move |s, w, cx| {
+                                                s.open_as(
+                                                    s.servers.current,
+                                                    "research".into(),
+                                                    path.clone(),
+                                                    w,
+                                                    cx,
+                                                )
+                                            },
+                                        ))
+                                        .child(btn(
+                                            "stop-notebook",
+                                            tr!("v3-study-off"),
+                                            false,
+                                            cx,
+                                            |s, _, cx| {
+                                                s.schedule(
+                                                    sync::Operation::SetNotebook {
+                                                        previous: s.notebook().into(),
+                                                        notebook: String::new(),
+                                                    },
+                                                    cx,
+                                                )
+                                            },
+                                        )),
+                                );
+                            if let Some(turn) = self
+                                .chat
+                                .iter()
+                                .rev()
+                                .find(|t| t.notebook == notebook && t.journal.is_some())
+                            {
+                                let id = turn.id.clone();
+                                panel = panel.child(btn(
+                                    "undo-record",
+                                    tr!("v3-undo-entry"),
+                                    false,
+                                    cx,
+                                    move |s, _, cx| {
+                                        s.schedule(sync::Operation::UndoRecord(id.clone()), cx)
+                                    },
+                                ));
+                            }
+                            panel
+                        }),
+                )
+                .child(line());
+        }
         if self.archive.is_none() && !self.file.is_empty() && !is_dialogue(&self.file) {
             body = body.child(btn(
                 "save-folder-copy",
@@ -149,7 +243,11 @@ impl Desk {
                     ),
             );
         }
-        body.into_any_element()
+        scroll::Panel {
+            id: format!("files-{}", self.room_key()),
+            body,
+        }
+        .into_any_element()
     }
 }
 

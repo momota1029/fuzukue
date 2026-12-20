@@ -15,22 +15,15 @@ case ${1-} in
     *) exit 2 ;;
 esac
 echo "WSL demo folder: $run" >&2
-seed_example() {
-    # Do not replace a manuscript, including one left by a partial first run.
-    [[ -e "$2" || -L "$2" ]] || (set -C; cat -- "$1" >"$2")
-}
-mkdir -p -- "$run/documents" "$run/course"
-if [[ ! -e "$run/examples-ready" && ! -L "$run/examples-ready" ]]; then
-    mkdir -p "$run/documents/数学"
-    seed_example examples/yumark_structure/main.yu "$run/documents/数学/月までの距離.yu"
-    seed_example examples/yumark_slides/main.yu "$run/course/曲線.yu"
-    touch "$run/examples-ready"
-fi
+mkdir -p -- "$run/documents"
+# Retain the old course alias for installations with files saved there.
+folders=()
+if [[ -d "$run/course" ]]; then folders=(--folder "講義=$run/course"); fi
 bin=$(mktemp -d "$run/bin.XXXXXXXXXX")
 # A mounted Windows drive may not permit direct execution.
 install -m 700 linux/fuzukue-v3-server linux/yumark_canvas "$bin/"
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas" YUMARK_FONTS="$PWD/fonts"
-"$bin/fuzukue-v3-server" --desktop --root "$run/documents" --folder "講義=$run/course" \
+"$bin/fuzukue-v3-server" --desktop --root "$run/documents" "${folders[@]}" \
     --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null &
 pid=$!
 finish_demo() {

@@ -402,8 +402,18 @@ impl Folders {
         }
         Ok(())
     }
+    pub fn workspaces(&self) -> Vec<String> {
+        self.registered.keys().cloned().collect()
+    }
     fn registered(&self) -> fuzukue_v3::DesktopFolders {
         fuzukue_v3::DesktopFolders {
+            fixed: self
+                .roots
+                .iter()
+                .filter(|(n, _)| !self.registered.contains_key(n))
+                .map(|(n, p)| (n.clone(), display(p)))
+                .collect(),
+            drafts: display(&self.home.join("drafts")),
             registered: self
                 .registered
                 .iter()

@@ -81,11 +81,12 @@ function Get-V3Binary([string]$Target, [string]$Name) {
 }
 
 $desktop = $null
-$previous = $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YULANG_LSP, $env:YUMARK_FONTS
+$previous = $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YULANG_LSP, $env:YUMARK_FONTS, $env:FUZUKUE_YUMARK_EXAMPLES
 try {
     if ($Mode -ne 'Client') { $server = Get-V3Binary $FuzukueTarget 'fuzukue-v3-server' }
     if ($Mode -ne 'Server') {
         $client = Get-V3Binary $FuzukueTarget 'fuzukue-v3-client'
+        $env:FUZUKUE_YUMARK_EXAMPLES = Join-Path $Yulang 'examples'
         $env:FUZUKUE_YULANG_LSP = Get-V3Binary $YulangTarget 'yulang-lsp'
         $env:FUZUKUE_YUMARK_APP = Get-V3Binary $YulangTarget 'yumark-app'
     }
@@ -152,17 +153,7 @@ try {
             $docs = Join-Path $run 'documents'
             $ClientProfile = Join-Path $run 'client'
             $null = [IO.Directory]::CreateDirectory($docs)
-            $seeded = Join-Path $run 'examples-ready'
-            if (!(Test-Path -LiteralPath $seeded)) {
-                foreach ($pair in @(@('yumark_structure', '観察ノート.yu'), @('yumark_slides', '曲線.yu'))) {
-                    $example = Join-Path $docs $pair[1]
-                    if (!(Test-Path -LiteralPath $example)) {
-                        [IO.File]::Copy((Join-Path $Yulang "examples/$($pair[0])/main.yu"), $example)
-                    }
-                }
-                [IO.File]::WriteAllText($seeded, 'v1')
-            }
-            Write-Host "Demo folder: $run"
+            Write-Host "Documents: $docs"
 
             $start = [Diagnostics.ProcessStartInfo]::new()
             $start.FileName = $server
@@ -201,8 +192,7 @@ try {
         }
 
         $options = @('--connect', $Connect, '--profile', $ClientProfile)
-        if ($Mode -in 'Start', 'Demo' -and (Test-Path -LiteralPath (Join-Path $docs '観察ノート.yu') -PathType Leaf)) { $options += @('--file', '観察ノート.yu') }
-        elseif ($Tls) { $options += @('--tls', $Tls) }
+        if ($Tls) { $options += @('--tls', $Tls) }
         if ($Name) { $options += @('--name', $Name) }
         foreach ($item in $Peer) { $options += @('--server', $item) }
         foreach ($item in $PeerTls) { $options += @('--server-tls', $item) }
@@ -227,5 +217,5 @@ try {
         }
     }
 } finally {
-    $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YULANG_LSP, $env:YUMARK_FONTS = $previous
+    $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YULANG_LSP, $env:YUMARK_FONTS, $env:FUZUKUE_YUMARK_EXAMPLES = $previous
 }

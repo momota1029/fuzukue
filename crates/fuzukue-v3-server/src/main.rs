@@ -97,6 +97,8 @@ impl Server {
                 )
             }
             Request::Ask {
+                open_apps,
+                notebook,
                 references,
                 project,
                 tabs,
@@ -116,6 +118,8 @@ impl Server {
                 project,
                 tabs,
                 references,
+                open_apps,
+                notebook,
             ),
             Request::Export {
                 file,
@@ -174,6 +178,8 @@ impl Server {
                         let (drafts, draft_apps) = s.drafts()?;
                         Ok(Reply::Files {
                             journal: true,
+                            thread_settings: true,
+                            workspaces: s.folders.workspaces(),
                             files: s.files()?,
                             drafts,
                             draft_apps,
@@ -228,7 +234,15 @@ impl Server {
                             s.state(&file, &base, state, app_id)
                         }
                     }
-                    Request::CreateThread => s.create_thread(),
+                    Request::CreateThread => s.create_thread(false),
+                    Request::UndoRecord { file, id } => chat::undo_record(&mut s, &file, &id),
+                    Request::CreateResearch => s.create_thread(true),
+                    Request::SetNotebook {
+                        file,
+                        previous,
+                        notebook,
+                    } => s.set_notebook(&file, &previous, notebook),
+                    Request::ArchiveThread { file, archived } => s.archive_thread(&file, archived),
                     Request::RenameThread {
                         file,
                         previous,

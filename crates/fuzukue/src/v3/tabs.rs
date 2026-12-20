@@ -11,6 +11,9 @@ struct Rail {
 #[derive(Default)]
 pub(super) struct Tabs {
     pub initialized: bool,
+    pub workspaces: Vec<String>,
+    pub roots_version: usize,
+    pub thread_settings: bool,
     rails: HashMap<String, Rail>,
     pub tools: HashMap<(String, String), (fuzukue_v3::TabTools, String)>,
     drafts: Vec<String>,
@@ -63,6 +66,26 @@ impl Tabs {
                         *key = new.into()
                     }
                 }
+            }
+        }
+    }
+    pub fn sync_archives(&mut self, threads: &[Thread]) {
+        for app in ["", "research"] {
+            let rail = self.rails.entry(app.into()).or_default();
+            rail.closed.retain(|key| !is_dialogue(key));
+            for thread in threads
+                .iter()
+                .rev()
+                .filter(|t| t.archived && t.research == (app == "research"))
+            {
+                rail.closed.push(thread.key.clone());
+            }
+            if rail
+                .last
+                .as_ref()
+                .is_some_and(|(_, k)| rail.closed.contains(k))
+            {
+                rail.last = None;
             }
         }
     }
@@ -125,8 +148,30 @@ fn neighbor<'a>(mut available: impl Iterator<Item = &'a str>, file: &str) -> Opt
 }
 
 impl Desk {
+    pub fn research_thread(&self) -> bool {
+        is_dialogue(&self.file) && self.apps[self.active].key == "research"
+    }
+    pub fn open_dialogue(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.tabs.initialized {
+            return;
+        }
+        // A closed final conversation must only be restored from the archive.
+        let open = self
+            .threads
+            .iter()
+            .filter(|t| !t.research && !self.tabs.closed("", &t.key));
+        if let Some(t) = open
+            .clone()
+            .find(|t| t.key == self.last_thread)
+            .or_else(|| open.into_iter().next())
+        {
+            self.switch(t.key.clone(), 0, w, cx)
+        } else if self.can_close(cx) {
+            self.schedule(sync::Operation::CreateThread, cx)
+        }
+    }
     pub fn tab_app(&self) -> &str {
-        if is_dialogue(&self.file) {
+        if is_dialogue(&self.file) && !self.research_thread() {
             ""
         } else {
             &self.apps[self.active].key
@@ -158,7 +203,7 @@ impl Desk {
             };
             if history {
                 for key in desk.tabs.archived(self.tab_app()) {
-                    let text = if global {
+                    let text = if is_dialogue(key) {
                         title(
                             desk.threads
                                 .iter()
@@ -170,13 +215,17 @@ impl Desk {
                     };
                     rows.push((server, key.clone(), text));
                 }
-            } else if global {
-                for t in &desk.threads {
-                    if !desk.tabs.closed("", &t.key) {
-                        rows.push((server, t.key.clone(), title(&t.title)));
+            } else {
+                if global || self.tab_app() == "research" {
+                    for t in &desk.threads {
+                        if t.research != global && !desk.tabs.closed(self.tab_app(), &t.key) {
+                            rows.push((server, t.key.clone(), title(&t.title)));
+                        }
                     }
                 }
-            } else {
+                if global {
+                    continue;
+                }
                 rows.extend(
                     desk.tabs
                         .open(self.tab_app())
@@ -192,6 +241,7 @@ impl Desk {
             let mut open = self
                 .threads
                 .iter()
+                .filter(|t| !t.research)
                 .map(|t| &t.key)
                 .filter(|k| !self.tabs.closed("", k));
             if first {
@@ -214,6 +264,11 @@ impl Desk {
             return;
         }
         let global = is_dialogue(key);
+        if global && self.busy() {
+            self.status = tr!("v3-busy").into();
+            cx.notify();
+            return;
+        }
         let current = key == self.file && app == self.tab_app();
         if current {
             if self.paper.read(cx).composing() || w.has_marked_text(cx) {
@@ -242,8 +297,9 @@ impl Desk {
                 neighbor(
                     self.threads
                         .iter()
+                        .filter(|t| t.research == (app == "research"))
                         .map(|t| &t.key)
-                        .filter(|k| !self.tabs.closed("", k))
+                        .filter(|k| !self.tabs.closed(app, k))
                         .map(String::as_str),
                     key,
                 )
@@ -251,7 +307,11 @@ impl Desk {
                 neighbor(self.tabs.open(app).iter().map(String::as_str), key)
             };
             if global && next.is_none() {
-                self.select_app(self.last_app, w, cx);
+                if app == "research" {
+                    self.switch(String::new(), self.active, w, cx);
+                } else {
+                    self.select_app(self.last_app, w, cx);
+                }
             } else {
                 self.switch(next.unwrap_or_default(), self.active, w, cx);
             }
@@ -260,14 +320,17 @@ impl Desk {
             }
         }
         self.tabs.close(app, key);
+        if global && self.tabs.thread_settings {
+            self.schedule(sync::Operation::Archive(key.to_owned(), true), cx);
+        }
         self.tab_closed(app.to_owned(), key.to_owned(), current, w, cx);
         if key == self.last_thread {
             self.last_thread = self
                 .threads
                 .iter()
-                .find(|t| !self.tabs.closed("", &t.key))
+                .find(|t| !t.research && !self.tabs.closed("", &t.key))
                 .map(|t| t.key.clone())
-                .unwrap_or_else(|| key.to_owned());
+                .unwrap_or_default();
         }
         cx.notify();
     }

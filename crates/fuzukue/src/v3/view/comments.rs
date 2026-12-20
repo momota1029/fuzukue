@@ -2,7 +2,7 @@
 //! its visible quote to the composer and never dispatches a turn.
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::{fs, ops::Range};
+use std::{collections::BTreeSet, fs, ops::Range};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Note {
@@ -65,10 +65,26 @@ impl Note {
 pub(crate) struct Comments {
     file: Option<PathBuf>,
     entries: Vec<Note>,
+    selected: BTreeSet<usize>,
     editing: Option<(Note, Input)>,
     error: Option<String>,
 }
 impl Comments {
+    fn citations(&self) -> String {
+        let mut notes: Vec<_> = self
+            .selected
+            .iter()
+            .rev()
+            .filter_map(|&i| self.entries.get(i))
+            .collect();
+        notes.sort_by_key(|n| n.start);
+        notes
+            .into_iter()
+            .map(Note::citation)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
     // The launcher's loopback port changes between runs. Reuse only the
     // persistent server ID, keeping comments outside the synchronized tree.
     pub(crate) fn bind(
@@ -101,6 +117,7 @@ impl Comments {
         self.error = items.as_ref().err().map(ToString::to_string);
         self.file = Some(path);
         self.entries = items.unwrap_or_default();
+        self.selected.clear();
     }
     fn read(file: &std::path::Path) -> Result<Vec<Note>> {
         match fs::read(file) {
@@ -116,6 +133,7 @@ impl Comments {
         let mut notes = Self::read(file)?;
         if notes != self.entries {
             self.entries = notes;
+            self.selected.clear();
             bail!(tr!("v3-comments-updated"));
         }
         if let Some(index) = remove {
@@ -131,6 +149,15 @@ impl Comments {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut tmp, &notes)?;
         tmp.persist(file)?;
+        self.selected = self
+            .selected
+            .iter()
+            .filter_map(|&i| match remove {
+                None => Some(i + 1),
+                Some(j) if i == j => None,
+                Some(j) => Some(i - usize::from(i > j)),
+            })
+            .collect();
         self.error = None;
         self.entries = notes;
         if remove.is_none() {
@@ -177,6 +204,11 @@ impl Desk {
         } else {
             format!("{previous}\n\n{request}")
         };
+        if draft.len() > 16384 {
+            self.status = tr!("v3-quote-too-long").into();
+            cx.notify();
+            return;
+        }
         self.prompt.update(cx, |e, cx| e.set_value(draft, w, cx));
         self.chatting = true;
         if self.foreground {
@@ -239,9 +271,52 @@ impl Desk {
         } else {
             list = list.child(label(tr!("v3-select-note")).whitespace_normal());
         }
+        let selected = self.comments.selected.len();
+        if !self.comments.entries.is_empty() {
+            let all = selected == self.comments.entries.len();
+            list = list.child(
+                h_flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(btn(
+                        "toggle-comments",
+                        if all {
+                            tr!("v3-unselect-notes")
+                        } else {
+                            tr!("v3-select-all-notes")
+                        },
+                        false,
+                        cx,
+                        |s, _, _| {
+                            let n = &mut s.comments;
+                            if n.selected.len() == n.entries.len() {
+                                n.selected.clear();
+                            } else {
+                                n.selected = (0..n.entries.len()).collect();
+                            }
+                        },
+                    ))
+                    .when(selected > 0, |row| {
+                        row.child(btn(
+                            "quote-comments",
+                            tr!("v3-quote-notes", count = selected),
+                            true,
+                            cx,
+                            |s, w, cx| {
+                                let quotes = s.comments.citations();
+                                if !quotes.is_empty() {
+                                    s.compose_request(&quotes, w, cx)
+                                }
+                            },
+                        ))
+                    }),
+            );
+        }
         for (i, n) in self.comments.entries.iter().enumerate() {
             list = list.child(
                 v_flex()
+                    .flex_none()
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(LINE))
@@ -259,6 +334,22 @@ impl Desk {
                     .child(
                         h_flex()
                             .flex_wrap()
+                            .child(btn(
+                                &format!("select-note-{i}"),
+                                if self.comments.selected.contains(&i) {
+                                    tr!("v3-note-selected")
+                                } else {
+                                    tr!("v3-note-select")
+                                },
+                                self.comments.selected.contains(&i),
+                                cx,
+                                move |s, _, _| {
+                                    let selected = &mut s.comments.selected;
+                                    if !selected.remove(&i) {
+                                        selected.insert(i);
+                                    }
+                                },
+                            ))
                             .child(btn(
                                 &format!("jump-{i}"),
                                 tr!("v3-show-note"),
@@ -308,13 +399,33 @@ impl Desk {
                     ),
             );
         }
-        list.into_any_element()
+        scroll::Panel {
+            id: format!("notes-{}", self.room_key()),
+            body: list,
+        }
+        .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bulk_quotes_use_source_order_and_only_include_selected_notes() {
+        let source = "one\ntwo private three";
+        let mut notes = Comments::default();
+        for range in [16..21, 8..15, 0..7] {
+            let mut note = Note::from_range(source, range, 0).unwrap();
+            note.body = format!("check {}", note.start);
+            notes.entries.push(note);
+        }
+        assert!(notes.citations().is_empty());
+        notes.selected.extend([0, 2]);
+        assert_eq!(
+            notes.citations(),
+            "> one\n> two\ncheck 0\n\n> three\ncheck 16"
+        );
+    }
     #[test]
     fn keeps_device_notes_by_server_across_a_draft_rename() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -41,6 +41,12 @@ pub fn is_dialogue(key: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Thread {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub research: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notebook: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project: String,
     pub key: String,
@@ -160,6 +166,13 @@ pub struct TabTools {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Suggestion {
+    Open {
+        project: String,
+        path: String,
+        revision: String,
+        app: String,
+        title: String,
+    },
     Call {
         token: String,
         name: String,
@@ -264,6 +277,20 @@ pub enum Request {
         state: Vec<String>,
     },
     CreateThread,
+    CreateResearch,
+    UndoRecord {
+        file: String,
+        id: String,
+    },
+    SetNotebook {
+        file: String,
+        previous: String,
+        notebook: String,
+    },
+    ArchiveThread {
+        file: String,
+        archived: bool,
+    },
     RenameThread {
         file: String,
         previous: String,
@@ -299,6 +326,10 @@ pub enum Request {
         name: String,
     },
     Ask {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        open_apps: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        notebook: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         references: Vec<String>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -392,6 +423,10 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default)]
+        thread_settings: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workspaces: Vec<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         draft_apps: BTreeMap<String, String>,
         #[serde(default)]
@@ -460,6 +495,8 @@ pub struct JournalEntry {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notebook: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<Suggestion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -544,6 +581,10 @@ pub enum FolderAction {
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DesktopFolders {
+    #[serde(default)]
+    pub fixed: BTreeMap<String, String>,
+    #[serde(default)]
+    pub drafts: String,
     pub registered: BTreeMap<String, String>,
     pub folder: String,
     pub parent: Option<String>,

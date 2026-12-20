@@ -261,6 +261,43 @@ impl Target {
 }
 
 impl Desk {
+    pub(crate) fn notebook(&self) -> &str {
+        self.threads
+            .iter()
+            .find(|t| t.key == self.file && t.research)
+            .map_or("", |t| &t.notebook)
+    }
+    pub(super) fn choose_notebook(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.research_thread() || !self.can_close(cx) {
+            return;
+        }
+        let picker = file_dialog::open_manuscript(
+            file_dialog::Servers {
+                current: 0,
+                items: vec![self.servers.items[self.servers.current].clone()],
+            },
+            w,
+            cx,
+        );
+        let key = self.file.clone();
+        let previous = self.notebook().to_owned();
+        cx.spawn_in(w, async move |desk, cx| {
+            if let Ok(file_dialog::Choice::Server { path, .. }) = picker.await {
+                let _ = desk.update(cx, |s, cx| {
+                    if s.file == key {
+                        s.schedule(
+                            sync::Operation::SetNotebook {
+                                previous,
+                                notebook: fuzukue_v3::document_key(&path).to_owned(),
+                            },
+                            cx,
+                        );
+                    }
+                });
+            }
+        })
+        .detach()
+    }
     pub(crate) fn project(&self) -> &str {
         self.threads
             .iter()
@@ -435,6 +472,53 @@ impl Desk {
             return;
         };
         match action {
+            Suggestion::Open {
+                project,
+                path,
+                revision,
+                app,
+                title,
+            } => {
+                if project.is_empty()
+                    || self.project() != project
+                    || !self.apps.iter().any(|a| a.key == app && a.name == title)
+                    || !path.ends_with(".yu")
+                    || !path
+                        .split('/')
+                        .all(|n| !n.is_empty() && n != "." && n != ".." && !n.contains(['\\', ':']))
+                {
+                    self.status = tr!("v3-tab-expired").into();
+                    cx.notify();
+                    return;
+                }
+                let endpoint = self.config.endpoint.clone();
+                let thread = self.file.clone();
+                let document = format!("{project}/{path}");
+                let key = fuzukue_v3::document_key(&document).to_owned();
+                self.exporting = true;
+                cx.spawn_in(w, async move |desk, cx| {
+                    let check = smol::unblock(move || {
+                        endpoint
+                            .connection()
+                            .call(Request::CheckDestination { path: document })
+                    })
+                    .await;
+                    let _ = desk.update_in(cx, |s, w, cx| {
+                        s.exporting = false;
+                        let unchanged = matches!(
+                            check,
+                            Ok(Reply::Destination { current: Some(digest) }) if digest == revision
+                        );
+                        if s.file == thread && s.project() == project && unchanged {
+                            s.open_as(s.servers.current, app, key, w, cx);
+                        } else {
+                            s.status = tr!("v3-tab-expired").into();
+                        }
+                        cx.notify()
+                    });
+                })
+                .detach()
+            }
             Suggestion::Manuscript {
                 project,
                 name,

@@ -62,6 +62,7 @@ struct Picker {
     servers: Servers,
     suggested: String,
     roots: Vec<String>,
+    initial_root: Option<String>,
     result: Option<oneshot::Sender<Choice>>,
     places: Vec<(String, PathBuf)>,
     folder: Folder,
@@ -88,6 +89,15 @@ pub(super) fn open_manuscript(
     cx: &mut App,
 ) -> oneshot::Receiver<Choice> {
     choose(servers, Purpose::Manuscript, "", w, cx)
+}
+
+pub(super) fn in_workspace(
+    servers: Servers,
+    name: &str,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    choose(servers, Purpose::Manuscript, name, w, cx)
 }
 
 pub(super) fn save_manuscript(
@@ -177,6 +187,13 @@ fn choose(
     cx: &mut App,
 ) -> oneshot::Receiver<Choice> {
     let (tx, rx) = oneshot::channel();
+    let initial_root = (matches!(purpose, Purpose::Manuscript) && !suggested.is_empty())
+        .then(|| suggested.to_owned());
+    let suggested = if initial_root.is_some() {
+        ""
+    } else {
+        suggested
+    };
     let picker = cx.new(|cx: &mut Context<Picker>| {
         let owner = cx.weak_entity();
         let window_id = w.window_handle().window_id();
@@ -237,6 +254,7 @@ fn choose(
             servers,
             suggested: suggested.to_owned(),
             roots: vec![],
+            initial_root,
             result: Some(tx),
             places: vec![],
             folder: if purpose.device_allowed() {
@@ -335,6 +353,7 @@ impl Picker {
         };
         self.entries = Rc::default();
         self.roots.clear();
+        self.initial_root = None;
         self.name.update(cx, |e, cx| {
             e.set_value(self.suggested.clone(), w, cx);
             e.focus(w, cx);
@@ -424,6 +443,10 @@ impl Picker {
                     Ok(Outcome::Listing(dir, entries)) => {
                         if matches!(&dir, Folder::Server(path) if path.is_empty()) {
                             this.roots = entries.iter().map(|e| e.name.clone()).collect();
+                            if let Some(path) = this.initial_root.take().filter(|name| !address_changed && this.roots.contains(name)) {
+                                this.browse(Folder::Server(path), w, cx);
+                                return;
+                            }
                         }
                         if this.folder != dir
                             && this.purpose.extension().is_none()

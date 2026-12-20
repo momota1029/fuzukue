@@ -47,6 +47,7 @@ done
 
 # An explicit remote connection must not start a second server or seed files.
 profile="$home/client"
+export FUZUKUE_YUMARK_EXAMPLES="$data/examples"
 if [[ ${1-} == --connect ]]; then
     exec "$bin/fuzukue-v3-client" --profile "$profile" "$@"
 fi
@@ -65,25 +66,15 @@ case ${1-} in
         esac ;;
 esac
 
-# Match the workspace and one-time seeding convention of demo-v3-wsl.sh.
+# Match the workspace location of demo-v3-wsl.sh.
 run="${FUZUKUE_V3_WSL_DEMO_ROOT:-$home/desk}"
 [[ $run == /* && $run != / ]] || fail '原稿の保存先には絶対パスを指定してください。'
-seed_example() {
-    # Do not replace a manuscript, including one left by a partial first run.
-    [[ -e "$2" || -L "$2" ]] || (set -C; cat -- "$1" >"$2")
-}
-mkdir -p -- "$run/documents" "$run/course"
-if [[ ! -e "$run/examples-ready" && ! -L "$run/examples-ready" ]]; then
-    mkdir -p -- "$run/documents/数学"
-    seed_example "$data/examples/yumark_structure/main.yu" "$run/documents/数学/月までの距離.yu"
-    seed_example "$data/examples/yumark_slides/main.yu" "$run/course/曲線.yu"
-    touch -- "$run/examples-ready"
-fi
-printf '原稿の保存先  %s\n' "$run" >&2
+mkdir -p -- "$run/documents"
+# Retain the old course alias for installations with files saved there.
+folders=(--root "$run/documents")
+if [[ -d "$run/course" ]]; then folders+=(--folder "講義=$run/course"); fi
+printf '原稿の保存先  %s\n' "$run/documents" >&2
 set --
-if [[ -f "$run/documents/数学/月までの距離.yu" ]]; then
-    set -- --file "原稿/数学/月までの距離.yu"
-fi
 
 # Only the child that announced the random loopback port belongs to this run.
 ready=$(mktemp "$run/.listen.XXXXXXXXXX")
@@ -102,7 +93,7 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-"$bin/fuzukue-v3-server" --desktop --root "$run/documents" --folder "講義=$run/course" \
+"$bin/fuzukue-v3-server" --desktop "${folders[@]}" \
     --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null >"$ready" &
 server_pid=$!
 line=

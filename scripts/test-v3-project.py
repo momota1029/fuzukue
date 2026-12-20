@@ -35,7 +35,7 @@ def fixture(folder, root):
     (study / "main.tex").write_text(r"\section{First lemma}")
     (study / "Proof.lean").write_text("example : True := by trivial")
     (study / "ref.bib").write_text("@book{demo, title={Demo}}")
-    (study / "existing.yu").write_text("Existing")
+    (study / "existing.yu").write_text(SAMPLE)
     (study / "private.txt").write_text("Excluded")
     (study / "other").symlink_to(root / "reference", target_is_directory=True)
     for name in ["lemma-2026", "private-key"]:
@@ -102,6 +102,7 @@ def invoke(argv, prompt):
                 ]
                 assert "[PDF p. 1]" in text and "Proof" in text, text
 
+        assert ("Use this migration skill" in prompt) == ("project_read" in tools)
         if "project_read" in tools:
             entries = call("project_list", path="")["items"]
             assert not any(i["path"] in ["private.txt", "other"] for i in entries)
@@ -154,6 +155,11 @@ def invoke(argv, prompt):
                     name="adjust_checks",
                     arguments={"delta": 1},
                 )["pending_user_review"]
+        if "project_open" in tools:
+            call("project_open", True, path="existing.yu", app="unknown")
+            assert (
+                call("project_open", path="existing.yu", app="book")["applied"] is False
+            )
         if packet["input"]["message"] == "all" or packet["input"]["message"].startswith(
             "補題"
         ):
@@ -218,12 +224,18 @@ def test(server):
                 project=PROJECT,
                 references=[LIBRARY + "/lemma-2026"],
                 tabs=[tab],
+                open_apps={"book": "本"},
                 message="all",
                 id="all",
             )
             turn = v3["until_complete"](b, "all", THREAD)["chat"][-1]
             assert turn["phase"] == "done", turn
-            save, change = turn["suggestions"]
+            save, change, opened = turn["suggestions"]
+            assert (
+                opened["kind"] == "open"
+                and opened["app"] == "book"
+                and opened["path"] == "existing.yu"
+            )
             assert save["source"] == SAMPLE and change["arguments"] == {"delta": 1}
             assert not (root / "study/new.yu").exists()
             values = {k: save[k] for k in ("name", "project", "source")}
@@ -269,6 +281,7 @@ def test(server):
             assert api("sync", "snapshot", file=THREAD)["chat"][-1]["suggestions"] == [
                 save,
                 change,
+                opened,
             ]
             api("bind_project", "thread", file=THREAD, previous=PROJECT, project="")
             api(

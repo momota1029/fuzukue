@@ -74,7 +74,13 @@ impl Workspace {
     }
 
     fn visit(&mut self, server: usize, key: String, w: &mut Window, cx: &mut Context<Self>) {
-        let app = if is_dialogue(&key) {
+        let app = if is_dialogue(&key)
+            && !self.desks[server]
+                .read(cx)
+                .threads
+                .iter()
+                .any(|t| t.key == key && t.research)
+        {
             String::new()
         } else {
             self.desks[self.active].read(cx).tab_app().to_owned()
@@ -92,7 +98,7 @@ impl Workspace {
     ) {
         let returning = self.active != server;
         let target = self.desks[server].read(cx);
-        let index = if is_dialogue(&key) {
+        let index = if is_dialogue(&key) && app.is_empty() {
             0
         } else if let Some(i) = target.apps.iter().position(|a| a.key == app) {
             i
@@ -105,6 +111,8 @@ impl Workspace {
         };
         self.activate(server, w, cx);
         self.desks[server].update(cx, |desk, cx| {
+            let restore =
+                is_dialogue(&key) && desk.tabs.closed(&app, &key) && desk.tabs.thread_settings;
             if !returning || key != desk.file || index != desk.active || desk.special() {
                 desk.switch(key.clone(), index, w, cx);
             } else {
@@ -113,6 +121,9 @@ impl Workspace {
             }
             if key == desk.file && index == desk.active {
                 desk.tabs.activate(&app, &key);
+                if restore {
+                    desk.schedule(sync::Operation::Archive(key.clone(), false), cx);
+                }
             }
         });
     }
@@ -164,9 +175,43 @@ impl Desk {
                         .map(|(time, key)| (*time, i, key.clone()))
                 })
                 .max_by_key(|(time, _, _)| *time);
+            if app == "research" && last.is_none() {
+                let thread = s.desks.iter().enumerate().find_map(|(id, d)| {
+                    let d = d.read(cx);
+                    d.threads
+                        .iter()
+                        .find(|t| t.research && !d.tabs.closed("research", &t.key))
+                        .map(|t| (id, t.key.clone()))
+                });
+                if let Some((id, key)) = thread {
+                    s.visit_as(id, app, key, w, cx);
+                    return;
+                }
+                if s.desks[server].read(cx).tabs.thread_settings {
+                    s.desks[server].update(cx, |d, cx| {
+                        if d.can_close(cx) {
+                            d.schedule(sync::Operation::CreateResearch, cx);
+                        }
+                    });
+                    return;
+                }
+            }
             let (_, id, key) = last.unwrap_or_else(|| (Instant::now(), server, String::new()));
             s.visit_as(id, app, key, w, cx)
         });
+    }
+
+    pub(super) fn open_as(
+        &self,
+        server: usize,
+        app: String,
+        file: String,
+        w: &Window,
+        cx: &mut Cx,
+    ) {
+        self.with_workspace(w, cx, move |workspace, w, cx| {
+            workspace.visit_as(server, app, file, w, cx)
+        })
     }
 
     pub(super) fn visit(&mut self, server: usize, file: String, w: &mut Window, cx: &mut Cx) {

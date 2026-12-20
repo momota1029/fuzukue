@@ -31,6 +31,8 @@ pub enum Operation {
         project: String,
     },
     Ask {
+        open_apps: std::collections::BTreeMap<String, String>,
+        notebook: String,
         tabs: Vec<fuzukue_v3::TabTools>,
         project: String,
         references: Vec<String>,
@@ -41,6 +43,13 @@ pub enum Operation {
         id: String,
     },
     CreateThread,
+    CreateResearch,
+    UndoRecord(String),
+    SetNotebook {
+        previous: String,
+        notebook: String,
+    },
+    Archive(String, bool),
     RenameThread {
         previous: String,
         title: String,
@@ -65,6 +74,8 @@ impl Operation {
                 project: project.clone(),
             },
             Self::Ask {
+                open_apps,
+                notebook,
                 tabs,
                 project,
                 references,
@@ -74,6 +85,8 @@ impl Operation {
                 selected,
                 attachments,
             } => Request::Ask {
+                open_apps: open_apps.clone(),
+                notebook: notebook.clone(),
                 project: project.clone(),
                 tabs: tabs.clone(),
                 references: references.clone(),
@@ -90,6 +103,20 @@ impl Operation {
                 id: id.clone(),
             },
             Self::CreateThread => Request::CreateThread,
+            Self::UndoRecord(id) => Request::UndoRecord {
+                file,
+                id: id.clone(),
+            },
+            Self::CreateResearch => Request::CreateResearch,
+            Self::SetNotebook { previous, notebook } => Request::SetNotebook {
+                file,
+                previous: previous.clone(),
+                notebook: notebook.clone(),
+            },
+            Self::Archive(key, archived) => Request::ArchiveThread {
+                file: key.clone(),
+                archived: *archived,
+            },
             Self::RenameThread { previous, title } => Request::RenameThread {
                 file,
                 previous: previous.clone(),
@@ -132,6 +159,8 @@ impl Operation {
 }
 enum Response {
     List(
+        bool,
+        Vec<String>,
         std::collections::BTreeMap<String, String>,
         Vec<String>,
         bool,
@@ -156,6 +185,8 @@ fn exchange(
     }
     if list {
         if let Reply::Files {
+            thread_settings,
+            workspaces,
             journal,
             files: _,
             draft_apps,
@@ -164,7 +195,15 @@ fn exchange(
             threads,
         } = remote.call(Request::List)?
         {
-            return Ok(Response::List(draft_apps, drafts, demo, threads, journal));
+            return Ok(Response::List(
+                thread_settings,
+                workspaces,
+                draft_apps,
+                drafts,
+                demo,
+                threads,
+                journal,
+            ));
         }
     } else if let Reply::Snapshot(s) = remote.call(Request::Sync {
         file: file.into(),
@@ -178,10 +217,17 @@ fn exchange(
 
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
+        let roots_version = roots::version();
+        let roots_changed = self.tabs.roots_version != roots_version;
+        if roots_changed && !self.sync_busy && self.online {
+            self.last_list = Instant::now() - Duration::from_secs(5);
+            self.next_sync = Instant::now();
+        }
         // Finish background writes on their original connection. A hidden
         // desk does not need layout, completions or an idle polling loop.
         if !self.foreground
             && self.tabs.initialized
+            && !roots_changed
             && !self.busy()
             && !self.dirty(cx)
             && self.app_event.is_none()
@@ -190,6 +236,19 @@ impl Desk {
             return;
         }
         let marked = self.paper.read(cx).composing() || (self.foreground && w.has_marked_text(cx));
+        if let Some(page) = self.seek.take() {
+            if !marked
+                && self.foreground
+                && !self.dialogue()
+                && !self.paper.read(cx).editing_formula(self.page)
+                && page < self.pages
+                && page != self.page
+            {
+                self.page = page;
+                self.invalidate();
+                cx.notify();
+            }
+        }
         if !marked && self.foreground {
             if self.paper.read(cx).editing_formula(self.page) {
                 self.paper
@@ -350,10 +409,26 @@ impl Desk {
                             cx.notify();
                         }
                         match result {
-                            Response::List(draft_apps, drafts, demo, threads, journal) => {
+                            Response::List(
+                                thread_settings,
+                                workspaces,
+                                draft_apps,
+                                drafts,
+                                demo,
+                                threads,
+                                journal,
+                            ) => {
+                                this.tabs.roots_version = roots_version;
                                 this.last_list = Instant::now();
                                 this.demo = demo;
                                 this.journal = journal;
+                                this.tabs.thread_settings = thread_settings;
+                                this.tabs.workspaces = workspaces;
+                                if thread_settings
+                                    && !matches!(this.pending, Some(Operation::Archive(..)))
+                                {
+                                    this.tabs.sync_archives(&threads);
+                                }
                                 this.threads = threads;
                                 let app = this.tab_app().to_owned();
                                 this.tabs.refresh(&app, &this.file, drafts, draft_apps);
@@ -398,15 +473,29 @@ impl Desk {
                                         this.reveal_inbox(cx);
                                         w.blur(cx);
                                     }
-                                    (Operation::CreateThread, Reply::Thread { thread }) => {
+                                    (Operation::UndoRecord(_), Reply::Accepted) => {}
+                                    (
+                                        Operation::CreateThread | Operation::CreateResearch,
+                                        Reply::Thread { thread },
+                                    ) => {
+                                        let index = if thread.research {
+                                            this.apps
+                                                .iter()
+                                                .position(|a| a.key == "research")
+                                                .unwrap_or(this.active)
+                                        } else {
+                                            0
+                                        };
                                         this.threads.insert(0, thread.clone());
-                                        this.switch(thread.key, 0, w, cx);
+                                        this.switch(thread.key, index, w, cx);
                                         if this.foreground && is_dialogue(&this.file) {
                                             w.focus(&this.prompt.read(cx).focus_handle(cx), cx)
                                         }
                                     }
                                     (
                                         Operation::RenameThread { .. }
+                                        | Operation::SetNotebook { .. }
+                                        | Operation::Archive(..)
                                         | Operation::BindProject { .. },
                                         Reply::Thread { thread },
                                     ) => {
@@ -446,12 +535,14 @@ impl Desk {
                                     }
                                     (
                                         Operation::Ask {
+                                            id,
                                             message,
                                             attachments,
                                             ..
                                         },
                                         Reply::Accepted,
                                     ) => {
+                                        this.sent_turn = Some(id);
                                         this.uploads.accept(&this.room_key(), &attachments);
                                         if !attachments.is_empty() {
                                             this.uploads.close_preview();
@@ -476,7 +567,8 @@ impl Desk {
                                             turn.document_edit.then(|| turn.manuscript.clone());
                                         let (original, digest) = if turn.document_edit {
                                             (text(&this.source, cx), &turn.manuscript)
-                                        } else if is_dialogue(&this.file) {
+                                        } else if is_dialogue(&this.file) && !this.research_thread()
+                                        {
                                             (include_str!("studio.yu").to_string(), &turn.base)
                                         } else {
                                             (this.apps[this.active].source.clone(), &turn.base)
