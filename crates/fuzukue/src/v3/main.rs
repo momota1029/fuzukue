@@ -312,6 +312,9 @@ struct Desk {
     research_more: bool,
     journal: bool,
     review: Option<Review>,
+    task: Option<view::TaskReview>,
+    library: Option<view::Library>,
+    references: HashMap<String, Vec<String>>,
     drafts: HashMap<String, String>,
     last_list: Instant,
     next_sync: Instant,
@@ -504,6 +507,9 @@ impl Desk {
             research_more: false,
             journal: false,
             review: None,
+            task: None,
+            library: None,
+            references: HashMap::new(),
             drafts: Default::default(),
             last_list: Instant::now() - Duration::from_secs(5),
             next_sync: Instant::now(),
@@ -656,6 +662,8 @@ impl Desk {
             self.tabs.show_history = false;
             self.apps_open = false;
             self.more_panels = false;
+            self.library = None;
+            self.task = None;
             self.review = None;
             self.market = None;
             self.settings = false;
@@ -747,6 +755,8 @@ impl Desk {
             }
             .into();
         }
+        self.library = None;
+        self.task = None;
         self.review = None;
         self.resume = false;
         self.app_error.clear();
@@ -800,7 +810,11 @@ impl Desk {
             self.uploads.close_preview();
         }
     }
-    fn show_proposal(&mut self, id: String, _: &mut Window, cx: &mut Cx) {
+    fn show_proposal(&mut self, id: String, index: Option<usize>, w: &mut Window, cx: &mut Cx) {
+        if let Some(index) = index {
+            self.inspect_task(id, index, w, cx);
+            return;
+        }
         self.schedule(sync::Operation::Proposal(id), cx);
     }
     fn acquire(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -909,9 +923,22 @@ impl Desk {
                 }
             };
             self.chatting = true;
+            self.library = None;
+            self.task = None;
             self.review = None;
             self.schedule(
                 sync::Operation::Ask {
+                    tabs: if is_dialogue(&self.file) && self.previous.is_some() {
+                        self.open_tools(cx)
+                    } else {
+                        vec![]
+                    },
+                    project: self.project().to_owned(),
+                    references: self
+                        .references
+                        .get(&self.room_key())
+                        .cloned()
+                        .unwrap_or_default(),
                     attachments,
                     message,
                     app: Some(if is_dialogue(&self.file) {

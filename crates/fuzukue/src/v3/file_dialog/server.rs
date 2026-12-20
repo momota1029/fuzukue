@@ -50,7 +50,26 @@ pub(super) fn submit(
 ) -> Result<Outcome> {
     let server = servers.current;
     let mut remote = servers.endpoint(server)?.connection();
-    let mut path = resolve(roots, address, name)?;
+    let mut path = resolve(
+        roots,
+        address,
+        name.filter(|s| !matches!(purpose, Purpose::Project | Purpose::Library) || !s.is_empty()),
+    )?;
+    if matches!(purpose, Purpose::Project | Purpose::Library) && name.is_some() {
+        ensure!(!path.is_empty(), tr!("v3-choose-project"));
+        ensure!(
+            matches!(
+                remote.call(Request::Browse { path: path.clone() })?,
+                Reply::Entries { .. }
+            ),
+            tr!("v3-folder-error")
+        );
+        return Ok(Outcome::File(Choice::Server {
+            server,
+            path,
+            base: None,
+        }));
+    }
     if path.is_empty() {
         let Reply::Roots { roots } = remote.call(Request::Roots)? else {
             bail!(tr!("v3-folders-error"))
@@ -120,7 +139,10 @@ pub(super) fn submit(
     entries.retain(|e| {
         component(&e.name)
             && (e.folder
-                || (!matches!(purpose, Purpose::FolderCopy) && allowed(purpose, &e.name, all)))
+                || (!matches!(
+                    purpose,
+                    Purpose::Library | Purpose::Project | Purpose::FolderCopy
+                ) && allowed(purpose, &e.name, all)))
     });
     entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
     Ok(Outcome::Listing(Folder::Server(path), entries))

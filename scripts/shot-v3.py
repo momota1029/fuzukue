@@ -75,6 +75,69 @@ def wait(fn, why):
         time.sleep(0.15)
 
 
+def exercise_project(api, directory):
+    time.sleep(3)
+    click(96, 842)
+    time.sleep(0.9)
+    open_manuscript(PAPER)
+    time.sleep(1)
+    writing = api("sync", "snapshot", file=PAPER, app_id="studio")["app"]
+    click(26, 842)
+    time.sleep(1)
+
+    def folder(path):
+        time.sleep(0.45)
+        click(601, 548)
+        key("Control_L", "a")
+        paste(path)
+        key("Return", delay=0.7)
+
+    click(440, 63)
+    shot("chooser")
+    folder("原稿/study")
+    shot("project")
+    click(274, 778)
+    click(943, 116)
+    folder("原稿/reference")
+    click(370, 226)
+    paste("lemma")
+    click(290, 272)
+    shot("library")
+    click(1012, 119)
+    click(452, 828)
+    paste("補題を原稿にまとめて、読解の要約も更新して")
+    key("Control_L", "Return", delay=2)
+    shot("choices")
+    turn = api("sync", "snapshot", file=":dialogue")["chat"][-1]
+    assert turn["phase"] == "done" and len(turn["suggestions"]) == 2, turn
+
+    def state():
+        return api("sync", "snapshot", file=PAPER, app_id="reading")["app"]
+
+    click(585, 251)
+    time.sleep(0.9)
+    shot("review")
+    assert "第一補題の証明" not in state()
+    click(983, 116)
+    time.sleep(0.6)
+    shot("applied")
+    wait(lambda: "第一補題の証明" in state(), "app state not updated")
+    assert api("sync", "snapshot", file=PAPER, app_id="studio")["app"] == writing
+    path = directory / "papers/study/new.yu"
+    click(1026, 107)  # dismiss the saved notice
+    click(595, 207)
+    time.sleep(0.5)
+    shot("save-project")
+    assert not path.exists()
+    click(983, 116)
+    wait(path.exists, "new manuscript")
+    assert "First lemma" in path.read_text()
+    assert (path.parent / "main.tex").read_text() == r"\section{First lemma}"
+    print(
+        "v3 UI: selected references, project, suggestions and separate approval passed"
+    )
+
+
 def exercise_login(directory):
     time.sleep(3)
     click(198, 842)
@@ -251,39 +314,47 @@ def open_manuscript(name, peer=False):
     click(601, 548)
     key("Control_L", "a")
     paste("原稿/" + name)
-    key("Return",delay=1.4)
+    key("Return", delay=1.4)
     shot("opened")
 
 
-def exercise_app_tabs(api,directory):
+def exercise_app_tabs(api, directory):
     def current(app):
-        return api("sync","snapshot",file=PAPER,app_id=app)
+        return api("sync", "snapshot", file=PAPER, app_id=app)
+
     time.sleep(3)
-    api("ask","accepted",file=PAPER,id="previous",message="以前の原稿の相談", attachments=[{"name":"旧版.png","data":helpers["PNG"]}])
-    helpers["until_complete"](api,"previous",PAPER)
+    api(
+        "ask",
+        "accepted",
+        file=PAPER,
+        id="previous",
+        message="以前の原稿の相談",
+        attachments=[{"name": "旧版.png", "data": helpers["PNG"]}],
+    )
+    helpers["until_complete"](api, "previous", PAPER)
     time.sleep(1.2)
-    key("Control_L","l",delay=0.6)
+    key("Control_L", "l", delay=0.6)
     paste("この原稿は執筆で編集中")
     shot("writing")
-    click(96,842)
+    click(96, 842)
     time.sleep(0.9)
     shot("reading-empty")
     open_manuscript(PAPER)
-    key("Control_L","l",delay=0.7)
+    key("Control_L", "l", delay=0.7)
     paste("この論文を読む")
-    key("Control_L","Return",delay=1.6)
+    key("Control_L", "Return", delay=1.6)
     shot("reading-chat")
-    assert [t["message"] for t in current("reading")["chat"]]==["この論文を読む"]
+    assert [t["message"] for t in current("reading")["chat"]] == ["この論文を読む"]
     assert not current("studio")["chat"]
-    click(60,842)
+    click(60, 842)
     time.sleep(0.85)
-    key("Control_L","l",delay=0.5)
+    key("Control_L", "l", delay=0.5)
     shot("restored")
-    key("Control_L","a")
-    key("Control_L","c",delay=0.45)
-    assert sp.check_output(["xsel","-ob"]).decode()=="この原稿は執筆で編集中"
+    key("Control_L", "a")
+    key("Control_L", "c", delay=0.45)
+    assert sp.check_output(["xsel", "-ob"]).decode() == "この原稿は執筆で編集中"
     key("Right")
-    click(872,64)
+    click(872, 64)
     time.sleep(0.6)
     shot("previous")
     print("v3 app tabs: independent rails, drafts and chat passed")
@@ -591,8 +662,10 @@ def exercise(api, directory):
         time.sleep(1.1)
         open_manuscript(PAPER)
         shot(app)
-    def current():
-        return api("sync","snapshot",file=PAPER,app_id="reading")
+
+    def reading():
+        return api("sync", "snapshot", file=PAPER, app_id="reading")
+
     click(1117, 842)
     time.sleep(0.4)
     click(1185, 235)
@@ -606,9 +679,9 @@ def exercise(api, directory):
     shot("reading-instructions")
     key("Control_L", "Return")
     wait(
-        lambda: any(t["document_edit"] for t in current()["chat"]), "document proposal"
+        lambda: any(t["document_edit"] for t in reading()["chat"]), "document proposal"
     )
-    assert current()["source"] == before and "1 件" in current()["chat"][-1]["reply"]
+    assert reading()["source"] == before and "1 件" in reading()["chat"][-1]["reply"]
     time.sleep(1.15)
     click(1080, 842)
     shot("document-proposal")
@@ -616,11 +689,11 @@ def exercise(api, directory):
     time.sleep(0.8)
     shot("diff")
     click(942, 111)
-    wait(lambda: "読解ノート" in current()["source"], "document edit")
+    wait(lambda: "読解ノート" in reading()["source"], "document edit")
     time.sleep(1.2)
     shot("generated")
     key("Control_L", "z")
-    wait(lambda: current()["source"] == before, "undo reviewed proposal")
+    wait(lambda: reading()["source"] == before, "undo reviewed proposal")
 
     click(60, 840)
     time.sleep(0.9)
@@ -919,6 +992,7 @@ def exercise_tabs(api, directory):
     shot("book")
     click(1245, 841)
     time.sleep(0.7)
+
     def notes():
         return api("sync", "snapshot", file=named.name, app_id="book")["app"]
 
@@ -935,7 +1009,7 @@ def exercise_tabs(api, directory):
     click(164, 842)
     time.sleep(1.3)
     click(190, 64)
-    time.sleep(.5)
+    time.sleep(0.5)
     click(103, 103)
     time.sleep(1.7)
     shot("research-start")
@@ -949,7 +1023,7 @@ def exercise_tabs(api, directory):
     paste("仮説　厚さの誤差は折るたびに二倍になる。")
     key("Control_L", "Return")
     wait(lambda: "厚さの誤差" in notes_now(), "journal append")
-    time.sleep(.95)
+    time.sleep(0.95)
     second = notes_now()
     paste("観察　同じ紙を二回折ったとき、厚さは元の四倍だった。")
     key("Control_L", "Return")
@@ -994,7 +1068,9 @@ def exercise_bottom_tabs(primary, second, source, target):
         row = "[165x40+10+174]"
         sp.run(
             [
-                "compare", "-metric", "AE",
+                "compare",
+                "-metric",
+                "AE",
                 str(OUT / "book-tabs.png") + row,
                 str(OUT / "new-menu.png") + row,
                 "null:",
@@ -1018,6 +1094,7 @@ def exercise_bottom_tabs(primary, second, source, target):
         shot("more-panels")
         click(1191, 770)  # Writing style, beyond the visible Inbox slots
         shot("selected-panel")
+
         # Both locations share the same native window.
         def on(server):
             tree = sp.check_output(["xwininfo", "-tree", "-root"])
@@ -1069,7 +1146,9 @@ def exercise_bottom_tabs(primary, second, source, target):
         assert on("Windows")
         time.sleep(1)
         shot("slide-created")
-    print("v3 bottom tabs: popup, Windows drafts, Save As on WSL and thread location passed")
+    print(
+        "v3 bottom tabs: popup, Windows drafts, Save As on WSL and thread location passed"
+    )
     assert (source.read_bytes(), target.read_bytes()) == initial
 
 
@@ -1093,7 +1172,7 @@ def exercise_mixed(source, other):
     original, peer = source.read_text(), other.read_text()
     assert original != peer and source.name == other.name
     shot("startup")
-    open_manuscript(PAPER,peer=True)
+    open_manuscript(PAPER, peer=True)
     wait(lambda: on("WSL"), "WSL in the same window")
     time.sleep(3.5)
     shot("same-name")
@@ -1179,7 +1258,9 @@ def exercise_mixed(source, other):
     wait(lambda: on("Windows"), "restore primary dialogue")
     click(415, 828)
     assert selected_text() == "Windows の独立した対話"
-    print("v3 mixed tabs: one window, same names, chat drafts, background save, undo, close guard and reopen passed")
+    print(
+        "v3 mixed tabs: one window, same names, chat drafts, background save, undo, close guard and reopen passed"
+    )
 
 
 def exercise_servers(addr, second, source, target):
@@ -1401,7 +1482,13 @@ def exercise_chat(folder):
                         shot("startup")
                         assert not list(run.glob(".listen.*"))
                         click(760 if demo else 852, 563)
-                        wait(lambda: ready.exists() and ready.read_text().startswith("127.0.0.1:"), "launcher did not start")
+                        wait(
+                            lambda: (
+                                ready.exists()
+                                and ready.read_text().startswith("127.0.0.1:")
+                            ),
+                            "launcher did not start",
+                        )
                         addr = ("127.0.0.1", int(ready.read_text().split(":")[-1]))
                         ready.unlink()
                         assert not list(run.glob(".listen.*"))
@@ -1416,7 +1503,10 @@ def exercise_chat(folder):
 
                             def answered(call=call):
                                 turns = call(
-                                    "sync", "snapshot", file="原稿/数学/月までの距離.yu"
+                                    "sync",
+                                    "snapshot",
+                                    file="原稿/数学/月までの距離.yu",
+                                    app_id="studio",
                                 )["chat"]
                                 return (
                                     turns
@@ -1492,7 +1582,16 @@ with tempfile.TemporaryDirectory() as tmp:
         peer = helpers["server"](
             os.environ["V3SERVER"], other, d / "other-home", desktop=keys
         )
-    if model_test:
+    project = os.environ.get("V3_SHOT_PROJECT")
+    if project:
+        keys = {}
+        fake = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["fixture"](
+            d, root
+        )
+        primary = helpers["server"](
+            os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=fake
+        )
+    elif model_test:
         models = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))
         _, fake = models["fixture"](d)
         primary = models["server"](os.environ["V3SERVER"], d, fake)
@@ -1544,7 +1643,9 @@ with tempfile.TemporaryDirectory() as tmp:
             },
         )
         try:
-            if keys is not None:
+            if project:
+                exercise_project(api, d)
+            elif keys is not None:
                 folders = runpy.run_path(str(ROOT / "scripts/test-v3-folders.py"))
                 with (
                     folders["client"](addr) as local,
@@ -1552,7 +1653,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 ):
                     exercise_roots(local, other_api, d)
             elif os.environ.get("V3_SHOT_APP_TABS"):
-                exercise_app_tabs(api,d)
+                exercise_app_tabs(api, d)
             elif login:
                 exercise_login(d)
             elif os.environ.get("V3_SHOT_FILES"):

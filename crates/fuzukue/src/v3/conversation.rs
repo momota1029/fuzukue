@@ -55,7 +55,7 @@ pub fn conversation<T: 'static>(
     turns: &[Turn],
     demo: bool,
     app: &str,
-    proposal: Option<fn(&mut T, String, &mut Window, &mut Context<T>)>,
+    proposal: Option<fn(&mut T, String, Option<usize>, &mut Window, &mut Context<T>)>,
     cx: &mut Context<T>,
 ) -> AnyElement {
     let mut history = v_flex()
@@ -173,9 +173,28 @@ pub fn conversation<T: 'static>(
                         .label(tr!("v3-review-proposal"))
                         .accessibility_label(tr!("v3-review-proposal"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            proposal(this, id.clone(), window, cx);
+                            proposal(this, id.clone(), None, window, cx);
                         })),
                 );
+        }
+        if let Some(review) = proposal {
+            for (i, task) in turn.suggestions.iter().enumerate() {
+                let id = turn.id.clone();
+                let name = match task {
+                    fuzukue_v3::Suggestion::Call { name, .. } => name.clone(),
+                    fuzukue_v3::Suggestion::Manuscript { project, name, .. } => {
+                        format!("{project}/{name}")
+                    }
+                };
+                entry = entry.child(
+                    Button::new(format!("task-{id}-{i}"))
+                        .w_full()
+                        .label(format!("{} · {name}", tr!("v3-review-proposal")))
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| review(s, id.clone(), Some(i), w, cx)),
+                        ),
+                );
+            }
         }
         if !reply.is_empty() {
             entry = entry.child(header(turn, reply));

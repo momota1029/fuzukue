@@ -41,6 +41,8 @@ pub fn is_dialogue(key: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Thread {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
     pub key: String,
     pub title: String,
 }
@@ -143,6 +145,33 @@ pub struct Scope {
     pub known: Known,
     pub selected: Vec<Selection>,
 }
+/// The dialogue sees the menu of registered actions, never the other tab's
+/// transcript, draft prompt, editor contents or local filesystem path.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TabTools {
+    pub token: String,
+    pub server: String,
+    pub app: String,
+    pub file: String,
+    pub tools: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Suggestion {
+    Call {
+        token: String,
+        name: String,
+        arguments: Value,
+    },
+    Manuscript {
+        project: String,
+        name: String,
+        source: String,
+    },
+}
+
 pub type Files = BTreeMap<String, String>;
 pub fn stamp(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -211,6 +240,29 @@ pub enum Request {
         base: String,
         destination: String,
     },
+    SaveProject {
+        file: String,
+        project: String,
+        name: String,
+        source: String,
+    },
+    Library,
+    BindLibrary {
+        key: String,
+        path: String,
+    },
+    BindProject {
+        file: String,
+        previous: String,
+        project: String,
+    },
+    CommitAction {
+        file: String,
+        app_id: String,
+        source: String,
+        base: String,
+        state: Vec<String>,
+    },
     CreateThread,
     RenameThread {
         file: String,
@@ -247,6 +299,12 @@ pub enum Request {
         name: String,
     },
     Ask {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        references: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        project: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tabs: Vec<TabTools>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Upload>,
         file: String,
@@ -297,6 +355,10 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    Library {
+        path: String,
+        keys: Vec<String>,
+    },
     ModelCatalog {
         options: Vec<ModelOption>,
     },
@@ -398,6 +460,8 @@ pub struct JournalEntry {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<Suggestion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
     /// Revision and prior byte length of a successful, append-only entry.

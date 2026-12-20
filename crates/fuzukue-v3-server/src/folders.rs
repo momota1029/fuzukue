@@ -83,6 +83,98 @@ impl Folders {
         self.roots.iter().map(|(name, _)| name.clone()).collect()
     }
 
+    fn library_key(&self) -> Result<String> {
+        let path = self.home.join("library.json");
+        if !path.try_exists()? {
+            return Ok(String::new());
+        }
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
+    }
+    pub fn bind_library(&self, path: &str) -> Result<Reply> {
+        if !path.is_empty() {
+            ensure!(
+                self.resolve(path, false)?.is_dir(),
+                "資料庫のフォルダを選んでください"
+            );
+        }
+        replace(&self.home.join("library.json"), &serde_json::to_vec(path)?)?;
+        self.library()
+    }
+    pub fn library(&self) -> Result<Reply> {
+        let path = self.library_key()?;
+        let mut keys = vec![];
+        if !path.is_empty() {
+            if let Ok(Reply::Entries { entries }) = self.browse(&path) {
+                keys = entries
+                    .into_iter()
+                    .filter(|e| e.folder && fuzukue_v3_chat::project_component(&e.name))
+                    .map(|e| e.name)
+                    .collect();
+            }
+        }
+        Ok(Reply::Library { path, keys })
+    }
+    pub fn references(
+        &self,
+        keys: &[String],
+    ) -> Result<BTreeMap<String, fuzukue_v3_chat::Project>> {
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let library = self.library_key()?;
+        ensure!(
+            !library.is_empty() && keys.len() <= 64,
+            "登録済みの資料庫から64件まで選んでください"
+        );
+        keys.iter()
+            .map(|path| {
+                let (base, name) = path.rsplit_once('/').context("資料キーが必要です")?;
+                ensure!(
+                    base == library && fuzukue_v3_chat::project_component(name),
+                    "資料を選び直してください"
+                );
+                let root = self.resolve(path, false)?;
+                ensure!(root.is_dir(), "資料のフォルダが見つかりません");
+                Ok((
+                    name.to_owned(),
+                    fuzukue_v3_chat::Project {
+                        root,
+                        label: name.into(),
+                        private: self.home.clone(),
+                        library: None,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    pub fn project(&self, key: &str) -> Result<fuzukue_v3_chat::Project> {
+        let root = self.resolve(key, false)?;
+        ensure!(
+            root.is_dir()
+                && !root.starts_with(&self.home)
+                && key.split('/').all(fuzukue_v3_chat::project_component),
+            "研究フォルダを選んでください"
+        );
+        let library = self.library_key()?;
+        let library = if library.is_empty() {
+            None
+        } else {
+            self.resolve(&library, false).ok()
+        };
+        ensure!(
+            !library.as_ref().is_some_and(|p| root.starts_with(p))
+                && !key.split('/').any(|n| n.eq_ignore_ascii_case("reference")),
+            "資料庫は資料キーを選んでください"
+        );
+        Ok(fuzukue_v3_chat::Project {
+            label: key.into(),
+            root,
+            private: self.home.clone(),
+            library,
+        })
+    }
+
     fn resolve(&self, key: &str, new_leaf: bool) -> Result<PathBuf> {
         ensure!(key.len() <= 4096, "パスが長すぎます");
         let mut parts = key.split('/').peekable();

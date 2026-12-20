@@ -47,6 +47,14 @@ impl Server {
                     .collect();
                 Ok(Reply::ModelCatalog { options })
             }
+            Request::Library => self.folders().library(),
+            Request::BindLibrary { key, path } => {
+                ensure!(
+                    self.desktop.as_ref() == Some(&key),
+                    "資料庫の登録は起動した端末に限られます"
+                );
+                self.store.lock().unwrap().folders.bind_library(&path)
+            }
             Request::DesktopFolders { key, action } => {
                 ensure!(
                     self.desktop.as_ref() == Some(&key),
@@ -89,13 +97,26 @@ impl Server {
                 )
             }
             Request::Ask {
+                references,
+                project,
+                tabs,
                 attachments,
                 file,
                 app,
                 scope,
                 message,
                 id,
-            } => self.ask(file, app, message, id, scope, attachments),
+            } => self.ask(
+                file,
+                app,
+                message,
+                id,
+                scope,
+                attachments,
+                project,
+                tabs,
+                references,
+            ),
             Request::Export {
                 file,
                 base,
@@ -170,6 +191,43 @@ impl Server {
                         base,
                         destination,
                     } => s.name_draft(&file, &base, &destination),
+                    Request::SaveProject {
+                        file,
+                        project,
+                        name,
+                        source,
+                    } => {
+                        ensure!(
+                            !project.is_empty() && s.thread(&file)?.project == project,
+                            "プロジェクトが変更されました"
+                        );
+                        s.folders.project(&project)?;
+                        ensure!(
+                            fuzukue_v3_chat::project_component(&name) && !source.trim().is_empty(),
+                            "原稿のファイル名を確認してください"
+                        );
+                        store::manuscript(&name)?;
+                        s.folders
+                            .write(&format!("{project}/{name}"), None, STANDARD.encode(source))
+                    }
+                    Request::BindProject {
+                        file,
+                        previous,
+                        project,
+                    } => s.bind_project(&file, &previous, project),
+                    Request::CommitAction {
+                        file,
+                        app_id,
+                        source,
+                        base,
+                        state,
+                    } => {
+                        if fuzukue_v3::stamp(s.source(&file)?) != source {
+                            Ok(Reply::Conflict)
+                        } else {
+                            s.state(&file, &base, state, app_id)
+                        }
+                    }
                     Request::CreateThread => s.create_thread(),
                     Request::RenameThread {
                         file,

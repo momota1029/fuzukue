@@ -69,7 +69,7 @@ pub fn prepare(doc: &mut Conversation, uploads: Vec<Upload>) -> Result<Pending> 
     ensure!(
         doc.inbox.len() <= 512
             && doc.inbox.iter().map(|i| i.bytes).sum::<usize>() <= 512 * 1024 * 1024,
-        "Inbox の上限は 512 件、合計 512 MiB です"
+        "inbox の上限は 512 件、合計 512 MiB です"
     );
     Ok(pending)
 }

@@ -1,5 +1,7 @@
 use super::*;
 mod chat_files;
+mod projects;
+pub(crate) use projects::{Library, TaskReview};
 mod comments;
 mod github;
 mod insert;
@@ -756,7 +758,7 @@ impl Desk {
             .child(
                 bar()
                     .child(icon!("inbox"))
-                    .child(div().font_semibold().text_size(px(16.)).child("Inbox"))
+                    .child(div().font_semibold().text_size(px(16.)).child("inbox"))
                     .child(div().flex_1())
                     .child(label(section)),
             )
@@ -1361,7 +1363,7 @@ impl Desk {
                     },
                     true,
                     cx,
-                    move |s, w, cx| s.show_proposal(id.clone(), w, cx),
+                    move |s, w, cx| s.show_proposal(id.clone(), None, w, cx),
                 ));
             } else if turn.phase == fuzukue_v3::Phase::Failed {
                 list = list.child(label(turn.reply.clone()).whitespace_normal());
@@ -1383,6 +1385,8 @@ impl Desk {
     }
     pub(super) fn special(&self) -> bool {
         self.settings
+            || self.library.is_some()
+            || self.task.is_some()
             || self.review.is_some()
             || self.market.is_some()
             || self.submission.is_some()
@@ -1554,6 +1558,44 @@ impl Desk {
                     },
                 ))
             })
+            .when(
+                dialogue && is_dialogue(&self.file) && self.previous.is_some(),
+                |d| {
+                    let project = self.project();
+                    d.child(btn(
+                        "project",
+                        if project.is_empty() {
+                            tr!("v3-project").to_string()
+                        } else {
+                            let short: String = project
+                                .chars()
+                                .rev()
+                                .take(34)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect();
+                            format!(
+                                "{} · {}{short}",
+                                tr!("v3-project"),
+                                if short.len() < project.len() {
+                                    "…"
+                                } else {
+                                    ""
+                                }
+                            )
+                        },
+                        !project.is_empty(),
+                        cx,
+                        |s, w, cx| s.choose_project(w, cx),
+                    ))
+                    .when(!project.is_empty(), |d| {
+                        d.child(btn("unbind", "×", false, cx, |s, _, cx| {
+                            s.bind_project(String::new(), cx)
+                        }))
+                    })
+                },
+            )
             .when(!is_dialogue(&self.file), |d| {
                 d.child(
                     div().truncate().min_w_0().font_semibold().child(
@@ -1753,6 +1795,30 @@ impl Desk {
                                 false,
                                 cx,
                                 |s, _, cx| s.materials.update(cx, |m, cx| m.clear(cx)),
+                            ))
+                        })
+                        .when(self.previous.is_some(), |d| {
+                            let keys = self
+                                .references
+                                .get(&self.room_key())
+                                .map_or(&[][..], Vec::as_slice);
+                            let count = keys.len();
+                            d.child(btn(
+                                "library",
+                                if count == 0 {
+                                    tr!("v3-reference-library").to_string()
+                                } else {
+                                    let first = fuzukue_v3::leaf(&keys[0]);
+                                    let name = first.chars().take(28).collect::<String>();
+                                    let more = if name.len() < first.len() { "…" } else { "" };
+                                    format!(
+                                        "{} · {count}  {name}{more}",
+                                        tr!("v3-reference-library")
+                                    )
+                                },
+                                count > 0,
+                                cx,
+                                |s, w, cx| s.load_library(None, w, cx),
                             ))
                         })
                         .child(div().flex_1())
@@ -2103,6 +2169,10 @@ impl Render for Desk {
                 }
             }
             panel.into_any_element()
+        } else if let Some(library) = &self.library {
+            library.render(self, cx)
+        } else if let Some(task) = &self.task {
+            task.render(cx)
         } else if self.dialogue() && !self.special() {
             let (key, history) = if let Some((turns, _)) = &self.archive {
                 (format!("previous:{}", self.file), turns)

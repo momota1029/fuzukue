@@ -26,7 +26,14 @@ fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
 }
 
 pub enum Operation {
+    BindProject {
+        previous: String,
+        project: String,
+    },
     Ask {
+        tabs: Vec<fuzukue_v3::TabTools>,
+        project: String,
+        references: Vec<String>,
         attachments: Vec<fuzukue_v3::Upload>,
         message: String,
         app: Option<String>,
@@ -52,13 +59,24 @@ impl Operation {
     fn request(&self, file: &str, app_id: &str, k: &Known, journal: bool) -> Request {
         let file = file.to_string();
         match self {
+            Self::BindProject { previous, project } => Request::BindProject {
+                file,
+                previous: previous.clone(),
+                project: project.clone(),
+            },
             Self::Ask {
+                tabs,
+                project,
+                references,
                 message,
                 app,
                 id,
                 selected,
                 attachments,
             } => Request::Ask {
+                project: project.clone(),
+                tabs: tabs.clone(),
+                references: references.clone(),
                 attachments: attachments.clone(),
                 scope: (!is_dialogue(&file)).then(|| fuzukue_v3::Scope {
                     app_id: app_id.to_string(),
@@ -387,7 +405,11 @@ impl Desk {
                                             w.focus(&this.prompt.read(cx).focus_handle(cx), cx)
                                         }
                                     }
-                                    (Operation::RenameThread { .. }, Reply::Thread { thread }) => {
+                                    (
+                                        Operation::RenameThread { .. }
+                                        | Operation::BindProject { .. },
+                                        Reply::Thread { thread },
+                                    ) => {
                                         if let Some(t) =
                                             this.threads.iter_mut().find(|t| t.key == thread.key)
                                         {
@@ -823,6 +845,7 @@ impl Desk {
                 self.app_error.clear();
                 self.app_state = frame.state.clone();
                 self.frame = frame;
+                self.remember_tools();
                 let values = self
                     .app_editors()
                     .into_iter()

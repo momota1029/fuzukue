@@ -12,6 +12,7 @@ struct Rail {
 pub(super) struct Tabs {
     pub initialized: bool,
     rails: HashMap<String, Rail>,
+    pub tools: HashMap<(String, String), (fuzukue_v3::TabTools, String)>,
     drafts: Vec<String>,
     owners: std::collections::BTreeMap<String, String>,
     pub show_history: bool,
@@ -45,6 +46,7 @@ impl Tabs {
         self.owners.insert(key.into(), app.into());
     }
     pub fn rename(&mut self, old: &str, new: &str) {
+        self.tools.retain(|(_, key), _| key != old);
         self.drafts.retain(|k| k != old);
         self.owners.remove(old);
         for rail in self.rails.values_mut() {
@@ -78,6 +80,7 @@ impl Tabs {
         rail.last = Some((Instant::now(), file.into()));
     }
     fn close(&mut self, app: &str, file: &str) {
+        self.tools.remove(&(app.into(), file.into()));
         let rail = self.rails.entry(app.into()).or_default();
         rail.open.retain(|k| k != file);
         rail.closed.push(file.into());

@@ -82,6 +82,8 @@ impl Choice {
 
 #[derive(Clone, Copy)]
 pub(super) enum Purpose {
+    Library,
+    Project,
     FolderCopy,
     Material,
     Image,
@@ -93,7 +95,12 @@ impl Purpose {
     pub(super) fn device_allowed(self) -> bool {
         !matches!(
             self,
-            Self::FolderCopy | Self::Manuscript | Self::Save("yu") | Self::NameDraft(_)
+            Self::Library
+                | Self::Project
+                | Self::FolderCopy
+                | Self::Manuscript
+                | Self::Save("yu")
+                | Self::NameDraft(_)
         )
     }
     pub(super) fn extension(self) -> Option<&'static str> {

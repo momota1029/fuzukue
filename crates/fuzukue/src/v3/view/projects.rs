@@ -1,0 +1,531 @@
+//! Shared library selection and review of actions from the standalone chat.
+use super::*;
+use anyhow::ensure;
+use fuzukue_v3::{Suggestion, TabTools};
+use gpui_kit::{
+    component::input::{Input as Search, InputEvent as SearchEvent, InputState},
+    uniform_list,
+};
+
+pub(crate) struct Library {
+    path: String,
+    keys: Vec<String>,
+    filter: Entity<InputState>,
+}
+
+impl Library {
+    pub(super) fn render(&self, desk: &Desk, cx: &mut Cx) -> AnyElement {
+        let selected = desk.references.get(&desk.room_key());
+        let can_register = roots::key(&desk.config.endpoint).is_some();
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        let items = self
+            .keys
+            .iter()
+            .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+            .map(|name| {
+                let key = format!("{}/{name}", self.path);
+                let chosen = selected.is_some_and(|v| v.contains(&key));
+                (key, chosen)
+            })
+            .collect::<Vec<_>>();
+        let owner = cx.weak_entity();
+        let list = uniform_list("library-keys", items.len(), move |range, _, _| {
+            range
+                .map(|i| {
+                    let (key, chosen) = items[i].clone();
+                    let owner = owner.clone();
+                    h_flex()
+                        .id(("ref", i))
+                        .w_full()
+                        .h(px(34.))
+                        .gap_2()
+                        .px_3()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .when(chosen, |d| {
+                            d.bg(rgb(SOFT)).text_color(rgb(GREEN)).font_semibold()
+                        })
+                        .when(!chosen, |d| d.hover(|d| d.bg(rgb(0xedf3f0))))
+                        .child(if chosen { "✓" } else { "＋" })
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .child(fuzukue_v3::leaf(&key).to_string()),
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |s, cx| {
+                                let items = s.references.entry(s.room_key()).or_default();
+                                if items.contains(&key) {
+                                    items.retain(|k| k != &key)
+                                } else if items.len() < 64 {
+                                    items.push(key.clone())
+                                }
+                                cx.notify()
+                            });
+                        })
+                })
+                .collect::<Vec<_>>()
+        })
+        .flex_1()
+        .min_h_0()
+        .h_full();
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(div().flex_1().truncate().font_semibold().child(format!(
+                        "{}  /  {}",
+                        desk.servers.name(desk.servers.current),
+                        tr!("v3-reference-library")
+                    )))
+                    .when(can_register, |d| {
+                        d.child(btn(
+                            "bind-library",
+                            tr!("v3-bind-library"),
+                            false,
+                            cx,
+                            |s, w, cx| s.pick_folder(true, w, cx),
+                        ))
+                    })
+                    .when(can_register && !self.path.is_empty(), |d| {
+                        d.child(btn(
+                            "clear-library",
+                            tr!("v3-unregister"),
+                            false,
+                            cx,
+                            |s, w, cx| s.load_library(Some(String::new()), w, cx),
+                        ))
+                    })
+                    .child(btn("library-back", tr!("v3-back"), true, cx, |s, w, cx| {
+                        s.library = None;
+                        w.blur(cx)
+                    })),
+            )
+            .child(label(if self.path.is_empty() {
+                tr!("v3-no-library").to_string()
+            } else {
+                self.path.clone()
+            }))
+            .child(label(tr!("v3-selected-only")).whitespace_normal())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .h(px(38.))
+                    .child(div().flex_1().min_w_0().child(Search::new(&self.filter)))
+                    .when(selected.is_some_and(|s| !s.is_empty()), |d| {
+                        d.child(btn(
+                            "clear-refs",
+                            tr!("v3-clear-references"),
+                            false,
+                            cx,
+                            |s, _, _| {
+                                s.references.remove(&s.room_key());
+                            },
+                        ))
+                    }),
+            )
+            .child(list)
+            .into_any_element()
+    }
+}
+
+pub(crate) struct TaskReview {
+    title: String,
+    body: Input,
+    request: Request,
+    ticket: Option<String>,
+}
+
+impl TaskReview {
+    pub(super) fn render(&self, cx: &mut Cx) -> AnyElement {
+        v_flex()
+            .size_full()
+            .gap_2()
+            .p_3()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.title.clone()),
+                    )
+                    .child(btn("cancel-task", tr!("v3-back"), false, cx, |s, _, _| {
+                        s.task = None
+                    }))
+                    .child(btn(
+                        "apply-task",
+                        if self.ticket.is_some() {
+                            tr!("v3-apply-action")
+                        } else {
+                            tr!("v3-save-new")
+                        },
+                        true,
+                        cx,
+                        |s, _, cx| s.commit_task(cx),
+                    )),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    Editor::new(&self.body)
+                        .w_full()
+                        .h(relative(1.))
+                        .readonly(true),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+struct Target {
+    server: Endpoint,
+    title: String,
+    file: String,
+    app_id: String,
+    source: String,
+    base: String,
+}
+
+impl Target {
+    fn preview(self, name: String, arguments: Value) -> Result<(String, String, Request)> {
+        let mut conn = self.server.connection();
+        let Reply::Snapshot(snapshot) = conn.call(Request::Sync {
+            file: self.file.clone(),
+            app_id: self.app_id.clone(),
+            known: Known::default(),
+        })?
+        else {
+            bail!(tr!("v3-tab-expired"))
+        };
+        ensure!(snapshot.known.app == self.base, tr!("v3-tab-expired"));
+        // Use a fresh VM. The live tab and the server are untouched until approval.
+        let mut vm = AppEngine::default();
+        let before = vm.run(engine::resume(
+            &self.source,
+            &snapshot.app.unwrap_or_default(),
+        ))?;
+        let tool = before
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .ok_or_else(|| anyhow::anyhow!(tr!("v3-tab-expired")))?;
+        let after = vm.run(
+            json!({"op":"call","revision":before.revision,"name":name,"arguments":arguments}),
+        )?;
+        let mut detail = format!(
+            "{}\n\n{} {}",
+            tool["description"].as_str().unwrap_or_default(),
+            name,
+            serde_json::to_string_pretty(&arguments)?
+        );
+        // App state is an ordered list, not a map of editor IDs. Preserve slot
+        // numbers and distinguish a missing entry from the empty string.
+        let value = |slot: Option<&String>| match slot {
+            Some(text) => serde_json::to_string(text).unwrap(),
+            None => "—".to_string(),
+        };
+        ensure!(before.state != after.state, tr!("v3-no-state-change"));
+        for i in 0..before.state.len().max(after.state.len()) {
+            let old = before.state.get(i);
+            let new = after.state.get(i);
+            if old != new {
+                detail.push_str(&format!(
+                    "\n\n{}\n\n{}   {}\n{}   {}",
+                    tr!("v3-state-entry", number = i + 1),
+                    tr!("v3-state-before"),
+                    value(old),
+                    tr!("v3-state-after"),
+                    value(new)
+                ));
+            }
+        }
+        Ok((
+            self.title,
+            detail,
+            Request::CommitAction {
+                file: self.file,
+                app_id: self.app_id,
+                source: snapshot.known.source,
+                base: self.base,
+                state: after.state,
+            },
+        ))
+    }
+}
+
+impl Desk {
+    pub(crate) fn project(&self) -> &str {
+        self.threads
+            .iter()
+            .find(|t| t.key == self.file)
+            .map_or("", |t| &t.project)
+    }
+    pub(super) fn choose_project(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.pick_folder(false, w, cx)
+    }
+    pub(super) fn bind_project(&mut self, project: String, cx: &mut Cx) {
+        self.schedule(
+            sync::Operation::BindProject {
+                previous: self.project().into(),
+                project,
+            },
+            cx,
+        )
+    }
+    fn pick_folder(&mut self, library: bool, w: &mut Window, cx: &mut Cx) {
+        if self.busy() || w.has_marked_text(cx) {
+            return;
+        }
+        let picker = file_dialog::project(&self.servers, library, w, cx);
+        let room = self.room_key();
+        cx.spawn_in(w, async move |desk, cx| {
+            let Ok(file_dialog::Choice::Server { path, .. }) = picker.await else {
+                return;
+            };
+            let _ = desk.update_in(cx, |s, w, cx| {
+                if s.room_key() != room {
+                    return;
+                }
+                if library {
+                    s.load_library(Some(path), w, cx)
+                } else {
+                    s.bind_project(path, cx)
+                }
+            });
+        })
+        .detach()
+    }
+    pub(super) fn load_library(&mut self, path: Option<String>, w: &mut Window, cx: &mut Cx) {
+        if self.busy() || w.has_marked_text(cx) {
+            return;
+        }
+        let endpoint = self.config.endpoint.clone();
+        let request = if let Some(path) = path {
+            let Some(key) = roots::key(&endpoint).cloned() else {
+                return;
+            };
+            Request::BindLibrary { key, path }
+        } else {
+            Request::Library
+        };
+        self.exporting = true;
+        cx.spawn_in(w, async move |desk, cx| {
+            let result = smol::unblock(move || endpoint.connection().call(request)).await;
+            let _ = desk.update_in(cx, |s, w, cx| {
+                s.exporting = false;
+                match result {
+                    Ok(Reply::Library { path, keys }) => {
+                        for refs in s.references.values_mut() {
+                            refs.retain(|r| {
+                                r.rsplit_once('/')
+                                    .is_some_and(|(p, k)| p == path && keys.iter().any(|n| n == k))
+                            })
+                        }
+
+                        let filter =
+                            cx.new(|cx| InputState::new(w, cx).placeholder(tr!("v3-key-search")));
+                        cx.subscribe(&filter, |_, _, _: &SearchEvent, cx| cx.notify())
+                            .detach();
+                        s.library = Some(Library { path, keys, filter });
+                        s.status.clear();
+                        w.blur(cx);
+                    }
+                    Err(e) => s.status = e.to_string(),
+                    _ => s.status = tr!("v3-action-failed").into(),
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    pub(crate) fn remember_tools(&mut self) {
+        if is_dialogue(&self.file) || self.file.is_empty() {
+            return;
+        }
+        let app = &self.apps[self.active];
+        let key = (app.key.clone(), self.file.clone());
+        // An unchanged tab is still the same target after switching away and back.
+        if self.tabs.tools.get(&key).is_some_and(|(old, version)| {
+            version == &self.known.app && old.tools == self.frame.tools
+        }) {
+            return;
+        }
+        let tab = TabTools {
+            token: format!("{:032x}", rand::random::<u128>()),
+            app: app.name.clone(),
+            server: self.servers.name(self.servers.current).into(),
+            file: self.file.clone(),
+            tools: self.frame.tools.clone(),
+        };
+        if !tab.tools.is_empty() {
+            self.tabs.tools.insert(key, (tab, self.known.app.clone()));
+        } else {
+            self.tabs.tools.remove(&key);
+        }
+    }
+    fn each_desk(&self, cx: &Cx, mut visit: impl FnMut(&Desk)) {
+        let Some(host) = self.workspace.upgrade() else {
+            return;
+        };
+        for (server, d) in host.read(cx).desks.iter().enumerate() {
+            visit(if server == self.servers.current {
+                self
+            } else {
+                d.read(cx)
+            });
+        }
+    }
+    pub(crate) fn open_tools(&self, cx: &Cx) -> Vec<TabTools> {
+        let mut result = vec![];
+        self.each_desk(cx, |desk| {
+            result.extend(desk.tabs.tools.values().map(|(t, _)| t.clone()))
+        });
+        result.sort_by(|a, b| (&a.server, &a.app, &a.file).cmp(&(&b.server, &b.app, &b.file)));
+        result
+    }
+    fn target(&self, token: &str, cx: &Cx) -> Option<Target> {
+        let mut result = None;
+        self.each_desk(cx, |desk| {
+            for ((app_id, file), (tab, base)) in &desk.tabs.tools {
+                if tab.token != token {
+                    continue;
+                }
+                let Some(app) = desk.apps.iter().find(|a| a.key == *app_id) else {
+                    continue;
+                };
+                if desk.file == *file
+                    && desk.tab_app() == app_id
+                    && (desk.dirty(cx)
+                        || desk.busy()
+                        || desk.app_dirty(cx).is_some()
+                        || desk.vm.is_none())
+                {
+                    continue;
+                }
+                result = Some(Target {
+                    server: desk.config.endpoint.clone(),
+                    title: format!("{}  /  {}  /  {}", tab.server, tab.app, file),
+                    file: file.clone(),
+                    app_id: app_id.clone(),
+                    source: app.source.clone(),
+                    base: base.clone(),
+                });
+            }
+        });
+        result
+    }
+    pub(crate) fn inspect_task(&mut self, id: String, index: usize, w: &mut Window, cx: &mut Cx) {
+        if !is_dialogue(&self.file) || self.busy() || w.has_marked_text(cx) {
+            return;
+        }
+        let Some(action) = self
+            .chat
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.suggestions.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        match action {
+            Suggestion::Manuscript {
+                project,
+                name,
+                source,
+            } => {
+                if project != self.project() || project.is_empty() {
+                    self.status = tr!("v3-tab-expired").into();
+                    cx.notify();
+                    return;
+                }
+                self.task = Some(TaskReview {
+                    title: format!(
+                        "{}  /  {project}/{name}",
+                        self.servers.name(self.servers.current)
+                    ),
+                    body: input(w, cx, &source),
+                    request: Request::SaveProject {
+                        file: self.file.clone(),
+                        project,
+                        name,
+                        source,
+                    },
+                    ticket: None,
+                });
+                cx.notify()
+            }
+            Suggestion::Call {
+                token,
+                name,
+                arguments,
+            } => {
+                let Some(target) = self.target(&token, cx) else {
+                    self.status = tr!("v3-tab-expired").into();
+                    cx.notify();
+                    return;
+                };
+                self.exporting = true;
+                self.status = tr!("v3-loading").into();
+                cx.spawn_in(w, async move |desk, cx| {
+                    let result = smol::unblock(move || target.preview(name, arguments)).await;
+                    let _ = desk.update_in(cx, |s, w, cx| {
+                        s.exporting = false;
+                        match result {
+                            Ok((title, detail, request)) => {
+                                s.status.clear();
+                                s.task = Some(TaskReview {
+                                    title,
+                                    body: input(w, cx, &detail),
+                                    request,
+                                    ticket: Some(token),
+                                })
+                            }
+                            Err(e) => s.status = e.to_string(),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach()
+            }
+        }
+    }
+    fn commit_task(&mut self, cx: &mut Cx) {
+        if self.busy() {
+            return;
+        }
+        let Some(task) = self.task.take() else { return };
+        let endpoint = match &task.ticket {
+            Some(token) => match self.target(token, cx) {
+                Some(target) => target.server,
+                None => {
+                    self.status = tr!("v3-tab-expired").into();
+                    cx.notify();
+                    return;
+                }
+            },
+            None => self.config.endpoint.clone(),
+        };
+        self.exporting = true;
+        cx.spawn(async move |desk, cx| {
+            let result = smol::unblock(move || endpoint.connection().call(task.request)).await;
+            let _ = desk.update(cx, |s, cx| {
+                s.exporting = false;
+                s.status = match result {
+                    Ok(Reply::Saved { .. }) => tr!("v3-task-saved").into(),
+                    Ok(Reply::Conflict) => tr!("v3-changed-since-review").into(),
+                    Err(e) => e.to_string(),
+                    _ => tr!("v3-action-failed").into(),
+                };
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+}

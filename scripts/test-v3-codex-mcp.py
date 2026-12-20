@@ -152,7 +152,7 @@ def exercise(folder, binary, api):
                     id="trial",
                     message=PROMPT,
                 )
-                [turn] = v3["until_complete"](call, "trial")["chat"]
+                [turn] = v3["until_complete"](call, "trial", app_id="studio")["chat"]
                 assert turn["demo"] is False
                 assert turn["phase"] == "done" and turn["reply"] == REPLY, turn
                 assert api.observed == [False, True], api.observed

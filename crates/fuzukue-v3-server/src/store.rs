@@ -276,6 +276,7 @@ impl Store {
             // The original standalone conversation keeps its history and proposals.
             vec![Thread {
                 key: DIALOGUE.to_owned(),
+                project: String::new(),
                 title: String::new(),
             }]
         };
@@ -340,6 +341,28 @@ impl Store {
         self.threads = updated;
         Ok(Reply::Thread { thread })
     }
+    pub fn thread(&self, file: &str) -> Result<&Thread> {
+        self.threads
+            .iter()
+            .find(|t| t.key == file)
+            .context("対話が見つかりません")
+    }
+    pub fn bind_project(&mut self, file: &str, previous: &str, project: String) -> Result<Reply> {
+        let mut thread = self.thread(file)?.clone();
+        ensure!(
+            thread.project == previous,
+            "プロジェクトが別の端末で変更されました"
+        );
+        ensure!(
+            !self.doc(file)?.active(),
+            "対話が完了してから変更してください"
+        );
+        if !project.is_empty() {
+            self.folders.project(&project)?;
+        }
+        thread.project = project;
+        self.publish_thread(thread)
+    }
     pub fn create_thread(&mut self) -> Result<Reply> {
         let key = format!("{DIALOGUE}:{:032x}", rand::random::<u128>());
         ensure!(
@@ -348,6 +371,7 @@ impl Store {
         );
         self.publish_thread(Thread {
             key,
+            project: String::new(),
             title: String::new(),
         })
     }
@@ -366,6 +390,7 @@ impl Store {
             "対話名は1行、80文字以内で指定してください"
         );
         self.publish_thread(Thread {
+            project: current.project.clone(),
             key: file,
             title: title.into(),
         })

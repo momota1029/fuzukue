@@ -8,6 +8,8 @@ use tokio::{
     time::timeout,
 };
 
+mod bridge;
+pub use bridge::{project_component, Bridge, Project};
 mod codex;
 mod demo;
 mod models;
@@ -28,6 +30,8 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    bridge: Arc<Bridge>,
+    actions: Arc<std::sync::Mutex<Vec<fuzukue_v3::Suggestion>>>,
     inbox: Arc<BTreeMap<String, InboxFile>>,
     attached: Arc<Vec<String>>,
     journal: bool,
@@ -67,6 +71,10 @@ impl Config {
         self
     }
 
+    pub fn with_bridge(mut self, bridge: Bridge) -> Self {
+        self.bridge = Arc::new(bridge);
+        self
+    }
     pub fn with_inbox(mut self, inbox: BTreeMap<String, InboxFile>, names: Vec<String>) -> Self {
         self.inbox = Arc::new(inbox);
         self.attached = Arc::new(names);
@@ -85,6 +93,8 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            bridge: Default::default(),
+            actions: Default::default(),
             inbox: Default::default(),
             attached: Default::default(),
             journal: false,
@@ -131,6 +141,7 @@ pub enum Event {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Output {
+    pub suggestions: Vec<fuzukue_v3::Suggestion>,
     /// A plain-text notebook entry. Never interpreted as code.
     pub note: String,
     pub reply: String,
@@ -174,9 +185,16 @@ struct Edit {
 pub async fn run(config: Config, input: Input, tx: mpsc::Sender<Event>) -> Result<Output> {
     validate(&input)?;
     config.models.validate()?;
-    timeout(TURN_LIMIT, execute(config, Arc::new(input), tx))
+    let actions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let config = Config {
+        actions: actions.clone(),
+        ..config
+    };
+    let mut output = timeout(TURN_LIMIT, execute(config, Arc::new(input), tx))
         .await
-        .context("Chat turn exceeded its time limit")?
+        .context("Chat turn exceeded its time limit")??;
+    output.suggestions = std::mem::take(&mut *actions.lock().unwrap());
+    Ok(output)
 }
 
 fn validate(input: &Input) -> Result<()> {
@@ -301,6 +319,7 @@ async fn execute(
         ensure!(!plan.reply.trim().is_empty(), "Empty chat reply");
         ensure!(plan.note.len() <= 16384, "Research entry too long");
         return Ok(Output {
+            suggestions: vec![],
             note: if config.journal {
                 plan.note
             } else {
@@ -382,6 +401,7 @@ async fn execute(
     }
     edits.retain(|name, text| input.documents[name] != *text);
     Ok(Output {
+        suggestions: vec![],
         note: if journal { result.note } else { String::new() },
         reply: result.reply,
         edits,

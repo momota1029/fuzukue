@@ -17,6 +17,8 @@ pub struct AppEngine {
 }
 #[derive(Default, Deserialize)]
 pub struct Frame {
+    #[serde(default)]
+    pub tools: Vec<Value>,
     pub state: Vec<String>,
     pub revision: u64,
     pub screen: Vec<Node>,

@@ -165,10 +165,58 @@ def name_slide(a, b, folder, old, state):
     b("name_draft", "error", file=DECK, base=base, destination="原稿/二重.yu")
 
 
+def upgrade(old, new):
+    """The published preview stored every app's transcript under one file key."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp) / "papers"
+        root.mkdir()
+        home = Path(temp) / "history"
+        with v3["server"](old, root, home) as addr, v3["client"](addr) as call:
+            call("create", "saved", source=ARTICLE)
+            start = call("sync", "snapshot", app_id="book")
+            assert "previous" not in start
+            call(
+                "ask",
+                "accepted",
+                message="以前の相談",
+                id="old",
+                scope={"app_id": "book", "known": start["known"], "selected": []},
+            )
+            previous = v3["until_complete"](call, "old")
+            assert (
+                previous["chat"] == call("sync", "snapshot", app_id="reading")["chat"]
+            )
+        with v3["server"](new, root, home) as addr, v3["client"](addr) as call:
+            for app in ["studio", "book", "reading", "research"]:
+                current = call("sync", "snapshot", app_id=app)
+                assert (
+                    current["previous"] and not current["chat"] and not current["inbox"]
+                )
+            assert call("sync", "snapshot")["chat"] == previous["chat"]
+            call(
+                "ask",
+                "accepted",
+                message="新しい相談",
+                id="new",
+                scope={"app_id": "research", "known": current["known"], "selected": []},
+            )
+            new_chat = v3["until_complete"](call, "new", app_id="research")["chat"]
+            assert len(new_chat) == 1
+        with v3["server"](new, root, home) as addr, v3["client"](addr) as call:
+            assert call("sync", "snapshot")["chat"] == previous["chat"]
+            assert call("sync", "snapshot", app_id="research")["chat"] == new_chat
+            assert not call("sync", "snapshot", app_id="studio")["chat"]
+    print("v3 upgrade: unassigned conversations archived separately across restart")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
-    binary = parser.parse_args().server.resolve(strict=True)
+    parser.add_argument("--previous-server", type=Path)
+    args = parser.parse_args()
+    binary = args.server.resolve(strict=True)
+    if args.previous_server:
+        upgrade(args.previous_server.resolve(strict=True), binary)
     for variable in ("FUZUKUE_YUMARK_CANVAS", "YUMARK_FONTS"):
         if not os.environ.get(variable):
             parser.error(f"set {variable}")

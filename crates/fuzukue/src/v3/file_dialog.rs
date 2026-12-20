@@ -126,6 +126,28 @@ pub(super) fn material(
     choose(servers, Purpose::Material, "", w, cx)
 }
 
+pub(super) fn project(
+    servers: &Servers,
+    library: bool,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    let server = servers.items[servers.current].clone();
+    choose(
+        Servers {
+            current: 0,
+            items: vec![server],
+        },
+        if library {
+            Purpose::Library
+        } else {
+            Purpose::Project
+        },
+        "",
+        w,
+        cx,
+    )
+}
 pub(super) fn copy_folder(
     servers: Servers,
     w: &mut Window,
@@ -234,6 +256,8 @@ fn choose(
         }
     });
     let title = match purpose {
+        Purpose::Library => tr!("v3-bind-library"),
+        Purpose::Project => tr!("v3-choose-project"),
         Purpose::FolderCopy => tr!("v3-folder-copy"),
         Purpose::Save("pdf") => tr!("v3-save-pdf"),
         Purpose::Save("tex") => tr!("v3-save-tex"),
@@ -645,6 +669,10 @@ impl Render for Picker {
             e.clone()
         } else if matches!(&self.folder, Folder::Server(path) if path.is_empty()) {
             tr!("v3-shared-hint").into()
+        } else if matches!(self.purpose, Purpose::Library) {
+            tr!("v3-library-hint").into()
+        } else if matches!(self.purpose, Purpose::Project) {
+            tr!("v3-project-hint").into()
         } else if matches!(self.purpose, Purpose::FolderCopy) {
             tr!("v3-folder-copy-hint").into()
         } else if matches!(self.purpose, Purpose::NameDraft(origin) if origin != self.servers.current)
@@ -655,6 +683,7 @@ impl Render for Picker {
         };
         let height = (w.viewport_size().height - px(312.)).clamp(px(88.), px(344.));
         let filter = match self.purpose.filter() {
+            _ if matches!(self.purpose, Purpose::Project | Purpose::Library) => tr!("v3-here"),
             _ if matches!(self.purpose, Purpose::FolderCopy) => tr!("v3-folder-copy-name"),
             Some("yu") => tr!("v3-yu-file"),
             Some("pdf") => "PDF（.pdf）",

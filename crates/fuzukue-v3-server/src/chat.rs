@@ -6,6 +6,7 @@ use fuzukue_v3_chat::{self as chat, Event, Input, Output};
 use std::collections::BTreeMap;
 
 impl Server {
+    #[allow(clippy::too_many_arguments)]
     pub fn ask(
         &self,
         file: String,
@@ -14,6 +15,9 @@ impl Server {
         id: String,
         scope: Option<fuzukue_v3::Scope>,
         attachments: Vec<fuzukue_v3::Upload>,
+        project: String,
+        tabs: Vec<fuzukue_v3::TabTools>,
+        references: Vec<String>,
     ) -> Result<Reply> {
         ensure!(
             !id.is_empty()
@@ -28,6 +32,20 @@ impl Server {
             message
         };
         let mut store = self.store.lock().unwrap();
+        ensure!(
+            fuzukue_v3::is_dialogue(&file) || (tabs.is_empty() && project.is_empty()),
+            "独立した対話でのみ指定できます"
+        );
+        let project = if project.is_empty() {
+            None
+        } else {
+            ensure!(
+                store.thread(&file)?.project == project,
+                "プロジェクトが変更されました"
+            );
+            Some(store.folders.project(&project)?)
+        };
+        let bridge = chat::Bridge::new(project, tabs, store.folders.references(&references)?)?;
         let mut documents = std::collections::BTreeMap::new();
         let mut manuscript = String::new();
         let journal = scope
@@ -181,6 +199,7 @@ impl Server {
         let config = store
             .configured(self.chat.clone(), app_id)
             .with_journal(journal)
+            .with_bridge(bridge)
             .with_inbox(inbox, names);
         drop(store);
         if let Some(app) = app {
@@ -309,6 +328,7 @@ fn finish(
                     .is_none_or(|t| t.len() <= 1024 * 1024),
                 "原稿の変更案は 1 MiB までです"
             );
+            t.suggestions = out.suggestions;
             t.reply = out.reply;
             t.document_edit = out.edits.contains_key("manuscript.yu");
             t.phase = if let Some(edit) = out.edits.values().next() {
@@ -437,6 +457,7 @@ mod tests {
             "",
             "ask",
             Ok(Output {
+                suggestions: vec![],
                 note: "A different finding".into(),
                 reply: "OK".into(),
                 edits: BTreeMap::new(),
@@ -466,6 +487,7 @@ mod tests {
         store.save(file, Some(&stamp("first")), "second")?;
         let edit = || {
             Ok(Output {
+                suggestions: vec![],
                 note: String::new(),
                 reply: "ok".into(),
                 edits: BTreeMap::from([("app.yu".into(), "suggested".into())]),

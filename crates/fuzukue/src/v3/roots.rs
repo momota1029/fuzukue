@@ -37,7 +37,7 @@ pub fn init() {
     }
 }
 
-fn key(server: &Endpoint) -> Option<&'static String> {
+pub(super) fn key(server: &Endpoint) -> Option<&'static String> {
     KEYS.get()?.get(&server.address())
 }
 pub fn available(servers: &Servers) -> bool {

@@ -1,5 +1,5 @@
-//! Read-only MCP for a single request. The environment names one snapshot;
-//! tool arguments are opaque keys into that snapshot, never filesystem paths.
+//! One snapshot per request. Only an explicitly bound research thread can
+//! also read allowlisted project texts. Suggestions stay in the turn directory.
 use crate::Input;
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
@@ -57,7 +57,7 @@ impl InboxFile {
 
 // Extract from verified bytes only, on demand. No filename from the model
 // reaches the converter. Bound processing time and output size.
-fn pdf_text(bytes: &[u8]) -> Result<String> {
+pub(super) fn pdf_text(bytes: &[u8]) -> Result<String> {
     use std::{
         io::Seek,
         process::{Command, Stdio},
@@ -110,7 +110,12 @@ fn pdf_text(bytes: &[u8]) -> Result<String> {
         .collect())
 }
 
-struct Workspace(BTreeMap<String, String>, BTreeMap<String, InboxFile>);
+struct Workspace {
+    files: BTreeMap<String, String>,
+    inbox: BTreeMap<String, InboxFile>,
+    bridge: crate::Bridge,
+    queue: Option<std::path::PathBuf>,
+}
 
 impl Workspace {
     fn new(mut input: Input) -> Self {
@@ -131,7 +136,12 @@ impl Workspace {
                 files.insert(format!("material/{name}"), value);
             }
         }
-        Self(files, BTreeMap::new())
+        Self {
+            files,
+            inbox: BTreeMap::new(),
+            bridge: Default::default(),
+            queue: None,
+        }
     }
 
     fn call(&self, params: &Value) -> Result<Value> {
@@ -152,11 +162,11 @@ impl Workspace {
                     "Expected no arguments"
                 );
                 let items: Vec<_> = self
-                    .0
+                    .files
                     .iter()
                     .map(|(name, text)| json!({"name":name,"length":text.chars().count()}))
                     .chain(
-                        self.1
+                        self.inbox
                             .iter()
                             .map(|(name, i)| json!({"name":name,"bytes":i.bytes,"mime":i.mime})),
                     )
@@ -171,7 +181,7 @@ impl Workspace {
                 } = serde_json::from_value(params["arguments"].clone())?;
                 let limit = limit.unwrap_or(4096);
                 ensure!((1..=MAX_CHARS).contains(&limit), "Invalid character limit");
-                let text = if let Some(item) = self.1.get(&name) {
+                let text = if let Some(item) = self.inbox.get(&name) {
                     if matches!(item.mime.as_str(), "image/png" | "image/jpeg") {
                         use base64::Engine;
                         ensure!(offset == 0, "Images do not support paging");
@@ -181,7 +191,7 @@ impl Workspace {
                     }
                     item.read_text()?
                 } else {
-                    self.0.get(&name).context("Unknown workspace entry")?
+                    self.files.get(&name).context("Unknown workspace entry")?
                 };
                 let length = text.chars().count();
                 ensure!(offset <= length, "Offset exceeds entry length");
@@ -191,7 +201,7 @@ impl Workspace {
                     json!({"name":name,"offset":offset,"length":length,"text":part,"next":(end<length).then_some(end)}),
                 )
             }
-            _ => bail!("Unknown workspace tool"),
+            _ => self.bridge.call(params, self.queue.as_deref()),
         }
     }
 }
@@ -225,7 +235,11 @@ fn respond(workspace: &Workspace, request: Value) -> Option<Value> {
             "serverInfo":{"name":"fuzukue_workspace","version":env!("CARGO_PKG_VERSION")}
         }),
         Some("ping") => json!({}),
-        Some("tools/list") => tools(),
+        Some("tools/list") => {
+            let mut out = tools();
+            workspace.bridge.tools(workspace.queue.is_some(), &mut out);
+            out
+        }
         Some("tools/call") => {
             let (failed, text) = match workspace.call(&request["params"]) {
                 Ok(value) if value["type"] == "image" => {
@@ -265,7 +279,7 @@ fn run(workspace: &Workspace, mut input: impl BufRead, mut output: impl Write) -
 
 pub fn serve_workspace() -> Result<()> {
     let path = std::env::var("FUZUKUE_WORKSPACE")?;
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(&path)?;
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= MAX_SNAPSHOT,
@@ -279,6 +293,10 @@ pub fn serve_workspace() -> Result<()> {
     );
     #[derive(Deserialize)]
     struct Snapshot {
+        #[serde(default)]
+        bridge: crate::Bridge,
+        #[serde(default)]
+        propose: bool,
         #[serde(flatten)]
         input: Input,
         #[serde(default)]
@@ -286,7 +304,11 @@ pub fn serve_workspace() -> Result<()> {
     }
     let snapshot: Snapshot = serde_json::from_slice(&data)?;
     let mut workspace = Workspace::new(snapshot.input);
-    workspace.1 = snapshot.inbox;
+    workspace.inbox = snapshot.inbox;
+    workspace.bridge = snapshot.bridge;
+    if snapshot.propose {
+        workspace.queue = Some(std::path::Path::new(&path).with_file_name("suggestions.json"));
+    }
     drop(data);
     run(&workspace, io::stdin().lock(), io::stdout().lock())
 }

@@ -199,7 +199,7 @@ def main():
                 }
             log.write_text("", encoding="utf-8")
             call("ask", "accepted", file=file, id=key, message=message, **params)
-            turn = v3["until_complete"](call, key, file)["chat"][-1]
+            turn = v3["until_complete"](call, key, file, app_id=app or "")["chat"][-1]
             assert turn["demo"] is False
             assert turn.get("effort", "") == ("high" if efforts else "")
             assert turn["phase"] == "done" and turn.get("model", "") == expected, turn
@@ -244,14 +244,18 @@ def main():
 
         with server(binary, folder, fake) as address, v3["client"](address) as call:
             assert settings(address) == saved
-            assert call("sync", "snapshot")["chat"] == paper
+            assert not call("sync", "snapshot")["chat"]
+            assert call("sync", "snapshot", app_id="book")["chat"] == paper[:1]
+            assert call("sync", "snapshot", app_id="reading")["chat"] == paper[1:3]
+            assert call("sync", "snapshot", app_id="research")["chat"] == paper[3:]
             assert call("sync", "snapshot", file=DIALOGUE)["chat"][-1] == talk
             ask(call, "after", "研究の検証", "model-review", "research")
             settings(
                 address, base=saved["revision"], models={"default": "new", "rules": []}
             )
             ask(call, "fixed", "軽い依頼", "new", "book", select=False)
-            assert call("sync", "snapshot")["chat"][: len(paper)] == paper
+            assert call("sync", "snapshot", app_id="book")["chat"][0] == paper[0]
+            assert call("sync", "snapshot", app_id="research")["chat"][0] == paper[3]
             listing = settings(address, "model_catalog", op="model_catalog")
             assert [o["model"] for o in listing["options"]] == [
                 "model-general",

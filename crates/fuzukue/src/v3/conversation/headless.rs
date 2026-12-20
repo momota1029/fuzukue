@@ -26,7 +26,7 @@ impl Render for Chat {
             &turns,
             true,
             "studio",
-            Some(|_, _, _, _| {}),
+            Some(|_, _, _, _, _| {}),
             cx,
         ))
     }

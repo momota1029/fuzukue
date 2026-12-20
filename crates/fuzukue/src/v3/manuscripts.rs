@@ -174,12 +174,16 @@ impl Desk {
                         let old = std::mem::replace(&mut s.file, file.clone());
                         let key = s.room_key();
                         let before = s.key_for(&old, s.active);
+                        if let Some(refs) = s.references.remove(&before) {
+                            s.references.insert(key.clone(), refs);
+                        }
                         s.uploads.rename(&before, &key);
                         if let Some((home, _)) = &s.recall {
                             s.comments.bind(&s.config.profile, home, &key, true);
                         }
                         s.tabs.rename(&old, &file);
                         s.tabs.activate(&s.apps[s.active].key, &file);
+                        s.remember_tools();
                         s.next_sync = Instant::now();
                         s.invalidate();
                     }
