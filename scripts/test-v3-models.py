@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check v3 model settings and routing over loopback with an offline CLI.
 
-Linux: python3 scripts/test-v3-models.py /path/to/fuzukue-v3-server
+Linux and macOS: python3 scripts/test-v3-models.py /path/to/fuzukue-v3-server
 """
 
 import argparse
@@ -68,6 +68,10 @@ def mock(args, prompt, log):
     """Log the model actually passed to each subprocess, without using credentials."""
     assert args[0] == "exec" and args[-1] == "-" and args.count("--model") <= 1
     assert args[args.index("--sandbox") + 1] == "read-only"
+    # The fixture advertises the older CLI options. Passing the newer
+    # switch to this CLI would reject the whole turn with exit code 2.
+    assert "--no-subagents" not in args
+    assert {"features.multi_agent=false", "features.multi_agent_v2=false"} <= set(args)
     model = args[args.index("--model") + 1] if "--model" in args else ""
     packet = json.loads(prompt.splitlines()[-1])
     stage = packet["stage"]

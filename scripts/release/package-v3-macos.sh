@@ -51,3 +51,4 @@ trap 'rm -rf -- "$test_dir"' EXIT
 tar -xzf "$archive" -C "$test_dir"
 codesign --verify --deep --strict "$test_dir/Fuzukue v3.app"
 "$test_dir/Fuzukue v3.app/Contents/MacOS/fuzukue" --help
+python3 -B scripts/test-v3-models.py "$test_dir/Fuzukue v3.app/Contents/MacOS/fuzukue-v3-server"
