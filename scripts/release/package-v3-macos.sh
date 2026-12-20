@@ -8,7 +8,17 @@ app="dist/Fuzukue v3.app"
 bin="$app/Contents/MacOS"
 data="$app/Contents/Resources"
 mkdir -p "$bin" "$data"/{scripts,fonts,licenses/{yulang,fuzukue},examples/{yumark_structure,yumark_slides}}
-cp fonts/*.otf yulang/web/playground/fonts/{LatinModernMath,HaranoAji}-LICENSE.txt "$data/fonts/"
+cp fonts/{latinmodern-math,HaranoAjiMincho-Regular,HaranoAjiGothic-Medium}.otf \
+    yulang/web/playground/fonts/{LatinModernMath,HaranoAji}-LICENSE.txt "$data/fonts/"
+roman=(
+    fonts/{lmroman10-regular,lmroman10-bold,lmroman8-regular,lmromancaps10-regular,lmroman7-regular}.otf
+    yulang/web/playground/fonts/LatinModern-LICENSE.txt
+)
+complete=true
+for file in "${roman[@]}"; do
+    if [[ ! -f $file || ! -s $file ]]; then complete=false; break; fi
+done
+if [[ $complete == true ]]; then cp "${roman[@]}" "$data/fonts/"; fi
 cp yulang/LICENSE-{MIT,APACHE} "$data/licenses/yulang/"
 cp LICENSE-{MIT,APACHE} NOTICE THIRD_PARTY_NOTICES "$data/licenses/fuzukue/"
 for example in yumark_structure yumark_slides; do
@@ -30,8 +40,10 @@ plutil -insert LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$info
 plutil -insert NSHighResolutionCapable -bool YES "$info"
 plutil -insert FuzukueReleaseCommit -string "$(git rev-parse HEAD)" "$info"
 plutil -lint "$info"
-rustc --edition 2021 -O scripts/release/v3-launcher.rs -o "$bin/fuzukue"
-cp target/release/{fuzukue-v3-client,fuzukue-v3-server,yumark-app,yulang-lsp,examples/yumark_canvas} "$bin/"
+# Keep the actual GUI as the bundle's main executable so Finder and the
+# Dock always identify the same application as the command-line client.
+cp target/release/fuzukue-v3-client "$bin/fuzukue"
+cp target/release/{fuzukue-v3-server,yumark-app,yulang-lsp,examples/yumark_canvas} "$bin/"
 for exe in "$bin"/*; do
     [[ $(lipo -archs "$exe") == "$arch" ]]
     # Signing the bundle's main executable can trigger a bundle scan.

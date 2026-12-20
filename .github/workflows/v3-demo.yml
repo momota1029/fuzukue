@@ -27,7 +27,9 @@ jobs:
           dpkg-deb --fsys-tarfile texlive-lang-japanese_*.deb | tar -x -C fonts --transform='s,.*/,,' \
             --wildcards '*/haranoaji/HaranoAjiMincho-Regular.otf' '*/haranoaji/HaranoAjiGothic-Medium.otf'
           dpkg-deb --fsys-tarfile fonts-lmodern_*.deb | tar -x -C fonts --transform='s,.*/,,' \
-            --wildcards '*/lm-math/latinmodern-math.otf'
+            --wildcards '*/lm-math/latinmodern-math.otf' \
+              '*/lm/lmroman10-regular.otf' '*/lm/lmroman10-bold.otf' '*/lm/lmroman8-regular.otf' \
+              '*/lm/lmromancaps10-regular.otf' '*/lm/lmroman7-regular.otf'
       - uses: actions/upload-artifact@v7
         with:
           name: fonts
@@ -174,13 +176,40 @@ jobs:
           Compress-Archive -Path Fuzukue-v3 -DestinationPath $zip
           Expand-Archive -LiteralPath $zip -DestinationPath "$PWD/check"
           $env:LOCALAPPDATA = "$env:RUNNER_TEMP\preview"
-          .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory "$env:LOCALAPPDATA\menu"
-          if (!(Test-Path "$env:LOCALAPPDATA\menu\Fuzukue v3.lnk")) { throw 'Missing shortcut' }
-          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:LOCALAPPDATA\menu\Fuzukue v3.lnk")
-          if ($link.TargetPath -ne "$env:LOCALAPPDATA\Programs\Fuzukue-v3\Start.exe") { throw 'Unexpected shortcut target' }
-          $image = [IO.File]::ReadAllBytes($link.TargetPath)
-          if ([BitConverter]::ToUInt16($image, [BitConverter]::ToInt32($image, 60) + 92) -ne 2) { throw 'Expected Windows GUI launcher' }
-          if (!(Test-Path "$env:LOCALAPPDATA\Programs\Fuzukue-v3\fuzukue.cmd")) { throw 'Missing launcher' }
+          $install = "$env:LOCALAPPDATA\Programs\Fuzukue-v3"
+          $entry = "$install\Start.exe"
+          $legacy = "$install\data\target\release\fuzukue-v3-client.exe"
+          $shortcut = "$env:LOCALAPPDATA\menu\Fuzukue v3.lnk"
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($pass in 'install','update') {
+            .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory "$env:LOCALAPPDATA\menu"
+            if (!(Test-Path -LiteralPath $shortcut)) { throw 'Missing shortcut' }
+            $link = $shell.CreateShortcut($shortcut)
+            if ($link.TargetPath -ne $entry -or $link.Arguments) { throw "Unexpected shortcut target on $pass" }
+            if (($link.IconLocation -replace ',\s*0$', ',0') -ne "$entry,0") { throw "Unexpected shortcut icon on $pass" }
+            if ($pass -eq 'install') {
+              # An existing standard shortcut may still refer to the old GUI icon.
+              $link.IconLocation = "$legacy,0"
+              $link.Save()
+            }
+          }
+          if (Test-Path -LiteralPath $legacy) { throw 'Unexpected second Windows client' }
+          $client = Get-FileHash -Algorithm SHA256 -LiteralPath .\target\release\fuzukue-v3-client.exe
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $entry).Hash -ne $client.Hash) { throw 'Start.exe differs from the GUI build' }
+          $image = [IO.File]::ReadAllBytes($entry)
+          if ([BitConverter]::ToUInt16($image, [BitConverter]::ToInt32($image, 60) + 92) -ne 2) { throw 'Expected Windows GUI subsystem' }
+          if (!(Test-Path -LiteralPath "$install\fuzukue.cmd")) { throw 'Missing launcher' }
+      - name: Check the installed GUI reads its saved choice without opening a window
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\preview"
+          $entry = "$env:LOCALAPPDATA\Programs\Fuzukue-v3\Start.exe"
+          $testProfile = "$env:LOCALAPPDATA\test profile"
+          $null = New-Item -ItemType Directory -Path $testProfile
+          Set-Content -LiteralPath "$testProfile\connections.json" -Encoding Ascii -Value '{"launch":"demo+wsl","sites":[]}'
+          $choice = & $entry --profile $testProfile --choose-chat offer-local | Out-String
+          if ($LASTEXITCODE -ne 0 -or $choice.Trim() -cne 'FUZUKUE_CHAT=demo+wsl') { throw "Unexpected saved choice: $choice" }
       - uses: actions/upload-artifact@v7
         with:
           name: preview-windows-wsl

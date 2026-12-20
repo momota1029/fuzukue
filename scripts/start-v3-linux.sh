@@ -28,20 +28,22 @@ esac
 if [[ $OSTYPE == darwin* ]]; then
     data=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
     bin="$data/../MacOS"
+    client=fuzukue
     home="$HOME/Library/Application Support/Fuzukue-v3"
 else
     self=$(readlink -f -- "${BASH_SOURCE[0]}")
     data=$(cd -P -- "$(dirname -- "$self")/.." && pwd)
     bin="$data/linux"
+    client=fuzukue-v3-client
     home="$HOME/.local/share/fuzukue-v3"
 fi
 if [[ ${1-} == --github-login ]]; then
-    exec "$bin/fuzukue-v3-client" --github-login
+    exec "$bin/$client" --github-login
 fi
 export FUZUKUE_YUMARK_APP="$bin/yumark-app"
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas"
 export YUMARK_FONTS="$data/fonts"
-for program in fuzukue-v3-client fuzukue-v3-server yumark-app yumark_canvas; do
+for program in "$client" fuzukue-v3-server yumark-app yumark_canvas; do
     [[ -x "$bin/$program" ]] || fail "実行ファイルが見つかりません。配布物を再度確認してください。"
 done
 
@@ -49,23 +51,23 @@ done
 profile="$home/client"
 export FUZUKUE_YUMARK_EXAMPLES="$data/examples"
 if [[ ${1-} == --connect ]]; then
-    exec "$bin/fuzukue-v3-client" --profile "$profile" "$@"
+    exec "$bin/$client" --profile "$profile" "$@"
 fi
 
-remember=()
+remember=
 case ${1-} in
     --demo) backend=--demo ;;
     --codex) backend=--local-codex ;;
     *)
         available=$("$bin/fuzukue-v3-server" --check-codex)
-        choice=$("$bin/fuzukue-v3-client" --profile "$profile" --choose-chat "$available")
+        choice=$("$bin/$client" --profile "$profile" --choose-chat "$available")
         case "$choice" in
             FUZUKUE_CHAT=codex) [[ $available == local ]] || exit 1; backend=--local-codex ;;
             FUZUKUE_CHAT=demo) backend=--demo ;;
             '') exit 0 ;;
             *) fail 'チャットの選択を確認できませんでした。' ;;
         esac
-        remember=(--remember-start "${choice#FUZUKUE_CHAT=}") ;;
+        remember=${choice#FUZUKUE_CHAT=} ;;
 esac
 
 # Match the workspace location of demo-v3-wsl.sh.
@@ -76,7 +78,9 @@ mkdir -p -- "$run/documents"
 folders=(--root "$run/documents")
 if [[ -d "$run/course" ]]; then folders+=(--folder "講義=$run/course"); fi
 printf '原稿の保存先  %s\n' "$run/documents" >&2
+# The macOS system Bash treats an empty array as unbound under set -u.
 set --
+if [[ -n $remember ]]; then set -- --remember-start "$remember"; fi
 
 # Only the child that announced the random loopback port belongs to this run.
 ready=$(mktemp "$run/.listen.XXXXXXXXXX")
@@ -109,7 +113,7 @@ if [[ ! $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)\ ([a-f0-9]{32})$ ]]; then
 fi
 address=${BASH_REMATCH[1]}
 rm -f -- "$ready"
-FUZUKUE_DESKTOP="$address=${BASH_REMATCH[2]}" "$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "${remember[@]}" "$@" &
+FUZUKUE_DESKTOP="$address=${BASH_REMATCH[2]}" "$bin/$client" --profile "$profile" --connect "$address" "$@" &
 client_pid=$!
 status=0
 wait "$client_pid" || status=$?

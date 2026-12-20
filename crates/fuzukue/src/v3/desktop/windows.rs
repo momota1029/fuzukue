@@ -1,21 +1,31 @@
-// Double-click and Start Menu entry point. The console launcher remains
-// available for interactive GitHub login in an existing terminal.
-#![windows_subsystem = "windows"]
-
-use std::{env, io, os::windows::process::CommandExt, process::Command};
+use std::{
+    env, io,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, flags: u32) -> i32;
 }
 
-fn launch() -> io::Result<()> {
-    let exe = env::current_exe()?;
-    let root = exe
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing installation directory"))?;
+// Explorer launches the GUI subsystem without a console. Only the explicit
+// terminal login needs the caller's console for gh's interactive prompts.
+pub(super) fn attach_terminal() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    // ATTACH_PARENT_PROCESS. If already attached there is nothing to do.
+    unsafe {
+        AttachConsole(u32::MAX);
+    }
+}
+
+fn launch(root: &Path, wsl: bool) -> io::Result<()> {
     let mut cmd = Command::new(
-        std::path::PathBuf::from(
+        PathBuf::from(
             env::var_os("SystemRoot").ok_or_else(|| io::Error::other("Missing SystemRoot"))?,
         )
         .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
@@ -34,12 +44,8 @@ fn launch() -> io::Result<()> {
             "-Fonts",
             "data/fonts",
         ]);
-    match env::args_os().nth(1) {
-        Some(arg) if arg == "--wsl" => {
-            cmd.arg("-WithWsl");
-        }
-        None => {}
-        _ => return Err(io::Error::other("Usage: Start.exe [--wsl]")),
+    if wsl {
+        cmd.arg("-WithWsl");
     }
     let out = cmd.output()?;
     if out.status.success() {
@@ -53,8 +59,8 @@ fn launch() -> io::Result<()> {
     }))
 }
 
-fn main() {
-    if let Err(error) = launch() {
+pub(super) fn run(root: &Path, wsl: bool) {
+    if let Err(error) = launch(root, wsl) {
         let text: Vec<_> = error.to_string().encode_utf16().chain([0]).collect();
         let title: Vec<_> = "Fuzukue v3".encode_utf16().chain([0]).collect();
         // Both buffers are NUL-terminated and live through the synchronous call.

@@ -37,6 +37,24 @@ RESOURCES = (
     "licenses/fuzukue/NOTICE",
     "licenses/fuzukue/THIRD_PARTY_NOTICES",
 )
+ROMAN = (
+    "fonts/lmroman10-regular.otf",
+    "fonts/lmroman10-bold.otf",
+    "fonts/lmroman8-regular.otf",
+    "fonts/lmromancaps10-regular.otf",
+    "fonts/lmroman7-regular.otf",
+    "fonts/LatinModern-LICENSE.txt",
+)
+
+
+def resources(members, prefix):
+    # Packagers either omit the family or include the complete licensed set.
+    # Never publish an archive with partial fonts or a missing license.
+    extra = tuple(name for name in ROMAN if prefix + name in members)
+    if extra and extra != ROMAN:
+        raise ValueError(f"Incomplete Latin Modern family in {prefix}")
+    return RESOURCES + extra
+
 
 
 def checksum(path):
@@ -50,12 +68,17 @@ def checksum(path):
 def check_mac(path):
     with tarfile.open(path, "r:gz") as archive:
         members = {m.name: m for m in archive}
-        for name in ("fuzukue", *PROGRAMS):
+        # The app bundle runs the GUI under its CFBundleExecutable name.
+        # A separate client indicates an old launcher-based artifact.
+        if "Fuzukue v3.app/Contents/MacOS/fuzukue-v3-client" in members:
+            raise ValueError(f"Unexpected second client in {path}")
+        for name in ("fuzukue", *PROGRAMS[1:]):
             member = members["Fuzukue v3.app/Contents/MacOS/" + name]
             if not (member.isfile() and member.size and member.mode & 0o111):
                 raise ValueError(f"Missing executable {name} in {path}")
-        for name in RESOURCES:
-            if not members["Fuzukue v3.app/Contents/Resources/" + name].size:
+        prefix = "Fuzukue v3.app/Contents/Resources/"
+        for name in resources(members, prefix):
+            if not members[prefix + name].size:
                 raise ValueError(f"Empty {name} in {path}")
 
 
@@ -69,16 +92,22 @@ def package_linux(windows, linux):
             if path in files:
                 raise ValueError(f"Duplicate path {path}")
             files[path] = member
+        if "Fuzukue-v3/data/target/release/fuzukue-v3-client.exe" in files:
+            raise ValueError(f"Unexpected second client in {windows}")
         for name in (
             "Install.ps1",
+            "Start.exe",
             "Start.cmd",
             "Start-WSL.cmd",
+            "data/scripts/fuzukue-v3.ps1",
             "data/target/release/examples/yumark_canvas.exe",
-            *(f"data/target/release/{exe}.exe" for exe in PROGRAMS[:-1]),
+            *(f"data/target/release/{exe}.exe" for exe in PROGRAMS[1:-1]),
         ):
-            if not files["Fuzukue-v3/" + name].file_size:
-                raise ValueError(f"Empty {name}")
-        names = ["Install.sh", *("data/" + name for name in RESOURCES)]
+            item = files.get("Fuzukue-v3/" + name)
+            if not item or not item.file_size:
+                raise ValueError(f"Missing or empty {name}")
+        data = resources(files, "Fuzukue-v3/data/")
+        names = ["Install.sh", *("data/" + name for name in data)]
         names.extend("data/linux/" + name for name in PROGRAMS)
         with (
             gzip.GzipFile(str(linux), "xb", mtime=0, compresslevel=6) as compressed,

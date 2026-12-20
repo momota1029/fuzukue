@@ -1,4 +1,6 @@
 //! fuzukue v3. GPUI owns the editors and the local application VM.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 macro_rules! tr {
     ($key:literal) => {
         $crate::i18n::current().text($key)
@@ -45,6 +47,7 @@ mod uploads;
 
 mod connections;
 mod conversation;
+mod desktop;
 mod engine;
 mod export;
 mod file_dialog;
@@ -138,6 +141,9 @@ impl Application {
     }
 }
 fn main() -> Result<()> {
+    if desktop::start()? {
+        return Ok(());
+    }
     roots::init();
     if let Ok(tag) = std::env::var("FUZUKUE_V3_LANGUAGE") {
         i18n::apply(&tag);

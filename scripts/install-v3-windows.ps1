@@ -116,7 +116,7 @@ if ($update) { Assert-V3Install $destination }
 $wsl = Test-Path -LiteralPath "$PSScriptRoot\Start-WSL.cmd" -PathType Leaf
 $required = @(
     'Start.exe', 'Start.cmd', 'data\scripts\fuzukue-v3.ps1',
-    'data\target\release\fuzukue-v3-client.exe', 'data\target\release\fuzukue-v3-server.exe',
+    'data\target\release\fuzukue-v3-server.exe',
     'data\target\release\yulang-lsp.exe', 'data\target\release\yumark-app.exe', 'data\target\release\examples\yumark_canvas.exe',
     'data\fonts\latinmodern-math.otf', 'data\fonts\HaranoAjiMincho-Regular.otf',
     'data\fonts\HaranoAjiGothic-Medium.otf', 'data\examples\yumark_structure\main.yu',
@@ -143,7 +143,7 @@ if /i "%~1"=="--github-login" goto github_login
 echo Usage: fuzukue [--wsl ^| --github-login] 1>&2
 exit /b 2
 :github_login
-"%~dp0data\target\release\fuzukue-v3-client.exe" --github-login
+start "" /wait "%~dp0Start.exe" --github-login
 exit /b %errorlevel%
 :wsl
 if exist "%~dp0Start-WSL.cmd" goto launch_wsl
@@ -209,23 +209,30 @@ if ($update) {
 if ($ShortcutDirectory) {
     $shortcut = Join-Path $ShortcutDirectory 'Fuzukue v3.lnk'
     $pending = Join-Path $ShortcutDirectory "Fuzukue-$tag.lnk"
+    $entry = Join-Path $destination 'Start.exe'
+    $icon = "$entry,0"
     try {
         if (Test-Path -LiteralPath $shortcut -PathType Leaf) {
             $shell = New-Object -ComObject WScript.Shell
             $link = $shell.CreateShortcut($shortcut)
-            if ($update -and $link.TargetPath -eq (Join-Path $destination 'Start.cmd') -and
+            $oldEntry = Join-Path $destination 'Start.cmd'
+            $oldClient = Join-Path $destination 'data\target\release\fuzukue-v3-client.exe'
+            $oldIcon = $link.IconLocation -replace ',\s*0$', ''
+            if ($update -and $link.TargetPath -in $oldEntry,$entry -and
+                    $oldIcon -in '',$oldEntry,$oldClient,$entry -and
                     !$link.Arguments -and $link.WorkingDirectory -eq $destination -and
                     $link.Description -eq 'Fuzukue v3') {
-                $link.TargetPath = Join-Path $destination 'Start.exe'
+                $link.TargetPath = $entry
+                $link.IconLocation = $icon
                 $link.Save()
             }
         } elseif (!(Test-Path -LiteralPath $shortcut)) {
             $null = [IO.Directory]::CreateDirectory($ShortcutDirectory)
             $shell = New-Object -ComObject WScript.Shell
             $link = $shell.CreateShortcut($pending)
-            $link.TargetPath = Join-Path $destination 'Start.exe'
+            $link.TargetPath = $entry
             $link.WorkingDirectory = $destination
-            $link.IconLocation = (Join-Path $destination 'data\target\release\fuzukue-v3-client.exe') + ',0'
+            $link.IconLocation = $icon
             $link.Description = 'Fuzukue v3'
             $link.Save()
             [IO.File]::Move($pending, $shortcut)

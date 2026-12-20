@@ -19,7 +19,6 @@ $Fonts = (Resolve-Path -LiteralPath $Fonts).ProviderPath
 $files = [ordered]@{
     'data/scripts/fuzukue-v3.ps1' = "$PSScriptRoot/fuzukue-v3.ps1"
     'data/target/release/fuzukue-v3-server.exe' = "$FuzukueTarget/release/fuzukue-v3-server.exe"
-    'data/target/release/fuzukue-v3-client.exe' = "$FuzukueTarget/release/fuzukue-v3-client.exe"
     'data/target/release/yulang-lsp.exe' = "$YulangTarget/release/yulang-lsp.exe"
     'data/target/release/yumark-app.exe' = "$YulangTarget/release/yumark-app.exe"
     'data/target/release/examples/yumark_canvas.exe' = "$YulangTarget/release/examples/yumark_canvas.exe"
@@ -41,6 +40,25 @@ $files = [ordered]@{
     'Start.cmd' = "$PSScriptRoot/fuzukue-v3-demo.cmd"
 }
 
+# Keep the optional body slots and their redistribution license together.
+# Earlier Yulang checkouts only supply the three required fonts.
+$roman = [ordered]@{
+    'data/fonts/LatinModern-LICENSE.txt' = "$Yulang/web/playground/fonts/LatinModern-LICENSE.txt"
+}
+foreach ($name in @('lmroman10-regular', 'lmroman10-bold', 'lmroman8-regular', 'lmromancaps10-regular', 'lmroman7-regular')) {
+    $roman["data/fonts/$name.otf"] = "$Fonts/$name.otf"
+}
+$complete = $true
+foreach ($source in $roman.Values) {
+    if (!(Test-Path -LiteralPath $source -PathType Leaf) -or (Get-Item -LiteralPath $source).Length -eq 0) {
+        $complete = $false
+        break
+    }
+}
+if ($complete) {
+    foreach ($file in $roman.GetEnumerator()) { $files[$file.Key] = $file.Value }
+}
+
 if ($WslServer -or $WslCanvas) {
     if (!$WslServer -or !$WslCanvas) { throw 'Pass both -WslServer and -WslCanvas.' }
     $files['data/linux/fuzukue-v3-server'] = (Resolve-Path -LiteralPath $WslServer).ProviderPath
@@ -60,7 +78,10 @@ if ($WslClient -or $WslApp) {
     $files['Install.sh'] = "$PSScriptRoot/install-v3-linux.sh"
 }
 
-# Validate before creating the folder. Copy the launcher last, never overwrite.
+# The GUI also handles double-clicks and --wsl. Copy it once, last.
+$files['Start.exe'] = "$FuzukueTarget/release/fuzukue-v3-client.exe"
+
+# Validate before creating the folder. Never overwrite.
 foreach ($source in $files.Values) {
     if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing $source" }
 }
@@ -75,7 +96,4 @@ foreach ($file in $files.GetEnumerator()) {
         [IO.File]::Copy($file.Value, $path)
     }
 }
-# Build a Windows GUI entry point. The installed application does not need Rust.
-& rustc.exe --edition=2021 -C opt-level=s -C strip=symbols (Join-Path $PSScriptRoot 'release/start-v3-windows.rs') -o (Join-Path $Destination 'Start.exe')
-if ($LASTEXITCODE) { throw "Failed to build Start.exe ($LASTEXITCODE)" }
 Write-Host "Start: $Destination\Start.exe"

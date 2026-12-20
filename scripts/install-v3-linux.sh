@@ -29,7 +29,20 @@ base_files=(
     licenses/yulang/{LICENSE-MIT,LICENSE-APACHE}
     licenses/fuzukue/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD_PARTY_NOTICES}
 )
+roman_files=(
+    fonts/{lmroman10-regular,lmroman10-bold,lmroman8-regular,lmromancaps10-regular,lmroman7-regular}.otf
+    fonts/LatinModern-LICENSE.txt
+)
+# Determine the manifest separately for the incoming bundle and each
+# installed version. Keep the digest order of the three-font releases.
+has_roman() {
+    local file
+    for file in "${roman_files[@]}"; do
+        [[ -f "$1/$file" && ! -L "$1/$file" && -s "$1/$file" ]] || return 1
+    done
+}
 files=("${base_files[@]}" linux/yulang-lsp)
+if has_roman "$data"; then files+=("${roman_files[@]}"); fi
 for file in "${files[@]}"; do
     [[ -f "$data/$file" && ! -L "$data/$file" && -s "$data/$file" ]] ||
         fail "配布ファイルを確認してください。data/$file"
@@ -46,6 +59,7 @@ managed() {
     # Preview 1 did not ship an LSP. Verify its original manifest and digest.
     local -a files=("${base_files[@]}")
     if exists "$dir/linux/yulang-lsp"; then files+=(linux/yulang-lsp); fi
+    if has_roman "$dir"; then files+=("${roman_files[@]}"); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&
        ${dir##*/} =~ ^[0-9a-f]{64}$ && -x "$dir/$launcher" ]] || return 1
     [[ -z $(find "$dir" ! -type d ! -type f -print -quit) ]] || return 1

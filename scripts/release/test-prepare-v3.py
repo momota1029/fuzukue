@@ -3,6 +3,7 @@
 import io
 import os
 import runpy
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -30,11 +31,15 @@ class Preview(unittest.TestCase):
         # Windows PowerShell can use backslashes in archive names.
         with zipfile.ZipFile(self.input / ARCHIVES["WINDOWS"], "w") as bundle:
             names = [
+                "Start.exe",
                 "Start.cmd",
                 "Start-WSL.cmd",
                 "Install.ps1",
+                "data/scripts/fuzukue-v3.ps1",
                 "data/target/release/examples/yumark_canvas.exe",
-                *("data/target/release/" + b + ".exe" for b in BUILD["PROGRAMS"][:-1]),
+                "data/target/release/fuzukue-v3-server.exe",
+                "data/target/release/yumark-app.exe",
+                "data/target/release/yulang-lsp.exe",
                 *("data/linux/" + b for b in BUILD["PROGRAMS"]),
                 *("data/" + f for f in BUILD["RESOURCES"]),
             ]
@@ -43,17 +48,7 @@ class Preview(unittest.TestCase):
             bundle.write(HERE.parent / "install-v3-linux.sh", "Fuzukue-v3/Install.sh")
 
         for key in ("ARM64", "INTEL"):
-            with tarfile.open(self.input / ARCHIVES[key], "w:gz") as bundle:
-                names = [
-                    "MacOS/fuzukue",
-                    *("MacOS/" + b for b in BUILD["PROGRAMS"]),
-                    *("Resources/" + f for f in BUILD["RESOURCES"]),
-                ]
-                for name in names:
-                    info = tarfile.TarInfo("Fuzukue v3.app/Contents/" + name)
-                    info.mode = 0o755 if name.startswith("MacOS/") else 0o644
-                    info.size = len(key)
-                    bundle.addfile(info, io.BytesIO(key.encode()))
+            self.bundle_mac(key)
         BUILD["prepare"](self.input, self.out, TAG)
 
         self.bin = root / "bin"
@@ -75,6 +70,24 @@ class Preview(unittest.TestCase):
             cmd = self.bin / name
             cmd.write_text("#!/bin/sh\nset -eu\n" + impl + "\n")
             cmd.chmod(0o755)
+
+    def bundle_mac(self, key, extra=()):
+        with tarfile.open(self.input / ARCHIVES[key], "w:gz") as bundle:
+            resources = (*BUILD["RESOURCES"], *extra)
+            names = [
+                "MacOS/fuzukue",
+                *(
+                    "MacOS/" + b
+                    for b in BUILD["PROGRAMS"]
+                    if b != "fuzukue-v3-client"
+                ),
+                *("Resources/" + f for f in resources),
+            ]
+            for name in names:
+                info = tarfile.TarInfo("Fuzukue v3.app/Contents/" + name)
+                info.mode = 0o755 if name.startswith("MacOS/") else 0o644
+                info.size = len(key)
+                bundle.addfile(info, io.BytesIO(key.encode()))
 
     def install(self, key, *, success=True):
         cpu = "arm64" if key == "ARM64" else "x86_64"
@@ -105,6 +118,69 @@ class Preview(unittest.TestCase):
             self.assertFalse(any(name.endswith(".exe") for name in bundle.getnames()))
         bootstrap = (self.out / "install-v3.ps1").read_text()
         self.assertIn(BUILD["checksum"](self.out / windows), bootstrap)
+
+    def test_windows_requires_one_gui_entry(self):
+        windows = self.input / ARCHIVES["WINDOWS"]
+        linux = self.input / ARCHIVES["WSL"]
+        with zipfile.ZipFile(windows, "a") as bundle:
+            bundle.writestr(r"Fuzukue-v3\data\target\release\fuzukue-v3-client.exe", b"old")
+        with self.assertRaisesRegex(ValueError, "second client"):
+            BUILD["package_linux"](windows, linux)
+        with zipfile.ZipFile(windows, "w") as bundle:
+            bundle.writestr("Fuzukue-v3/Install.ps1", b"stub")
+        with self.assertRaisesRegex(ValueError, "Start[.]exe"):
+            BUILD["package_linux"](windows, linux)
+
+    def test_mac_roman_family_needs_all_faces_and_license(self):
+        archive = self.input / ARCHIVES["ARM64"]
+        self.bundle_mac("ARM64", BUILD["ROMAN"])
+        BUILD["check_mac"](archive)
+        self.bundle_mac("ARM64", BUILD["ROMAN"][:-1])
+        with self.assertRaisesRegex(ValueError, "Incomplete Latin Modern"):
+            BUILD["check_mac"](archive)
+
+    def test_windows_incomplete_family_stops_before_linux_archive(self):
+        windows = self.input / ARCHIVES["WINDOWS"]
+        linux = self.input / ARCHIVES["WSL"]
+        with zipfile.ZipFile(windows, "a") as bundle:
+            bundle.writestr("Fuzukue-v3/data/fonts/lmroman10-regular.otf", b"stub")
+        with self.assertRaisesRegex(ValueError, "Incomplete Latin Modern"):
+            BUILD["package_linux"](windows, linux)
+        self.assertFalse(linux.exists())
+
+    def test_linux_recognizes_both_font_manifests_on_update(self):
+        three = self.out
+        self.install("WSL")
+        command = self.home / ".local/bin/fuzukue"
+        old = command.resolve().parent.parent
+        self.assertEqual(len(list((old / "fonts").glob("*.otf"))), 3)
+
+        with zipfile.ZipFile(self.input / ARCHIVES["WINDOWS"], "a") as bundle:
+            for name in BUILD["ROMAN"]:
+                path = ("Fuzukue-v3/data/" + name).replace("/", "\\")
+                bundle.writestr(path, name.encode())
+
+        eight = self.out = self.out.parent / "with-roman"
+        BUILD["prepare"](self.input, self.out, TAG)
+        self.install("WSL")
+        new = command.resolve().parent.parent
+        self.assertNotEqual(new, old)
+        self.assertEqual(len(list((new / "fonts").glob("*.otf"))), 8)
+        for name in BUILD["ROMAN"]:
+            self.assertEqual((new / name).read_bytes(), name.encode())
+
+        # The installer's digest must use the installed manifest even
+        # when the next bundle no longer includes the optional fonts.
+        self.out = three
+        self.install("WSL")
+        self.assertEqual(command.resolve().parent.parent, old)
+        self.out = eight
+        self.install("WSL")
+        self.assertEqual(command.resolve().parent.parent, new)
+        (new / "fonts/lmroman10-bold.otf").write_bytes(b"modified")
+        self.out = three
+        self.install("WSL", success=False)
+        self.assertEqual(command.resolve().parent.parent, new)
 
     def test_linux_menu_and_existing_customization(self):
         self.install("WSL")
@@ -156,6 +232,77 @@ class Preview(unittest.TestCase):
             result = self.install(key, success=False)
             self.assertIn("checksum mismatch", result.stderr)
         self.assertFalse(list(self.home.iterdir()))
+
+
+class MacSupervisor(unittest.TestCase):
+    """Run the bundled supervisor offline with only one GUI executable."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve() / "test home"
+        app = self.home / "Fuzukue v3.app/Contents"
+        self.start = app / "Resources/scripts/start-v3-linux.sh"
+        self.start.parent.mkdir(parents=True)
+        shutil.copyfile(HERE.parent / self.start.name, self.start)
+        self.desk = self.home / "Library/Application Support/Fuzukue-v3"
+        self.profile = ["--profile", str(self.desk / "client")]
+        binaries = app / "MacOS"
+        binaries.mkdir()
+        for name, script in {
+            "fuzukue": (
+                'if [ "${3-}" = --choose-chat ]; then echo FUZUKUE_CHAT=demo; exit; fi\n'
+                'printf "%s\\n" "$@" > "$HOME/client"\n'
+                'echo "${FUZUKUE_DESKTOP-}" > "$HOME/desktop"'
+            ),
+            "fuzukue-v3-server": (
+                'if [ "$1" = --check-codex ]; then echo local; exit; fi\n'
+                'printf "%s\\n" "$@" > "$HOME/server"\n'
+                'echo "LISTEN 127.0.0.1:12345 0123456789abcdef0123456789abcdef"\n'
+                "exec sleep 5"
+            ),
+            "yumark-app": "exit 1",
+            "yumark_canvas": "exit 1",
+        }.items():
+            path = binaries / name
+            path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
+            path.chmod(0o755)
+
+    def launch(self, *args):
+        subprocess.run(
+            ["/bin/bash", self.start, *args],
+            cwd=self.home,
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", "OSTYPE": "darwin"},
+            check=True,
+            capture_output=True,
+            timeout=8,
+        )
+        return (self.home / "client").read_text().splitlines()
+
+    def test_connect_and_github_login_skip_server(self):
+        remote = ["--connect", "127.0.0.1:12345", "--tls", "TLS directory"]
+        self.assertEqual(self.launch(*remote), self.profile + remote)
+        self.assertEqual(self.launch("--github-login"), ["--github-login"])
+        self.assertFalse(self.desk.exists())
+        self.assertFalse((self.home / "server").exists())
+
+    def test_local_choices_and_explicit_backends(self):
+        for args, backend, extra in (
+            ([], "--demo", ["--remember-start", "demo"]),
+            (["--demo"], "--demo", []),
+            (["--codex"], "--local-codex", []),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    self.launch(*args),
+                    self.profile + ["--connect", "127.0.0.1:12345"] + extra,
+                )
+                self.assertIn(backend, (self.home / "server").read_text().splitlines())
+                self.assertEqual(
+                    (self.home / "desktop").read_text().strip(),
+                    "127.0.0.1:12345=0123456789abcdef0123456789abcdef",
+                )
+                self.assertFalse(list((self.desk / "desk").glob(".listen.*")))
 
 
 if __name__ == "__main__":

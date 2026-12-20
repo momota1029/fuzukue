@@ -37,6 +37,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+# In the distribution this script lives in data/scripts and the client is
+# Start.exe. A checkout (including one named data) keeps Cargo's binary name.
+$packaged = !$FuzukueTarget -and (Split-Path -Leaf $repo) -eq 'data' -and
+    !(Test-Path -LiteralPath (Join-Path $repo 'Cargo.toml'))
 $Yulang = (Resolve-Path -LiteralPath $Yulang).ProviderPath
 
 function Resolve-V3Target([string]$Project, [string]$Target) {
@@ -85,7 +89,11 @@ $previous = $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YU
 try {
     if ($Mode -ne 'Client') { $server = Get-V3Binary $FuzukueTarget 'fuzukue-v3-server' }
     if ($Mode -ne 'Server') {
-        $client = Get-V3Binary $FuzukueTarget 'fuzukue-v3-client'
+        if ($packaged) {
+            $client = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent $repo) 'Start.exe')).ProviderPath
+        } else {
+            $client = Get-V3Binary $FuzukueTarget 'fuzukue-v3-client'
+        }
         $env:FUZUKUE_YUMARK_EXAMPLES = Join-Path $Yulang 'examples'
         $env:FUZUKUE_YULANG_LSP = Get-V3Binary $YulangTarget 'yulang-lsp'
         $env:FUZUKUE_YUMARK_APP = Get-V3Binary $YulangTarget 'yumark-app'
@@ -125,8 +133,10 @@ try {
                 $available = "offer-$available"
             }
             $ClientProfile = Join-Path $env:LOCALAPPDATA 'Fuzukue-v3/desk/client'
-            $choice = & $client --profile $ClientProfile --choose-chat $available
+            # A pipeline makes Windows PowerShell wait for the GUI process.
+            $choice = & $client --profile $ClientProfile --choose-chat $available | Out-String
             if ($LASTEXITCODE) { throw 'Failed to select the chat mode.' }
+            $choice = $choice.Trim()
             if (!$choice) { return }
             if ($choice -cnotmatch '^FUZUKUE_CHAT=(codex|demo)(\+wsl)?$') { throw 'Unknown chat mode.' }
             $startMode = $choice.Substring('FUZUKUE_CHAT='.Length)
