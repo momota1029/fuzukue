@@ -20,7 +20,7 @@ ARCHIVES = {
     "INTEL": "fuzukue-v3-macos-x86_64.tar.gz",
     "WSL": "fuzukue-v3-wsl-x64.tar.gz",
 }
-PROGRAMS = ("fuzukue-v3-client", "fuzukue-v3-server", "yumark-app", "yumark_canvas")
+PROGRAMS = ("fuzukue-v3-client", "fuzukue-v3-server", "yumark-app", "yulang-lsp", "yumark_canvas")
 RESOURCES = (
     "scripts/start-v3-linux.sh",
     "fonts/latinmodern-math.otf",

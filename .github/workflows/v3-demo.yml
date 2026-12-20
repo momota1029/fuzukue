@@ -75,7 +75,7 @@ jobs:
           cargo build --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml --bin fuzukue-v3-client
           cd yulang
           cargo build --locked --release --target-dir ../target -p yu-core --features pdf,syntax --example yumark_canvas
-          cargo build --locked --release --target-dir ../target -p yumark-app
+          cargo build --locked --release --target-dir ../target -p yumark-app -p yulang-lsp
       - name: Stage Windows programs
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
@@ -85,6 +85,7 @@ jobs:
             target/release/fuzukue-v3-client.exe
             target/release/fuzukue-v3-server.exe
             target/release/yumark-app.exe
+            target/release/yulang-lsp.exe
             target/release/examples/yumark_canvas.exe
           if-no-files-found: error
       - uses: actions/download-artifact@v8
@@ -108,7 +109,7 @@ jobs:
           export FUZUKUE_YUMARK_APP="$PWD/target/release/yumark-app"
           python3 -B scripts/test-v3-workspace.py "$PWD/target/release/fuzukue-v3-server" --apps-from crates/fuzukue/src/v3
           mkdir linux
-          for binary in target/release/{fuzukue-v3-server,fuzukue-v3-client,yumark-app,examples/yumark_canvas}; do
+          for binary in target/release/{fuzukue-v3-server,fuzukue-v3-client,yumark-app,yulang-lsp,examples/yumark_canvas}; do
             strip --strip-unneeded -o "linux/$(basename "$binary")" "$binary"
           done
       - if: runner.os == 'Linux'

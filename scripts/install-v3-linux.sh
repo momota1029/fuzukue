@@ -20,7 +20,7 @@ command_path="$bin/fuzukue"
 base="$HOME/.local/lib/fuzukue-v3"
 launcher=scripts/start-v3-linux.sh
 marker=fuzukue-v3-linux-install-1
-files=(
+base_files=(
     linux/{fuzukue-v3-server,fuzukue-v3-client,yumark_canvas,yumark-app}
     "$launcher"
     fonts/{latinmodern-math,HaranoAjiMincho-Regular,HaranoAjiGothic-Medium}.otf
@@ -29,6 +29,7 @@ files=(
     licenses/yulang/{LICENSE-MIT,LICENSE-APACHE}
     licenses/fuzukue/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD_PARTY_NOTICES}
 )
+files=("${base_files[@]}" linux/yulang-lsp)
 for file in "${files[@]}"; do
     [[ -f "$data/$file" && ! -L "$data/$file" && -s "$data/$file" ]] ||
         fail "配布ファイルを確認してください。data/$file"
@@ -42,6 +43,9 @@ digest() (
 )
 managed() {
     local dir=$1
+    # Preview 1 did not ship an LSP. Verify its original manifest and digest.
+    local -a files=("${base_files[@]}")
+    if exists "$dir/linux/yulang-lsp"; then files+=(linux/yulang-lsp); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&
        ${dir##*/} =~ ^[0-9a-f]{64}$ && -x "$dir/$launcher" ]] || return 1
     [[ -z $(find "$dir" ! -type d ! -type f -print -quit) ]] || return 1

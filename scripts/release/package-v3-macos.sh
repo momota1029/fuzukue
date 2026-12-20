@@ -31,7 +31,7 @@ plutil -insert NSHighResolutionCapable -bool YES "$info"
 plutil -insert FuzukueReleaseCommit -string "$(git rev-parse HEAD)" "$info"
 plutil -lint "$info"
 rustc --edition 2021 -O scripts/release/v3-launcher.rs -o "$bin/fuzukue"
-cp target/release/{fuzukue-v3-client,fuzukue-v3-server,yumark-app,examples/yumark_canvas} "$bin/"
+cp target/release/{fuzukue-v3-client,fuzukue-v3-server,yumark-app,yulang-lsp,examples/yumark_canvas} "$bin/"
 for exe in "$bin"/*; do
     [[ $(lipo -archs "$exe") == "$arch" ]]
     # Signing the bundle's main executable can trigger a bundle scan.

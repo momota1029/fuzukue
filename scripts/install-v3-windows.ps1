@@ -117,7 +117,7 @@ $wsl = Test-Path -LiteralPath "$PSScriptRoot\Start-WSL.cmd" -PathType Leaf
 $required = @(
     'Start.cmd', 'data\scripts\fuzukue-v3.ps1',
     'data\target\release\fuzukue-v3-client.exe', 'data\target\release\fuzukue-v3-server.exe',
-    'data\target\release\yumark-app.exe', 'data\target\release\examples\yumark_canvas.exe',
+    'data\target\release\yulang-lsp.exe', 'data\target\release\yumark-app.exe', 'data\target\release\examples\yumark_canvas.exe',
     'data\fonts\latinmodern-math.otf', 'data\fonts\HaranoAjiMincho-Regular.otf',
     'data\fonts\HaranoAjiGothic-Medium.otf', 'data\examples\yumark_structure\main.yu',
     'data\examples\yumark_slides\main.yu'

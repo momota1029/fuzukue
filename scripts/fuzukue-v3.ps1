@@ -60,7 +60,7 @@ function Invoke-V3Build([string]$Project, [string]$Target, [string[]]$Options) {
 
 if ($Mode -eq 'Build') {
     Invoke-V3Build $Yulang $YulangTarget @('-p', 'yu-core', '--features', 'pdf,syntax', '--example', 'yumark_canvas')
-    Invoke-V3Build $Yulang $YulangTarget @('-p', 'yumark-app')
+    Invoke-V3Build $Yulang $YulangTarget @('-p', 'yumark-app', '-p', 'yulang-lsp')
     Invoke-V3Build $repo $FuzukueTarget @('-p', 'fuzukue-v3-server')
     Invoke-V3Build $repo $FuzukueTarget @('--manifest-path', 'crates/fuzukue/Cargo.toml', '--bin', 'fuzukue-v3-client')
     return
@@ -80,11 +80,12 @@ function Get-V3Binary([string]$Target, [string]$Name) {
     return $exe
 }
 
-$previous = $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:YUMARK_FONTS
+$previous = $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YULANG_LSP, $env:YUMARK_FONTS
 try {
     if ($Mode -ne 'Client') { $server = Get-V3Binary $FuzukueTarget 'fuzukue-v3-server' }
     if ($Mode -ne 'Server') {
         $client = Get-V3Binary $FuzukueTarget 'fuzukue-v3-client'
+        $env:FUZUKUE_YULANG_LSP = Get-V3Binary $YulangTarget 'yulang-lsp'
         $env:FUZUKUE_YUMARK_APP = Get-V3Binary $YulangTarget 'yumark-app'
     }
     if ($Mode -ne 'Client' -or $Local -or $Fonts) {
@@ -209,5 +210,5 @@ try {
         }
     }
 } finally {
-    $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:YUMARK_FONTS = $previous
+    $env:FUZUKUE_YUMARK_CANVAS, $env:FUZUKUE_YUMARK_APP, $env:FUZUKUE_YULANG_LSP, $env:YUMARK_FONTS = $previous
 }

@@ -20,6 +20,7 @@ $files = [ordered]@{
     'data/scripts/fuzukue-v3.ps1' = "$PSScriptRoot/fuzukue-v3.ps1"
     'data/target/release/fuzukue-v3-server.exe' = "$FuzukueTarget/release/fuzukue-v3-server.exe"
     'data/target/release/fuzukue-v3-client.exe' = "$FuzukueTarget/release/fuzukue-v3-client.exe"
+    'data/target/release/yulang-lsp.exe' = "$YulangTarget/release/yulang-lsp.exe"
     'data/target/release/yumark-app.exe' = "$YulangTarget/release/yumark-app.exe"
     'data/target/release/examples/yumark_canvas.exe' = "$YulangTarget/release/examples/yumark_canvas.exe"
     'data/fonts/latinmodern-math.otf' = "$Fonts/latinmodern-math.otf"
@@ -53,6 +54,7 @@ if ($WslClient -or $WslApp) {
         throw 'Native WSL installation needs -WslClient, -WslApp, -WslServer and -WslCanvas.'
     }
     $files['data/linux/fuzukue-v3-client'] = (Resolve-Path -LiteralPath $WslClient).ProviderPath
+    $files['data/linux/yulang-lsp'] = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $WslApp).ProviderPath) 'yulang-lsp'
     $files['data/linux/yumark-app'] = (Resolve-Path -LiteralPath $WslApp).ProviderPath
     $files['data/scripts/start-v3-linux.sh'] = "$PSScriptRoot/start-v3-linux.sh"
     $files['Install.sh'] = "$PSScriptRoot/install-v3-linux.sh"
