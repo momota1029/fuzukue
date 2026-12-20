@@ -9,14 +9,20 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.1](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.1) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.2](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.2) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。
-起動するとこの端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
+[チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
 
-導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。版ごとにスクリプトに記録した値を使い、後から追加した Intel 版は同じ Release の `SHA256SUMS-intel` を使う。
+導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。preview.2 の全環境の照合値は同じ Release の `SHA256SUMS` にもある。
 Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
 組織のポリシーなどで実行できない場合は、設定を変えずにソースからのビルドを検討する。
+
+### preview.1 から更新する
+
+原稿を保存し、起動中の v3 を終了してから下のコマンドを実行する。各端末の v3 の原稿と会話は引き継がれる。
+Mac は先に `~/Applications/Fuzukue v3.app` を別の場所に移しておく。インストーラーは既存の異なるアプリを上書きしない。
+Windows と WSL ではインストーラーが管理するファイルに変更がなければ、そのまま更新できる。
 
 ### Mac と WSL から導入する
 
@@ -24,7 +30,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.1/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.2/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -41,7 +47,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
-curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.1/install-v3.ps1 -o $p
+curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.2/install-v3.ps1 -o $p
 if ($LASTEXITCODE -eq 0) { & $p }
 ```
 
@@ -74,14 +80,14 @@ PATH に含まれていなければ直接実行する。`fuzukue --connect IP:PO
 インストール済みの内容に変更がある場合も自動で置き換えない。
 インストールせず試すには配布フォルダから直接起動する。
 
-## 開発版でチャットを選ぶ
+## チャットを選ぶ
 
-この選択画面は preview.1 の後に加えたもの。公開済みの preview.1 のショートカットはデモを起動する。
+preview.2 から起動時に選べる。デモを試す場合は手順 2 から始める。
 
 1. チャットを実行する側に Codex CLI を用意し、`codex login` でログインする。
    CLI が見つからない場合は、環境変数 `FUZUKUE_SERVER_CODEX` に実行ファイルの絶対パスを指定する。
    Windows ではネイティブの `codex.exe` を使う。
-2. 開発版のショートカットまたは `fuzukue` を開き、［Codex で開く］か［デモで開く］を選ぶ。
+2. 「Fuzukue v3」のショートカットまたは `fuzukue` を開き、［Codex で開く］か［デモで開く］を選ぶ。
    選択は起動ごとに行い、選択画面を閉じるとサーバーを起動せずに終了する。
    Windows と WSL を一緒に使う場合はそれぞれで CLI を探し、使える側を表示する。CLI のない側はデモになる。
    Mac と WSL の端末では `--codex` または `--demo` を付けて直接起動できる。
@@ -91,7 +97,8 @@ PATH に含まれていなければ直接実行する。`fuzukue --connect IP:PO
 
 Codex では契約に応じて利用料がかかる。投稿すると依頼文に加え、直近の会話と関連する記憶を使う。
 原稿内の依頼では、原稿、アプリ定義、選んだ資料、ノートなどをその投稿専用の読み取り用 MCP から参照できる。
-変更案は差分を確認してから反映する。デモは Codex を呼ばない。既存のサーバーに接続するときは接続先のモードに従う。
+原稿やアプリの変更案は差分を確認してから反映する。例外として、[研究ノート](#対話から研究ノートを作る)の新しい記録は自動で追記し、後から取り消せる。
+デモは Codex を呼ばない。既存のサーバーに接続するときは接続先のモードに従う。
 
 ## Windows のデモ
 
@@ -279,7 +286,7 @@ Codex を有効にした場合は、自由な文章でも相談できる。い�
 
 ## 依頼ごとにモデルを選ぶ
 
-開発版ではタイトルバーの歯車から［使用モデル］を開く。［受付・既定］で、接続先の Codex CLI の
+タイトルバーの歯車から［使用モデル］を開く。［受付・既定］で、接続先の Codex CLI の
 モデル一覧と、各モデルがサポートする推論の強さから選択する。既定のままなら CLI に任せる。
 モデルを変更すると強さは既定に戻る。いつも同じ設定でよければ、この欄だけを変えて［保存］を押す。
 
@@ -504,7 +511,7 @@ Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.1
+python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.2
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 

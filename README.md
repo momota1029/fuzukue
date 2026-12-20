@@ -6,8 +6,8 @@ fuzukue is a workbench for writing mathematics and doing research with AI agents
 
 ## Try the v3 preview
 
-[Download Fuzukue v3 for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.1).
-The [preview](docs/experiments/fuzukue-v3.md) includes an editable Yumark article and slides, four starter apps and a local server with offline demo chat. It keeps its own workspace. The UI defaults to Japanese. Set `FUZUKUE_V3_LANGUAGE=en` for English desktop controls.
+[Download Fuzukue v3 for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.2).
+The [preview](docs/experiments/fuzukue-v3.md) includes an editable Yumark article and slides, four starter apps and a local server. At launch, choose offline demo chat or sign in to the Codex CLI and choose Codex. Usage charges may apply. The preview keeps its own workspace. The UI defaults to Japanese. Set `FUZUKUE_V3_LANGUAGE=en` for English desktop controls.
 
 ## Get started
 

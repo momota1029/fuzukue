@@ -6,8 +6,8 @@ fuzukue は、AI エージェントと一緒に数学のノートや原稿を書
 
 ## v3 を試す
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.1)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。
-見本の論文とスライドを紙面の上で編集できます。同梱のサーバーは手元で動き、デモの会話には定型応答を使います。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.2)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。
+見本の論文とスライドを紙面の上で編集できます。起動時に、定型応答のデモか、ログイン済みの Codex CLI を使う対話を選べます。Codex の利用には契約に応じて料金がかかります。
 
 ## ソースから起動する
 
