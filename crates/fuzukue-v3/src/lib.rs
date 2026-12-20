@@ -201,6 +201,8 @@ pub enum Request {
     },
     List,
     CreateDraft {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        app_id: String,
         slides: bool,
         source: String,
     },
@@ -239,6 +241,8 @@ pub enum Request {
         state: Vec<String>,
     },
     ReadInbox {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        app_id: String,
         file: String,
         name: String,
     },
@@ -253,6 +257,8 @@ pub enum Request {
         id: String,
     },
     Proposal {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        app_id: String,
         file: String,
         id: String,
     },
@@ -324,6 +330,8 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        draft_apps: BTreeMap<String, String>,
         #[serde(default)]
         journal: bool,
         files: Vec<String>,
@@ -370,6 +378,9 @@ pub struct Known {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// None on servers that still share one conversation between all apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<Vec<InboxItem>>,
     pub known: Known,

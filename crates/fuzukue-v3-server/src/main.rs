@@ -76,12 +76,17 @@ impl Server {
                 fuzukue_v3::memory::import(&self.home, &records)?;
                 Ok(Reply::Accepted)
             }
-            Request::ReadInbox { file, name } => {
+            Request::ReadInbox { file, name, app_id } => {
                 let mut store = self.store.lock().unwrap();
                 store.check_target(&file)?;
                 let doc = store.doc(&file)?;
                 drop(store);
-                inbox::read(&self.home, &doc, &name)
+                inbox::read(
+                    &self.home,
+                    doc.room(&file, &app_id)
+                        .context("添付ファイルが見つかりません")?,
+                    &name,
+                )
             }
             Request::Ask {
                 attachments,
@@ -144,14 +149,22 @@ impl Server {
                     }
                     Request::SetModels { base, models } => s.set_models(&base, models, true),
                     Request::WriteFile { path, base, bytes } => s.folders.write(&path, base, bytes),
-                    Request::List => Ok(Reply::Files {
-                        journal: true,
-                        files: s.files()?,
-                        drafts: s.drafts()?,
-                        threads: s.threads(),
-                        demo: self.demo,
-                    }),
-                    Request::CreateDraft { slides, source } => s.create_draft(slides, &source),
+                    Request::List => {
+                        let (drafts, draft_apps) = s.drafts()?;
+                        Ok(Reply::Files {
+                            journal: true,
+                            files: s.files()?,
+                            drafts,
+                            draft_apps,
+                            threads: s.threads(),
+                            demo: self.demo,
+                        })
+                    }
+                    Request::CreateDraft {
+                        slides,
+                        source,
+                        app_id,
+                    } => s.create_draft(slides, &source, &app_id),
                     Request::NameDraft {
                         file,
                         base,
@@ -176,10 +189,10 @@ impl Server {
                         state,
                         app_id,
                     } => s.state(&file, &base, state, app_id),
-                    Request::Proposal { file, id } => {
+                    Request::Proposal { file, id, app_id } => {
                         s.check_target(&file)?;
                         Ok(Reply::Proposal {
-                            source: std::fs::read_to_string(s.proposal(&file, &id))?,
+                            source: std::fs::read_to_string(s.proposal(&file, &app_id, &id))?,
                         })
                     }
                     Request::Image { file, name } => s.image(&file, &name),

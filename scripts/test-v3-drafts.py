@@ -71,25 +71,50 @@ def create(a, b):
         "accepted",
         file=slides,
         id="one",
+        scope={
+            "app_id": "studio",
+            "known": a("sync", "snapshot", file=slides, app_id="studio")["known"],
+            "selected": [],
+        },
         app=v3["APP"],
         message="「旧」を「新」に置換",
         attachments=[{"name": "reference.png", "data": v3["PNG"]}],
     )
-    (turn,) = v3["until_complete"](a, "one", slides)["chat"]
+    (turn,) = v3["until_complete"](a, "one", slides, "studio")["chat"]
     assert turn["phase"] == "proposed"
     state = a("sync", "snapshot", file=slides, app_id="studio")
     assert state["source"] == SLIDE and state["app"] == NOTES
+    assert not b("sync", "snapshot", file=slides)["chat"]
+    other = b("sync", "snapshot", file=slides, app_id="book")
+    assert (
+        other["source"] == state["source"] and not other["chat"] and not other["inbox"]
+    )
+    b("read_inbox", "error", file=slides, app_id="book", name="reference.png")
+    b("proposal", "error", file=slides, app_id="book", id="one")
+    b(
+        "ask",
+        "accepted",
+        file=slides,
+        id="one",
+        message="別の対話",
+        scope={"app_id": "book", "known": other["known"], "selected": []},
+    )
+    again = v3["until_complete"](a, "one", slides, "book")
+    assert [t["message"] for t in again["chat"]] == ["別の対話"]
+    assert not again["inbox"]
     assert not b("sync", "snapshot", file=paper, app_id="studio")["chat"]
     return paper, slides, state
 
 
 def check_deck(call, key, state):
     assert (
-        call("read_inbox", "material", file=key, name="reference.png")["bytes"]
+        call("read_inbox", "material", file=key, name="reference.png", app_id="studio")[
+            "bytes"
+        ]
         == v3["PNG"]
     )
     assert call("sync", "snapshot", file=key, app_id="studio") == state
-    proposal = call("proposal", "proposal", file=key, id="one")
+    proposal = call("proposal", "proposal", file=key, id="one", app_id="studio")
     assert proposal["source"] == "新 アプリ"
     for name in IMAGES:
         assert call("image", "image", file=key, name=name)["bytes"] == v3["PNG"]

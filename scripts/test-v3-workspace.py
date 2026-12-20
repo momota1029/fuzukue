@@ -290,11 +290,14 @@ def check(call, root, until_complete, file):
     assert call("sync", "snapshot", app_id=KIND)["chat"] == []
 
     call("ask", "accepted", id="paper", app=APP, scope=scope, message="edit paper")
-    [turn] = until_complete(call, "paper")["chat"]
+    [turn] = until_complete(call, "paper", app_id=KIND)["chat"]
     assert turn["phase"] == "proposed" and turn["document_edit"], turn
     assert turn["manuscript"] == stamp(PAPER) and turn["base"] == stamp(APP)
     assert len(turn["tasks"]) == 2
-    assert call("proposal", "proposal", id="paper")["source"] == PAPER + "proposal\n"
+    assert (
+        call("proposal", "proposal", id="paper", app_id=KIND)["source"]
+        == PAPER + "proposal\n"
+    )
     assert (root / file).read_bytes() == PAPER.encode()
 
     # Global dialogue has a separate history and no access to document notes.
@@ -309,7 +312,8 @@ def check(call, root, until_complete, file):
     assert other["phase"] == "proposed" and not other["document_edit"], other
     assert other["base"] == stamp(APP) and other["manuscript"] == ""
     assert global_call("proposal", "proposal", id="app")["source"] == APP + "proposal\n"
-    assert call("sync", "snapshot")["chat"] == [turn]
+    assert call("sync", "snapshot", app_id=KIND)["chat"] == [turn]
+    assert not call("sync", "snapshot")["chat"]
     assert call("list", "files")["files"] == [file]
 
 
@@ -379,12 +383,12 @@ def check_apps(call, until_complete, directory):
             scope=scope,
             message="edit paper",
         )
-        [turn] = until_complete(call, kind, file)["chat"]
+        [turn] = until_complete(call, kind, file, kind)["chat"]
         assert turn["phase"] == "proposed" and turn["document_edit"], turn
         assert turn["base"] == stamp(app) and turn["manuscript"] == stamp(PAPER)
         assert [t["report"] for t in turn["tasks"]] == ["checked 0", "checked 1"]
         assert (
-            call("proposal", "proposal", file=file, id=kind)["source"]
+            call("proposal", "proposal", file=file, id=kind, app_id=kind)["source"]
             == PAPER + "proposal\n"
         )
         print(

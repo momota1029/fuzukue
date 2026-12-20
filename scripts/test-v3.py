@@ -167,10 +167,10 @@ def check_images(a, b):
     b("image", "error", name="missing.png")
 
 
-def until_complete(client, turn_id, file=FILE):
+def until_complete(client, turn_id, file=FILE, app_id=""):
     deadline = time.monotonic() + 20
     while True:
-        snapshot = client("sync", "snapshot", file=file)
+        snapshot = client("sync", "snapshot", file=file, app_id=app_id)
         turn = snapshot["chat"][-1]
         assert turn["id"] == turn_id, turn
         if turn["phase"] not in ("planning", "running", "synthesizing"):
@@ -257,7 +257,7 @@ def check_journal(a, b):
             scope["journal"] = True
         ident = f"entry-{number}"
         a("ask", "accepted", file=file, app=APP, message=message, id=ident, scope=scope)
-        return until_complete(b, ident, file)
+        return until_complete(b, ident, file, kind)
 
     for snapshot in [
         send(1, "仮説　A", enabled=False),

@@ -115,7 +115,7 @@ impl Desk {
                             this.file == original
                                 && this.known.source == revision
                                 && !this.dirty(cx)
-                                && !this.uploads.loading(&original)
+                                && !this.uploads.loading(&this.room_key())
                                 && !this.paper.read(cx).composing()
                                 && !w.has_marked_text(cx),
                             tr!("v3-save-retry")
@@ -172,18 +172,14 @@ impl Desk {
                         // Keep the live editors and undo stacks. Later local edits
                         // now autosave against the same revision at its new key.
                         let old = std::mem::replace(&mut s.file, file.clone());
-                        s.uploads.rename(&old, &file);
+                        let key = s.room_key();
+                        let before = s.key_for(&old, s.active);
+                        s.uploads.rename(&before, &key);
                         if let Some((home, _)) = &s.recall {
-                            s.comments.bind(&s.config.profile, home, &file, true);
+                            s.comments.bind(&s.config.profile, home, &key, true);
                         }
-                        s.files.retain(|f| f != &file);
-                        for key in &mut s.files {
-                            if key == &old {
-                                *key = file.clone();
-                            }
-                        }
-                        s.tabs.saved.retain(|f| f != &old);
-                        s.tabs.activate(&file, &mut s.files);
+                        s.tabs.rename(&old, &file);
+                        s.tabs.activate(&s.apps[s.active].key, &file);
                         s.next_sync = Instant::now();
                         s.invalidate();
                     }

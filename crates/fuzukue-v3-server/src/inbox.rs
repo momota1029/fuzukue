@@ -1,6 +1,6 @@
-//! Document metadata is the access list. The byte store is immutable and
+//! Conversation metadata is the access list. The byte store is immutable and
 //! content-addressed, so neither a user filename nor a tool argument is a path.
-use crate::store::Document;
+use crate::store::Conversation;
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{stamp, InboxItem, Reply, Upload, UPLOAD_COUNT, UPLOAD_LIMIT};
@@ -28,7 +28,7 @@ fn mime(data: &[u8]) -> &'static str {
     }
 }
 
-pub fn prepare(doc: &mut Document, uploads: Vec<Upload>) -> Result<Pending> {
+pub fn prepare(doc: &mut Conversation, uploads: Vec<Upload>) -> Result<Pending> {
     ensure!(uploads.len() <= UPLOAD_COUNT, "添付は一度に 8 件までです");
     let mut left = UPLOAD_LIMIT;
     let mut pending = vec![];
@@ -84,7 +84,7 @@ fn blob(home: &Path, item: &InboxItem) -> Result<PathBuf> {
 
 pub fn persist(
     home: &Path,
-    doc: &Document,
+    doc: &Conversation,
     pending: Pending,
 ) -> Result<BTreeMap<String, InboxFile>> {
     let dir = home.join("inbox");
@@ -117,7 +117,7 @@ pub fn persist(
         .collect()
 }
 
-pub fn read(home: &Path, doc: &Document, name: &str) -> Result<Reply> {
+pub fn read(home: &Path, doc: &Conversation, name: &str) -> Result<Reply> {
     let item = doc
         .inbox
         .iter()

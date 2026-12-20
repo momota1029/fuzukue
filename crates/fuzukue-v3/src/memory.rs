@@ -171,12 +171,20 @@ fn publish(dir: &Path, record: Record) -> Result<String> {
 }
 
 pub fn remember(home: &Path, file: &str, turn: &Turn) -> Result<()> {
+    remember_in(home, file, "", turn)
+}
+
+pub fn remember_in(home: &Path, file: &str, app: &str, turn: &Turn) -> Result<()> {
     if matches!(turn.phase, Phase::Done | Phase::Proposed) {
         publish(
             &directory(home)?,
             Record::new(Item::Conversation {
                 file: file.to_owned(),
-                turn_id: turn.id.clone(),
+                turn_id: if app.is_empty() {
+                    turn.id.clone()
+                } else {
+                    stamp(serde_json::to_vec(&(app, &turn.id))?)
+                },
                 message: turn.message.clone(),
                 reply: turn.reply.clone(),
             })?,
@@ -316,8 +324,14 @@ fn find(home: &Path, terms: &[String], limit: usize, initial: bool) -> Result<Ve
 }
 
 pub fn context(home: &Path, message: &str) -> Result<String> {
+    context_for(home, message, true)
+}
+pub fn context_for(home: &Path, message: &str, conversations: bool) -> Result<String> {
     let mut output = String::new();
     for item in find(home, &terms(message), 5, true)? {
+        if !conversations && item["kind"] == "conversation" {
+            continue;
+        }
         let line = item.to_string();
         if output.len() + line.len() < MAX_CONTEXT {
             output.push_str(&line);

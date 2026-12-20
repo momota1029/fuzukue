@@ -20,12 +20,55 @@ const MAX_CHAT: usize = 2 * 1024 * 1024;
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Document {
+    pub apps: HashMap<String, Vec<String>>,
+    // Keep earlier transcripts at their original JSON paths. An empty
+    // app id addresses this archive, or a stand-alone dialogue thread.
+    #[serde(flatten)]
+    previous: Conversation,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    rooms: HashMap<String, Conversation>,
+}
+
+impl Document {
+    pub fn room(&self, file: &str, app: &str) -> Option<&Conversation> {
+        if is_dialogue(file) || app.is_empty() {
+            Some(&self.previous)
+        } else {
+            self.rooms.get(app)
+        }
+    }
+
+    pub fn room_mut(&mut self, app: &str) -> Result<&mut Conversation> {
+        if app.is_empty() {
+            return Ok(&mut self.previous);
+        }
+        ensure!(
+            app.len() <= 128 && (self.rooms.contains_key(app) || self.rooms.len() < 64),
+            "アプリの名前か数が上限を超えています"
+        );
+        Ok(self.rooms.entry(app.to_owned()).or_default())
+    }
+
+    fn rooms(&self) -> impl Iterator<Item = &Conversation> {
+        std::iter::once(&self.previous).chain(self.rooms.values())
+    }
+
+    fn rooms_mut(&mut self) -> impl Iterator<Item = &mut Conversation> {
+        std::iter::once(&mut self.previous).chain(self.rooms.values_mut())
+    }
+
+    fn active(&self) -> bool {
+        self.rooms().any(Conversation::active)
+    }
+}
+
+#[derive(Default, Serialize, Deserialize, Clone)]
+pub struct Conversation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<fuzukue_v3::InboxItem>,
-    pub apps: HashMap<String, Vec<String>>,
     pub turns: Vec<Turn>,
 }
-impl Document {
+impl Conversation {
     pub fn active(&self) -> bool {
         self.turns.last().is_some_and(|t| t.phase.active())
     }
@@ -411,15 +454,19 @@ impl Store {
             Document::default()
         };
         if doc.active() {
-            let t = doc.turns.last_mut().unwrap();
-            t.phase = Phase::Failed;
-            t.reply = "サーバーの終了で処理が中断されました。原稿を確認してください。".into();
+            for room in doc.rooms_mut().filter(|room| room.active()) {
+                let t = room.turns.last_mut().unwrap();
+                t.phase = Phase::Failed;
+                t.reply = "サーバーの終了で処理が中断されました。原稿を確認してください。".into();
+            }
             self.commit(file, doc.clone())?;
         }
         Ok(doc)
     }
     pub fn commit(&mut self, file: &str, mut doc: Document) -> Result<()> {
-        doc.trim()?;
+        for room in doc.rooms_mut() {
+            room.trim()?;
+        }
         replace(&self.path(file), &serde_json::to_vec(&doc)?)?;
         // The transcript is authoritative. Retry a failed title update on the
         // next commit without failing a message that was already persisted.
@@ -429,7 +476,7 @@ impl Store {
                 .iter()
                 .any(|t| t.key == file && t.title.is_empty())
         {
-            if let Some(first) = doc.turns.first() {
+            if let Some(first) = doc.previous.turns.first() {
                 let title: String = first
                     .message
                     .lines()
@@ -456,8 +503,15 @@ impl Store {
         } else {
             (self.source(file)?, self.inputs(file)?)
         };
-        let doc = self.doc(file)?;
-        let app = doc.apps.get(app_id).cloned().unwrap_or_default();
+        let mut document = self.doc(file)?;
+        let app = document.apps.remove(app_id).unwrap_or_default();
+        let previous = !is_dialogue(file)
+            && (!document.previous.turns.is_empty() || !document.previous.inbox.is_empty());
+        let doc = if app_id.is_empty() || is_dialogue(file) {
+            document.previous
+        } else {
+            document.rooms.remove(app_id).unwrap_or_default()
+        };
         let known = Known {
             source: stamp(&text),
             app: key(&app)?,
@@ -465,6 +519,7 @@ impl Store {
             inputs: key(&inputs)?,
         };
         Ok(Reply::Snapshot(Box::new(Snapshot {
+            previous: Some(previous),
             source: (known.source != k.source).then_some(text),
             inputs: (known.inputs != k.inputs).then_some(inputs),
             inbox: (known.chat != k.chat).then_some(doc.inbox),
@@ -520,12 +575,17 @@ impl Store {
             revision: stamp(source),
         })
     }
-    pub fn proposal(&self, file: &str, id: &str) -> PathBuf {
+    pub fn proposal(&self, file: &str, app: &str, id: &str) -> PathBuf {
+        let room = if app.is_empty() || is_dialogue(file) {
+            String::new()
+        } else {
+            format!("-{}", stamp(app))
+        };
         self.home
-            .join(format!("{}-{}.proposal", stamp(file), stamp(id)))
+            .join(format!("{}{room}-{}.proposal", stamp(file), stamp(id)))
     }
-    pub fn keep(&self, file: &str, id: &str, edit: &str) -> Result<()> {
-        replace(&self.proposal(file, id), edit.as_bytes())
+    pub fn keep(&self, file: &str, app: &str, id: &str, edit: &str) -> Result<()> {
+        replace(&self.proposal(file, app, id), edit.as_bytes())
     }
     pub fn import(&self, file: &str, name: &str, data: &str) -> Result<Reply> {
         self.source(file)?;

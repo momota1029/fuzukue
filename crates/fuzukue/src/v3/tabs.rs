@@ -2,56 +2,109 @@
 use super::*;
 
 #[derive(Default)]
+struct Rail {
+    open: Vec<String>,
+    closed: Vec<String>,
+    last: Option<(Instant, String)>,
+}
+
+#[derive(Default)]
 pub(super) struct Tabs {
     pub initialized: bool,
-    pub saved: Vec<String>,
-    pub closed: Vec<String>,
+    rails: HashMap<String, Rail>,
+    drafts: Vec<String>,
+    owners: std::collections::BTreeMap<String, String>,
     pub show_history: bool,
-    /// Only close on the acknowledgement for this edit. A new keystroke,
-    /// conflict, or disconnect leaves the tab in place.
     pub close_after_save: Option<Instant>,
 }
 
 impl Tabs {
     pub fn refresh(
         &mut self,
-        open: &mut Vec<String>,
+        app: &str,
         current: &str,
-        files: Vec<String>,
         drafts: Vec<String>,
-    ) -> bool {
-        let first = !self.initialized;
-        if first {
+        owners: std::collections::BTreeMap<String, String>,
+    ) {
+        if !self.initialized {
             self.initialized = true;
-            // Preserve the original startup order for published files. A
-            // directory listing must not turn into a recurring "open all".
-            if open.is_empty() {
-                *open = files;
+            // Only an explicit launch target belongs to this app. The server's
+            // directory listing conveys no information about open windows.
+            if !current.is_empty() {
+                self.activate(app, current);
             }
-            self.activate(current, open);
         }
-        self.closed
-            .retain(|key| !is_draft(key) || drafts.contains(key));
-        self.saved = drafts;
-        first
+        for rail in self.rails.values_mut() {
+            rail.closed.retain(|k| !is_draft(k) || drafts.contains(k));
+        }
+        self.drafts = drafts;
+        self.owners = owners;
     }
-    pub fn activate(&mut self, file: &str, files: &mut Vec<String>) {
+    pub fn draft(&mut self, app: &str, key: &str) {
+        self.drafts.insert(0, key.into());
+        self.owners.insert(key.into(), app.into());
+    }
+    pub fn rename(&mut self, old: &str, new: &str) {
+        self.drafts.retain(|k| k != old);
+        self.owners.remove(old);
+        for rail in self.rails.values_mut() {
+            rail.closed.retain(|k| k != old);
+            if rail.open.iter().any(|k| k == old) {
+                rail.open.retain(|k| k != new);
+                for key in &mut rail.open {
+                    if key == old {
+                        *key = new.into()
+                    }
+                }
+                if let Some((_, key)) = &mut rail.last {
+                    if key == old {
+                        *key = new.into()
+                    }
+                }
+            }
+        }
+    }
+    pub fn activate(&mut self, app: &str, file: &str) {
         self.close_after_save = None;
         self.show_history = false;
-        self.closed.retain(|f| f != file);
-        if !file.is_empty() && !is_dialogue(file) && !files.iter().any(|f| f == file) {
-            files.push(file.to_owned());
+        if file.is_empty() {
+            return;
+        }
+        let rail = self.rails.entry(app.into()).or_default();
+        rail.closed.retain(|key| key != file);
+        if !is_dialogue(file) && !rail.open.iter().any(|key| key == file) {
+            rail.open.push(file.into());
+        }
+        rail.last = Some((Instant::now(), file.into()));
+    }
+    fn close(&mut self, app: &str, file: &str) {
+        let rail = self.rails.entry(app.into()).or_default();
+        rail.open.retain(|k| k != file);
+        rail.closed.push(file.into());
+        if rail.last.as_ref().is_some_and(|(_, k)| k == file) {
+            rail.last = rail.open.last().map(|k| (Instant::now(), k.clone()));
         }
     }
-    pub fn archived(&self, global: bool) -> Vec<&String> {
-        self.saved
+    pub fn last(&self, app: &str) -> Option<&(Instant, String)> {
+        self.rails.get(app)?.last.as_ref()
+    }
+    fn open(&self, app: &str) -> &[String] {
+        self.rails.get(app).map_or(&[], |r| &r.open)
+    }
+    pub fn closed(&self, app: &str, key: &str) -> bool {
+        self.rails
+            .get(app)
+            .is_some_and(|r| r.closed.iter().any(|k| k == key))
+    }
+    fn archived(&self, app: &str) -> Vec<&String> {
+        self.drafts
             .iter()
-            .filter(|_| !global)
+            .filter(|k| !app.is_empty() && self.owners.get(*k).is_none_or(|owner| owner == app))
             .chain(
-                self.closed
-                    .iter()
-                    .rev()
-                    .filter(|f| is_dialogue(f) == global && !is_draft(f)),
+                self.rails
+                    .get(app)
+                    .into_iter()
+                    .flat_map(|r| r.closed.iter().rev().filter(|k| !is_draft(k))),
             )
             .collect()
     }
@@ -69,8 +122,14 @@ fn neighbor<'a>(mut available: impl Iterator<Item = &'a str>, file: &str) -> Opt
 }
 
 impl Desk {
-    // A rail entry's identity is the pair (server index, server-local
-    // document key). A title is for display only, including in history.
+    pub fn tab_app(&self) -> &str {
+        if is_dialogue(&self.file) {
+            ""
+        } else {
+            &self.apps[self.active].key
+        }
+    }
+    // Within one app a tab is identified by server and document, never title.
     pub(super) fn entries(
         &self,
         global: bool,
@@ -95,7 +154,7 @@ impl Desk {
                 }
             };
             if history {
-                for key in desk.tabs.archived(global) {
+                for key in desk.tabs.archived(self.tab_app()) {
                     let text = if global {
                         title(
                             desk.threads
@@ -110,13 +169,14 @@ impl Desk {
                 }
             } else if global {
                 for t in &desk.threads {
-                    if !desk.tabs.closed.contains(&t.key) {
+                    if !desk.tabs.closed("", &t.key) {
                         rows.push((server, t.key.clone(), title(&t.title)));
                     }
                 }
             } else {
                 rows.extend(
-                    desk.files
+                    desk.tabs
+                        .open(self.tab_app())
                         .iter()
                         .map(|key| (server, key.clone(), key.clone())),
                 );
@@ -124,30 +184,34 @@ impl Desk {
         }
         rows
     }
-    pub(super) fn edge_tab(&self, global: bool, first: bool) -> Option<&String> {
-        if global {
+    pub(super) fn edge_tab(&self, app: &str, first: bool) -> Option<&String> {
+        if app.is_empty() {
             let mut open = self
                 .threads
                 .iter()
                 .map(|t| &t.key)
-                .filter(|k| !self.tabs.closed.contains(k));
+                .filter(|k| !self.tabs.closed("", k));
             if first {
                 open.next()
             } else {
                 open.next_back()
             }
         } else if first {
-            self.files.first()
+            self.tabs.open(app).first()
         } else {
-            self.files.last()
+            self.tabs.open(app).last()
         }
     }
     pub fn close_tab(&mut self, key: &str, w: &mut Window, cx: &mut Cx) {
-        if key.is_empty() || self.tabs.closed.iter().any(|k| k == key) {
+        let app = self.tab_app().to_owned();
+        self.close_in(&app, key, w, cx);
+    }
+    pub fn close_in(&mut self, app: &str, key: &str, w: &mut Window, cx: &mut Cx) {
+        if key.is_empty() || self.tabs.closed(app, key) {
             return;
         }
         let global = is_dialogue(key);
-        let current = key == self.file;
+        let current = key == self.file && app == self.tab_app();
         if current {
             if self.paper.read(cx).composing() || w.has_marked_text(cx) {
                 return;
@@ -176,12 +240,12 @@ impl Desk {
                     self.threads
                         .iter()
                         .map(|t| &t.key)
-                        .filter(|k| !self.tabs.closed.contains(k))
+                        .filter(|k| !self.tabs.closed("", k))
                         .map(String::as_str),
                     key,
                 )
             } else {
-                neighbor(self.files.iter().map(String::as_str), key)
+                neighbor(self.tabs.open(app).iter().map(String::as_str), key)
             };
             if global && next.is_none() {
                 self.select_app(self.last_app, w, cx);
@@ -192,28 +256,17 @@ impl Desk {
                 return;
             }
         }
-        self.files.retain(|f| f != key);
-        self.tabs.closed.push(key.to_owned());
-        self.tab_closed(key.to_owned(), current, w, cx);
+        self.tabs.close(app, key);
+        self.tab_closed(app.to_owned(), key.to_owned(), current, w, cx);
         if key == self.last_thread {
             self.last_thread = self
                 .threads
                 .iter()
-                .find(|t| !self.tabs.closed.contains(&t.key))
+                .find(|t| !self.tabs.closed("", &t.key))
                 .map(|t| t.key.clone())
                 .unwrap_or_else(|| key.to_owned());
         }
         cx.notify();
-    }
-    pub fn reopen_tab(&mut self, file: String, w: &mut Window, cx: &mut Cx) {
-        let app = if is_dialogue(&file) {
-            0
-        } else if is_dialogue(&self.file) {
-            self.last_app
-        } else {
-            self.active
-        };
-        self.switch(file, app, w, cx);
     }
 }
 
@@ -230,23 +283,34 @@ mod tests {
         assert_eq!(neighbor(["a"].into_iter(), "a"), None);
     }
     #[test]
-    fn polling_does_not_reopen_closed_tabs_or_mix_threads_and_drafts() {
+    fn opening_a_file_only_affects_the_selected_app() {
         let mut tabs = Tabs::default();
-        let mut open = vec![];
-        let list = vec!["main.yu".to_owned()];
-        let drafts = vec![":draft/無題の文書 1.yu".to_owned()];
-        assert!(tabs.refresh(&mut open, "", list.clone(), drafts.clone()));
-        assert_eq!(open, list);
-        tabs.closed.push(open.pop().unwrap());
-        tabs.closed.push(DIALOGUE.into());
-        tabs.closed.push(drafts[0].clone());
-        assert!(!tabs.refresh(&mut open, "", list.clone(), drafts.clone()));
-        assert!(open.is_empty());
-        assert_eq!(tabs.archived(false), vec![&drafts[0], &list[0]]);
-        assert_eq!(tabs.archived(true).len(), 1);
-        tabs.activate("main.yu", &mut open);
-        assert_eq!(open, list);
-        assert!(!tabs.refresh(&mut open, "main.yu", list.clone(), vec![]));
-        assert!(tabs.archived(false).is_empty());
+        let draft = ":draft/無題の文書 1.yu";
+        let refresh = |tabs: &mut Tabs| {
+            tabs.refresh(
+                "book",
+                "a.yu",
+                vec![draft.into()],
+                [(draft.to_owned(), "book".to_string())].into(),
+            )
+        };
+        refresh(&mut tabs);
+        assert_eq!(tabs.open("book"), ["a.yu"]);
+        assert!(tabs.open("studio").is_empty());
+        tabs.activate("book", draft);
+        tabs.activate("reading", "a.yu");
+        tabs.close("reading", "a.yu");
+        tabs.close("", DIALOGUE);
+        refresh(&mut tabs);
+        assert!(tabs.open("reading").is_empty());
+        assert_eq!(tabs.open("book"), ["a.yu", draft]);
+        assert_eq!(tabs.archived("reading"), vec!["a.yu"]);
+        assert_eq!(tabs.archived("book"), vec![draft]);
+        assert_eq!(tabs.archived(""), vec![DIALOGUE]);
+        tabs.rename(draft, "b.yu");
+        assert_eq!(tabs.last("book").unwrap().1, "b.yu");
+        assert!(tabs.archived("book").is_empty());
+        tabs.activate("reading", "a.yu");
+        assert!(!tabs.closed("reading", "a.yu"));
     }
 }

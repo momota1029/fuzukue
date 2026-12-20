@@ -3,8 +3,19 @@
 use super::*;
 use fuzukue_v3::{document_key, is_draft, DRAFT};
 
+type DraftApps = std::collections::BTreeMap<String, String>;
+
+impl Document {
+    fn proposals(&self) -> impl Iterator<Item = (&str, &Turn)> {
+        std::iter::once(("", &self.previous))
+            .chain(self.rooms.iter().map(|(name, room)| (name.as_str(), room)))
+            .flat_map(|(app, room)| room.turns.iter().map(move |turn| (app, turn)))
+    }
+}
+
 impl Store {
-    pub fn drafts(&self) -> Result<Vec<String>> {
+    pub fn drafts(&self) -> Result<(Vec<String>, DraftApps)> {
+        let mut owners = DraftApps::new();
         let mut files = vec![];
         for entry in fs::read_dir(self.folders.draft_root()?)? {
             let entry = entry?;
@@ -16,6 +27,11 @@ impl Store {
             }
             let key = format!("{DRAFT}{name}");
             if self.folders.manuscript(&key).is_ok() {
+                let owner = entry.path().join(".app");
+                if owner.try_exists()? {
+                    regular(&owner, 128)?;
+                    owners.insert(key.clone(), fs::read_to_string(owner)?);
+                }
                 files.push(key);
             }
         }
@@ -27,10 +43,11 @@ impl Store {
                 .unwrap_or_default();
             std::cmp::Reverse(number)
         });
-        Ok(files)
+        Ok((files, owners))
     }
 
-    pub fn create_draft(&self, slides: bool, source: &str) -> Result<Reply> {
+    pub fn create_draft(&self, slides: bool, source: &str, app: &str) -> Result<Reply> {
+        ensure!(app.len() <= 128, "アプリ名が長すぎます");
         ensure!(source.len() <= MAX_TEXT, "原稿は 1 MiB までです");
         let dir = self.folders.draft_root()?;
         let title = if slides {
@@ -53,6 +70,9 @@ impl Store {
         let name = format!("{title} {next}.yu");
         let folder = dir.join(&name);
         fs::create_dir(&folder)?;
+        if !app.is_empty() {
+            replace(&folder.join(".app"), app.as_bytes())?;
+        }
         let path = folder.join(&name);
         stage(&path, source.as_bytes())?.persist_noclobber(path)?;
         Ok(Reply::Draft {
@@ -99,10 +119,10 @@ impl Store {
                 pending.push((stage(&dest, &bytes)?, dest));
             }
         }
-        for turn in &doc.turns {
-            let from = self.proposal(file, &turn.id);
+        for (app, turn) in doc.proposals() {
+            let from = self.proposal(file, app, &turn.id);
             if from.try_exists()? {
-                let dest = self.proposal(target, &turn.id);
+                let dest = self.proposal(target, app, &turn.id);
                 pending.push((stage(&dest, &fs::read(from)?)?, dest));
             }
         }
@@ -130,11 +150,12 @@ impl Store {
         self.cache.insert(target.to_owned(), doc);
         // From now on the named files are authoritative. No directory
         // cleanup is allowed to follow links or remove unknown contents.
-        for turn in &self.cache[target].turns {
-            let _ = fs::remove_file(self.proposal(file, &turn.id));
+        for (app, turn) in self.cache[target].proposals() {
+            let _ = fs::remove_file(self.proposal(file, app, &turn.id));
         }
         let _ = fs::remove_file(self.path(file));
         let folder = old_path.parent().unwrap();
+        let _ = fs::remove_file(folder.join(".app"));
         if let Ok(entries) = fs::read_dir(folder) {
             for entry in entries.flatten() {
                 if entry.file_name().to_str().is_some_and(picture) {

@@ -38,6 +38,7 @@ pub enum Operation {
         previous: String,
         title: String,
     },
+    Previous,
     Proposal(String),
     CreateDraft {
         slides: bool,
@@ -77,10 +78,16 @@ impl Operation {
                 title: title.clone(),
             },
             Self::SlidesFromReading(_) => Request::CreateDraft {
+                app_id: "studio".into(),
                 slides: true,
                 source: include_str!("slides.yu").into(),
             },
-            Self::CreateDraft { slides, source, .. } => Request::CreateDraft {
+            Self::CreateDraft {
+                slides,
+                source,
+                app,
+            } => Request::CreateDraft {
+                app_id: app.clone(),
                 slides: *slides,
                 source: source.clone(),
             },
@@ -89,7 +96,16 @@ impl Operation {
                 base: k.source.clone(),
                 source: source.clone(),
             },
+            Self::Previous => Request::Sync {
+                file,
+                app_id: String::new(),
+                known: Known {
+                    chat: String::new(),
+                    ..k.clone()
+                },
+            },
             Self::Proposal(id) => Request::Proposal {
+                app_id: app_id.into(),
                 file,
                 id: id.clone(),
             },
@@ -97,7 +113,13 @@ impl Operation {
     }
 }
 enum Response {
-    List(Vec<String>, Vec<String>, bool, Vec<Thread>, bool),
+    List(
+        std::collections::BTreeMap<String, String>,
+        Vec<String>,
+        bool,
+        Vec<Thread>,
+        bool,
+    ),
     Update(Snapshot),
     Operation(Operation, Reply),
 }
@@ -117,13 +139,14 @@ fn exchange(
     if list {
         if let Reply::Files {
             journal,
-            files,
+            files: _,
+            draft_apps,
             drafts,
             demo,
             threads,
         } = remote.call(Request::List)?
         {
-            return Ok(Response::List(files, drafts, demo, threads, journal));
+            return Ok(Response::List(draft_apps, drafts, demo, threads, journal));
         }
     } else if let Reply::Snapshot(s) = remote.call(Request::Sync {
         file: file.into(),
@@ -309,21 +332,14 @@ impl Desk {
                             cx.notify();
                         }
                         match result {
-                            Response::List(files, drafts, demo, threads, journal) => {
+                            Response::List(draft_apps, drafts, demo, threads, journal) => {
                                 this.last_list = Instant::now();
                                 this.demo = demo;
                                 this.journal = journal;
                                 this.threads = threads;
-                                let first =
-                                    this.tabs
-                                        .refresh(&mut this.files, &this.file, files, drafts);
-                                if first
-                                    && this.foreground
-                                    && this.file.is_empty()
-                                    && !this.files.is_empty()
-                                {
-                                    this.switch(this.files[0].clone(), this.active, w, cx);
-                                } else if !this.file.is_empty() {
+                                let app = this.tab_app().to_owned();
+                                this.tabs.refresh(&app, &this.file, drafts, draft_apps);
+                                if !this.file.is_empty() {
                                     this.next_sync = Instant::now()
                                 }
                                 cx.notify()
@@ -352,6 +368,18 @@ impl Desk {
                             }
                             Response::Operation(op, result) => {
                                 match (op, result) {
+                                    (Operation::Previous, Reply::Snapshot(previous))
+                                        if this.chatting =>
+                                    {
+                                        this.archive = Some((
+                                            previous.chat.unwrap_or_default(),
+                                            previous.inbox.unwrap_or_default(),
+                                        ));
+                                        this.uploads.close_preview();
+                                        this.inbox = "@files".into();
+                                        this.reveal_inbox(cx);
+                                        w.blur(cx);
+                                    }
                                     (Operation::CreateThread, Reply::Thread { thread }) => {
                                         this.threads.insert(0, thread.clone());
                                         this.switch(thread.key, 0, w, cx);
@@ -402,7 +430,7 @@ impl Desk {
                                         },
                                         Reply::Accepted,
                                     ) => {
-                                        this.uploads.accept(&file, &attachments);
+                                        this.uploads.accept(&this.room_key(), &attachments);
                                         if !attachments.is_empty() {
                                             this.uploads.close_preview();
                                             this.inbox = "@files".into();
@@ -450,7 +478,7 @@ impl Desk {
                                         Operation::SlidesFromReading(items),
                                         Reply::Draft { file },
                                     ) => {
-                                        this.tabs.saved.insert(0, file.clone());
+                                        this.tabs.draft("studio", &file);
                                         this.switch(file.clone(), 0, w, cx);
                                         if this.file == file {
                                             this.inbox = "materials".into();
@@ -469,7 +497,7 @@ impl Desk {
                                         }
                                     }
                                     (Operation::CreateDraft { app, .. }, Reply::Draft { file }) => {
-                                        this.tabs.saved.insert(0, file.clone());
+                                        this.tabs.draft(&app, &file);
                                         let index = this
                                             .apps
                                             .iter()
@@ -489,7 +517,12 @@ impl Desk {
         })
         .detach()
     }
-    fn apply(&mut self, s: Snapshot, w: &mut Window, cx: &mut Cx) {
+    fn apply(&mut self, mut s: Snapshot, w: &mut Window, cx: &mut Cx) {
+        self.previous = s.previous;
+        if self.previous.is_none() && !is_dialogue(&self.file) {
+            s.chat = s.chat.map(|_| vec![]);
+            s.inbox = None;
+        }
         if self.known == s.known {
             return;
         }

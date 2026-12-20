@@ -6,6 +6,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{InboxItem, Upload};
 
 struct Copy {
+    app_id: String,
     origin: Endpoint,
     file: String,
     revision: String,
@@ -26,6 +27,7 @@ impl Copy {
         ensure!(matches!(start, Reply::Accepted), tr!("v3-copy-error"));
         for item in &self.files {
             let Reply::Material { bytes } = reader.call(Request::ReadInbox {
+                app_id: self.app_id.clone(),
                 file: self.file.clone(),
                 name: item.name.clone(),
             })?
@@ -49,7 +51,7 @@ impl Copy {
         // making the destination visible. Other clients can edit either.
         let Reply::Snapshot(current) = reader.call(Request::Sync {
             file: self.file,
-            app_id: String::new(),
+            app_id: self.app_id,
             known: Known {
                 source: self.revision.clone(),
                 ..Default::default()
@@ -81,6 +83,7 @@ impl Desk {
         }
         let servers = self.servers.clone();
         let copy = Copy {
+            app_id: self.tab_app().to_owned(),
             origin: self.config.endpoint.clone(),
             file: self.file.clone(),
             revision: self.known.source.clone(),
@@ -98,6 +101,7 @@ impl Desk {
                 desk.update(cx, |s, cx| {
                     ensure!(
                         s.file == copy.file
+                            && s.tab_app() == copy.app_id
                             && s.known.source == copy.revision
                             && !s.dirty(cx)
                             && s.uploads.items == copy.files,

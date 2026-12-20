@@ -119,8 +119,13 @@ impl Server {
             "アプリの定義が大きすぎます"
         );
         let base = app.as_ref().map(stamp).unwrap_or_default();
-        let mut doc = store.doc(&file)?;
-        let pending = super::inbox::prepare(&mut doc, attachments)?;
+        let room = references
+            .as_ref()
+            .map(|r| r.kind.clone())
+            .unwrap_or_default();
+        let mut document = store.doc(&file)?;
+        let doc = document.room_mut(&room)?;
+        let pending = super::inbox::prepare(doc, attachments)?;
         let names = pending
             .iter()
             .map(|(i, _)| i.name.clone())
@@ -159,7 +164,7 @@ impl Server {
             .map(|t| (t.message.clone(), t.reply.clone()))
             .collect::<Vec<_>>();
         history.reverse();
-        let inbox = super::inbox::persist(&self.home, &doc, pending)?;
+        let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
             attachments: names.clone(),
             demo: Some(self.demo),
@@ -169,7 +174,7 @@ impl Server {
             message: message.clone(),
             ..Default::default()
         });
-        store.commit(&file, doc)?;
+        store.commit(&file, document)?;
         let app_id = references
             .as_ref()
             .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());
@@ -196,8 +201,12 @@ impl Server {
             } else {
                 let home = owner.home.clone();
                 tokio::task::spawn_blocking(move || {
-                    let memory =
-                        fuzukue_v3::memory::context(&home, &input.message).unwrap_or_default();
+                    let memory = fuzukue_v3::memory::context_for(
+                        &home,
+                        &input.message,
+                        input.references.is_none(),
+                    )
+                    .unwrap_or_default();
                     (input, memory)
                 })
                 .await
@@ -205,19 +214,24 @@ impl Server {
             };
             let runner = tokio::spawn(chat::run(config.with_memory(memory), input, tx));
             while let Some(event) = rx.recv().await {
-                if let Err(e) = progress(&mut owner.store.lock().unwrap(), &file, &id, event) {
+                if let Err(e) = progress(&mut owner.store.lock().unwrap(), &file, &room, &id, event)
+                {
                     eprintln!("chat progress: {e:#}");
                 }
             }
             let result = runner.await.map_err(anyhow::Error::from).and_then(|r| r);
             let mut store = owner.store.lock().unwrap();
-            if let Err(e) = finish(&mut store, &file, &id, result) {
+            if let Err(e) = finish(&mut store, &file, &room, &id, result) {
                 eprintln!("chat: {e:#}");
-                let _ = finish(&mut store, &file, &id, Err(e));
+                let _ = finish(&mut store, &file, &room, &id, Err(e));
             } else if let Ok(doc) = store.doc(&file) {
                 drop(store);
-                if let Some(turn) = doc.turns.last() {
-                    if let Err(e) = fuzukue_v3::memory::remember(&owner.home, &file, turn) {
+                if let Some(turn) = doc
+                    .room(&file, &room)
+                    .and_then(|r| r.turns.iter().find(|t| t.id == id))
+                {
+                    if let Err(e) = fuzukue_v3::memory::remember_in(&owner.home, &file, &room, turn)
+                    {
                         eprintln!("memory: {e:#}");
                     }
                 }
@@ -226,9 +240,10 @@ impl Server {
         Ok(Reply::Accepted)
     }
 }
-fn progress(store: &mut Store, file: &str, id: &str, event: Event) -> Result<()> {
+fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) -> Result<()> {
     let mut doc = store.doc(file)?;
     let t = doc
+        .room_mut(app)?
         .turns
         .last_mut()
         .filter(|t| t.id == id && t.phase.active())
@@ -252,9 +267,16 @@ fn progress(store: &mut Store, file: &str, id: &str, event: Event) -> Result<()>
     }
     store.commit(file, doc)
 }
-fn finish(store: &mut Store, file: &str, id: &str, result: Result<Output>) -> Result<()> {
+fn finish(
+    store: &mut Store,
+    file: &str,
+    app: &str,
+    id: &str,
+    result: Result<Output>,
+) -> Result<()> {
     let mut doc = store.doc(file)?;
     let t = doc
+        .room_mut(app)?
         .turns
         .last_mut()
         .filter(|t| t.id == id && t.phase.active())
@@ -290,7 +312,7 @@ fn finish(store: &mut Store, file: &str, id: &str, result: Result<Output>) -> Re
             t.reply = out.reply;
             t.document_edit = out.edits.contains_key("manuscript.yu");
             t.phase = if let Some(edit) = out.edits.values().next() {
-                store.keep(file, id, edit)?;
+                store.keep(file, app, id, edit)?;
                 Phase::Proposed
             } else {
                 let note = out.note.trim();
@@ -402,7 +424,7 @@ mod tests {
         let file = "a.yu";
         store.save(file, None, "first")?;
         let mut doc = Document::default();
-        doc.turns.push(Turn {
+        doc.room_mut("")?.turns.push(Turn {
             id: "ask".into(),
             manuscript: stamp("first"),
             ..Default::default()
@@ -412,6 +434,7 @@ mod tests {
         finish(
             &mut store,
             file,
+            "",
             "ask",
             Ok(Output {
                 note: "A different finding".into(),
@@ -420,7 +443,8 @@ mod tests {
             }),
         )?;
         assert_eq!(store.source(file)?, "second");
-        let turn = &store.doc(file)?.turns[0];
+        let doc = store.doc(file)?;
+        let turn = &doc.room(file, "").unwrap().turns[0];
         assert!(turn.journal.is_none());
         assert!(turn.reply.contains("A different finding"));
         Ok(())
@@ -433,7 +457,7 @@ mod tests {
         let file = "a.yu";
         store.save(file, None, "first")?;
         let mut doc = Document::default();
-        doc.turns.push(Turn {
+        doc.room_mut("")?.turns.push(Turn {
             id: "ask".into(),
             base: stamp("first"),
             ..Default::default()
@@ -447,14 +471,17 @@ mod tests {
                 edits: BTreeMap::from([("app.yu".into(), "suggested".into())]),
             })
         };
-        finish(&mut store, file, "ask", edit())?;
+        finish(&mut store, file, "", "ask", edit())?;
         assert_eq!(store.source(file)?, "second");
-        assert_eq!(store.doc(file)?.turns[0].phase, Phase::Proposed);
         assert_eq!(
-            std::fs::read_to_string(store.proposal(file, "ask"))?,
+            store.doc(file)?.room(file, "").unwrap().turns[0].phase,
+            Phase::Proposed
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.proposal(file, "", "ask"))?,
             "suggested"
         );
-        assert!(finish(&mut store, file, "ask", edit()).is_err());
+        assert!(finish(&mut store, file, "", "ask", edit()).is_err());
         Ok(())
     }
 }

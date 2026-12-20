@@ -129,7 +129,7 @@ def exercise_roots(api, peer, directory):
     paste_image(picture)
     key("Control_L", "Return", delay=1.4)
     shot("untitled")
-    original = api("sync", "snapshot", file=draft)
+    original = api("sync", "snapshot", app_id="studio", file=draft)
     (item,) = original["inbox"]
     click(1167, 117)
     time.sleep(0.7)
@@ -143,11 +143,11 @@ def exercise_roots(api, peer, directory):
     shot("saved")
     project = directory / "lab/papers/project"
     assert (project / "main.yu").read_text() == original["source"]
-    sent = api("read_inbox", "material", file=draft, name=item["name"])
+    sent = api("read_inbox", "material", app_id="studio", file=draft, name=item["name"])
     assert (project / "inbox" / item["name"]).read_bytes() == base64.b64decode(
         sent["bytes"]
     )
-    assert api("sync", "snapshot", file=draft)["inbox"] == [item]
+    assert api("sync", "snapshot", app_id="studio", file=draft)["inbox"] == [item]
     click(1076, 112)
     time.sleep(0.6)
     click(1076, 112)
@@ -162,10 +162,10 @@ def exercise_roots(api, peer, directory):
     time.sleep(0.7)
     shot("tree-attach")
     path = "lab/papers/project/main.yu"
-    assert not peer("sync", "snapshot", file=path)["inbox"]
+    assert not peer("sync", "snapshot", app_id="studio", file=path)["inbox"]
     key("Control_L", "Return", delay=1.5)
-    assert peer("sync", "snapshot", file=path)["inbox"] == [item]
-    assert api("sync", "snapshot", file=draft)["inbox"] == [item]
+    assert peer("sync", "snapshot", app_id="studio", file=path)["inbox"] == [item]
+    assert api("sync", "snapshot", app_id="studio", file=draft)["inbox"] == [item]
 
 
 def paste_image(path):
@@ -239,6 +239,54 @@ def exercise_attachments(api, directory):
     click(1156, 182)
     time.sleep(0.6)
     shot("image-preview")
+
+
+def open_manuscript(name, peer=False):
+    click(152, 65)
+    time.sleep(0.6)
+    if peer:
+        click(378, 229)
+        time.sleep(0.65)
+    shot("chooser")
+    click(601, 548)
+    key("Control_L", "a")
+    paste("原稿/" + name)
+    key("Return",delay=1.4)
+    shot("opened")
+
+
+def exercise_app_tabs(api,directory):
+    def current(app):
+        return api("sync","snapshot",file=PAPER,app_id=app)
+    time.sleep(3)
+    api("ask","accepted",file=PAPER,id="previous",message="以前の原稿の相談", attachments=[{"name":"旧版.png","data":helpers["PNG"]}])
+    helpers["until_complete"](api,"previous",PAPER)
+    time.sleep(1.2)
+    key("Control_L","l",delay=0.6)
+    paste("この原稿は執筆で編集中")
+    shot("writing")
+    click(96,842)
+    time.sleep(0.9)
+    shot("reading-empty")
+    open_manuscript(PAPER)
+    key("Control_L","l",delay=0.7)
+    paste("この論文を読む")
+    key("Control_L","Return",delay=1.6)
+    shot("reading-chat")
+    assert [t["message"] for t in current("reading")["chat"]]==["この論文を読む"]
+    assert not current("studio")["chat"]
+    click(60,842)
+    time.sleep(0.85)
+    key("Control_L","l",delay=0.5)
+    shot("restored")
+    key("Control_L","a")
+    key("Control_L","c",delay=0.45)
+    assert sp.check_output(["xsel","-ob"]).decode()=="この原稿は執筆で編集中"
+    key("Right")
+    click(872,64)
+    time.sleep(0.6)
+    shot("previous")
+    print("v3 app tabs: independent rails, drafts and chat passed")
 
 
 def exercise(api, directory):
@@ -541,7 +589,10 @@ def exercise(api, directory):
     for x_coord, app in [(129, "book"), (164, "research"), (96, "reading")]:
         click(x_coord, 842)
         time.sleep(1.1)
+        open_manuscript(PAPER)
         shot(app)
+    def current():
+        return api("sync","snapshot",file=PAPER,app_id="reading")
     click(1117, 842)
     time.sleep(0.4)
     click(1185, 235)
@@ -573,7 +624,7 @@ def exercise(api, directory):
 
     click(60, 840)
     time.sleep(0.9)
-    click(76, 152)
+    open_manuscript(SLIDES)
     time.sleep(2)
     shot("slides")
 
@@ -801,7 +852,7 @@ def exercise_tabs(api, directory):
     click(912, 64)
     time.sleep(0.8)
     shot("draft")
-    click(195, 237)
+    click(195, 194)
     time.sleep(3.8)
     shot("closed")
     assert saved() == updated
@@ -864,6 +915,7 @@ def exercise_tabs(api, directory):
     assert named.read_text() == final
     click(129, 842)
     time.sleep(1.2)
+    open_manuscript(named.name)
     shot("book")
     click(1245, 841)
     time.sleep(0.7)
@@ -1041,17 +1093,17 @@ def exercise_mixed(source, other):
     original, peer = source.read_text(), other.read_text()
     assert original != peer and source.name == other.name
     shot("startup")
-    click(75, 238)  # Listed automatically before any visit to WSL.
+    open_manuscript(PAPER,peer=True)
     wait(lambda: on("WSL"), "WSL in the same window")
     time.sleep(3.5)
     shot("same-name")
     key("Control_L", "l")
     paste("WSL の未送信メモ")
-    click(76, 194)
+    click(76, 150)
     wait(lambda: on("Windows"), "select Windows tab")
     key("Control_L", "l")
     paste("Windows の未送信メモ")
-    click(75, 238)
+    click(75, 194)
     wait(lambda: on("WSL"), "return to WSL")
     shot("unsent")
     key("Control_L", "l")
@@ -1063,7 +1115,7 @@ def exercise_mixed(source, other):
     updated = peer.replace("WSL サーバーの原稿", "WSL の編集")
     assert updated != peer
     sp.run(["xsel", "-ib"], input=updated.encode(), check=True)
-    move(80, 194)
+    move(80, 150)
     key("Control_L", "v", delay=0.02)
     mouse(True)
     mouse(False)
@@ -1073,14 +1125,14 @@ def exercise_mixed(source, other):
     key("Control_L", "l")
     assert selected_text() == "Windows の未送信メモ"
     key("Escape", delay=0.55)
-    click(80, 238)
+    click(80, 194)
     wait(lambda: on("WSL"), "return to peer editor")
     click(430, 265)
     key("Control_L", "z")
     wait(lambda: other.read_text() == peer, "undo on original server")
-    click(80, 194)
+    click(80, 150)
     wait(lambda: on("Windows"), "select same name")
-    click(197, 238)  # Close the other desk's current tab.
+    click(197, 194)  # Close the other desk's current tab.
     shot("peer-closed")
     assert on("Windows")
     key("Control_L", "Shift_L", "t", delay=1.5)
@@ -1090,14 +1142,14 @@ def exercise_mixed(source, other):
     shot("reopened")
     # A pending local comment on a hidden tab vetoes closing the whole
     # workspace. The tab that needs attention should become visible.
-    click(870, 64)
+    click(912, 64)
     time.sleep(1.3)
     click(432, 414)
     key("Shift_L", "Right")
     key("Control_L", "m")
     paste("WSL のコメントを書きかけ")
     shot("editing-comment")
-    click(80, 194)
+    click(80, 150)
     wait(lambda: on("Windows"), "switch away from unfinished comment")
     click(1336, 20)
     wait(lambda: on("WSL"), "focused blocked tab")
@@ -1499,6 +1551,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     folders["client"](second) as other_api,
                 ):
                     exercise_roots(local, other_api, d)
+            elif os.environ.get("V3_SHOT_APP_TABS"):
+                exercise_app_tabs(api,d)
             elif login:
                 exercise_login(d)
             elif os.environ.get("V3_SHOT_FILES"):

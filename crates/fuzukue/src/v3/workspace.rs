@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Workspace {
     pub(super) desks: Vec<Entity<Desk>>,
     active: usize,
-    closed: Vec<(usize, String)>,
+    closed: Vec<(usize, String, String)>,
 }
 
 impl Render for Workspace {
@@ -74,15 +74,45 @@ impl Workspace {
     }
 
     fn visit(&mut self, server: usize, key: String, w: &mut Window, cx: &mut Context<Self>) {
+        let app = if is_dialogue(&key) {
+            String::new()
+        } else {
+            self.desks[self.active].read(cx).tab_app().to_owned()
+        };
+        self.visit_as(server, app, key, w, cx)
+    }
+
+    fn visit_as(
+        &mut self,
+        server: usize,
+        app: String,
+        key: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let returning = self.active != server;
+        let target = self.desks[server].read(cx);
+        let index = if is_dialogue(&key) {
+            0
+        } else if let Some(i) = target.apps.iter().position(|a| a.key == app) {
+            i
+        } else {
+            self.desks[self.active].update(cx, |desk, cx| {
+                desk.status = tr!("v3-app-unavailable").into();
+                cx.notify()
+            });
+            return;
+        };
         self.activate(server, w, cx);
         self.desks[server].update(cx, |desk, cx| {
-            // Preserve unsent text, selection, undo and Inbox on a round trip.
-            if !returning || key != desk.file || desk.special() {
-                desk.reopen_tab(key, w, cx);
+            if !returning || key != desk.file || index != desk.active || desk.special() {
+                desk.switch(key.clone(), index, w, cx);
             } else {
                 desk.tabs.show_history = false;
                 desk.apps_open = false;
+            }
+            if key == desk.file && index == desk.active {
+                desk.tabs.activate(&app, &key);
             }
         });
     }
@@ -113,6 +143,29 @@ impl Desk {
         let workspace = self.workspace.clone();
         w.defer(cx, move |w, cx| {
             let _ = workspace.update(cx, |s, cx| action(s, w, cx));
+        });
+    }
+
+    pub(super) fn choose_app(&mut self, index: usize, w: &mut Window, cx: &mut Cx) {
+        if self.exporting || w.has_marked_text(cx) || self.paper.read(cx).composing() {
+            return;
+        }
+        let app = self.apps[index].key.clone();
+        let server = self.servers.current;
+        self.with_workspace(w, cx, move |s, w, cx| {
+            let last = s
+                .desks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| {
+                    d.read(cx)
+                        .tabs
+                        .last(&app)
+                        .map(|(time, key)| (*time, i, key.clone()))
+                })
+                .max_by_key(|(time, _, _)| *time);
+            let (_, id, key) = last.unwrap_or_else(|| (Instant::now(), server, String::new()));
+            s.visit_as(id, app, key, w, cx)
         });
     }
 
@@ -167,10 +220,11 @@ impl Desk {
         if w.has_marked_text(cx) || self.paper.read(cx).composing() {
             return;
         }
+        let app = self.tab_app().to_owned();
         self.with_workspace(w, cx, move |s, w, cx| {
             let blocked = s.desks[server].update(cx, |d, cx| {
-                d.close_tab(&key, w, cx);
-                d.file == key && d.tabs.close_after_save.is_none()
+                d.close_in(&app, &key, w, cx);
+                d.file == key && d.tab_app() == app && d.tabs.close_after_save.is_none()
             });
             if blocked {
                 s.activate(server, w, cx);
@@ -179,27 +233,34 @@ impl Desk {
         });
     }
 
-    pub(super) fn tab_closed(&self, key: String, current: bool, w: &Window, cx: &mut Cx) {
+    pub(super) fn tab_closed(
+        &self,
+        app: String,
+        key: String,
+        current: bool,
+        w: &Window,
+        cx: &mut Cx,
+    ) {
         let id = self.servers.current;
         self.with_workspace(w, cx, move |s, w, cx| {
-            s.closed.retain(|(i, file)| *i != id || *file != key);
-            let global = is_dialogue(&key);
-            s.closed.push((id, key));
-            if current && id == s.active && s.desks[id].read(cx).edge_tab(global, true).is_none() {
+            s.closed
+                .retain(|(i, a, file)| *i != id || *file != key || *a != app);
+            s.closed.push((id, app.clone(), key));
+            if current && id == s.active && s.desks[id].read(cx).edge_tab(&app, true).is_none() {
                 // Match the local close policy across server boundaries.
                 let next = s
                     .desks
                     .iter()
                     .enumerate()
                     .skip(id + 1)
-                    .find_map(|(i, d)| d.read(cx).edge_tab(global, true).map(|f| (i, f.clone())))
+                    .find_map(|(i, d)| d.read(cx).edge_tab(&app, true).map(|f| (i, f.clone())))
                     .or_else(|| {
                         s.desks[..id].iter().enumerate().rev().find_map(|(i, d)| {
-                            d.read(cx).edge_tab(global, false).map(|f| (i, f.clone()))
+                            d.read(cx).edge_tab(&app, false).map(|f| (i, f.clone()))
                         })
                     });
                 if let Some((i, file)) = next {
-                    s.visit(i, file, w, cx);
+                    s.visit_as(i, app, file, w, cx);
                 }
             }
             cx.notify();
@@ -210,13 +271,16 @@ impl Desk {
         if self.exporting {
             return;
         }
-        self.with_workspace(w, cx, |s, w, cx| {
-            while let Some((i, key)) = s.closed.last().cloned() {
-                if s.desks[i].read(cx).tabs.closed.contains(&key) {
-                    s.visit(i, key, w, cx);
-                    break;
-                }
-                s.closed.pop();
+        let app = self.tab_app().to_owned();
+        self.with_workspace(w, cx, move |s, w, cx| {
+            if let Some((i, _, key)) = s
+                .closed
+                .iter()
+                .rev()
+                .find(|(i, a, key)| *a == app && s.desks[*i].read(cx).tabs.closed(a, key))
+                .cloned()
+            {
+                s.visit_as(i, app, key, w, cx);
             }
         });
     }

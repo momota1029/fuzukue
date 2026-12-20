@@ -261,7 +261,6 @@ struct Desk {
     more_panels: bool,
     layout: view::Layout,
     comments: view::Comments,
-    files: Vec<String>,
     threads: Vec<Thread>,
     last_thread: String,
     rename: Option<(String, Input)>,
@@ -270,6 +269,9 @@ struct Desk {
     base: String,
     inputs: Files,
     chat: Vec<Turn>,
+    // None indicates a server without per-app transcripts.
+    previous: Option<bool>,
+    archive: Option<(Vec<Turn>, Vec<fuzukue_v3::InboxItem>)>,
     tree: view::Tree,
     uploads: uploads::Shelf,
     demo: bool,
@@ -303,7 +305,6 @@ struct Desk {
     models: Option<Entity<models::Panel>>,
     materials: Entity<materials::Materials>,
     attachments: HashMap<(String, usize), Entity<materials::Materials>>,
-    last_file: String,
     last_app: usize,
     inbox: String,
     insert_open: bool,
@@ -458,7 +459,6 @@ impl Desk {
             active,
             apps_open: false,
             more_panels: false,
-            files: vec![],
             threads: vec![],
             last_thread: DIALOGUE.to_owned(),
             rename: None,
@@ -471,6 +471,8 @@ impl Desk {
             recall: None,
             inputs: Default::default(),
             chat: vec![],
+            previous: None,
+            archive: None,
             tree: Default::default(),
             uploads: Default::default(),
             demo: true,
@@ -495,7 +497,6 @@ impl Desk {
             models: None,
             materials,
             attachments: Default::default(),
-            last_file: String::new(),
             last_app: active,
             inbox: "todo".into(),
             insert_open: false,
@@ -548,7 +549,8 @@ impl Desk {
                     let current = match count {
                         Ok((home, n)) => {
                             if s.recall.as_ref().is_none_or(|(dir, _)| dir != &home) {
-                                s.comments.bind(&s.config.profile, &home, &s.file, false);
+                                s.comments
+                                    .bind(&s.config.profile, &home, &s.room_key(), false);
                                 s.recall = Some((
                                     home.clone(),
                                     cx.new(|cx| recall::Recall::new(home, w, cx)),
@@ -616,6 +618,18 @@ impl Desk {
     fn dirty(&self, cx: &Cx) -> bool {
         !self.known.source.is_empty() && self.source.read(cx).text() != self.base.as_str()
     }
+    fn room_key(&self) -> String {
+        self.key_for(&self.file, self.active)
+    }
+
+    fn key_for(&self, file: &str, app: usize) -> String {
+        if is_dialogue(file) {
+            file.into()
+        } else {
+            format!("{}:{file}", self.apps[app].key)
+        }
+    }
+
     fn switch(&mut self, file: String, app: usize, w: &mut Window, cx: &mut Cx) {
         if self.comments.pending(cx) {
             self.inbox = "@comments".into();
@@ -638,6 +652,7 @@ impl Desk {
         }
         if self.file == file && self.active == app {
             self.chatting = false;
+            self.leave_archive();
             self.tabs.show_history = false;
             self.apps_open = false;
             self.more_panels = false;
@@ -650,13 +665,15 @@ impl Desk {
             cx.notify();
             return;
         }
+        let changed_app = self.active != app;
         self.drafts
-            .insert(self.file.clone(), self.prompt.read(cx).text().to_string());
-        self.prompt.update(cx, |e, cx| {
-            e.set_value(self.drafts.get(&file).cloned().unwrap_or_default(), w, cx)
-        });
-        if !is_dialogue(&self.file) && !self.file.is_empty() {
-            self.last_file = self.file.clone();
+            .insert(self.room_key(), self.prompt.read(cx).text().to_string());
+        let prompt = self
+            .drafts
+            .remove(&self.key_for(&file, app))
+            .unwrap_or_default();
+        self.prompt.update(cx, |e, cx| e.set_value(prompt, w, cx));
+        if !is_dialogue(&self.file) {
             self.last_app = self.active;
         }
         self.settings = false;
@@ -685,10 +702,20 @@ impl Desk {
         if is_dialogue(&file) {
             self.last_thread = file.clone();
         }
-        self.tabs.activate(&file, &mut self.files);
+        self.tabs.activate(
+            if is_dialogue(&file) {
+                ""
+            } else {
+                &self.apps[app].key
+            },
+            &file,
+        );
+        self.archive = None;
+        self.previous = None;
         self.comments = view::Comments::default();
         if let Some((home, _)) = &self.recall {
-            self.comments.bind(&self.config.profile, home, &file, false);
+            self.comments
+                .bind(&self.config.profile, home, &self.key_for(&file, app), false);
         }
         self.file = file;
         self.status.clear();
@@ -703,7 +730,8 @@ impl Desk {
         self.chat.clear();
         self.uploads.switch();
         self.inputs.clear();
-        if self.inbox == "@tree"
+        if !changed_app
+            && self.inbox == "@tree"
             && !is_dialogue(&self.file)
             && !is_draft(&self.file)
             && !self.file.is_empty()
@@ -745,13 +773,11 @@ impl Desk {
             && !is_dialogue(&self.file)
     }
     fn select_app(&mut self, app: usize, w: &mut Window, cx: &mut Cx) {
-        let file = if !is_dialogue(&self.file) {
-            self.file.clone()
-        } else if self.files.contains(&self.last_file) {
-            self.last_file.clone()
-        } else {
-            self.files.first().cloned().unwrap_or_default()
-        };
+        let file = self
+            .tabs
+            .last(&self.apps[app].key)
+            .map(|(_, file)| file.clone())
+            .unwrap_or_default();
         self.switch(file, app, w, cx);
     }
     fn schedule(&mut self, op: sync::Operation, cx: &mut Cx) {
@@ -767,6 +793,11 @@ impl Desk {
         } else {
             self.status = tr!("v3-busy").into();
             cx.notify()
+        }
+    }
+    fn leave_archive(&mut self) {
+        if self.archive.take().is_some() {
+            self.uploads.close_preview();
         }
     }
     fn show_proposal(&mut self, id: String, _: &mut Window, cx: &mut Cx) {
@@ -835,6 +866,14 @@ impl Desk {
         self.submission = Some(form)
     }
     fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.archive.is_some() {
+            return;
+        }
+        if !is_dialogue(&self.file) && self.previous.is_none() && !self.known.source.is_empty() {
+            self.status = tr!("v3-chat-upgrade").into();
+            cx.notify();
+            return;
+        }
         let message = self.prompt.read(cx).text().to_string();
         if !self.online
             || self.known.source.is_empty()
@@ -844,19 +883,19 @@ impl Desk {
             cx.notify();
             return;
         }
-        if self.uploads.loading(&self.file) {
+        if self.uploads.loading(&self.room_key()) {
             self.status = tr!("v3-loading-attachments").into();
             cx.notify();
             return;
         }
-        if !self.uploads.supported && !self.uploads.pending(&self.file).is_empty() {
+        if !self.uploads.supported && !self.uploads.pending(&self.room_key()).is_empty() {
             self.status = tr!("v3-attachment-upgrade").into();
             cx.notify();
             return;
         }
         let attachments = self
             .uploads
-            .pending(&self.file)
+            .pending(&self.room_key())
             .iter()
             .map(|p| p.upload.clone())
             .collect::<Vec<_>>();

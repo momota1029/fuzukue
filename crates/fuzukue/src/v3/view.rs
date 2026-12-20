@@ -351,7 +351,7 @@ impl Desk {
                     app.name.chars().take(15).collect::<String>(),
                     self.active == i,
                     cx,
-                    move |s, w, cx| s.select_app(i, w, cx),
+                    move |s, w, cx| s.choose_app(i, w, cx),
                 ));
             }
             menu = menu.child(btn(
@@ -398,7 +398,7 @@ impl Desk {
                 icon,
                 !is_dialogue(&self.file) && self.active == i,
                 cx,
-                move |s, w, cx| s.select_app(i, w, cx),
+                move |s, w, cx| s.choose_app(i, w, cx),
             ));
         }
         pane.when(self.apps[self.active].origin.is_some(), |d| {
@@ -1396,6 +1396,7 @@ impl Desk {
             return;
         }
         w.blur(cx);
+        self.leave_archive();
         self.chatting = false;
         cx.notify()
     }
@@ -1566,16 +1567,43 @@ impl Desk {
             .child(label(saving))
             .child(div().flex_1())
             .when(dialogue, |d| {
-                d.child(label(if self.demo { tr!("v3-demo") } else { "Codex" }))
-                    .when(!is_dialogue(&self.file), |d| {
+                d.when(
+                    !is_dialogue(&self.file) && self.previous != Some(false),
+                    |d| {
+                        let reading = self.archive.is_some();
                         d.child(btn(
-                            "exit-chat",
-                            tr!("v3-back-manuscript"),
-                            true,
+                            "previous",
+                            if reading {
+                                tr!("v3-current-chat")
+                            } else {
+                                tr!("v3-previous-chat")
+                            },
+                            reading,
                             cx,
-                            |s, w, cx| s.close_chat(w, cx),
+                            move |s, w, cx| {
+                                if w.has_marked_text(cx) {
+                                    return;
+                                }
+                                if reading {
+                                    s.leave_archive();
+                                    cx.notify()
+                                } else {
+                                    s.schedule(sync::Operation::Previous, cx);
+                                }
+                            },
                         ))
-                    })
+                    },
+                )
+                .child(label(if self.demo { tr!("v3-demo") } else { "Codex" }))
+                .when(!is_dialogue(&self.file), |d| {
+                    d.child(btn(
+                        "exit-chat",
+                        tr!("v3-back-manuscript"),
+                        true,
+                        cx,
+                        |s, w, cx| s.close_chat(w, cx),
+                    ))
+                })
             })
             .when(!dialogue && !self.file.is_empty() && !self.special(), |d| {
                 d.when(
@@ -1660,8 +1688,8 @@ impl Desk {
         let mut d = v_flex().id("composer").w_full().flex_none().bg(rgb(PAPER));
         if self.dialogue() {
             let count = self.materials.read(cx).count();
-            let files = self.uploads.pending(&self.file);
-            let loading = self.uploads.loading(&self.file);
+            let files = self.uploads.pending(&self.room_key());
+            let loading = self.uploads.loading(&self.room_key());
             let busy = self.chat.last().is_some_and(|t| t.phase.active())
                 || self.pending.is_some()
                 || self.sending;
@@ -2076,12 +2104,21 @@ impl Render for Desk {
             }
             panel.into_any_element()
         } else if self.dialogue() && !self.special() {
+            let (key, history) = if let Some((turns, _)) = &self.archive {
+                (format!("previous:{}", self.file), turns)
+            } else {
+                (self.room_key(), &self.chat)
+            };
             conversation::conversation(
-                &self.file,
-                &self.chat,
+                &key,
+                history,
                 self.demo,
                 &self.apps[self.active].key,
-                Self::show_proposal,
+                if self.archive.is_none() {
+                    Some(Self::show_proposal)
+                } else {
+                    None
+                },
                 cx,
             )
         } else {
@@ -2131,14 +2168,21 @@ impl Render for Desk {
                     .overflow_hidden()
                     .child(content),
             )
-            .when(!self.special() && !self.file.is_empty(), |d| {
-                d.when(self.dialogue(), |d| {
-                    d.on_drop(cx.listener(|s, paths: &gpui_kit::ExternalPaths, _, cx| {
-                        s.drop_files(paths.paths(), cx)
-                    }))
-                })
-                .child(self.composer(cx))
-            });
+            .when(
+                self.archive.is_some() && self.dialogue() && !self.special(),
+                |d| d.child(label(tr!("v3-archive-hint")).p_3()),
+            )
+            .when(
+                self.archive.is_none() && !self.special() && !self.file.is_empty(),
+                |d| {
+                    d.when(self.dialogue(), |d| {
+                        d.on_drop(cx.listener(|s, paths: &gpui_kit::ExternalPaths, _, cx| {
+                            s.drop_files(paths.paths(), cx)
+                        }))
+                    })
+                    .child(self.composer(cx))
+                },
+            );
         let (left, right) = self.layout.widths(w);
         v_flex()
             .id("v3-desk")

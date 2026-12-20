@@ -203,7 +203,10 @@ impl Desk {
         self.queue_uploads(paths.iter().cloned().map(Source::Local).collect(), cx);
     }
     fn queue_uploads(&mut self, sources: Vec<Source>, cx: &mut Cx) {
-        let file = self.file.clone();
+        if self.archive.is_some() {
+            return;
+        }
+        let file = self.room_key();
         let staged = self.uploads.pending(&file);
         if sources.len() + staged.len() > UPLOAD_COUNT {
             self.status = tr!("v3-file-limit").into();
@@ -240,7 +243,7 @@ impl Desk {
                                 list.push(p)
                             }
                         }
-                        if s.file == file && s.status == tr!("v3-loading-attachments") {
+                        if s.room_key() == file && s.status == tr!("v3-loading-attachments") {
                             s.status.clear()
                         }
                     }
@@ -255,6 +258,11 @@ impl Desk {
     pub(super) fn preview_attachment(&mut self, item: InboxItem, cx: &mut Cx) {
         self.inbox = "@files".into();
         let request = Request::ReadInbox {
+            app_id: if self.archive.is_some() {
+                String::new()
+            } else {
+                self.tab_app().to_owned()
+            },
             file: self.file.clone(),
             name: item.name.clone(),
         };

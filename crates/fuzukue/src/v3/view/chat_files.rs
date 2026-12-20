@@ -13,7 +13,7 @@ impl Desk {
             .h(px(56.))
             .overflow_x_scroll()
             .gap_2();
-        for (index, p) in self.uploads.pending(&self.file).iter().enumerate() {
+        for (index, p) in self.uploads.pending(&self.room_key()).iter().enumerate() {
             row = row.child(
                 h_flex()
                     .flex_none()
@@ -38,7 +38,7 @@ impl Desk {
                             .accessibility_label(tr!("v3-remove-file"))
                             .tooltip(tr!("v3-remove-file"))
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.uploads.remove(&s.file, index);
+                                s.uploads.remove(&s.room_key(), index);
                                 cx.notify();
                             })),
                     ),
@@ -100,7 +100,13 @@ impl Desk {
         if self.uploads.preview.is_some() {
             return self.preview_panel(cx);
         }
-        if !self.file.is_empty() && !is_dialogue(&self.file) {
+        let items = if let Some((_, items)) = &self.archive {
+            body = body.child(label(tr!("v3-previous-chat")));
+            items
+        } else {
+            &self.uploads.items
+        };
+        if self.archive.is_none() && !self.file.is_empty() && !is_dialogue(&self.file) {
             body = body.child(btn(
                 "save-folder-copy",
                 tr!("v3-folder-copy"),
@@ -109,11 +115,13 @@ impl Desk {
                 |s, w, cx| s.copy_folder(w, cx),
             ));
         }
-        if self.uploads.items.is_empty() {
+        if items.is_empty() {
             body = body.child(div().whitespace_normal().child(tr!("v3-files-empty")));
         }
-        body = body.child(label(tr!("v3-keep-files")).whitespace_normal());
-        for (index, item) in self.uploads.items.iter().enumerate().rev() {
+        if self.archive.is_none() {
+            body = body.child(label(tr!("v3-keep-files")).whitespace_normal());
+        }
+        for (index, item) in items.iter().enumerate().rev() {
             let selected = item.clone();
             body = body.child(
                 v_flex()

@@ -55,7 +55,7 @@ pub fn conversation<T: 'static>(
     turns: &[Turn],
     demo: bool,
     app: &str,
-    proposal: fn(&mut T, String, &mut Window, &mut Context<T>),
+    proposal: Option<fn(&mut T, String, &mut Window, &mut Context<T>)>,
     cx: &mut Context<T>,
 ) -> AnyElement {
     let mut history = v_flex()
@@ -142,7 +142,7 @@ pub fn conversation<T: 'static>(
                     .child(div().whitespace_normal().child(note.text.clone())),
             );
         }
-        if turn.phase == Phase::Proposed {
+        if let Some(proposal) = proposal.filter(|_| turn.phase == Phase::Proposed) {
             let id = turn.id.clone();
             let style = ButtonCustomVariant::new(cx)
                 .color(rgb(GREEN).into())
