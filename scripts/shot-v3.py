@@ -75,6 +75,43 @@ def wait(fn, why):
         time.sleep(0.15)
 
 
+def exercise_tex_batch(root):
+    sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["TEX_MATH"]
+    originals = {"main.tex": sample, "sub/main.tex": sample.replace("A lemma", "Another lemma")}
+    (root / "sub").mkdir()
+    for path, text in originals.items():
+        (root / path).write_bytes(text.encode())
+    click(647, 63)  # TeX import for the selected folder
+    time.sleep(0.7)
+    shot("tex-list")
+    click(924, 145)  # select both
+    click(966, 843)  # prepare
+    time.sleep(1.5)
+    shot("tex-drafts")
+    click(1005, 195)
+    time.sleep(0.75)
+    shot("tex-review")
+    assert not list(root.glob("yumark-*"))
+    click(256, 114)  # back to the list
+    time.sleep(0.8)
+    click(977, 839)  # save both
+    wait(lambda: len(list(root.glob("yumark-*/main.yu.map.json"))) == 2, "two migration pairs")
+    shot("tex-saved")
+    seen = set()
+    for path in root.glob("yumark-*/main.yu.map.json"):
+        mapping = json.loads(path.read_bytes())
+        source = mapping["origin"]["path"]
+        seen.add(source)
+        assert (root / source).read_bytes() == originals[source].encode()
+        assert mapping["draft"]["review"] == "pending"
+        assert mapping["draft"]["path"] == f"{path.parent.name}/main.yu"
+        draft = path.with_name("main.yu").read_text()
+        assert mapping["draft"]["source"] == draft
+        assert ("Another lemma" if source.startswith("sub/") else "A lemma") in draft
+    assert seen == set(originals)
+    print("v3 UI: reviewed and saved two independent drafts with the same input filename")
+
+
 def exercise_project(api, directory):
     time.sleep(6)
     click(96, 842)
@@ -96,6 +133,10 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
+    if os.environ.get("V3_SHOT_TEX") == "batch":
+        exercise_tex_batch(directory / "papers/study")
+        assert not api("sync", "snapshot", file=":dialogue")["chat"]
+        return
     time.sleep(0.6)
     click(1133, 114)
     time.sleep(0.7)

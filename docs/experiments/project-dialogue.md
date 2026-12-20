@@ -161,6 +161,8 @@ TeX の一対の保存は対応版の `FUZUKUE_YUMARK_CANVAS` を設定し、`sc
 `V3_SHOT_PROJECT=1 V3_SHOT_TEX=1 bash scripts/shot.sh --fuzukue-v3` で確認する。
 数式対応版で `V3_SHOT_TEX=math` に切り替えると、生成した定義と未対応のコマンドを含む
 `tex-math-review.png` を撮り、保存された原稿と対応表で各バイト範囲を照合する。
+フォルダ全体の一括移行は `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3`
+で同名の二つの原稿を選び、[比較画面と保存結果](../headless.md)を確認する。
 検査は `scripts/test-v3-project.py`、`V3_SHOT_PROJECT=1`、`V3_SHOT_WORKSPACES=1` で実行できる。
 一時フォルダの架空の資料と検査用 CLI で実際の MCP 通信、未選択キーの拒否、原本の保持、
 別端末の競合、再起動、画面での承認を確認する。外部のモデルや研究原稿は使わない。
