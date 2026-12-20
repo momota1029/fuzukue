@@ -5,11 +5,10 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, OnceCell, Semaphore},
     task::JoinSet,
-    time::timeout,
 };
 
 mod bridge;
-pub use bridge::{project_component, Bridge, Project};
+pub use bridge::{project_component, Bridge, Desktop, Project};
 mod codex;
 mod demo;
 mod models;
@@ -30,7 +29,6 @@ pub struct References {
 }
 
 const WORKERS: usize = 4;
-const TURN_LIMIT: Duration = Duration::from_secs(180);
 const MAX_INPUT: usize = 384 * 1024;
 
 /// Clones share the process budget across concurrent conversations.
@@ -46,7 +44,7 @@ pub struct Config {
     executable: Option<PathBuf>,
     supports_no_subagents: Arc<OnceCell<bool>>,
     slots: Arc<Semaphore>,
-    process_limit: Duration,
+    selector_limit: Duration,
 }
 
 impl Config {
@@ -109,7 +107,7 @@ impl Config {
             executable: None,
             supports_no_subagents: Arc::default(),
             slots: Arc::new(Semaphore::new(WORKERS)),
-            process_limit: Duration::from_secs(75),
+            selector_limit: Duration::from_secs(15),
         }
     }
 
@@ -196,9 +194,7 @@ pub async fn run(config: Config, input: Input, tx: mpsc::Sender<Event>) -> Resul
         actions: actions.clone(),
         ..config
     };
-    let mut output = timeout(TURN_LIMIT, execute(config, Arc::new(input), tx))
-        .await
-        .context("Chat turn exceeded its time limit")??;
+    let mut output = execute(config, Arc::new(input), tx).await?;
     output.suggestions = std::mem::take(&mut *actions.lock().unwrap());
     Ok(output)
 }

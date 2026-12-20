@@ -402,6 +402,13 @@ impl Folders {
         }
         Ok(())
     }
+    pub fn readable_workspaces(&self) -> Vec<String> {
+        self.registered
+            .keys()
+            .filter(|n| self.project(n).is_ok())
+            .cloned()
+            .collect()
+    }
     pub fn workspaces(&self) -> Vec<String> {
         self.registered.keys().cloned().collect()
     }

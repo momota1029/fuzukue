@@ -26,11 +26,13 @@ fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
 }
 
 pub enum Operation {
+    Stop(String),
     BindProject {
         previous: String,
         project: String,
     },
     Ask {
+        desktop: Option<roots::Chat>,
         open_apps: std::collections::BTreeMap<String, String>,
         notebook: String,
         tabs: Vec<fuzukue_v3::TabTools>,
@@ -68,12 +70,18 @@ impl Operation {
     fn request(&self, file: &str, app_id: &str, k: &Known, journal: bool) -> Request {
         let file = file.to_string();
         match self {
+            Self::Stop(id) => Request::CancelTurn {
+                file,
+                app_id: app_id.into(),
+                id: id.clone(),
+            },
             Self::BindProject { previous, project } => Request::BindProject {
                 file,
                 previous: previous.clone(),
                 project: project.clone(),
             },
             Self::Ask {
+                desktop: _,
                 open_apps,
                 notebook,
                 tabs,
@@ -85,6 +93,7 @@ impl Operation {
                 selected,
                 attachments,
             } => Request::Ask {
+                desktop: None,
                 open_apps: open_apps.clone(),
                 notebook: notebook.clone(),
                 project: project.clone(),
@@ -160,6 +169,7 @@ impl Operation {
 enum Response {
     List(
         bool,
+        Option<Vec<String>>,
         Vec<String>,
         std::collections::BTreeMap<String, String>,
         Vec<String>,
@@ -180,12 +190,22 @@ fn exchange(
     journal: bool,
 ) -> Result<Response> {
     if let Some(op) = op {
-        let reply = remote.call(op.request(file, app, &known, journal))?;
+        let request = op.request(file, app, &known, journal);
+        let reply = if let Operation::Ask {
+            desktop: Some(chat),
+            ..
+        } = &op
+        {
+            chat.ask(request)?
+        } else {
+            remote.call(request)?
+        };
         return Ok(Response::Operation(op, reply));
     }
     if list {
         if let Reply::Files {
             thread_settings,
+            desktop_projects,
             workspaces,
             journal,
             files: _,
@@ -197,6 +217,7 @@ fn exchange(
         {
             return Ok(Response::List(
                 thread_settings,
+                desktop_projects,
                 workspaces,
                 draft_apps,
                 drafts,
@@ -411,6 +432,7 @@ impl Desk {
                         match result {
                             Response::List(
                                 thread_settings,
+                                desktop_projects,
                                 workspaces,
                                 draft_apps,
                                 drafts,
@@ -423,6 +445,8 @@ impl Desk {
                                 this.demo = demo;
                                 this.journal = journal;
                                 this.tabs.thread_settings = thread_settings;
+                                this.tabs.desktop_projects = desktop_projects
+                                    .filter(|_| roots::key(&this.config.endpoint).is_some());
                                 this.tabs.workspaces = workspaces;
                                 if thread_settings
                                     && !matches!(this.pending, Some(Operation::Archive(..)))
@@ -557,6 +581,9 @@ impl Desk {
                                         {
                                             this.prompt.update(cx, |e, cx| e.set_value("", w, cx));
                                         }
+                                    }
+                                    (Operation::Stop(_), Reply::Accepted) => {
+                                        this.status.clear();
                                     }
                                     (Operation::Proposal(id), Reply::Proposal { source }) => {
                                         let Some(turn) = this.chat.iter().find(|t| t.id == id)

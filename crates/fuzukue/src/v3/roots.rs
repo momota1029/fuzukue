@@ -405,3 +405,92 @@ impl Render for Manager {
             )
     }
 }
+
+/// Only endpoints started together by this desktop can participate. The
+/// conversation server never learns how to connect to, or manage, a peer.
+pub(super) struct Chat {
+    host: Endpoint,
+    peers: HashMap<String, (Endpoint, String)>,
+}
+
+impl Desk {
+    pub(super) fn desktop_chat(&self, cx: &Cx) -> Option<Chat> {
+        if !is_dialogue(&self.file) {
+            return None;
+        }
+        self.tabs.desktop_projects.as_ref()?;
+        let mut peers = HashMap::new();
+        if let Some(workspace) = self.workspace.upgrade() {
+            for (id, desk) in workspace.read(cx).desks.iter().enumerate() {
+                if id == self.servers.current {
+                    continue;
+                }
+                let (name, server) = &self.servers.items[id];
+                if name.contains(':') || key(server).is_none() {
+                    continue;
+                }
+                if let Some(roots) = &desk.read(cx).tabs.desktop_projects {
+                    for alias in roots {
+                        peers.insert(format!("{name}:{alias}"), (server.clone(), alias.clone()));
+                    }
+                }
+            }
+        }
+        Some(Chat {
+            host: self.config.endpoint.clone(),
+            peers,
+        })
+    }
+}
+
+impl Chat {
+    pub(super) fn has_peers(&self) -> bool {
+        !self.peers.is_empty()
+    }
+    pub(super) fn ask(&self, mut request: Request) -> Result<Reply> {
+        use fuzukue_v3::{wire, DesktopChat, WorkspaceQuery};
+        let Request::Ask { desktop, .. } = &mut request else {
+            bail!("Expected a dialogue")
+        };
+        *desktop = Some(DesktopChat {
+            key: key(&self.host).context("Desktop unavailable")?.clone(),
+            peers: self.peers.keys().cloned().collect(),
+        });
+        // Reserve a separate connection for this turn. No workspace reads
+        // block UI synchronization, even behind WSL NAT.
+        let mut pipe = self.host.connect()?;
+        wire::write(&mut pipe, &request)?;
+        let reply: Reply = wire::read(&mut pipe)?;
+        if let Reply::Error { message } = reply {
+            bail!("{message}")
+        }
+        if !self.peers.is_empty() && matches!(reply, Reply::Accepted) {
+            let peers = self.peers.clone();
+            std::thread::spawn(move || {
+                while let Ok(call) = wire::read::<Option<WorkspaceQuery>>(&mut pipe) {
+                    let response = if let Some(mut query) = call {
+                        let result = peers.get(&query.workspace).and_then(|(server, alias)| {
+                            query.workspace = alias.clone();
+                            server
+                                .connection()
+                                .call(Request::WorkspaceQuery {
+                                    key: key(server)?.clone(),
+                                    query,
+                                })
+                                .ok()
+                        });
+                        result.unwrap_or_else(|| Reply::Error {
+                            message: "Workspace unavailable".into(),
+                        })
+                    } else {
+                        Reply::Accepted
+                    };
+                    if wire::write(&mut pipe, &response).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Ok(reply)
+    }
+}

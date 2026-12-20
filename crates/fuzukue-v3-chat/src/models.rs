@@ -2,7 +2,7 @@
 use super::{codex, Config, Input};
 use anyhow::{ensure, Result};
 use serde::Deserialize;
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Models {
@@ -75,9 +75,9 @@ pub(super) async fn select(config: &Config, path: &Path, input: &Input) -> (Stri
                 .map(|(when, _, _)| when.as_str())
                 .collect(),
         };
-        // Do not spend the entire turn's budget on this optional step.
+        // Fall back to the default model if this optional selection stalls.
         let selection = tokio::time::timeout(
-            Duration::from_secs(15),
+            config.selector_limit,
             codex::invoke::<Choice>(config, path, input, stage),
         )
         .await;

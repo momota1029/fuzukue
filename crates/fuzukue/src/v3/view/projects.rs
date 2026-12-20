@@ -298,6 +298,34 @@ impl Desk {
         })
         .detach()
     }
+    fn project_target(&self, name: &str, cx: &Cx) -> Option<(usize, String)> {
+        if name.is_empty() {
+            return None;
+        }
+        if name == self.project()
+            || self
+                .tabs
+                .desktop_projects
+                .as_ref()
+                .is_some_and(|roots| roots.iter().any(|r| r == name))
+        {
+            return Some((self.servers.current, name.to_owned()));
+        }
+        let (peer, alias) = name.split_once(':')?;
+        self.tabs.desktop_projects.as_ref()?;
+        let id = self.servers.items.iter().position(|(n, _)| n == peer)?;
+        if id == self.servers.current {
+            return None;
+        }
+        let host = self.workspace.upgrade()?;
+        let desk = host.read(cx).desks.get(id)?.read(cx);
+        desk.tabs
+            .desktop_projects
+            .as_ref()?
+            .iter()
+            .any(|r| r == alias)
+            .then(|| (id, alias.into()))
+    }
     pub(crate) fn project(&self) -> &str {
         self.threads
             .iter()
@@ -479,9 +507,12 @@ impl Desk {
                 app,
                 title,
             } => {
-                if project.is_empty()
-                    || self.project() != project
-                    || !self.apps.iter().any(|a| a.key == app && a.name == title)
+                let Some((server, root)) = self.project_target(&project, cx) else {
+                    self.status = tr!("v3-tab-expired").into();
+                    cx.notify();
+                    return;
+                };
+                if !self.apps.iter().any(|a| a.key == app && a.name == title)
                     || !path.ends_with(".yu")
                     || !path
                         .split('/')
@@ -491,9 +522,9 @@ impl Desk {
                     cx.notify();
                     return;
                 }
-                let endpoint = self.config.endpoint.clone();
+                let endpoint = self.servers.items[server].1.clone();
                 let thread = self.file.clone();
-                let document = format!("{project}/{path}");
+                let document = format!("{root}/{path}");
                 let key = fuzukue_v3::document_key(&document).to_owned();
                 self.exporting = true;
                 cx.spawn_in(w, async move |desk, cx| {
@@ -509,8 +540,11 @@ impl Desk {
                             check,
                             Ok(Reply::Destination { current: Some(digest) }) if digest == revision
                         );
-                        if s.file == thread && s.project() == project && unchanged {
-                            s.open_as(s.servers.current, app, key, w, cx);
+                        if s.file == thread
+                            && s.project_target(&project, cx) == Some((server, root))
+                            && unchanged
+                        {
+                            s.open_as(server, app, key, w, cx);
                         } else {
                             s.status = tr!("v3-tab-expired").into();
                         }
@@ -524,23 +558,33 @@ impl Desk {
                 name,
                 source,
             } => {
-                if project != self.project() || project.is_empty() {
+                let Some((server, root)) = self.project_target(&project, cx) else {
                     self.status = tr!("v3-tab-expired").into();
                     cx.notify();
                     return;
-                }
-                self.task = Some(TaskReview {
-                    title: format!(
-                        "{}  /  {project}/{name}",
-                        self.servers.name(self.servers.current)
-                    ),
-                    body: input(w, cx, &source),
-                    request: Request::SaveProject {
+                };
+                let request = if project == self.project() {
+                    Request::SaveProject {
                         file: self.file.clone(),
                         project,
-                        name,
-                        source,
-                    },
+                        name: name.clone(),
+                        source: source.clone(),
+                    }
+                } else {
+                    let Some(key) = roots::key(&self.servers.items[server].1) else {
+                        return;
+                    };
+                    Request::SaveWorkspace {
+                        key: key.clone(),
+                        workspace: root.clone(),
+                        name: name.clone(),
+                        source: source.clone(),
+                    }
+                };
+                self.task = Some(TaskReview {
+                    title: format!("{}  /  {root}/{name}", self.servers.name(server)),
+                    body: input(w, cx, &source),
+                    request,
                     ticket: None,
                 });
                 cx.notify()
@@ -594,7 +638,22 @@ impl Desk {
                     return;
                 }
             },
-            None => self.config.endpoint.clone(),
+            None => match &task.request {
+                Request::SaveWorkspace { key, .. } => {
+                    let Some((_, endpoint)) = self
+                        .servers
+                        .items
+                        .iter()
+                        .find(|(_, s)| roots::key(s) == Some(key))
+                    else {
+                        self.status = tr!("v3-tab-expired").into();
+                        cx.notify();
+                        return;
+                    };
+                    endpoint.clone()
+                }
+                _ => self.config.endpoint.clone(),
+            },
         };
         self.exporting = true;
         cx.spawn(async move |desk, cx| {

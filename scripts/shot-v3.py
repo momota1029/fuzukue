@@ -76,7 +76,7 @@ def wait(fn, why):
 
 
 def exercise_project(api, directory):
-    time.sleep(3)
+    time.sleep(6)
     click(96, 842)
     time.sleep(0.9)
     open_manuscript(PAPER)
@@ -1601,9 +1601,10 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get("V3_SHOT_CHAT") == "1":
         exercise_chat(d)
         sys.exit(0)
+    desktop_chat = os.environ.get("V3_SHOT_WORKSPACES")
     keys = (
         {}
-        if os.environ.get("V3_SHOT_ROOTS") or os.environ.get("V3_SHOT_HOME")
+        if desktop_chat or os.environ.get("V3_SHOT_ROOTS") or os.environ.get("V3_SHOT_HOME")
         else None
     )
     login = os.environ.get("V3_SHOT_LOGIN")
@@ -1656,8 +1657,9 @@ with tempfile.TemporaryDirectory() as tmp:
             os.environ["V3SERVER"], other, d / "other-home", desktop=keys
         )
     project = os.environ.get("V3_SHOT_PROJECT")
-    if project:
-        keys = {}
+    if project or desktop_chat:
+        if keys is None:
+            keys = {}
         fake = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["fixture"](
             d, root
         )
@@ -1677,6 +1679,19 @@ with tempfile.TemporaryDirectory() as tmp:
         primary as addr,
         helpers["client"](addr) as api,
     ):
+        if desktop_chat:
+            register = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["register"]
+            local = d / "local-lab"
+            local.mkdir()
+            (local / "README.md").write_text("LOCAL-ONLY")
+            (d / "lab/paper.tex").write_text("WORKSPACE-PRIVATE")
+            for path in ["spec/yumark.md", "examples/README.md", "examples/yumark_article/main.yu"]:
+                target = d / "yulang" / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((yu / path).read_bytes())
+            register(addr, keys, "lab", local)
+            register(second, keys, "lab", d / "lab")
+            register(second, keys, "yulang", d / "yulang")
         # Do not show the user's home folder or personal files in screenshots.
         home = d / "client"
         docs = home / "Documents"
@@ -1720,7 +1735,38 @@ with tempfile.TemporaryDirectory() as tmp:
             },
         )
         try:
-            if os.environ.get("V3_SHOT_HOME"):
+            if desktop_chat:
+                time.sleep(6)
+                click(26, 842)
+                time.sleep(1.7)
+                shot("workspaces")
+                click(455, 825)
+                paste("desktop")
+                key("Control_L", "Return", delay=2)
+                time.sleep(1)
+                shot("workspace-answer")
+                turn = api("sync", "snapshot", file=":dialogue")["chat"][-1]
+                assert turn["phase"] == "done" and len(turn["suggestions"]) == 2, turn
+                assert all(s["project"] == "WSL:yulang" for s in turn["suggestions"])
+                click(455, 825)
+                paste("long task")
+                key("Control_L", "Return", delay=1)
+                shot("working")
+                click(1004, 825)
+                time.sleep(1.5)
+                shot("stopped")
+                turn = api("sync", "snapshot", file=":dialogue")["chat"][-1]
+                assert turn["stopped"], turn
+                target = d / "yulang/output.yu"
+                click(585, 251)
+                time.sleep(0.6)
+                shot("review-peer")
+                assert not target.exists()
+                click(983, 116)
+                wait(target.exists, "reviewed peer manuscript")
+                assert "First lemma" in target.read_text() and not (local / "output.yu").exists()
+                print("v3 desktop: registered workspaces, cross-server MCP and stopping passed")
+            elif os.environ.get("V3_SHOT_HOME"):
                 time.sleep(3)
                 shot("home")
                 click(639, 520)

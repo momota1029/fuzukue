@@ -517,6 +517,7 @@ impl Store {
             for room in doc.rooms_mut().filter(|room| room.active()) {
                 let t = room.turns.last_mut().unwrap();
                 t.phase = Phase::Failed;
+                t.cancellable = false;
                 t.reply = "サーバーの終了で処理が中断されました。原稿を確認してください。".into();
             }
             self.commit(file, doc.clone())?;

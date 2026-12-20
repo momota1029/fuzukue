@@ -929,8 +929,12 @@ impl Desk {
             self.review = None;
             self.schedule(
                 sync::Operation::Ask {
+                    desktop: self.desktop_chat(cx),
                     notebook: self.notebook().to_owned(),
-                    open_apps: if self.tabs.thread_settings && !self.project().is_empty() {
+                    open_apps: if self.tabs.thread_settings
+                        && is_dialogue(&self.file)
+                        && (!self.project().is_empty() || self.tabs.desktop_projects.is_some())
+                    {
                         self.apps
                             .iter()
                             .map(|a| (a.key.clone(), a.name.clone()))

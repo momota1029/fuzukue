@@ -278,7 +278,16 @@ impl Desk {
                     ),
             );
         }
-        if !history && !global {
+        let mut folders = v_flex()
+            .id("workspace-folders")
+            .max_h(px(176.))
+            .overflow_y_scroll()
+            .px(px(10.))
+            .gap_1();
+        let mut count = 0;
+        let mut readable = 0;
+        let chat = is_dialogue(&self.file);
+        if !history {
             if let Some(host) = self.workspace.upgrade() {
                 for (i, desk) in host.read(cx).desks.iter().enumerate() {
                     let other = if self.servers.current == i {
@@ -293,27 +302,54 @@ impl Desk {
                         } else {
                             alias.clone()
                         };
-                        files = files.child(
-                            h_flex()
-                                .id(format!("workspace-{i}-{j}"))
-                                .flex_none()
-                                .cursor_pointer()
-                                .gap_2()
-                                .rounded_md()
-                                .p_2()
-                                .text_color(rgb(GREEN))
-                                .hover(|d| d.bg(rgb(SOFT)))
-                                .child(icon!("folder"))
-                                .child(div().text_sm().truncate().child(caption))
-                                .on_click(cx.listener(move |s, _, w, cx| {
+                        count += 1;
+                        let available = chat
+                            && self.tabs.desktop_projects.is_some()
+                            && other
+                                .tabs
+                                .desktop_projects
+                                .as_ref()
+                                .is_some_and(|names| names.contains(alias))
+                            && (i == self.servers.current || !self.servers.name(i).contains(':'));
+                        if available {
+                            readable += 1;
+                        }
+                        let mention = if i == self.servers.current {
+                            name.clone()
+                        } else {
+                            format!("{}:{name}", self.servers.name(i))
+                        };
+                        let row = h_flex()
+                            .id(format!("workspace-{i}-{j}"))
+                            .flex_none()
+                            .cursor_pointer()
+                            .gap_2()
+                            .rounded_md()
+                            .p_2()
+                            .text_color(rgb(if chat && !available { MUTED } else { GREEN }))
+                            .hover(|d| d.bg(rgb(SOFT)))
+                            .child(icon!("folder"))
+                            .child(div().flex_1().min_w_0().text_sm().truncate().child(caption))
+                            .when(available, |d| {
+                                d.child(div().text_size(px(11.)).child("MCP"))
+                            })
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if available {
+                                    s.compose_request(&format!("「{mention}」"), w, cx)
+                                } else {
                                     s.open_workspace(i, &name, w, cx)
-                                })),
-                        );
+                                }
+                            }));
+                        if chat {
+                            folders = folders.child(row)
+                        } else {
+                            files = files.child(row)
+                        }
                     }
                 }
             }
         }
-        if !history && roots::available(&self.servers) {
+        if !history && !chat && roots::available(&self.servers) {
             files = files.child(self.add_workspace("rail-add", false, cx));
         }
         let mut pane = v_flex()
@@ -379,7 +415,29 @@ impl Desk {
                         },
                     )),
             )
-            .child(files);
+            .child(files)
+            .when(chat && !history && count > 0, |d| {
+                d.child(
+                    v_flex()
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .py_2()
+                        .child(label(tr!("v3-workspace")).px_4().py_1())
+                        .child(folders)
+                        .when(readable > 0, |v| {
+                            v.child(label(tr!("v3-chat-roots")).px_4().py_1())
+                        }),
+                )
+            })
+            .when(chat && !history && roots::available(&self.servers), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .child(self.add_workspace("chat-add", false, cx)),
+                )
+            });
         if self.apps_open {
             let mut menu = v_flex()
                 .id("enabled")
@@ -2029,13 +2087,28 @@ impl Desk {
                                 ),
                         )
                         .child(
-                            sizes::touch_button("send")
-                                .icon(IconName::ArrowUp)
-                                .primary()
-                                .disabled(!enabled)
-                                .tooltip(tr!("v3-send"))
-                                .accessibility_label(tr!("v3-send"))
-                                .on_click(cx.listener(|s, _, w, cx| s.ask(w, cx))),
+                            if let Some(turn) = self
+                                .chat
+                                .last()
+                                .filter(|t| t.phase.active() && t.cancellable)
+                            {
+                                let id = turn.id.clone();
+                                sizes::touch_button("stop-turn")
+                                    .label(tr!("v3-stop"))
+                                    .outline()
+                                    .disabled(self.busy())
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.schedule(sync::Operation::Stop(id.clone()), cx)
+                                    }))
+                            } else {
+                                sizes::touch_button("send")
+                                    .icon(IconName::ArrowUp)
+                                    .primary()
+                                    .disabled(!enabled)
+                                    .tooltip(tr!("v3-send"))
+                                    .accessibility_label(tr!("v3-send"))
+                                    .on_click(cx.listener(|s, _, w, cx| s.ask(w, cx)))
+                            },
                         ),
                 );
         } else {

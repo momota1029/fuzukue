@@ -1,7 +1,7 @@
 """Optional Linux check with an installed Codex CLI and a loopback Responses API.
 
 Use an empty temporary account, a synthetic manuscript and no cloud services.
-The fixture issues one MCP call and checks what reached each model request.
+Check manuscript and desktop Markdown reads against what reached each model request.
 """
 
 import argparse
@@ -35,7 +35,17 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         turn = len(self.server.observed)
-        if turn == 1:
+        if turn == 3:
+            assert b"project_read" in body and b"yulang" in body and b"lab" in body
+            item = {
+                "type": "function_call",
+                "namespace": "mcp__fuzukue",
+                "name": "project_read",
+                "arguments": json.dumps({"workspace": "yulang", "path": "spec/yumark.md"}),
+                "call_id": "call_2",
+                "id": "fc_2",
+            }
+        elif turn == 1:
             item = {
                 "type": "function_call",
                 "namespace": "mcp__fuzukue",
@@ -122,6 +132,7 @@ def exercise(folder, binary, api):
         "--listen",
         "127.0.0.1:0",
         "--local-codex",
+        "--desktop",
     ]
     assert (
         subprocess.check_output([binary, "--check-codex"], env=env).strip() == b"local"
@@ -132,7 +143,7 @@ def exercise(folder, binary, api):
         timer = Timer(30, server.kill)
         timer.start()
         try:
-            addr = server.stdout.readline().decode().strip()
+            addr, key = server.stdout.readline().decode().strip().rsplit(" ", 1)
             assert addr.startswith("LISTEN 127.0.0.1:"), addr
             settings = runpy.run_path(
                 str(Path(__file__).with_name("test-v3-models.py"))
@@ -156,6 +167,17 @@ def exercise(folder, binary, api):
                 assert turn["demo"] is False
                 assert turn["phase"] == "done" and turn["reply"] == REPLY, turn
                 assert api.observed == [False, True], api.observed
+                register = runpy.run_path(str(Path(__file__).with_name("test-v3-project.py")))["register"]
+                for alias in ["lab", "yulang"]:
+                    directory = folder / alias
+                    (directory / "spec").mkdir(parents=True)
+                    (directory / "spec/yumark.md").write_text(MARKER if alias == "yulang" else "other", encoding="utf-8")
+                    register(address, {addr.split()[1]: key}, alias, directory)
+                call("ask", "accepted", file=":dialogue", id="read",
+                     message="Yumark の仕様を確認して。", desktop={"key": key, "peers": []})
+                [turn] = v3["until_complete"](call, "read", file=":dialogue")["chat"]
+                assert turn["phase"] == "done" and turn["reply"] == REPLY, turn
+                assert api.observed == [False, True, False, True], api.observed
         finally:
             timer.cancel()
             server.kill()
@@ -177,7 +199,7 @@ def main():
         finally:
             api.shutdown()
             thread.join()
-    print("v3 Codex CLI: synthetic manuscript first observed after MCP workspace_read")
+    print("v3 Codex CLI: manuscript and Markdown first observed after workspace_read and project_read")
 
 
 if __name__ == "__main__":

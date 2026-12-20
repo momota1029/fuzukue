@@ -109,7 +109,15 @@ impl Desk {
         } else {
             &self.uploads.items
         };
-        if is_dialogue(&self.file) && !self.project().is_empty() {
+        if is_dialogue(&self.file)
+            && (!self.project().is_empty()
+                || self
+                    .tabs
+                    .desktop_projects
+                    .as_ref()
+                    .is_some_and(|roots| !roots.is_empty())
+                || self.desktop_chat(cx).is_some_and(|chat| chat.has_peers()))
+        {
             body = body.child(btn(
                 "migration",
                 tr!("v3-migrate"),

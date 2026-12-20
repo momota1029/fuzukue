@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
@@ -53,6 +54,9 @@ def fixture(folder, root):
 
 def invoke(argv, prompt):
     packet = json.loads(prompt.splitlines()[-1])
+    if packet["input"]["message"] == "long task":
+        time.sleep(150)
+        return {"tasks": [], "reply": "still running"}
     assert "First lemma" not in prompt
     options = dict(
         a.split("=", 1) for a in argv if a.startswith("mcp_servers.fuzukue.")
@@ -85,6 +89,36 @@ def invoke(argv, prompt):
 
         rpc("initialize", protocolVersion="2025-06-18")
         tools = {t["name"] for t in rpc("tools/list")["tools"]}
+        if packet["input"]["message"] in ("desktop", "registered"):
+            assert "project_roots" in tools and "project_read" in tools, tools
+            roots = call("project_roots")["workspaces"]
+            assert all(name in prompt for name in roots)
+            assert all(name not in prompt for name in ("WORKSPACE-PRIVATE", "LOCAL-ONLY"))
+            call("project_read", True, path="README.md")
+            call("project_list", True, workspace="unknown", path="")
+            call("project_read", True, workspace="lab", path="../study/main.tex")
+            call("project_read", True, workspace="lab", path="reference/private.md")
+            assert call("project_read", workspace="lab", path="README.md")["text"] == "LOCAL-ONLY"
+            if packet["input"]["message"] == "desktop":
+                assert roots == ["WSL:lab", "WSL:yulang", "lab"], roots
+                assert call("project_read", workspace="WSL:lab", path="paper.tex")["text"] == "WORKSPACE-PRIVATE"
+                source = "WSL:yulang"
+            else:
+                assert roots == ["lab", "yulang"], roots
+                source = "yulang"
+            paths = call("project_list", workspace=source, path="spec")["items"]
+            assert any(item["path"] == "spec/yumark.md" for item in paths)
+            for path in ["spec/yumark.md", "examples/README.md", "examples/yumark_article/main.yu"]:
+                page = call("project_read", workspace=source, path=path)
+                assert page["text"] and page["project"] == source
+                if path.startswith("spec/"):
+                    assert page["next"] == 8192
+                    tail = call("project_read", workspace=source, path=path, offset=page["next"])
+                    assert tail["text"] and tail["revision"] == page["revision"]
+            call("project_open", workspace=source, path="examples/yumark_article/main.yu", app="book")
+            call("project_yumark", workspace=source, name="output.yu", source=SAMPLE)
+            proc.stdin.close()
+            return {"tasks": [], "reply": "Markdown、TeX、Yumark を読みました。"}
         if "reference_read" in tools:
             assert "private-key" not in str(rpc("tools/list"))
             assert call("reference_list", key="lemma-2026", path="")["items"]
@@ -172,6 +206,64 @@ def invoke(argv, prompt):
             )
         proc.stdin.close()
     return {"tasks": [], "reply": "変更案を確認してね。"}
+
+
+def register(addr, keys, name, directory):
+    folders = runpy.run_path(str(Path(__file__).with_name("test-v3-folders.py")))
+    key = keys[f"{addr[0]}:{addr[1]}"]
+    with folders["client"](addr) as client:
+        client("desktop_folders", "desktop_folders", key=key,
+               action={"kind": "add", "name": name, "path": str(directory.resolve())})
+        assert name in client("list", "files")["desktop_projects"]
+
+
+def test_registered(server):
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        root = d / "documents"
+        fake = fixture(d, root)
+        lab, yu = d / "lab", d / "yulang"
+        (lab / "reference").mkdir(parents=True)
+        (lab / "reference/private.md").write_text("private")
+        (lab / "README.md").write_text("LOCAL-ONLY")
+        (yu / "spec").mkdir(parents=True)
+        (yu / "spec/yumark.md").write_text("数" * 9000)
+        (yu / "examples/yumark_article").mkdir(parents=True)
+        (yu / "examples/yumark_article/main.yu").write_text(SAMPLE)
+        (yu / "examples/README.md").write_text("Example")
+        keys = {}
+        with v3["server"](server, root, d / "state", desktop=keys, codex=fake) as addr:
+            register(addr, keys, "lab", lab)
+            register(addr, keys, "yulang", yu)
+        folders = runpy.run_path(str(Path(__file__).with_name("test-v3-folders.py")))
+        with (
+            v3["server"](server, root, d / "state", desktop=keys, codex=fake) as addr,
+            v3["client"](addr) as api,
+            folders["client"](addr) as call,
+        ):
+            key = keys[f"{addr[0]}:{addr[1]}"]
+            assert api("list", "files")["desktop_projects"] == ["lab", "yulang"]
+            args = dict(file=THREAD, id="registered", message="registered", open_apps={"book": "本"})
+            api("ask", "error", **args, desktop={"key": "bad", "peers": []})
+            desktop = {"key": key, "peers": []}
+            api("ask", "accepted", **args, desktop=desktop)
+            t = v3["until_complete"](api, "registered", THREAD)["chat"][-1]
+            assert t["phase"] == "done" and len(t["suggestions"]) == 2, t
+            assert not (yu / "output.yu").exists()
+            save = dict(key=key, workspace="yulang", name="output.yu", source=SAMPLE)
+            call("save_workspace", "saved", **save)
+            call("save_workspace", "conflict", **save)
+            api("ask", "accepted", file=THREAD, id="stop", message="long task", desktop=desktop)
+            call("cancel_turn", "error", file=THREAD, app_id="", id="wrong")
+            call("cancel_turn", "accepted", file=THREAD, app_id="", id="stop")
+            t = v3["until_complete"](api, "stop", THREAD)["chat"][-1]
+            assert t["phase"] == "failed" and t["stopped"] and not t.get("suggestions")
+            call("desktop_folders", "desktop_folders", key=key, action={"kind":"remove", "name":"yulang"})
+            assert call("list","files")["desktop_projects"] == ["lab"]
+            call("save_workspace", "error", **save)
+            call("workspace_query", "error", key=key, query={"workspace":"yulang","operation":{
+                "kind":"read","path":"spec/yumark.md","offset":0}})
+    print("registered desktop workspaces, pagination, restart, cancel and removal passed")
 
 
 def test(server):
@@ -293,4 +385,5 @@ def test(server):
 
 
 if __name__ == "__main__":
+    test_registered(Path(sys.argv[1]).resolve())
     test(Path(sys.argv[1]).resolve())

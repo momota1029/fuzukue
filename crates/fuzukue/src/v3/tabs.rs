@@ -12,6 +12,7 @@ struct Rail {
 pub(super) struct Tabs {
     pub initialized: bool,
     pub workspaces: Vec<String>,
+    pub desktop_projects: Option<Vec<String>>,
     pub roots_version: usize,
     pub thread_settings: bool,
     rails: HashMap<String, Rail>,

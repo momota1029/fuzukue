@@ -4,6 +4,7 @@ mod folders;
 mod inbox;
 mod local_codex;
 mod store;
+mod workspaces;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{layout::Composer, wire, Reply, Request};
@@ -18,6 +19,9 @@ use tokio::{runtime::Handle, sync::Semaphore};
 
 #[derive(Clone)]
 struct Server {
+    running: chat::Running,
+    tickets: workspaces::Tickets,
+    address: SocketAddr,
     desktop: Option<String>,
     store: Arc<Mutex<Store>>,
     home: PathBuf,
@@ -31,7 +35,12 @@ impl Server {
     fn folders(&self) -> folders::Folders {
         self.store.lock().unwrap().folders.clone()
     }
-    fn process(&self, composer: &mut Composer, r: Request) -> Result<Reply> {
+    fn process(
+        &self,
+        composer: &mut Composer,
+        r: Request,
+        relay: &mut Option<workspaces::Relay>,
+    ) -> Result<Reply> {
         match r {
             Request::ModelCatalog => {
                 // No store lock while waiting for the host CLI.
@@ -96,7 +105,24 @@ impl Server {
                     &name,
                 )
             }
+            Request::CancelTurn { file, app_id, id } => {
+                let room = if fuzukue_v3::is_dialogue(&file) {
+                    String::new()
+                } else {
+                    app_id
+                };
+                let handle = self
+                    .running
+                    .lock()
+                    .unwrap()
+                    .remove(&(file, room, id))
+                    .context("この依頼はすでに終了しています")?;
+                handle.abort();
+                Ok(Reply::Accepted)
+            }
+            Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
             Request::Ask {
+                desktop,
                 open_apps,
                 notebook,
                 references,
@@ -109,6 +135,10 @@ impl Server {
                 message,
                 id,
             } => self.ask(
+                desktop
+                    .map(|d| self.workspace_access(d, relay))
+                    .transpose()?
+                    .flatten(),
                 file,
                 app,
                 message,
@@ -179,6 +209,10 @@ impl Server {
                         Ok(Reply::Files {
                             journal: true,
                             thread_settings: true,
+                            desktop_projects: self
+                                .desktop
+                                .as_ref()
+                                .map(|_| s.folders.readable_workspaces()),
                             workspaces: s.folders.workspaces(),
                             files: s.files()?,
                             drafts,
@@ -197,6 +231,29 @@ impl Server {
                         base,
                         destination,
                     } => s.name_draft(&file, &base, &destination),
+                    Request::SaveWorkspace {
+                        key,
+                        workspace,
+                        name,
+                        source,
+                    } => {
+                        ensure!(
+                            self.desktop.as_ref() == Some(&key)
+                                && s.folders.workspaces().contains(&workspace),
+                            "ワークスペースが変更されました"
+                        );
+                        s.folders.project(&workspace)?;
+                        ensure!(
+                            fuzukue_v3_chat::project_component(&name) && !source.trim().is_empty(),
+                            "原稿のファイル名を確認してください"
+                        );
+                        store::manuscript(&name)?;
+                        s.folders.write(
+                            &format!("{workspace}/{name}"),
+                            None,
+                            STANDARD.encode(source),
+                        )
+                    }
                     Request::SaveProject {
                         file,
                         project,
@@ -279,6 +336,7 @@ impl Server {
         let mut copy: Option<folders::FolderCopy> = None;
         loop {
             let r = wire::read(&mut pipe)?;
+            let mut relay = None;
             let reply = (|| -> Result<Reply> {
                 match r {
                     Request::StartFolder {
@@ -300,7 +358,7 @@ impl Server {
                         let pending = copy.take().context("保存先を選択してください")?;
                         pending.finish(&self.store.lock().unwrap().folders)
                     }
-                    _ => self.process(&mut layout, r),
+                    _ => self.process(&mut layout, r, &mut relay),
                 }
             })()
             .unwrap_or_else(|e| {
@@ -310,6 +368,9 @@ impl Server {
                 }
             });
             wire::write(&mut pipe, &reply)?;
+            if let Some(calls) = relay {
+                return workspaces::relay(&mut pipe, calls);
+            }
         }
     }
 }
@@ -402,7 +463,11 @@ fn main() -> Result<()> {
         space.len() == 32 && space.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid memory space"
     );
+    let socket = TcpListener::bind(addr)?;
     let server = Server {
+        running: Default::default(),
+        tickets: Default::default(),
+        address: socket.local_addr()?,
         desktop,
         space,
         store: Arc::new(Mutex::new(store)),
@@ -412,7 +477,6 @@ fn main() -> Result<()> {
         runtime: runtime.handle().clone(),
         jobs: Arc::new(Semaphore::new(8)),
     };
-    let socket = TcpListener::bind(addr)?;
     if let Some(key) = &server.desktop {
         println!("LISTEN {} {key}", socket.local_addr()?);
     } else {

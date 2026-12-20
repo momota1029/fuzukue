@@ -2,7 +2,9 @@
 Use this migration skill only when the user asks to migrate a project to Yumark.
 1. Inventory relevant directories with project_list. Read the entry TeX, its
    includes, related bibliography, Lean declarations, and Tojihimo/Kyogo cards
-   with project_read as needed. Follow pagination. Give relative paths and the
+   with project_read as needed. When the Yulang workspace is available, consult
+   spec/yumark.md, examples/README.md and relevant examples/yumark_article files
+   before asking for manual attachments. Follow pagination. Give relative paths and the
    labels, theorem names, card IDs and revisions you actually read. Flag skipped
    inputs, unresolved macros, unavailable figures and references explicitly.
 2. Map one self-contained section at a time. Preserve statement, assumptions,

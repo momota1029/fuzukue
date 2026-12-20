@@ -94,8 +94,7 @@ mod cli {
         let path = dir.path().join("fake codex");
         fs::write(&path, include_str!("../tests/mock-codex.py")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut config = Config::codex(path);
-        config.process_limit = Duration::from_secs(6);
+        let config = Config::codex(path);
         (dir, config)
     }
 
@@ -283,7 +282,7 @@ mod cli {
         let (dir, config) = mock();
         let mut config =
             config.with_models("default-2".into(), vec![("重い".into(), "large".into())]);
-        config.process_limit = Duration::from_secs(1);
+        config.selector_limit = Duration::from_secs(1);
         let (tx, mut rx) = mpsc::channel(12);
         run(config.clone(), input("selector timeout"), tx)
             .await
@@ -374,14 +373,14 @@ mod cli {
     }
 
     #[tokio::test]
-    async fn timeout_releases_the_slot_and_relative_cli_paths_are_refused() {
+    async fn cancellation_releases_the_slot_and_relative_cli_paths_are_refused() {
         let _guard = MOCK.lock().await;
-        let (_dir, mut config) = mock();
-        config.process_limit = Duration::from_millis(200);
-        let error = run(config.clone(), input("timeout"), discard_events())
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("timed out"));
+        let (_dir, config) = mock();
+        let handle = tokio::spawn(run(config.clone(), input("timeout"), discard_events()));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!handle.is_finished());
+        handle.abort();
+        assert!(handle.await.unwrap_err().is_cancelled());
         assert_eq!(config.slots.available_permits(), WORKERS);
         let result = run(
             Config::codex("codex".into()),

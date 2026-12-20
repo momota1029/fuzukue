@@ -190,6 +190,30 @@ pub fn stamp(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// The launcher supplies names, never operating-system paths, to the chat host.
+/// Peer reads return over the requesting desktop connection.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopChat {
+    pub key: String,
+    pub peers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceQuery {
+    pub workspace: String,
+    pub operation: WorkspaceOp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkspaceOp {
+    List { path: String, offset: usize },
+    Read { path: String, offset: usize },
+    CheckNew { name: String },
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -205,6 +229,10 @@ pub enum Request {
         models: Models,
     },
     Roots,
+    WorkspaceQuery {
+        key: String,
+        query: WorkspaceQuery,
+    },
     DesktopFolders {
         key: String,
         action: FolderAction,
@@ -252,6 +280,12 @@ pub enum Request {
         file: String,
         base: String,
         destination: String,
+    },
+    SaveWorkspace {
+        key: String,
+        workspace: String,
+        name: String,
+        source: String,
     },
     SaveProject {
         file: String,
@@ -325,7 +359,14 @@ pub enum Request {
         file: String,
         name: String,
     },
+    CancelTurn {
+        file: String,
+        app_id: String,
+        id: String,
+    },
     Ask {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop: Option<DesktopChat>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         open_apps: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -397,6 +438,9 @@ pub enum Reply {
         revision: String,
         models: Models,
     },
+    WorkspacePage {
+        page: Value,
+    },
     DesktopFolders(DesktopFolders),
     Roots {
         roots: Vec<String>,
@@ -423,6 +467,8 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_projects: Option<Vec<String>>,
         #[serde(default)]
         thread_settings: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -495,6 +541,10 @@ pub struct JournalEntry {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancellable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notebook: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

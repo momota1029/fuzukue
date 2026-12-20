@@ -125,7 +125,7 @@ impl Endpoint {
             pipe: None,
         }
     }
-    fn connect(&self) -> Result<Pipe> {
+    pub fn connect(&self) -> Result<Pipe> {
         let t = TcpStream::connect_timeout(&self.addr, Duration::from_secs(4))?;
         setup(&t)?;
         Ok(match &self.tls {

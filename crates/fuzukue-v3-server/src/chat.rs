@@ -5,10 +5,15 @@ use fuzukue_v3_chat::{self as chat, Event, Input, Output};
 #[cfg(test)]
 use std::collections::BTreeMap;
 
+type TurnKey = (String, String, String);
+pub(super) type Running =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<TurnKey, tokio::task::AbortHandle>>>;
+
 impl Server {
     #[allow(clippy::too_many_arguments)]
     pub fn ask(
         &self,
+        desktop: Option<(chat::Desktop, super::workspaces::Lease)>,
         file: String,
         app: Option<String>,
         message: String,
@@ -35,7 +40,8 @@ impl Server {
         };
         let mut store = self.store.lock().unwrap();
         ensure!(
-            fuzukue_v3::is_dialogue(&file) || (tabs.is_empty() && project.is_empty()),
+            fuzukue_v3::is_dialogue(&file)
+                || (tabs.is_empty() && project.is_empty() && desktop.is_none()),
             "独立した対話でのみ指定できます"
         );
         let project = if project.is_empty() {
@@ -58,6 +64,10 @@ impl Server {
         );
         let bridge = chat::Bridge::new(project, tabs, store.folders.references(&references)?)?
             .with_apps(open_apps)?;
+        let (bridge, lease) = match desktop {
+            Some((catalog, lease)) => (bridge.with_desktop(catalog), Some(lease)),
+            None => (bridge, None),
+        };
         let mut documents = std::collections::BTreeMap::new();
         let mut manuscript = String::new();
         let journal = !notebook.is_empty()
@@ -216,6 +226,7 @@ impl Server {
         history.reverse();
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
+            cancellable: true,
             notebook,
             attachments: names.clone(),
             demo: Some(self.demo),
@@ -234,7 +245,6 @@ impl Server {
             .with_journal(journal)
             .with_bridge(bridge)
             .with_inbox(inbox, names);
-        drop(store);
         if let Some(app) = app {
             documents.insert("app.yu".into(), app);
         }
@@ -245,13 +255,14 @@ impl Server {
             references,
         };
         let owner = self.clone();
-        self.runtime.spawn(async move {
-            let _permit = permit;
-            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-            let (input, memory) = if owner.demo {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let context = self.clone();
+        let runner = self.runtime.spawn(async move {
+            let _lease = lease;
+            let (input, memory) = if context.demo {
                 (input, String::new())
             } else {
-                let home = owner.home.clone();
+                let home = context.home.clone();
                 tokio::task::spawn_blocking(move || {
                     let memory = fuzukue_v3::memory::context_for(
                         &home,
@@ -264,7 +275,16 @@ impl Server {
                 .await
                 .expect("memory search")
             };
-            let runner = tokio::spawn(chat::run(config.with_memory(memory), input, tx));
+            chat::run(config.with_memory(memory), input, tx).await
+        });
+        let key = (file.clone(), room.clone(), id.clone());
+        self.running
+            .lock()
+            .unwrap()
+            .insert(key.clone(), runner.abort_handle());
+        drop(store);
+        self.runtime.spawn(async move {
+            let _permit = permit;
             while let Some(event) = rx.recv().await {
                 if let Err(e) = progress(&mut owner.store.lock().unwrap(), &file, &room, &id, event)
                 {
@@ -272,7 +292,16 @@ impl Server {
                 }
             }
             let result = runner.await.map_err(anyhow::Error::from).and_then(|r| r);
+            // Cancellation that wins this race discards even an already
+            // produced reply before suggestions or journal updates commit.
+            let cancelled = owner.running.lock().unwrap().remove(&key).is_none();
             let mut store = owner.store.lock().unwrap();
+            if cancelled {
+                if let Err(e) = stopped(&mut store, &file, &room, &id) {
+                    eprintln!("chat stop: {e:#}");
+                }
+                return;
+            }
             if let Err(e) = finish(&mut store, &file, &room, &id, result) {
                 eprintln!("chat: {e:#}");
                 let _ = finish(&mut store, &file, &room, &id, Err(e));
@@ -319,6 +348,21 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
     }
     store.commit(file, doc)
 }
+fn stopped(store: &mut Store, file: &str, app: &str, id: &str) -> Result<()> {
+    let mut doc = store.doc(file)?;
+    let t = doc
+        .room_mut(app)?
+        .turns
+        .last_mut()
+        .filter(|t| t.id == id && t.phase.active())
+        .context("inactive turn")?;
+    t.phase = Phase::Failed;
+    t.cancellable = false;
+    t.stopped = true;
+    t.reply = "依頼を中断しました。".into();
+    store.commit(file, doc)
+}
+
 fn finish(
     store: &mut Store,
     file: &str,
@@ -333,6 +377,7 @@ fn finish(
         .last_mut()
         .filter(|t| t.id == id && t.phase.active())
         .context("inactive turn")?;
+    t.cancellable = false;
     match result {
         Err(e) => {
             t.phase = Phase::Failed;
