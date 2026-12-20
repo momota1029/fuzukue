@@ -133,6 +133,77 @@ impl Library {
     }
 }
 
+// Keep the serialized record for inspection, but lead with the text a person
+// can actually compare, in section order and with the original identifiers.
+fn migration_review(source: &str, map: &Value) -> String {
+    use std::fmt::Write;
+    let items = map["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let flagged = items
+        .iter()
+        .filter(|i| i["review"].as_array().is_some_and(|v| !v.is_empty()))
+        .count();
+    let mut preview = format!(
+        "{}  →  {}\n{}\n",
+        map["origin"]["path"].as_str().unwrap_or("TeX"),
+        map["draft"]["path"].as_str().unwrap_or("main.yu"),
+        tr!("v3-tex-pending", count = items.len(), flagged = flagged),
+    );
+    for (index, item) in items.iter().enumerate() {
+        let offset = |key: &str| item[key].as_u64().and_then(|n| usize::try_from(n).ok());
+        let converted = offset("yu_start")
+            .zip(offset("yu_end"))
+            .and_then(|(lo, hi)| source.get(lo..hi));
+        let _ = writeln!(
+            preview,
+            "\n{}. {}  ·  TeX {}–{}  →  Yumark {}–{}",
+            index + 1,
+            item["kind"].as_str().unwrap_or(""),
+            item["start"],
+            item["end"],
+            item["yu_start"],
+            item["yu_end"]
+        );
+        for warning in item["review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let reason = match warning {
+                "unnumbered heading" => tr!("v3-tex-unnumbered").to_string(),
+                "literal TeX" => tr!("v3-tex-literal").to_string(),
+                "bibliography placeholder" => tr!("v3-tex-bib").to_string(),
+                "font style" => tr!("v3-tex-style").to_string(),
+                "unresolved label" => tr!("v3-tex-label").to_string(),
+                "comment" => tr!("v3-tex-comment").to_string(),
+                _ => warning.to_string(),
+            };
+            let _ = writeln!(preview, "   !  {reason}");
+        }
+        for link in item["tojihimo"].as_array().into_iter().flatten() {
+            let _ = writeln!(
+                preview,
+                "   Tojihimo {} / {}  ·  Kyogo {}",
+                link["artifact"].as_str().unwrap_or(""),
+                link["unit"].as_str().unwrap_or(""),
+                link["groups"]
+            );
+        }
+        let _ = writeln!(
+            preview,
+            "   TeX\n{}\n   Yumark\n{}",
+            item["original"].as_str().unwrap_or("").trim_end(),
+            converted.unwrap_or("—").trim_end()
+        );
+    }
+    let _ = write!(
+        preview,
+        "\n\nmain.yu\n\n{source}\n\nmain.yu.map.json\n\n{}",
+        serde_json::to_string_pretty(map).expect("JSON value")
+    );
+    preview
+}
+
 pub(crate) struct TaskReview {
     title: String,
     body: Input,
@@ -553,6 +624,46 @@ impl Desk {
                 })
                 .detach()
             }
+            Suggestion::Migration {
+                project,
+                folder,
+                source,
+                map,
+            } => {
+                let Some((server, workspace)) = self.project_target(&project, cx) else {
+                    self.status = tr!("v3-tab-expired").into();
+                    cx.notify();
+                    return;
+                };
+                let key = if project == self.project() {
+                    None
+                } else {
+                    let Some(key) = roots::key(&self.servers.items[server].1) else {
+                        self.status = tr!("v3-tab-expired").into();
+                        cx.notify();
+                        return;
+                    };
+                    Some(key)
+                };
+                let preview = migration_review(&source, &map);
+                self.task = Some(TaskReview {
+                    title: format!(
+                        "{}  /  {workspace}/{folder}  ·  main.yu + main.yu.map.json",
+                        self.servers.name(server)
+                    ),
+                    body: input(w, cx, &preview),
+                    request: Request::SaveMigration {
+                        file: self.file.clone(),
+                        key,
+                        workspace,
+                        folder,
+                        source,
+                        map,
+                    },
+                    ticket: None,
+                });
+                cx.notify()
+            }
             Suggestion::Manuscript {
                 project,
                 name,
@@ -639,7 +750,8 @@ impl Desk {
                 }
             },
             None => match &task.request {
-                Request::SaveWorkspace { key, .. } => {
+                Request::SaveWorkspace { key, .. }
+                | Request::SaveMigration { key: Some(key), .. } => {
                     let Some((_, endpoint)) = self
                         .servers
                         .items

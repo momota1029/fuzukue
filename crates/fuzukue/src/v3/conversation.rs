@@ -205,6 +205,9 @@ pub fn conversation<T: 'static>(
                         ..
                     } => format!("{title} · {project}/{path}"),
                     fuzukue_v3::Suggestion::Call { name, .. } => name.clone(),
+                    fuzukue_v3::Suggestion::Migration {
+                        project, folder, ..
+                    } => format!("{project}/{folder}/  ·  main.yu + main.yu.map.json"),
                     fuzukue_v3::Suggestion::Manuscript { project, name, .. } => {
                         format!("{project}/{name}")
                     }

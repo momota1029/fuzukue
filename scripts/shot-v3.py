@@ -113,6 +113,25 @@ def exercise_project(api, directory):
     shot("library")
     click(1012, 119)
     click(452, 828)
+    if os.environ.get("V3_SHOT_TEX"):
+        original = "\\section{準備}\n\n\\begin{lemma}\n$x^2 \\geq 0$\n\\end{lemma}\n\n参考文献は \\cite{demo}。"
+        (directory / "papers/study/main.tex").write_text(original)
+        paste("TeX の最初の節を Yumark に移して")
+        key("Control_L", "Return")
+        wait(lambda: any(turn.get("suggestions") for turn in api("sync", "snapshot", file=":dialogue")["chat"]),
+             "missing TeX proposal")
+        time.sleep(0.8)
+        shot("tex-proposal")
+        click(595, 207)
+        time.sleep(0.7)
+        shot("tex-review")
+        destination = directory / "papers/study/translation"
+        assert not destination.exists()
+        click(983, 116)
+        wait(lambda: (destination / "main.yu.map.json").exists(), "paired save")
+        assert (destination / "main.yu").is_file()
+        assert (destination.parent / "main.tex").read_text() == original
+        return
     paste("補題を原稿にまとめて、読解の要約も更新して")
     key("Control_L", "Return", delay=2)
     shot("choices")

@@ -63,14 +63,47 @@ Tojihimo・Kyogo のカードの対応と、未確認の依存関係を整理す
 ［開く］を押すと、対象の版を再確認してそのアプリで開く。組版のために原稿が実行される。
 TeX や Lean のビルドは行わない。
 
+#### TeX と下書きの対応を見る
+
+たとえば「lab の papers/example.tex の節を挙げて」と頼み、続けて「準備の節を
+intro-draft に移して」と頼む。取りまとめ担当が節の位置と版を指定し、元のサーバーの
+`yumark_canvas --tex-draft` が本文を変換する。対話は未確認の件数と注意の内訳を受け取る。
+［変更案を見る］で各項目の原文、下書き、文献の仮表示などを比較できる。
+その下に出力ファイルの全文も表示する。
+
+［新規保存］で原本の版を読み直し、`yumark_canvas --check-map` で対応表を照合する。
+保存先は登録したプロジェクト直下の新しいフォルダで、次の二つをまとめて作成する。
+
+- `intro-draft/main.yu` は編集用の原稿。
+- `intro-draft/main.yu.map.json` は `yumark-tex-map` v1。移行時の原本の相対名と版、節内の原文、
+  編集前の下書き全文、各項目の UTF-8 バイト位置、変換時の注意を含む。共有時は原文の扱いにも注意する。
+
+元の TeX が変わった場合は再度節を選ぶ。既存の保存先や原本には書き込まない。
+提案は一度に合計 512 KiB まで。大きい場合は小節を選ぶ。
+登録先の直下に `.kyogo` があれば、現行の追跡情報から一意に照合できる綴紐 ID と校合群を
+出典として追加する。分割や統合の途中、同文の繰り返しなどで特定できない場合には対応を確定しない。
+移行先の内容は全項目とも未確認で始める。既存の確認履歴とストアには書き込まない。
+
+対応する版の CLI で、登録先を作業ディレクトリにして次のように追跡する。
+
+```sh
+yulang check-map papers/example.tex intro-draft/main.yu
+tojihimo init intro-draft/main.yu v1 intro-v1.json
+kyogo yumark-scan papers/example.tex intro-draft/main.yu intro-draft/main.yu.map.json --units intro-v1.json
+# main.yu を直接編集した後
+tojihimo update intro-draft/main.yu v2 intro-v1.json intro-v2.json
+kyogo yumark-diff papers/example.tex intro-draft/main.yu intro-draft/main.yu.map.json --units intro-v2.json
+```
+
 ### MCP で使える範囲
 
 | 操作 | 対象 |
 | --- | --- |
 | `project_roots` | この依頼から参照できるワークスペース名。現在のサーバーなら `lab`、同時に起動した別のサーバーなら `WSL:lab` など |
-| `project_list` / `project_read` | 登録先の Markdown、TeX、Lean、Yumark、BibTeX、所定の TOML とカード。例として `harness/cards/*.md` |
+| `project_list` / `project_read` | 登録先の Markdown、TeX、Lean、Yumark とその対応表、BibTeX、所定の TOML とカード。例として `harness/cards/*.md` |
 | `reference_list` / `reference_read` | 選択したキーの配下。上記に加えて `ref.toml`、Markdown、テキスト、文字を抽出できる PDF |
 | `app_list` / `app_call` | 投稿元の端末が通知したタブと、各タブが明示登録した操作の提案 |
+| `project_tex_sections` / `project_tex_draft` | TeX 一ファイルの節一覧、選んだ節の下書きと対応表を一緒に保存する提案 |
 | `project_yumark` | 新しい原稿名と本文の提案 |
 | `project_open` | 連携中のプロジェクトにある既存の `.yu` と、端末で利用できるアプリの組を提案 |
 
@@ -90,6 +123,8 @@ TeX や Lean のビルドは行わない。
 作業の経過時間だけで対話は打ち切られない。実行中の入力欄の［中断］で担当を含めて停止できる。
 起動元のサーバー自体を終了すると作業も終了する。終了後の自動再開はない。
 
+TeX の一対の保存は対応版の `FUZUKUE_YUMARK_CANVAS` を設定し、`scripts/test-v3-project.py` と
+`V3_SHOT_PROJECT=1 V3_SHOT_TEX=1 bash scripts/shot-v3.sh` で確認する。
 検査は `scripts/test-v3-project.py`、`V3_SHOT_PROJECT=1`、`V3_SHOT_WORKSPACES=1` で実行できる。
 一時フォルダの架空の資料と検査用 CLI で実際の MCP 通信、未選択キーの拒否、原本の保持、
 別端末の競合、再起動、画面での承認を確認する。外部のモデルや研究原稿は使わない。

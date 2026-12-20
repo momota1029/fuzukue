@@ -62,10 +62,11 @@ def invoke(argv, prompt):
         a.split("=", 1) for a in argv if a.startswith("mcp_servers.fuzukue.")
     )
     binary = json.loads(options["mcp_servers.fuzukue.command"])
-    snapshot = json.loads(options["mcp_servers.fuzukue.env.FUZUKUE_WORKSPACE"])
+    env = {name.removeprefix("mcp_servers.fuzukue.env."): json.loads(value)
+           for name, value in options.items() if name.startswith("mcp_servers.fuzukue.env.")}
     with subprocess.Popen(
         [binary, "workspace-mcp"],
-        env={**os.environ, "FUZUKUE_WORKSPACE": snapshot},
+        env={**os.environ, **env},
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -89,6 +90,30 @@ def invoke(argv, prompt):
 
         rpc("initialize", protocolVersion="2025-06-18")
         tools = {t["name"] for t in rpc("tools/list")["tools"]}
+        if packet["input"]["message"].startswith("TeX"):
+            assert "project_tex_sections" in tools and "project_tex_draft" in tools
+            if packet["input"]["message"] == "TeX desktop":
+                index = call("project_tex_sections", workspace="lab", path="root.tex")
+                result = call("project_tex_draft", workspace="lab", path="root.tex",
+                              revision=index["revision"], section=index["sections"][0]["start"],
+                              folder="chapter")
+                assert result["draft"] == dict(path="chapter/main.yu", items=2, flagged=1,
+                    warnings={"bibliography placeholder":1}, review="pending"), result
+                proc.stdin.close()
+                return {"tasks": [], "reply": "Draft."}
+            for path in ("../main.tex", "Proof.lean", "other/main.tex"):
+                call("project_tex_sections", True, path=path)
+            index = call("project_tex_sections", path="main.tex")
+            selected = index["sections"][-1]
+            draft = dict(path="main.tex", folder="translation",
+                         revision=index["revision"], section=selected["start"])
+            for wrong in (dict(revision="stale"), dict(section=999999),
+                          dict(folder="../escape"), dict(folder="harness")):
+                call("project_tex_draft", True, **{**draft, **wrong})
+            result = call("project_tex_draft", **draft)
+            assert result["pending_user_review"] and not result["applied"]
+            proc.stdin.close()
+            return {"tasks": [], "reply": "下書きと対応表を用意したよ。"}
         if packet["input"]["message"] in ("desktop", "registered"):
             assert "project_roots" in tools and "project_read" in tools, tools
             roots = call("project_roots")["workspaces"]
@@ -253,6 +278,20 @@ def test_registered(server):
             save = dict(key=key, workspace="yulang", name="output.yu", source=SAMPLE)
             call("save_workspace", "saved", **save)
             call("save_workspace", "conflict", **save)
+            if os.environ.get("FUZUKUE_YUMARK_CANVAS"):
+                (lab / "root.tex").write_text("\\section{Title}\n\nSee \\cite{demo}.\n")
+                api("ask", "accepted", file=THREAD, id="import", message="TeX desktop", desktop=desktop)
+                turn = v3["until_complete"](api, "import", THREAD)["chat"][-1]
+                assert turn["phase"] == "done", turn
+                (offer,) = turn["suggestions"]
+                assert offer["project"] == "lab" and not (lab / "chapter").exists()
+                packet = dict(file=THREAD, workspace="lab", folder=offer["folder"],
+                              source=offer["source"], map=offer["map"])
+                call("save_migration", "error", key="bad", **packet)
+                call("save_migration", "error", **packet)
+                call("save_migration", "saved", key=key, **packet)
+                assert (lab / "chapter/main.yu").read_text() == packet["source"]
+                assert json.loads((lab / "chapter/main.yu.map.json").read_text()) == packet["map"]
             api("ask", "accepted", file=THREAD, id="stop", message="long task", desktop=desktop)
             call("cancel_turn", "error", file=THREAD, app_id="", id="wrong")
             call("cancel_turn", "accepted", file=THREAD, app_id="", id="stop")
@@ -384,6 +423,58 @@ def test(server):
     )
 
 
+def test_tex(server):
+    """Real local canvas, project MCP, server commit, and stale revisions."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        root = d / "documents"
+        fake = fixture(d, root)
+        path = root / "study/main.tex"
+        text = "\\section{序論}\n\nExcluded.\n\n\\section{準備}\n\nA lemma.\n"
+        path.write_bytes(text.encode())
+        target = path.parent / "translation"
+        with (v3["server"](server, root, d / "state", desktop={}, codex=fake) as addr,
+              v3["client"](addr) as api):
+            api("bind_project", "thread", file=THREAD, previous="", project=PROJECT)
+            api("ask", "accepted", file=THREAD, id="tex", project=PROJECT, message="TeX 準備")
+            turn = v3["until_complete"](api, "tex", THREAD)["chat"][-1]
+            assert turn["phase"] == "done", turn
+            (offer,) = turn["suggestions"]
+            assert offer["kind"] == "migration" and not target.exists()
+            source, mapping = offer["source"], offer["map"]
+            assert "Excluded" not in source and "A lemma" in source
+            assert mapping["format"] == "yumark-tex-map" and mapping["version"] == 1
+            assert mapping["draft"]["path"] == "translation/main.yu"
+            assert mapping["draft"]["source"] == source
+            assert mapping["draft"]["review"] == "pending"
+            assert mapping["origin"]["section_start"] == text.encode().index(b"\\section", 1)
+            for item in mapping["items"]:
+                assert text.encode()[item["start"]:item["end"]].decode() == item["original"]
+                assert source.encode()[item["yu_start"]:item["yu_end"]].decode().strip()
+            cmd = dict(file=THREAD, workspace=PROJECT, folder=offer["folder"],
+                       source=source, map=mapping)
+            for wrong in (dict(folder="../unsafe"), dict(source="say 0"), dict(key="wrong")):
+                api("save_migration", "error", **{**cmd, **wrong})
+            invalid = json.loads(json.dumps(mapping))
+            invalid["items"][0]["yu_start"] = 0
+            api("save_migration", "error", **{**cmd, "map": invalid})
+            assert not target.exists()
+            path.write_bytes((text + "edit").encode())
+            api("save_migration", "error", **cmd)
+            assert not target.exists()
+            path.write_bytes(text.encode())
+            api("save_migration", "saved", **cmd)
+            api("save_migration", "error", **cmd)
+            assert set(p.name for p in target.iterdir()) == {"main.yu", "main.yu.map.json"}
+            assert (target / "main.yu").read_bytes() == source.encode()
+            assert json.loads((target / "main.yu.map.json").read_text()) == mapping
+            assert path.read_bytes() == text.encode()
+            assert not list(path.parent.glob(".fuzukue-*"))
+    print("TeX section selection, proposal, revision checks and paired save passed")
+
+
 if __name__ == "__main__":
+    if os.environ.get("FUZUKUE_YUMARK_CANVAS"):
+        test_tex(Path(sys.argv[1]).resolve())
     test_registered(Path(sys.argv[1]).resolve())
     test(Path(sys.argv[1]).resolve())

@@ -178,6 +178,12 @@ pub enum Suggestion {
         name: String,
         arguments: Value,
     },
+    Migration {
+        project: String,
+        folder: String,
+        source: String,
+        map: Value,
+    },
     Manuscript {
         project: String,
         name: String,
@@ -209,9 +215,26 @@ pub struct WorkspaceQuery {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkspaceOp {
-    List { path: String, offset: usize },
-    Read { path: String, offset: usize },
-    CheckNew { name: String },
+    List {
+        path: String,
+        offset: usize,
+    },
+    Read {
+        path: String,
+        offset: usize,
+    },
+    CheckNew {
+        name: String,
+    },
+    TexSections {
+        path: String,
+    },
+    TexDraft {
+        path: String,
+        revision: String,
+        section: usize,
+        folder: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -280,6 +303,14 @@ pub enum Request {
         file: String,
         base: String,
         destination: String,
+    },
+    SaveMigration {
+        file: String,
+        key: Option<String>,
+        workspace: String,
+        folder: String,
+        source: String,
+        map: Value,
     },
     SaveWorkspace {
         key: String,

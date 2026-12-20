@@ -231,6 +231,28 @@ impl Server {
                         base,
                         destination,
                     } => s.name_draft(&file, &base, &destination),
+                    Request::SaveMigration {
+                        file,
+                        key,
+                        workspace,
+                        folder,
+                        source,
+                        map,
+                    } => {
+                        if let Some(key) = key {
+                            ensure!(
+                                self.desktop.as_ref() == Some(&key)
+                                    && s.folders.workspaces().contains(&workspace),
+                                "ワークスペースが変更されました"
+                            );
+                        } else {
+                            ensure!(
+                                !workspace.is_empty() && s.thread(&file)?.project == workspace,
+                                "プロジェクトが変更されました"
+                            );
+                        }
+                        s.folders.save_migration(&workspace, &folder, &source, &map)
+                    }
                     Request::SaveWorkspace {
                         key,
                         workspace,

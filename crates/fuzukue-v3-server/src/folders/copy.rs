@@ -26,6 +26,44 @@ impl Folders {
         );
         Ok(target)
     }
+    /// Publish both reviewed files in the same no-replace directory rename.
+    pub(crate) fn save_migration(
+        &self,
+        workspace: &str,
+        folder: &str,
+        source: &str,
+        map: &serde_json::Value,
+    ) -> Result<Reply> {
+        ensure!(
+            legal(folder)
+                && fuzukue_v3_chat::project_component(folder)
+                && !folder.eq_ignore_ascii_case("reference"),
+            "移行先のフォルダ名を確認してください"
+        );
+        let key = format!("{workspace}/{folder}");
+        let target = self.copy_target(&key)?;
+        let data = serde_json::to_vec_pretty(map)?;
+        ensure!(
+            !source.trim().is_empty()
+                && source.len() <= 1024 * 1024
+                && data.len() <= 4 * 1024 * 1024,
+            "下書きまたは対応表のサイズが範囲外です"
+        );
+        let stage = tempfile::Builder::new()
+            .prefix(".fuzukue-")
+            .tempdir_in(target.parent().context("保存先が不正です")?)?;
+        fs::File::create_new(stage.path().join("main.yu"))?.write_all(source.as_bytes())?;
+        fs::File::create_new(stage.path().join("main.yu.map.json"))?.write_all(&data)?;
+        self.project(workspace)?
+            .verify_migration(folder, source, map)?;
+        ensure!(self.copy_target(&key)? == target, "保存先が変わりました");
+        publish(stage.path(), &target)?;
+        let _ = stage.keep();
+        Ok(Reply::Saved {
+            revision: stamp(source),
+        })
+    }
+
     pub(crate) fn start_copy(
         &self,
         key: String,
