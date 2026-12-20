@@ -3,6 +3,10 @@ name: Build fuzukue v3 preview
 on:
   workflow_dispatch:
     inputs:
+      release-tag:
+        description: 'Embed the intended release tag for desktop updates (v3.0.0-preview.N). Leave blank for development.'
+        type: string
+        default: ''
       intel-only:
         description: Only rebuild and verify the Intel Mac application
         type: boolean
@@ -71,6 +75,8 @@ jobs:
           fi
           echo MACOSX_DEPLOYMENT_TARGET=15.0 >> "$GITHUB_ENV"
       - name: Build desktop, server and both Yulang helpers
+        env:
+          PREVIEW_TAG: ${{ inputs['release-tag'] }}
         shell: bash
         run: |
           (
@@ -82,6 +88,9 @@ jobs:
             cargo build --locked --release --target-dir ../target "${flags[@]}" -p yu-core --features pdf,syntax --example yumark_canvas
             cargo build --locked --release --target-dir ../target "${flags[@]}" -p yumark-app -p yulang-lsp
           )
+          export FUZUKUE_RELEASE_TAG="$PREVIEW_TAG"
+          export FUZUKUE_BUILD_ID="$GITHUB_RUN_ID"
+          if [[ -n $PREVIEW_TAG && ! $PREVIEW_TAG =~ ^v3\.0\.0-preview\.[1-9][0-9]*$ ]]; then exit 1; fi
           cargo build --locked --release --target-dir target -p fuzukue-v3-server
           cargo build --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml --bin fuzukue-v3-client
       - name: Stage Windows programs
@@ -223,3 +232,39 @@ jobs:
           path: fuzukue-v3-windows-wsl-x64.zip
           if-no-files-found: error
           compression-level: 0
+
+  verified-updates:
+    needs: [build, windows-wsl]
+    if: ${{ success() && github.ref == 'refs/heads/main' && !inputs['intel-only'] }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: preview-*
+          merge-multiple: true
+          path: input
+      - name: Verify all four archives and bind them to this workflow run
+        env:
+          PREVIEW_TAG: ${{ inputs['release-tag'] }}
+        run: |
+          python3 -B scripts/release/test-prepare-v3.py
+          python3 -B scripts/release/prepare-v3.py input stage "${PREVIEW_TAG:-v3.0.0-preview.$GITHUB_RUN_NUMBER}"
+          (cd stage && sha256sum -c SHA256SUMS)
+          cp stage/SHA256SUMS .
+          printf '%s %s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" > BUILD
+      - uses: actions/upload-artifact@v7
+        with:
+          name: preview-linux
+          path: stage/fuzukue-v3-wsl-x64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-desktop
+          path: |
+            BUILD
+            SHA256SUMS
+          if-no-files-found: error

@@ -18,6 +18,8 @@ use std::{
 use store::Store;
 use tokio::{runtime::Handle, sync::Semaphore};
 
+const MAX_JOBS: usize = 8;
+
 #[derive(Clone)]
 struct Server {
     running: chat::Running,
@@ -98,6 +100,14 @@ impl Server {
                     "資料庫の登録は起動した端末に限られます"
                 );
                 self.store.lock().unwrap().folders.bind_library(&path)
+            }
+            Request::DesktopIdle { key } => {
+                ensure!(self.desktop.as_ref() == Some(&key), "desktop only");
+                ensure!(
+                    self.jobs.available_permits() == MAX_JOBS,
+                    "work in progress"
+                );
+                Ok(Reply::Accepted)
             }
             Request::DesktopFolders { key, action } => {
                 ensure!(
@@ -559,7 +569,7 @@ fn main() -> Result<()> {
         development,
         chat,
         runtime: runtime.handle().clone(),
-        jobs: Arc::new(Semaphore::new(8)),
+        jobs: Arc::new(Semaphore::new(MAX_JOBS)),
     };
     if let Some(key) = &server.desktop {
         println!("LISTEN {} {key}", socket.local_addr()?);

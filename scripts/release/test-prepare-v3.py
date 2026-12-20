@@ -211,6 +211,21 @@ class Preview(unittest.TestCase):
         self.install("INTEL", success=False)
         self.assertEqual(command.read_text(), "modified")
 
+    def test_mac_swap_preserves_launcher_and_rolls_back(self):
+        self.install("INTEL")
+        command = self.home / ".local/bin/fuzukue"
+        plutil = self.bin / "plutil"
+        plutil.write_text("#!/bin/sh\nif [ \"$2\" = CFBundleIdentifier ]; then echo com.fuzukue.v3; else printf '%040d' 0; fi\n")
+        plutil.chmod(0o755)
+        signing = self.bin / "codesign"
+        original = signing.read_text()
+        signing.write_text(original + 'if [ "$4" = "$HOME/Applications/Fuzukue v3.app" ]; then test "$(cat "$4/Contents/MacOS/fuzukue")" = INTEL; fi\n')
+        self.install("ARM64", success=False)
+        self.assertEqual(command.read_text(), "INTEL")
+        signing.write_text(original)
+        self.install("ARM64")
+        self.assertEqual(command.read_text(), "ARM64")
+
     def test_deferred_intel(self):
         self.out = self.out.parent / "staged"
         BUILD["prepare"](self.input, self.out, TAG, defer_intel=True)

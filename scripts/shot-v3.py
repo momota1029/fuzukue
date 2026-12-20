@@ -1800,15 +1800,29 @@ with tempfile.TemporaryDirectory() as tmp:
             (d / "local").mkdir(exist_ok=True)
             (d / "local/desk-layout.json").write_text(json.dumps({"preferred": [222, 310], "invite": True}))
 
+        updates = os.environ.get("V3_SHOT_UPDATES")
+        if updates:
+            # Exercise a managed installation in a disposable home. Start
+            # offline with updates disabled.
+            data = home / ".local/lib/fuzukue-v3" / ("0" * 64)
+            (data / "linux").mkdir(parents=True)
+            (data / "scripts").mkdir()
+            (home / ".local/bin").mkdir()
+            (home / ".local/bin/fuzukue").symlink_to(data / "scripts/start-v3-linux.sh")
+            binary = data / "linux/fuzukue-v3-client"
+            shutil.copy2(os.environ["V3CLIENT"], binary)
+            os.environ["V3CLIENT"] = str(binary)
+            (d / "local/disable-updates").touch()
+
         def start_client():
             return sp.Popen(
                 [
                     os.environ["V3CLIENT"],
+                    "--profile",
+                    d / "local",
                     "--connect",
                     f"{addr[0]}:{addr[1]}",
                     *extras,
-                    "--profile",
-                    d / "local",
                     *([] if os.environ.get("V3_SHOT_HOME") else ["--file", PAPER]),
                 ],
                 env={
@@ -1828,7 +1842,12 @@ with tempfile.TemporaryDirectory() as tmp:
             )
         client = start_client()
         try:
-            if connections:
+            if updates:
+                time.sleep(4)
+                click(1238, 20)
+                time.sleep(1)
+                shot("update-settings")
+            elif connections:
                 time.sleep(4)
                 config = d / "local/connections.json"
 

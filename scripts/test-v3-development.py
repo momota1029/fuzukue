@@ -39,6 +39,11 @@ if "read-only" in args:
     sys.exit()
 def option(name):
     return args[args.index(name)+1]
+import time
+for _ in range(200):
+    if not Path("hold").exists():
+        break
+    time.sleep(0.05)
 assert option("--sandbox")=="workspace-write" and "--json" in args
 assert not any("shell_tool=false" in a or "apply_patch_freeform=false" in a for a in args)
 assert "調査を始めよう" in prompt and "AGENTS.md" in prompt
@@ -60,8 +65,10 @@ Path(option("--output-last-message")).write_text("answer.py の返り値を 41 �
     return fake
 
 
-def prepare(api, keys, *, submit=True):
+def prepare(api, keys, *, submit=True, hold=None):
     key = next(iter(keys.values()))
+    api("desktop_idle", "error", key="")
+    api("desktop_idle", "accepted", key=key)
     file = ":dialogue"
     api("ask", "accepted", file=file, id="one", message="調査を始めたい")
     first = v3["until_complete"](api, "one", file)["chat"][-1]
@@ -77,6 +84,9 @@ def prepare(api, keys, *, submit=True):
                app=source, id="dev1", development=folders)
     api("ask", "error", **ask)
     api("ask", "accepted", **ask, desktop={"key": key, "peers": []})
+    if hold:
+        api("desktop_idle", "error", key=key)
+        hold.unlink()
     turn = v3["until_complete"](api, "dev1", file)["chat"][-1]
     assert turn["phase"] == "done" and "42" in turn["reply"], turn
     assert "not public" not in str(turn) and "answer.py" in str(turn["tasks"]), turn
@@ -91,7 +101,9 @@ def test(server):
         fake = fixture(d, root)
         keys = {}
         with v3["server"](server, root, state, desktop=keys, codex=fake) as addr, v3["client"](addr) as api:
-            file = prepare(api, keys)
+            hold = root / "example/hold"
+            hold.touch()
+            file = prepare(api, keys, hold=hold)
             assert api("create_development", "thread")["thread"]["development"] == []
             assert (root / "notes/result.txt").read_text() == "42"
             assert (root / "example/answer.py").read_text().startswith("# local edit")

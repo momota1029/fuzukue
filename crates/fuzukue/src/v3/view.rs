@@ -2485,6 +2485,40 @@ impl Render for Desk {
             } else if let Some(models) = &self.models {
                 panel = panel.child(models.clone());
             } else {
+                if let Some(host) = self.workspace.upgrade() {
+                    let updates = &host.read(cx).updates;
+                    let mut row = h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .child(label(updates.label()).min_w_0().truncate());
+                    if let Some(on) = updates.toggle() {
+                        row = row.child(btn(
+                            "auto-update",
+                            if on {
+                                tr!("v3-update-disable")
+                            } else {
+                                tr!("v3-update-enable")
+                            },
+                            on,
+                            cx,
+                            |s, w, cx| s.toggle_updates(false, w, cx),
+                        ));
+                        if on {
+                            row = row.child(btn(
+                                "update-channel",
+                                if updates.dev() {
+                                    tr!("v3-update-preview")
+                                } else {
+                                    tr!("v3-update-dev")
+                                },
+                                false,
+                                cx,
+                                |s, w, cx| s.toggle_updates(true, w, cx),
+                            ));
+                        }
+                    }
+                    panel = panel.child(row);
+                }
                 panel = panel.child(
                     div()
                         .font_semibold()

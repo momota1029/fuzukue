@@ -12,8 +12,12 @@ $null = New-Item -ItemType Directory -Path $folder
 try {
     $zip = Join-Path $folder 'preview.zip'
     Write-Host 'Downloading Fuzukue @TAG@ for Windows and WSL...'
-    & curl.exe -fLsS --proto '=https' --retry 2 $source -o $zip
-    if ($LASTEXITCODE) { throw "Download failed ($LASTEXITCODE)" }
+    if ($env:FUZUKUE_VERIFIED_ARCHIVE) {
+        [IO.File]::Copy($env:FUZUKUE_VERIFIED_ARCHIVE, $zip)
+    } else {
+        & curl.exe -q -fLsS --proto '=https' --retry 2 $source -o $zip
+        if ($LASTEXITCODE) { throw "Download failed ($LASTEXITCODE)" }
+    }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
         throw 'Archive checksum mismatch.'
     }

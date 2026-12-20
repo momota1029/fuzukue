@@ -35,7 +35,11 @@ install_preview() (
         [[ $archive == "$file" && $expected =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid Intel checksum.'
     fi
     printf 'Downloading %s (%s)\n' "$file" '@TAG@'
-    curl -fLsS --proto '=https' --retry 2 "$base/$file" -o "$stage/$file"
+    if [[ -n ${FUZUKUE_VERIFIED_ARCHIVE:-} ]]; then
+        cp -- "$FUZUKUE_VERIFIED_ARCHIVE" "$stage/$file"
+    else
+        curl -fLsS --proto '=https' --retry 2 "$base/$file" -o "$stage/$file"
+    fi
     if [[ $platform == wsl-x64 ]]; then
         actual=$(sha256sum <"$stage/$file")
     else
@@ -53,8 +57,26 @@ install_preview() (
     target="$app/Contents/MacOS/fuzukue"
     codesign --verify --deep --strict "$stage/Fuzukue v3.app"
     if [[ -e $app || -L $app ]]; then
-        [[ -d $app && ! -L $app ]] && diff -qr "$stage/Fuzukue v3.app" "$app" >/dev/null ||
-            fail "Existing application left untouched. Move it before installing: $app"
+        [[ -d $app && ! -L $app ]] || fail "Existing application left untouched: $app"
+        if ! diff -qr "$stage/Fuzukue v3.app" "$app" >/dev/null; then
+            info="$app/Contents/Info.plist"
+            codesign --verify --deep --strict "$app"
+            [[ $(plutil -extract CFBundleIdentifier raw "$info") == com.fuzukue.v3 &&
+               $(plutil -extract FuzukueReleaseCommit raw "$info") =~ ^[a-f0-9]{40}$ ]] ||
+                fail "Unrecognized application: $app"
+            # Prepare on the destination volume so both renames stay local.
+            swap=$(mktemp -d "$HOME/Applications/.fuzukue.XXXXXXXX")
+            mv "$stage/Fuzukue v3.app" "$swap/new.app"
+            codesign --verify --deep --strict "$swap/new.app"
+            mv "$app" "$swap/previous.app"
+            if ! mv "$swap/new.app" "$app" || ! codesign --verify --deep --strict "$app"; then
+                if [[ -d $app ]]; then mv "$app" "$swap/failed.app"; fi
+                mv "$swap/previous.app" "$app"
+                fail "Update failed. Restored the previous application. Check $swap"
+            fi
+            rm -r -- "$swap/previous.app"
+            rmdir "$swap"
+        fi
     else
         mkdir -p "$HOME/Applications"
         mv -n "$stage/Fuzukue v3.app" "$app"

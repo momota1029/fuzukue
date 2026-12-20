@@ -91,7 +91,8 @@ if exists "$command_path"; then
 fi
 
 # Keep the previous version usable while a running client still needs it.
-# Never remove or rewrite a previously installed directory on an update.
+# A manual install can run alongside the desktop. Only the post-exit
+# updater knows its previous desktop has closed.
 mkdir -p -- "$bin"
 stage=$(mktemp -d "$base/.stage.XXXXXXXXXX")
 linkdir=
@@ -120,6 +121,17 @@ elif [[ $old != "$release/$launcher" ]]; then
     ln -s -- "$release/$launcher" "$linkdir/fuzukue"
     [[ $(readlink -- "$command_path") == "$old" ]] || fail 'インストール中に起動コマンドが変わりました。'
     mv -T -- "$linkdir/fuzukue" "$command_path"
+fi
+
+# Prune only the exact old payload verified by the desktop and installer.
+# Standalone servers and other sessions can still be using it.
+if [[ -n $old && $old != "$release/$launcher" && -n ${FUZUKUE_VERIFIED_ARCHIVE:-} ]]; then
+    previous=${old%/"$launcher"}
+    if [[ ${FUZUKUE_CURRENT:-} == "$previous/linux/fuzukue-v3-client" ]] &&
+       managed "$previous" && [[ -d /proc/self ]] &&
+       [[ -z $(find /proc/[0-9]*/exe -lname "$previous/linux/*" -print -quit 2>/dev/null) ]]; then
+        rm -r -- "$previous" || echo '前の版を残しました。' >&2
+    fi
 fi
 
 # WSLg and desktop environments discover per-user launchers here.

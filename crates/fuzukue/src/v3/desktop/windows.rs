@@ -30,7 +30,8 @@ fn launch(root: &Path, wsl: bool) -> io::Result<()> {
         )
         .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
     );
-    cmd.current_dir(root)
+    cmd.env("FUZUKUE_SUPERVISOR_PID", std::process::id().to_string())
+        .current_dir(root)
         .creation_flags(0x08000000) // CREATE_NO_WINDOW, including during startup
         .args([
             "-NoLogo",

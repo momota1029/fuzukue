@@ -41,6 +41,7 @@ mod tabs;
 #[path = "../test_app.rs"]
 #[allow(dead_code)]
 mod test_app;
+mod update;
 mod uploads;
 
 mod connections;

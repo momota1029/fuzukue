@@ -6,6 +6,7 @@ pub(super) struct Workspace {
     pub(super) desks: Vec<Entity<Desk>>,
     pub(super) active: usize,
     pub(super) links: connections::State,
+    pub(super) updates: update::State,
     closed: Vec<(usize, String, String)>,
 }
 
@@ -46,8 +47,10 @@ impl Workspace {
             desks,
             active,
             closed: Vec::new(),
+            updates: update::State::new(&config.profile),
             links: connections::State::new(&config),
         };
+        host.check_release(cx);
         host.restore_sites(w, cx);
         host
     }
@@ -206,6 +209,9 @@ impl Workspace {
     }
 
     fn can_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.saved(w, cx) && self.update_on_close(w, cx)
+    }
+    pub(super) fn saved(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if w.has_marked_text(cx) || self.desks[self.active].read(cx).paper.read(cx).composing() {
             return false;
         }
@@ -222,7 +228,7 @@ impl Workspace {
 
 impl Desk {
     // Release the calling Desk before updating any child of the same window.
-    fn with_workspace(
+    pub(super) fn with_workspace(
         &self,
         w: &Window,
         cx: &mut Cx,

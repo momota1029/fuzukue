@@ -260,6 +260,9 @@ pub enum Request {
         key: String,
         query: WorkspaceQuery,
     },
+    DesktopIdle {
+        key: String,
+    },
     DesktopFolders {
         key: String,
         action: FolderAction,

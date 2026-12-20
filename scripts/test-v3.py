@@ -92,7 +92,7 @@ def client(address):
 
         def call(op, expect, *, file=FILE, **args):
             request = {"op": op, **args}
-            if op not in ("list", "create_thread", "create_research", "create_development", "library", "bind_library"):
+            if op not in ("list", "create_thread", "create_research", "create_development", "desktop_idle", "library", "bind_library"):
                 request["file"] = file
             data = json.dumps(request, ensure_ascii=False).encode()
             sock.sendall(len(data).to_bytes(4, "big") + data)

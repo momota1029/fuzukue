@@ -4,6 +4,7 @@
 set -euo pipefail
 umask 077
 unset CDPATH
+export FUZUKUE_SUPERVISOR_PID=$$
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
