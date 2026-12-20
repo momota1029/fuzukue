@@ -101,11 +101,21 @@ impl Slides {
 
 impl Page {
     pub(super) fn insertion(&self) -> Option<usize> {
-        let slide = self.slides.at(self.index)?;
+        self.at_step(self.index)
+    }
+    pub(super) fn after_slide(&self) -> Option<(usize, usize)> {
+        let last = self.slides.final_step(self.index);
+        let byte = self.at_step(last)?;
+        self.source[byte..]
+            .starts_with('}')
+            .then_some((byte + 1, last + 1))
+    }
+    fn at_step(&self, index: usize) -> Option<usize> {
+        let slide = self.slides.at(index)?;
         if slide.insertions.len() != slide.end - slide.first {
             return None;
         }
-        let byte = original_offset(&self.source)(slide.insertions[self.index - slide.first])?;
+        let byte = original_offset(&self.source)(slide.insertions[index - slide.first])?;
         let tail = self.source.get(byte..)?;
         (tail.starts_with('}') || tail.starts_with("\\pause()")).then_some(byte)
     }

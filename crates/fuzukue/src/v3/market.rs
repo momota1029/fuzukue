@@ -1,5 +1,6 @@
 //! The public catalog supports a local copy or an explicitly confirmed personal fork.
 use super::{catalog, forge::ForkPlan};
+use crate::appearance::rgb;
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -10,7 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, Context, Entity, EventEmitter, Window,
+    px, Context, Entity, EventEmitter, Window,
 };
 use std::{path::PathBuf, sync::Arc};
 

@@ -1,6 +1,7 @@
 //! Per-document reading list. A selection pins the edition, not the cursor.
 //! A local import remains a private preview until an explicit chat request.
 use super::file_dialog::{self, Choice, Servers};
+use crate::appearance::rgb;
 use anyhow::{bail, ensure, Context as _, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fuzukue_v3::{stamp, Files, Reply, Request, Selection};
@@ -14,7 +15,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, AnyElement, Context, Entity, Window,
+    px, AnyElement, Context, Entity, Window,
 };
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 
@@ -283,6 +284,45 @@ impl Materials {
             loading: false,
             error: None,
         }
+    }
+    /// Freeze selected excerpts, not the source directory or unrelated notes.
+    pub(super) fn transfer(&self, manuscript: String) -> Result<Vec<(String, String)>> {
+        self.shelf.selection()?;
+        let mut incoming = Shelf::default();
+        let mut name = "reading.yu".to_string();
+        for i in 1..=65 {
+            if !self.shelf.pins.contains_key(&name) {
+                break;
+            }
+            name = format!("reading-{i}.yu");
+        }
+        incoming.add(name.clone(), manuscript)?;
+        incoming.pin(&name, None)?;
+        for (name, pin) in &self.shelf.pins {
+            incoming.add(name.clone(), self.shelf.resolve(name, pin)?.to_owned())?;
+            incoming.pin(name, None)?;
+        }
+        incoming.selection()?;
+        Ok(incoming
+            .local
+            .into_iter()
+            .map(|(name, t)| (name, t.source))
+            .collect())
+    }
+    pub(super) fn receive(
+        &mut self,
+        items: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let mut incoming = Shelf::default();
+        for (name, source) in items {
+            incoming.add(name.clone(), source)?;
+            incoming.pin(&name, None)?;
+        }
+        incoming.selection()?;
+        self.shelf = incoming;
+        cx.notify();
+        Ok(())
     }
     pub fn sync(&mut self, inputs: &Files, _: &mut Window, cx: &mut Context<Self>) {
         self.shelf.folder = inputs

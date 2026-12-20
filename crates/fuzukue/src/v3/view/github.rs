@@ -9,8 +9,13 @@ use crate::{
 impl Desk {
     pub(super) fn open_github(&mut self, w: &mut Window, cx: &mut Cx) {
         self.apps_open = false;
+        if self.layout.invite {
+            self.layout.invite = false;
+            self.save_layout()
+        }
         self.settings = true;
         self.models = None;
+        self.style_open = false;
         self.github.open = true;
         w.blur(cx);
         if self.github.busy() {

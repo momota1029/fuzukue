@@ -4,6 +4,7 @@ mod choice;
 mod paths;
 mod server;
 
+use crate::appearance::rgb;
 pub(super) use choice::Choice;
 use choice::{Folder, Purpose};
 use futures::channel::oneshot;
@@ -18,8 +19,8 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, uniform_list, AnyElement, App, Context, Entity, Focusable as _,
-    UniformListScrollHandle, Window,
+    px, uniform_list, AnyElement, App, Context, Entity, Focusable as _, UniformListScrollHandle,
+    Window,
 };
 use paths::Target;
 use std::{
@@ -102,6 +103,19 @@ pub(super) fn save_manuscript(
         Purpose::Save("yu")
     };
     choose(servers, purpose, suggested, w, cx)
+}
+
+pub(super) fn image(w: &mut Window, cx: &mut App) -> oneshot::Receiver<Choice> {
+    choose(
+        Servers {
+            current: 0,
+            items: vec![],
+        },
+        Purpose::Image,
+        "",
+        w,
+        cx,
+    )
 }
 
 pub(super) fn material(
@@ -214,6 +228,7 @@ fn choose(
         Purpose::NameDraft(_) => tr!("v3-save-draft-as"),
         Purpose::Manuscript => tr!("v3-open-manuscript"),
         Purpose::Material => tr!("v3-open-material"),
+        Purpose::Image => tr!("v3-insert-image"),
     };
     let dialog = picker.clone();
     w.open_dialog(cx, move |d, w, _| {

@@ -124,6 +124,47 @@ mod cli {
     }
 
     #[tokio::test]
+    async fn research_entry_is_separate_from_edits() {
+        let _guard = MOCK.lock().await;
+        let (_dir, config) = mock();
+        let mut req = input("research summary");
+        req.documents = BTreeMap::from([("manuscript.yu".into(), "...\n\nPaper".into())]);
+        req.references = Some(References {
+            kind: "research".into(),
+            skill: String::new(),
+            notes: vec![],
+            materials: BTreeMap::new(),
+        });
+        let out = run(config.with_journal(true), req, discard_events())
+            .await
+            .unwrap();
+        assert_eq!(out.note, "Evidence\nThe test ran once.");
+        assert!(out.edits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_explicit_reading_query_can_search_without_private_inputs() {
+        let _guard = MOCK.lock().await;
+        let (_dir, config) = mock();
+        let mut req = input("/supplement 10.1000/test\nprivate message");
+        assert_eq!(supplement_query(&req).unwrap(), None);
+        req.references = Some(References {
+            kind: "reading".into(),
+            skill: "private".into(),
+            notes: vec!["private".into()],
+            materials: BTreeMap::new(),
+        });
+        assert_eq!(supplement_query(&req).unwrap(), Some("10.1000/test"));
+        assert_eq!(
+            run(config.with_memory("private".into()), req, discard_events())
+                .await
+                .unwrap()
+                .reply,
+            "OK"
+        );
+    }
+
+    #[tokio::test]
     async fn ordinary_chat_uses_history_and_needs_no_workers() {
         let _guard = MOCK.lock().await;
         let (dir, config) = mock();

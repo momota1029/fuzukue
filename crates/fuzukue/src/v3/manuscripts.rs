@@ -149,6 +149,9 @@ impl Desk {
                         // Keep the live editors and undo stacks. Later local edits
                         // now autosave against the same revision at its new key.
                         let old = std::mem::replace(&mut s.file, file.clone());
+                        if let Some((home, _)) = &s.recall {
+                            s.comments.bind(&s.config.profile, home, &file, true);
+                        }
                         s.files.retain(|f| f != &file);
                         for key in &mut s.files {
                             if key == &old {

@@ -1,5 +1,6 @@
 //! Local Inbox for memories already received from this relay. Searching and
 //! opening a record never contacts the relay or runs conversation content.
+use crate::appearance::rgb;
 use fuzukue_v3::memory;
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
@@ -11,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, AnyElement, App, ClipboardItem, Context, Entity, SharedString, Window,
+    px, AnyElement, App, ClipboardItem, Context, Entity, SharedString, Window,
 };
 use serde::Deserialize;
 use serde_json::json;

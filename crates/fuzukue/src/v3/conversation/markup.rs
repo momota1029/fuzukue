@@ -2,6 +2,7 @@
 //! and the copy action tied to the original source, including literal code.
 use super::diagram;
 
+use crate::appearance::rgb;
 use crate::{math_render, sizes::touch_button};
 use fuzukue_rich_document::chat::{reply_parts, Diagram, ReplyPart};
 use gpui_kit::{
@@ -9,7 +10,7 @@ use gpui_kit::{
     component::{button::ButtonVariants as _, tooltip::Tooltip},
     div,
     prelude::*,
-    px, rgb, ClipboardItem,
+    px, ClipboardItem,
 };
 use std::ops::Range;
 use url::Url;

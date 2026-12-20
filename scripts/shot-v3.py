@@ -81,6 +81,22 @@ def exercise(api, directory):
 
     before = (directory / "papers" / PAPER).read_text()
     time.sleep(5)
+    # The caret reveals the expression without opening the source pane.
+    click(411, 446)
+    key("Right")
+    key("Right")
+    shot("inline-formula")
+    key("Escape")
+    click(427, 446)
+    key("Right")
+    key("8")
+    wait(lambda: "$0.81$" in current()["source"], "inline formula typing")
+    click(591, 447)
+    time.sleep(1.2)
+    shot("inline-typeset")
+    key("Control_L", "z")
+    wait(lambda: current()["source"] == before, "undo inline formula")
+    time.sleep(1.2)
     shot("desk")
     move(530, 840)
     shot("hover")
@@ -364,10 +380,13 @@ def exercise(api, directory):
     click(1185, 235)
     time.sleep(1.3)
     shot("materials")
-    click(1140, 663)
+    click(1140, 567)
     time.sleep(0.9)
     shot("pinned")
-    click(1108, 795)
+    click(1108, 761)
+    time.sleep(0.5)
+    shot("reading-instructions")
+    key("Control_L", "Return")
     wait(
         lambda: any(t["document_edit"] for t in current()["chat"]), "document proposal"
     )
@@ -375,7 +394,7 @@ def exercise(api, directory):
     time.sleep(1.15)
     click(1080, 842)
     shot("document-proposal")
-    click(1112, 219)
+    click(1112, 289)
     time.sleep(0.8)
     shot("diff")
     click(942, 111)
@@ -395,6 +414,15 @@ def exercise(api, directory):
         return api("sync", "snapshot", file=SLIDES)["source"]
 
     original = slide()
+    click(779, 63)
+    shot("insert")
+    click(534, 111)
+    wait(lambda: "draw(circle(" in slide(), "insert circle")
+    time.sleep(1.3)
+    shot("circle")
+    key("Control_L", "z")
+    wait(lambda: slide() == original, "undo circle")
+    time.sleep(1.2)
     move(832, 285)
     mouse(True)
     move(781, 302)
@@ -686,8 +714,41 @@ def exercise_tabs(api, directory):
     )
     assert notes()[9].startswith("常体")
     shot("style")
+    click(164, 842)
+    time.sleep(1.3)
+    click(190, 64)
+    time.sleep(.5)
+    click(37, 146)
+    time.sleep(1.7)
+    shot("research-start")
+    draft = api("list", "files")["drafts"][0]
+
+    def notes_now():
+        return api("sync", "snapshot", file=draft, app_id="research")["source"]
+
+    first = notes_now()
+    assert "研究ノート" in first
+    paste("仮説　厚さの誤差は折るたびに二倍になる。")
+    key("Control_L", "Return")
+    wait(lambda: "厚さの誤差" in notes_now(), "journal append")
+    time.sleep(.95)
+    second = notes_now()
+    paste("観察　同じ紙を二回折ったとき、厚さは元の四倍だった。")
+    key("Control_L", "Return")
+    wait(lambda: "厚さは元の四倍" in notes_now(), "second entry")
+    time.sleep(1.2)
+    shot("research-records")
+    click(1100, 795)
+    time.sleep(1.2)
+    shot("research-paper")
+    click(1255, 795)
+    wait(lambda: notes_now() == second, "undo last entry")
+    time.sleep(1)
+    shot("research-restored")
+    click(1255, 795)
+    wait(lambda: notes_now() == first, "undo first entry")
     print(
-        "v3 desktop: heading, undo, closing, autosave, restoring, name collision and naming passed"
+        "v3 desktop: heading, undo, closing, autosave, restoring, naming and journal entries passed"
     )
 
 

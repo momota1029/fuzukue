@@ -80,13 +80,21 @@ pub(super) fn relocate(sites: &[Site], head: usize, old: &Site) -> Option<(usize
 
 /// None as the starting site means the cursor has just crossed a page edge.
 /// A generated row with no editable mapping has no safe insertion position.
-pub(super) fn destination(
+#[cfg(test)]
+fn destination(sites: &[Site], from: Option<&Site>, down: bool, x: f32) -> Option<(usize, usize)> {
+    destination_with_math(sites, from, down, x, None)
+}
+
+pub(super) fn destination_with_math(
     sites: &[Site],
     from: Option<&Site>,
     down: bool,
     x: f32,
+    text: Option<&str>,
 ) -> Option<(usize, usize)> {
-    let rows = sites.iter().filter(|s| s.kind != Kind::Embedding).map(line);
+    let editable =
+        |s: &Site| s.kind != Kind::Embedding || text.is_some_and(|t| super::formula::math(t, s));
+    let rows = sites.iter().filter(|s| editable(s)).map(line);
     let target = if down {
         rows.filter(|row| from.is_none_or(|s| *row > line(s)))
             .min()?
@@ -97,8 +105,12 @@ pub(super) fn destination(
     let (_, byte, index) = sites
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.kind != Kind::Embedding && line(s) == target)
+        .filter(|(_, s)| line(s) == target && editable(s))
         .flat_map(|(i, s)| {
+            if s.kind == Kind::Embedding {
+                let byte = super::formula::near(text.unwrap(), s, x);
+                return [((s.left - x).max(x - s.right).max(0.), byte, i); 2];
+            }
             [
                 ((s.left - x).abs(), s.range.start, i),
                 ((s.right - x).abs(), s.range.end, i),

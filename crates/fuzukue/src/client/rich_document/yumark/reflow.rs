@@ -20,7 +20,7 @@ pub(super) struct Area {
     left: [f32; 2],
     width: f32,
     bottom: f32,
-    em: f32,
+    pub(super) em: f32,
     leading: f32,
     columns_at: Option<usize>,
     gutter: f32,
@@ -55,7 +55,14 @@ pub(super) fn project_measured(
 ) -> Option<Projection> {
     let area = page.area.as_ref()?;
     let old = &*page.source;
-    let (mut removed, mut inserted) = difference(old, &source, head)?;
+    // A caret can expose a box before any text edit. Reuse exactly the
+    // replacement path, without a dummy change to the source or undo stack.
+    let (mut removed, mut inserted) = if old == source {
+        let span = reveal.clone()?;
+        (span.clone(), span)
+    } else {
+        difference(old, &source, head)?
+    };
     let spelling = reveal.is_some();
     // A fast typist can edit before the first expanded frame arrives.
     // Replace that entire box with its source in this case.

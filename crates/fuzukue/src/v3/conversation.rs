@@ -4,6 +4,7 @@ mod diagram;
 mod headless;
 mod markup;
 
+use crate::appearance::rgb;
 use fuzukue_v3::{Phase, Turn, Worker};
 use gpui_kit::{
     base::{ElementExt as _, StyledExt as _, TextSelectionScopeId},
@@ -13,8 +14,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, AnyElement, App, ClipboardItem, Context, Div, RenderOnce, SharedString, Stateful,
-    Window,
+    px, AnyElement, App, ClipboardItem, Context, Div, RenderOnce, SharedString, Stateful, Window,
 };
 
 const INK: u32 = 0x203138;
@@ -43,7 +43,7 @@ pub fn conversation<T: 'static>(
     key: &str,
     turns: &[Turn],
     demo: bool,
-    writing: bool,
+    app: &str,
     proposal: fn(&mut T, String, &mut Window, &mut Context<T>),
     cx: &mut Context<T>,
 ) -> AnyElement {
@@ -59,7 +59,7 @@ pub fn conversation<T: 'static>(
         .text_size(px(14.))
         .line_height(px(22.));
     if turns.is_empty() {
-        return history.child(empty(key, demo, writing)).into_any_element();
+        return history.child(empty(key, demo, app)).into_any_element();
     }
 
     for (index, turn) in turns.iter().rev().enumerate() {
@@ -93,6 +93,23 @@ pub fn conversation<T: 'static>(
             entry = entry.child(div().id(format!("v3-answer-{}", turn.id)).min_w_0().child(
                 markup::message(format!("v3-reply-{}", turn.id), reply, false),
             ));
+        }
+        if let Some(note) = &turn.journal {
+            entry = entry.child(
+                v_flex()
+                    .mt_2()
+                    .gap_1()
+                    .border_l_2()
+                    .border_color(rgb(GREEN))
+                    .pl_3()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(GREEN))
+                            .child(tr!("v3-journal-saved")),
+                    )
+                    .child(div().whitespace_normal().child(note.text.clone())),
+            );
         }
         if turn.phase == Phase::Proposed {
             let id = turn.id.clone();
@@ -146,10 +163,12 @@ pub fn conversation<T: 'static>(
     Transcript(history, key.to_owned()).into_any_element()
 }
 
-fn empty(key: &str, demo: bool, writing: bool) -> Div {
+fn empty(key: &str, demo: bool, app: &str) -> Div {
     let (title, prompt) = if fuzukue_v3::is_dialogue(key) {
         (tr!("v3-new-chat"), tr!("v3-chat-hint"))
-    } else if writing {
+    } else if app == "research" {
+        (tr!("v3-research-start"), tr!("v3-research-hint"))
+    } else if app == "studio" {
         (tr!("v3-discuss"), tr!("v3-writing-hint"))
     } else {
         (tr!("v3-discuss"), tr!("v3-document-hint"))
@@ -190,7 +209,9 @@ fn empty(key: &str, demo: bool, writing: bool) -> Div {
                 if fuzukue_v3::is_dialogue(key) {
                     tr!("v3-demo-chat")
                 } else {
-                    if writing {
+                    if app == "research" {
+                        tr!("v3-research-demo")
+                    } else if app == "studio" {
                         tr!("v3-demo-write")
                     } else {
                         tr!("v3-demo-replace")

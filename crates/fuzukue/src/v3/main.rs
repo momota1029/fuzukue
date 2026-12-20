@@ -10,6 +10,7 @@ macro_rules! tr {
     }};
 }
 
+mod appearance;
 mod catalog;
 #[path = "../client/chat_input.rs"]
 mod chat_input;
@@ -44,6 +45,7 @@ mod conversation;
 mod engine;
 mod export;
 mod file_dialog;
+mod language;
 mod manuscripts;
 mod merge;
 mod models;
@@ -248,6 +250,8 @@ struct Desk {
     apps: Vec<Application>,
     active: usize,
     apps_open: bool,
+    layout: view::Layout,
+    comments: view::Comments,
     files: Vec<String>,
     threads: Vec<Thread>,
     last_thread: String,
@@ -259,6 +263,7 @@ struct Desk {
     chat: Vec<Turn>,
     demo: bool,
     source: Input,
+    language: language::Support,
     prompt: Entity<gpui_kit::component::input::TextareaState>,
     market: Option<Entity<market::Market>>,
     submission: Option<Entity<submission::Submission>>,
@@ -282,12 +287,19 @@ struct Desk {
     panes: view::Panes,
     chatting: bool,
     settings: bool,
+    appearance: appearance::Style,
+    style_open: bool,
     models: Option<Entity<models::Panel>>,
     materials: Entity<materials::Materials>,
+    attachments: HashMap<(String, usize), Entity<materials::Materials>>,
     last_file: String,
     last_app: usize,
     inbox: String,
     new_open: bool,
+    insert_open: bool,
+    reading_more: bool,
+    research_more: bool,
+    journal: bool,
     review: Option<Review>,
     drafts: HashMap<String, String>,
     last_list: Instant,
@@ -328,8 +340,17 @@ impl Desk {
         let servers = config.servers.clone();
         Self::bind_chat(w, cx);
         let source = input(w, cx, "");
+        let language = language::Support::new(&source, cx);
         let prompt = cx.new(|cx| chat_input::new(4, w, cx));
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
+        let selected = std::cell::Cell::new(false);
+        cx.observe(&source, move |_, input, cx| {
+            let has = !input.read(cx).selected_range().is_empty();
+            if selected.replace(has) != has {
+                cx.notify()
+            }
+        })
+        .detach();
         let paper = cx.new(|cx| paper::Paper::new(source.clone(), w, cx));
         let mut apps: Vec<_> = STARTERS
             .iter()
@@ -414,6 +435,7 @@ impl Desk {
                     let current = match count {
                         Ok((home, n)) => {
                             if s.recall.as_ref().is_none_or(|(dir, _)| dir != &home) {
+                                s.comments.bind(&s.config.profile, &home, &s.file, false);
                                 s.recall = Some((
                                     home.clone(),
                                     cx.new(|cx| recall::Recall::new(home, w, cx)),
@@ -457,6 +479,10 @@ impl Desk {
                 && !(std::env::var_os("FUZUKUE_YUMARK_CANVAS")
                     .is_some_and(|p| PathBuf::from(p).is_file())
                     && std::env::var_os("YUMARK_FONTS").is_some_and(|p| PathBuf::from(p).is_dir())),
+            appearance: appearance::Style::load(&config.profile, w, cx),
+            style_open: false,
+            layout: view::Layout::load(&config.profile),
+            comments: view::Comments::default(),
             config,
             apps,
             active,
@@ -476,6 +502,7 @@ impl Desk {
             chat: vec![],
             demo: true,
             source,
+            language,
             prompt,
             paper,
             app_inputs: Default::default(),
@@ -494,10 +521,15 @@ impl Desk {
             settings: false,
             models: None,
             materials,
+            attachments: Default::default(),
             last_file: String::new(),
             last_app: active,
             inbox: "todo".into(),
             new_open: false,
+            insert_open: false,
+            reading_more: false,
+            research_more: false,
+            journal: false,
             review: None,
             drafts: Default::default(),
             last_list: Instant::now() - Duration::from_secs(5),
@@ -518,6 +550,12 @@ impl Desk {
         }
     }
     fn can_close(&mut self, cx: &mut Cx) -> bool {
+        if self.comments.pending(cx) {
+            self.inbox = "@comments".into();
+            self.status = tr!("v3-save-note").into();
+            cx.notify();
+            return false;
+        }
         if self.busy()
             || self.dirty(cx)
             || !self.conflicts.is_empty()
@@ -552,6 +590,12 @@ impl Desk {
         !self.known.source.is_empty() && self.source.read(cx).text() != self.base.as_str()
     }
     fn switch(&mut self, file: String, app: usize, w: &mut Window, cx: &mut Cx) {
+        if self.comments.pending(cx) {
+            self.inbox = "@comments".into();
+            self.status = tr!("v3-save-note").into();
+            cx.notify();
+            return;
+        }
         if self.busy()
             || self.submission.is_some()
             || self.dirty(cx)
@@ -587,8 +631,21 @@ impl Desk {
         }
         self.settings = false;
         self.chatting = false;
-        self.materials = cx.new(|_| materials::Materials::new(self.servers.clone()));
-        cx.observe(&self.materials, |_, _, cx| cx.notify()).detach();
+        self.research_more = false;
+        // Keep unsent selections with the per-document prompt, including
+        // handoffs from another app. Never attach them to a different file.
+        if self.materials.read(cx).count() > 0 {
+            self.attachments
+                .insert((self.file.clone(), self.active), self.materials.clone());
+        }
+        self.materials = self
+            .attachments
+            .remove(&(file.clone(), app))
+            .unwrap_or_else(|| {
+                let shelf = cx.new(|_| materials::Materials::new(self.servers.clone()));
+                cx.observe(&shelf, |_, _, cx| cx.notify()).detach();
+                shelf
+            });
         self.market = None;
         w.blur(cx);
         self.active = app;
@@ -597,10 +654,15 @@ impl Desk {
             self.last_thread = file.clone();
         }
         self.tabs.activate(&file, &mut self.files);
+        self.comments = view::Comments::default();
+        if let Some((home, _)) = &self.recall {
+            self.comments.bind(&self.config.profile, home, &file, false);
+        }
         self.file = file;
         self.status.clear();
         self.apps_open = false;
         self.new_open = false;
+        self.insert_open = false;
         self.known = Default::default();
         self.frame = Default::default();
         self.app_inputs.clear();
@@ -609,9 +671,9 @@ impl Desk {
         self.chat.clear();
         self.inputs.clear();
         self.inbox = match self.apps[self.active].key.as_str() {
-            "reading" => "passage",
+            "reading" => "materials",
             "book" => "chapters",
-            "research" => "inquiry",
+            "research" => "materials",
             _ => "todo",
         }
         .into();
@@ -626,8 +688,17 @@ impl Desk {
         self.redraw = false;
         self.paper.update(cx, |p, cx| p.clear(w, cx));
         replace(&self.source, "", w, cx);
+        if self.research() {
+            self.chatting = true;
+            self.prompt.update(cx, |input, cx| input.focus(w, cx));
+        }
         self.next_sync = Instant::now();
         cx.notify();
+    }
+    fn research(&self) -> bool {
+        self.apps[self.active].key == "research"
+            && !self.file.is_empty()
+            && !is_dialogue(&self.file)
     }
     fn select_app(&mut self, app: usize, w: &mut Window, cx: &mut Cx) {
         let file = if !is_dialogue(&self.file) {

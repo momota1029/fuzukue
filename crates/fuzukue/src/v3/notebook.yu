@@ -1,0 +1,9 @@
+use std::mark::format::*
+use std::mark::article::*
+use std::mark::jlreq::*
+
+write_japanese(running="研究ノート", manuscript::get())
+
+...
+
+\title: 研究ノート

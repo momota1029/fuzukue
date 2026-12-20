@@ -39,10 +39,11 @@ pub enum Operation {
     },
     Proposal(String),
     CreateDraft(bool, String),
+    SlidesFromReading(Vec<(String, String)>),
     Save(String),
 }
 impl Operation {
-    fn request(&self, file: &str, app_id: &str, k: &Known) -> Request {
+    fn request(&self, file: &str, app_id: &str, k: &Known, journal: bool) -> Request {
         let file = file.to_string();
         match self {
             Self::Ask {
@@ -53,6 +54,7 @@ impl Operation {
             } => Request::Ask {
                 scope: (!is_dialogue(&file)).then(|| fuzukue_v3::Scope {
                     app_id: app_id.to_string(),
+                    journal: journal && app_id == "research",
                     known: k.clone(),
                     selected: selected.clone(),
                 }),
@@ -66,6 +68,10 @@ impl Operation {
                 file,
                 previous: previous.clone(),
                 title: title.clone(),
+            },
+            Self::SlidesFromReading(_) => Request::CreateDraft {
+                slides: true,
+                source: include_str!("slides.yu").into(),
             },
             Self::CreateDraft(slides, source) => Request::CreateDraft {
                 slides: *slides,
@@ -84,7 +90,7 @@ impl Operation {
     }
 }
 enum Response {
-    List(Vec<String>, Vec<String>, bool, Vec<Thread>),
+    List(Vec<String>, Vec<String>, bool, Vec<Thread>, bool),
     Update(Snapshot),
     Operation(Operation, Reply),
 }
@@ -95,20 +101,22 @@ fn exchange(
     known: Known,
     op: Option<Operation>,
     list: bool,
+    journal: bool,
 ) -> Result<Response> {
     if let Some(op) = op {
-        let reply = remote.call(op.request(file, app, &known))?;
+        let reply = remote.call(op.request(file, app, &known, journal))?;
         return Ok(Response::Operation(op, reply));
     }
     if list {
         if let Reply::Files {
+            journal,
             files,
             drafts,
             demo,
             threads,
         } = remote.call(Request::List)?
         {
-            return Ok(Response::List(files, drafts, demo, threads));
+            return Ok(Response::List(files, drafts, demo, threads, journal));
         }
     } else if let Reply::Snapshot(s) = remote.call(Request::Sync {
         file: file.into(),
@@ -123,6 +131,13 @@ fn exchange(
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
         let marked = self.paper.read(cx).composing() || w.has_marked_text(cx);
+        if !marked {
+            if self.paper.read(cx).editing_formula(self.page) {
+                self.paper
+                    .update(cx, |p, cx| p.close_unfocused_formula(w, cx));
+            }
+            self.language_tick(cx);
+        }
         if self.tabs.close_after_save.is_some_and(|edit| {
             edit != self.editing || marked || !self.online || !self.conflicts.is_empty()
         }) {
@@ -171,6 +186,7 @@ impl Desk {
             if !marked
                 && self.panes.paper()
                 && self.redraw
+                && !self.paper.read(cx).editing_formula(self.page)
                 && self.render.is_some()
                 && (!self.remote || !self.dirty(cx))
                 && (self.pages == 0 || self.editing.elapsed() > Duration::from_millis(80))
@@ -231,11 +247,12 @@ impl Desk {
         } else {
             self.pending.take()
         };
+        let journal = self.journal;
         self.sending = op.is_some();
         self.sync_busy = true;
         cx.spawn_in(w, async move |view, cx| {
             let (remote, r, file, app, known) = smol::unblock(move || {
-                let r = exchange(&mut remote, &file, &app, known.clone(), op, list);
+                let r = exchange(&mut remote, &file, &app, known.clone(), op, list, journal);
                 (remote, r, file, app, known)
             })
             .await;
@@ -272,9 +289,10 @@ impl Desk {
                             cx.notify();
                         }
                         match result {
-                            Response::List(files, drafts, demo, threads) => {
+                            Response::List(files, drafts, demo, threads, journal) => {
                                 this.last_list = Instant::now();
                                 this.demo = demo;
+                                this.journal = journal;
                                 this.threads = threads;
                                 let first =
                                     this.tabs
@@ -390,6 +408,28 @@ impl Desk {
                                             diff,
                                         });
                                     }
+                                    (
+                                        Operation::SlidesFromReading(items),
+                                        Reply::Draft { file },
+                                    ) => {
+                                        this.tabs.saved.insert(0, file.clone());
+                                        this.switch(file.clone(), 0, w, cx);
+                                        if this.file == file {
+                                            this.inbox = "materials".into();
+                                            if let Err(err) = this
+                                                .materials
+                                                .update(cx, |m, cx| m.receive(items, cx))
+                                            {
+                                                this.status = err.to_string();
+                                            } else {
+                                                this.compose_request(
+                                                    tr!("v3-slides-request"),
+                                                    w,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    }
                                     (Operation::CreateDraft(..), Reply::Draft { file }) => {
                                         this.tabs.saved.insert(0, file.clone());
                                         this.switch(file, this.active, w, cx);
@@ -412,7 +452,25 @@ impl Desk {
         }
         if let Some(source) = s.source.filter(|_| self.known.source != s.known.source) {
             if !self.dirty(cx) {
-                rebase(&self.source, &source, w, cx);
+                // A server receipt links exactly these two revisions. Keep
+                // that single append in the editor's normal undo history.
+                let appended = s.chat.as_ref().is_some_and(|chat| {
+                    chat.iter().any(|t| {
+                        t.manuscript == self.known.source
+                            && t.journal.as_ref().is_some_and(|entry| {
+                                entry.revision == s.known.source && entry.offset == self.base.len()
+                            })
+                    })
+                });
+                if appended && source.starts_with(&self.base) && text(&self.source, cx) == self.base
+                {
+                    let end = self.base.len();
+                    self.source.update(cx, |e, cx| {
+                        e.replace_range_atomically(end..end, &source[end..], w, cx);
+                    });
+                } else {
+                    rebase(&self.source, &source, w, cx);
+                }
             } else {
                 let local = text(&self.source, cx);
                 let parts = merge::chunks(&self.base, &local, &source);

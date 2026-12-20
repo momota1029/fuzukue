@@ -125,6 +125,7 @@ impl Server {
                         self.folders.write(&path, base, bytes)
                     }
                     Request::List => Ok(Reply::Files {
+                        journal: true,
                         files: s.files()?,
                         drafts: s.drafts()?,
                         threads: s.threads(),

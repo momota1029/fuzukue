@@ -1,5 +1,6 @@
 //! Edit a local draft of the server-wide model policy. Only Save writes it.
 //! A stale revision never replaces newer settings or erases the draft.
+use crate::appearance::rgb;
 use fuzukue_v3::{wire::Endpoint, ModelOption, ModelRule, Models, Reply, Request};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
@@ -12,7 +13,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, relative, rgb, App, Context, Entity, ScrollHandle, Window,
+    px, relative, App, Context, Entity, ScrollHandle, Window,
 };
 use std::rc::Rc;
 

@@ -28,6 +28,7 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    journal: bool,
     memory: Arc<str>,
     models: Arc<models::Models>,
     executable: Option<PathBuf>,
@@ -63,6 +64,11 @@ impl Config {
         self
     }
 
+    pub fn with_journal(mut self, enabled: bool) -> Self {
+        self.journal = enabled;
+        self
+    }
+
     pub fn with_memory(mut self, memory: String) -> Self {
         self.memory = memory.into();
         self
@@ -70,6 +76,7 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            journal: false,
             memory: Arc::from(""),
             models: Default::default(),
             executable: None,
@@ -112,6 +119,8 @@ pub enum Event {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Output {
+    /// A plain-text notebook entry. Never interpreted as code.
+    pub note: String,
     pub reply: String,
     /// Proposed full replacements for input documents. No filesystem writes.
     pub edits: BTreeMap<String, String>,
@@ -120,6 +129,8 @@ pub struct Output {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
+    #[serde(default)]
+    note: String,
     reply: String,
     tasks: Vec<String>,
 }
@@ -133,6 +144,8 @@ struct Report {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Synthesis {
+    #[serde(default)]
+    note: String,
     reply: String,
     edits: Vec<Edit>,
 }
@@ -181,7 +194,47 @@ fn validate(input: &Input) -> Result<()> {
     Ok(())
 }
 
-async fn execute(mut config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>) -> Result<Output> {
+fn supplement_query(input: &Input) -> Result<Option<&str>> {
+    if input
+        .references
+        .as_ref()
+        .is_none_or(|r| r.kind != "reading")
+    {
+        return Ok(None);
+    }
+    // Only an explicit unquoted command, never a prior turn, a skill or a file.
+    let Some(query) = input
+        .message
+        .lines()
+        .next()
+        .and_then(|s| s.strip_prefix("/supplement "))
+    else {
+        return Ok(None);
+    };
+    let query = query.trim();
+    ensure!(
+        !query.is_empty()
+            && query.len() <= 512
+            && !query.chars().any(char::is_control)
+            && !query.contains("://"),
+        "Specify a public title or DOI after /supplement"
+    );
+    Ok(Some(query))
+}
+
+async fn execute(
+    mut config: Config,
+    mut input: Arc<Input>,
+    tx: mpsc::Sender<Event>,
+) -> Result<Output> {
+    config.journal &= input
+        .references
+        .as_ref()
+        .is_some_and(|r| r.kind == "research")
+        && input
+            .documents
+            .get("manuscript.yu")
+            .is_some_and(|text| text.lines().any(|l| l.trim() == "...") && !demo::slides(text));
     if let Some(path) = config
         .executable
         .as_deref()
@@ -194,9 +247,34 @@ async fn execute(mut config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>)
         }
         config = config.with_preferences(name, effort, vec![]);
     }
+    // Only the dedicated public-query pass has web search. It has no
+    // workspace, chat history, task reports, profile memory or app prompt.
+    if let Some(query) = supplement_query(&input)? {
+        let executable = config
+            .executable
+            .as_ref()
+            .context("Supplement search needs Codex")?;
+        let public = Input {
+            message: query.to_owned(),
+            documents: BTreeMap::new(),
+            references: None,
+            history: vec![],
+        };
+        let finding: Report =
+            codex::invoke(&config, executable, &public, codex::Stage::Supplement).await?;
+        ensure!(
+            !finding.report.trim().is_empty() && finding.report.len() <= 16384,
+            "Missing or oversized search result"
+        );
+        let turn = Arc::get_mut(&mut input).context("shared input")?;
+        let references = turn.references.as_mut().context("reading")?;
+        references
+            .materials
+            .insert("web/supplements".into(), finding.report);
+    }
     let plan = match config.executable.as_ref() {
         Some(path) => codex::invoke(&config, path, &input, codex::Stage::Plan).await?,
-        None => demo::plan(&input),
+        None => demo::plan(&input, config.journal),
     };
     ensure!(
         plan.tasks.len() <= WORKERS
@@ -209,7 +287,13 @@ async fn execute(mut config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>)
     let _ = tx.send(Event::Plan(plan.tasks.clone())).await;
     if plan.tasks.is_empty() {
         ensure!(!plan.reply.trim().is_empty(), "Empty chat reply");
+        ensure!(plan.note.len() <= 16384, "Research entry too long");
         return Ok(Output {
+            note: if config.journal {
+                plan.note
+            } else {
+                String::new()
+            },
             reply: plan.reply,
             edits: BTreeMap::new(),
         });
@@ -271,6 +355,8 @@ async fn execute(mut config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>)
         None => demo::synthesize(&input, &reports),
     };
     ensure!(!result.reply.trim().is_empty(), "Empty chat reply");
+    ensure!(result.note.len() <= 16384, "Research entry too long");
+    let journal = config.journal && result.edits.is_empty();
     let mut edits = BTreeMap::new();
     for edit in result.edits {
         ensure!(
@@ -284,6 +370,7 @@ async fn execute(mut config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>)
     }
     edits.retain(|name, text| input.documents[name] != *text);
     Ok(Output {
+        note: if journal { result.note } else { String::new() },
         reply: result.reply,
         edits,
     })

@@ -136,6 +136,9 @@ pub struct Selection {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
+    /// Opt in only after the server advertised support in List.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub journal: bool,
     pub app_id: String,
     pub known: Known,
     pub selected: Vec<Selection>,
@@ -300,6 +303,8 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default)]
+        journal: bool,
         files: Vec<String>,
         #[serde(default)]
         drafts: Vec<String>,
@@ -350,8 +355,18 @@ pub struct Snapshot {
     pub chat: Option<Vec<Turn>>,
     pub inputs: Option<Files>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub revision: String,
+    pub offset: usize,
+    pub text: String,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    /// Revision and prior byte length of a successful, append-only entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<JournalEntry>,
     /// Older history did not record which backend answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demo: Option<bool>,

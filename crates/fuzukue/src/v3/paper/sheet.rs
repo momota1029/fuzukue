@@ -1,7 +1,7 @@
 //! The editor remains the only IME client, text store and undo history.
 use super::{
     engine::Page,
-    ink,
+    formula, ink,
     mapping::{hit, Kind, Site},
     navigation::{self, Motion, Turn},
     placement::{self, Drag, Placement},
@@ -44,9 +44,12 @@ pub struct Paper {
     page: Option<Page>,
     generation: u64,
     local: Option<reflow::Projection>,
+    // Index into the last checked page, independent of edits in a projection.
+    formula: Option<usize>,
     marked: Option<Range<usize>>,
     advances: std::cell::OnceCell<[f32; 128]>,
     drag: Option<Drag>,
+    selecting: Option<Point<Pixels>>,
     cancel_keys: Option<Subscription>,
     // At a line break, the same byte can denote either visual edge.
     clicked: Option<(usize, usize)>,
@@ -72,7 +75,23 @@ impl Paper {
             let key = &event.keystroke;
             let mods = key.modifiers;
             let _ = owner.update(cx, |this, cx| {
-                if !this.motion.active || !this.input.read(cx).focus_handle(cx).is_focused(w) {
+                if !this.input.read(cx).focus_handle(cx).is_focused(w) {
+                    return;
+                }
+                if key.key == "escape" && !w.has_marked_text(cx) && this.formula.is_some() {
+                    if let Some(end) = this.sites(cx).and_then(|sites| {
+                        sites
+                            .iter()
+                            .filter(|s| s.kind == Kind::Spelling)
+                            .map(|s| s.range.end)
+                            .max()
+                    }) {
+                        this.select(end..end, false, false, w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                if !this.motion.active {
                     return;
                 }
                 if mods.control
@@ -112,6 +131,12 @@ impl Paper {
                 this.marked = marked;
                 this.project_input(cx);
             }
+            if this.drag.is_none()
+                && this.selecting.is_none()
+                && this.input.read(cx).focus_handle(cx).is_focused(window)
+            {
+                this.follow_formula(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -135,9 +160,11 @@ impl Paper {
             page: None,
             generation: 0,
             local: None,
+            formula: None,
             marked: None,
             advances: Default::default(),
             drag: None,
+            selecting: None,
             cancel_keys: None,
             clicked: None,
             motion: Motion::default(),
@@ -156,7 +183,89 @@ impl Paper {
         self.marked.is_some()
     }
 
+    pub fn editing_formula(&self, page: usize) -> bool {
+        self.formula.is_some() && self.page.as_ref().is_some_and(|p| p.index == page)
+    }
+
+    fn follow_formula(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        let input = self.input.read(cx);
+        let selection = input.selected_range();
+        let head = input.cursor();
+        let inside = |span: &Range<usize>| span.start < selection.start && selection.end < span.end;
+        if self.formula.is_some() {
+            if let Some(local) = &self.local {
+                if input.text() == local.source.as_str() {
+                    let mut sites = local.sites.iter().filter(|s| s.kind == Kind::Spelling);
+                    if let Some(first) = sites.next() {
+                        let last = sites.last().unwrap_or(first);
+                        if inside(&(first.range.start..last.range.end)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        let next = if selection.is_empty() && input.text() == &*page.source {
+            page.sites
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| inside(&s.range) && formula::math(&page.source, s))
+                .min_by_key(|(_, s)| s.range.len())
+                .map(|(i, s)| (i, s.range.clone()))
+        } else if let Some(i) = self.formula {
+            formula::changed(
+                &page.source,
+                page.sites[i].range.clone(),
+                &input.text().to_string(),
+            )
+            .filter(inside)
+            .map(|span| (i, span))
+        } else {
+            None
+        };
+        if let Some((i, span)) = next {
+            let widths = self.advances.get_or_init(|| ink::ascii_advances(cx));
+            if let Some(projection) = formula::project(
+                page,
+                &page.sites[i],
+                input.text().to_string(),
+                span,
+                head,
+                widths,
+            ) {
+                self.local = Some(projection);
+                self.formula = Some(i);
+                self.clicked = None;
+                self.motion.follow.set(true);
+                return true;
+            }
+        }
+        self.close_formula();
+        false
+    }
+
+    fn close_formula(&mut self) {
+        if self.formula.take().is_some() {
+            self.local = None;
+            self.clicked = None;
+        }
+    }
+
+    pub fn close_unfocused_formula(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.formula.is_some()
+            && !self.input.read(cx).focus_handle(cx).is_focused(window)
+            && !self.composing()
+        {
+            self.close_formula();
+            cx.notify();
+        }
+    }
+
     fn project_input(&mut self, cx: &mut Context<Self>) {
+        self.selecting = None;
         self.cancel_turn(cx);
         self.clicked = None;
         self.motion.reset();
@@ -169,6 +278,9 @@ impl Paper {
             return;
         }
         self.discard_drag(None, cx);
+        if self.follow_formula(cx) {
+            return;
+        }
         let state = self.input.read(cx);
         if self
             .local
@@ -186,6 +298,44 @@ impl Paper {
         });
     }
 
+    pub fn insert_at(&self, index: usize, after: bool, cx: &App) -> Option<(usize, usize)> {
+        let page = self.page.as_ref()?;
+        let input = self.input.read(cx);
+        if index != page.index
+            || self.drag.is_some()
+            || !page.features.place
+            || !input.is_editable()
+            || input.text() != page.source.as_ref()
+        {
+            return None;
+        }
+        if after {
+            page.after_slide()
+        } else {
+            Some((page.insertion()?, index))
+        }
+    }
+    pub fn slides(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.features.place)
+    }
+    pub fn selected_text(&self, cx: &App) -> Option<Range<usize>> {
+        if self.composing() {
+            return None;
+        }
+        let range = self.input.read(cx).selected_range();
+        let sites = self.sites(cx)?;
+        if range.is_empty()
+            || !sites
+                .iter()
+                .any(|s| s.kind != Kind::Embedding && s.range.start == range.start)
+            || !sites
+                .iter()
+                .any(|s| s.kind != Kind::Embedding && s.range.end == range.end)
+        {
+            return None;
+        }
+        Some(range)
+    }
     pub fn width_px(&self) -> Option<u32> {
         self.measured.get().map(|(width, _)| width)
     }
@@ -251,6 +401,8 @@ impl Paper {
     fn discard_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.local = None;
+        self.formula = None;
+        self.selecting = None;
         self.discard_drag(Some(window), cx);
         self.clicked = None;
         if let Some(old) = self.page.take() {
@@ -274,6 +426,8 @@ impl Paper {
         if self.composing() {
             // A page requested before composition started may arrive now.
             self.project_input(cx);
+        } else if self.input.read(cx).focus_handle(cx).is_focused(window) {
+            self.follow_formula(cx);
         }
         if let Some(turn) = turn {
             self.arrive(turn, window, cx);
@@ -304,7 +458,7 @@ impl Paper {
             return Some(());
         }
         let page = self.page.as_ref()?;
-        let sites = self.sites(cx)?;
+        let (source, sites) = self.contents(cx)?;
         let input = self.input.read(cx);
         let head = input.cursor();
         let anchor = extend.then(|| {
@@ -320,7 +474,13 @@ impl Paper {
             .motion
             .aim
             .unwrap_or_else(|| navigation::edge(site, head));
-        if let Some(target) = navigation::destination(sites, Some(site), down, x) {
+        if let Some(target) = navigation::destination_with_math(
+            sites,
+            Some(site),
+            down,
+            x,
+            (!extend).then_some(source),
+        ) {
             self.land(target, anchor, x, w, cx);
         } else if !page.features.place {
             if let Some(next) = navigation::adjacent(page.index, page.count, down) {
@@ -352,7 +512,13 @@ impl Paper {
             return;
         }
         let Some(sites) = self.sites(cx) else { return };
-        if let Some(target) = navigation::destination(sites, None, turn.down, turn.x) {
+        if let Some(target) = navigation::destination_with_math(
+            sites,
+            None,
+            turn.down,
+            turn.x,
+            turn.anchor.is_none().then_some(page.source.as_ref()),
+        ) {
             self.land(target, turn.anchor, turn.x, w, cx);
             for _ in 0..turn.repeats {
                 if self
@@ -385,6 +551,7 @@ impl Paper {
         self.motion.aim = Some(x);
         self.motion.follow.set(true);
         self.select(head.min(start)..head.max(start), head < start, false, w, cx);
+        self.follow_formula(cx);
     }
 
     fn sites(&self, cx: &App) -> Option<&[Site]> {
@@ -425,16 +592,65 @@ impl Paper {
         &mut self,
         (x, y): (f32, f32),
         extend: bool,
+        double: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((source, sites)) = self.contents(cx) else {
             return;
         };
-        let Some(site) = hit(sites, x, y) else { return };
+        let hit_site = sites
+            .iter()
+            .find(|s| {
+                s.kind == Kind::Spelling
+                    && s.left <= x
+                    && x <= s.right
+                    && s.top <= y
+                    && y <= s.bottom
+            })
+            .or_else(|| hit(sites, x, y));
+        let Some(site) = hit_site.or_else(|| {
+            // Dragging through a margin extends to the closest visible text edge.
+            if !extend {
+                return None;
+            }
+            sites
+                .iter()
+                .filter(|s| s.kind != Kind::Embedding)
+                .min_by(|a, b| {
+                    let distance = |s: &Site| {
+                        let dy = (y - s.bottom).max(s.top - y).max(0.);
+                        let dx = (x - s.right).max(s.left - x).max(0.);
+                        (dy, dx)
+                    };
+                    distance(a)
+                        .partial_cmp(&distance(b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        }) else {
+            if self.formula.is_some() && !extend {
+                window.blur(cx);
+            }
+            return;
+        };
         let site = super::headings::title_start(site, sites, source).unwrap_or(site);
-        if site.kind == Kind::Embedding && !extend {
-            return self.select(site.range.clone(), false, true, window, cx);
+        if site.kind == Kind::Embedding {
+            if !extend && !double && formula::math(source, site) {
+                let head = formula::near(source, site, x);
+                self.motion.reset();
+                self.motion.active = true;
+                self.select(head..head, false, false, window, cx);
+                if !self.follow_formula(cx) {
+                    cx.emit(Action::OpenSource);
+                }
+                return;
+            }
+            // Generated material (notably the table of contents) is not an
+            // editable literal. A click must not replace its underlying call.
+            if double && !extend {
+                return self.select(site.range.clone(), false, true, window, cx);
+            }
+            return;
         }
         let head = if x < (site.left + site.right) * 0.5 {
             site.range.start
@@ -485,6 +701,9 @@ impl Paper {
                     Some(placement::Hit::Open(command)) => {
                         return self.select(command, false, true, window, cx)
                     }
+                    Some(placement::Hit::Grab(_)) if event.click_count >= 2 => {
+                        return self.click(point, false, true, window, cx);
+                    }
                     Some(placement::Hit::Grab(drag)) if self.input.read(cx).is_editable() => {
                         self.generation = self.generation.wrapping_add(1);
                         self.drag = Some(drag);
@@ -508,7 +727,22 @@ impl Paper {
                 }
             }
         }
-        self.click(point, event.modifiers.shift, window, cx);
+        self.selecting = None;
+        if let Some((source, sites)) = self.contents(cx) {
+            if hit(sites, point.0, point.1).is_some_and(|site| {
+                site.kind != Kind::Embedding
+                    || super::headings::title_start(site, sites, source).is_some()
+            }) {
+                self.selecting = Some(event.position);
+            }
+        }
+        self.click(
+            point,
+            event.modifiers.shift,
+            event.click_count >= 2,
+            window,
+            cx,
+        );
     }
 
     fn track(
@@ -520,6 +754,26 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(start) = self.selecting {
+            if up || !held || window.has_marked_text(cx) {
+                self.selecting = None;
+            }
+            if held
+                && !window.has_marked_text(cx)
+                && (f32::from(pos.x - start.x).abs() >= 2.
+                    || f32::from(pos.y - start.y).abs() >= 2.)
+            {
+                if let Some(bounds) = bounds.get() {
+                    self.click(fraction(pos, bounds), true, false, window, cx);
+                }
+            }
+            if up && self.formula.is_some() {
+                self.follow_formula(cx);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         let Some(drag) = self.drag.as_mut().filter(|d| d.committed.is_none()) else {
             return;
         };
@@ -544,7 +798,7 @@ impl Paper {
         if !drag.moving {
             let point = drag.grab;
             self.discard_drag(Some(window), cx);
-            self.click(point, false, window, cx);
+            self.click(point, false, false, window, cx);
         } else if let Some((bytes, text)) = drag.edit(page) {
             // Both coordinates form a single undo operation. Keep painting
             // the released position while the checked source map catches up.
@@ -696,6 +950,7 @@ impl Render for Paper {
                     }
                 }),
             );
+        sheet = sheet.child(capture(area.clone(), cx));
         if let Some(local) = &self.local {
             sheet = sheet.child(ink::overlay(page.image.clone(), local.ops.clone()));
         } else if page.features.place {
@@ -707,7 +962,6 @@ impl Render for Paper {
                 }
             }));
             if let Some(area_info) = page.area.as_ref() {
-                sheet = sheet.child(capture(area, cx));
                 let frame = |x: u32, y: u32, w: u32, h: u32| {
                     div()
                         .absolute()
@@ -734,6 +988,23 @@ impl Render for Paper {
                             })),
                     );
                 }
+            }
+        }
+        // Mark the editable spelling, including both delimiters. The
+        // tint follows the actual projected rows, even on a wrapped line.
+        if self.formula.is_some() {
+            for s in sites.iter().filter(|s| s.kind == Kind::Spelling) {
+                sheet = sheet.child(
+                    div()
+                        .absolute()
+                        .left(relative(s.left))
+                        .top(relative(s.top))
+                        .w(relative(s.right - s.left))
+                        .h(relative(s.bottom - s.top))
+                        .bg(rgba(0x147c6920))
+                        .border_b_1()
+                        .border_color(rgb(0x469c88)),
+                );
             }
         }
         let input = self.input.read(cx);

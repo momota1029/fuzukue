@@ -1,5 +1,6 @@
 //! An explicit, local review. Only the submit button can start a GitHub write.
 use super::{catalog::Origin, forge};
+use crate::appearance::rgb;
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -10,7 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, Context, Entity, EventEmitter, HighlightStyle, SharedString, StyledText, Window,
+    px, Context, Entity, EventEmitter, HighlightStyle, SharedString, StyledText, Window,
 };
 use similar::TextDiff;
 use std::{ops::Range, time::Duration};

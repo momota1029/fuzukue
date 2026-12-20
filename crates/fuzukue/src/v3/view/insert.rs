@@ -1,0 +1,171 @@
+//! Insertion points come from the compositor, including the boundaries
+//! between pauses. Never guess where a generated slide ends.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Item {
+    Slide,
+    Text,
+    Image,
+    Rect,
+    Circle,
+    Line,
+    Ask,
+}
+fn code(item: Item, source: &str, at: usize) -> (usize, String) {
+    let nl = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut start = at;
+    let mut out = String::new();
+    let body = match item {
+        Item::Slide => {
+            return (
+                at,
+                format!(
+                    "{nl}{nl}\\slide[{}]{{{nl}{}{nl}}}{nl}",
+                    tr!("v3-slide-name"),
+                    tr!("v3-slide-text")
+                ),
+            )
+        }
+        Item::Text => tr!("v3-text-box").into(),
+        Item::Rect | Item::Circle | Item::Line => {
+            const USE: &str = "use std::mark::drawing::*";
+            if !source
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .take_while(|s| s.trim() != "...")
+                .any(|s| s.trim() == USE)
+            {
+                // Include the import in the same undo transaction as the panel.
+                start = source.starts_with('\u{feff}') as usize * '\u{feff}'.len_utf8();
+                out.push_str(USE);
+                out.push_str(nl);
+                out.push_str(&source[start..at]);
+            }
+            let shape = match item {
+                Item::Rect => "rect(pt(100, 100), pt(7500, 4100))",
+                Item::Circle => "circle(pt(3800, 2100), 2000)",
+                _ => "line(pt(100, 2100), pt(7500, 2100))",
+            };
+            format!(r"\drawing(7600, 4200, {{ draw({shape}) }})")
+        }
+        _ => unreachable!(),
+    };
+    let shift = (source[..at].matches("\\place(").count() % 5) * 12;
+    out.push_str(&format!(
+        "{nl}{nl}\\place(x={}, y={}, width=180, height=104, wrap=false){{{body}}}{nl}{nl}",
+        270 + shift,
+        150 + shift
+    ));
+    (start, out)
+}
+
+impl Desk {
+    pub(super) fn insert_bar(&self, cx: &Cx) -> impl IntoElement {
+        let mut row = bar()
+            .id("slide-items")
+            .overflow_x_scroll()
+            .bg(rgb(0xf6f8f7));
+        for (index, (kind, title)) in [
+            (Item::Slide, tr!("v3-add-slide")),
+            (Item::Text, tr!("v3-text-box")),
+            (Item::Image, tr!("v3-insert-image")),
+            (Item::Rect, tr!("v3-rect")),
+            (Item::Circle, tr!("v3-circle")),
+            (Item::Line, tr!("v3-line")),
+            (Item::Ask, tr!("v3-ask-draw")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            row = row.child(btn(
+                &format!("place-{index}"),
+                title,
+                kind == Item::Ask,
+                cx,
+                move |s, w, cx| s.insert(kind, w, cx),
+            ));
+        }
+        row
+    }
+    fn insert(&mut self, item: Item, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) || !self.conflicts.is_empty() {
+            return;
+        }
+        if item == Item::Ask {
+            self.insert_open = false;
+            return self.compose_request(&tr!("v3-draw-request", n = self.page + 1), w, cx);
+        }
+        let Some((at, next)) = self
+            .paper
+            .read(cx)
+            .insert_at(self.page, item == Item::Slide, cx)
+        else {
+            self.status = tr!("v3-no-insertion").into();
+            return;
+        };
+        self.insert_open = false;
+        let source = text(&self.source, cx);
+        if item == Item::Image {
+            let prompt = file_dialog::image(w, cx);
+            let file = self.file.clone();
+            cx.spawn_in(w, async move |desk, cx| {
+                if let Ok(file_dialog::Choice::Local(choice)) = prompt.await {
+                    let _ = desk.update_in(cx, |s, w, cx| {
+                        if s.file == file
+                            && s.page == next
+                            && s.source.read(cx).text() == source.as_str()
+                        {
+                            s.drop_image(choice.path, (s.sheet.0 / 2., s.sheet.1 / 2.), at, w, cx);
+                        } else {
+                            s.status = tr!("v3-no-insertion").into();
+                            cx.notify()
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        let (start, added) = code(item, &source, at);
+        let placeholder = match item {
+            Item::Text => Some(tr!("v3-text-box")),
+            Item::Slide => Some(tr!("v3-slide-name")),
+            _ => None,
+        };
+        self.source.update(cx, |e, cx| {
+            e.replace_range_atomically(start..at, &added, w, cx);
+            if let Some(word) = placeholder {
+                if let Some(i) = added.find(word) {
+                    e.set_selected_range(start + i..start + i + word.len(), cx)
+                }
+            }
+            e.focus(w, cx);
+        });
+        self.page = next;
+        self.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn drawing_import_and_step_are_one_edit() {
+        let source = "\u{feff}use std::mark::slides::*\r\n...\r\n\\slide[a]{\r\n\\pause()\r\n}";
+        let at = source.find("\\pause").unwrap();
+        let (start, added) = code(Item::Rect, source, at);
+        let merged = format!("{}{}{}", &source[..start], added, &source[at..]);
+        assert!(merged.starts_with("\u{feff}use std::mark::drawing::*\r\n"));
+        assert!(merged.contains("draw(rect("));
+        assert!(merged.ends_with("\r\n\\pause()\r\n}"));
+        assert_eq!(
+            code(Item::Line, &merged, merged.len() - 1).0,
+            merged.len() - 1
+        );
+    }
+}

@@ -126,6 +126,7 @@ pub(super) fn matches(name: &str, extension: Option<&str>, all: bool) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match extension {
+        Some("png/jpg/jpeg") => matches!(ext.to_str(), Some("png" | "jpg" | "jpeg")),
         Some(format) => ext == format,
         None => matches!(
             ext.to_str(),

@@ -83,6 +83,7 @@ impl Choice {
 #[derive(Clone, Copy)]
 pub(super) enum Purpose {
     Material,
+    Image,
     Manuscript,
     Save(&'static str),
     NameDraft(usize),
@@ -104,6 +105,7 @@ impl Purpose {
     pub(super) fn filter(self) -> Option<&'static str> {
         match self {
             Self::Manuscript => Some("yu"),
+            Self::Image => Some("png/jpg/jpeg"),
             purpose => purpose.extension(),
         }
     }

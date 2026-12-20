@@ -25,7 +25,7 @@ impl Render for Chat {
             ":dialogue",
             &turns,
             true,
-            false,
+            "studio",
             |_, _, _, _| {},
             cx,
         ))

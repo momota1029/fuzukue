@@ -102,6 +102,7 @@ def check_files(root, a, b):
     assert a("list", "files") == {
         "result": "files",
         "files": [],
+        "journal": True,
         "drafts": [],
         "demo": True,
         "threads": [{"key": ":dialogue", "title": ""}],
@@ -233,6 +234,42 @@ def export(client, file, known, fmt, expect="export"):
         return data.decode()
     assert data.startswith(b"%PDF-") and data.rstrip().endswith(b"%%EOF")
     return data
+
+
+def check_journal(a, b):
+    file = "研究ノート.yu"
+    original = (Path(__file__).resolve().parents[1] / "crates/fuzukue/src/v3/notebook.yu").read_text(encoding="utf-8")
+    original = original.replace("\n", "\r\n")
+    a("create", "saved", file=file, source=original)
+
+    def send(number, message, kind="research", enabled=True):
+        known = a("sync", "snapshot", file=file, app_id=kind)["known"]
+        scope = {"app_id": kind, "known": known, "selected": []}
+        if enabled:
+            scope["journal"] = True
+        ident = f"entry-{number}"
+        a("ask", "accepted", file=file, app=APP, message=message, id=ident, scope=scope)
+        return until_complete(b, ident, file)
+
+    for snapshot in [
+        send(1, "仮説　A", enabled=False),
+        send(2, "仮説　A", kind="studio"),
+        send(3, "こんにちは"),
+    ]:
+        assert snapshot["source"] == original and "journal" not in snapshot["chat"][-1]
+    first = send(4, "仮説　厚さの誤差は二倍になる。")
+    second = send(5, r"観察　x = 2 // $ \unknown() [x] {a} %")
+    for old, new in [(original, first), (first["source"], second)]:
+        turn = new["chat"][-1]
+        assert turn["phase"] == "done" and turn["journal"]["revision"] == new["known"]["source"]
+        assert turn["journal"]["offset"] == len(old.encode())
+        assert new["source"].startswith(old) and new["source"].endswith("\r\n")
+    assert "# 仮説" in first["source"] and "# 観察" in second["source"]
+    assert "厚さの誤差" in second["source"] and r"\unknown" not in second["source"]
+    assert "journal" not in send(6, "仮説　追記しない")["chat"][-1]
+    export(b, file, second["known"], "pdf")
+    a("save", "saved", file=file, source=first["source"], base=second["known"]["source"])
+    assert b("sync", "snapshot", file=file)["source"] == first["source"]
 
 
 def check_exports(root, client):
@@ -443,9 +480,11 @@ def main():
             )
             check_restart(after, latest)
             check_exports(root, after)
+            with client(address) as peer:
+                check_journal(after, peer)
             assert (root / FILE).read_bytes() == latest["source"].encode()
     print(
-        "v3 server: two clients, CAS, imports, canvas patches, PDF/TeX, concurrent threads, demo chat and restart passed"
+        "v3 server: two clients, CAS, imports, canvas patches, PDF/TeX, concurrent threads, demo chat, research journal and restart passed"
     )
 
 

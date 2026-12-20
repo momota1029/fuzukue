@@ -38,6 +38,8 @@ fn task(input: &Input) -> Task<'_> {
         let text = text.strip_suffix("して").unwrap_or(text);
         for (suffix, kind) in [
             ("解説を生成", "reading"),
+            ("図を読む順番と成立条件も説明してください", "reading"),
+            ("when the claims hold", "reading"),
             ("本を生成", "book"),
             ("研究ノートを生成", "research"),
         ] {
@@ -49,7 +51,7 @@ fn task(input: &Input) -> Task<'_> {
     Task::Chat
 }
 
-fn slides(source: &str) -> bool {
+pub(super) fn slides(source: &str) -> bool {
     source
         .lines()
         .take_while(|line| line.trim() != "...")
@@ -134,16 +136,63 @@ fn direct_reply(input: &Input) -> String {
     "こんにちは。オフラインのデモです。「解説を生成」や「読書アプリを作って」を試せます。".into()
 }
 
-pub(super) fn plan(input: &Input) -> Plan {
+pub(super) fn plan(input: &Input, journal: bool) -> Plan {
     let labels = match task(input) {
         Task::Chat => {
+            if journal {
+                let message = input.message.trim();
+                if let Some((label, body)) =
+                    message.split_once(|c: char| c.is_whitespace() || matches!(c, ':' | '：'))
+                {
+                    let body = body.trim();
+                    let heading = label.to_lowercase();
+                    let supported = matches!(
+                        heading.as_str(),
+                        "問い"
+                            | "仮説"
+                            | "反例"
+                            | "観察"
+                            | "実験"
+                            | "次の検証"
+                            | "question"
+                            | "hypothesis"
+                            | "observation"
+                            | "experiment"
+                    );
+                    if supported
+                        && !body.is_empty()
+                        && ![
+                            "残さない",
+                            "記録しない",
+                            "追記しない",
+                            "雑談",
+                            "don't record",
+                        ]
+                        .iter()
+                        .any(|key| body.contains(key))
+                    {
+                        let reply = match heading.as_str() {
+                            "観察" | "実験" => "デモでは発言をそのまま記録に使います。測定した条件と誤差の範囲も残しておくと、次の観察と比べられます。",
+                            "hypothesis" | "observation" | "question" | "experiment" => "The demo uses your wording. Which observation would change your conclusion?",
+                            _ => "デモでは発言をそのまま記録に使います。どんな観察ならこの考えを見直せそうですか？",
+                        };
+                        return Plan {
+                            note: format!("{label}\n{body}"),
+                            reply: reply.into(),
+                            tasks: vec![],
+                        };
+                    }
+                }
+            }
             return Plan {
+                note: String::new(),
                 reply: direct_reply(input),
                 tasks: vec![],
-            }
+            };
         }
         Task::Generate(_) if slides(&input.documents[PAPER]) => {
             return Plan {
+                note: String::new(),
                 reply: "デモの生成には文書用の原稿を開いてください。スライドは変更していません。"
                     .into(),
                 tasks: vec![],
@@ -154,6 +203,7 @@ pub(super) fn plan(input: &Input) -> Plan {
         Task::MakeApp(_) => ["アプリのひな形を確認", "記録欄と操作を構成"],
     };
     Plan {
+        note: String::new(),
         reply: String::new(),
         tasks: labels.into_iter().map(String::from).collect(),
     }
@@ -396,6 +446,7 @@ pub(super) fn synthesize(input: &Input, reports: &[String]) -> Synthesis {
         reply.push_str("\n変更案を用意しました。差分を確認してから採用してください。")
     }
     Synthesis {
+        note: String::new(),
         reply,
         edits: edit.into_iter().collect(),
     }
@@ -444,13 +495,13 @@ mod tests {
         );
         input.references = None;
         input.documents.remove(PAPER);
-        let answer = plan(&input);
+        let answer = plan(&input, false);
         assert!(answer.tasks.is_empty());
         assert!(answer
             .reply
             .contains("9:00 読書\n- 9:00 相談\n- 14:00 面談\n- 時間は未定"));
         input.message = "メールの下書き\n青木様\n次回の会合\n会議室は2階です。".into();
-        let answer = plan(&input);
+        let answer = plan(&input, false);
         assert!(answer.tasks.is_empty());
         assert!(answer.reply.contains("未送信"));
         assert!(answer
@@ -467,7 +518,7 @@ mod tests {
             "常体".into(),
             "全角".into(),
         ]);
-        let answer = plan(&input);
+        let answer = plan(&input, false);
         assert!(answer.tasks.is_empty());
         assert!(answer.reply.contains("常体"));
         assert!(!answer.reply.contains(LITERAL));
@@ -490,7 +541,7 @@ mod tests {
             "アプリを作ってほしくない",
         ] {
             input.message = message.into();
-            assert!(plan(&input).tasks.is_empty());
+            assert!(plan(&input, false).tasks.is_empty());
         }
     }
 
@@ -515,7 +566,7 @@ mod tests {
             PAPER.into(),
             "write_presentation manuscript::get()\n\n...\n\n\\slide[旧]{本文}".into(),
         );
-        let plan = plan(&input);
+        let plan = plan(&input, false);
         assert!(plan.tasks.is_empty() && plan.reply.contains("文書"));
         assert!(synthesize(&input, &[]).edits.is_empty());
         input.message = "「旧」を「新」に置換".into();

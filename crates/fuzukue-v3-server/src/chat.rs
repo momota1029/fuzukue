@@ -24,6 +24,9 @@ impl Server {
         let mut store = self.store.lock().unwrap();
         let mut documents = std::collections::BTreeMap::new();
         let mut manuscript = String::new();
+        let journal = scope
+            .as_ref()
+            .is_some_and(|s| s.journal && s.app_id == "research");
         let references = if let Some(scope) = scope {
             ensure!(
                 !fuzukue_v3::is_dialogue(&file) && scope.selected.len() <= 64,
@@ -154,7 +157,9 @@ impl Server {
         let app_id = references
             .as_ref()
             .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());
-        let config = store.configured(self.chat.clone(), app_id);
+        let config = store
+            .configured(self.chat.clone(), app_id)
+            .with_journal(journal);
         drop(store);
         if let Some(app) = app {
             documents.insert("app.yu".into(), app);
@@ -271,6 +276,25 @@ fn finish(store: &mut Store, file: &str, id: &str, result: Result<Output>) -> Re
                 store.keep(file, id, edit)?;
                 Phase::Proposed
             } else {
+                let note = out.note.trim();
+                if !note.is_empty() && !t.manuscript.is_empty() {
+                    match append_note(store, file, &t.manuscript, note) {
+                        Ok((revision, offset)) => {
+                            t.journal = Some(fuzukue_v3::JournalEntry {
+                                revision,
+                                offset,
+                                text: note.into(),
+                            })
+                        }
+                        Err(e) => {
+                            // Keep the entry in the conversation, including when another
+                            // device saved first. Never retry against a different version.
+                            t.reply.push_str(&format!(
+                                "\n\n記録を追記できませんでした（{e}）。\n\n{note}"
+                            ));
+                        }
+                    }
+                }
                 Phase::Done
             }
         }
@@ -278,10 +302,113 @@ fn finish(store: &mut Store, file: &str, id: &str, result: Result<Output>) -> Re
     store.commit(file, doc)
 }
 
+/// Render plain prose. Retain normal text as editable literals, quoting
+/// markup and comment delimiters as data in the same way as demo excerpts.
+fn paragraph(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let mut quoted = false;
+    for ch in text.chars() {
+        let ch = if ch.is_whitespace() { ' ' } else { ch };
+        if ch.is_alphanumeric() || " .,、。「」『』（）・，．：？！－—…?!:;()".contains(ch)
+        {
+            if quoted {
+                out.push_str("\", 1);");
+                quoted = false;
+            }
+            out.push(ch);
+        } else if !ch.is_control() {
+            if !quoted {
+                out.push_str("\\std::text::str::repeat(\"");
+                quoted = true;
+            }
+            write!(out, "\\u{{{:x}}}", ch as u32).unwrap();
+        }
+    }
+    if quoted {
+        out.push_str("\", 1);");
+    }
+    out
+}
+
+fn append_note(store: &Store, file: &str, base: &str, note: &str) -> Result<(String, usize)> {
+    ensure!(note.len() <= 8192, "記録が長すぎます");
+    let mut source = store.source(file)?;
+    ensure!(stamp(&source) == base, "原稿が更新されました");
+    let offset = source.len();
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let gap = newline.repeat(2);
+    let mut lines = note
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    let first = lines.next().context("空の記録")?;
+    let mut title = "研究記録";
+    let mut body = Some(first);
+    if lines.peek().is_some()
+        && first.chars().count() <= 60
+        && first.chars().next().is_some_and(char::is_alphanumeric)
+        && first
+            .chars()
+            .all(|c| c.is_alphanumeric() || " 、。「」（）・：？—".contains(c))
+    {
+        title = first;
+        body = None;
+    }
+    source.push_str(&gap);
+    source.push_str("# ");
+    source.push_str(title);
+    for line in body.into_iter().chain(lines) {
+        source.push_str(&gap);
+        source.push_str(&paragraph(line));
+    }
+    source.push_str(newline);
+    match store.save(file, Some(base), &source)? {
+        Reply::Saved { revision } => Ok((revision, offset)),
+        _ => anyhow::bail!("原稿が更新されました"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::Document;
+    #[test]
+    fn journal_never_overwrites_a_concurrent_save() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut store = Store::open(d.path(), &d.path().join("history"))?;
+        let file = "a.yu";
+        store.save(file, None, "first")?;
+        let mut doc = Document::default();
+        doc.turns.push(Turn {
+            id: "ask".into(),
+            manuscript: stamp("first"),
+            ..Default::default()
+        });
+        store.commit(file, doc)?;
+        store.save(file, Some(&stamp("first")), "second")?;
+        finish(
+            &mut store,
+            file,
+            "ask",
+            Ok(Output {
+                note: "A different finding".into(),
+                reply: "OK".into(),
+                edits: BTreeMap::new(),
+            }),
+        )?;
+        assert_eq!(store.source(file)?, "second");
+        let turn = &store.doc(file)?.turns[0];
+        assert!(turn.journal.is_none());
+        assert!(turn.reply.contains("A different finding"));
+        Ok(())
+    }
+
     #[test]
     fn human_change_survives_the_final_merge() -> Result<()> {
         let d = tempfile::tempdir()?;
@@ -298,6 +425,7 @@ mod tests {
         store.save(file, Some(&stamp("first")), "second")?;
         let edit = || {
             Ok(Output {
+                note: String::new(),
                 reply: "ok".into(),
                 edits: BTreeMap::from([("app.yu".into(), "suggested".into())]),
             })

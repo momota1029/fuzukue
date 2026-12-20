@@ -22,7 +22,27 @@ assert list(Path.cwd().iterdir()) == [schema]
 record = Path(__file__).parent
 prompt = sys.stdin.read()
 data = json.loads(prompt.splitlines()[-1])
+if data["stage"]["phase"] == "supplement":
+    assert data == {"stage":{"phase":"supplement"}, "public_title_or_doi":"10.1000/test"}
+    assert 'web_search="live"' in args
+    assert "mcp_servers" not in " ".join(args)
+    assert "private" not in prompt and "Earlier answer" not in prompt
+    print(json.dumps({"report": "Appendix unavailable"}))
+    sys.exit(0)
+assert 'web_search="disabled"' in args
 msg = data["input"]["message"]
+if msg == "research summary":
+    assert "working research notebook" in prompt
+    assert "note" in json.loads(schema.read_text())["required"]
+    print(json.dumps({"reply":"New evidence", "tasks":[], "note":"Evidence\nThe test ran once."}))
+    sys.exit(0)
+if msg.startswith("/supplement "):
+    assert data["stage"]["phase"] == "plan"
+    scope = next(x for x in args if x.startswith("mcp_servers.fuzukue.env.FUZUKUE_WORKSPACE="))
+    files = json.loads(Path(json.loads(scope.split("=",1)[1])).read_text())
+    assert files["references"]["materials"]["web/supplements"] == "Appendix unavailable"
+    print(json.dumps({"reply":"OK", "tasks":[]}))
+    sys.exit(0)
 assert msg not in " ".join(args)
 stage = data["stage"]
 phase = stage["phase"]

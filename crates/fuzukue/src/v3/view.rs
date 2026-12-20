@@ -1,12 +1,18 @@
 use super::*;
+mod comments;
 mod github;
+mod insert;
+mod layout;
+use crate::appearance::rgb;
+pub(crate) use comments::Comments;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
     base::StyledExt as _,
     component::{h_flex, input::Editor, v_flex, Icon, Sizable as _},
-    div, relative, rgb, AnyElement, Div, KeyDownEvent,
+    div, relative, AnyElement, Div, KeyDownEvent,
 };
+pub(crate) use layout::Layout;
 
 const INK: u32 = 0x203138;
 const MUTED: u32 = 0x657876;
@@ -91,7 +97,7 @@ impl Panes {
         self != Self::Code
     }
 
-    fn code(self) -> bool {
+    pub(crate) fn code(self) -> bool {
         self != Self::Paper
     }
 
@@ -122,7 +128,7 @@ impl Desk {
             let mods = key.modifiers;
             if !matches!(
                 (key.key.as_str(), mods.shift),
-                ("l" | "w" | "s", false) | ("t", true)
+                ("l" | "w" | "s" | "m" | "space", false) | ("t", true)
             ) || !mods.control
                 || mods.alt
                 || mods.platform
@@ -137,6 +143,13 @@ impl Desk {
                     return;
                 }
                 match key.key.as_str() {
+                    "space"
+                        if this.panes.code()
+                            && this.source.read(cx).focus_handle(cx).is_focused(w) =>
+                    {
+                        this.language.complete()
+                    }
+                    "m" if !this.dialogue() && this.panes.paper() => this.start_note(w, cx),
                     "t" => {
                         if let Some(file) = this.tabs.closed.last().cloned() {
                             this.reopen_tab(file, w, cx);
@@ -171,7 +184,7 @@ impl Desk {
         cx.notify();
     }
 
-    fn rail(&self, cx: &Cx) -> AnyElement {
+    fn rail(&self, width: f32, cx: &Cx) -> AnyElement {
         let mut files = v_flex()
             .id("files")
             .flex_1()
@@ -278,7 +291,8 @@ impl Desk {
             );
         }
         let mut pane = v_flex()
-            .w(px(222.))
+            .w(px(width))
+            .overflow_hidden()
             .h_full()
             .flex_none()
             .bg(rgb(0xf6f8f7))
@@ -405,12 +419,22 @@ impl Desk {
                 |s, w, cx| s.acquire(w, cx),
             )));
         }
+        if self.layout.invite && self.apps[0].origin.is_none() && !self.apps_open {
+            pane = pane.child(self.github_invite(cx));
+        }
         let mut tabs = h_flex()
-            .h(px(BAR))
-            .px_2()
+            .id("app-dock")
+            .overflow_x_scroll()
+            .h(px(44.))
+            .bg(rgb(PAPER))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded_xl()
+            .shadow_sm()
+            .px(px(3.))
             .justify_between()
             .flex_none()
-            .child(symbol(
+            .child(layout::dock(
                 "dialogue",
                 tr!("v3-dialogue"),
                 icon!("message-square"),
@@ -427,7 +451,7 @@ impl Desk {
         .into_iter()
         .enumerate()
         {
-            tabs = tabs.child(symbol(
+            tabs = tabs.child(layout::dock(
                 &format!("tool-{i}"),
                 &self.apps[i].name,
                 icon,
@@ -441,23 +465,70 @@ impl Desk {
                 s.submit(false, w, cx)
             }))
         })
-        .child(line())
-        .child(tabs.child(symbol(
-            "apps",
-            tr!("v3-library"),
-            icon!("panels-top-left"),
-            self.apps_open || self.active >= 4,
-            cx,
-            |s, _, _| s.apps_open = !s.apps_open,
-        )))
+        .child(
+            div()
+                .flex_none()
+                .px(px(6.))
+                .py(px(4.))
+                .child(tabs.child(layout::dock(
+                    "apps",
+                    tr!("v3-library"),
+                    icon!("panels-top-left"),
+                    self.apps_open || self.active >= 4,
+                    cx,
+                    |s, _, _| s.apps_open = !s.apps_open,
+                ))),
+        )
         .into_any_element()
+    }
+    fn last_entry(&self, cx: &Cx) -> Option<(&str, usize)> {
+        if self.dirty(cx) || self.busy() || !self.conflicts.is_empty() {
+            return None;
+        }
+        let turn = self.chat.iter().rev().find(|turn| {
+            turn.journal
+                .as_ref()
+                .is_some_and(|e| e.revision == self.known.source)
+        })?;
+        let offset = turn.journal.as_ref()?.offset;
+        self.base
+            .is_char_boundary(offset)
+            .then_some((&turn.manuscript, offset))
+    }
+    fn undo_entry(&mut self, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) {
+            return;
+        }
+        let Some((original, at)) = self.last_entry(cx) else {
+            return;
+        };
+        let end = self.base.len();
+        if text(&self.source, cx) != self.base
+            || !self.source.read(cx).is_editable()
+            || original != stamp(&self.base[..at])
+        {
+            return;
+        }
+        self.source.update(cx, |s, cx| {
+            s.replace_range_atomically(at..end, "", w, cx);
+        });
     }
     fn create(&mut self, slides: bool, cx: &mut Cx) {
         if !self.can_close(cx) {
             return;
         }
         self.schedule(
-            sync::Operation::CreateDraft(slides, if slides { SLIDE } else { NEW }.into()),
+            sync::Operation::CreateDraft(
+                slides,
+                if slides {
+                    SLIDE
+                } else if self.research() {
+                    include_str!("notebook.yu")
+                } else {
+                    NEW
+                }
+                .into(),
+            ),
             cx,
         )
     }
@@ -526,7 +597,7 @@ impl Desk {
                 .into_any_element(),
         }
     }
-    fn inbox(&self, cx: &mut Cx) -> AnyElement {
+    fn inbox(&self, width: f32, cx: &mut Cx) -> AnyElement {
         let mut tabs = h_flex()
             .id("panes")
             .h(px(BAR))
@@ -544,6 +615,18 @@ impl Desk {
         .filter(|(key, ..)| !is_dialogue(&self.file) || *key == "todo")
         .chain(self.frame.screen.iter().filter_map(|n| {
             if let Node::Inbox { id, title, .. } = n {
+                if self.active == 1
+                    && !self.reading_more
+                    && matches!(id.as_str(), "relations" | "passage")
+                {
+                    return None;
+                }
+                if self.research()
+                    && !self.research_more
+                    && matches!(id.as_str(), "inquiry" | "evidence" | "review")
+                {
+                    return None;
+                }
                 let pic = match id.as_str() {
                     "chapters" | "policy" => icon!("layout-list"),
                     "inquiry" => icon!("v3-research"),
@@ -588,11 +671,26 @@ impl Desk {
                 }
             }
         }
+        if !self.file.is_empty() && !is_dialogue(&self.file) {
+            tabs = tabs.child(symbol(
+                "review-notes",
+                tr!("v3-comments"),
+                icon!("message-square"),
+                self.inbox == "@comments",
+                cx,
+                |s, _, _| s.inbox = "@comments".into(),
+            ));
+            if self.inbox == "@comments" {
+                section = tr!("v3-comments");
+                content = Some(self.comment_panel(cx));
+            }
+        }
         if self.inbox == "materials" {
             content = Some(self.materials.clone().into_any_element())
         }
         v_flex()
-            .w(px(310.))
+            .w(px(width))
+            .overflow_hidden()
             .h_full()
             .flex_none()
             .bg(rgb(PAPER))
@@ -640,17 +738,114 @@ impl Desk {
             .child(content.unwrap_or_else(|| self.tasks(cx)))
             .when(
                 !self.special()
+                    && self.active == 1
+                    && !self.file.is_empty()
+                    && !is_dialogue(&self.file),
+                |d| {
+                    d.child(
+                        v_flex()
+                            .p_2()
+                            .gap_1()
+                            .flex_none()
+                            .when(self.inbox == "materials", |d| {
+                                d.child(label(tr!("v3-read-hint")).whitespace_normal())
+                                    .child(
+                                        h_flex()
+                                            .flex_wrap()
+                                            .child(btn(
+                                                "illustrate",
+                                                tr!("v3-read-figure"),
+                                                true,
+                                                cx,
+                                                |s, w, cx| {
+                                                    s.compose_request(
+                                                        tr!("v3-reading-request"),
+                                                        w,
+                                                        cx,
+                                                    )
+                                                },
+                                            ))
+                                            .child(btn(
+                                                "supplement",
+                                                tr!("v3-supplement"),
+                                                false,
+                                                cx,
+                                                |s, w, cx| {
+                                                    if !w.has_marked_text(cx) {
+                                                        let current =
+                                                            s.prompt.read(cx).text().to_string();
+                                                        if current.is_empty() {
+                                                            s.compose_request("/supplement ", w, cx)
+                                                        } else if !current
+                                                            .starts_with("/supplement ")
+                                                        {
+                                                            s.status =
+                                                                tr!("v3-search-request").into();
+                                                            s.chatting = true;
+                                                            w.focus(
+                                                                &s.prompt.read(cx).focus_handle(cx),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }
+                                                },
+                                            )),
+                                    )
+                            })
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .child(btn(
+                                        "to-slides",
+                                        tr!("v3-to-slides"),
+                                        true,
+                                        cx,
+                                        |s, w, cx| {
+                                            if w.has_marked_text(cx)
+                                                || s.known.source.is_empty()
+                                                || !s.can_close(cx)
+                                            {
+                                                return;
+                                            }
+                                            match s.materials.read(cx).transfer(text(&s.source, cx))
+                                            {
+                                                Ok(items) => s.schedule(
+                                                    sync::Operation::SlidesFromReading(items),
+                                                    cx,
+                                                ),
+                                                Err(err) => s.status = err.to_string(),
+                                            }
+                                        },
+                                    ))
+                                    .child(btn(
+                                        "extra-fields",
+                                        tr!("v3-read-more"),
+                                        self.reading_more,
+                                        cx,
+                                        |s, _, _| {
+                                            s.reading_more = !s.reading_more;
+                                            if !s.reading_more
+                                                && matches!(
+                                                    s.inbox.as_str(),
+                                                    "passage" | "relations"
+                                                )
+                                            {
+                                                s.inbox = "materials".into()
+                                            }
+                                        },
+                                    )),
+                            ),
+                    )
+                },
+            )
+            .when(
+                !self.special()
                     && !is_dialogue(&self.file)
                     && !self.file.is_empty()
-                    && matches!(self.active, 1..=3)
+                    && self.active == 2
                     && self.sheet.0 <= self.sheet.1,
                 |d| {
-                    let request = [
-                        "",
-                        tr!("v3-explain"),
-                        tr!("v3-make-book"),
-                        tr!("v3-make-notes"),
-                    ][self.active];
+                    let request = tr!("v3-make-book");
                     d.child(h_flex().p_2().child(btn(
                         "generate",
                         request,
@@ -670,12 +865,80 @@ impl Desk {
                     )))
                 },
             )
+            .when(!self.special() && self.research(), |d| {
+                d.child(
+                    v_flex()
+                        .p_2()
+                        .gap_1()
+                        .flex_none()
+                        .child(
+                            label(if self.journal && !self.paper.read(cx).slides() {
+                                tr!("v3-journal-mode")
+                            } else {
+                                tr!("v3-journal-off")
+                            })
+                            .whitespace_normal(),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .child(btn(
+                                    "research-chat",
+                                    if self.chatting {
+                                        tr!("v3-journal-show")
+                                    } else {
+                                        tr!("v3-journal-chat")
+                                    },
+                                    true,
+                                    cx,
+                                    |s, w, cx| {
+                                        if w.has_marked_text(cx) {
+                                            return;
+                                        }
+                                        if s.chatting {
+                                            s.close_chat(w, cx)
+                                        } else {
+                                            s.chatting = true;
+                                            w.focus(&s.prompt.read(cx).focus_handle(cx), cx);
+                                        }
+                                    },
+                                ))
+                                .child(btn(
+                                    "research-more",
+                                    tr!("v3-read-more"),
+                                    self.research_more,
+                                    cx,
+                                    |s, _, _| {
+                                        s.research_more = !s.research_more;
+                                        if !s.research_more
+                                            && matches!(
+                                                s.inbox.as_str(),
+                                                "inquiry" | "evidence" | "review"
+                                            )
+                                        {
+                                            s.inbox = "materials".into()
+                                        }
+                                    },
+                                ))
+                                .when(self.last_entry(cx).is_some(), |d| {
+                                    d.child(btn(
+                                        "undo-entry",
+                                        tr!("v3-undo-entry"),
+                                        false,
+                                        cx,
+                                        Self::undo_entry,
+                                    ))
+                                }),
+                        ),
+                )
+            })
             .child(line())
             .child(tabs)
             .into_any_element()
     }
     fn document(&self, cx: &Cx) -> AnyElement {
         let code = Editor::new(&self.source)
+            .font_family(self.appearance.code_family())
             .w_full()
             .h(relative(1.))
             .bordered(false)
@@ -1066,7 +1329,7 @@ impl Desk {
             || self.submission.is_some()
             || !self.conflicts.is_empty()
     }
-    fn dialogue(&self) -> bool {
+    pub(crate) fn dialogue(&self) -> bool {
         is_dialogue(&self.file) || self.chatting
     }
     fn close_chat(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -1079,6 +1342,47 @@ impl Desk {
             self.select_app(self.last_app, w, cx)
         }
         cx.notify()
+    }
+    fn language_bar(&self, cx: &Cx) -> Option<AnyElement> {
+        if self.language.last.as_ref() != Some(&self.language_key()) {
+            return None;
+        }
+        let mut row = h_flex()
+            .id("language-help")
+            .h(px(32.))
+            .flex_none()
+            .overflow_x_scroll()
+            .px_3()
+            .gap_1();
+        if self.language.choices.is_empty() {
+            if self.language.error.is_empty() {
+                return None;
+            }
+            row = row.child(label(&self.language.error).text_color(rgb(0xa2372b)));
+        } else {
+            for (idx, (range, word)) in self.language.choices.iter().enumerate() {
+                let (bytes, insert) = (range.clone(), word.clone());
+                row = row.child(btn(
+                    &format!("complete-{idx}"),
+                    word,
+                    true,
+                    cx,
+                    move |s, w, cx| {
+                        if w.has_marked_text(cx)
+                            || s.language.last.as_ref() != Some(&s.language_key())
+                        {
+                            return;
+                        }
+                        s.source.update(cx, |e, cx| {
+                            e.replace_range_atomically(bytes.clone(), &insert, w, cx);
+                            e.focus(w, cx)
+                        });
+                        s.language.choices.clear();
+                    },
+                ));
+            }
+        }
+        Some(row.into_any_element())
     }
     fn toolbar(&self, cx: &Cx) -> AnyElement {
         if self.settings {
@@ -1218,7 +1522,19 @@ impl Desk {
                     })
             })
             .when(!dialogue && !self.file.is_empty() && !self.special(), |d| {
-                d.when(self.panes.paper() && self.pages > 1, |d| {
+                d.when(
+                    self.panes.paper() && self.paper.read(cx).selected_text(cx).is_some(),
+                    |d| {
+                        d.child(btn(
+                            "annotate",
+                            tr!("v3-add-comment"),
+                            true,
+                            cx,
+                            |s, w, cx| s.start_note(w, cx),
+                        ))
+                    },
+                )
+                .when(self.panes.paper() && self.pages > 1, |d| {
                     d.child(btn("prev", "‹", false, cx, |s, _, _| {
                         s.page = s.page.saturating_sub(1);
                         s.invalidate()
@@ -1228,6 +1544,15 @@ impl Desk {
                         s.page = (s.page + 1).min(s.pages - 1);
                         s.invalidate()
                     }))
+                })
+                .when(self.paper.read(cx).slides(), |d| {
+                    d.child(btn(
+                        "insert",
+                        tr!("v3-insert"),
+                        self.insert_open,
+                        cx,
+                        |s, _, _| s.insert_open = !s.insert_open,
+                    ))
                 })
                 .child(symbol(
                     "save-manuscript",
@@ -1454,6 +1779,7 @@ impl Desk {
                 cx,
                 |s, w, cx| {
                     s.settings = !s.settings;
+                    s.style_open = false;
                     s.github.open = false;
                     s.models = None;
                     w.blur(cx)
@@ -1568,11 +1894,12 @@ impl Render for Desk {
                         .child(btn(
                             "memory-settings",
                             tr!("v3-memory"),
-                            self.models.is_none() && !self.github.open,
+                            self.models.is_none() && !self.github.open && !self.style_open,
                             cx,
                             |s, _, _| {
                                 s.models = None;
                                 s.github.open = false;
+                                s.style_open = false;
                             },
                         ))
                         .child(btn(
@@ -1582,6 +1909,7 @@ impl Render for Desk {
                             cx,
                             |s, w, cx| {
                                 s.github.open = false;
+                                s.style_open = false;
                                 if s.models.is_none() {
                                     let apps = std::iter::once((
                                         DIALOGUE.to_owned(),
@@ -1603,10 +1931,23 @@ impl Render for Desk {
                         ))
                         .child(btn("github", "GitHub", self.github.open, cx, |s, w, cx| {
                             s.open_github(w, cx)
-                        })),
+                        }))
+                        .child(btn(
+                            "appearance",
+                            tr!("v3-appearance"),
+                            self.style_open,
+                            cx,
+                            |s, _, _| {
+                                s.github.open = false;
+                                s.models = None;
+                                s.style_open = true
+                            },
+                        )),
                 )
                 .child(line());
-            if self.github.open {
+            if self.style_open {
+                panel = panel.child(self.appearance_panel(cx))
+            } else if self.github.open {
                 panel = panel.child(self.github_panel(cx));
             } else if let Some(models) = &self.models {
                 panel = panel.child(models.clone());
@@ -1626,7 +1967,7 @@ impl Render for Desk {
                 &self.file,
                 &self.chat,
                 self.demo,
-                self.active == 0,
+                &self.apps[self.active].key,
                 Self::show_proposal,
                 cx,
             )
@@ -1639,6 +1980,17 @@ impl Render for Desk {
             .flex_1()
             .min_w_0()
             .child(self.toolbar(cx))
+            .when(
+                self.panes.code() && !self.dialogue() && !self.special(),
+                |d| d.children(self.language_bar(cx)),
+            )
+            .when(
+                self.insert_open
+                    && !self.dialogue()
+                    && !self.special()
+                    && self.paper.read(cx).slides(),
+                |d| d.child(self.insert_bar(cx)),
+            )
             .when(!self.status.is_empty(), |d| {
                 d.child(
                     h_flex()
@@ -1675,6 +2027,7 @@ impl Render for Desk {
                 )
                 .child(self.composer(cx))
             });
+        let (left, right) = self.layout.widths(w);
         v_flex()
             .id("v3-desk")
             .size_full()
@@ -1698,9 +2051,13 @@ impl Render for Desk {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.rail(cx))
+                    .relative()
+                    .child(self.rail(left, cx))
                     .child(center)
-                    .child(self.inbox(cx)),
+                    .child(self.inbox(right, cx))
+                    .child(layout::handle(true, left, cx))
+                    .child(layout::handle(false, right, cx))
+                    .when(self.layout.dragging(), |d| d.child(layout::capture(cx))),
             )
     }
 }
