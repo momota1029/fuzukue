@@ -21,6 +21,11 @@ pub(super) struct Shelf {
     pub preview: Option<(String, Preview)>,
     serial: u64,
 }
+impl Shelf {
+    pub(super) fn unsent(&self) -> bool {
+        !self.loading.is_empty() || self.staging.values().any(|items| !items.is_empty())
+    }
+}
 pub(super) struct Pending {
     pub upload: Upload,
     pub bytes: usize,

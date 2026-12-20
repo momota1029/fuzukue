@@ -693,7 +693,7 @@ impl Desk {
         };
         match source {
             Ok(source) => self.create_at(
-                0,
+                self.draft_server(cx),
                 sync::Operation::CreateDraft {
                     slides,
                     source,
@@ -708,6 +708,19 @@ impl Desk {
             }
         }
     }
+    fn draft_server(&self, cx: &Cx) -> usize {
+        // The Windows + WSL pair keeps its existing primary draft folder.
+        // A separately connected machine owns its own new drafts.
+        if self
+            .workspace
+            .upgrade()
+            .is_some_and(|host| host.read(cx).links.remote(self.config.addr))
+        {
+            self.servers.current
+        } else {
+            0
+        }
+    }
     fn new_manuscript(&mut self, slides: bool, w: &mut Window, cx: &mut Cx) {
         let app = self.apps[self.active].key.clone();
         let source = if slides {
@@ -717,10 +730,8 @@ impl Desk {
         } else {
             NEW
         };
-        // The launcher always puts the primary host (Windows in paired mode)
-        // first. Visiting a peer does not change the home for new drafts.
         self.create_at(
-            0,
+            self.draft_server(cx),
             sync::Operation::CreateDraft {
                 slides,
                 source: source.into(),
@@ -2194,6 +2205,16 @@ impl Desk {
                     .child(label(" / "))
                     .child(label(self.servers.items[self.servers.current].0.clone())),
             )
+            .child(btn(
+                "connections",
+                self.workspace
+                    .upgrade()
+                    .map(|h| h.read(cx).links.status())
+                    .unwrap_or_default(),
+                false,
+                cx,
+                |s, w, cx| connections::open(s, w, cx),
+            ))
             .child(symbol(
                 "settings",
                 tr!("v3-common-settings"),
@@ -2347,6 +2368,13 @@ impl Render for Desk {
                                     }));
                                 }
                             },
+                        ))
+                        .child(btn(
+                            "connection-settings",
+                            tr!("v3-connections"),
+                            false,
+                            cx,
+                            |s, w, cx| connections::open(s, w, cx),
                         ))
                         .when(roots::available(&self.servers), |row| {
                             row.child(btn(

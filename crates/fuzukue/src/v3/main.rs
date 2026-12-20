@@ -43,6 +43,7 @@ mod tabs;
 mod test_app;
 mod uploads;
 
+mod connections;
 mod conversation;
 mod engine;
 mod export;
@@ -83,6 +84,7 @@ use workspace::Workspace;
 
 #[derive(Clone)]
 struct Settings {
+    launch: connections::Launch,
     servers: file_dialog::Servers,
     endpoint: Endpoint,
     profile: PathBuf,
@@ -146,6 +148,8 @@ fn main() -> Result<()> {
     let mut profile = dirs::data_local_dir()
         .context("profile directory")?
         .join("fuzukue-v3");
+    let mut launch = connections::Launch::default();
+    let mut explicit_profile = false;
     let mut names = Vec::new();
     let mut identities = Vec::new();
     let mut name = None;
@@ -157,7 +161,18 @@ fn main() -> Result<()> {
                 .with_context(|| format!("missing value for {key}"))
         };
         match key.as_str() {
-            "--choose-chat" => return chat_start::choose(&arg()?),
+            "--choose-chat" => {
+                let status = arg()?;
+                if explicit_profile {
+                    if let Some(choice) = connections::remembered(&profile, &status) {
+                        println!("FUZUKUE_CHAT={choice}");
+                        return Ok(());
+                    }
+                }
+                return chat_start::choose(&status);
+            }
+            "--remember-start" => launch.choice = Some(arg()?),
+            "--wsl-dir" => launch.wsl = Some(PathBuf::from(arg()?)),
             "--github-login" => {
                 let result = std::process::Command::new(forge::cli_path())
                     .args(["auth", "login", "--hostname", "github.com", "--web"])
@@ -175,7 +190,10 @@ fn main() -> Result<()> {
             "--local" => local = true,
             "--file" => file = arg()?,
             "--app" => app = Some(PathBuf::from(arg()?)),
-            "--profile" => profile = arg()?.into(),
+            "--profile" => {
+                profile = arg()?.into();
+                explicit_profile = true;
+            }
             "--fetch" => fetch = Some(arg()?),
             "--enable" => enable = Some((arg()?, arg()?)),
             _ => bail!(concat!(
@@ -200,6 +218,7 @@ fn main() -> Result<()> {
     let endpoint = Endpoint::new(addr, tls.as_deref())?;
     let servers = manuscripts::servers(name, endpoint.clone(), names, identities)?;
     let config = Settings {
+        launch,
         servers,
         endpoint,
         profile,

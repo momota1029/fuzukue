@@ -4,7 +4,8 @@ use super::*;
 
 pub(super) struct Workspace {
     pub(super) desks: Vec<Entity<Desk>>,
-    active: usize,
+    pub(super) active: usize,
+    pub(super) links: connections::State,
     closed: Vec<(usize, String, String)>,
 }
 
@@ -33,26 +34,102 @@ impl Workspace {
             if id != active {
                 settings.file.clear();
             }
-            let parent = cx.weak_entity();
-            let desk =
-                cx.new(|cx| Desk::new(settings, parent, id == active, appearance.clone(), w, cx));
-            // The initial listing and delayed saves can change hidden tabs.
-            cx.observe(&desk, move |s, _, cx| {
-                if s.active != id {
-                    cx.notify();
-                }
-            })
-            .detach();
-            desks.push(desk);
+            desks.push(Self::spawn_desk(
+                settings,
+                id == active,
+                appearance.clone(),
+                w,
+                cx,
+            ));
         }
-        Self {
+        let mut host = Self {
             desks,
             active,
             closed: Vec::new(),
+            links: connections::State::new(&config),
+        };
+        host.restore_sites(w, cx);
+        host
+    }
+
+    fn spawn_desk(
+        settings: Settings,
+        active: bool,
+        appearance: appearance::Style,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Desk> {
+        let parent = cx.weak_entity();
+        let desk = cx.new(|cx| Desk::new(settings, parent, active, appearance, w, cx));
+        // Indices can shift when a connection is removed.
+        cx.observe(&desk, |s, changed, cx| {
+            if s.desks[s.active] != changed {
+                cx.notify();
+            }
+        })
+        .detach();
+        desk
+    }
+
+    pub(super) fn add_endpoint(
+        &mut self,
+        name: String,
+        endpoint: Endpoint,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.desks[self.active].read(cx);
+        let mut settings = active.config.clone();
+        let appearance = active.appearance.clone();
+        settings.servers.current = self.desks.len();
+        settings.servers.items.push((name, endpoint.clone()));
+        settings.addr = endpoint.address();
+        settings.endpoint = endpoint;
+        settings.file.clear();
+        self.refresh_servers(&settings.servers, cx);
+        self.desks
+            .push(Self::spawn_desk(settings, false, appearance, w, cx));
+        cx.notify();
+    }
+
+    pub(super) fn remove_endpoint(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if id == self.active {
+            self.activate(0, w, cx);
+        }
+        let mut servers = self.desks[0].read(cx).servers.clone();
+        self.desks.remove(id);
+        servers.items.remove(id);
+        if self.active > id {
+            self.active -= 1;
+        }
+        self.closed.retain_mut(|(i, _, _)| {
+            if *i == id {
+                return false;
+            }
+            if *i > id {
+                *i -= 1
+            }
+            true
+        });
+        self.refresh_servers(&servers, cx);
+        cx.notify();
+    }
+
+    fn refresh_servers(&self, servers: &file_dialog::Servers, cx: &mut Context<Self>) {
+        for (i, desk) in self.desks.iter().enumerate() {
+            desk.update(cx, |s, cx| {
+                s.servers = servers.clone();
+                s.servers.current = i;
+                s.config.servers = s.servers.clone();
+                for list in std::iter::once(&s.materials).chain(s.attachments.values()) {
+                    list.update(cx, |m, _| m.update_servers(s.servers.clone()));
+                }
+                cx.notify();
+            });
         }
     }
 
-    fn activate(&mut self, server: usize, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate(&mut self, server: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.active == server {
             return;
         }

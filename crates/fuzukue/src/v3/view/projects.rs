@@ -373,7 +373,7 @@ impl Desk {
         }
         let endpoint = self.config.endpoint.clone();
         let request = if let Some(path) = path {
-            let Some(key) = roots::key(&endpoint).cloned() else {
+            let Some(key) = roots::key(&endpoint) else {
                 return;
             };
             Request::BindLibrary { key, path }
@@ -575,7 +575,7 @@ impl Desk {
                         return;
                     };
                     Request::SaveWorkspace {
-                        key: key.clone(),
+                        key,
                         workspace: root.clone(),
                         name: name.clone(),
                         source: source.clone(),
@@ -644,7 +644,7 @@ impl Desk {
                         .servers
                         .items
                         .iter()
-                        .find(|(_, s)| roots::key(s) == Some(key))
+                        .find(|(_, s)| roots::key(s).as_ref() == Some(key))
                     else {
                         self.status = tr!("v3-tab-expired").into();
                         cx.notify();

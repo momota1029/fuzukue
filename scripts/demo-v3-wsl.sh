@@ -11,6 +11,7 @@ case ${1-} in
         "$probe" --check-codex
         exit ;;
     --local-codex) backend=--local-codex ;;
+    --auto-codex) backend=--auto-codex ;;
     --demo|'') backend=--demo ;;
     *) exit 2 ;;
 esac
@@ -22,6 +23,10 @@ if [[ -d "$run/course" ]]; then folders=(--folder "講義=$run/course"); fi
 bin=$(mktemp -d "$run/bin.XXXXXXXXXX")
 # A mounted Windows drive may not permit direct execution.
 install -m 700 linux/fuzukue-v3-server linux/yumark_canvas "$bin/"
+if [[ $backend == --auto-codex ]]; then
+    backend=--demo
+    if [[ $("$bin/fuzukue-v3-server" --check-codex) == local ]]; then backend=--local-codex; fi
+fi
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas" YUMARK_FONTS="$PWD/fonts"
 "$bin/fuzukue-v3-server" --desktop --root "$run/documents" "${folders[@]}" \
     --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null &

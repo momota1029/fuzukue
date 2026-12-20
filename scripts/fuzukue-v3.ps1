@@ -117,7 +117,6 @@ try {
             $available = & $server --check-codex
             if ($LASTEXITCODE) { throw 'Failed to locate the Codex CLI.' }
             $windowsReady = $available -eq 'local'
-            $wslReady = $false
             $paired = Test-Path -LiteralPath (Join-Path $Yulang 'scripts/demo-v3-wsl.sh') -PathType Leaf
             if ($WithWsl) {
                 if (!$paired) { throw 'WSL files are missing.' }
@@ -125,27 +124,17 @@ try {
             } elseif ($paired) {
                 $available = "offer-$available"
             }
-            $choice = & $client --choose-chat $available
+            $ClientProfile = Join-Path $env:LOCALAPPDATA 'Fuzukue-v3/desk/client'
+            $choice = & $client --profile $ClientProfile --choose-chat $available
             if ($LASTEXITCODE) { throw 'Failed to select the chat mode.' }
             if (!$choice) { return }
-            $WithWsl = $paired -and $choice -cin @('FUZUKUE_CHAT=codex+wsl','FUZUKUE_CHAT=demo+wsl')
-            if ($WithWsl) {
-                $choice = $choice.Split('+')[0]
-                if ($choice -ceq 'FUZUKUE_CHAT=codex') {
-                    Push-Location -LiteralPath $Yulang
-                    try {
-                        $probe = & "$env:SystemRoot\System32\wsl.exe" --exec /bin/bash scripts/demo-v3-wsl.sh --check-codex
-                        if ($LASTEXITCODE) { throw 'WSL could not start. Check the default distribution or select Windows.' }
-                        $wslReady = $probe -eq 'local'
-                    } finally { Pop-Location }
-                    if (!$windowsReady -and !$wslReady) { throw 'Codex CLI was not found on Windows or WSL.' }
-                }
-            }
+            if ($choice -cnotmatch '^FUZUKUE_CHAT=(codex|demo)(\+wsl)?$') { throw 'Unknown chat mode.' }
+            $startMode = $choice.Substring('FUZUKUE_CHAT='.Length)
             if (!$Name) { $Name = 'Windows' }
-            if ($choice -ceq 'FUZUKUE_CHAT=codex' -and ($windowsReady -or $wslReady)) {
-                if ($windowsReady) { $chatBackend = '--local-codex' }
-                if ($wslReady) { $wslBackend = '--local-codex' }
-            } elseif ($choice -cne 'FUZUKUE_CHAT=demo') { throw 'Unknown chat mode.' }
+            if ($windowsReady -and $startMode.StartsWith('codex')) { $chatBackend = '--local-codex' }
+            # The client owns the optional WSL child so that connections can
+            # be added and removed without tearing down the Windows session.
+            $WithWsl = $false
         }
         if ($Mode -in 'Start', 'Demo') {
             # This workspace is independent of earlier one-shot demo folders.
@@ -192,6 +181,10 @@ try {
         }
 
         $options = @('--connect', $Connect, '--profile', $ClientProfile)
+        if ($Mode -eq 'Start') {
+            $options += @('--remember-start', $startMode)
+            if ($paired) { $options += @('--wsl-dir', (Resolve-Path -LiteralPath $Yulang).ProviderPath) }
+        }
         if ($Tls) { $options += @('--tls', $Tls) }
         if ($Name) { $options += @('--name', $Name) }
         foreach ($item in $Peer) { $options += @('--server', $item) }

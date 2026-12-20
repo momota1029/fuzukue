@@ -276,6 +276,10 @@ pub struct Materials {
 }
 
 impl Materials {
+    pub(super) fn update_servers(&mut self, servers: Servers) {
+        self.servers = servers;
+    }
+
     pub fn new(servers: Servers) -> Self {
         Self {
             servers,

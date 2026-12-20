@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    OnceLock,
+    OnceLock, RwLock,
 };
 
 static VERSION: AtomicUsize = AtomicUsize::new(0);
@@ -24,7 +24,19 @@ pub fn version() -> usize {
     VERSION.load(Ordering::Relaxed)
 }
 
-static KEYS: OnceLock<HashMap<SocketAddr, String>> = OnceLock::new();
+static KEYS: OnceLock<RwLock<HashMap<SocketAddr, String>>> = OnceLock::new();
+
+fn keys() -> &'static RwLock<HashMap<SocketAddr, String>> {
+    KEYS.get_or_init(Default::default)
+}
+
+pub(super) fn attach(addr: SocketAddr, key: String) {
+    keys().write().unwrap().insert(addr, key);
+}
+
+pub(super) fn detach(addr: SocketAddr) {
+    keys().write().unwrap().remove(&addr);
+}
 
 pub fn init() {
     // Before GPUI, background threads, or launching any child process.
@@ -41,12 +53,12 @@ pub fn init() {
                 .then(|| (addr, key.to_owned()))
             })
             .collect();
-        let _ = KEYS.set(keys);
+        let _ = KEYS.set(RwLock::new(keys));
     }
 }
 
-pub(super) fn key(server: &Endpoint) -> Option<&'static String> {
-    KEYS.get()?.get(&server.address())
+pub(super) fn key(server: &Endpoint) -> Option<String> {
+    keys().read().unwrap().get(&server.address()).cloned()
 }
 pub fn available(servers: &Servers) -> bool {
     servers
@@ -136,7 +148,7 @@ impl Manager {
             return;
         }
         let endpoint = &self.servers.items[self.servers.current].1;
-        let Some(key) = key(endpoint).cloned() else {
+        let Some(key) = key(endpoint) else {
             return;
         };
         let mut remote = endpoint.connection();
@@ -453,7 +465,7 @@ impl Chat {
             bail!("Expected a dialogue")
         };
         *desktop = Some(DesktopChat {
-            key: key(&self.host).context("Desktop unavailable")?.clone(),
+            key: key(&self.host).context("Desktop unavailable")?,
             peers: self.peers.keys().cloned().collect(),
         });
         // Reserve a separate connection for this turn. No workspace reads
@@ -474,7 +486,7 @@ impl Chat {
                             server
                                 .connection()
                                 .call(Request::WorkspaceQuery {
-                                    key: key(server)?.clone(),
+                                    key: key(server)?,
                                     query,
                                 })
                                 .ok()

@@ -8,7 +8,7 @@ unset CDPATH
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' '使い方' \
-        '  fuzukue                         チャットを選んで起動' \
+        '  fuzukue                         前回の環境で起動（初回は選択）' \
         '  fuzukue --demo                  デモで起動' \
         '  fuzukue --codex                 この端末の Codex CLI を使用' \
         '  fuzukue --github-login          GitHub CLI でログイン' \
@@ -52,18 +52,20 @@ if [[ ${1-} == --connect ]]; then
     exec "$bin/fuzukue-v3-client" --profile "$profile" "$@"
 fi
 
+remember=()
 case ${1-} in
     --demo) backend=--demo ;;
     --codex) backend=--local-codex ;;
     *)
         available=$("$bin/fuzukue-v3-server" --check-codex)
-        choice=$("$bin/fuzukue-v3-client" --choose-chat "$available")
+        choice=$("$bin/fuzukue-v3-client" --profile "$profile" --choose-chat "$available")
         case "$choice" in
             FUZUKUE_CHAT=codex) [[ $available == local ]] || exit 1; backend=--local-codex ;;
             FUZUKUE_CHAT=demo) backend=--demo ;;
             '') exit 0 ;;
             *) fail 'チャットの選択を確認できませんでした。' ;;
-        esac ;;
+        esac
+        remember=(--remember-start "${choice#FUZUKUE_CHAT=}") ;;
 esac
 
 # Match the workspace location of demo-v3-wsl.sh.
@@ -107,7 +109,7 @@ if [[ ! $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)\ ([a-f0-9]{32})$ ]]; then
 fi
 address=${BASH_REMATCH[1]}
 rm -f -- "$ready"
-FUZUKUE_DESKTOP="$address=${BASH_REMATCH[2]}" "$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "$@" &
+FUZUKUE_DESKTOP="$address=${BASH_REMATCH[2]}" "$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "${remember[@]}" "$@" &
 client_pid=$!
 status=0
 wait "$client_pid" || status=$?

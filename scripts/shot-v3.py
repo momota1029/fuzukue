@@ -1601,10 +1601,11 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get("V3_SHOT_CHAT") == "1":
         exercise_chat(d)
         sys.exit(0)
+    connections = os.environ.get("V3_SHOT_CONNECTIONS")
     desktop_chat = os.environ.get("V3_SHOT_WORKSPACES")
     keys = (
         {}
-        if desktop_chat or os.environ.get("V3_SHOT_ROOTS") or os.environ.get("V3_SHOT_HOME")
+        if connections or desktop_chat or os.environ.get("V3_SHOT_ROOTS") or os.environ.get("V3_SHOT_HOME")
         else None
     )
     login = os.environ.get("V3_SHOT_LOGIN")
@@ -1656,6 +1657,13 @@ with tempfile.TemporaryDirectory() as tmp:
         peer = helpers["server"](
             os.environ["V3SERVER"], other, d / "other-home", desktop=keys
         )
+    if connections:
+        tls = runpy.run_path(str(ROOT / "scripts/test-v3-tls.py"))
+        identities = d / "test identities"
+        sp.run(["bash", ROOT / "scripts/v3-identity.sh", identities], check=True)
+        service = d / "tls"
+        service.mkdir()
+        peer = tls["listen"](os.environ["V3SERVER"], service, identities / "server")
     project = os.environ.get("V3_SHOT_PROJECT")
     if project or desktop_chat:
         if keys is None:
@@ -1704,38 +1712,125 @@ with tempfile.TemporaryDirectory() as tmp:
         (docs / "読書メモ.txt").write_text("資料の覚え書き。")
         (docs / "参考文献.bib").write_text("")
         extras = ["--server", f"WSL={second[0]}:{second[1]}"] if second else []
+        if connections:
+            extras = ["--remember-start", "demo"]
         if dock or mixed or keys is not None:
             extras.extend(["--name", "Windows"])
         cli = mock_github(d) if starters or login else {}
         if login:
             (d / "offline/mode").write_text("signed-out")
-        client = sp.Popen(
-            [
-                os.environ["V3CLIENT"],
-                "--connect",
-                f"{addr[0]}:{addr[1]}",
-                *extras,
-                "--profile",
-                d / "local",
-                *([] if os.environ.get("V3_SHOT_HOME") else ["--file", PAPER]),
-            ],
-            env={
-                **os.environ,
-                **cli,
-                "FUZUKUE_YUMARK_EXAMPLES": str(
-                    Path(os.environ["YULANG_DIR"]) / "examples"
-                )
-                if os.environ.get("V3_SHOT_HOME")
-                else "",
-                "FUZUKUE_DESKTOP": ";".join(
-                    f"{addr}={k}" for addr, k in (keys or {}).items()
-                ),
-                "HOME": str(home),
-                "XDG_CONFIG_HOME": str(home / ".config"),
-            },
-        )
+        def start_client():
+            return sp.Popen(
+                [
+                    os.environ["V3CLIENT"],
+                    "--connect",
+                    f"{addr[0]}:{addr[1]}",
+                    *extras,
+                    "--profile",
+                    d / "local",
+                    *([] if os.environ.get("V3_SHOT_HOME") else ["--file", PAPER]),
+                ],
+                env={
+                    **os.environ,
+                    **cli,
+                    "FUZUKUE_YUMARK_EXAMPLES": str(
+                        Path(os.environ["YULANG_DIR"]) / "examples"
+                    )
+                    if os.environ.get("V3_SHOT_HOME")
+                    else "",
+                    "FUZUKUE_DESKTOP": ";".join(
+                        f"{addr}={k}" for addr, k in (keys or {}).items()
+                    ),
+                    "HOME": str(home),
+                    "XDG_CONFIG_HOME": str(home / ".config"),
+                },
+            )
+        client = start_client()
         try:
-            if desktop_chat:
+            if connections:
+                time.sleep(4)
+                config = d / "local/connections.json"
+
+                def settings():
+                    return json.loads(config.read_text())
+
+                def on(name):
+                    tree = sp.check_output(["xwininfo", "-tree", "-root"])
+                    return b"fuzukue  /  " + name.encode() in tree
+
+                assert settings() == {"launch": "demo", "sites": []}
+                click(1195, 20)
+                shot("connections")
+                click(426, 267)
+                paste("HNO3")
+                click(652, 267)
+                address = f"{second[0]}:{second[1]}"
+                paste(address)
+                click(486, 309)
+                paste(str(identities / "client"))
+                click(960, 310)
+                time.sleep(1.1)
+                shot("connected")
+                wait(lambda: len(settings()["sites"]) == 1, "saved server")
+                assert settings()["sites"] == [
+                    {"name": "HNO3", "address": address, "tls": str(identities / "client")}
+                ]
+                assert on("Windows")
+                click(912, 222)
+                wait(lambda: on("HNO3"), "activate new endpoint")
+                shot("remote")
+                click(535, 477)  # New document on the added server.
+                wait(lambda: tls["list_files"](second, identities / "client", True)["drafts"],
+                     "new draft belongs to the selected remote server")
+                assert not api("list", "files")["drafts"]
+                time.sleep(1)
+                key("Control_L", "l")
+                paste("途中のメモ")
+                click(1195, 20)
+                click(968, 222)
+                click(947, 222)
+                shot("unsent")
+                assert on("HNO3") and len(settings()["sites"]) == 1
+                key("Escape")
+                key("Control_L", "l")
+                key("Control_L", "a")
+                key("Control_L", "c")
+                assert sp.check_output(["xsel", "-ob"]).decode() == "途中のメモ"
+                key("BackSpace")
+                client.terminate()
+                client.wait(timeout=5)
+                saved = sp.check_output(
+                    [os.environ["V3CLIENT"], "--profile", d / "local", "--choose-chat", "offer-local"],
+                    timeout=6,
+                )
+                assert saved.strip() == b"FUZUKUE_CHAT=demo"
+                # A temporarily unavailable identity leaves the local session
+                # and saved site intact. Repair it and retry without restarting.
+                saved_key = identities / "client/key.pem"
+                saved_key.rename(identities / "held")
+                client = start_client()
+                time.sleep(4)
+                assert on("Windows")
+                click(1195, 20)
+                shot("unavailable")
+                assert len(settings()["sites"]) == 1
+                (identities / "held").rename(saved_key)
+                click(896, 222)
+                time.sleep(1.5)
+                shot("restored")
+                click(912, 222)
+                wait(lambda: on("HNO3"), "reopen restored endpoint")
+                click(1195, 20)
+                shot("remote-active")
+                click(968, 222)
+                shot("confirm")
+                click(947, 222)
+                wait(lambda: on("Windows") and not settings()["sites"], "remove active site")
+                shot("removed")
+                click(923, 387)
+                wait(lambda: settings()["launch"] is None, "reset choice")
+                print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
+            elif desktop_chat:
                 time.sleep(6)
                 click(26, 842)
                 time.sleep(1.7)
