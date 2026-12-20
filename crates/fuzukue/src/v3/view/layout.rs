@@ -2,7 +2,7 @@ use super::*;
 use gpui_kit::{canvas, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
 use std::path::Path;
 
-const DEFAULT: [f32; 2] = [222., 310.];
+const DEFAULT: [f32; 2] = [256., 310.];
 const MIN: [f32; 2] = [180., 220.];
 const MAX: f32 = 650.;
 const FILE: &str = "desk-layout.json";
@@ -232,7 +232,7 @@ mod tests {
     use super::*;
     #[test]
     fn bottom_tabs_fit_both_sidebar_widths() {
-        assert_eq!(seats(DEFAULT[0]), 6);
+        assert_eq!(seats(DEFAULT[0]), 7);
         assert_eq!(seats(MIN[0]), 4);
         assert_eq!(seats(MIN[1]), 5);
         assert_eq!(seats(221.), 6);

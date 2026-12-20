@@ -14,6 +14,8 @@ Open a conversation, select a project folder and choose **Import TeX** to review
 
 ## Build from source
 
+The [Development app](docs/experiments/project-dialogue.md#開発アプリで直接作業する) in source builds lets Codex edit and test projects directly in selected folders, including folders outside Git.
+
 The default Cargo packages are the v3 protocol, chat and server. The desktop has a separate lockfile for GPUI. Use a single target directory for both builds.
 
 ```sh

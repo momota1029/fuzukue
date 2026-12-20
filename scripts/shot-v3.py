@@ -1669,6 +1669,7 @@ with tempfile.TemporaryDirectory() as tmp:
         exercise_chat(d)
         sys.exit(0)
     connections = os.environ.get("V3_SHOT_CONNECTIONS")
+    development = os.environ.get("V3_SHOT_DEVELOPMENT")
     desktop_chat = os.environ.get("V3_SHOT_WORKSPACES")
     keys = (
         {}
@@ -1732,7 +1733,13 @@ with tempfile.TemporaryDirectory() as tmp:
         service.mkdir()
         peer = tls["listen"](os.environ["V3SERVER"], service, identities / "server")
     project = os.environ.get("V3_SHOT_PROJECT")
-    if project or desktop_chat:
+    if development:
+        dev = runpy.run_path(str(ROOT / "scripts/test-v3-development.py"))
+        keys = {}
+        primary = helpers["server"](
+            os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=dev["fixture"](d, root)
+        )
+    elif project or desktop_chat:
         if keys is None:
             keys = {}
         fake = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["fixture"](
@@ -1754,6 +1761,8 @@ with tempfile.TemporaryDirectory() as tmp:
         primary as addr,
         helpers["client"](addr) as api,
     ):
+        if development:
+            dev["prepare"](api, keys, submit=False)
         if desktop_chat:
             register = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["register"]
             local = d / "local-lab"
@@ -1782,10 +1791,15 @@ with tempfile.TemporaryDirectory() as tmp:
         if connections:
             extras = ["--remember-start", "demo"]
         if dock or mixed or keys is not None:
-            extras.extend(["--name", "Windows"])
+            extras.extend(["--name", "WSL" if development else "Windows"])
         cli = mock_github(d) if starters or login else {}
         if login:
             (d / "offline/mode").write_text("signed-out")
+        # Earlier click scenarios exercise a saved, narrow sidebar.
+        if not development:
+            (d / "local").mkdir(exist_ok=True)
+            (d / "local/desk-layout.json").write_text(json.dumps({"preferred": [222, 310], "invite": True}))
+
         def start_client():
             return sp.Popen(
                 [
@@ -1897,6 +1911,38 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(923, 387)
                 wait(lambda: settings()["launch"] is None, "reset choice")
                 print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
+            elif development:
+                time.sleep(4)
+                click(195, 842)
+                time.sleep(2)
+                click(450, 826)
+                paste("answer が 42 を返すように直して検査して")
+                key("Control_L", "Return", delay=1)
+                wait(lambda: (root / "notes/result.txt").exists(), "development turn")
+                time.sleep(1)
+                shot("development")
+                click(1096, 289)
+                time.sleep(1)
+                shot("development-diff")
+                click(26, 842)
+                time.sleep(2)
+                shot("development-chat")
+                click(574, 64)
+                wait(lambda: len([t for t in api("list", "files")["threads"]
+                                 if "development" in t]) == 2, "continue in development")
+                time.sleep(1)
+                shot("development-empty")
+                click(1120, 199)
+                time.sleep(1)
+                shot("development-picker")
+                click(601, 548)
+                paste("原稿/example")
+                key("Return", delay=0.8)
+                wait(lambda: any(t.get("development") == ["原稿/example"]
+                                 for t in api("list", "files")["threads"]), "select folder")
+                click(1176, 285)
+                wait(lambda: sum(t.get("development") == [] for t in api("list", "files")["threads"]) == 1, "remove folder")
+                print("development: submit, switch, continue, select and remove folder passed")
             elif desktop_chat:
                 time.sleep(6)
                 click(26, 842)

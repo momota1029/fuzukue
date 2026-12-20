@@ -430,6 +430,13 @@ impl Desk {
         if !is_dialogue(&self.file) {
             return None;
         }
+        if self.development().is_some() {
+            key(&self.config.endpoint)?;
+            return Some(Chat {
+                host: self.config.endpoint.clone(),
+                peers: HashMap::new(),
+            });
+        }
         self.tabs.desktop_projects.as_ref()?;
         let mut peers = HashMap::new();
         if let Some(workspace) = self.workspace.upgrade() {

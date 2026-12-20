@@ -1,4 +1,4 @@
-//! One read-only chat turn. The caller owns history, pending proposals and their approval.
+//! One chat turn. Development requires server-selected writable roots. The caller owns history, pending proposals and their approval.
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
@@ -34,6 +34,7 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    development: Vec<(String, PathBuf)>,
     bridge: Arc<Bridge>,
     actions: Arc<std::sync::Mutex<Vec<fuzukue_v3::Suggestion>>>,
     inbox: Arc<BTreeMap<String, InboxFile>>,
@@ -75,6 +76,10 @@ impl Config {
         self
     }
 
+    pub fn with_development(mut self, roots: Vec<(String, PathBuf)>) -> Self {
+        self.development = roots;
+        self
+    }
     pub fn with_bridge(mut self, bridge: Bridge) -> Self {
         self.bridge = Arc::new(bridge);
         self
@@ -97,6 +102,7 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            development: vec![],
             bridge: Default::default(),
             actions: Default::default(),
             inbox: Default::default(),
@@ -139,6 +145,10 @@ pub enum Event {
     /// Empty for a direct answer. All worker indices are zero-based.
     Plan(Vec<String>),
     Started(usize),
+    Activity {
+        detail: String,
+        failed: bool,
+    },
     Finished(usize, String),
     Synthesizing,
 }
@@ -278,6 +288,34 @@ async fn execute(
             let _ = tx.send(Event::Effort(effort.clone())).await;
         }
         config = config.with_preferences(name, effort, vec![]);
+    }
+    if !config.development.is_empty() {
+        let path = config
+            .executable
+            .as_ref()
+            .context("Use Codex for development")?;
+        let names = config
+            .development
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = tx
+            .send(Event::Plan(vec![format!(
+                "{} · {}",
+                std::env::consts::OS,
+                names
+            )]))
+            .await;
+        let _ = tx.send(Event::Started(0)).await;
+        let reply = codex::develop(&config, path, &input, &tx).await?;
+        let _ = tx.send(Event::Finished(0, String::new())).await;
+        return Ok(Output {
+            reply,
+            edits: Default::default(),
+            note: String::new(),
+            suggestions: vec![],
+        });
     }
     // Only the dedicated public-query pass has web search. It has no
     // workspace, chat history, task reports, profile memory or app prompt.

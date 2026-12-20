@@ -1,5 +1,6 @@
 //! Named document roots with independent conversations and layout sessions.
 mod chat;
+mod development;
 mod folders;
 mod inbox;
 mod local_codex;
@@ -27,6 +28,7 @@ struct Server {
     home: PathBuf,
     space: String,
     demo: bool,
+    development: bool,
     chat: Config,
     runtime: Handle,
     jobs: Arc<Semaphore>,
@@ -51,6 +53,11 @@ impl Server {
         relay: &mut Option<workspaces::Relay>,
     ) -> Result<Reply> {
         match r {
+            Request::DevelopmentDiff {
+                key,
+                file,
+                workspace,
+            } => self.development_diff(key, file, workspace),
             Request::ListMigration { file, project } => {
                 let root = self.migration_project(&file, &project)?;
                 Ok(Reply::MigrationFiles {
@@ -150,6 +157,7 @@ impl Server {
             }
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
             Request::Ask {
+                development,
                 desktop,
                 open_apps,
                 notebook,
@@ -162,23 +170,32 @@ impl Server {
                 scope,
                 message,
                 id,
-            } => self.ask(
-                desktop
-                    .map(|d| self.workspace_access(d, relay))
-                    .transpose()?
-                    .flatten(),
-                file,
-                app,
-                message,
-                id,
-                scope,
-                attachments,
-                project,
-                tabs,
-                references,
-                open_apps,
-                notebook,
-            ),
+            } => {
+                if let Some(roots) = &development {
+                    ensure!(!roots.is_empty(), "作業先を選んでください");
+                    self.authorize_development(desktop.as_ref().map_or("", |d| d.key.as_str()))?;
+                }
+                let direct = development.is_some();
+                self.ask(
+                    development,
+                    desktop
+                        .filter(|_| !direct)
+                        .map(|d| self.workspace_access(d, relay))
+                        .transpose()?
+                        .flatten(),
+                    file,
+                    app,
+                    message,
+                    id,
+                    scope,
+                    attachments,
+                    project,
+                    tabs,
+                    references,
+                    open_apps,
+                    notebook,
+                )
+            }
             Request::Export {
                 file,
                 base,
@@ -341,9 +358,19 @@ impl Server {
                             s.state(&file, &base, state, app_id)
                         }
                     }
-                    Request::CreateThread => s.create_thread(false),
+                    Request::CreateThread => s.create_thread(false, false),
                     Request::UndoRecord { file, id } => chat::undo_record(&mut s, &file, &id),
-                    Request::CreateResearch => s.create_thread(true),
+                    Request::CreateResearch => s.create_thread(true, false),
+                    Request::CreateDevelopment => s.create_thread(false, true),
+                    Request::Develop {
+                        key,
+                        file,
+                        previous,
+                        workspaces,
+                    } => {
+                        self.authorize_development(&key)?;
+                        s.develop(&file, previous, workspaces)
+                    }
                     Request::SetNotebook {
                         file,
                         previous,
@@ -450,9 +477,11 @@ fn main() -> Result<()> {
     let (mut root, mut home, mut tls, mut codex, mut demo) = (None, None, None, None, false);
     let mut extra = Vec::new();
     let mut desktop = None;
+    let mut development = false;
     while let Some(option) = args.next() {
         let mut path = || args.next().map(PathBuf::from).context("expected path");
         match option.as_str() {
+            "--development"=>development=true,
             "--desktop" => desktop=Some(format!("{:032x}",rand::random::<u128>())),
             "--folder" => extra.push(args.next().context("--folder NAME=DIR")?),
             "--root" => root = Some(path()?),
@@ -462,7 +491,7 @@ fn main() -> Result<()> {
             "--local-codex" => codex = Some(local_codex::find().context("No local Codex CLI. Set FUZUKUE_SERVER_CODEX to the full executable path.")?),
             "--demo" => demo = true,
             "--connect" | "--listen" => addr = args.next().context("expected ip:port")?.parse()?,
-            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] (--demo | --codex EXE | --local-codex)"),
+            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] [--development] (--demo | --codex EXE | --local-codex)"),
         }
     }
     let home = home.context("--home DIR")?;
@@ -478,6 +507,10 @@ fn main() -> Result<()> {
         "--desktop requires a private ephemeral loopback listener"
     );
     let listener = wire::Listener::new(addr, tls.as_deref())?;
+    ensure!(
+        !development || addr.ip().is_loopback() || tls.is_some(),
+        "Remote development requires TLS"
+    );
     ensure!(demo != codex.is_some(), "choose --demo or --codex EXE");
     let chat = if let Some(path) = codex {
         ensure!(
@@ -523,6 +556,7 @@ fn main() -> Result<()> {
         store: Arc::new(Mutex::new(store)),
         home,
         demo,
+        development,
         chat,
         runtime: runtime.handle().clone(),
         jobs: Arc::new(Semaphore::new(8)),

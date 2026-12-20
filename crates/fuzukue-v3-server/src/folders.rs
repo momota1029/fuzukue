@@ -148,6 +148,17 @@ impl Folders {
             .collect()
     }
 
+    pub fn development_path(&self, key: &str) -> Result<PathBuf> {
+        let project = self.project(key)?;
+        ensure!(
+            !self.home.starts_with(&project.root)
+                && !project
+                    .library
+                    .is_some_and(|p| p.starts_with(&project.root)),
+            "状態や資料庫を含まない作業先を選んでください"
+        );
+        Ok(PathBuf::from(display(&project.root)))
+    }
     pub fn project(&self, key: &str) -> Result<fuzukue_v3_chat::Project> {
         let root = self.resolve(key, false)?;
         ensure!(

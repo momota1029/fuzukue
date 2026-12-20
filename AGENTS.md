@@ -106,3 +106,7 @@ UI 文言、生成する記事や説明文には適用しない。
 ## ヘッドレスでの UI 検証
 
 UI を変更したら Linux の `scripts/shot.sh` で該当画面を確認し、報告に PNG のパスを添える。実行方法、シナリオの書き方、Windows 実機で確認する項目は [docs/headless.md](docs/headless.md) を参照。
+
+## fuzukue 本体の開発
+
+開発タブの検査と GitHub Actions からの更新準備は [fuzukue-development](skills/fuzukue-development/SKILL.md) を参照する。

@@ -44,7 +44,7 @@ write_presentation manuscript::get()
 
 
 @contextmanager
-def server(executable, root, home, *, desktop=None, codex=None):
+def server(executable, root, home, *, desktop=None, codex=None, development=False):
     cmd = [
         executable,
         "--root",
@@ -54,6 +54,7 @@ def server(executable, root, home, *, desktop=None, codex=None):
         "--listen",
         "127.0.0.1:0",
         *(["--codex", codex] if codex else ["--demo"]),
+        *(["--development"] if development else []),
     ]
     env = os.environ.copy()
     if desktop is not None:
@@ -91,7 +92,7 @@ def client(address):
 
         def call(op, expect, *, file=FILE, **args):
             request = {"op": op, **args}
-            if op not in ("list", "create_thread", "create_research", "library", "bind_library"):
+            if op not in ("list", "create_thread", "create_research", "create_development", "library", "bind_library"):
                 request["file"] = file
             data = json.dumps(request, ensure_ascii=False).encode()
             sock.sendall(len(data).to_bytes(4, "big") + data)

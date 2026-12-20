@@ -13,6 +13,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     pub fn ask(
         &self,
+        development: Option<Vec<String>>,
         desktop: Option<(chat::Desktop, super::workspaces::Lease)>,
         file: String,
         app: Option<String>,
@@ -53,6 +54,19 @@ impl Server {
             );
             Some(store.folders.project(&project)?)
         };
+        let mut workspaces = Vec::new();
+        if let Some(repos) = &development {
+            ensure!(
+                store.thread(&file)?.development.as_ref() == Some(repos) && scope.is_none(),
+                "開発の対象が変わりました"
+            );
+            if !repos.is_empty() {
+                ensure!(!self.demo, "開発には Codex の接続が必要です");
+                for repo in repos {
+                    workspaces.push((repo.clone(), store.folders.development_path(repo)?));
+                }
+            }
+        }
         let research = fuzukue_v3::is_dialogue(&file) && store.thread(&file)?.research;
         ensure!(
             if research {
@@ -155,6 +169,19 @@ impl Server {
                 materials,
                 skill,
             })
+        } else if development.is_some() {
+            let notes = store
+                .doc(&file)?
+                .apps
+                .get("development")
+                .cloned()
+                .unwrap_or_default();
+            Some(chat::References {
+                kind: "development".into(),
+                notes,
+                materials: Default::default(),
+                skill,
+            })
         } else if research {
             // No manuscript is needed. A notebook authorizes only an append
             // against this revision. Do not put its contents in chat input.
@@ -179,7 +206,7 @@ impl Server {
         let base = app.as_ref().map(stamp).unwrap_or_default();
         let room = references
             .as_ref()
-            .filter(|_| !research)
+            .filter(|_| !research && development.is_none())
             .map(|r| r.kind.clone())
             .unwrap_or_default();
         let mut document = store.doc(&file)?;
@@ -275,7 +302,12 @@ impl Server {
                 .await
                 .expect("memory search")
             };
-            chat::run(config.with_memory(memory), input, tx).await
+            chat::run(
+                config.with_memory(memory).with_development(workspaces),
+                input,
+                tx,
+            )
+            .await
         });
         let key = (file.clone(), room.clone(), id.clone());
         self.running
@@ -344,6 +376,17 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         }
         Event::Started(i) => t.tasks.get_mut(i).context("unknown worker")?.started = true,
         Event::Finished(i, s) => t.tasks.get_mut(i).context("unknown worker")?.report = Some(s),
+        Event::Activity { detail, failed } => {
+            if t.tasks.len() >= 17 {
+                t.tasks.remove(1);
+            }
+            t.tasks.push(Worker {
+                task: detail,
+                failed,
+                started: true,
+                report: Some(String::new()),
+            })
+        }
         Event::Synthesizing => t.phase = Phase::Synthesizing,
     }
     store.commit(file, doc)

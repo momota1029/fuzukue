@@ -278,6 +278,7 @@ impl Store {
                 key: DIALOGUE.to_owned(),
                 archived: false,
                 research: false,
+                development: None,
                 notebook: String::new(),
                 project: String::new(),
                 title: String::new(),
@@ -395,7 +396,28 @@ impl Store {
         thread.notebook = notebook;
         self.publish_thread(thread)
     }
-    pub fn create_thread(&mut self, research: bool) -> Result<Reply> {
+    pub fn develop(
+        &mut self,
+        file: &str,
+        previous: Option<Vec<String>>,
+        workspaces: Vec<String>,
+    ) -> Result<Reply> {
+        let mut thread = self.thread(file)?.clone();
+        ensure!(
+            !thread.research && thread.development == previous && !self.doc(file)?.active(),
+            "対話の状態を確認してください"
+        );
+        ensure!(workspaces.len() <= 8, "作業先は8件まで");
+        for (i, key) in workspaces.iter().enumerate() {
+            ensure!(!workspaces[..i].contains(key), "同じ作業先が選ばれています");
+            if !previous.as_ref().is_some_and(|p| p.contains(key)) {
+                self.folders.development_path(key)?;
+            }
+        }
+        thread.development = Some(workspaces);
+        self.publish_thread(thread)
+    }
+    pub fn create_thread(&mut self, research: bool, development: bool) -> Result<Reply> {
         let key = format!("{DIALOGUE}:{:032x}", rand::random::<u128>());
         ensure!(
             !self.threads.iter().any(|t| t.key == key),
@@ -405,6 +427,7 @@ impl Store {
             key,
             archived: false,
             research,
+            development: development.then(Vec::new),
             notebook: String::new(),
             project: String::new(),
             title: String::new(),
@@ -600,7 +623,14 @@ impl Store {
             state.len() <= 256 && state.iter().map(String::len).sum::<usize>() <= MAX_TEXT,
             "ノートの容量を超えました"
         );
-        self.source(file)?;
+        if is_dialogue(file) {
+            ensure!(
+                self.thread(file)?.development.is_some() && app_id == "development",
+                "開発の対話を選んでください"
+            );
+        } else {
+            self.source(file)?;
+        }
         let mut doc = self.doc(file)?;
         ensure!(
             app_id.len() <= 128 && (doc.apps.contains_key(&app_id) || doc.apps.len() < 64),

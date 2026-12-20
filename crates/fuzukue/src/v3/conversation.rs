@@ -243,7 +243,9 @@ pub fn conversation<T: 'static>(
 }
 
 fn empty(key: &str, demo: bool, app: &str) -> Div {
-    let (title, prompt) = if fuzukue_v3::is_dialogue(key) && app != "research" {
+    let (title, prompt) = if app == "development" {
+        (tr!("v3-dev-start"), tr!("v3-dev-hint"))
+    } else if fuzukue_v3::is_dialogue(key) && app != "research" {
         (tr!("v3-new-chat"), tr!("v3-chat-hint"))
     } else if app == "research" {
         (tr!("v3-research-start"), tr!("v3-research-hint"))
@@ -364,7 +366,9 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
 }
 
 pub(super) fn task(id: String, worker: &Worker, phase: Phase) -> Div {
-    let (status, color) = if worker.report.is_some() {
+    let (status, color) = if worker.failed {
+        (tr!("v3-failed"), MUTED)
+    } else if worker.report.is_some() {
         (tr!("v3-done"), GREEN)
     } else if phase == Phase::Failed {
         (tr!("v3-stop"), MUTED)
@@ -398,13 +402,16 @@ pub(super) fn task(id: String, worker: &Worker, phase: Phase) -> Div {
                         .child(status),
                 ),
         )
-        .when_some(worker.report.as_ref(), |v, text| {
-            v.child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(rgb(MUTED))
-                    .whitespace_normal()
-                    .child(markup::message(format!("{id}-report"), text.clone(), false)),
-            )
-        })
+        .when_some(
+            worker.report.as_ref().filter(|s| !s.is_empty()),
+            |v, text| {
+                v.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED))
+                        .whitespace_normal()
+                        .child(markup::message(format!("{id}-report"), text.clone(), false)),
+                )
+            },
+        )
 }

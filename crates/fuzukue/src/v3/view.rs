@@ -1,5 +1,7 @@
 use super::*;
 mod chat_files;
+mod development;
+pub(crate) use development::Changes;
 mod projects;
 pub(super) mod scroll;
 mod templates;
@@ -287,7 +289,7 @@ impl Desk {
         let mut count = 0;
         let mut readable = 0;
         let chat = is_dialogue(&self.file);
-        if !history {
+        if !history && self.tab_app() != "development" {
             if let Some(host) = self.workspace.upgrade() {
                 for (i, desk) in host.read(cx).desks.iter().enumerate() {
                     let other = if self.servers.current == i {
@@ -349,7 +351,7 @@ impl Desk {
                 }
             }
         }
-        if !history && !chat && roots::available(&self.servers) {
+        if !history && !chat && self.tab_app() != "development" && roots::available(&self.servers) {
             files = files.child(self.add_workspace("rail-add", false, cx));
         }
         let mut pane = v_flex()
@@ -368,7 +370,7 @@ impl Desk {
                         self.apps[self.active].name.clone()
                     }))
                     .child(div().flex_1())
-                    .when(!global, |row| {
+                    .when(!global && self.tab_app() != "development", |row| {
                         row.child(symbol(
                             "open-manuscript",
                             tr!("v3-open-manuscript"),
@@ -378,7 +380,7 @@ impl Desk {
                             |s, w, cx| s.choose_manuscript(false, w, cx),
                         ))
                     })
-                    .child(self.new_menu(global, cx)),
+                    .child(self.new_menu(global || self.tab_app() == "development", cx)),
             )
             .child(
                 h_flex()
@@ -479,6 +481,7 @@ impl Desk {
             icon!("v3-reading"),
             icon!("book-open"),
             icon!("v3-research"),
+            icon!("v3-code"),
         ];
         let visible = layout::visible(self.apps.len(), seats.saturating_sub(2), self.active);
         let overflow = visible.len() < self.apps.len();
@@ -567,6 +570,7 @@ impl Desk {
             menu::{DropdownMenu as _, PopupMenuItem},
         };
 
+        let dev = self.tab_app() == "development";
         let desk = cx.weak_entity();
         let title = if global {
             tr!("v3-new-chat")
@@ -602,7 +606,16 @@ impl Desk {
                                 .icon(icon!("message-square"))
                                 .on_click(move |_, w, cx| {
                                     let _ = desk.update(cx, |s, cx| {
-                                        s.create_at(i, sync::Operation::CreateThread, w, cx)
+                                        s.create_at(
+                                            i,
+                                            if dev {
+                                                sync::Operation::CreateDevelopment
+                                            } else {
+                                                sync::Operation::CreateThread
+                                            },
+                                            w,
+                                            cx,
+                                        )
                                     });
                                 }),
                         );
@@ -811,6 +824,12 @@ impl Desk {
         let mut panels = Vec::new();
         let mut content = None;
         let mut section = "TODO";
+        if self.development().is_some() {
+            panels.push(("@dev", tr!("v3-development"), icon!("git-branch")));
+            if self.inbox == "@dev" {
+                content = Some(self.dev_panel(cx));
+            }
+        }
         for (key, title, pic) in [
             ("todo", "TODO", icon!("v3-todo")),
             ("materials", tr!("v3-materials"), icon!("folder")),
@@ -1450,6 +1469,16 @@ impl Desk {
                 .child(body)
                 .into_any_element();
         }
+        if self.file.is_empty() && self.tab_app() == "development" {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(btn("home-dev", tr!("v3-new-chat"), true, cx, |s, w, cx| {
+                    s.create_at(s.servers.current, sync::Operation::CreateDevelopment, w, cx)
+                }))
+                .into_any_element();
+        }
         if self.file.is_empty() {
             return v_flex()
                 .size_full()
@@ -1604,6 +1633,7 @@ impl Desk {
         self.settings
             || self.library.is_some()
             || self.migration.is_some()
+            || self.dev_changes.is_some()
             || self.task.is_some()
             || self.review.is_some()
             || self.market.is_some()
@@ -1797,6 +1827,9 @@ impl Desk {
             .when(
                 dialogue && is_dialogue(&self.file) && self.previous.is_some(),
                 |d| {
+                    if self.tab_app() == "development" {
+                        return d.child(label(self.servers.name(self.servers.current).to_string()));
+                    }
                     let project = self.project();
                     d.child(btn(
                         "project",
@@ -1835,6 +1868,24 @@ impl Desk {
                             false,
                             cx,
                             |s, w, cx| s.list_migration(w, cx),
+                        ))
+                    })
+                    .when(self.tab_app().is_empty(), |d| {
+                        d.child(btn(
+                            "develop",
+                            tr!("v3-dev-continue"),
+                            false,
+                            cx,
+                            |s, _, cx| {
+                                s.schedule(
+                                    sync::Operation::Develop {
+                                        key: roots::key(&s.config.endpoint).unwrap_or_default(),
+                                        previous: None,
+                                        workspaces: vec![],
+                                    },
+                                    cx,
+                                )
+                            },
                         ))
                     })
                 },
@@ -2444,6 +2495,8 @@ impl Render for Desk {
                 }
             }
             panel.into_any_element()
+        } else if let Some(dev) = &self.dev_changes {
+            dev.render(cx)
         } else if let Some(batch) = &self.migration {
             batch.render(cx)
         } else if let Some(library) = &self.library {

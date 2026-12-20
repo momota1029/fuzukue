@@ -84,6 +84,7 @@ impl Choice {
 pub(super) enum Purpose {
     Library,
     Project,
+    Development,
     FolderCopy,
     Material,
     Image,
@@ -92,11 +93,15 @@ pub(super) enum Purpose {
     NameDraft(usize),
 }
 impl Purpose {
+    pub(super) fn selects_directory(self) -> bool {
+        matches!(self, Self::Project | Self::Library | Self::Development)
+    }
     pub(super) fn device_allowed(self) -> bool {
         !matches!(
             self,
             Self::Library
                 | Self::Project
+                | Self::Development
                 | Self::FolderCopy
                 | Self::Manuscript
                 | Self::Save("yu")

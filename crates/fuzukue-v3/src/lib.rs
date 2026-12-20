@@ -47,6 +47,8 @@ pub struct Thread {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub research: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub development: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notebook: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -354,6 +356,18 @@ pub enum Request {
     },
     CreateThread,
     CreateResearch,
+    CreateDevelopment,
+    DevelopmentDiff {
+        key: String,
+        file: String,
+        workspace: String,
+    },
+    Develop {
+        key: String,
+        file: String,
+        previous: Option<Vec<String>>,
+        workspaces: Vec<String>,
+    },
     UndoRecord {
         file: String,
         id: String,
@@ -407,6 +421,8 @@ pub enum Request {
         id: String,
     },
     Ask {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        development: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desktop: Option<DesktopChat>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -469,6 +485,9 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    DevelopmentDiff {
+        text: String,
+    },
     MigrationFiles {
         paths: Vec<String>,
     },
@@ -640,6 +659,8 @@ impl Phase {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Worker {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
     pub task: String,
     pub started: bool,
     pub report: Option<String>,
@@ -689,4 +710,16 @@ pub struct DesktopFolders {
     pub folder: String,
     pub parent: Option<String>,
     pub children: Vec<String>,
+}
+
+impl Thread {
+    pub fn app(&self) -> &'static str {
+        if self.development.is_some() {
+            "development"
+        } else if self.research {
+            "research"
+        } else {
+            ""
+        }
+    }
 }

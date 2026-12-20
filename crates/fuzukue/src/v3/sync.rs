@@ -32,6 +32,7 @@ pub enum Operation {
         project: String,
     },
     Ask {
+        development: Option<Vec<String>>,
         desktop: Option<roots::Chat>,
         open_apps: std::collections::BTreeMap<String, String>,
         notebook: String,
@@ -46,6 +47,12 @@ pub enum Operation {
     },
     CreateThread,
     CreateResearch,
+    CreateDevelopment,
+    Develop {
+        key: String,
+        previous: Option<Vec<String>>,
+        workspaces: Vec<String>,
+    },
     UndoRecord(String),
     SetNotebook {
         previous: String,
@@ -81,6 +88,7 @@ impl Operation {
                 project: project.clone(),
             },
             Self::Ask {
+                development,
                 desktop: _,
                 open_apps,
                 notebook,
@@ -93,6 +101,7 @@ impl Operation {
                 selected,
                 attachments,
             } => Request::Ask {
+                development: development.clone(),
                 desktop: None,
                 open_apps: open_apps.clone(),
                 notebook: notebook.clone(),
@@ -115,6 +124,17 @@ impl Operation {
             Self::UndoRecord(id) => Request::UndoRecord {
                 file,
                 id: id.clone(),
+            },
+            Self::CreateDevelopment => Request::CreateDevelopment,
+            Self::Develop {
+                key,
+                previous,
+                workspaces,
+            } => Request::Develop {
+                key: key.clone(),
+                file,
+                previous: previous.clone(),
+                workspaces: workspaces.clone(),
             },
             Self::CreateResearch => Request::CreateResearch,
             Self::SetNotebook { previous, notebook } => Request::SetNotebook {
@@ -296,6 +316,16 @@ impl Desk {
             && self.online
         {
             self.invalidate()
+        }
+        if !marked
+            && self.development().is_some()
+            && self.vm.is_some()
+            && self.app_reply.is_none()
+            && (self.resume
+                || self.app_event.is_some()
+                || (settled && self.app_error.is_empty() && self.app_dirty(cx).is_some()))
+        {
+            self.run_app(w, cx);
         }
         if !self.known.source.is_empty() && !is_dialogue(&self.file) {
             if !marked
@@ -499,18 +529,23 @@ impl Desk {
                                     }
                                     (Operation::UndoRecord(_), Reply::Accepted) => {}
                                     (
-                                        Operation::CreateThread | Operation::CreateResearch,
+                                        Operation::CreateThread
+                                        | Operation::CreateResearch
+                                        | Operation::CreateDevelopment
+                                        | Operation::Develop { .. },
                                         Reply::Thread { thread },
                                     ) => {
-                                        let index = if thread.research {
+                                        let index = if !thread.app().is_empty() {
                                             this.apps
                                                 .iter()
-                                                .position(|a| a.key == "research")
+                                                .position(|a| a.key == thread.app())
                                                 .unwrap_or(this.active)
                                         } else {
                                             0
                                         };
+                                        this.threads.retain(|t| t.key != thread.key);
                                         this.threads.insert(0, thread.clone());
+                                        this.tabs.sync_archives(&this.threads);
                                         this.switch(thread.key, index, w, cx);
                                         if this.foreground && is_dialogue(&this.file) {
                                             w.focus(&this.prompt.read(cx).focus_handle(cx), cx)

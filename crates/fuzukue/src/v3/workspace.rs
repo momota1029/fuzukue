@@ -156,7 +156,7 @@ impl Workspace {
                 .read(cx)
                 .threads
                 .iter()
-                .any(|t| t.key == key && t.research)
+                .any(|t| t.key == key && !t.app().is_empty())
         {
             String::new()
         } else {
@@ -252,12 +252,12 @@ impl Desk {
                         .map(|(time, key)| (*time, i, key.clone()))
                 })
                 .max_by_key(|(time, _, _)| *time);
-            if app == "research" && last.is_none() {
+            if matches!(app.as_str(), "research" | "development") && last.is_none() {
                 let thread = s.desks.iter().enumerate().find_map(|(id, d)| {
                     let d = d.read(cx);
                     d.threads
                         .iter()
-                        .find(|t| t.research && !d.tabs.closed("research", &t.key))
+                        .find(|t| t.app() == app && !d.tabs.closed(&app, &t.key))
                         .map(|t| (id, t.key.clone()))
                 });
                 if let Some((id, key)) = thread {
@@ -267,7 +267,14 @@ impl Desk {
                 if s.desks[server].read(cx).tabs.thread_settings {
                     s.desks[server].update(cx, |d, cx| {
                         if d.can_close(cx) {
-                            d.schedule(sync::Operation::CreateResearch, cx);
+                            d.schedule(
+                                if app == "development" {
+                                    sync::Operation::CreateDevelopment
+                                } else {
+                                    sync::Operation::CreateResearch
+                                },
+                                cx,
+                            );
                         }
                     });
                     return;

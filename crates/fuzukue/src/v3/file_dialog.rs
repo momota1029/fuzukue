@@ -142,17 +142,37 @@ pub(super) fn project(
     w: &mut Window,
     cx: &mut App,
 ) -> oneshot::Receiver<Choice> {
+    folder(
+        servers,
+        if library {
+            Purpose::Library
+        } else {
+            Purpose::Project
+        },
+        w,
+        cx,
+    )
+}
+pub(super) fn development(
+    servers: &Servers,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    folder(servers, Purpose::Development, w, cx)
+}
+fn folder(
+    servers: &Servers,
+    purpose: Purpose,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
     let server = servers.items[servers.current].clone();
     choose(
         Servers {
             current: 0,
             items: vec![server],
         },
-        if library {
-            Purpose::Library
-        } else {
-            Purpose::Project
-        },
+        purpose,
         "",
         w,
         cx,
@@ -275,6 +295,7 @@ fn choose(
     });
     let title = match purpose {
         Purpose::Library => tr!("v3-bind-library"),
+        Purpose::Development => tr!("v3-dev-folder"),
         Purpose::Project => tr!("v3-choose-project"),
         Purpose::FolderCopy => tr!("v3-folder-copy"),
         Purpose::Save("pdf") => tr!("v3-save-pdf"),
@@ -694,6 +715,8 @@ impl Render for Picker {
             tr!("v3-shared-hint").into()
         } else if matches!(self.purpose, Purpose::Library) {
             tr!("v3-library-hint").into()
+        } else if matches!(self.purpose, Purpose::Development) {
+            tr!("v3-dev-direct").into()
         } else if matches!(self.purpose, Purpose::Project) {
             tr!("v3-project-hint").into()
         } else if matches!(self.purpose, Purpose::FolderCopy) {
@@ -706,7 +729,7 @@ impl Render for Picker {
         };
         let height = (w.viewport_size().height - px(312.)).clamp(px(88.), px(344.));
         let filter = match self.purpose.filter() {
-            _ if matches!(self.purpose, Purpose::Project | Purpose::Library) => tr!("v3-here"),
+            _ if self.purpose.selects_directory() => tr!("v3-here"),
             _ if matches!(self.purpose, Purpose::FolderCopy) => tr!("v3-folder-copy-name"),
             Some("yu") => tr!("v3-yu-file"),
             Some("pdf") => "PDF（.pdf）",

@@ -35,7 +35,16 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         turn = len(self.server.observed)
-        if turn == 3:
+        if turn == 5:
+            assert b"exec_command" in body, [tool.get("name") for tool in json.loads(body)["tools"]]
+            item = {
+                "type": "function_call",
+                "name": "exec_command",
+                "arguments": json.dumps({"cmd": "printf '42' > result.txt && cat result.txt"}),
+                "call_id": "call_3",
+                "id": "fc_3",
+            }
+        elif turn == 3:
             assert b"project_read" in body and b"yulang" in body and b"lab" in body
             item = {
                 "type": "function_call",
@@ -62,7 +71,7 @@ class Model(BaseHTTPRequestHandler):
                 "content": [
                     {
                         "type": "output_text",
-                        "text": json.dumps({"reply": REPLY, "tasks": []}),
+                        "text": "42" if turn == 6 else json.dumps({"reply": REPLY, "tasks": []}),
                     }
                 ],
             }
@@ -178,6 +187,15 @@ def exercise(folder, binary, api):
                 [turn] = v3["until_complete"](call, "read", file=":dialogue")["chat"]
                 assert turn["phase"] == "done" and turn["reply"] == REPLY, turn
                 assert api.observed == [False, True, False, True], api.observed
+                thread = call("create_development", "thread")["thread"]["key"]
+                call("develop", "thread", file=thread, key=key, previous=[], workspaces=["lab"])
+                call("ask", "accepted", file=thread, id="development", development=["lab"],
+                     message="result.txt に 42 と書いて。", desktop={"key": key, "peers": []})
+                [turn] = v3["until_complete"](call, "development", file=thread)["chat"]
+                assert turn["phase"] == "done" and turn["reply"].strip() == "42", turn
+                assert (folder / "lab/result.txt").read_text() == "42", turn
+                assert not (folder / "yulang/result.txt").exists()
+                assert "exit 0" in str(turn["tasks"]), turn
         finally:
             timer.cancel()
             server.kill()
@@ -199,7 +217,7 @@ def main():
         finally:
             api.shutdown()
             thread.join()
-    print("v3 Codex CLI: manuscript and Markdown first observed after workspace_read and project_read")
+    print("v3 Codex CLI: manuscript and Markdown first observed after workspace_read and project_read, native workspace write passed")
 
 
 if __name__ == "__main__":

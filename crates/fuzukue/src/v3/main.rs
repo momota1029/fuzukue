@@ -338,6 +338,7 @@ struct Desk {
     journal: bool,
     review: Option<Review>,
     task: Option<view::TaskReview>,
+    dev_changes: Option<view::Changes>,
     library: Option<view::Library>,
     migration: Option<view::Migration>,
     references: HashMap<String, Vec<String>>,
@@ -412,6 +413,12 @@ impl Desk {
         if let Err(e) = starter::restore(&config.profile, &mut apps) {
             status = tr!("v3-links-error", e = e);
         }
+        apps.push(Application {
+            key: "development".into(),
+            name: tr!("v3-development").into(),
+            source: include_str!("apps/development.yu").into(),
+            origin: None,
+        });
         for path in catalog::list(&config.profile)
             .unwrap_or_default()
             .into_iter()
@@ -536,6 +543,7 @@ impl Desk {
             journal: false,
             review: None,
             task: None,
+            dev_changes: None,
             library: None,
             migration: None,
             references: HashMap::new(),
@@ -693,6 +701,7 @@ impl Desk {
             self.more_panels = false;
             self.library = None;
             self.migration = None;
+            self.dev_changes = None;
             self.task = None;
             self.review = None;
             self.market = None;
@@ -737,7 +746,8 @@ impl Desk {
         }
         self.active = app;
         self.rename = None;
-        let dialogue = is_dialogue(&file) && self.apps[app].key != "research";
+        let dialogue = is_dialogue(&file)
+            && !matches!(self.apps[app].key.as_str(), "research" | "development");
         if dialogue {
             self.last_thread = file.clone();
         }
@@ -773,6 +783,7 @@ impl Desk {
             self.select_panel("@tree", cx);
         } else {
             self.inbox = match self.apps[self.active].key.as_str() {
+                "development" => "@dev",
                 _ if is_dialogue(&self.file) => "@files",
                 "reading" => "materials",
                 "book" => "chapters",
@@ -783,6 +794,7 @@ impl Desk {
         }
         self.library = None;
         self.migration = None;
+        self.dev_changes = None;
         self.task = None;
         self.review = None;
         self.resume = false;
@@ -925,6 +937,11 @@ impl Desk {
             cx.notify();
             return;
         }
+        if self.tab_app() == "development" && self.development().is_none_or(|v| v.is_empty()) {
+            self.status = tr!("v3-dev-hint").into();
+            cx.notify();
+            return;
+        }
         if self.uploads.loading(&self.room_key()) {
             self.status = tr!("v3-loading-attachments").into();
             cx.notify();
@@ -953,29 +970,40 @@ impl Desk {
             self.chatting = true;
             self.library = None;
             self.migration = None;
+            self.dev_changes = None;
             self.task = None;
             self.review = None;
             self.schedule(
                 sync::Operation::Ask {
+                    development: self.development().cloned(),
                     desktop: self.desktop_chat(cx),
                     notebook: self.notebook().to_owned(),
-                    open_apps: if self.tabs.thread_settings
+                    open_apps: if self.development().is_none()
+                        && self.tabs.thread_settings
                         && is_dialogue(&self.file)
                         && (!self.project().is_empty() || self.tabs.desktop_projects.is_some())
                     {
                         self.apps
                             .iter()
+                            .filter(|a| a.key != "development")
                             .map(|a| (a.key.clone(), a.name.clone()))
                             .collect()
                     } else {
                         Default::default()
                     },
-                    tabs: if is_dialogue(&self.file) && self.previous.is_some() {
+                    tabs: if self.development().is_none()
+                        && is_dialogue(&self.file)
+                        && self.previous.is_some()
+                    {
                         self.open_tools(cx)
                     } else {
                         vec![]
                     },
-                    project: self.project().to_owned(),
+                    project: if self.development().is_none() {
+                        self.project().to_owned()
+                    } else {
+                        String::new()
+                    },
                     references: self
                         .references
                         .get(&self.room_key())
@@ -983,7 +1011,7 @@ impl Desk {
                         .unwrap_or_default(),
                     attachments,
                     message,
-                    app: Some(if is_dialogue(&self.file) && !self.research_thread() {
+                    app: Some(if self.tab_app().is_empty() {
                         include_str!("studio.yu").into()
                     } else {
                         self.apps[self.active].source.clone()

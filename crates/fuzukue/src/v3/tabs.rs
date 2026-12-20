@@ -71,21 +71,19 @@ impl Tabs {
         }
     }
     pub fn sync_archives(&mut self, threads: &[Thread]) {
-        for app in ["", "research"] {
+        for app in ["", "research", "development"] {
             let rail = self.rails.entry(app.into()).or_default();
             rail.closed.retain(|key| !is_dialogue(key));
             for thread in threads
                 .iter()
                 .rev()
-                .filter(|t| t.archived && t.research == (app == "research"))
+                .filter(|t| t.archived && t.app() == app)
             {
                 rail.closed.push(thread.key.clone());
             }
-            if rail
-                .last
-                .as_ref()
-                .is_some_and(|(_, k)| rail.closed.contains(k))
-            {
+            if rail.last.as_ref().is_some_and(|(_, k)| {
+                rail.closed.contains(k) || threads.iter().any(|t| &t.key == k && t.app() != app)
+            }) {
                 rail.last = None;
             }
         }
@@ -149,6 +147,16 @@ fn neighbor<'a>(mut available: impl Iterator<Item = &'a str>, file: &str) -> Opt
 }
 
 impl Desk {
+    pub fn development(&self) -> Option<&Vec<String>> {
+        if self.tab_app() != "development" {
+            return None;
+        }
+        self.threads
+            .iter()
+            .find(|t| t.key == self.file)?
+            .development
+            .as_ref()
+    }
     pub fn research_thread(&self) -> bool {
         is_dialogue(&self.file) && self.apps[self.active].key == "research"
     }
@@ -160,7 +168,7 @@ impl Desk {
         let open = self
             .threads
             .iter()
-            .filter(|t| !t.research && !self.tabs.closed("", &t.key));
+            .filter(|t| t.app().is_empty() && !self.tabs.closed("", &t.key));
         if let Some(t) = open
             .clone()
             .find(|t| t.key == self.last_thread)
@@ -172,7 +180,10 @@ impl Desk {
         }
     }
     pub fn tab_app(&self) -> &str {
-        if is_dialogue(&self.file) && !self.research_thread() {
+        if is_dialogue(&self.file)
+            && !self.research_thread()
+            && self.apps[self.active].key != "development"
+        {
             ""
         } else {
             &self.apps[self.active].key
@@ -217,9 +228,9 @@ impl Desk {
                     rows.push((server, key.clone(), text));
                 }
             } else {
-                if global || self.tab_app() == "research" {
+                if global || matches!(self.tab_app(), "research" | "development") {
                     for t in &desk.threads {
-                        if t.research != global && !desk.tabs.closed(self.tab_app(), &t.key) {
+                        if t.app() == self.tab_app() && !desk.tabs.closed(self.tab_app(), &t.key) {
                             rows.push((server, t.key.clone(), title(&t.title)));
                         }
                     }
@@ -242,7 +253,7 @@ impl Desk {
             let mut open = self
                 .threads
                 .iter()
-                .filter(|t| !t.research)
+                .filter(|t| t.app().is_empty())
                 .map(|t| &t.key)
                 .filter(|k| !self.tabs.closed("", k));
             if first {
@@ -298,7 +309,7 @@ impl Desk {
                 neighbor(
                     self.threads
                         .iter()
-                        .filter(|t| t.research == (app == "research"))
+                        .filter(|t| t.app() == app)
                         .map(|t| &t.key)
                         .filter(|k| !self.tabs.closed(app, k))
                         .map(String::as_str),
@@ -308,7 +319,7 @@ impl Desk {
                 neighbor(self.tabs.open(app).iter().map(String::as_str), key)
             };
             if global && next.is_none() {
-                if app == "research" {
+                if !app.is_empty() {
                     self.switch(String::new(), self.active, w, cx);
                 } else {
                     self.select_app(self.last_app, w, cx);
@@ -329,7 +340,7 @@ impl Desk {
             self.last_thread = self
                 .threads
                 .iter()
-                .find(|t| !t.research && !self.tabs.closed("", &t.key))
+                .find(|t| t.app().is_empty() && !self.tabs.closed("", &t.key))
                 .map(|t| t.key.clone())
                 .unwrap_or_default();
         }

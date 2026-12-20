@@ -53,10 +53,10 @@ pub(super) fn submit(
     let mut path = resolve(
         roots,
         address,
-        name.filter(|s| !matches!(purpose, Purpose::Project | Purpose::Library) || !s.is_empty()),
+        name.filter(|s| !purpose.selects_directory() || !s.is_empty()),
     )?;
-    if matches!(purpose, Purpose::Project | Purpose::Library) && name.is_some() {
-        ensure!(!path.is_empty(), tr!("v3-choose-project"));
+    if purpose.selects_directory() && name.is_some() {
+        ensure!(!path.is_empty(), tr!("v3-choose-folder"));
         ensure!(
             matches!(
                 remote.call(Request::Browse { path: path.clone() })?,
@@ -141,7 +141,10 @@ pub(super) fn submit(
             && (e.folder
                 || (!matches!(
                     purpose,
-                    Purpose::Library | Purpose::Project | Purpose::FolderCopy
+                    Purpose::Library
+                        | Purpose::Project
+                        | Purpose::Development
+                        | Purpose::FolderCopy
                 ) && allowed(purpose, &e.name, all)))
     });
     entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
