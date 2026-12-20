@@ -28,8 +28,9 @@ assert {
     "features.shell_tool=false",
 } <= set(args)
 schema = Path(args[args.index("--output-schema") + 1])
-assert schema.parent == Path.cwd()
-assert list(Path.cwd().iterdir()) == [schema]
+# macOS can supply TMPDIR under /var while getcwd reports /private/var.
+assert schema.is_absolute() and schema.parent.samefile(Path.cwd())
+assert list(schema.parent.iterdir()) == [schema]
 prompt = sys.stdin.read()
 data = json.loads(prompt.splitlines()[-1])
 if data["stage"]["phase"] == "supplement":
