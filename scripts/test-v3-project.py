@@ -462,6 +462,46 @@ def check_math_map(mapping, tex, yu):
     assert "literal TeX" in mapping["items"][literal["item"]]["review"]
 
 
+def check_folder(api, root, text):
+    """Walk the bound project, review two whole files, then publish each pair."""
+    for folder in ("sub", ".private", "build", "reference"):
+        (root / folder).mkdir(exist_ok=True)
+        (root / folder / "main.tex").write_bytes(text.encode())
+    (root / "bad.TEX").write_bytes(b"\xff")
+    link = root / "linked"
+    link.symlink_to(root / "sub", target_is_directory=True)
+    query = dict(file=THREAD, project=PROJECT)
+    api("list_migration", "error", file=THREAD, project=LIBRARY)
+    paths = api("list_migration", "migration_files", **query)["paths"]
+    assert paths == sorted(paths) and {"main.tex", "sub/main.tex", "bad.TEX"} <= set(paths)
+    assert not any(p.startswith(("linked/", ".private/", "reference/", "build/")) for p in paths)
+    for bad in ("bad.TEX", "../main.tex", "linked/main.tex", "reference/main.tex"):
+        api("preview_migration", "error", **query, path=bad)
+    folders = set()
+    for name in ("main.tex", "sub/main.tex"):
+        draft = api("preview_migration", "migration_draft", path=name, **query)
+        source, mapping, folder = draft["source"], draft["map"], draft["folder"]
+        assert "Excluded" in source and "A lemma" in source
+        assert mapping["origin"]["path"] == name and mapping["draft"]["review"] == "pending"
+        assert mapping["draft"]["path"] == f"{folder}/main.yu"
+        out = root / folder
+        assert folder not in folders and not out.exists()
+        folders.add(folder)
+        save = dict(file=THREAD, workspace=PROJECT, folder=folder, source=source, map=mapping)
+        (root / name).write_bytes((text + "changed").encode())
+        api("save_migration", "error", **save)
+        assert not out.exists()
+        (root / name).write_bytes(text.encode())
+        api("save_migration", "saved", **save)
+        api("save_migration", "error", **save)
+        api("preview_migration", "error", **query, path=name)
+        assert (out / "main.yu").read_bytes() == source.encode()
+        assert json.loads((out / "main.yu.map.json").read_bytes()) == mapping
+        assert (root / name).read_bytes() == text.encode()
+    assert not list(root.glob(".fuzukue-*"))
+    print("TeX folder listing, isolation, whole documents and independent pair saves passed")
+
+
 def test_tex(server):
     """Real local canvas, project MCP, server commit, and stale revisions."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -522,6 +562,7 @@ def test_tex(server):
             assert json.loads((target / "main.yu.map.json").read_text()) == mapping
             assert path.read_bytes() == text.encode()
             assert not list(path.parent.glob(".fuzukue-*"))
+            check_folder(api, path.parent, text)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
 

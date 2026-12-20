@@ -1,7 +1,9 @@
 //! Shared library selection and review of actions from the standalone chat.
 use super::*;
+mod batch;
 mod math;
 use anyhow::ensure;
+pub(crate) use batch::Migration;
 use fuzukue_v3::{Suggestion, TabTools};
 use gpui_kit::{
     component::input::{Input as Search, InputEvent as SearchEvent, InputState},

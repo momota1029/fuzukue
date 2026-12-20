@@ -305,6 +305,15 @@ pub enum Request {
         base: String,
         destination: String,
     },
+    ListMigration {
+        file: String,
+        project: String,
+    },
+    PreviewMigration {
+        file: String,
+        project: String,
+        path: String,
+    },
     SaveMigration {
         file: String,
         key: Option<String>,
@@ -459,6 +468,14 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    MigrationFiles {
+        paths: Vec<String>,
+    },
+    MigrationDraft {
+        folder: String,
+        source: String,
+        map: Value,
+    },
     Library {
         path: String,
         keys: Vec<String>,

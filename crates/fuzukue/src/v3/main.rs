@@ -341,6 +341,7 @@ struct Desk {
     review: Option<Review>,
     task: Option<view::TaskReview>,
     library: Option<view::Library>,
+    migration: Option<view::Migration>,
     references: HashMap<String, Vec<String>>,
     drafts: HashMap<String, String>,
     last_list: Instant,
@@ -538,6 +539,7 @@ impl Desk {
             review: None,
             task: None,
             library: None,
+            migration: None,
             references: HashMap::new(),
             drafts: Default::default(),
             last_list: Instant::now() - Duration::from_secs(5),
@@ -692,6 +694,7 @@ impl Desk {
             self.apps_open = false;
             self.more_panels = false;
             self.library = None;
+            self.migration = None;
             self.task = None;
             self.review = None;
             self.market = None;
@@ -781,6 +784,7 @@ impl Desk {
             .into();
         }
         self.library = None;
+        self.migration = None;
         self.task = None;
         self.review = None;
         self.resume = false;
@@ -950,6 +954,7 @@ impl Desk {
             };
             self.chatting = true;
             self.library = None;
+            self.migration = None;
             self.task = None;
             self.review = None;
             self.schedule(

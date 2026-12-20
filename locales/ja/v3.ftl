@@ -684,3 +684,15 @@ v3-tex-math-block = 未対応のブロック内の数式
 v3-tex-math-command-argument = 未対応のコマンド引数内の数式
 v3-tex-math-citation = 引用箇所の指定に含まれる数式
 v3-tex-math-ambiguous-argument = 引数の演算順序が変わる可能性があります
+
+v3-tex-folder = TeX 一括移行
+v3-tex-find = 原稿をパスで絞り込む
+v3-tex-select = フォルダ内の TeX を選んでください。各ファイルを独立した原稿として変換します。原本と校合記録はそのまま残ります。
+v3-tex-empty = このフォルダに読み取れる .tex がありません。
+v3-tex-prepare = 下書きを作る（{ $count }）
+v3-tex-review-pairs = ［比較］で原文と変換結果を確認できます。選択した下書きと対応表をそれぞれ新しいフォルダに保存します。
+v3-tex-save-pairs = 新規保存（{ $count }）
+v3-tex-total = 保存済み { $saved } 件　失敗 { $errors } 件
+v3-tex-inspect = 比較
+v3-tex-stop = この原稿で止める
+v3-tex-pair-saved = 保存済み

@@ -152,7 +152,7 @@ impl Project {
         ensure!(path.canonicalize()? == path, "Project path changed");
         Ok(path)
     }
-    fn list(&self, rel: &str, offset: usize, reference: bool) -> Result<Value> {
+    fn entries(&self, rel: &str, reference: bool) -> Result<Vec<(String, bool)>> {
         let folder = self.resolve(rel)?;
         let mut entries = Vec::new();
         for entry in fs::read_dir(&folder)? {
@@ -181,6 +181,10 @@ impl Project {
             }
         }
         entries.sort();
+        Ok(entries)
+    }
+    fn list(&self, rel: &str, offset: usize, reference: bool) -> Result<Value> {
+        let entries = self.entries(rel, reference)?;
         let next = offset.saturating_add(100);
         let items = entries
             .iter()

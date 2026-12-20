@@ -3,7 +3,7 @@ mod chat_files;
 mod projects;
 pub(super) mod scroll;
 mod templates;
-pub(crate) use projects::{Library, TaskReview};
+pub(crate) use projects::{Library, Migration, TaskReview};
 mod comments;
 mod github;
 mod insert;
@@ -1603,6 +1603,7 @@ impl Desk {
     pub(super) fn special(&self) -> bool {
         self.settings
             || self.library.is_some()
+            || self.migration.is_some()
             || self.task.is_some()
             || self.review.is_some()
             || self.market.is_some()
@@ -1663,6 +1664,24 @@ impl Desk {
         Some(row.into_any_element())
     }
     fn toolbar(&self, cx: &Cx) -> AnyElement {
+        if let Some(batch) = &self.migration {
+            return bar()
+                .child(tr!("v3-tex-folder"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(batch.project.clone()),
+                )
+                .when(!self.exporting, |d| {
+                    d.child(btn("exit-batch", tr!("v3-close"), false, cx, |s, w, cx| {
+                        s.migration = None;
+                        w.blur(cx)
+                    }))
+                })
+                .into_any_element();
+        }
         if self.settings {
             return bar()
                 .child(tr!("v3-settings"))
@@ -1810,6 +1829,13 @@ impl Desk {
                         d.child(btn("unbind", "×", false, cx, |s, _, cx| {
                             s.bind_project(String::new(), cx)
                         }))
+                        .child(btn(
+                            "tex-folder",
+                            tr!("v3-tex-folder"),
+                            false,
+                            cx,
+                            |s, w, cx| s.list_migration(w, cx),
+                        ))
                     })
                 },
             )
@@ -2418,6 +2444,8 @@ impl Render for Desk {
                 }
             }
             panel.into_any_element()
+        } else if let Some(batch) = &self.migration {
+            batch.render(cx)
         } else if let Some(library) = &self.library {
             library.render(self, cx)
         } else if let Some(task) = &self.task {

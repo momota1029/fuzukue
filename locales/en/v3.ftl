@@ -684,3 +684,15 @@ v3-tex-math-block = Formula in an unsupported block
 v3-tex-math-command-argument = Formula in an unsupported command argument
 v3-tex-math-citation = Formula in a citation locator
 v3-tex-math-ambiguous-argument = Converting the argument could change the order of operations
+
+v3-tex-folder = Import TeX
+v3-tex-find = Filter by path
+v3-tex-select = Select TeX files to convert individually. Original files and collation records stay in place.
+v3-tex-empty = No readable .tex files in this folder.
+v3-tex-prepare = Prepare drafts ({ $count })
+v3-tex-review-pairs = Compare each draft with the original. Save each selected draft and its map in a new folder.
+v3-tex-save-pairs = Save new copies ({ $count })
+v3-tex-total = Saved { $saved } · Failed { $errors }
+v3-tex-inspect = Compare
+v3-tex-stop = Stop after this file
+v3-tex-pair-saved = Saved

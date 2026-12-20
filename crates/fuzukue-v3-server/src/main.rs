@@ -35,6 +35,15 @@ impl Server {
     fn folders(&self) -> folders::Folders {
         self.store.lock().unwrap().folders.clone()
     }
+    fn migration_project(&self, file: &str, project: &str) -> Result<fuzukue_v3_chat::Project> {
+        let store = self.store.lock().unwrap();
+        ensure!(
+            !project.is_empty() && store.thread(file)?.project == project,
+            "プロジェクトが変更されました"
+        );
+        store.folders.project(project)
+    }
+
     fn process(
         &self,
         composer: &mut Composer,
@@ -42,6 +51,25 @@ impl Server {
         relay: &mut Option<workspaces::Relay>,
     ) -> Result<Reply> {
         match r {
+            Request::ListMigration { file, project } => {
+                let root = self.migration_project(&file, &project)?;
+                Ok(Reply::MigrationFiles {
+                    paths: root.migration_files()?,
+                })
+            }
+            Request::PreviewMigration {
+                file,
+                project,
+                path,
+            } => {
+                let root = self.migration_project(&file, &project)?;
+                let (folder, source, map) = root.document_draft(&path)?;
+                Ok(Reply::MigrationDraft {
+                    folder,
+                    source,
+                    map,
+                })
+            }
             Request::ModelCatalog => {
                 // No store lock while waiting for the host CLI.
                 let options = self
