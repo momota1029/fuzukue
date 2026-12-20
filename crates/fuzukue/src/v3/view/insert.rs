@@ -12,7 +12,22 @@ enum Item {
     Line,
     Ask,
 }
-fn code(item: Item, source: &str, at: usize) -> (usize, String) {
+// Scale the default panel and the cascade together on smaller sheets.
+// The drawing itself is in em and follows the manuscript's type size.
+fn panel((w, h): (f32, f32), previous: usize) -> (u32, u32, u32, u32) {
+    let scale = (w / 720.).min(h / 405.).min(1.);
+    let shift = (previous % 5) as f32 * 12. * scale;
+    let axis = |page: f32, span: f32| {
+        let size = (span * scale).round().max(1.) as u32;
+        let pos = ((page - size as f32) / 2. + shift) as u32;
+        (pos.min((page as u32).saturating_sub(size)), size)
+    };
+    let (x, width) = axis(w, 180.);
+    let (y, height) = axis(h, 104.);
+    (x, y, width, height)
+}
+
+fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, String) {
     let nl = if source.contains("\r\n") {
         "\r\n"
     } else {
@@ -55,11 +70,9 @@ fn code(item: Item, source: &str, at: usize) -> (usize, String) {
         }
         _ => unreachable!(),
     };
-    let shift = (source[..at].matches("\\place(").count() % 5) * 12;
+    let (x, y, width, height) = panel(sheet, source[..at].matches("\\place(").count());
     out.push_str(&format!(
-        "{nl}{nl}\\place(x={}, y={}, width=180, height=104, wrap=false){{{body}}}{nl}{nl}",
-        270 + shift,
-        150 + shift
+        "{nl}{nl}\\place(x={x}, y={y}, width={width}, height={height}, wrap=false){{{body}}}{nl}{nl}"
     ));
     (start, out)
 }
@@ -131,7 +144,7 @@ impl Desk {
             .detach();
             return;
         }
-        let (start, added) = code(item, &source, at);
+        let (start, added) = code(item, &source, at, self.sheet);
         let placeholder = match item {
             Item::Text => Some(tr!("v3-text-box")),
             Item::Slide => Some(tr!("v3-slide-name")),
@@ -155,16 +168,45 @@ impl Desk {
 mod tests {
     use super::*;
     #[test]
+    fn insertion_follows_the_rendered_sheet_through_the_whole_cascade() {
+        let beamer = (453.5433, 255.1181);
+        for i in 0..=5 {
+            let offset = (i % 5) as u32 * 12;
+            assert_eq!(
+                panel((720., 405.), i),
+                (270 + offset, 150 + offset, 180, 104)
+            );
+            let (x, y, w, h) = panel(beamer, i);
+            assert!(x + w <= 453 && y + h <= 255);
+            if (1..5).contains(&i) {
+                let (prev_x, prev_y, _, _) = panel(beamer, i - 1);
+                assert!(x > prev_x && y > prev_y);
+            }
+            // The 7.6 by 4.2 em drawing at 11 pt must fit inside the panel.
+            assert!(w >= 84 && h >= 47);
+            let source = "\\place(".repeat(i);
+            for item in [Item::Text, Item::Rect, Item::Circle, Item::Line] {
+                let (_, added) = code(item, &source, source.len(), beamer);
+                assert!(added.contains(&format!(
+                    "\\place(x={x}, y={y}, width={w}, height={h}, wrap=false)"
+                )));
+            }
+        }
+        assert_eq!(panel(beamer, 0), (170, 94, 113, 66));
+        assert_eq!(panel(beamer, 5), panel(beamer, 0));
+    }
+
+    #[test]
     fn drawing_import_and_step_are_one_edit() {
         let source = "\u{feff}use std::mark::slides::*\r\n...\r\n\\slide[a]{\r\n\\pause()\r\n}";
         let at = source.find("\\pause").unwrap();
-        let (start, added) = code(Item::Rect, source, at);
+        let (start, added) = code(Item::Rect, source, at, (720., 405.));
         let merged = format!("{}{}{}", &source[..start], added, &source[at..]);
         assert!(merged.starts_with("\u{feff}use std::mark::drawing::*\r\n"));
         assert!(merged.contains("draw(rect("));
         assert!(merged.ends_with("\r\n\\pause()\r\n}"));
         assert_eq!(
-            code(Item::Line, &merged, merged.len() - 1).0,
+            code(Item::Line, &merged, merged.len() - 1, (720., 405.)).0,
             merged.len() - 1
         );
     }
