@@ -1,9 +1,0 @@
-{
-  "comment": "原稿と子ファイルの外部変更、差分と下書きコピーを確認",
-  "steps": [
-    {"action": "screenshot", "suite": "editor", "name": "document-save-conflict"},
-    {"action": "screenshot", "suite": "editor", "name": "document-save-compare"},
-    {"action": "screenshot", "suite": "editor", "name": "document-save-copy"},
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-child-conflict"}
-  ]
-}

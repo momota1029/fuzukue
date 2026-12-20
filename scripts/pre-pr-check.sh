@@ -99,13 +99,11 @@ fi
 printf 'Privacy scan passed. Review commit identities, binary files, PR text, and attachments manually.\n'
 
 if ! $privacy_only; then
-    unset FUZUKUE_SERVICE FUZUKUE_SELF_UPDATE_READY FUZUKUE_SELF_UPDATE_SOURCE
     case "$(uname -s)" in
         Linux) bash scripts/check.sh ;;
         Darwin) bash scripts/check-macos.sh ;;
         MINGW*|MSYS*|CYGWIN*) powershell.exe -NoProfile -File scripts/check.ps1 ;;
         *) printf 'No pre-PR check for this OS.\n' >&2; exit 1 ;;
     esac
-    cargo test --locked --workspace --exclude fuzukue-server --exclude fuzukue-i18n --exclude toryo-core
     cargo run --locked -q -p fuzukue-cards -- check
 fi

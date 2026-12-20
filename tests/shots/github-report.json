@@ -1,7 +1,0 @@
-{
-  "comment": "アカウントメニューと報告の編集画面。送信は行わない",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "dogfood-github-account"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-github-report-preview"}
-  ]
-}

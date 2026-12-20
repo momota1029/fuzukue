@@ -6,7 +6,6 @@ status: accepted
 links:
   - {to: agent-backends, rel: requires}
   - {to: protocol, rel: requires}
-files: [crates/toryo-core/src/agent/codex.rs]
 ---
 サーバーが `codex app-server` を自分で持ち、その操作を MCP ツールとして Claude に渡す。
 Claude が Codex を呼ぶと、サーバーはそのスレッドのイベント（計画、コマンド、差分、承認待ち）を購読し、
@@ -24,3 +23,4 @@ Claude が Codex を呼ぶと、サーバーはそのスレッドのイベント
 - 入力欄で `/codex ...` と書くと、Claude を通さず直接 Codex と話す。
 - 確かめた: Claude → codex_run → Codex（コマンド実行）→ Claude の往復（約 9 秒）、入れ子の表示。
 - 確かめていない: 承認要求のボタン（Codex が承認を求める場面を作れていない）、長いターン、中断。
+旧版の記録は [[file:docs/legacy.md]] にある。

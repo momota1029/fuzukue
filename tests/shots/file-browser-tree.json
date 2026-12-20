@@ -1,7 +1,0 @@
-{
-  "comment": "サーバーのツリーで入れ子のフォルダーを展開し、幅を変更",
-  "steps": [
-    {"action": "screenshot", "suite": "tree", "name": "file-browser-tree-wide", "locale": "ja"},
-    {"action": "screenshot", "suite": "tree", "name": "file-browser-tree-narrow", "locale": "ja"}
-  ]
-}

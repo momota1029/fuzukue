@@ -1,7 +1,0 @@
-{
-  "comment": "サイドバーの幅、タブ行のホバー、折りたたみ",
-  "steps": [
-    {"action": "screenshot", "suite": "sidebar", "name": "sidebar-resize-normal"},
-    {"action": "screenshot", "suite": "sidebar", "name": "sidebar-resize-narrow"}
-  ]
-}

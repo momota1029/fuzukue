@@ -1,7 +1,0 @@
-{
-  "comment": "チャットで対応する XML の図を受信中と描画後に確認",
-  "steps": [
-    {"action": "screenshot", "suite": "diagrams", "name": "chat-diagram-streaming-ja"},
-    {"action": "screenshot", "suite": "diagrams", "name": "chat-diagram-ja"}
-  ]
-}

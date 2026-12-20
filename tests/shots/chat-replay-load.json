@@ -1,7 +1,0 @@
-{
-  "comment": "サーバーから会話を復元してタブを再読込",
-  "steps": [
-    {"action": "screenshot", "suite": "tabs", "name": "stage1-conversation-restored"},
-    {"action": "screenshot", "suite": "tabs", "name": "tab-restored-after-restart"}
-  ]
-}

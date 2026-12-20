@@ -1,9 +1,0 @@
-{
-  "comment": "英語でメニュー、設定、会話と承認を表示",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "dogfood-title-add-menu", "locale": "en"},
-    {"action": "screenshot", "suite": "client", "name": "dogfood-global-settings", "locale": "en"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-thread-switch", "locale": "en"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-approval", "locale": "en"}
-  ]
-}

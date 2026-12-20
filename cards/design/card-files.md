@@ -7,7 +7,7 @@ links:
   - {to: card-model, rel: refines}
   - {to: workspace-tabs, rel: refines}
   - {to: pdf-to-card, rel: refines}
-files: [crates/fuzukue-cards/src/lib.rs, crates/fuzukue/src/client/main.rs]
+files: [crates/fuzukue-cards/src/lib.rs]
 ---
 ## カードの形
 ```
@@ -68,3 +68,4 @@ TeX と Lean のファイルをカードに紐づける。チャットの隣で�
 コメントを 2 件ためて一斉送信 → 会話に 1 通 → 消える。送ったコメントを受けた Claude が実際に、球面の集中の証明の段 3 を式つきに書き直し、
 Lean の三角不等式を（長さが同じという仮定を足して）証明した。数学と Lean の判定は監督役が確かめた。
 確かめていない: ポップアップ（別ウィンドウ）はまだ作っていない。手での操作の細部。
+旧版の記録は [[file:docs/legacy.md]] にある。

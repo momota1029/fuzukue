@@ -1,7 +1,0 @@
-{
-  "comment": "5,000 行の会話で末尾追従と履歴閲覧中の位置を検査",
-  "steps": [
-    {"action": "screenshot", "suite": "history", "name": "conversation-5000-tail"},
-    {"action": "screenshot", "suite": "history", "name": "conversation-5000-earlier"}
-  ]
-}

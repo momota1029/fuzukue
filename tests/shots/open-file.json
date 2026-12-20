@@ -1,9 +1,0 @@
-{
-  "comment": "ファイルメニューと Ctrl+O から階層をたどって文書を開く",
-  "steps": [
-    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-roots"},
-    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-open"},
-    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-deep"},
-    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-opened"}
-  ]
-}

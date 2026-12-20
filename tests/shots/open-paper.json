@@ -1,6 +1,0 @@
-{
-  "comment": "ファイル一覧から論文原稿を開き、PDF を並べる",
-  "steps": [
-    {"action": "screenshot", "suite": "editor", "name": "open-paper", "source": "paper-editor-preview"}
-  ]
-}

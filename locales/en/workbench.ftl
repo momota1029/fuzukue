@@ -1,6 +1,3 @@
-workbench-edit = Edit
-workbench-open-on-github = Open on GitHub
-
 style-diagnostic-with-alias = { $code } (textlint: { $rule }) · { $message } { $hint }
 style-diagnostic = { $code } · { $message } { $hint }
 style-textlint-status = External textlint unavailable ({ $detail })

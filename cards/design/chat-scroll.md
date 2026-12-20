@@ -5,7 +5,6 @@ title: チャットのスクロール（指・タッチパッド対策）
 status: accepted
 links:
   - {to: server-client-split, rel: requires}
-files: [crates/fuzukue/src/client/main.rs]
 ---
 gpui-component の `MessageScroller` を使う。一番下にいるときだけ追従し、上に戻したら追従を外して
 「最新へ」ボタンを出す。項目が伸びたら `remeasure_items` で再計測する。
@@ -15,3 +14,4 @@ gpui-component の `MessageScroller` を使う。一番下にいるときだけ�
 `gpui-pre` 0.3.12 にそれが入っているかは未確認。入っていなければ、フォークに寄せるか、移植する。
 
 タッチ入力でも会話をスクロールできるようにする。
+旧版の記録は [[file:docs/legacy.md]] にある。

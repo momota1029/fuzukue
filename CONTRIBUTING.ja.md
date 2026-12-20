@@ -55,10 +55,10 @@ cargo test --locked --workspace
 cargo test --locked --manifest-path crates/fuzukue/Cargo.toml
 ```
 
-Linux でデスクトップの画面を確認する場合は、[ヘッドレス検証ガイド](docs/headless.md) の Xvfb の準備手順を参照してください。次のコマンドでチャット画面のシナリオを実行できます。
+Linux でデスクトップの画面を確認する場合は、[ヘッドレス検証ガイド](docs/experiments/fuzukue-v3.md) の Xvfb の準備手順を参照してください。次のコマンドでチャット画面のシナリオを実行できます。
 
 ```sh
-scripts/shot.sh tests/shots/chat.json
+V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 ```
 
 ## ドキュメント

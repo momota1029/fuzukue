@@ -1,9 +1,0 @@
-{
-  "comment": "会話の使用率、圧縮中、失敗、再計測待ち",
-  "steps": [
-    {"action": "screenshot", "suite": "context", "name": "context-menu"},
-    {"action": "screenshot", "suite": "context", "name": "context-running"},
-    {"action": "screenshot", "suite": "context", "name": "context-failed"},
-    {"action": "screenshot", "suite": "context", "name": "context-awaiting"}
-  ]
-}

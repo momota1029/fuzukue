@@ -4,6 +4,7 @@ pub mod memory;
 pub mod migration;
 pub mod replica;
 pub mod wire;
+pub mod yumark_images;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

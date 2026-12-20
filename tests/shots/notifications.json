@@ -1,7 +1,0 @@
-{
-  "comment": "通知音の設定とテスト",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "notification-sounds"},
-    {"action": "screenshot", "suite": "client", "name": "notification-sound-test"}
-  ]
-}

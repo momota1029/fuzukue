@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: workbench, rel: implements}
   - {to: protocol, rel: see}
-files: [crates/fuzukue-server/, crates/fuzukue/]
+files: [crates/fuzukue/]
 ---
 
 > 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
@@ -17,4 +17,5 @@ Windows 側の `fuzukue`（GPUI）は画面と入力だけを持つ。WSL2 の l
 クライアントは Windows の cargo でビルドする（`CARGO_TARGET_DIR=%LOCALAPPDATA%\fuzukue\target`）。
 GPUI は `gpui-kit` 0.10（`gpui-pre` 0.3.12）を使う。
 
-決定（2026-11-19、ユーザー）: 「最初からUbuntu上にサーバみたいなものを立ち上げて，WindowsからアクセスしてGUIはGPUIでしっかり」
+決定（2026-11-19、ユーザー）: 「最初からUbuntu上にサーバみたいなものを立ち上げて，WindowsからアクセスしてGUIはGPUIでしっかり」。
+旧版の記録は [[file:docs/legacy.md]] にある。

@@ -1,9 +1,0 @@
-{
-  "comment": "数式を選択し、行列への置換、組版と保存を検査",
-  "steps": [
-    {"action": "screenshot", "suite": "matrix", "name": "paper-editor-selection"},
-    {"action": "screenshot", "suite": "matrix", "name": "paper-editor-replacement"},
-    {"action": "screenshot", "suite": "matrix", "name": "paper-editor-retypeset"},
-    {"action": "screenshot", "suite": "matrix", "name": "paper-editor-saved"}
-  ]
-}

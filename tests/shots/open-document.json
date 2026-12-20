@@ -1,7 +1,0 @@
-{
-  "comment": "会話から生成文書を開き、本文を表示する",
-  "steps": [
-    {"action": "screenshot", "suite": "tabs", "name": "chat-created-document-candidates"},
-    {"action": "screenshot", "suite": "tabs", "name": "open-document", "source": "document-command"}
-  ]
-}

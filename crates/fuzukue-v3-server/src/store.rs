@@ -2,7 +2,8 @@ mod drafts;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{
-    is_dialogue, stamp, Files, Known, Phase, Reply, Snapshot, Thread, Turn, DIALOGUE,
+    is_dialogue, stamp, yumark_images::MAX_YUMARK_IMAGE_BYTES as MAX_IMAGE, Files, Known, Phase,
+    Reply, Snapshot, Thread, Turn, DIALOGUE,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,7 +15,6 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MAX_TEXT: usize = 1024 * 1024;
-const MAX_IMAGE: usize = 4 * 1024 * 1024;
 const MAX_INPUTS: usize = 4 * 1024 * 1024;
 const MAX_CHAT: usize = 2 * 1024 * 1024;
 

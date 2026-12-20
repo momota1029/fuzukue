@@ -63,8 +63,9 @@ function Invoke-V3Build([string]$Project, [string]$Target, [string[]]$Options) {
 }
 
 if ($Mode -eq 'Build') {
-    Invoke-V3Build $Yulang $YulangTarget @('-p', 'yu-core', '--features', 'pdf,syntax', '--example', 'yumark_canvas')
-    Invoke-V3Build $Yulang $YulangTarget @('-p', 'yumark-app', '-p', 'yulang-lsp')
+    $parser = @('--config', (Join-Path $PSScriptRoot 'yulang-windows.toml'))
+    Invoke-V3Build $Yulang $YulangTarget ($parser + @('-p', 'yu-core', '--features', 'pdf,syntax', '--example', 'yumark_canvas'))
+    Invoke-V3Build $Yulang $YulangTarget ($parser + @('-p', 'yumark-app', '-p', 'yulang-lsp'))
     Invoke-V3Build $repo $FuzukueTarget @('-p', 'fuzukue-v3-server')
     Invoke-V3Build $repo $FuzukueTarget @('--manifest-path', 'crates/fuzukue/Cargo.toml', '--bin', 'fuzukue-v3-client')
     return

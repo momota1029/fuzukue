@@ -6,7 +6,6 @@ status: accepted
 links:
   - {to: protocol, rel: requires}
   - {to: agent-co-op, rel: see}
-files: [crates/toryo-core/src/agent/claude.rs]
 ---
 サーバーは「エージェントの裏側」を一つの形に揃える。どちらもセッションの主役になれ、もう一方を部下として呼べる。
 
@@ -26,3 +25,4 @@ Claude Code と Codex を選べるようにする。
 
 決定（2026-11-19、ユーザー）:「正直権限についてはデフォで許可でもいい気はする」
 → 承認は既定で自動で許可する（`FUZUKUE_APPROVALS=ask` で人が答える形に戻る）。許可したものはタイムラインの承認の行として残る。
+旧版の記録は [[file:docs/legacy.md]] にある。

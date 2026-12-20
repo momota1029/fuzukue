@@ -7,16 +7,7 @@ links:
   - {to: references, rel: see}
   - {to: slides-and-documents, rel: see}
   - {to: usage-awareness, rel: see}
-files:
-  - docs/mail.md
-  - crates/fuzukue-server/src/mail.rs
-  - crates/fuzukue-server/src/mail/imap.rs
-  - crates/fuzukue-server/src/mail/thread.rs
-  - crates/fuzukue-server/src/mail/auth.rs
-  - crates/fuzukue-server/src/mail/mime.rs
-  - crates/fuzukue-server/src/mail/draft.rs
-  - crates/fuzukue-server/src/desk/memory.rs
-  - crates/fuzukue-server/src/mail/tools.rs
+files: [docs/mail.md]
 ---
 ## 決定
 
@@ -29,3 +20,4 @@ files:
 ## 実装
 
 読み取り専用のネイティブ IMAP、認証と認証情報移行の CLI、`mail_thread` を含むメール用の MCP 7 種と、メール本文のクリーンアップおよび差出人の表示名・アドレスの区別を実装した。2026-11-19 に Microsoft 365（OAuth2、mailtools から移した refresh token）で、Claude の会話から search_mail と read_mail が動くのを確かめた。Gmail は保存されていた資格情報がアプリパスワードでなかったため未確認。作成画面の実機起動も未検証。設定例と動作範囲は [メール連携](../../docs/mail.md) を参照。
+旧版の記録は [[file:docs/legacy.md]] にある。

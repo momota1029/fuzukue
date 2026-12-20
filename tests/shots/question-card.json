@@ -1,7 +1,0 @@
-{
-  "comment": "質問の回答待ち、回答後の結果と取り消しを検査",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-question"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-result"}
-  ]
-}

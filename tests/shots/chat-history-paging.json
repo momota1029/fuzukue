@@ -1,7 +1,0 @@
-{
-  "comment": "上キーで履歴をスクロールし、古いページを取得した後の位置を検査",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "arrows-chat-before"},
-    {"action": "screenshot", "suite": "client", "name": "arrows-chat-after"}
-  ]
-}

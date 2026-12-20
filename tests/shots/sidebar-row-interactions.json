@@ -1,9 +1,0 @@
-{
-  "comment": "選択とホバー、タッチメニュー、ピン留めと解除",
-  "steps": [
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-unselected-en"},
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-tab-menu-en"},
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-unselected-pin-ja"},
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-tab-menu-ja"}
-  ]
-}

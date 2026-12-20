@@ -3,62 +3,32 @@ name = "fuzukue"
 edition = "2021"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
-default-run = "fuzukue-client"
+default-run = "fuzukue-v3-client"
 
 [[bin]]
 name = "fuzukue-v3-client"
 path = "src/v3/main.rs"
-required-features = ["fuzukue-client"]
 
-[[bin]]
-name = "fuzukue-client"
-path = "src/client/main.rs"
-required-features = ["fuzukue-client"]
-
-[[bin]]
-name = "fuzukue-dev-relay"
-path = "src/dev_relay.rs"
-required-features = ["dev-relay"]
-
-# Windows デスクトップクライアントと、Linux の任意の画面キャプチャ。
 [workspace]
 
 [features]
-default = ["fuzukue-client"]
-dev-relay = ["fuzukue-client", "fuzukue-server/dev-relay"]
-headless-shot = ["dep:gpui-shot", "sudare-gpui?/math-audit"]
-fuzukue-client = ["dep:sudare-gpui", "dep:filer-core", "dep:tokio-util", "dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core", "dep:fuzukue-server"]
-
-[target.'cfg(not(windows))'.dependencies]
-open = { version = "5", optional = true }
+headless-shot = ["dep:gpui-shot"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-shot = { package = "gpui-pre", version = "=0.3.12", features = ["shot-element-bounds"], optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder", "NSSound"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSData", "NSString"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-pre-macos = { version = "=0.3.12", features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
-fuzukue-server = { path = "../fuzukue-server", optional = true }
-toryo-core = { path = "../toryo-core", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dependencies]
-fuzukue-v3 = {path = "../fuzukue-v3"}
-filer-core = { path = "../filer-core", optional = true }
+fuzukue-v3 = { path = "../fuzukue-v3" }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
-raw-window-handle = "0.6"
-mime_guess = { version = "2", optional = true }
-tokio-util = { version = "0.7", features = ["compat"], optional = true }
 fuzukue-proto = { path = "../fuzukue-proto" }
 fuzukue-i18n = { path = "../fuzukue-i18n" }
 fuzukue-view = { path = "../fuzukue-view" }
-fuzukue-cards = { path = "../fuzukue-cards" }
 gpui-kit = { version = "=0.10.0", features = [
     "tree-sitter", # JSON is included by the base feature.
     "tree-sitter-rust",
@@ -87,36 +57,26 @@ gpui-kit = { version = "=0.10.0", features = [
     "tree-sitter-scala",
     "tree-sitter-ruby",
 ] }
-gpui-pdf = { version = "=0.7.0", features = ["markup", "search"] }
-ureq = "2"
 ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"
 ratex-katex-fonts = "0.1.16"
 ratex-types = "0.1.16"
-sudare-gpui = { path = "../../vendor/sudare/crates/sudare-gpui", optional = true }
 sudare-math = { path = "../../vendor/sudare/crates/sudare-math" }
 ttf-parser = "0.25"
 svgtypes = "0.16"
 tiny-skia = "0.11"
 markdown = "1.0.0"
 serde = { version = "1", features = ["derive", "rc"] }
-fontdb = "0.23"
-flate2 = "1"
-zip = { version = "2.4.2", default-features = false }
 url = "2"
 serde_json = "1"
-sha2 = "0.10"
 similar = "2.7"
-toml = "0.8"
 anyhow = "1"
 base64 = "0.23.1"
 futures = "0.3"
-smol = { version = "2", optional = true }
-fuzukue-server-protocol = { path = "../fuzukue-server-protocol", optional = true }
-fuzukue-rich-document = { path = "../fuzukue-rich-document", optional = true }
+smol = "2"
+fuzukue-rich-document = { path = "../fuzukue-rich-document" }
 dirs = "6"
 sys-locale = "=0.3.2"
-chrono = "0.4"
 tempfile = "3"
 rand = "0.10.4"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
@@ -132,7 +92,6 @@ embed-resource = "3"
 
 [patch.crates-io]
 gpui-base = { path = "../../vendor/gpui-base" }
-gpui-pdf = { path = "../../vendor/gpui-pdf" }
 gpui-pre = { path = "../../vendor/gpui-pre" }
 gpui-pre-windows = { path = "../../vendor/gpui-pre-windows" }
 

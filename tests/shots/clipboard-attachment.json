@@ -1,9 +1,0 @@
-{
-  "comment": "クリップボードの画像を送信し再接続して確認",
-  "steps": [
-    {"action": "screenshot", "suite": "attachments", "name": "attachments-composer"},
-    {"action": "screenshot", "suite": "attachments", "name": "attachments-transcript"},
-    {"action": "screenshot", "suite": "attachments", "name": "attachments-inbox"},
-    {"action": "screenshot", "suite": "attachments", "name": "attachments-reduced"}
-  ]
-}

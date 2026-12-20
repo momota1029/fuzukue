@@ -1,5 +1,5 @@
 //! Shared document and display types, path compatibility and inspection results.
-//! The desktop transport is defined in fuzukue-server-protocol.
+//! The desktop transport is defined in fuzukue-v3::wire.
 
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};

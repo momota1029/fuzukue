@@ -8,7 +8,7 @@ links:
   - {to: research-workshop, rel: see}
   - {to: branch-review, rel: see}
   - {to: handoff, rel: see}
-files: [docs/workshop.md, docs/issue-intake.md, tests/shots/issue-threads.json]
+files: [docs/workshop.md, docs/issue-intake.md]
 ---
 
 > 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
@@ -60,3 +60,4 @@ GitHub は webhook を推奨する。secretaire は Tailscale の内側にあり
 - 旧来の単一方針「知らせるだけ」は投稿者別の既定に移行する。「受付が応対」と「受付に任せる」は全投稿者に適用する設定として引き継ぐ。
 
 撮影用シナリオは [issue-threads.json](../../tests/shots/issue-threads.json)。GitHub の更新はローカルのフィクスチャから読む。
+旧版の記録は [[file:docs/legacy.md]] にある。

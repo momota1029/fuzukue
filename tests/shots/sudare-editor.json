@@ -1,8 +1,0 @@
-{
-  "comment": "数式を TeX に切り替えて編集し、組版と保存を確認",
-  "steps": [
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-inline-tex"},
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-retypeset"},
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-saved"}
-  ]
-}

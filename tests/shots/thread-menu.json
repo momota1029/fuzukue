@@ -1,7 +1,0 @@
-{
-  "comment": "会話タブのメニュー、改名とピン留め",
-  "steps": [
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-tab-menu-en"},
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-tab-menu-ja"}
-  ]
-}

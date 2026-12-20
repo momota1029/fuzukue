@@ -1,9 +1,0 @@
-{
-  "comment": "返信開始、ストリーミング、作業役の経過と完了",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-thinking-before-reply"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-streaming"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-worker-milestone"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-job-completed"}
-  ]
-}

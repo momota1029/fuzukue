@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  YULANG_REV: 0fa7cdac0e44d958805b4ce069f6e0acdc2557b6
+  YULANG_REV: 38344aea8170d63b6ce05bd3bd1452555acc4be8
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -73,11 +73,17 @@ jobs:
       - name: Build desktop, server and both Yulang helpers
         shell: bash
         run: |
+          (
+            cd yulang
+            flags=()
+            if [[ $RUNNER_OS == Windows ]]; then
+              flags=(--config ../scripts/yulang-windows.toml)
+            fi
+            cargo build --locked --release --target-dir ../target "${flags[@]}" -p yu-core --features pdf,syntax --example yumark_canvas
+            cargo build --locked --release --target-dir ../target "${flags[@]}" -p yumark-app -p yulang-lsp
+          )
           cargo build --locked --release --target-dir target -p fuzukue-v3-server
           cargo build --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml --bin fuzukue-v3-client
-          cd yulang
-          cargo build --locked --release --target-dir ../target -p yu-core --features pdf,syntax --example yumark_canvas
-          cargo build --locked --release --target-dir ../target -p yumark-app -p yulang-lsp
       - name: Stage Windows programs
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7

@@ -55,10 +55,10 @@ cargo test --locked --workspace
 cargo test --locked --manifest-path crates/fuzukue/Cargo.toml
 ```
 
-For Linux desktop UI checks, see the [headless verification guide](docs/headless.md) for Xvfb setup. To run the chat scenario:
+For Linux desktop UI checks, see the [headless verification guide](docs/experiments/fuzukue-v3.md) for Xvfb setup. To run the chat scenario:
 
 ```sh
-scripts/shot.sh tests/shots/chat.json
+V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 ```
 
 ## Documentation

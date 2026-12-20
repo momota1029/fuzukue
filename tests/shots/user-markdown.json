@@ -1,7 +1,0 @@
-{
-  "comment": "送信直後と狭幅での履歴復元後の Markdown、数式、原文とコードのコピー",
-  "steps": [
-    {"action": "screenshot", "suite": "markdown", "name": "user-markdown"},
-    {"action": "screenshot", "suite": "markdown", "name": "user-markdown-narrow"}
-  ]
-}

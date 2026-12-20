@@ -1,7 +1,0 @@
-{
-  "comment": "返信のストリーミング中と完了後のフローチャート",
-  "steps": [
-    {"action": "screenshot", "suite": "diagrams", "name": "chat-diagram-streaming-ja"},
-    {"action": "screenshot", "suite": "diagrams", "name": "chat-diagram-ja"}
-  ]
-}

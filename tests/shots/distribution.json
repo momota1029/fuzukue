@@ -1,8 +1,0 @@
-{
-  "comment": "クライアントへの配信通知、保留とエラー",
-  "steps": [
-    {"action": "screenshot", "suite": "client-update", "name": "client-update-available"},
-    {"action": "screenshot", "suite": "client-update", "name": "client-update-deferred"},
-    {"action": "screenshot", "suite": "client-update", "name": "client-update-error"}
-  ]
-}

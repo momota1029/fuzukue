@@ -14,7 +14,6 @@ macro_rules! tr {
 
 mod appearance;
 mod catalog;
-#[path = "../client/chat_input.rs"]
 mod chat_input;
 mod chat_start;
 #[path = "../chat_ui.rs"]
@@ -33,7 +32,6 @@ mod materials;
 #[allow(dead_code, unused_imports)]
 mod math_render;
 mod roots;
-#[path = "../client/sizes.rs"]
 #[allow(dead_code)]
 mod sizes;
 mod starter;

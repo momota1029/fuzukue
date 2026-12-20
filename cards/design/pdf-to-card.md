@@ -6,7 +6,6 @@ status: accepted
 links:
   - {to: artifact-views, rel: refines}
   - {to: card-model, rel: requires}
-files: [vendor/gpui-pdf/src/lib.rs, crates/fuzukue/src/client/main.rs]
 ---
 PDF を Ctrl+クリックかダブルクリックすると、そこを書いているカードが右に開き、「編集」でファイルをそのまま直して保存できる。
 
@@ -21,3 +20,4 @@ PDF を Ctrl+クリックかダブルクリックすると、そこを書いて�
 
 
 ユーザー（2026-11-19）:「PDFからカードへ，というのは悪くない．直接編集できるからね．」
+旧版の記録は [[file:docs/legacy.md]] にある。

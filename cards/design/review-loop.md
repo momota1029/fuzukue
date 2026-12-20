@@ -8,9 +8,7 @@ links:
   - {to: style-lint, rel: requires}
   - {to: term-lint, rel: requires}
   - {to: usage-awareness, rel: requires}
-files:
-  - crates/toryo-core/src/agent/claude.rs
-  - crates/fuzukue-cards/src/lib.rs
+files: [crates/fuzukue-cards/src/lib.rs]
 ---
 
 > 「いや，執筆のときに新しく書いたカードに対して文体査読とかいれるんですよ．正直人間が文章を書くよりもポン出しした論文のクオリティが高いほうが望ましいと思います．」
@@ -66,3 +64,4 @@ lints = true
 ## これから
 
 カードが変わったら、サーバーは受付の次のターンに、デッキ・カード ID・変更量・使える査読の種類を短いメモで添える。受付はそのメモを見て、`request_review` を呼ぶか決める。この通知はまだ未実装。
+旧版の記録は [[file:docs/legacy.md]] にある。

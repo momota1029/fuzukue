@@ -6,7 +6,6 @@ status: accepted
 links:
   - {to: agent-backends, rel: requires}
   - {to: tiers, rel: see}
-files: [crates/toryo-core/src/agent/claude.rs]
 ---
 - サーバーが使用量を集める。Claude は stream-json の `rate_limit_event`、Codex は app-server のレート制限の通知。
   5 時間枠・週枠・セッション単位（部分）と、全体（全セッション合計）を持つ。
@@ -38,3 +37,4 @@ files: [crates/toryo-core/src/agent/claude.rs]
 - 全力・ふつう・節約で同時実行数と開始間隔を調整する。節約、または候補の使用枠が 90% に達したときは、一段下げる。`min_tier` を下回らない。
 - 使用枠で候補を使えなければ、同じ段階に設定された使える候補を選ぶ。スレッドで実行先を指定した仕事ではその指定を優先する。
 - 受付のモデルは固定する。使用枠で止めた長期目標は、枠が戻ると再開する。段階と切り替えの理由は詳細で見られる（[[tiers]]）。
+旧版の記録は [[file:docs/legacy.md]] にある。

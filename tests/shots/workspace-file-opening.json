@@ -1,9 +1,0 @@
-{
-  "comment": "メイン、右ペインの一覧とファイルプレビュー",
-  "steps": [
-    {"action": "screenshot", "suite": "files", "name": "files-main"},
-    {"action": "screenshot", "suite": "files", "name": "files-right-listing"},
-    {"action": "screenshot", "suite": "files", "name": "files-right"},
-    {"action": "screenshot", "suite": "files", "name": "files-font-override"}
-  ]
-}

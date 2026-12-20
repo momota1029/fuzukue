@@ -1,6 +1,4 @@
-//! Only direct decimal coordinates are draggable. The same source resolver
-//! as the full editor handles axis order, comments, BOMs and newlines.
-#[path = "../../client/rich_document/yumark/placement/target.rs"]
+//! Only direct decimal coordinates are draggable.
 mod target;
 pub(crate) use target::Source;
 

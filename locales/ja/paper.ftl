@@ -1,32 +1,3 @@
-material-pdf-page-count = { $count } ページ
-
-pdf-diagnostics = PDF の診断情報
-pdf-copy-diagnostics = PDF の診断情報をコピー
-pdf-load-failed = この PDF を開けない
-pdf-password-protected = { $path } はパスワードで保護されている。パスワードに対応した PDF ビューアーで開く。
-pdf-open-external = システムのビューアーで開く
-pdf-loading = PDF を読み込み中…
-pdf-page-placeholder = { $page } ページ
-pdf-go-to-page = ページに移動（⌘⌥G）
-pdf-table-of-contents = 目次
-pdf-previous-page = 前のページ（PageUp）
-pdf-next-page = 次のページ（PageDown）
-pdf-zoom-out = 縮小（⌘−）
-pdf-reset-zoom = 拡大率をリセット（⌘0）
-pdf-zoom-in = 拡大（{ $shortcut }）
-pdf-fit-width = 幅に合わせる
-pdf-fit-page = ページ全体を表示
-pdf-highlight = ハイライトの色を選択（⌘⇧H）
-pdf-area-highlight = ドラッグで範囲をハイライト
-pdf-find = 検索（⌘F）
-pdf-find-placeholder = 検索…
-pdf-searching = 検索中…
-pdf-no-results = 一致する項目なし
-pdf-previous-match = 前の一致箇所（⇧⏎ / ⌘⇧G）
-pdf-next-match = 次の一致箇所（⏎ / ⌘G）
-pdf-close-search = 閉じる（Esc）
-pdf-scroll-to-top = 先頭に移動（Home）
-
 tex-build-version = バージョン: { $version }
 tex-build-version-unknown = 取得できません
 tex-build-command = 実行コマンド: { $command }

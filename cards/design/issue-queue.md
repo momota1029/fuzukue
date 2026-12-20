@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: context-selection, rel: requires}
   - {to: card-model, rel: requires}
-files: [docs/workshop.md, CONTRIBUTING.md, crates/fuzukue-server/src/github.rs]
+files: [docs/workshop.md, CONTRIBUTING.md]
 ---
 
 > 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
@@ -30,3 +30,4 @@ files: [docs/workshop.md, CONTRIBUTING.md, crates/fuzukue-server/src/github.rs]
 - secretaire は `gh` で開いている Issue と `work/issue-<N>` ブランチを 2 分ごと（とクライアントの要求時）に読み、配る。
 - fuzukue の左ペインに Issue、右ペインに本文・入口カード・ブランチの状態と、「ローカルで取り組む」「dot:ready にする」ボタン。
 - 「ローカルで取り組む」は、入口カードから `fuzukue-cards context` で読むべきカードを並べた依頼文を作り、セッション `issue-<N>` の Claude に渡す。
+旧版の記録は [[file:docs/legacy.md]] にある。

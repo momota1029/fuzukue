@@ -1,8 +1,0 @@
-{
-  "comment": "Rust ソースを直接開き、Markdown のソースを編集して保存",
-  "steps": [
-    {"action": "screenshot", "suite": "editor", "name": "stage2-source-only"},
-    {"action": "screenshot", "suite": "editor", "name": "stage2-source-with-pdf"},
-    {"action": "screenshot", "suite": "editor", "name": "stage2-rich-reference"}
-  ]
-}

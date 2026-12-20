@@ -1,7 +1,0 @@
-{
-  "comment": "会話の切り替えと履歴表示",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-thread-switch"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-history"}
-  ]
-}

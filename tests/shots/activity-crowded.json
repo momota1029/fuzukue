@@ -1,8 +1,0 @@
-{
-  "comment": "作業中の入力欄の送信・停止アイコンと、承認待ち・送信待ちの一覧",
-  "steps": [
-    {"action": "screenshot", "suite": "followups", "name": "desk-activity"},
-    {"action": "screenshot", "suite": "followups", "name": "desk-followups"},
-    {"action": "screenshot", "suite": "followups", "name": "desk-approval"}
-  ]
-}

@@ -174,18 +174,6 @@ fn conversational_ending_check() {
 }
 
 #[test]
-fn delegated_job_results_have_distinct_localized_labels() {
-    let mut all_labels = BTreeSet::new();
-    for locale in [Locale::JAPANESE, Locale::supported("en").unwrap()] {
-        for status in ["completed", "undelivered", "unreported", "cancelled", "stale", "failed"] {
-            let label = locale.text(&format!("fuzukue-client-delegation-{status}"));
-            assert_ne!(label, "�");
-            assert!(all_labels.insert(label), "Repeated job result label {label}");
-        }
-    }
-}
-
-#[test]
 fn catalogs_parse_and_match_code_and_each_other() {
     let mut reference = None;
     let mut referenced_messages = BTreeSet::new();
@@ -255,30 +243,9 @@ fn catalogs_parse_and_match_code_and_each_other() {
         skip_tests: true,
         ..Default::default()
     };
-    for component in ["fuzukue", "fuzukue-server", "fuzukue-i18n", "fuzukue-proto", "fuzukue-view", "fuzukue-reading"] {
+    for component in ["fuzukue", "fuzukue-i18n", "fuzukue-proto", "fuzukue-view", "fuzukue-reading"] {
         for path in sources(&root().join("crates").join(component).join("src")) {
             usage.visit_file(&syn::parse_file(&fs::read_to_string(path).unwrap()).unwrap());
-        }
-    }
-    for path in sources(&root().join("vendor/gpui-pdf/src")) {
-        usage.visit_file(&syn::parse_file(&fs::read_to_string(path).unwrap()).unwrap());
-    }
-    // The selector builds language option keys from the same locale list as the bundles.
-    for tag in std::iter::once("system").chain(Locale::available().map(Locale::tag)) {
-        let key = format!("settings-language-{tag}");
-        usage.translation_keys.insert(key.clone());
-        usage.strings.insert(key);
-    }
-    // The Dev supervisor panel builds these keys from the action and phase.
-    // Require the corresponding messages in both catalogs.
-    for (kind, names) in [
-        ("action", "head sync pending previous"),
-        ("status", "starting running fetch merge services client ready close error conflict"),
-    ] {
-        for name in names.split_whitespace() {
-            let key = format!("dev-{kind}-{name}");
-            usage.translation_keys.insert(key.clone());
-            usage.strings.insert(key);
         }
     }
     let missing: Vec<_> = usage
@@ -297,133 +264,12 @@ fn catalogs_parse_and_match_code_and_each_other() {
 }
 
 #[test]
-fn dev_client_notices_distinguish_a_host_rollback_and_show_both_ids() {
-    let mut args = FluentArgs::new();
-    args.set("commit", "a01234567890");
-    args.set("hash", "beef12345678");
-    for locale in Locale::available() {
-        let version = locale.format("dev-client-version", &args);
-        assert!(version.contains("a01234567890") && version.contains("beef12345678"));
-        assert_ne!(locale.text("dev-client-available"), locale.text("dev-client-rollback"));
-        assert_ne!(locale.text("fuzukue-client-update-apply"), locale.text("dev-client-switch"));
-    }
-}
-
-#[test]
-fn goal_completion_pause_and_blocker_labels_are_localized() {
-    let mut args = crate::FluentArgs::new();
-    args.set("reason", "Check the real device");
-    for (tag, tail, status, paused, blocker) in [
-        ("ja", ["完了", "確認をお願いします（Check the real device）"], "完了（確認待ち）",
-            "一時停止中", "確認が必要: Check the real device"),
-        ("en", ["Done", "please check (Check the real device)"], "Done (verification pending)",
-            "Paused", "Needs confirmation: Check the real device"),
-    ] {
-        let locale = Locale::supported(tag).unwrap();
-        assert_eq!(locale.format("chat-goal-verification", &args).split(STATUS_SEPARATOR).collect::<Vec<_>>(), tail);
-        assert_eq!(locale.text("thread-details-goal-verification"), status);
-        assert_eq!(locale.text("chat-goal-paused"), paused);
-        assert_eq!(locale.format("thread-details-step-blocked", &args), blocker);
-    }
-}
-
-#[test]
-fn chat_status_counts_are_localized() {
-    let mut count = crate::FluentArgs::new();
-    count.set("count", 3);
-    for (tag, jobs, workers) in [("ja", "3 件", "作業役 3 件"), ("en", "3 jobs", "3 workers")] {
-        let locale = Locale::supported(tag).unwrap();
-        assert_eq!(locale.format("chat-status-count", &count), jobs);
-        assert_eq!(locale.format("chat-status-workers", &count), workers);
-    }
-}
-
-#[test]
-fn model_setup_and_weekly_usage_are_localized() {
-    let mut args = crate::FluentArgs::new();
-    args.set("uses", "3");
-    args.set("tokens", "120");
-    for (tag, heading, later, usage) in [
-        ("ja", "モデルと使用量", "あとで", ["過去7日間 3 回", "計測 120 トークン"]),
-        ("en", "Models and usage", "Later", ["Past 7 days: 3 runs", "120 measured tokens"]),
-    ] {
-        let locale = Locale::supported(tag).unwrap();
-        assert_eq!(locale.text("model-usage-heading"), heading);
-        assert_eq!(locale.text("model-setup-later"), later);
-        assert_eq!(locale.format("model-usage-weekly", &args).split(STATUS_SEPARATOR).collect::<Vec<_>>(), usage);
-    }
-}
-
-#[test]
-fn approval_dock_formats_counts_and_resolution_notices() {
-    let ja = Locale::JAPANESE;
-    let en = Locale::supported("en").unwrap();
-    let mut args = FluentArgs::new();
-    args.set("count", 2);
-    for (key, japanese, english) in [
-        ("approval-dock-pending", "2件の承認待ち", "2 pending"),
-        ("approval-dock-pending-badge", "2 件の承認待ち", "2 pending approvals"),
-        ("approval-dock-review-count", "2件の依頼", "2 requests"),
-        ("approval-dock-conflicts", "2件はすでに解決済み", "2 already resolved"),
-    ] {
-        assert_eq!(ja.format(key, &args), japanese);
-        assert_eq!(en.format(key, &args), english);
-    }
-    args.set("count", 1);
-    assert_eq!(en.format("approval-dock-pending-badge", &args), "1 pending approval");
-    assert_eq!(en.format("approval-dock-review-count", &args), "1 request");
-
-    assert_eq!(ja.format("chat-auto-approved-count", &args), "自動許可 1 件");
-    assert_eq!(en.format("chat-auto-approved-count", &args), "1 automatically allowed");
-}
-
-#[test]
-fn desktop_status_catalogs_use_rendered_separators() {
-    for locale in Locale::available() {
-        for file in ["chat.ftl", "settings.ftl", "thread-details.ftl", "agents.ftl"] {
-            let path = root().join("locales").join(locale.tag()).join(file);
-            let source = fs::read_to_string(&path).unwrap();
-            assert!(!source.contains(" · "), "literal status separator in {}", path.display());
-        }
-    }
-}
-
-#[test]
 fn ui_source_has_no_new_japanese_literals() {
     let client = root().join("crates/fuzukue/src");
     let mut unexpected = Vec::new();
     for path in sources(&client) {
         let relative = path.strip_prefix(&client).unwrap().to_str().unwrap();
-        if matches!(
-            relative,
-            "math/selection_tests.rs"
-                | "cjk_emphasis_tests.rs"
-                | "shot.rs" // Japanese fixture text for headless scenarios.
-                | "client/shot.rs" // Japanese IME fixture for fuzukue-client.
-                | "client/shot/desktop_mcp/yumark_app.rs" // Workspace contents returned through MCP.
-                | "client/shot/editor/yumark_app.rs" // Yulang sample, edit inputs and expected app results.
-                | "client/shot/editor/yumark/mode.rs" // Document and slide captions.
-                | "client/shot/editor/yumark/picture.rs" // Dropped file names.
-                | "v3/paper/ime_tests.rs" // Marked input on a synthetic page.
-                | "client/shot/editor.rs" // Japanese document fixture and edits.
-                | "client/shot/editor/comments.rs" // Manuscript selections and IME input.
-                | "client/shot/editor/wrapped.rs" // Wrapped Japanese paragraphs.
-                | "client/shot/editor/math_audit.rs" // Synthetic edits.
-                | "client/shot/research.rs" // Sample questions and notes.
-                | "client/shot/sources.rs" // Repeated multibyte TeX passage.
-                | "client/shot/chat_links.rs" // Japanese link and file samples.
-                | "client/shot/scenarios.rs" // Multilingual message bodies.
-                | "client/shot/chat_markdown.rs" // Japanese Markdown composer fixture.
-                | "client/shot/chat_diagrams.rs" // Japanese chat and inline diagram fixture.
-                | "client/shot/compaction.rs" // Japanese conversation, TODO and draft fixture.
-                | "client/shot/followups.rs" // Japanese desk follow-up and activity fixture.
-                | "client/rich_document/shot.rs" // Japanese document fixture expectations.
-                | "shot/navigation_shortcuts_test.rs" // IME preedit test fixture.
-                | "shot/file_browser_test.rs" // Japanese fixture names for the folder-tree layout test.
-                // Japanese fixture text for headless selection/deck tests.
-                | "shot/selection_region.rs"
-                | "shot/deck_overview_test.rs"
-        ) {
+        if relative == "v3/paper/ime_tests.rs" {
             continue;
         }
         let mut literals = Literals {
@@ -440,14 +286,7 @@ fn ui_source_has_no_new_japanese_literals() {
                 .any(|ch| matches!(ch, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}'));
             let allowed = matches!(
                 (relative, text.as_str()),
-                ("appearance/font_picker.rs", "游ゴシック UI" | "メイリオ" | "游明朝" | "BIZ UD明朝" | "BIZ UDゴシック")
-                | ("paper.rs", "主張" | "証明") // Source document headings.
-                | ("client/rich_document/citations/tests/editor.rs", "復習に適した間隔は、テストまでの期間によって変わる。") // Synthetic claim in the citation shot.
-                | ("client/shot/desk_home/navigation.rs", "名前解決の検証結果とスコープごとのテストケースを見直すための調査ノート") // Long document name in a navigation fixture.
-                | ("client/shot/arrows.rs", "あ") // IME preedit fixture.
-                | ("client/shot/tabs.rs", "# Generated draft\n\n猫のメモ\n") // Multibyte edit fixture.
-                | ("thread_info.rs", "情報欄からの見直し依頼") // Planner input.
-                | ("math/glyphs.rs", "KaTeX フォントを登録できない: {error:#}") // Diagnostic log.
+                ("math/glyphs.rs", "KaTeX フォントを登録できない: {error:#}") // Diagnostic log.
             );
             if japanese && !allowed {
                 unexpected.push((relative.to_owned(), text));
@@ -458,63 +297,6 @@ fn ui_source_has_no_new_japanese_literals() {
         unexpected.is_empty(),
         "Japanese literals outside catalogs: {unexpected:?}"
     );
-}
-
-#[test]
-fn project_labels_use_localized_copy() {
-    let mut args = FluentArgs::new();
-    args.set("location", "host / My Project");
-    for (tag, expected_job, expected_result) in [
-        ("en", "Project job on host / My Project", "Project result"),
-        ("ja", "host / My Project のプロジェクトの仕事", "プロジェクトの結果"),
-    ] {
-        let locale = Locale::supported(tag).unwrap();
-        assert_eq!(locale.format("fuzukue-client-project-job-on", &args), expected_job);
-        assert_eq!(locale.text("fuzukue-client-project-result"), expected_result);
-    }
-}
-
-#[test]
-fn slide_review_distinguishes_pasted_images_from_optional_pdf_backgrounds() {
-    let mut args = FluentArgs::new();
-    args.set("count", 3);
-    args.set("images", 2);
-    args.set("pages", 1);
-    for (tag, summary, omit, include) in [
-        (
-            "ja",
-            "全 3 枚・貼り付け画像 2 点・PDF 背景 1 点",
-            "PDF 画像なし",
-            "全 PDF 画像を含める",
-        ),
-        (
-            "en",
-            "Slides to export (3) · Pasted images (2) · Available PDF backgrounds (1)",
-            "Omit PDF images",
-            "Include all PDF images",
-        ),
-    ] {
-        let locale = Locale::supported(tag).unwrap();
-        assert_eq!(locale.format("fuzukue-client-slides-summary", &args), summary);
-        assert_eq!(locale.text("fuzukue-client-slides-excluded"), omit);
-        assert_eq!(locale.text("fuzukue-client-slides-included"), include);
-    }
-}
-
-#[test]
-fn pdf_page_count_uses_locale_plural_rules() {
-    let en = Locale::supported("en").unwrap();
-    let ja = Locale::supported("ja").unwrap();
-    for (locale, count, expected) in [
-        (en, 1, "1 page"),
-        (en, 2, "2 pages"),
-        (ja, 1, "1 ページ"),
-        (ja, 2, "2 ページ"),
-    ] {
-        let mut args = FluentArgs::new();
-        args.set("count", count);
-        assert_eq!(locale.format("material-pdf-page-count", &args), expected);
-    }
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub fn image_names(frame: &serde_json::Value) -> Result<Vec<String>> {
         if mark[0] == -4 {
             let name = mark[5].as_str().context("Missing image name")?;
             ensure!(
-                fuzukue_server_protocol::yumark_images::valid_name(name),
+                fuzukue_v3::yumark_images::valid_name(name),
                 "Invalid image name"
             );
             names.insert(name.to_owned());

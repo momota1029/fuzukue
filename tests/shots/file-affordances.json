@@ -1,6 +1,0 @@
-{
-  "comment": "サーバーのファイル一覧でファイル操作メニューを表示",
-  "steps": [
-    {"action": "screenshot", "suite": "tree", "name": "dogfood-environment-file-browser"}
-  ]
-}

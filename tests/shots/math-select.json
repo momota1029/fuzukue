@@ -1,6 +1,0 @@
-{
-  "comment": "数式の範囲選択と TeX のコピー",
-  "steps": [
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-selection"}
-  ]
-}

@@ -1,8 +1,0 @@
-{
-  "comment": "フォルダー内を移動して資料の PDF と文書を開く",
-  "steps": [
-    {"action": "screenshot", "suite": "tree", "name": "file-browser-tree-wide"},
-    {"action": "screenshot", "suite": "editor", "name": "stage2-rendered-with-pdf"},
-    {"action": "screenshot", "suite": "editor", "name": "stage2-rich-reference"}
-  ]
-}

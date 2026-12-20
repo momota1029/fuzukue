@@ -8,11 +8,11 @@ use std::{
 
 use anyhow::{bail, ensure, Context as _, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use fuzukue_server_protocol::{
-    yumark_images::{matches_image, valid_name},
-    MAX_YUMARK_IMAGE_BYTES,
+use fuzukue_v3::{
+    wire::Remote,
+    yumark_images::{matches_image, valid_name, MAX_YUMARK_IMAGE_BYTES},
+    Reply, Request,
 };
-use fuzukue_v3::{wire::Remote, Reply, Request};
 use image::ImageReader;
 
 struct Picture {

@@ -1,7 +1,0 @@
-{
-  "comment": "右ペインの幅変更を検査し、広い画面と狭い画面で進捗を表示",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-work-large"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-work-narrow"}
-  ]
-}

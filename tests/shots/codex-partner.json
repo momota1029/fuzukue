@@ -1,7 +1,0 @@
-{
-  "comment": "会話のモデルを変更して次のターンの実行結果を確認",
-  "steps": [
-    {"action": "screenshot", "suite": "attachments", "name": "chat-model-picker"},
-    {"action": "screenshot", "suite": "attachments", "name": "chat-model-used"}
-  ]
-}

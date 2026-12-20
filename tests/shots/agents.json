@@ -1,8 +1,0 @@
-{
-  "comment": "進行中の作業と作業役の詳細、結果",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-open-work"},
-    {"action": "screenshot", "suite": "client", "name": "dogfood-progress-job-detail"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-worker-outcome"}
-  ]
-}

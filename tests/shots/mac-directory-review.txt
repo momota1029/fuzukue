@@ -1,5 +1,0 @@
-Toryo の実行許可 · "/Users/reader/原稿"
-作業コピーの読み書き（Writable） · コマンドの IP 通信は不可
-Mac 上の認証情報を含むファイルが読めます。グループを離れた子プロセスは停止できない場合があります。
-この作業先・ユーザー・ホストと同じ実行方針に限り次回以降も有効（macos-aarch64:mac:501 / copy / macos-seatbelt v1）。
-取り消しは Mac の Dev 終了後に ~/.fuzukue-dev/fuzukue-dev --revoke-workspace workspace-0000000000000001

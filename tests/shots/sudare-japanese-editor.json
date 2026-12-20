@@ -1,7 +1,0 @@
-{
-  "comment": "数式に日本語を含む分数を挿入し、取り消し、やり直し、組版を確認",
-  "steps": [
-    {"action": "screenshot", "suite": "japanese", "name": "paper-editor-replacement", "locale": "ja"},
-    {"action": "screenshot", "suite": "japanese", "name": "paper-editor-retypeset", "locale": "ja"}
-  ]
-}

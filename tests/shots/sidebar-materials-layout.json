@@ -1,9 +1,0 @@
-{
-  "comment": "文書とメモのタブの選択、ピン留め、英語と日本語の行表示",
-  "steps": [
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-selected-en"},
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-selected-ja"},
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-selected-pin-en"},
-    {"action": "screenshot", "suite": "tabs", "name": "sidebar-selected-pin-ja"}
-  ]
-}

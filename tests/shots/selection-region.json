@@ -1,6 +1,0 @@
-{
-  "comment": "チャットの複数の発言をドラッグ選択してコピー",
-  "steps": [
-    {"action": "screenshot", "suite": "markdown", "name": "chat-markdown-selection"}
-  ]
-}

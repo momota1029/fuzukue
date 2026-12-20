@@ -1,7 +1,7 @@
 //! Only bytes supplied by the window's worker are available. A new screen may
 //! reference the same filename with different contents, even on a map patch.
 use anyhow::{ensure, Context as _, Result};
-use fuzukue_server_protocol::yumark_images::matches_image;
+use fuzukue_v3::yumark_images::matches_image;
 use image::{ImageFormat, ImageReader};
 use std::{
     collections::{BTreeSet, HashMap},

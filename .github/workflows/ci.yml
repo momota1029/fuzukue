@@ -6,11 +6,6 @@ name: CI
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      build-macos-desktop:
-        description: Build both macOS binaries from the clone
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -22,88 +17,39 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
 
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
 jobs:
-  linux:
-    name: Rust workspace tests (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
+  v3:
+    name: v3 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install --profile minimal
-      - name: Test developer setup with PowerShell and POSIX offline fixtures
-        run: |
-          command -v pwsh
-          bash scripts/test-dev-self-build.sh
       - uses: actions/cache@v4
         with:
           path: ~/.cargo/registry
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'crates/fuzukue/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
-      - name: Check desktop release compilation
+      - name: Test the server, chat and protocol
+        if: runner.os != 'Linux'
+        run: cargo test --locked
+      - name: Test the full workspace
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace
+      - name: Test preview packaging and installers
+        if: runner.os == 'Linux'
+        run: python3 -B scripts/release/test-prepare-v3.py
+      - name: Check the desktop and its tests
+        if: runner.os == 'Linux'
         env:
           RUST_FONTCONFIG_DLOPEN: '1'
-        run: cargo check --locked --release --manifest-path crates/fuzukue/Cargo.toml --bins --examples
-      # The shared test helper skips loopback tests if the runner cannot bind.
-      - name: Test server and shared crates
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          unset FUZUKUE_SERVICE FUZUKUE_SELF_UPDATE_READY FUZUKUE_SELF_UPDATE_SOURCE
-          cargo test --locked --workspace
-      - name: Install legacy harness test dependencies
-        run: sudo apt-get update && sudo apt-get install -y pandoc python3-yaml python3-pil poppler-utils
-      - name: Test remaining Python harness commands and cross-harness integration
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          cargo build --locked -p fuzukue-server
-          export FUZUKUE_SERVER_BIN="$PWD/target/debug/fuzukue-server"
-          export FUZUKUE_RESEARCH_SKILLS="$RUNNER_TEMP/research-harness"
-          "$FUZUKUE_SERVER_BIN" research-harness export-skills "$FUZUKUE_RESEARCH_SKILLS"
-          /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*_harness.py'
-
-  macos:
-    name: Source setup and server compile check (macOS)
-    runs-on: macos-15
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install --profile minimal
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/registry
-          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'crates/fuzukue/Cargo.lock') }}
-          restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
-      - name: Test the native research harness commands
-        if: ${{ !inputs.build-macos-desktop }}
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-          TMPDIR: ${{ runner.temp }}
-        run: cargo test --locked -p fuzukue-server --test research_harness_parity --jobs 2
-      - name: Test Mac Dev setup, owner review, process groups and document recovery
-        env:
-          CARGO_BUILD_JOBS: '1'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          cargo test --locked -p toryo-core --bin toryo dev_setup
-          cargo test --locked -p toryo-core --lib -- shutdown_tests documents:: long_multibyte_tmpdir cli_transport_interrupts --test-threads=1
-          cargo test --locked -p toryo-core --test lifecycle directory_owner
-          cargo test --locked -p toryo-core --test platform macos_seatbelt_grants
-          cargo test --locked -p fuzukue-server --lib -- environment_tests mac_review_matches --test-threads=1
-      - name: Build the server and desktop from the clone
-        if: ${{ inputs.build-macos-desktop }}
-        env:
-          CARGO_BUILD_JOBS: '2'
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          cargo build --locked --release -p fuzukue-server --bin fuzukue-server
-          cargo build --locked --release --manifest-path crates/fuzukue/Cargo.toml --bin fuzukue-client
+        run: cargo check --locked --manifest-path crates/fuzukue/Cargo.toml --all-targets --features headless-shot

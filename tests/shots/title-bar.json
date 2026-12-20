@@ -1,9 +1,0 @@
-{
-  "comment": "タイトルバー、追加メニューとサイドバー切り替え",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "dogfood-unified-title-bar"},
-    {"action": "screenshot", "suite": "client", "name": "dogfood-title-add-menu"},
-    {"action": "screenshot", "suite": "client", "name": "dogfood-menu-tabs-visible"},
-    {"action": "screenshot", "suite": "client", "name": "dogfood-menu-tabs-hidden"}
-  ]
-}

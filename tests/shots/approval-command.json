@@ -1,7 +1,0 @@
-{
-  "comment": "作業役の実行承認と拒否後の表示",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "dogfood-progress-pending"},
-    {"action": "screenshot", "suite": "client", "name": "dogfood-progress-denied"}
-  ]
-}

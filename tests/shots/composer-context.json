@@ -1,7 +1,0 @@
-{
-  "comment": "使用率と手動圧縮メニュー、狭い画面での進捗",
-  "steps": [
-    {"action": "screenshot", "suite": "context", "name": "context-menu"},
-    {"action": "screenshot", "suite": "context", "name": "context-running"}
-  ]
-}

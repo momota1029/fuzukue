@@ -1,8 +1,0 @@
-{
-  "comment": "Issue の受信設定、受信箱、転送前の確認",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-github-intake"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-github-inbox"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-github-review"}
-  ]
-}

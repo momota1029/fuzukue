@@ -1,8 +1,0 @@
-{
-  "comment": "Markdown の装飾記号とカーソル、リンクを含む入力を確認",
-  "steps": [
-    {"action": "screenshot", "suite": "markdown", "name": "chat-input-bold"},
-    {"action": "screenshot", "suite": "markdown", "name": "chat-input-bold-edit"},
-    {"action": "screenshot", "suite": "markdown", "name": "chat-input-japanese"}
-  ]
-}

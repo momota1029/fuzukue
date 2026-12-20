@@ -1,8 +1,0 @@
-{
-  "comment": "TeX 原稿で数式のドラッグ選択、コピーと編集を検査",
-  "steps": [
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-preview"},
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-selection"},
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-inline-tex"}
-  ]
-}

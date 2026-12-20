@@ -1,8 +1,0 @@
-{
-  "comment": "ファイルメニューから階層をたどって TeX を開く",
-  "steps": [
-    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-roots"},
-    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-deep"},
-    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-opened"}
-  ]
-}

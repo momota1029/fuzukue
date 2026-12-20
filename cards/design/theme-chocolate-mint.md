@@ -6,11 +6,7 @@ status: proposed
 links:
   - {to: appearance, rel: refines}
   - {to: android-desktop-parity, rel: refines}
-files:
-  - crates/fuzukue-view/src/appearance.rs
-  - crates/fuzukue/src/client/appearance.rs
-  - crates/fuzukue-reading/src/assets/proof.css
-  - vendor/gpui-pdf/src/lib.rs
+files: [crates/fuzukue-view/src/appearance.rs, crates/fuzukue-reading/src/assets/proof.css]
 ---
 
 > 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
@@ -273,3 +269,4 @@ Web では同じ役割の CSS カスタムプロパティを共通のスタイ�
 | 翻訳のずれ | `translation.rs` と `deck_overview.rs` の小さい警告は通常テキストの 4.5:1 で判定。`Stale` / `Unverified` / `SourceUnavailable` の文言を優先する。 |
 | 査読指摘 | Desktop の `review_findings.rs` は重大度を現状ラベル中心で表示し、Web の `proof.css` と TeX は別々に色を持つ。重大度と対応状況を別々に扱い、色を割り当てる画面ではラベルとアイコンを併用する。 |
 | フォーカス・選択・派生色 | GPUI の入力面、PDF の透過色、Compose の無効アルファ・リップル、CSS の選択は最終的に見える色で再測定する。選択行は高コントラストの輪郭・チェック、リンクは下線を付ける。 |
+旧版の記録は [[file:docs/legacy.md]] にある。

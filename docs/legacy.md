@@ -1,0 +1,96 @@
+# 旧版のソースを参照する
+
+v3 を標準にする直前の [fuzukue のツリー](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3) に v2 のクライアント、サーバー、Toryo v0、配布スクリプトと当時の検査がある。過去の配布物は [Releases](https://github.com/momota1029/fuzukue/releases) から取得できる。
+v3 は別のプロファイルを使う。旧版の原稿や会話を自動で移行しない。
+
+次の操作で旧版のコードを別の場所に開ける。確認後は変更を保存した上で `git worktree remove ../fuzukue-legacy` で片付ける。
+
+```sh
+git worktree add --detach ../fuzukue-legacy e1c5d8d96bd2ff4536261d870863f7bb32868bf3
+```
+
+## 旧版を扱う設計カードの参照先
+
+### agent-backends
+
+- [`crates/toryo-core/src/agent/claude.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/toryo-core/src/agent/claude.rs)
+
+### agent-co-op
+
+- [`crates/toryo-core/src/agent/codex.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/toryo-core/src/agent/codex.rs)
+
+### appearance
+
+- [`crates/fuzukue/src/client/appearance.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/appearance.rs)
+
+### artifact-views
+
+- [`crates/fuzukue/src/client/main.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/main.rs)
+- [`vendor/gpui-pdf/`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/vendor/gpui-pdf/)
+- [`vendor/gpui-pdf/VENDORED.md`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/vendor/gpui-pdf/VENDORED.md)
+
+### card-files
+
+- [`crates/fuzukue/src/client/main.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/main.rs)
+
+### chat-markdown
+
+- [`crates/fuzukue/src/client/main.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/main.rs)
+
+### chat-scroll
+
+- [`crates/fuzukue/src/client/main.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/main.rs)
+
+### hook-leak
+
+- [`crates/toryo-core/src/agent/claude.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/toryo-core/src/agent/claude.rs)
+
+### inline-links
+
+- [`crates/fuzukue/src/client/main.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/main.rs)
+
+### issue-queue
+
+- [`crates/fuzukue-server/src/github.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/github.rs)
+
+### issue-threads
+
+- [`tests/shots/issue-threads.json`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/tests/shots/issue-threads.json)
+
+### mail
+
+- [`crates/fuzukue-server/src/mail.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/mail.rs)
+- [`crates/fuzukue-server/src/mail/imap.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/mail/imap.rs)
+- [`crates/fuzukue-server/src/mail/thread.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/mail/thread.rs)
+- [`crates/fuzukue-server/src/mail/auth.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/mail/auth.rs)
+- [`crates/fuzukue-server/src/mail/mime.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/mail/mime.rs)
+- [`crates/fuzukue-server/src/mail/draft.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/mail/draft.rs)
+- [`crates/fuzukue-server/src/desk/memory.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/desk/memory.rs)
+- [`crates/fuzukue-server/src/mail/tools.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/src/mail/tools.rs)
+
+### pdf-to-card
+
+- [`vendor/gpui-pdf/src/lib.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/vendor/gpui-pdf/src/lib.rs)
+- [`crates/fuzukue/src/client/main.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/main.rs)
+
+### review-loop
+
+- [`crates/toryo-core/src/agent/claude.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/toryo-core/src/agent/claude.rs)
+
+### server-client-split
+
+- [`crates/fuzukue-server/`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue-server/)
+
+### theme-chocolate-mint
+
+- [`crates/fuzukue/src/client/appearance.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/appearance.rs)
+- [`vendor/gpui-pdf/src/lib.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/vendor/gpui-pdf/src/lib.rs)
+
+### usage-awareness
+
+- [`crates/toryo-core/src/agent/claude.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/toryo-core/src/agent/claude.rs)
+
+### windows-launch
+
+- [`crates/fuzukue/src/client/wire.rs`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/crates/fuzukue/src/client/wire.rs)
+- [`scripts/install-dev.ps1`](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/scripts/install-dev.ps1)

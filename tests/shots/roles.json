@@ -1,8 +1,0 @@
-{
-  "comment": "役割別モデルと作業役への委譲、最終報告",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-chat-settings"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-job-running"},
-    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-worker-outcome"}
-  ]
-}

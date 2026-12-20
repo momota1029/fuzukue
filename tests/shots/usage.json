@@ -1,7 +1,0 @@
-{
-  "comment": "タイトルバーの利用枠と詳細を英語と日本語で表示",
-  "steps": [
-    {"action": "screenshot", "suite": "client", "name": "usage-en", "source": "fuzukue-client-rate-limit-details", "locale": "en"},
-    {"action": "screenshot", "suite": "client", "name": "usage-ja", "source": "fuzukue-client-rate-limit-details", "locale": "ja"}
-  ]
-}
