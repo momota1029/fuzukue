@@ -18,7 +18,7 @@ required-features = ["developer-release"]
 anyhow = "1"
 base64 = "0.22"
 fuzukue-server-protocol = { path = "../fuzukue-server-protocol" }
-kyogo = { git = "https://github.com/momota1029/kyogo", rev = "8d96325565e1fd79c6c0387c2da313604300f36f" }
+kyogo = { git = "https://github.com/momota1029/kyogo", rev = "b3a557c0c98b18cd134c924e6a7fd27ac3acce1d" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 rand = "0.8"
 regex = "1"

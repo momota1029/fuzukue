@@ -4311,7 +4311,7 @@ dependencies = [
 [[package]]
 name = "kyogo"
 version = "0.1.0"
-source = "git+https://github.com/momota1029/kyogo?rev=8d96325565e1fd79c6c0387c2da313604300f36f#8d96325565e1fd79c6c0387c2da313604300f36f"
+source = "git+https://github.com/momota1029/kyogo?rev=b3a557c0c98b18cd134c924e6a7fd27ac3acce1d#b3a557c0c98b18cd134c924e6a7fd27ac3acce1d"
 dependencies = [
  "hex",
  "serde",
@@ -7779,7 +7779,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tojihimo"
 version = "0.1.0"
-source = "git+https://github.com/momota1029/tojihimo?rev=569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b#569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b"
+source = "git+https://github.com/momota1029/tojihimo?rev=b53d71b7486a627385079ef34dc06395d452aeb5#b53d71b7486a627385079ef34dc06395d452aeb5"
 dependencies = [
  "getrandom 0.3.4",
  "serde",

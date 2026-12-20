@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 fuzukue-v3 = { path = "../fuzukue-v3" }
-kyogo = { git = "https://github.com/momota1029/kyogo", rev = "8d96325565e1fd79c6c0387c2da313604300f36f" }
+kyogo = { git = "https://github.com/momota1029/kyogo", rev = "b3a557c0c98b18cd134c924e6a7fd27ac3acce1d" }
 base64 = "0.23.1"
 sha2 = "0.10"
 anyhow.workspace = true
