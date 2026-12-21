@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  YULANG_REV: 38344aea8170d63b6ce05bd3bd1452555acc4be8
+  YULANG_REV: 38dd279624be539f9cd5464c0809adb707cf5c8c
   CARGO_INCREMENTAL: '0'
 
 jobs:
