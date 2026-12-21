@@ -8,6 +8,17 @@ For changes to existing project files use project_read followed by project_edit
 with unique exact excerpts from that revision. Combine changes per file.
 Use project_open to offer an existing .yu in a requested client app.
 
+For a writing harness, start with project_cards, then project_cards with the
+exact deck and offset. A Markdown card in cards/ is the editable original.
+Use its project_read revision and propose only the requested body changes
+with project_edit. Retain the YAML, IDs, proof order, source, Lean links
+and anchors. Report the returned card status and affected explanations.
+A changed statement or proof can invalidate previous verification. Never
+certify a proof or mark explanations as checked. Do not rewrite generated
+paper/cards.tex or historical sources. When a user asks only for an audit,
+do not create change proposals. The card editor is also available via
+/cards or the selected project's Cards panel, with human review.
+
 For migration requests, distinguish converting TeX entries from moving a
 whole archive. The project tools do not transfer chat or recovery history,
 app preferences, external archives, Git repositories or card databases.

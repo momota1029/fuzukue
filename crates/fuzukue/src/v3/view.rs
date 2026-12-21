@@ -5,7 +5,7 @@ pub(crate) use development::Changes;
 mod projects;
 pub(super) mod scroll;
 mod templates;
-pub(crate) use projects::{Library, Migration, TaskReview};
+pub(crate) use projects::{Library, Migration, TaskReview, WritingCards};
 mod comments;
 mod github;
 mod insert;
@@ -150,6 +150,12 @@ impl Desk {
                 return;
             }
             let _ = desk.update(cx, |this, cx| {
+                if this.foreground && key.key == "s" && !mods.shift && this.writing_cards.is_some()
+                {
+                    this.preview_card(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if !this.foreground
                     || this.special()
                     || this.rename.is_some()
@@ -1680,6 +1686,7 @@ impl Desk {
         self.settings
             || self.library.is_some()
             || self.migration.is_some()
+            || self.writing_cards.is_some()
             || self.dev_changes.is_some()
             || self.task.is_some()
             || self.review.is_some()
@@ -1741,6 +1748,9 @@ impl Desk {
         Some(row.into_any_element())
     }
     fn toolbar(&self, cx: &Cx) -> AnyElement {
+        if let Some(cards) = &self.writing_cards {
+            return cards.bar(self.exporting, cx);
+        }
         if let Some(batch) = &self.migration {
             return bar()
                 .child(tr!("v3-tex-folder"))
@@ -1915,6 +1925,13 @@ impl Desk {
                             false,
                             cx,
                             |s, w, cx| s.list_migration(w, cx),
+                        ))
+                        .child(btn(
+                            "writing-cards",
+                            tr!("v3-writing-cards"),
+                            false,
+                            cx,
+                            |s, w, cx| s.open_cards(w, cx),
                         ))
                     })
                     .when(self.tab_app().is_empty(), |d| {
@@ -2636,6 +2653,8 @@ impl Render for Desk {
             panel.into_any_element()
         } else if let Some(dev) = &self.dev_changes {
             dev.render(cx)
+        } else if let Some(cards) = &self.writing_cards {
+            cards.render(self.exporting, cx)
         } else if let Some(batch) = &self.migration {
             batch.render(cx)
         } else if let Some(library) = &self.library {

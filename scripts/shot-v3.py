@@ -133,6 +133,54 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
+    if os.environ.get("V3_SHOT_TEX") == "cards":
+        sample = runpy.run_path(str(ROOT / "scripts/test-v3-cards.py"))
+        folder = sample["fixture"](directory / "papers/study")
+        source = folder / sample["LEMMA"]
+        click(733, 63)
+        time.sleep(0.5)
+        shot("cards-list")
+        click(430, 174)
+        time.sleep(0.45)
+        shot("card-edit")
+        click(445, 375)
+        key("Control_L", "a")
+        paste(sample["PAPER"].split("---\n", 2)[2].replace("各項", "すべての項"))
+        shot("card-dirty")
+        click(971, 115)
+        time.sleep(0.5)
+        shot("card-review")
+        assert source.read_text() == sample["PAPER"]
+        click(970, 115)
+        time.sleep(0.55)
+        shot("card-saved")
+        expected = sample["PAPER"].replace("各項", "すべての項").replace("verified", "drafted")
+        assert source.read_text() == expected, source.read_text()
+        assert len(list((folder / ".history").glob("*/" + sample["LEMMA"]))) == 1
+        click(267, 145)
+        time.sleep(0.5)
+        shot("cards-impact")
+        click(1004, 65)
+        time.sleep(0.7)
+        click(452, 828)
+        paste(f"/card {sample['DECK']}/{sample['PROSE']}\n最初に例を挙げる。\n=>\nまず具体例を考える。")
+        key("Control_L", "Return")
+        wait(lambda: any(turn.get("suggestions") for turn in api("sync", "snapshot", file=":dialogue")["chat"]),
+             "missing direct card proposal")
+        time.sleep(0.7)
+        shot("card-chat")
+        click(595, 328)
+        time.sleep(0.6)
+        shot("card-chat-review")
+        prose = folder / sample["PROSE"]
+        assert "最初に例を挙げる。" in prose.read_text()
+        click(983, 116)
+        wait(lambda: "まず具体例を考える。" in prose.read_text(), "apply reviewed explanation")
+        time.sleep(0.6)
+        shot("card-chat-saved")
+        assert source.read_text() == expected
+        print("v3 UI: reviewed and applied card edits in the editor and in chat")
+        return
     if os.environ.get("V3_SHOT_TEX") == "chat":
         root = directory / "papers/study"
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))

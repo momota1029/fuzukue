@@ -4,8 +4,60 @@ use super::Project;
 use anyhow::{ensure, Context, Result};
 use fuzukue_v3::{stamp, ProjectEdit};
 
+pub(super) fn normalize_lines(original: &str, s: &str) -> String {
+    if original.contains("\r\n") && !original.replace("\r\n", "").contains('\n') {
+        s.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        s.to_owned()
+    }
+}
+
 impl Project {
     pub fn prepare_edit(&self, edit: &ProjectEdit) -> Result<(String, Vec<usize>)> {
+        let (checked, text, lines) = self.review_edit(edit)?;
+        ensure!(
+            &checked == edit,
+            "カードの変更案を作り直してください。検証状態や参照先が変わりました"
+        );
+        Ok((text, lines))
+    }
+
+    /// Only the complete, displayed set of replacements is eligible for
+    /// publication. Surface an automatic status reset in the review itself.
+    pub(super) fn review_edit(
+        &self,
+        edit: &ProjectEdit,
+    ) -> Result<(ProjectEdit, String, Vec<usize>)> {
+        let (original, draft, lines) = self.patch(edit)?;
+        let Some(deck) = self.card_deck(&edit.path)? else {
+            ensure!(edit.card.is_none(), "カードの構成が変わりました");
+            return Ok((edit.clone(), draft, lines));
+        };
+        let (card, text) = self.review_card(deck, &edit.path, &original, &draft)?;
+        let mut checked = edit.clone();
+        checked.card = Some(card);
+        if draft == text {
+            return Ok((checked, text, lines));
+        }
+        // Add the status line as a separate hunk if possible. An excerpt
+        // spanning the header must be shown as one combined replacement.
+        if checked.replacements.len() < 64 {
+            checked
+                .replacements
+                .push(super::cards::excerpt(&draft, &text)?);
+            if let Ok((_, updated, lines)) = self.patch(&checked) {
+                if updated == text {
+                    return Ok((checked, text, lines));
+                }
+            }
+        }
+        checked.replacements = vec![super::cards::excerpt(&original, &text)?];
+        let (_, updated, lines) = self.patch(&checked)?;
+        ensure!(updated == text, "変更内容を検証できません");
+        Ok((checked, text, lines))
+    }
+
+    fn patch(&self, edit: &ProjectEdit) -> Result<(String, String, Vec<usize>)> {
         let ext = edit
             .path
             .rsplit_once('.')
@@ -29,14 +81,7 @@ impl Project {
             !text.contains('\0') && stamp(&text) == edit.revision,
             "ファイルが更新されました。読み直してください"
         );
-        let crlf = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
-        let normalize = |s: &str| {
-            if crlf {
-                s.replace("\r\n", "\n").replace('\n', "\r\n")
-            } else {
-                s.to_owned()
-            }
-        };
+        let normalize = |s: &str| normalize_lines(&text, s);
         let mut ranges = vec![];
         let mut lines = vec![];
         for change in &edit.replacements {
@@ -77,7 +122,7 @@ impl Project {
                 && result != text,
             "Invalid resulting file"
         );
-        Ok((result, lines))
+        Ok((text, result, lines))
     }
 }
 
@@ -98,6 +143,7 @@ mod tests {
         std::fs::write(project.root.join("paper.yu"), source)?;
         let mut edit = ProjectEdit {
             path: "paper.yu".into(),
+            card: None,
             revision: stamp(source),
             replacements: vec![Replacement {
                 before: "A".into(),

@@ -146,6 +146,7 @@ jobs:
           export FUZUKUE_YUMARK_APP="$PWD/target/release/yumark-app"
           python3 -B scripts/test-v3-workspace.py "$PWD/target/release/fuzukue-v3-server" --apps-from crates/fuzukue/src/v3
           python3 -B scripts/test-v3-project.py "$PWD/target/release/fuzukue-v3-server"
+          python3 -B scripts/test-v3-cards.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-tls.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-development.py "$PWD/target/release/fuzukue-v3-server"
           mkdir linux

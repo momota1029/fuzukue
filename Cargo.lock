@@ -646,6 +646,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "chrono",
+ "fuzukue-cards",
  "fuzukue-v3",
  "hayro-interpret",
  "kyogo",

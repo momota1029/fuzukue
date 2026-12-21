@@ -40,7 +40,7 @@ impl Server {
     fn folders(&self) -> folders::Folders {
         self.store.lock().unwrap().folders.clone()
     }
-    fn migration_project(&self, file: &str, project: &str) -> Result<fuzukue_v3_chat::Project> {
+    fn selected_project(&self, file: &str, project: &str) -> Result<fuzukue_v3_chat::Project> {
         let store = self.store.lock().unwrap();
         ensure!(
             !project.is_empty() && store.thread(file)?.project == project,
@@ -61,8 +61,18 @@ impl Server {
                 file,
                 workspace,
             } => self.development_diff(key, file, workspace),
+            Request::ProjectCards {
+                file,
+                project,
+                query,
+            } => {
+                let root = self.selected_project(&file, &project)?;
+                Ok(Reply::Cards {
+                    page: Box::new(root.cards(&query)?),
+                })
+            }
             Request::ListMigration { file, project } => {
-                let root = self.migration_project(&file, &project)?;
+                let root = self.selected_project(&file, &project)?;
                 Ok(Reply::MigrationFiles {
                     paths: root.migration_files()?,
                 })
@@ -72,7 +82,7 @@ impl Server {
                 project,
                 path,
             } => {
-                let root = self.migration_project(&file, &project)?;
+                let root = self.selected_project(&file, &project)?;
                 let (folder, source, map) = root.document_draft(&path)?;
                 Ok(Reply::MigrationDraft {
                     folder,
@@ -498,6 +508,16 @@ impl Server {
 fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--measure-tex-pdf")) {
         return fuzukue_v3_chat::serve_tex_pdf();
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--copy-cards")) {
+        let args = std::env::args_os().skip(2).collect::<Vec<_>>();
+        let [source, destination] = args.as_slice() else {
+            anyhow::bail!("Usage: fuzukue-v3-server --copy-cards SOURCE NEW_DIRECTORY")
+        };
+        let (decks, cards) =
+            fuzukue_v3_chat::Project::copy_cards(source.as_ref(), destination.as_ref())?;
+        println!("Verified {cards} cards in {decks} manuscripts. No Git metadata, history, generated outputs or external files copied.");
+        return Ok(());
     }
     let mut args = std::env::args().skip(1);
     if std::env::args().nth(1).as_deref() == Some("--check-codex") {

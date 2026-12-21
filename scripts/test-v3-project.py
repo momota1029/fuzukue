@@ -145,7 +145,19 @@ def invoke(argv, prompt):
             assert ("You are the project coordinator." in prompt) == (not worker)
             assert bool(access["proposal_tools"]) == (not worker)
         message = packet["input"]["message"]
-        assert not message.startswith("/tex"), "Direct commands do not need a model"
+        assert not message.startswith(("/tex", "/card")), "Direct commands do not need a model"
+        if message == "Check a writing card":
+            assert "project_cards" in tools
+            deck = call("project_cards")["decks"][0]
+            row = call("project_cards", deck=deck)["rows"][0]
+            assert row["id"] == "step" and row["proof_position"] == 4
+            page = call("project_read", path=row["path"])
+            assert "各項" in page["text"]
+            args = dict(path=row["path"], revision=page["revision"])
+            call("project_edit", True, **args, replacements=[dict(before="verified", after="lean")])
+            result = call("project_edit", **args, replacements=[dict(before="各項", after="すべての項")])
+            assert result["card"]["status"] == "drafted" and result["card"]["explanations"] == ["example"]
+            return {"reply": "補題の変更案を作成。", "tasks": []}
         if message == "TeX coordinated":
             stage = packet["stage"]
             if stage["phase"] == "plan":

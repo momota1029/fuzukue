@@ -1,6 +1,8 @@
 //! Shared library selection and review of actions from the standalone chat.
 use super::*;
 mod batch;
+mod cards;
+pub(crate) use cards::WritingCards;
 mod math;
 use anyhow::ensure;
 pub(crate) use batch::Migration;
@@ -297,6 +299,48 @@ fn migration_review(source: &str, map: &Value) -> String {
     preview
 }
 
+fn edit_review(workspace: &str, edit: &fuzukue_v3::ProjectEdit, lines: &[usize]) -> String {
+    use std::fmt::Write;
+    let mut preview = format!("{workspace}/{}\n{}\n", edit.path, edit.revision);
+    if let Some(card) = &edit.card {
+        let _ = writeln!(preview, "\n{}  ·  {}", card.id, tr!("v3-card-recovery"));
+        if let (Some(old), Some(new)) = (&card.old_status, &card.status) {
+            let _ = writeln!(preview, "{old} → {new}");
+        }
+        if card.fact_changed {
+            let _ = writeln!(
+                preview,
+                "{}",
+                tr!("v3-card-impact", count = card.explanations.len())
+            );
+            for (label, refs) in [
+                (tr!("v3-card-uses"), &card.used_by),
+                (tr!("v3-card-prose"), &card.explanations),
+            ] {
+                if !refs.is_empty() {
+                    let _ = writeln!(preview, "{label}  {}", refs.join(", "));
+                }
+            }
+        }
+        if !card.warnings.is_empty() {
+            let _ = writeln!(preview, "{}", card.warnings.join(" · "));
+        }
+    }
+    for (index, change) in edit.replacements.iter().enumerate() {
+        let line = lines.get(index).copied().unwrap_or_default();
+        let _ = writeln!(preview, "\n@@ {} @@", tr!("v3-edit-line", line = line));
+        for (mark, text) in [("-", &change.before), ("+", &change.after)] {
+            for line in text.split('\n') {
+                let _ = writeln!(
+                    preview,
+                    "{mark} {}",
+                    line.replace('\r', "␍").replace('\t', "⇥")
+                );
+            }
+        }
+    }
+    preview
+}
 pub(crate) struct TaskReview {
     title: String,
     body: Input,
@@ -724,7 +768,6 @@ impl Desk {
                 edit,
                 lines,
             } => {
-                use std::fmt::Write;
                 let Some((server, workspace)) = self.project_target(&project, cx) else {
                     self.status = tr!("v3-tab-expired").into();
                     cx.notify();
@@ -740,20 +783,7 @@ impl Desk {
                     };
                     Some(key)
                 };
-                let mut preview = format!("{workspace}/{}\n{}\n", edit.path, edit.revision);
-                for (index, change) in edit.replacements.iter().enumerate() {
-                    let line = lines.get(index).copied().unwrap_or_default();
-                    let _ = writeln!(preview, "\n@@ {} @@", tr!("v3-edit-line", line = line));
-                    for (mark, text) in [("-", &change.before), ("+", &change.after)] {
-                        for line in text.split('\n') {
-                            let _ = writeln!(
-                                preview,
-                                "{mark} {}",
-                                line.replace('\r', "␍").replace('\t', "⇥")
-                            );
-                        }
-                    }
-                }
+                let preview = edit_review(&workspace, &edit, &lines);
                 self.task = Some(TaskReview {
                     title: format!(
                         "{}  /  {workspace}/{}",

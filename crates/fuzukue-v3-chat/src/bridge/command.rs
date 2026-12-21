@@ -1,7 +1,8 @@
-//! A direct, review-only migration for a named entry. Use the same
+//! Direct, review-only commands for named TeX entries and cards. Use the same
 //! project host, revision, conversion, progress and queue as a model call.
 //! Only the current user message can invoke it, never history or a file.
 use super::{collect, progress, Bridge};
+mod cards;
 use crate::{Config, Event, Output};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -36,7 +37,7 @@ fn usage(bridge: &Bridge) -> String {
     format!("対象のプロジェクトは {shown}{rest} です。\n/tex {} :: papers/talk.tex のように、名前と相対パスを指定してください。元の TeX の隣に置く .yu と対応表の変更案を作ります。保存には確認が必要です。複数の原稿には［TeX 一括移行］を使えます。",names[0])
 }
 
-fn target<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
+fn workspace<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
     let names = bridge.project_names();
     let (name, path) = if let Some((label, path)) = arg.split_once(" :: ") {
         (label.trim(), path.trim())
@@ -50,8 +51,12 @@ fn target<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
         };
         (name, arg)
     };
-    if !names.contains(&name)
-        || !path.to_ascii_lowercase().ends_with(".tex")
+    names.contains(&name).then_some((name, path))
+}
+
+fn target<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
+    let (name, path) = workspace(bridge, arg)?;
+    if !path.to_ascii_lowercase().ends_with(".tex")
         || path.len() > 4096
         || !path.split('/').all(super::project_component)
     {
@@ -69,11 +74,43 @@ fn propose(bridge: &Bridge, name: &str, path: &str, queue: &Path) -> Result<Valu
     bridge.call(&json!({"name":"project_tex_document","arguments":{"workspace":name,"path":path,"revision":revision}}),Some(queue))
 }
 
+// A blocking host can outlive a cancelled request. Keep the temporary
+// directory and permit until it exits. Only import a queue on success.
+async fn request<T: Send + 'static>(
+    config: &Config,
+    tx: &mpsc::Sender<Event>,
+    task: impl FnOnce(&Bridge, &Path) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let folder = tempfile::Builder::new().prefix("fz3-project-").tempdir()?;
+    let queue = folder.path().join("suggestions.json");
+    let bridge = config.bridge.clone();
+    let work = queue.clone();
+    let permit = config.slots.clone().acquire_owned().await?;
+    let (_folder, report) = progress::observe(&queue, tx, async move {
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let result = task(&bridge, &work);
+            (folder, result)
+        })
+        .await
+        .context("Project request interrupted")
+    })
+    .await?;
+    let value = report?;
+    let proposals = collect(&queue)?;
+    anyhow::ensure!(proposals.len() <= 1, "Unexpected proposal count");
+    *config.actions.lock().unwrap() = proposals;
+    Ok(value)
+}
+
 pub(crate) async fn direct(
     config: &Config,
     message: &str,
     tx: &mpsc::Sender<Event>,
 ) -> Result<Option<Output>> {
+    if let Some(out) = cards::direct(config, message, tx).await? {
+        return Ok(Some(out));
+    }
     let Some(s) = message
         .trim()
         .strip_prefix("/tex")
@@ -92,25 +129,11 @@ pub(crate) async fn direct(
     };
     let name = name.to_owned();
     let path = path.to_owned();
-    let folder = tempfile::Builder::new().prefix("fz3-tex-").tempdir()?;
-    let queue = folder.path().join("suggestions.json");
-    let bridge = config.bridge.clone();
-    let work = queue.clone();
-    let permit = config.slots.clone().acquire_owned().await?;
-    // A blocking host can outlive a cancelled request. Keep its temporary
-    // directory and permit until it exits. No proposal is applied here.
-    let result = progress::observe(&queue, tx, async move {
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let result = propose(&bridge, &name, &path, &work);
-            (folder, result)
-        })
-        .await
-        .context("TeX migration interrupted")
+    let report = match request(config, tx, move |bridge, queue| {
+        propose(bridge, &name, &path, queue)
     })
-    .await?;
-    let (_folder, report) = result;
-    let report = match report {
+    .await
+    {
         Ok(report) => report,
         Err(e) => {
             // Host errors may name private files. Only expose actionable
@@ -127,9 +150,6 @@ pub(crate) async fn direct(
             ))));
         }
     };
-    let proposals = collect(&queue)?;
-    anyhow::ensure!(proposals.len() == 1, "Unexpected proposal count");
-    *config.actions.lock().unwrap() = proposals;
     let draft = &report["draft"];
     let path = draft["path"].as_str().context("Missing draft path")?;
     let count = |v: &Value| v.as_u64().unwrap_or(0);

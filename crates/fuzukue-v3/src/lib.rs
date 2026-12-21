@@ -1,4 +1,5 @@
 //! An endpoint can publish several named folders. State tokens are scoped to a document.
+pub mod cards;
 pub mod layout;
 pub mod math;
 pub mod memory;
@@ -209,6 +210,8 @@ pub struct ProjectEdit {
     pub path: String,
     pub revision: String,
     pub replacements: Vec<Replacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<cards::CardReview>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -248,6 +251,9 @@ pub enum WorkspaceOp {
     Read {
         path: String,
         offset: usize,
+    },
+    Cards {
+        query: cards::CardQuery,
     },
     CheckEdit {
         edit: ProjectEdit,
@@ -339,6 +345,11 @@ pub enum Request {
         file: String,
         base: String,
         destination: String,
+    },
+    ProjectCards {
+        file: String,
+        project: String,
+        query: cards::CardQuery,
     },
     ListMigration {
         file: String,
@@ -528,6 +539,9 @@ pub enum Request {
 pub enum Reply {
     DevelopmentDiff {
         text: String,
+    },
+    Cards {
+        page: Box<cards::CardPage>,
     },
     MigrationFiles {
         paths: Vec<String>,

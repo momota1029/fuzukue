@@ -35,6 +35,33 @@ fn plain(meta: &fs::Metadata) -> bool {
     !meta.is_symlink() && (meta.is_file() || meta.is_dir())
 }
 
+// A reviewed card keeps the harness's conventional recovery path. Never
+// accept a destination (or a history path) from a proposal or a card.
+fn card_backup(path: &Path, prior: &[u8]) -> Result<tempfile::TempDir> {
+    let root = path.ancestors().nth(3).context("カードの位置が不正です")?;
+    let history = root.join(".history");
+    match fs::create_dir(&history) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    let meta = history.symlink_metadata()?;
+    ensure!(
+        plain(&meta) && meta.is_dir() && history.canonicalize()? == history,
+        "履歴の保存先を確認してください"
+    );
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
+    let folder = tempfile::Builder::new()
+        .prefix(&format!("{time}-"))
+        .tempdir_in(&history)?;
+    let file = folder.path().join(path.strip_prefix(root)?);
+    fs::create_dir_all(file.parent().context("履歴を作成できません")?)?;
+    stage(&file, prior)?.persist_noclobber(file)?;
+    Ok(folder)
+}
+
 impl Folders {
     pub fn new(root: &Path, home: &Path) -> Self {
         Self {
@@ -370,7 +397,23 @@ impl Folders {
         {
             return Ok(Reply::Conflict);
         }
+        let backup = if edit.card.is_some() {
+            let prior = fs::read(&path)?;
+            if stamp(&prior) != edit.revision {
+                return Ok(Reply::Conflict);
+            }
+            let copy = card_backup(&path, &prior)?;
+            if self.resolve(&key, false)? != path || stamp(fs::read(&path)?) != edit.revision {
+                return Ok(Reply::Conflict);
+            }
+            Some(copy)
+        } else {
+            None
+        };
         temp.persist(&path)?;
+        if let Some(copy) = backup {
+            let _ = copy.keep();
+        }
         Ok(Reply::Saved {
             revision: stamp(&text),
         })

@@ -80,6 +80,74 @@ AI が読んだ資料・ワークスペースの内容は Codex に送られる�
 確認時と保存時で原稿の版またはアプリの状態が異なる場合も反映しない。
 同じ状態への複数の提案は一件ずつ確認する。一件目で状態が変わったら、続きは再度依頼する。
 
+### 執筆用カードを作業コピーで編集する
+
+preview.8 より後の開発版で、同じ版のクライアントとサーバーを使う。
+対象は [writing-harness のカード形式](https://github.com/yoshihito-nakajima/labo-skills/blob/97d29fea823e8167887687763f8d9441a49a305b/skills/writing-harness/references/cards.md)
+に沿う `cards/種類/ID.md`。原稿を生成した TeX や過去の原稿はそのまま残す。
+
+#### コピーを作る
+
+コマンドを実行する端末にある現在のファイルから複製する。Git に未反映のカードも含む。
+元のフォルダの外で、Git 管理外の既存の親フォルダに新規の保存先を指定する。
+登録済みのワークスペースは変更しない。Mac では展開したアプリにサーバーが含まれる。
+
+    "/Applications/Fuzukue v3.app/Contents/MacOS/fuzukue-v3-server" --copy-cards "$HOME/lab" "$HOME/cards-trial"
+
+ソースから試す場合はリポジトリのルートで次のように実行する。
+
+    cargo run --locked -p fuzukue-v3-server -- --copy-cards "$HOME/lab" "$HOME/cards-trial"
+
+`harness.toml` または `structure.yaml` と `cards/` がそろった原稿を、指定先の直下、
+`harness/`、`*/harness/`、`writing/*/harness/` から探す。別の配置では原稿の
+`harness` 自体を指定する。コピーの対象は上記の Markdown と、存在する
+`harness.toml`、`structure.yaml`、`story.md`、`vocab.toml`、`style.toml`、`preamble.tex`。
+各ファイルを複製して両側を再読込し、構成と SHA-256 が一致したときだけ
+`.fuzukue-card-copy.json` を作成する。既存の出力先には上書きしない。
+途中で止まったコピーは使用せず、原因を直して新しい場所へ作り直す。
+
+Git の履歴やサブモジュール、外部の資料庫、証明の検証環境、実行スクリプト、
+生成物、アプリの設定や対話履歴は対象外。外部への参照は文字列を保つ。
+検査で設定内のコマンドや TeX を実行することはない。
+
+#### 本文の変更と保存
+
+1. ［対話］の［プロジェクト］で作業コピーを選び、［カード］を開く。
+   複数の原稿があればディレクトリ名で選択する。読順の一覧で ID、題名、節、状態を検索できる。
+2. カードを開き、［カード情報］で YAML と出典を確認する。本文を編集して［変更を確認］を選ぶ。
+   この時点ではファイルは変わらない。説明カードでは本文全体を、定義や補題では
+   `## Statement`、`## Proof`、`## Shortcuts`、`## Notes` などを編集する。
+3. 検証状態と依存先への影響を含む差分を読み、［変更を反映］を選ぶ。
+   保存前のカードは同じ原稿の `.history/<版>/cards/種類/ID.md` に残る。
+   保存後に同じ版を読み直す。外部の変更を検出したら、入力を控えてから再読込する。
+   選んだ場所に直接保存するため、元のリポジトリを保持する場合は必ず作業コピーを選ぶ。
+
+ID・種別・依存関係・Lean の宣言・出典・読順と説明の確認記録は保持する。
+主張と証明を空白で正規化した値が変わると、証明があれば `drafted`、なければ
+`stated` に戻す。メモだけの修正では状態を変えない。`STALE` は説明が参照した
+主張や証明の変更、`FORWARD` は後の項目への依存、`EXTERNAL` は検証していない
+外部参照を表す。`proof: later` と `proof_of` を対にして証明の位置で依存順を調べる。
+数学的な検証や自動的な承認は行わない。変更後の TeX・PDF の再生成は別工程である。
+
+#### 対話で変更案を作る
+
+［対話で相談］はファイルの相対パスを入力欄に入れる。内容を追記し、送信する。
+Codex が `project_cards` と `project_read` で対象を確認し、`project_edit` で本文の変更を提案する。
+元データを外部モデルに渡したくないときは、作業コピーをデモで開いて画面で編集できる。
+
+独立した［対話］では、デモでも `/cards` で原稿を列挙し、`/cards lab :: writing/notes/harness`
+で読順とパスを確認できる。`/card` と相対パスだけでカードの状態を確認する。
+次の 4 行を一度に送ると、本文で一意に一致する文字列の変更案を作る。
+
+    /card writing/notes/harness/cards/prop/step.md
+    各項の絶対値は 1 以下である。
+    =>
+    すべての項の絶対値は 1 以下である。
+
+コマンド自体は外部モデルを呼び出さない。投稿文・変更案は対話に残る。
+［変更案を見る］で差分を確認し、［変更を反映］で保存する。一致しない場合や
+二か所以上に現れる場合は前後の文を含める。確認前の保存や全件の一括承認は行わない。
+
 ### フォルダ内の TeX をまとめて下書きにする
 
 1. ［対話］で［プロジェクト］からサーバー上のフォルダを選び、［TeX 一括移行］を開く。
@@ -359,6 +427,7 @@ kyogo yumark-diff papers/example.tex intro-draft/main.yu intro-draft/main.yu.map
 | 操作 | 対象 |
 | --- | --- |
 | `project_roots` | この依頼から参照できるワークスペース名。現在のサーバーなら `lab`、同時に起動した別のサーバーなら `WSL:lab` など |
+| `project_cards` | 執筆用カードの原稿一覧、読順、依存関係、検証状態と注意点。1 ページ 50 枚 |
 | `project_list` / `project_read` | 登録先の Markdown、TeX、Lean、Yumark とその対応表、BibTeX、所定の TOML とカード。例として `harness/cards/*.md` |
 | `reference_list` / `reference_read` | 選択したキーの配下。上記に加えて `ref.toml`、Markdown、テキスト、文字を抽出できる PDF |
 | `app_list` / `app_call` | 投稿元の端末が通知したタブと、各タブが明示登録した操作の提案 |

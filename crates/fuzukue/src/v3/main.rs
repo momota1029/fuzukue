@@ -344,6 +344,7 @@ struct Desk {
     dev_changes: Option<view::Changes>,
     library: Option<view::Library>,
     migration: Option<view::Migration>,
+    writing_cards: Option<view::WritingCards>,
     references: HashMap<String, Vec<String>>,
     drafts: HashMap<String, String>,
     last_list: Instant,
@@ -560,6 +561,7 @@ impl Desk {
             dev_changes: None,
             library: None,
             migration: None,
+            writing_cards: None,
             references: HashMap::new(),
             drafts: Default::default(),
             last_app_check: Instant::now() - Duration::from_secs(2),
@@ -645,6 +647,7 @@ impl Desk {
             return false;
         }
         if self.busy()
+            || self.card_dirty(cx)
             || self.dirty(cx)
             || !self.conflicts.is_empty()
             || self.app_dirty(cx).is_some()
@@ -698,6 +701,7 @@ impl Desk {
         }
         if self.busy()
             || self.submission.is_some()
+            || self.card_dirty(cx)
             || self.dirty(cx)
             || self.vm.is_none()
             || self.app_event.is_some()
@@ -717,6 +721,7 @@ impl Desk {
             self.more_panels = false;
             self.library = None;
             self.migration = None;
+            self.writing_cards = None;
             self.dev_changes = None;
             self.task = None;
             self.review = None;
@@ -810,6 +815,7 @@ impl Desk {
         }
         self.library = None;
         self.migration = None;
+        self.writing_cards = None;
         self.dev_changes = None;
         self.task = None;
         self.review = None;
@@ -983,7 +989,7 @@ impl Desk {
     }
 
     fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.archive.is_some() {
+        if self.writing_cards.is_some() || self.archive.is_some() {
             return;
         }
         if !is_dialogue(&self.file) && self.previous.is_none() && !self.known.source.is_empty() {
@@ -1030,6 +1036,7 @@ impl Desk {
             self.chatting = true;
             self.library = None;
             self.migration = None;
+            self.writing_cards = None;
             self.dev_changes = None;
             self.task = None;
             self.review = None;

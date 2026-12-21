@@ -20,6 +20,7 @@ mod markdown;
 mod translation;
 pub mod latex_book;
 pub mod course;
+pub mod writing;
 pub mod reading_sync;
 pub use markdown::{card_sections, section_range};
 mod style_lint;

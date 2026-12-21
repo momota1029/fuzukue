@@ -77,7 +77,12 @@ pub(super) fn record(
             publish(ChatUpdate::TexRead);
         } else if tool == "project_edit" {
             publish(ChatUpdate::EditReady {
-                changes: args["replacements"].as_array().map_or(0, Vec::len) as u32,
+                changes: output
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r["changes"].as_u64())
+                    .map(|n| n as u32)
+                    .unwrap_or_else(|| args["replacements"].as_array().map_or(0, Vec::len) as u32),
             });
         }
     }
