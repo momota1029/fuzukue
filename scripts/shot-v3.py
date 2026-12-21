@@ -138,6 +138,8 @@ def exercise_project(api, directory):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
         (root / "talk.tex").write_text(sample["SLIDES"])
         (root / "body.tex").write_text(sample["BODY"])
+        (root / "output").mkdir(exist_ok=True)
+        (root / "output/talk.pdf").write_bytes(sample["make_reference"](api, "talk.tex"))
 
         def latest():
             turns = api("sync", "snapshot", file=":dialogue")["chat"]
@@ -155,10 +157,12 @@ def exercise_project(api, directory):
             shot(stage)
             (directory / ("hold-" + stage)).unlink()
         wait(lambda: bool(latest().get("suggestions")), "TeX migration proposal")
+        assert latest()["progress"][-1]["reference"] == "applied"
+        assert latest()["suggestions"][0]["map"]["reference_pdf"]["path"] == "output/talk.pdf"
         assert not (root / "talk.yu").exists()
         time.sleep(.7)
         shot("chat-migration")
-        click(595, 275)
+        click(595, 295)
         time.sleep(1.8)
         shot("chat-migration-review")
         click(983, 116)
@@ -175,7 +179,7 @@ def exercise_project(api, directory):
         wait(lambda: any(p.get("kind") == "edit" for p in latest().get("suggestions", [])), "edit offer")
         time.sleep(.7)
         shot("chat-edit")
-        click(595, 500)
+        click(595, 522)
         time.sleep(.6)
         shot("chat-edit-review")
         assert "原稿の説明" in target.read_text()

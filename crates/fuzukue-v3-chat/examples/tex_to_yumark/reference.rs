@@ -1,5 +1,5 @@
 //! Explicit local reference mode. Only a verified canvas report goes to
-//! the matcher; the PDF reader has no role in ordinary project conversion.
+//! the Python matcher. Normal migrations use the host's built-in reader.
 use anyhow::{ensure, Context, Result};
 use fuzukue_v3::{layout::Host, math, Files};
 use serde_json::{json, Value};

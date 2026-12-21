@@ -10,9 +10,12 @@
 | アプリ別の対話と添付 | `V3_SHOT_APP_TABS=1` |
 | 複数の接続先と編集 | `V3_SHOT_SERVERS=1` |
 | 研究フォルダ、資料庫と変更案の承認 | `V3_SHOT_PROJECT=1` |
+| スキルの変更案を端末に保存 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=apply` |
+| 作業コピーのアプリの再読み込みとスキル編集 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=local` |
+| スキルの Draft PR と本体の Issue 作成画面（模擬 GitHub） | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=pr` または `issue` |
 | TeX の節と数式の対応表 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=math` |
 | フォルダ内の TeX をまとめて移行 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch` |
-| 対話で分割原稿の移行を依頼し、進捗・保存・差分の反映を確認 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=chat` |
+| 対話で分割原稿の移行を依頼し、`output/` の PDF 照合、進捗・保存・差分の反映を確認 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=chat` |
 | Beamer の分割原稿を移行し、対話で編集 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=edit` |
 
 ほかの検査と必要なツールは[回帰検査の一覧](experiments/fuzukue-v3.md#linux-のデモと回帰検査)にあります。

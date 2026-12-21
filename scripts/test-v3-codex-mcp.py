@@ -192,6 +192,18 @@ g(y)&=\frac{1}{1+y}
     (root / "body.tex").write_text(body)
     thread = ":dialogue"
     scope = dict(file=thread, desktop={"key": key, "peers": []})
+    # Use an independently rendered PDF, available only via the desktop
+    # project. The real Codex MCP process must inherit the canvas and fonts.
+    sample = runpy.run_path(str(Path(__file__).with_name("test-v3-project.py")))
+    study = root.parent / "docs/study"
+    study.mkdir()
+    (study / "root.tex").write_text(original)
+    (study / "body.tex").write_text(body)
+    call("bind_project", "thread", file=thread, previous="", project=sample["PROJECT"])
+    pdf = sample["make_reference"](call, "root.tex")
+    call("bind_project", "thread", file=thread, previous=sample["PROJECT"], project="")
+    (root / "output").mkdir()
+    (root / "output/root.pdf").write_bytes(pdf)
     call("ask", "accepted", id="tex-cli", message=message, **scope)
     deadline = time.monotonic() + 13
     try:
@@ -203,6 +215,7 @@ g(y)&=\frac{1}{1+y}
             assert time.monotonic() < deadline, turn
             time.sleep(.05)
         ready = turn["progress"][-1]
+        assert ready["reference"] == "applied" and ready["reference_pages"] == 1, ready
         assert ready["files"] == 2 and ready["formulas"] >= 3 and ready["literal"] == 0, ready
         assert not turn["reply"] and not turn.get("suggestions")
         assert not (root / "root.yu").exists()
@@ -211,6 +224,8 @@ g(y)&=\frac{1}{1+y}
     turn = v3["until_complete"](call, "tex-cli", thread)["chat"][-1]
     (offer,) = turn["suggestions"]
     assert not offer["folder"] and offer["map"]["draft"]["path"] == "root.yu"
+    assert offer["map"]["reference_pdf"]["path"] == "output/root.pdf"
+    assert "guides=" in offer["source"]
     entry = root / "root.yu"
     assert not entry.exists() and offer["kind"] == "migration"
     assert r"\tex_literal(" not in offer["source"] and "標本の説明" in offer["source"]

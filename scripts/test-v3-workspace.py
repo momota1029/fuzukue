@@ -209,6 +209,9 @@ def read_snapshot(binary, snapshot, expected, allow_legacy_notes=False, inbox=Fa
                 proc.kill()
 
 
+SKILL_REQUEST = "このアプリのスキルに、記号を初出で定義することを追記して。"
+
+
 def fake_codex(binary, argv, prompt, apps_from=None, allow_legacy_notes=False):
     """Invoked by the server as a temporary executable instead of a real CLI."""
     assert argv[0] == "exec" and argv[-1] == "-"
@@ -230,7 +233,7 @@ def fake_codex(binary, argv, prompt, apps_from=None, allow_legacy_notes=False):
         return {"reply": "read", "tasks": []}
     expected = {"app.yu": APP}
     target = "app.yu"
-    if packet["input"]["message"] == "edit paper":
+    if packet["input"]["message"] in ("edit paper", SKILL_REQUEST):
         kind = packet["input"]["app"]
         if kind == KIND:
             skill, notes = SKILL, NOTES
@@ -267,6 +270,8 @@ def fake_codex(binary, argv, prompt, apps_from=None, allow_legacy_notes=False):
         return {"report": f"checked {stage['index']}"}
     assert stage["phase"] == "synthesize"
     assert stage["reports"] == ["checked 0", "checked 1"]
+    if packet["input"]["message"] == SKILL_REQUEST:
+        target = next(name for name in paths if name != "skills/v3-manuscript/SKILL.md")
     return {
         "reply": "review",
         "edits": [{"path": target, "text": docs[target] + "proposal\n"}],
@@ -411,6 +416,23 @@ def check_apps(call, until_complete, directory, legacy=False):
             call("proposal", "proposal", file=file, id=kind, app_id=kind)["source"]
             == PAPER + "proposal\n"
         )
+        if not legacy:
+            request = "skill-" + kind
+            controls, _ = guides(kind)
+            profile = "writing" if kind == "studio" else kind
+            fresh = call("sync", "snapshot", file=file, app_id=kind)
+            call("ask", "accepted", file=file, id=request, skills=controls, app=app,
+                 scope={**scope, "known": fresh["known"]}, message=SKILL_REQUEST)
+            state = until_complete(call, request, file, kind)
+            change = state["chat"][-1]
+            assert change["phase"] == "proposed" and change["skill_edit"] == profile, change
+            assert not change["document_edit"] and not change.get("journal")
+            assert change["skill_bases"] == {k: stamp(v) for k, v in controls.items()}
+            assert state["known"]["source"] == stamp(PAPER)
+            assert state["known"]["app"] == fresh["known"]["app"]
+            revised = call("proposal", "skill_proposal", file=file, id=request, app_id=kind)
+            assert revised["source"] == controls[profile] + "proposal\n"
+            print(f"{kind}: natural-language skill edit preserved the app, notes and manuscript")
         print(
             f"{kind} ({len(skill)} skill characters, {len(notes)} input fields): "
             "plan, both workers and synthesis read the full skill, notes and selected materials"
