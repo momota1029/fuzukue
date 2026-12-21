@@ -6,6 +6,7 @@ struct Row {
     selected: bool,
     draft: Option<(String, Value)>,
     folder: String,
+    destination: String,
     error: Option<String>,
     saved: bool,
 }
@@ -73,12 +74,12 @@ impl Migration {
             let note = if let Some(e) = &row.error {
                 e.clone()
             } else if row.saved {
-                format!("{}  ·  {}/main.yu", tr!("v3-tex-pair-saved"), row.folder)
+                format!("{}  ·  {}", tr!("v3-tex-pair-saved"), row.destination)
             } else {
                 row.draft
                     .as_ref()
                     .map_or_else(String::new, |(source, map)| {
-                        format!("{}  ·  {}", conversion_counts(source, map), row.folder)
+                        format!("{}  ·  {}", conversion_counts(source, map), row.destination)
                     })
             };
             items.push((
@@ -167,7 +168,7 @@ impl Migration {
                                             };
                                             let prompt = tr!(
                                                 "v3-tex-edit-prompt",
-                                                path = row.folder.clone(),
+                                                path = row.destination.clone(),
                                                 original = row.path.clone()
                                             )
                                             .to_string();
@@ -334,6 +335,7 @@ impl Desk {
                                         selected: false,
                                         draft: None,
                                         folder: String::new(),
+                                        destination: String::new(),
                                         error: None,
                                         saved: false,
                                     })
@@ -428,6 +430,10 @@ impl Desk {
                             source,
                             map,
                         }) if !save => {
+                            row.destination = map["draft"]["path"]
+                                .as_str()
+                                .unwrap_or("main.yu")
+                                .to_owned();
                             row.folder = folder;
                             row.draft = Some((source, map));
                         }

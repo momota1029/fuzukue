@@ -205,12 +205,13 @@ g(y)&=\frac{1}{1+y}
         ready = turn["progress"][-1]
         assert ready["files"] == 2 and ready["formulas"] >= 3 and ready["literal"] == 0, ready
         assert not turn["reply"] and not turn.get("suggestions")
-        assert not list(root.glob("yumark-*"))
+        assert not (root / "root.yu").exists()
     finally:
         api.migration.set()
     turn = v3["until_complete"](call, "tex-cli", thread)["chat"][-1]
     (offer,) = turn["suggestions"]
-    entry = root / offer["folder"] / "main.yu"
+    assert not offer["folder"] and offer["map"]["draft"]["path"] == "root.yu"
+    entry = root / "root.yu"
     assert not entry.exists() and offer["kind"] == "migration"
     assert r"\tex_literal(" not in offer["source"] and "標本の説明" in offer["source"]
     call("save_migration", "saved", file=thread, workspace="lab", key=key,

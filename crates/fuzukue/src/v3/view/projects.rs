@@ -180,21 +180,31 @@ fn migration_review(source: &str, map: &Value) -> String {
         .iter()
         .filter(|i| i["review"].as_array().is_some_and(|v| !v.is_empty()))
         .count();
+    let path = map["draft"]["path"].as_str().unwrap_or("main.yu");
     let mut preview = format!(
         "{}  →  {}\n{}\n",
         map["project"]["entry"]
             .as_str()
             .or_else(|| map["origin"]["path"].as_str())
             .unwrap_or("TeX"),
-        map["draft"]["path"].as_str().unwrap_or("main.yu"),
+        path,
         tr!("v3-tex-pending", count = items.len(), flagged = flagged),
     );
     let _ = writeln!(preview, "{}", conversion_counts(source, map));
     if let Some(files) = map["project"]["inputs"].as_object() {
+        let snapshot = map["origin"]["path"].as_str().unwrap_or("");
+        let mut sidecars = vec![snapshot.to_owned()];
+        if map["project"]["bibliography"] == true {
+            sidecars.push(if snapshot.ends_with(".yu.tex.snapshot") {
+                format!("{path}.bib")
+            } else {
+                "refs.bib".to_owned()
+            });
+        }
         let _ = writeln!(
             preview,
             "{}\n{}",
-            tr!("v3-tex-inputs"),
+            tr!("v3-tex-inputs", files = sidecars.join(", ")),
             files.keys().cloned().collect::<Vec<_>>().join("\n")
         );
     }
@@ -270,7 +280,7 @@ fn migration_review(source: &str, map: &Value) -> String {
     }
     let _ = write!(
         preview,
-        "\n\nmain.yu\n\n{source}\n\nmain.yu.map.json\n\n{}",
+        "\n\n{path}\n\n{source}\n\n{path}.map.json\n\n{}",
         serde_json::to_string_pretty(map).expect("JSON value")
     );
     preview
@@ -774,8 +784,9 @@ impl Desk {
                 let preview = migration_review(&source, &map);
                 self.task = Some(TaskReview {
                     title: format!(
-                        "{}  /  {workspace}/{folder}  ·  main.yu + main.yu.map.json",
-                        self.servers.name(server)
+                        "{}  /  {workspace}/{}",
+                        self.servers.name(server),
+                        map["draft"]["path"].as_str().unwrap_or("main.yu")
                     ),
                     body: input(w, cx, &preview),
                     request: Request::SaveMigration {

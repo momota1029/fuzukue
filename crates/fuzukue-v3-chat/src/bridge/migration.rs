@@ -19,6 +19,41 @@ pub struct TexExport<'a> {
     pub day: Option<chrono::NaiveDate>,
 }
 
+/// Only the TeX entry determines a sibling's name. A submitted map never
+/// authorizes a different save path. Bibliographies are local to the draft.
+struct Outputs {
+    draft: String,
+    snapshot: String,
+    bibliography: String,
+}
+
+impl Outputs {
+    fn new(entry: &str, folder: &str) -> Result<Self> {
+        if folder.is_empty() {
+            ensure!(
+                entry.to_ascii_lowercase().ends_with(".tex"),
+                "Select a TeX source"
+            );
+            let draft = format!("{}.yu", &entry[..entry.len() - 4]);
+            Ok(Self {
+                snapshot: format!("{draft}.tex.snapshot"),
+                bibliography: format!("{}.bib", fuzukue_v3::leaf(&draft)),
+                draft,
+            })
+        } else {
+            ensure!(
+                folder != "." && folder != ".." && !folder.contains(['/', '\\']),
+                "Expected a directory name"
+            );
+            Ok(Self {
+                draft: format!("{folder}/main.yu"),
+                snapshot: format!("{folder}/source.tex.snapshot"),
+                bibliography: "refs.bib".into(),
+            })
+        }
+    }
+}
+
 impl Project {
     fn tex(&self, path: &str) -> Result<String> {
         ensure!(
@@ -64,29 +99,26 @@ impl Project {
     }
 
     pub fn document_draft(&self, path: &str) -> Result<(String, String, Value)> {
-        ensure!(
-            path.to_ascii_lowercase().ends_with(".tex"),
-            "Select a TeX source"
-        );
-        // Avoid collisions between nested main.tex files and between case variants.
-        let leaf = fuzukue_v3::leaf(path);
-        let stem: String = leaf[..leaf.len() - 4]
-            .chars()
-            .take(40)
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let folder = format!("yumark-{stem}-{}", &stamp(path)[..12]);
-        ensure!(
-            !self.resolve("")?.join(&folder).try_exists()?,
-            "{folder} は既に存在します"
-        );
-        self.document_draft_for(path, folder)
+        // An empty folder selects a sibling of the entry. Non-empty folder
+        // names retain the older, self-contained export and section layout.
+        let draft = self.document_draft_for(path, String::new())?;
+        let names = Outputs::new(path, "")?;
+        let parent = self.resolve(path.rsplit_once('/').map_or("", |p| p.0))?;
+        let mut files = vec![names.draft.clone(), format!("{}.map.json", names.draft)];
+        if let Some(info) = draft.2.get("project") {
+            files.push(names.snapshot);
+            if info["bibliography"] == true {
+                files.push(names.bibliography);
+            }
+        }
+        for file in files {
+            match parent.join(fuzukue_v3::leaf(&file)).symlink_metadata() {
+                Ok(_) => anyhow::bail!("{file} は既にあります。上書きせずに移行を止めました"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(draft)
     }
 
     /// Convert in memory. The caller chooses and exclusively creates the
@@ -146,10 +178,7 @@ impl Project {
             day,
             allow_missing,
         } = options;
-        ensure!(
-            !folder.is_empty() && folder != "." && folder != ".." && !folder.contains(['/', '\\']),
-            "Expected a directory name"
-        );
+        let outputs = Outputs::new(path, &folder)?;
         let mut book = if allow_missing {
             book::Book::read_with_options(self, path, true)?
         } else {
@@ -159,15 +188,14 @@ impl Project {
             book.load_media(self, path)?;
         }
         let mut manifest = book.manifest(path);
-        let snapshot = format!("{folder}/source.tex.snapshot");
         let attempt = |flatten| {
             let doc = book.document(flatten)?;
             let changed = manifest["missing_bibliographies"].is_array()
                 || manifest["missing_inputs"].is_array()
                 || manifest["inputs"].as_object().unwrap().len() > 1
                 || doc.text != book.tex;
-            let origin = if changed { &snapshot } else { path };
-            let response = self.draft(&doc.text, origin, None, &folder)?;
+            let origin = if changed { &outputs.snapshot } else { path };
+            let response = self.draft(&doc.text, origin, None, &outputs.draft)?;
             Ok::<_, anyhow::Error>((doc, changed, response))
         };
         let (mut doc, mut changed, mut response) = attempt(false)?;
@@ -192,7 +220,10 @@ impl Project {
             doc.guide(coordinates)?;
         }
         doc.day = day;
-        doc.finish(&mut response, !book.bib.is_empty())?;
+        doc.finish(
+            &mut response,
+            (!book.bib.is_empty()).then_some(outputs.bibliography.as_str()),
+        )?;
         if changed {
             manifest["notes"] = json!(doc.notes);
             manifest["pending"] = json!(doc.pending);
@@ -232,13 +263,19 @@ impl Project {
         );
         let text = self.tex(path)?;
         ensure!(stamp(&text) == revision, "TeX changed, list sections again");
-        let mut reply = self.draft(&text, path, Some(section), folder)?;
-        normalize::Document::default().finish(&mut reply, false)?;
+        let mut reply = self.draft(&text, path, Some(section), &format!("{folder}/main.yu"))?;
+        normalize::Document::default().finish(&mut reply, None)?;
         Ok(reply)
     }
 
-    fn draft(&self, text: &str, path: &str, section: Option<usize>, folder: &str) -> Result<Value> {
-        let mut reply = convert(text, path, section, Some(format!("{folder}/main.yu")))?;
+    fn draft(
+        &self,
+        text: &str,
+        path: &str,
+        section: Option<usize>,
+        destination: &str,
+    ) -> Result<Value> {
+        let mut reply = convert(text, path, section, Some(destination.into()))?;
         let draft = reply["source"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -250,7 +287,7 @@ impl Project {
                 && section.is_none_or(|start| map["origin"]["section_start"] == start),
             "Source revision mismatch"
         );
-        check_draft(folder, draft, map)?;
+        check_draft(destination, draft, map)?;
         collation::link(&self.root, path, text, &mut reply["map"])?;
         Ok(reply)
     }
@@ -280,6 +317,9 @@ impl Project {
         let path = map["origin"]["path"]
             .as_str()
             .context("Missing source path")?;
+        let entry = map["project"]["entry"].as_str().unwrap_or(path);
+        let outputs = Outputs::new(entry, folder)?;
+        check_draft(&outputs.draft, source, map)?;
         let mut files = fuzukue_v3::Files::new();
         let tex = if let Some(info) = map.get("project") {
             let entry = info["entry"].as_str().context("Missing TeX entry")?;
@@ -298,12 +338,12 @@ impl Project {
             manifest["pending"] = json!(doc.pending);
             manifest["tokens"] = json!(doc.markers);
             ensure!(
-                *info == manifest && path == format!("{folder}/source.tex.snapshot"),
+                *info == manifest && path == outputs.snapshot,
                 "原稿または文献が更新されました。変換をやり直してください"
             );
-            files.insert("source.tex.snapshot".into(), doc.text.clone());
+            files.insert(fuzukue_v3::leaf(&outputs.snapshot).into(), doc.text.clone());
             if !book.bib.is_empty() {
-                files.insert("refs.bib".into(), book.bib);
+                files.insert(outputs.bibliography, book.bib);
             }
             assets = book.media.files;
             doc.text
@@ -314,7 +354,6 @@ impl Project {
             map["origin"]["revision"] == stamp(&tex),
             "TeX が更新されました。下書きを作り直してください"
         );
-        check_draft(folder, source, map)?;
         let mut host = Host::launch("FUZUKUE_YUMARK_CANVAS", &["--check-map"])?.for_batch();
         let verified = host.request(json!({"tex":tex, "yu":source, "map":map}))?;
         ensure!(
@@ -326,13 +365,13 @@ impl Project {
     }
 }
 
-fn check_draft(folder: &str, source: &str, map: &Value) -> Result<()> {
+fn check_draft(destination: &str, source: &str, map: &Value) -> Result<()> {
     ensure!(
         map["format"] == "yumark-tex-map"
             && map["version"] == 1
             && map["hash"] == "sha256"
             && map["offsets"] == "utf8-bytes"
-            && map["draft"]["path"] == format!("{folder}/main.yu")
+            && map["draft"]["path"] == destination
             && map["draft"]["revision"] == stamp(source)
             && map["draft"]["source"] == source
             && map["draft"]["review"] == "pending"
@@ -1026,7 +1065,8 @@ c &=& d
             assert!(source.contains(needle), "{needle}\n{source}");
         }
         assert!(!source.contains(r"\tex_literal(") && !source.contains('\u{e000}'));
-        assert!(files["refs.bib"].contains("Worked example"));
+        assert!(files["a.yu.bib"].contains("Worked example"));
+        assert!(source.contains(r#"my tex_books = "a.yu.bib""#));
         let pdf =
             fuzukue_v3::layout::Composer::default().export("main.yu", &source, &files, "pdf")?;
         assert!(pdf.starts_with(b"%PDF-"));

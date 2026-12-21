@@ -91,20 +91,20 @@ def exercise_tex_batch(root):
     click(1005, 195)
     time.sleep(0.75)
     shot("tex-review")
-    assert not list(root.glob("yumark-*"))
+    assert not list(root.rglob("main.yu.map.json"))
     click(256, 114)  # back to the list
     time.sleep(0.8)
     click(977, 839)  # save both
-    wait(lambda: len(list(root.glob("yumark-*/main.yu.map.json"))) == 2, "two migration pairs")
+    wait(lambda: len(list(root.rglob("main.yu.map.json"))) == 2, "two migration pairs")
     shot("tex-saved")
     seen = set()
-    for path in root.glob("yumark-*/main.yu.map.json"):
+    for path in root.rglob("main.yu.map.json"):
         mapping = json.loads(path.read_bytes())
         source = mapping["origin"]["path"]
         seen.add(source)
         assert (root / source).read_bytes() == originals[source].encode()
         assert mapping["draft"]["review"] == "pending"
-        assert mapping["draft"]["path"] == f"{path.parent.name}/main.yu"
+        assert mapping["draft"]["path"] == source[:-4] + ".yu"
         draft = path.with_name("main.yu").read_text()
         assert mapping["draft"]["source"] == draft
         assert ("Another lemma" if source.startswith("sub/") else "A lemma") in draft
@@ -155,22 +155,22 @@ def exercise_project(api, directory):
             shot(stage)
             (directory / ("hold-" + stage)).unlink()
         wait(lambda: bool(latest().get("suggestions")), "TeX migration proposal")
-        assert not list(root.glob("yumark-*"))
+        assert not (root / "talk.yu").exists()
         time.sleep(.7)
         shot("chat-migration")
         click(595, 275)
         time.sleep(.7)
         shot("chat-migration-review")
         click(983, 116)
-        wait(lambda: len(list(root.glob("yumark-*/main.yu"))) == 1, "chat saved migration")
-        target = next(root.glob("yumark-*/main.yu"))
-        assert target.with_name("main.yu.map.json").is_file()
+        target = root / "talk.yu"
+        wait(target.is_file, "chat saved migration")
+        assert (root / "talk.yu.map.json").is_file()
         assert "原稿の説明" in target.read_text()
         time.sleep(.7)
         shot("chat-migration-saved")
         click(1026, 107)
         click(452, 828)
-        paste("main.yu の「原稿の説明」を「重み付き積の説明」にして")
+        paste("talk.yu の「原稿の説明」を「重み付き積の説明」にして")
         key("Control_L", "Return")
         wait(lambda: any(p.get("kind") == "edit" for p in latest().get("suggestions", [])), "edit offer")
         time.sleep(.7)
@@ -207,8 +207,8 @@ def exercise_project(api, directory):
         click(256, 114)
         time.sleep(0.8)
         click(977, 839)
-        wait(lambda: len(list(root.glob("yumark-*/main.yu"))) == 1, "save slide deck")
-        target = next(root.glob("yumark-*/main.yu"))
+        target = root / "talk.yu"
+        wait(target.is_file, "save slide deck")
         time.sleep(0.5)
         shot("slides-saved")
         click(996, 195)

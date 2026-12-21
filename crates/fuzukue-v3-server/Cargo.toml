@@ -12,6 +12,7 @@ fuzukue-v3-chat = {path = "../fuzukue-v3-chat"}
 tokio.workspace = true
 serde.workspace = true
 tempfile = "3"
+same-file = "1"
 base64 = "0.23.1"
 rand = "0.8"
 

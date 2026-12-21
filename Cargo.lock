@@ -588,6 +588,7 @@ dependencies = [
  "fuzukue-v3-chat",
  "rand",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

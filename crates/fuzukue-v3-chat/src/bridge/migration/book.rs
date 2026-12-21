@@ -187,7 +187,7 @@ impl Book {
         )?;
         for key in &self.duplicate_keys {
             doc.notes.insert(format!(
-                "重複した文献キー {key} は先の定義を採用し、残りを refs.bib のコメントに保存"
+                "重複した文献キー {key} は先の定義を採用し、残りを移行先の文献ファイルのコメントに保存"
             ));
         }
         for path in &self.missing {

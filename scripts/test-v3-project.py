@@ -149,10 +149,9 @@ def invoke(argv, prompt):
             assert result["draft"]["inputs"] == 2
             checkpoint("tex_ready")
             return {"tasks": [], "reply": "スライドの移行案を用意したよ。内容を確認して保存してね。"}
-        if "main.yu" in packet["input"]["message"]:
-            folder = next(f["path"] for f in call("project_list", path="")["items"]
-                          if f["path"].startswith("yumark-"))
-            path = folder + "/main.yu"
+        if "talk.yu" in packet["input"]["message"]:
+            path = next(f["path"] for f in call("project_list", path="")["items"]
+                        if f["path"] == "talk.yu")
             revision = call("project_read", path=path)["revision"]
             edit = dict(path=path, revision=revision,
                         replacements=[dict(before="原稿の説明", after="重み付き積の説明")])
@@ -533,29 +532,83 @@ def check_folder(api, root, text):
     assert not any(p.startswith(("linked/", ".private/", "reference/", "build/")) for p in paths)
     for bad in ("bad.TEX", "../main.tex", "linked/main.tex", "reference/main.tex"):
         api("preview_migration", "error", **query, path=bad)
-    folders = set()
+    destinations = set()
     for name in ("main.tex", "sub/main.tex"):
         draft = api("preview_migration", "migration_draft", path=name, **query)
         source, mapping, folder = draft["source"], draft["map"], draft["folder"]
         assert "Excluded" in source and "A lemma" in source
         assert mapping["origin"]["path"] == name and mapping["draft"]["review"] == "pending"
-        assert mapping["draft"]["path"] == f"{folder}/main.yu"
-        out = root / folder
-        assert folder not in folders and not out.exists()
-        folders.add(folder)
+        assert not folder and mapping["draft"]["path"] == name[:-4] + ".yu"
+        out = root / mapping["draft"]["path"]
+        sidecar = out.with_suffix(".yu.map.json")
+        assert out not in destinations and not out.exists()
+        destinations.add(out)
         save = dict(file=THREAD, workspace=PROJECT, folder=folder, source=source, map=mapping)
         (root / name).write_bytes((text + "changed").encode())
         api("save_migration", "error", **save)
         assert not out.exists()
         (root / name).write_bytes(text.encode())
+        for redirected in ("elsewhere.yu", "../elsewhere.yu", "sub/elsewhere.yu"):
+            wrong = {**mapping, "draft": {**mapping["draft"], "path": redirected}}
+            api("save_migration", "error", **{**save, "map": wrong})
+        for conflict in (out, sidecar):
+            conflict.write_text("keep me")
+            api("preview_migration", "error", **query, path=name)
+            api("save_migration", "error", **save)
+            assert conflict.read_text() == "keep me"
+            conflict.unlink()
+            assert not out.exists() and not sidecar.exists()
         api("save_migration", "saved", **save)
         api("save_migration", "error", **save)
         api("preview_migration", "error", **query, path=name)
-        assert (out / "main.yu").read_bytes() == source.encode()
-        assert json.loads((out / "main.yu.map.json").read_bytes()) == mapping
+        assert out.read_bytes() == source.encode()
+        assert json.loads(sidecar.read_bytes()) == mapping
         assert (root / name).read_bytes() == text.encode()
-    assert not list(root.glob(".fuzukue-*"))
-    print("TeX folder listing, isolation, whole documents and independent pair saves passed")
+    assert not list(root.glob("yumark-*")) and not list(root.rglob(".tmp*"))
+    print("TeX folder listing, isolation, siblings, no overwrite and independent pair saves passed")
+
+
+def check_bibliography(api, root):
+    name = "sub/講義.v2.TEX"
+    tex = r"""\documentclass{jsarticle}
+\begin{document}
+\input{intro}
+\cite{test}
+\bibliography{refs}
+\end{document}"""
+    original = root / name
+    original.write_text(tex)
+    (original.parent / "intro.tex").write_text("Study.")
+    bib = original.parent / "refs.bib"
+    text = "@article{test,author={A Test},title={Worked example},year={2008}}"
+    bib.write_text(text)
+    query = dict(file=THREAD, project=PROJECT, path=name)
+    draft = api("preview_migration", "migration_draft", **query)
+    dest = "sub/講義.v2.yu"
+    assert draft["map"]["draft"]["path"] == dest
+    assert draft["map"]["origin"]["path"] == dest + ".tex.snapshot"
+    assert 'my tex_books = "講義.v2.yu.bib"' in draft["source"]
+    outputs = [root / (dest + end) for end in ("", ".map.json", ".tex.snapshot", ".bib")]
+    cmd = dict(file=THREAD, workspace=PROJECT, folder="", source=draft["source"], map=draft["map"])
+    for sidecar in outputs[2:]:
+        sidecar.write_text("existing")
+        api("preview_migration", "error", **query)
+        api("save_migration", "error", **cmd)
+        assert sidecar.read_text() == "existing"
+        sidecar.unlink()
+        assert not any(p.exists() for p in outputs)
+    bib.write_text(text.replace("2008", "2020"))
+    api("save_migration", "error", **cmd)
+    assert not any(p.exists() for p in outputs)
+    bib.write_text(text)
+    api("save_migration", "saved", **cmd)
+    assert all(p.is_file() for p in outputs)
+    assert "Worked example" in outputs[-1].read_text()
+    assert bib.read_text() == text and original.read_text() == tex
+    file = PROJECT + "/" + dest
+    known = api("sync", "snapshot", file=file)["known"]
+    v3["export"](api, file, known, "pdf")
+    print("Nested multi-dot TeX, included file, sibling bibliography and PDF passed")
 
 
 def check_slides(api, root):
@@ -579,7 +632,7 @@ def check_slides(api, root):
                 break
             assert time.monotonic() < deadline, (stage, current)
             time.sleep(.05)
-        assert not list(root.glob("yumark-*/main.yu"))
+        assert not (root / "talk.yu").exists()
         gate.unlink()
     turn = v3["until_complete"](api, "slides", THREAD)["chat"][-1]
     assert turn["phase"] == "done", turn
@@ -593,14 +646,15 @@ def check_slides(api, root):
     assert all(command in source for command in (r"\slide", r"\tex_size(12)[", r"\pause()")), source
     assert r"\tex_literal(" not in source and "\ue000" not in source, source
     cmd = dict(file=THREAD, workspace=PROJECT, folder=offer["folder"], source=source, map=mapping)
-    target = root/offer["folder"]/"main.yu"
+    assert not offer["folder"] and mapping["draft"]["path"] == "talk.yu"
+    target = root / "talk.yu"
     (root/"body.tex").write_text(BODY+"changed")
     api("save_migration","error", **cmd)
     assert not target.exists()
     (root/"body.tex").write_text(BODY)
     api("save_migration","saved", **cmd)
-    assert (target.parent/"source.tex.snapshot").is_file()
-    api("ask", "accepted", id="edit",message="main.yu を編集", **query)
+    assert (root / "talk.yu.tex.snapshot").is_file()
+    api("ask", "accepted", id="edit",message="talk.yu を編集", **query)
     turn = v3["until_complete"](api, "edit", THREAD)["chat"][-1]
     assert turn["phase"] == "done", turn
     (offer,) = turn["suggestions"]
@@ -616,9 +670,12 @@ def check_slides(api, root):
     api("apply_project_edit","saved",**edit)
     api("apply_project_edit","error",**edit)
     assert target.read_text() == source.replace("原稿の説明","重み付き積の説明")
-    assert json.loads(target.with_name("main.yu.map.json").read_bytes()) == mapping
+    assert json.loads(target.with_name("talk.yu.map.json").read_bytes()) == mapping
     assert (root/"body.tex").read_text() == BODY
-    print("Beamer, nested inputs, edit review and revision checks passed")
+    file = PROJECT + "/talk.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    v3["export"](api, file, known, "pdf")
+    print("Beamer, nested inputs, edit review, revision checks and PDF passed")
 
 
 def test_tex(server):
@@ -683,6 +740,7 @@ def test_tex(server):
             assert not list(path.parent.glob(".fuzukue-*"))
             check_slides(api, path.parent)
             check_folder(api, path.parent, text)
+            check_bibliography(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
 

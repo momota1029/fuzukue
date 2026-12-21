@@ -191,6 +191,7 @@ pub enum Suggestion {
     },
     Migration {
         project: String,
+        /// Empty for an entry-adjacent draft, otherwise a new directory.
         folder: String,
         source: String,
         map: Value,
@@ -358,6 +359,7 @@ pub enum Request {
         file: String,
         key: Option<String>,
         workspace: String,
+        /// Empty saves the verified draft next to its TeX entry.
         folder: String,
         source: String,
         map: Value,

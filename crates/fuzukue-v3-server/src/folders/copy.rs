@@ -1,5 +1,5 @@
-//! Never expose a partial export. The connection owns a private staging
-//! directory beside the destination and publishes it in one no-replace move.
+//! Folder copies publish a new directory. For TeX siblings, prepare and
+//! verify the entire group before publishing the draft last, without replacement.
 use super::*;
 use fuzukue_v3::{Upload, UPLOAD_LIMIT};
 use std::io::Write;
@@ -26,7 +26,8 @@ impl Folders {
         );
         Ok(target)
     }
-    /// Publish both reviewed files in the same no-replace directory rename.
+    /// New whole-document proposals use the TeX directory. A nonempty
+    /// folder still denotes an explicit section or an older proposal.
     pub(crate) fn save_migration(
         &self,
         workspace: &str,
@@ -34,6 +35,16 @@ impl Folders {
         source: &str,
         map: &serde_json::Value,
     ) -> Result<Reply> {
+        let data = serde_json::to_vec_pretty(map)?;
+        ensure!(
+            !source.trim().is_empty()
+                && source.len() <= 1024 * 1024
+                && data.len() <= 4 * 1024 * 1024,
+            "下書きまたは対応表のサイズが範囲外です"
+        );
+        if folder.is_empty() {
+            return self.save_siblings(workspace, source, map, &data);
+        }
         ensure!(
             legal(folder)
                 && fuzukue_v3_chat::project_component(folder)
@@ -42,13 +53,6 @@ impl Folders {
         );
         let key = format!("{workspace}/{folder}");
         let target = self.copy_target(&key)?;
-        let data = serde_json::to_vec_pretty(map)?;
-        ensure!(
-            !source.trim().is_empty()
-                && source.len() <= 1024 * 1024
-                && data.len() <= 4 * 1024 * 1024,
-            "下書きまたは対応表のサイズが範囲外です"
-        );
         let stage = tempfile::Builder::new()
             .prefix(".fuzukue-")
             .tempdir_in(target.parent().context("保存先が不正です")?)?;
@@ -63,6 +67,70 @@ impl Folders {
         ensure!(self.copy_target(&key)? == target, "保存先が変わりました");
         publish(stage.path(), &target)?;
         let _ = stage.keep();
+        Ok(Reply::Saved {
+            revision: stamp(source),
+        })
+    }
+
+    fn save_siblings(
+        &self,
+        workspace: &str,
+        source: &str,
+        map: &serde_json::Value,
+        data: &[u8],
+    ) -> Result<Reply> {
+        // The verifier derives and checks draft.path from the original .tex
+        // entry and re-reads every input before we use any name on disk.
+        let project = self.project(workspace)?;
+        let extra = project.verify_migration("", source, map)?;
+        let path = map["draft"]["path"]
+            .as_str()
+            .context("移行先がありません")?;
+        let key = format!("{workspace}/{path}");
+        let (dir, name) = key.rsplit_once('/').context("移行先が不正です")?;
+        let mut outputs = Vec::new();
+        let mut prepare = |leaf: &str, bytes: &[u8]| -> Result<()> {
+            ensure!(legal(leaf), "移行先のファイル名を確認してください ({leaf})");
+            let key = format!("{dir}/{leaf}");
+            let target = self
+                .copy_target(&key)
+                .with_context(|| format!("移行先を作成できません ({leaf})"))?;
+            let file = stage(&target, bytes)?;
+            let handle = same_file::Handle::from_file(file.as_file().try_clone()?)?;
+            outputs.push((key, target, file, handle, stamp(bytes)));
+            Ok(())
+        };
+        for (leaf, text) in &extra {
+            prepare(leaf, text.as_bytes())?;
+        }
+        prepare(&format!("{name}.map.json"), data)?;
+        prepare(name, source.as_bytes())?;
+        ensure!(
+            self.project(workspace)?.root == project.root,
+            "保存先が変わりました"
+        );
+        let mut published = Vec::new();
+        let result = (|| -> Result<()> {
+            for (key, target, file, handle, revision) in outputs {
+                ensure!(self.copy_target(&key)? == target, "保存先が変わりました");
+                file.persist_noclobber(&target)?;
+                published.push((key, target, handle, revision));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            // A concurrent writer may have replaced or edited an earlier
+            // sidecar. Only remove the unchanged file that we published.
+            for (key, target, handle, revision) in published.into_iter().rev() {
+                if self.resolve(&key, false).is_ok_and(|p| p == target)
+                    && same_file::Handle::from_path(&target).is_ok_and(|h| h == handle)
+                    && fs::read(&target).is_ok_and(|bytes| stamp(bytes) == revision)
+                {
+                    fs::remove_file(target)?;
+                }
+            }
+            return Err(error);
+        }
         Ok(Reply::Saved {
             revision: stamp(source),
         })

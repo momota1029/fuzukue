@@ -224,9 +224,10 @@ pub fn conversation<T: 'static>(
                     fuzukue_v3::Suggestion::Edit { project, edit, .. } => {
                         format!("{project}/{}", edit.path)
                     }
-                    fuzukue_v3::Suggestion::Migration {
-                        project, folder, ..
-                    } => format!("{project}/{folder}/  ·  main.yu + main.yu.map.json"),
+                    fuzukue_v3::Suggestion::Migration { project, map, .. } => {
+                        let path = map["draft"]["path"].as_str().unwrap_or("main.yu");
+                        format!("{project}/{path}  ·  {}.map.json", fuzukue_v3::leaf(path))
+                    }
                     fuzukue_v3::Suggestion::Manuscript { project, name, .. } => {
                         format!("{project}/{name}")
                     }

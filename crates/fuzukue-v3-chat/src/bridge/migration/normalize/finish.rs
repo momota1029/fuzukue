@@ -10,7 +10,7 @@ pub(super) struct Change {
 impl Document {
     /// Apply generated syntax and rebase *all* nested Yumark spans. Keep
     /// half-open UTF-8 ranges usable by the independent --check-map reader.
-    pub fn finish(&mut self, reply: &mut Value, bib: bool) -> Result<()> {
+    pub fn finish(&mut self, reply: &mut Value, bib: Option<&str>) -> Result<()> {
         let old = reply["source"].as_str().context("Missing draft")?;
         let mut changes = Vec::new();
         let numbers = self.numbering.resolve(
@@ -186,13 +186,13 @@ impl Document {
                 insert: helper,
             });
         }
-        if bib {
+        if let Some(name) = bib {
             if let Some(at) = old.find("my tex_books = [\n") {
                 let end = at + old[at..].find("\n]\n").context("Invalid bibliography")? + 3;
                 changes.push(Change {
                     start: at,
                     end,
-                    insert: "my tex_books = \"refs.bib\"\n".into(),
+                    insert: format!("my tex_books = {}\n", serde_json::to_string(name)?),
                 });
             }
         }
@@ -515,7 +515,7 @@ impl Document {
                     reasons.retain(|v| v != "literal TeX");
                 }
             }
-            if bib {
+            if bib.is_some() {
                 if let Some(reasons) = block["review"].as_array_mut() {
                     reasons.retain(|v| v != "bibliography placeholder");
                 }
