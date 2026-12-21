@@ -6,11 +6,11 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.6) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, five apps, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.7) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, five apps, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
-Upgrade manually from preview.4 or earlier. Starting with preview.5, installed desktops check GitHub Releases on startup and apply verified updates on exit. **Settings → Memory** also lets you disable updates or opt into successful main builds with the GitHub CLI. Each machine updates separately.
+Upgrade once by hand from preview.6 or earlier on Windows, or preview.4 or earlier on macOS and WSL. After that, installed desktops check GitHub Releases on startup and apply verified updates on exit. **Settings → Memory** also lets you disable updates or opt into successful main builds with the GitHub CLI. Each machine updates separately.
 
-With preview.6 on both ends, you can [register remote workspaces](docs/experiments/fuzukue-v3.md#接続先のワークスペースを管理する) when the server enables mutual TLS and `--manage-workspaces`.
+With preview.6 or later on both ends, you can [register remote workspaces](docs/experiments/fuzukue-v3.md#接続先のワークスペースを管理する) when the server enables mutual TLS and `--manage-workspaces`.
 
 Use the offline demo to edit a sample or export a PDF. To use Codex, sign in to the Codex CLI on the server. Charges may apply. Codex can read registered desktop workspaces and selected materials during a conversation.
 

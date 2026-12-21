@@ -9,7 +9,7 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.6](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.6) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.7](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.7) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究・開発の5アプリを含む。
 [チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
@@ -32,7 +32,13 @@ Windows と WSL ではインストーラーが管理するファイルに変更�
 
 ### 自動更新
 
-preview.4 以前からは一度だけ下のコマンドで更新する。標準の場所に導入した preview.5 以降では、［設定］→［記憶］に実行中の版と更新状態が表示される。端末ごとに設定できる。
+Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度だけ下のコマンドで更新する。
+Windows の preview.5、preview.6、および同時期の開発版では、更新処理と起動元が互いの終了を待ち、30 秒後に更新を取り消すことがある。
+同じ更新が繰り返し表示され、`%LOCALAPPDATA%\Fuzukue-v3\desk\client\desktop-update.log` に
+`Fuzukue is still running.` と記録された場合は、画面を閉じて起動元の終了を待ち、[Windows 用の手順](#windows-から導入する)で更新する。
+修正は preview.7 の更新処理に含まれる。遠隔の接続先を登録し直す必要はない。
+
+標準の場所に導入した preview.5 以降では、［設定］→［記憶］に実行中の版と更新状態が表示される。端末ごとに設定できる。
 
 - 既定は公開版。起動時に GitHub Releases で新しい `v3.0.0-preview.N` を探し、対応する配布物のサイズと SHA-256 を照合する。GitHub へのログインは不要。
 - ［開発版に切替（gh）］には GitHub CLI とログインが必要。`main` の配布用 Actions が全環境で成功し、実行番号とコミットに対応する照合表を取得できた場合だけ適用する。［公開版に戻す］で最新の公開プレビューを選べる。開発版のほうが新しい場合も切り替わる。
@@ -46,7 +52,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.6/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.7/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -64,7 +70,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.6/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.7/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -740,21 +746,23 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットは同ファイルの `YULANG_REV` に固定している。ビルドには公開権限を渡さない。
-公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.6`。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.7`。
 `main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の3ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
 `preview-*` の成果物に入る。Mac はアーカイブを展開した後にも署名を確認する。
 Windows は展開後に一時ディレクトリでインストールと更新を試し、標準ショートカットの
 起動先とアイコン、`Start.exe` とビルドしたクライアントの SHA-256 の一致、旧クライアントが
-残っていないことを検査する。一時プロファイルでは起動時の選択を画面を開かずに読み取る。
+残っていないことを検査する。Windows の `windows_update` テストでは起動元と画面の終了を再現し、
+更新用の PowerShell が検査用の配布物を処理して一時ファイルを片付けることと、設定で更新を取り消せることを確かめる。
+一時プロファイルでは起動時の選択を画面を開かずに読み取る。
 
 配布担当者はビルドの対象コミット、実行結果、各成果物のダイジェストを確認する。
 3 ファイルを空のディレクトリ `input` に置き、Linux で次を実行する。例のタグは対象の版に合わせる。
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.6
+python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.7
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 
