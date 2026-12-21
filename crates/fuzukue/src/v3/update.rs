@@ -8,7 +8,11 @@ fn build_id() -> Option<u64> {
     option_env!("FUZUKUE_BUILD_ID")?.parse().ok()
 }
 use anyhow::ensure;
-use std::{env, fs, path::Path, process::Command};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Stdio},
+};
 use tempfile::TempDir;
 
 const VERSION: &str = match option_env!("FUZUKUE_RELEASE_TAG") {
@@ -206,7 +210,6 @@ impl Ready {
         let dir = self.dir.path();
         #[cfg(unix)]
         {
-            use std::process::Stdio;
             let mut cmd = Command::new("/bin/bash");
             let installer = include_str!("../../../../scripts/release/install-v3.sh.in");
             let body = format!("{}\n{}", include_str!("update/wait.sh"), installer)
