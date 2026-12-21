@@ -9,8 +9,8 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.4](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.4) は、
-見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。
+[Windows・WSL・Mac 用 v3.0.0-preview.5](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.5) は、
+見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究・開発の5アプリを含む。
 [チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
 ［対話］の［プロジェクト］からフォルダを選ぶと、[TeX 一括移行](project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)で複数の原稿を下書きにできる。
@@ -22,7 +22,7 @@ Windows 版には Authenticode 署名がない。Mac 版はアドホック署名
 ### 以前の v3 から更新する
 
 原稿を保存し、起動中の v3 を終了してから下のコマンドを実行する。各端末の v3 の原稿と会話は引き継がれる。
-Mac は先に `~/Applications/Fuzukue v3.app` を別の場所に移しておく。インストーラーは既存の異なるアプリを上書きしない。
+Mac は `~/Applications/Fuzukue v3.app` の署名と識別情報を確認してから入れ替える。既存のアプリを確認できない場合は中止する。
 Windows と WSL ではインストーラーが管理するファイルに変更がなければ、そのまま更新できる。
 
 以前の原稿でモジュール名のエラーが出た場合は、原稿の先頭にある `use` を見直す。
@@ -30,13 +30,23 @@ Windows と WSL ではインストーラーが管理するファイルに変更�
 旧 `std::mark::amsmath::*` で英語の論文と数式を一緒に使う場合は `std::mark::ams::*`、
 数式だけの場合は `std::mark::ams::math::*` を使う。英語の論文では用紙や改ページも変わり得る。
 
+### 自動更新
+
+preview.4 以前からは一度だけ下のコマンドで更新する。標準の場所に導入した preview.5 以降では、［設定］→［記憶］に実行中の版と更新状態が表示される。端末ごとに設定できる。
+
+- 既定は公開版。起動時に GitHub Releases で新しい `v3.0.0-preview.N` を探し、対応する配布物のサイズと SHA-256 を照合する。GitHub へのログインは不要。
+- ［開発版に切替（gh）］には GitHub CLI とログインが必要。`main` の配布用 Actions が全環境で成功し、実行番号とコミットに対応する照合表を取得できた場合だけ適用する。［公開版に戻す］で最新の公開プレビューを選べる。開発版のほうが新しい場合も切り替わる。
+- ［自動更新をオフ］で取得済みの更新を取り消す。次回から更新を確認しない。開発用のローカルビルドや ZIP 展開先での起動は手動更新のみ。
+- 取得済みなら画面を閉じた後に適用し、次回の起動から使う。未保存の変更や同梱サーバーの実行中の作業があれば、完了後にもう一度閉じる。ダウンロード中に閉じた場合は次回起動時に再確認する。終了後の適用結果はクライアントプロファイルの `desktop-update.log` に残る。
+- 更新するのはその端末のアプリと同梱物。Windows 版には同梱の WSL サーバーも含む。別端末のサーバーや WSL に別途導入したアプリはそれぞれの環境で更新する。独立サーバーが同じ導入先を使用しているときは、自動更新をオフにし、作業終了後にサーバーを止めて更新する。
+
 ### Mac と WSL から導入する
 
 macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で、ターミナルから実行する。
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.4/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.5/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -54,7 +64,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.4/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.5/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -341,6 +351,27 @@ fuzukue-v3-server --demo --listen 127.0.0.1:39741 \
 `..` はたどれない。同じ `--home` を使う限り、過去に登録した公開名は別の場所に付け替えられない。
 `研究/論文/main.yu` と `教材/論文/main.yu` は、会話やノートも別々になる。
 従来の `--root` 直下の原稿は以前の履歴を引き継ぐ。
+
+### 一台のサーバーに複数端末から接続する
+
+［接続先］から他の端末のサーバーを起動する機能はない。通常起動のサーバーは端末内限定で、親の画面を閉じると停止する。遠隔から使う場合は、原稿のある端末で独立サーバーを先に起動しておく。同じ `--home` に二つのサーバーを立てることはできない。サーバーを一つにすると、複数のクライアントを同時に開ける。
+
+例として Windows 導入版で HNO3 の原稿を ZnO と共有する。下記の相互 TLS の手順で機器ごとの証明書を用意する。`192.0.2.10` は HNO3 の到達可能なアドレスに置き換える。ここでは新しい共有用フォルダと履歴を使う。
+
+```powershell
+# HNO3 で起動しておく。C:\papers は既存の共有用フォルダ
+Set-Location "$env:LOCALAPPDATA\Programs\Fuzukue-v3"
+.\data\scripts\fuzukue-v3.ps1 Server -Yulang .\data -Fonts .\data\fonts -Root C:\papers -Home C:\data\v3-server -Listen 192.0.2.10:39741 -Tls C:\keys\server
+```
+
+HNO3 と ZnO の両方で［接続先］に `192.0.2.10:39741` を登録する。HNO3 は `C:\keys\client`、ZnO は `C:\keys\client-2` を指定する。HNO3 の画面を閉じても Server を起動したプロセスは残す。再起動後は Server を再度起動する必要がある。
+
+既存の Windows の原稿と会話をそのまま使う場合は、通常起動の画面を先に終了する。上の `-Root` を `"$env:LOCALAPPDATA\Fuzukue-v3\desk\documents"`、`-Home` を `"$env:LOCALAPPDATA\Fuzukue-v3\desk\server"` にそろえる。独立サーバーでは手元用の登録フォルダは自動で公開されない。HNO3 では同じ履歴を開く通常起動を避け、別の PowerShell で次のように画面だけを起動する。
+
+```powershell
+Set-Location "$env:LOCALAPPDATA\Programs\Fuzukue-v3"
+.\data\scripts\fuzukue-v3.ps1 Client -Yulang .\data -Fonts .\data\fonts -Connect 192.0.2.10:39741 -Profile "$env:LOCALAPPDATA\Fuzukue-v3\desk\client" -Tls C:\keys\client
+```
 
 別のサーバーも選択肢に加えるには、クライアントの `--connect` に `--name 手元` などの表示名を付け、
 `--server WSL=127.0.0.1:39742` などを追加する。追加先がループバック外なら
@@ -683,6 +714,8 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットは同ファイルの `YULANG_REV` に固定している。ビルドには公開権限を渡さない。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.5`。
+`main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の3ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
 `preview-*` の成果物に入る。Mac はアーカイブを展開した後にも署名を確認する。
@@ -695,7 +728,7 @@ Windows は展開後に一時ディレクトリでインストールと更新を
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.4
+python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.5
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 

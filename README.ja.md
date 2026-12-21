@@ -6,7 +6,9 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.4)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリ、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.5)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究・開発の5アプリ、ローカルサーバー、書体を同梱しています。
+
+preview.5 へは一度手動で更新します。次回からは起動時に公開版を確認し、終了後に適用します。［設定］→［記憶］で[自動更新の停止や開発版への切り替え](docs/experiments/fuzukue-v3.md#自動更新)ができます。
 
 デモではオフラインで原稿を編集し、PDF を書き出せます。Codex を使う場合はサーバー側の Codex CLI にログインします。契約に応じて利用料がかかります。対話中に AI が登録済みの作業領域や選んだ資料を参照できます。
 
