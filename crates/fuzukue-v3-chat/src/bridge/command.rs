@@ -1,0 +1,190 @@
+//! A direct, review-only migration for a named entry. Use the same
+//! project host, revision, conversion, progress and queue as a model call.
+//! Only the current user message can invoke it, never history or a file.
+use super::{collect, progress, Bridge};
+use crate::{Config, Event, Output};
+use anyhow::{Context, Result};
+use serde_json::{json, Value};
+use std::path::Path;
+use tokio::sync::mpsc;
+
+fn response(reply: String) -> Output {
+    Output {
+        reply,
+        edits: Default::default(),
+        suggestions: vec![],
+        note: String::new(),
+    }
+}
+
+fn usage(bridge: &Bridge) -> String {
+    let names = bridge.project_names();
+    if names.is_empty() {
+        return "［対話］の［プロジェクト］で原稿のフォルダを選んでから、/tex papers/talk.tex のように入力してください。".into();
+    }
+    let shown = names
+        .iter()
+        .take(12)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("、");
+    let rest = if names.len() > 12 {
+        format!(" ほか{}件", names.len() - 12)
+    } else {
+        String::new()
+    };
+    format!("対象のプロジェクトは {shown}{rest} です。\n/tex {} :: papers/talk.tex のように、名前と相対パスを指定してください。元の TeX の隣に置く .yu と対応表の変更案を作ります。保存には確認が必要です。複数の原稿には［TeX 一括移行］を使えます。",names[0])
+}
+
+fn target<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
+    let names = bridge.project_names();
+    let (name, path) = if let Some((label, path)) = arg.split_once(" :: ") {
+        (label.trim(), path.trim())
+    } else {
+        let name = if let Some(project) = &bridge.project {
+            project.label.as_str()
+        } else if let [one] = names.as_slice() {
+            *one
+        } else {
+            return None;
+        };
+        (name, arg)
+    };
+    if !names.contains(&name)
+        || !path.to_ascii_lowercase().ends_with(".tex")
+        || path.len() > 4096
+        || !path.split('/').all(super::project_component)
+    {
+        return None;
+    }
+    Some((name, path))
+}
+
+fn propose(bridge: &Bridge, name: &str, path: &str, queue: &Path) -> Result<Value> {
+    let read = bridge.call(
+        &json!({"name":"project_read","arguments":{"workspace":name,"path":path}}),
+        Some(queue),
+    )?;
+    let revision = read["revision"].as_str().context("Missing revision")?;
+    bridge.call(&json!({"name":"project_tex_document","arguments":{"workspace":name,"path":path,"revision":revision}}),Some(queue))
+}
+
+pub(crate) async fn direct(
+    config: &Config,
+    message: &str,
+    tx: &mpsc::Sender<Event>,
+) -> Result<Option<Output>> {
+    let Some(s) = message
+        .trim()
+        .strip_prefix("/tex")
+        .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+    else {
+        return Ok(None);
+    };
+    let arg = s.trim();
+    let Some((name, path)) = target(&config.bridge, arg) else {
+        let prefix = if arg.is_empty() {
+            ""
+        } else {
+            "プロジェクト名と .tex の相対パスを確認してください。\n"
+        };
+        return Ok(Some(response(format!("{prefix}{}", usage(&config.bridge)))));
+    };
+    let name = name.to_owned();
+    let path = path.to_owned();
+    let folder = tempfile::Builder::new().prefix("fz3-tex-").tempdir()?;
+    let queue = folder.path().join("suggestions.json");
+    let bridge = config.bridge.clone();
+    let work = queue.clone();
+    let permit = config.slots.clone().acquire_owned().await?;
+    // A blocking host can outlive a cancelled request. Keep its temporary
+    // directory and permit until it exits. No proposal is applied here.
+    let result = progress::observe(&queue, tx, async move {
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let result = propose(&bridge, &name, &path, &work);
+            (folder, result)
+        })
+        .await
+        .context("TeX migration interrupted")
+    })
+    .await?;
+    let (_folder, report) = result;
+    let report = match report {
+        Ok(report) => report,
+        Err(e) => {
+            // Host errors may name private files. Only expose actionable
+            // categories. The same entry can be examined in the batch panel.
+            let text = e.to_string();
+            let reason=match text.as_str(){
+                "Proposal limit reached"=>"対話で扱える変更案の上限を超えました。［TeX 一括移行］でこの原稿を選んでください。",
+                "TeX changed, read again"=>"読み込み中に TeX が変わりました。もう一度同じ依頼を送ってください。",
+                "Workspace path unavailable or unsupported"|"Workspace unavailable"=>"指定したプロジェクトで原稿を読めません。登録先と相対パス、接続を確認してください。",
+                _=>"変換案を作れませんでした。［プロジェクト］の［TeX 一括移行］で同じ原稿を選び、分割ファイルや変換の診断を確認してください。",
+            };
+            return Ok(Some(response(format!(
+                "{reason}\nファイルは保存していません。"
+            ))));
+        }
+    };
+    let proposals = collect(&queue)?;
+    anyhow::ensure!(proposals.len() == 1, "Unexpected proposal count");
+    *config.actions.lock().unwrap() = proposals;
+    let draft = &report["draft"];
+    let path = draft["path"].as_str().context("Missing draft path")?;
+    let count = |v: &Value| v.as_u64().unwrap_or(0);
+    let files = count(&draft["inputs"]);
+    let flagged = count(&draft["flagged"]);
+    let pending = count(&draft["pending_blocks"]);
+    let formulas = count(&draft["math"]["formulas"]);
+    let literal = count(&draft["math"]["literal"]);
+    let info = match draft["reference_pdf"]["status"].as_str() {
+        Some("applied") => "元 PDF に合わせて配置を補正しました。",
+        _ => "元 PDF による配置補正は使っていません。",
+    };
+    Ok(Some(response(format!("{path} と対応表の変更案を作りました。{info}\n入力 {files} ファイル、数式 {formulas} 件（TeX のまま {literal} 件）、未変換ブロック {pending} 件、対応表の要確認 {flagged} 件。\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］を選んでください。"))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{Desktop, Project};
+    #[test]
+    fn explicit_paths_only() {
+        let mut bridge = Bridge::default().with_desktop(Desktop {
+            address: "127.0.0.1:1".parse().unwrap(),
+            ticket: "unused".into(),
+            names: vec!["WSL:lab".into(), "paper box".into()],
+        });
+        for arg in [
+            "",
+            "main.tex",
+            "unknown :: main.tex",
+            "WSL:lab :: ../x.tex",
+            "WSL:lab :: a.yu",
+            "WSL:lab :: a.tex\nb.tex",
+            "paper box :: /main.tex",
+            "WSL:lab :: .state/x.tex",
+        ] {
+            assert!(target(&bridge, arg).is_none(), "{arg}");
+        }
+        assert_eq!(
+            target(&bridge, "paper box :: 子/第 一.TEX"),
+            Some(("paper box", "子/第 一.TEX"))
+        );
+        bridge.project = Some(Project {
+            label: "selected".into(),
+            root: ".".into(),
+            private: "local".into(),
+            library: None,
+        });
+        assert_eq!(
+            target(&bridge, "docs/main.tex"),
+            Some(("selected", "docs/main.tex"))
+        );
+        assert_eq!(
+            target(&bridge, "WSL:lab :: x.tex"),
+            Some(("WSL:lab", "x.tex"))
+        );
+    }
+}

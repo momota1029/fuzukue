@@ -1,6 +1,7 @@
 //! Per-request MCP capabilities. Only the host selects a project root and
 //! open tabs. A tool can enqueue a suggestion but cannot commit any changes.
 mod collation;
+pub(crate) mod command;
 mod edit;
 // Large books include every formula and a copy of the reviewed draft.
 pub(crate) const PROPOSAL_BYTES: usize = 4 * 1024 * 1024;
@@ -329,6 +330,25 @@ impl Bridge {
     pub fn active(&self) -> bool {
         self.has_project() || !self.tabs.is_empty() || !self.references.is_empty()
     }
+    /// The coordinator and the investigators use independent MCP sessions.
+    /// Expose the same capability description in the prompt and in the tool
+    /// response. The queue, never this metadata, authorizes proposals.
+    pub(crate) fn access(&self, propose: bool) -> Value {
+        let mut tools = vec![];
+        if propose && self.has_project() {
+            tools.extend([
+                "project_tex_document",
+                "project_tex_draft",
+                "project_yumark",
+                "project_edit",
+            ]);
+            if !self.apps.is_empty() {
+                tools.push("project_open");
+            }
+        }
+        json!({"role":if propose {"coordinator"} else {"worker"}, "proposal_tools":tools,
+            "requires_user_review":true,"can_save_directly":false})
+    }
     pub fn tools(&self, propose: bool, out: &mut Value) {
         let mut tool = |name: &str, description: &str, properties: Value, required: Value| {
             out["tools"].as_array_mut().unwrap().push(json!({"name":name,"description":description,
@@ -368,7 +388,7 @@ impl Bridge {
             let page = json!({"workspace":target,"path":{"type":"string"},"offset":{"type":"integer","minimum":0}});
             tool(
                 "project_roots",
-                "List available workspaces by name. Use these exact names with project tools.",
+                "List workspaces and this stage's role and proposal_tools. Worker access is intentionally narrower than coordinator access. Use exact names with project tools.",
                 json!({}),
                 json!([]),
             );
@@ -438,7 +458,9 @@ impl Bridge {
                 .map_err(|_| anyhow::anyhow!("Reference unavailable"));
             }
             Some("project_roots") if self.has_project() => {
-                return Ok(json!({"workspaces":self.project_names()}))
+                let mut scope = self.access(queue.is_some());
+                scope["workspaces"] = json!(self.project_names());
+                return Ok(scope);
             }
             Some(op @ ("project_list" | "project_read")) => {
                 let workspace = project()?;

@@ -131,7 +131,33 @@ def invoke(argv, prompt):
 
         rpc("initialize", protocolVersion="2025-06-18")
         tools = {t["name"] for t in rpc("tools/list")["tools"]}
-        if packet["input"]["message"] in ("TeX slides", CHAT_MIGRATION):
+        assert ("project_access" in packet) == ("project_read" in tools)
+        if "project_read" in tools:
+            access = packet["project_access"]
+            own = call("project_roots")
+            assert all(own[name] == value for name, value in access.items())
+            assert access["requires_user_review"] and not access["can_save_directly"]
+            proposals = {"project_edit", "project_yumark", "project_tex_draft",
+                         "project_tex_document", "project_open"}
+            assert set(access["proposal_tools"]) == tools & proposals
+            worker = packet["stage"]["phase"] == "worker"
+            assert access["role"] == ("worker" if worker else "coordinator")
+            assert ("You are the project coordinator." in prompt) == (not worker)
+            assert bool(access["proposal_tools"]) == (not worker)
+        message = packet["input"]["message"]
+        assert not message.startswith("/tex"), "Direct commands do not need a model"
+        if message == "TeX coordinated":
+            stage = packet["stage"]
+            if stage["phase"] == "plan":
+                return {"tasks": ["Find the entry", "Check dependencies"], "reply": ""}
+            if stage["phase"] == "worker":
+                assert not access["proposal_tools"]
+                page = call("project_read", path="talk.tex")
+                call("project_tex_document", True, path="talk.tex", revision=page["revision"])
+                return {"report": f"Read only for task {stage['index']}: talk.tex"}
+            assert stage["phase"] == "synthesize"
+            assert stage["reports"] == ["Read only for task 0: talk.tex", "Read only for task 1: talk.tex"]
+        if message in ("TeX slides", CHAT_MIGRATION, "TeX coordinated"):
             def checkpoint(stage):
                 # The test owns these gates. Wait until the client has seen
                 # each update before the fixture sends its final answer.
@@ -148,6 +174,8 @@ def invoke(argv, prompt):
             result = call("project_tex_document", path="talk.tex", revision=page["revision"])
             assert result["draft"]["inputs"] == 2
             checkpoint("tex_ready")
+            if message == "TeX coordinated":
+                return {"reply": "取りまとめ担当が変更案を作成。", "edits": []}
             return {"tasks": [], "reply": "スライドの移行案を用意したよ。内容を確認して保存してね。"}
         if "talk.yu" in packet["input"]["message"]:
             path = next(f["path"] for f in call("project_list", path="")["items"]
@@ -239,7 +267,6 @@ def invoke(argv, prompt):
                 ]
                 assert "[PDF p. 1]" in text and "Proof" in text, text
 
-        assert ("Use this migration skill" in prompt) == ("project_read" in tools)
         if "project_read" in tools:
             entries = call("project_list", path="")["items"]
             assert not any(i["path"] in ["private.txt", "other"] for i in entries)
@@ -358,6 +385,18 @@ def test_registered(server):
             call("save_workspace", "conflict", **save)
             if os.environ.get("FUZUKUE_YUMARK_CANVAS"):
                 (lab / "root.tex").write_text("\\section{Title}\n\nSee \\cite{demo}.\n")
+                for i, command in enumerate(("/tex", "/tex root.tex", "/tex lab :: ../root.tex",
+                                             "/tex lab :: root.tex")):
+                    name = f"shortcut{i}"
+                    api("ask", "accepted", file=THREAD, id=name, message=command, desktop=desktop)
+                    t = v3["until_complete"](api, name, THREAD)["chat"][-1]
+                    assert t["phase"] == "done" and t["reply"], t
+                    if i < 3:
+                        assert not t.get("suggestions") and "lab" in t["reply"] and "yulang" in t["reply"], t
+                    else:
+                        (offer,) = t["suggestions"]
+                        assert offer["project"] == "lab" and offer["map"]["draft"]["path"] == "root.yu"
+                    assert not (lab / "root.yu").exists()
                 api("ask", "accepted", file=THREAD, id="import", message="TeX desktop", desktop=desktop)
                 turn = v3["until_complete"](api, "import", THREAD)["chat"][-1]
                 assert turn["phase"] == "done", turn
@@ -680,6 +719,17 @@ def check_slides(api, root):
     (root/"body.tex").write_text(BODY)
     (root/"output").mkdir(exist_ok=True)
     (root/"output/talk.pdf").write_bytes(make_reference(api, "talk.tex"))
+    for name, message in [("coordinator", "TeX coordinated"), ("direct", "/tex talk.tex")]:
+        api("ask", "accepted", id=name, message=message, **query)
+        current = v3["until_complete"](api, name, THREAD)["chat"][-1]
+        assert current["phase"] == "done", current
+        (draft,) = current["suggestions"]
+        assert draft["project"] == PROJECT and draft["map"]["draft"]["path"] == "talk.yu"
+        assert [p["kind"] for p in current["progress"]] == ["tex_read", "tex_converting", "tex_ready"]
+        assert current["progress"][-1]["reference"] == "applied"
+        assert not (root / "talk.yu").exists()
+        if name == "direct":
+            assert "数式 2 件" in current["reply"] and "配置を補正" in current["reply"]
     gates = {stage: root.parents[1] / ("hold-" + stage) for stage in ("tex_read", "tex_ready")}
     for gate in gates.values():
         gate.touch()

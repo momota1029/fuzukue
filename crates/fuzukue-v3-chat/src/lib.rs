@@ -274,6 +274,11 @@ async fn execute(
     tx: mpsc::Sender<Event>,
 ) -> Result<Output> {
     if config.development.is_empty() {
+        if input.references.is_none() {
+            if let Some(output) = bridge::command::direct(&config, &input.message, &tx).await? {
+                return Ok(output);
+            }
+        }
         if let Some(output) = codex::harness::quick(&input) {
             return Ok(output);
         }
