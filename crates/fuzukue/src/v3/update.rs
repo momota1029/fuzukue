@@ -2,15 +2,13 @@
 //! download URL, a version or an installer. GitHub is the release authority.
 use super::*;
 mod development;
+#[cfg(windows)]
+mod windows;
 fn build_id() -> Option<u64> {
     option_env!("FUZUKUE_BUILD_ID")?.parse().ok()
 }
 use anyhow::ensure;
-use std::{
-    env, fs,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{env, fs, path::Path, process::Command};
 use tempfile::TempDir;
 
 const VERSION: &str = match option_env!("FUZUKUE_RELEASE_TAG") {
@@ -207,48 +205,38 @@ impl Ready {
             .unwrap_or(std::process::id());
         let dir = self.dir.path();
         #[cfg(unix)]
-        let mut cmd = {
-            let mut c = Command::new("/bin/bash");
+        {
+            use std::process::Stdio;
+            let mut cmd = Command::new("/bin/bash");
             let installer = include_str!("../../../../scripts/release/install-v3.sh.in");
             let body = format!("{}\n{}", include_str!("update/wait.sh"), installer)
                 .replace("@TAG@", &self.release.tag)
                 .replace("@ARM64@", &self.release.digest)
                 .replace("@INTEL@", &self.release.digest)
                 .replace("@WSL@", &self.release.digest);
-            c.arg("-c").arg(body);
-            c
-        };
+            let log = fs::File::create(profile.join("desktop-update.log"))?;
+            cmd.arg("-c")
+                .arg(body)
+                .current_dir(env::temp_dir())
+                .env("FUZUKUE_WAIT_PID", pid.to_string())
+                .env("FUZUKUE_GUI_PID", std::process::id().to_string())
+                .env("FUZUKUE_VERIFIED_ARCHIVE", dir.join("payload"))
+                .env("FUZUKUE_INCUMBENT", self.incumbent)
+                .env("FUZUKUE_CURRENT", env::current_exe()?)
+                .env("FUZUKUE_UPDATE_OFF", profile.join("disable-updates"))
+                .stdin(Stdio::null())
+                .stdout(log.try_clone()?)
+                .stderr(log)
+                .spawn()?;
+        }
         #[cfg(windows)]
-        let mut cmd = {
-            use std::os::windows::process::CommandExt;
-            let mut c = Command::new(
-                PathBuf::from(env::var_os("SystemRoot").context("SystemRoot")?)
-                    .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
-            );
+        {
             let script = include_str!("../../../../scripts/release/install-v3.ps1.in")
                 .replace("@TAG@", &self.release.tag)
                 .replace("@WINDOWS@", &self.release.digest);
             fs::write(dir.join("apply.ps1"), script)?;
-            c.creation_flags(0x08000000).args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                include_str!("update/wait.ps1"),
-            ]);
-            c
-        };
-        let log = fs::File::create(profile.join("desktop-update.log"))?;
-        cmd.current_dir(env::temp_dir())
-            .env("FUZUKUE_WAIT_PID", pid.to_string())
-            .env("FUZUKUE_GUI_PID", std::process::id().to_string())
-            .env("FUZUKUE_VERIFIED_ARCHIVE", dir.join("payload"))
-            .env("FUZUKUE_INCUMBENT", self.incumbent)
-            .env("FUZUKUE_CURRENT", env::current_exe()?)
-            .env("FUZUKUE_UPDATE_OFF", profile.join("disable-updates"))
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()?;
+            windows::schedule(dir, profile, &self.incumbent, pid)?;
+        }
         let _ = self.dir.keep();
         Ok(())
     }

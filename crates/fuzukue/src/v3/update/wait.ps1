@@ -1,15 +1,25 @@
 $ErrorActionPreference = 'Stop'
-$stage = Split-Path -Parent $env:FUZUKUE_VERIFIED_ARCHIVE
+$stage = $PSScriptRoot
+$job = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $stage 'job.json') | ConvertFrom-Json
 try {
-    foreach ($id in @($env:FUZUKUE_GUI_PID, $env:FUZUKUE_WAIT_PID)) {
+    foreach ($role in 'gui', 'supervisor') {
+        $id = $job.$role
         $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-        if ($p -and !$p.WaitForExit(30000)) { throw 'Fuzukue is still running.' }
+        if ($p -and !$p.WaitForExit(30000)) { throw "Fuzukue is still running ($role, PID $id)." }
     }
-    if (Test-Path -LiteralPath $env:FUZUKUE_UPDATE_OFF) { exit 0 }
-    if ((Get-FileHash -LiteralPath $env:FUZUKUE_CURRENT -Algorithm SHA256).Hash -ne $env:FUZUKUE_INCUMBENT) {
+    if (Test-Path -LiteralPath $job.off) { return }
+    if ((Get-FileHash -LiteralPath $job.current -Algorithm SHA256).Hash -ne $job.incumbent) {
         throw 'Installation has changed.'
     }
-    & (Join-Path $stage 'apply.ps1') -NoPath -ShortcutDirectory ''
+    $env:FUZUKUE_VERIFIED_ARCHIVE = Join-Path $stage 'payload'
+    & (Join-Path $stage 'apply.ps1') -NoPath -ShortcutDirectory '' *>&1 |
+        Out-File -LiteralPath $job.log -Encoding utf8
+} catch {
+    $_ | Out-File -LiteralPath $job.log -Append -Encoding utf8
+    exit 1
 } finally {
-    [IO.Directory]::Delete($stage, $true)
+    foreach ($name in 'payload', 'apply.ps1', 'job.json', 'wait.ps1') {
+        [IO.File]::Delete((Join-Path $stage $name))
+    }
+    [IO.Directory]::Delete($stage)
 }
