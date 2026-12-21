@@ -42,27 +42,7 @@ impl Config {
             "features.codex_hooks=false",
         ]);
         configure_cli(&mut cmd, dir.path());
-        let mut child = cmd.spawn().context("Could not start Codex")?;
-        #[cfg(unix)]
-        let _group = super::Group(
-            child
-                .id()
-                .and_then(|pid| rustix::process::Pid::from_raw(pid as i32)),
-        );
-        #[cfg(windows)]
-        let _job = super::windows::attach(&child)?;
-        let mut rpc = Rpc {
-            input: child.stdin.take().context("missing CLI input")?,
-            output: BufReader::new(child.stdout.take().context("missing CLI output")?),
-        };
-        rpc.call(
-            1,
-            "initialize",
-            json!({"clientInfo":{"name":"fuzukue-v3","version":"3.0.0"}}),
-        )
-        .await?;
-        rpc.send(json!({"method":"initialized","params":{}}))
-            .await?;
+        let mut rpc = Rpc::start(&mut cmd).await?;
         let mut items = vec![];
         let mut cursor = Value::Null;
         for id in 2..=17 {
@@ -127,33 +107,75 @@ fn append(items: &mut Vec<Entry>, page: &Value) -> Result<()> {
     Ok(())
 }
 
-struct Rpc {
+pub(super) struct Rpc {
+    _child: tokio::process::Child,
+    #[cfg(unix)]
+    _group: super::Group,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
 }
 impl Rpc {
+    pub(super) async fn start(cmd: &mut Command) -> Result<Self> {
+        let mut child = cmd.spawn().context("Could not start Codex")?;
+        #[cfg(unix)]
+        let _group = super::Group(
+            child
+                .id()
+                .and_then(|pid| rustix::process::Pid::from_raw(pid as i32)),
+        );
+        #[cfg(windows)]
+        let _job = super::windows::attach(&child)?;
+        let mut rpc = Rpc {
+            input: child.stdin.take().context("missing CLI input")?,
+            output: BufReader::new(child.stdout.take().context("missing CLI output")?),
+            _child: child,
+            #[cfg(unix)]
+            _group,
+            #[cfg(windows)]
+            _job,
+        };
+        rpc.call(
+            1,
+            "initialize",
+            json!({"clientInfo":{"name":"fuzukue-v3","version":"3.0.0"}}),
+        )
+        .await?;
+        rpc.send(json!({"method":"initialized","params":{}}))
+            .await?;
+        Ok(rpc)
+    }
     async fn send(&mut self, body: Value) -> Result<()> {
         let mut line = serde_json::to_vec(&body)?;
         line.push(b'\n');
         self.input.write_all(&line).await?;
         Ok(())
     }
-    async fn call(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
+    pub(super) async fn call(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
         self.send(json!({"id":id,"method":method,"params":params}))
             .await?;
-        let mut stream = (&mut self.output).take(2 * 1024 * 1024);
         loop {
-            let mut data = Vec::new();
-            stream.read_until(b'\n', &mut data).await?;
-            ensure!(data.last() == Some(&b'\n'), "Incomplete Codex response");
-            let mut message: Value = serde_json::from_slice(&data)?;
+            let mut message = self.read().await?;
             if message["id"] == id {
-                ensure!(
-                    message["result"].is_object(),
-                    "Codex did not return a model list"
-                );
+                ensure!(message["result"].is_object(), "Codex RPC failed");
                 return Ok(message["result"].take());
             }
         }
+    }
+    pub(super) async fn read(&mut self) -> Result<Value> {
+        let mut data = Vec::new();
+        (&mut self.output)
+            .take(5 * 1024 * 1024)
+            .read_until(b'\n', &mut data)
+            .await?;
+        ensure!(data.last() == Some(&b'\n'), "Incomplete Codex response");
+        let message: Value =
+            serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("Invalid Codex frame"))?;
+        ensure!(
+            message["id"].is_null() || message["method"].is_null(),
+            "Unexpected Codex request"
+        );
+        Ok(message)
     }
 }

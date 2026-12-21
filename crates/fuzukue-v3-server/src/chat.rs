@@ -328,6 +328,7 @@ impl Server {
             // produced reply before suggestions or journal updates commit.
             let cancelled = owner.running.lock().unwrap().remove(&key).is_none();
             let mut store = owner.store.lock().unwrap();
+            store.drafts.remove(&key);
             if cancelled {
                 if let Err(e) = stopped(&mut store, &file, &room, &id) {
                     eprintln!("chat stop: {e:#}");
@@ -362,9 +363,16 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         .filter(|t| t.id == id && t.phase.active())
         .context("inactive turn")?;
     match event {
+        Event::Draft(text) => {
+            store
+                .drafts
+                .insert((file.into(), app.into(), id.into()), text);
+            return Ok(());
+        }
         Event::Model(model) => t.model = model,
         Event::Effort(effort) => t.effort = effort,
         Event::Plan(tasks) => {
+            store.drafts.remove(&(file.into(), app.into(), id.into()));
             t.tasks = tasks
                 .into_iter()
                 .map(|task| Worker {
@@ -596,6 +604,49 @@ fn append_note(store: &Store, file: &str, base: &str, note: &str) -> Result<(Str
 mod tests {
     use super::*;
     use crate::store::Document;
+    #[test]
+    fn draft_changes_sync_without_changing_history() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut store = Store::open(d.path(), &d.path().join("history"))?;
+        let file = "a.yu";
+        store.save(file, None, "first")?;
+        let mut doc = Document::default();
+        doc.room_mut("studio")?.turns.push(Turn {
+            id: "ask".into(),
+            ..Default::default()
+        });
+        store.commit(file, doc)?;
+        let Reply::Snapshot(before) = store.sync(file, Default::default(), "studio")? else {
+            panic!()
+        };
+        progress(
+            &mut store,
+            file,
+            "studio",
+            "ask",
+            Event::Draft("途中".into()),
+        )?;
+        let Reply::Snapshot(after) = store.sync(file, before.known, "studio")? else {
+            panic!()
+        };
+        assert_eq!(after.chat.unwrap()[0].reply, "途中");
+        assert!(store.doc(file)?.room(file, "studio").unwrap().turns[0]
+            .reply
+            .is_empty());
+        progress(
+            &mut store,
+            file,
+            "studio",
+            "ask",
+            Event::Plan(vec!["check".into()]),
+        )?;
+        let Reply::Snapshot(reset) = store.sync(file, after.known, "studio")? else {
+            panic!()
+        };
+        assert!(reset.chat.unwrap()[0].reply.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn journal_never_overwrites_a_concurrent_save() -> Result<()> {
         let d = tempfile::tempdir()?;

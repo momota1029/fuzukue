@@ -86,6 +86,7 @@ pub struct Store {
     root: PathBuf,
     home: PathBuf,
     cache: HashMap<String, Document>,
+    pub drafts: HashMap<(String, String, String), String>,
     threads: Vec<Thread>,
     models: fuzukue_v3::Models,
     _lock: File,
@@ -315,6 +316,7 @@ impl Store {
             root,
             home,
             cache: HashMap::new(),
+            drafts: HashMap::new(),
             _lock: lock,
         })
     }
@@ -591,11 +593,21 @@ impl Store {
         let app = document.apps.remove(app_id).unwrap_or_default();
         let previous = !is_dialogue(file)
             && (!document.previous.turns.is_empty() || !document.previous.inbox.is_empty());
-        let doc = if app_id.is_empty() || is_dialogue(file) {
+        let mut doc = if app_id.is_empty() || is_dialogue(file) {
             document.previous
         } else {
             document.rooms.remove(app_id).unwrap_or_default()
         };
+        // Overlay previews only on the outbound snapshot, never on persisted history.
+        if let Some(turn) = doc.turns.last_mut().filter(|t| t.phase.active()) {
+            let room = if is_dialogue(file) { "" } else { app_id };
+            if let Some(reply) = self
+                .drafts
+                .get(&(file.into(), room.into(), turn.id.clone()))
+            {
+                turn.reply.clone_from(reply);
+            }
+        }
         let known = Known {
             source: stamp(&text),
             app: key(&app)?,

@@ -40,7 +40,14 @@ class Model(BaseHTTPRequestHandler):
             item = {
                 "type": "function_call",
                 "name": "exec_command",
-                "arguments": json.dumps({"cmd": "printf '42' > result.txt && cat result.txt"}),
+                "arguments": json.dumps({
+                    "cmd": (
+                        "python3 -c 'import socket; s = socket.socket(); "
+                        's.bind(("127.0.0.1", 0)); s.listen(); '
+                        'socket.create_connection(s.getsockname(), timeout=3); '
+                        """print(42, end="")' > result.txt && cat result.txt"""
+                    )
+                }),
                 "call_id": "call_3",
                 "id": "fc_3",
             }
@@ -109,8 +116,8 @@ def fixture(folder, api):
     wrapper = folder / "fixture-cli"
     wrapper.write_text(
         "#!/usr/bin/env python3\nimport os, sys\n"
-        f"if sys.argv[1]=='app-server': os.execv({cli!r}, [{cli!r}]+sys.argv[1:])\n"
-        f"os.execv({cli!r}, [{cli!r}, 'exec'] + {options!r} + sys.argv[2:])\n"
+        f"if sys.argv[1]=='app-server' and 'features.shell_tool=false' not in sys.argv: os.execv({cli!r}, [{cli!r}]+sys.argv[1:])\n"
+        f"os.execv({cli!r}, [{cli!r}, sys.argv[1]] + {options!r} + sys.argv[2:])\n"
     )
     wrapper.chmod(0o700)
     env = {
@@ -217,7 +224,7 @@ def main():
         finally:
             api.shutdown()
             thread.join()
-    print("v3 Codex CLI: manuscript and Markdown first observed after workspace_read and project_read, native workspace write passed")
+    print("v3 Codex CLI: manuscript and Markdown first observed after workspace_read and project_read, development loopback and workspace write passed")
 
 
 if __name__ == "__main__":

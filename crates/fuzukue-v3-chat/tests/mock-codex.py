@@ -9,12 +9,62 @@ from pathlib import Path
 
 args = sys.argv[1:]
 record = Path(__file__).parent
+if "workspace-write" in args:
+    assert args[args.index("--sandbox") + 1] == "workspace-write"
+    assert Path.cwd().samefile(record)
+    sys.stdin.read()
+    flags = [a for a in args if a.startswith("sandbox_workspace_write.network_access=")]
+    Path(args[args.index("--output-last-message") + 1]).write_text(",".join(flags) or "unset")
+    sys.exit(0)
+assert "sandbox_workspace_write.network_access=true" not in args
 legacy = (record / "legacy").exists()
 if args == ["exec", "--help"]:
     assert not sys.stdin.read() and not list(Path.cwd().iterdir())
     (record / "probe").touch(exist_ok=False)
+    if (record / "stream").exists():
+        print("  --remote <ADDR>")
     print("  --sandbox <MODE>")
     print("  --subagents     See --no-subagents" if legacy else "  --no-subagents")
+    sys.exit(0)
+if args[0] == "app-server":
+    assert "features.shell_tool=false" in args
+    assert 'web_search="disabled"' in args
+    assert any(a.startswith("mcp_servers.fuzukue.command=") for a in args)
+
+    def respond(result):
+        print(json.dumps({"id": req["id"], "result": result}), flush=True)
+
+    def event(method, **params):
+        params["threadId"] = "thread"
+        print(json.dumps({"method": method, "params": params}), flush=True)
+
+    for line in sys.stdin:
+        req = json.loads(line)
+        method = req["method"]
+        if method == "initialize":
+            respond({})
+        elif method == "config/read":
+            if (record / "custom").exists():
+                respond({"layers": [{"name": {"type": "user"}, "config": {"mcp_servers": {}}}]})
+            else:
+                respond({"layers": []})
+        elif method == "thread/start":
+            assert req["params"]["ephemeral"]
+            respond({"thread": {"id": "thread"}, "approvalPolicy": "never",
+                     "sandbox": {"type": "readOnly", "networkAccess": False}})
+        elif method == "turn/start":
+            (record / "submitted").touch(exist_ok=False)
+            assert "reply" in req["params"]["outputSchema"]["required"]
+            respond({"turn": {"id": "active"}})
+            event("item/agentMessage/delta", turnId="other", itemId="a", delta='{"reply":"wrong')
+            event("item/agentMessage/delta", turnId="active", itemId="b", delta='{"reply":"途中\\n\\u')
+            event("item/agentMessage/delta", turnId="active", itemId="b", delta='6587","note":"private')
+            while not (record / "continue").exists():
+                time.sleep(0.01)
+            event("item/completed", turnId="active", item={
+                "type": "agentMessage", "id": "b", "text": '{"reply":"確定","tasks":[]}'})
+            event("turn/completed", turn={"id": "active", "status": "completed"})
+            break
     sys.exit(0)
 assert args[0] == "exec" and args[-1] == "-"
 assert ("--no-subagents" in args) == (not legacy)

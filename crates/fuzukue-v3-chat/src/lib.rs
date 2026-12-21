@@ -43,7 +43,7 @@ pub struct Config {
     memory: Arc<str>,
     models: Arc<models::Models>,
     executable: Option<PathBuf>,
-    supports_no_subagents: Arc<OnceCell<bool>>,
+    cli_options: Arc<OnceCell<codex::CliOptions>>,
     slots: Arc<Semaphore>,
     selector_limit: Duration,
 }
@@ -111,7 +111,7 @@ impl Config {
             memory: Arc::from(""),
             models: Default::default(),
             executable: None,
-            supports_no_subagents: Arc::default(),
+            cli_options: Arc::default(),
             slots: Arc::new(Semaphore::new(WORKERS)),
             selector_limit: Duration::from_secs(15),
         }
@@ -144,6 +144,8 @@ pub enum Event {
     Effort(String),
     /// Empty for a direct answer. All worker indices are zero-based.
     Plan(Vec<String>),
+    /// Replace the visible draft only. Never add it to history.
+    Draft(String),
     Started(usize),
     Activity {
         detail: String,
@@ -331,7 +333,7 @@ async fn execute(
             history: vec![],
         };
         let finding: Report =
-            codex::invoke(&config, executable, &public, codex::Stage::Supplement).await?;
+            codex::invoke(&config, executable, &public, codex::Stage::Supplement, None).await?;
         ensure!(
             !finding.report.trim().is_empty() && finding.report.len() <= 16384,
             "Missing or oversized search result"
@@ -343,7 +345,7 @@ async fn execute(
             .insert("web/supplements".into(), finding.report);
     }
     let plan = match config.executable.as_ref() {
-        Some(path) => codex::invoke(&config, path, &input, codex::Stage::Plan).await?,
+        Some(path) => codex::invoke(&config, path, &input, codex::Stage::Plan, Some(&tx)).await?,
         None => demo::plan(&input, config.journal),
     };
     ensure!(
@@ -383,6 +385,7 @@ async fn execute(
                         path,
                         &input,
                         codex::Stage::Worker { index, task: &task },
+                        None,
                     )
                     .await?
                 }
@@ -420,6 +423,7 @@ async fn execute(
                     tasks: &plan.tasks,
                     reports: &reports,
                 },
+                Some(&tx),
             )
             .await?
         }

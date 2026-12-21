@@ -78,7 +78,7 @@ pub(super) async fn select(config: &Config, path: &Path, input: &Input) -> (Stri
         // Fall back to the default model if this optional selection stalls.
         let selection = tokio::time::timeout(
             config.selector_limit,
-            codex::invoke::<Choice>(config, path, input, stage),
+            codex::invoke::<Choice>(config, path, input, stage, None),
         )
         .await;
         if let Ok(Ok(choice)) = selection {

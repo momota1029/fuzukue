@@ -99,6 +99,48 @@ mod cli {
     }
 
     #[tokio::test]
+    async fn development_network_keeps_workspace_writes() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        let config = config.with_development(vec![("project".into(), dir.path().into())]);
+        let output = run(config, input("test"), discard_events()).await.unwrap();
+        let network = std::env::var_os("FUZUKUE_DEVELOPMENT_NETWORK").is_none_or(|v| v == "1");
+        assert_eq!(
+            output.reply,
+            format!("sandbox_workspace_write.network_access={network}")
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_is_visible_before_codex_completes() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        fs::write(dir.path().join("stream"), "").unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        let task = tokio::spawn(run(config, input("stream"), tx));
+        let draft = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap();
+        assert_eq!(draft, Some(Event::Draft("途中\n文".into())));
+        assert!(!task.is_finished());
+        fs::write(dir.path().join("continue"), "").unwrap();
+        assert_eq!(task.await.unwrap().unwrap().reply, "確定");
+    }
+
+    #[tokio::test]
+    async fn custom_mcp_configuration_falls_back_before_submission() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        fs::write(dir.path().join("stream"), "").unwrap();
+        fs::write(dir.path().join("custom"), "").unwrap();
+        let out = run(config, input("direct"), discard_events())
+            .await
+            .unwrap();
+        assert_eq!(out.reply, "Earlier answer");
+        assert!(!dir.path().join("submitted").exists());
+    }
+
+    #[tokio::test]
     async fn legacy_cli_uses_feature_overrides_and_probes_once_across_turns() {
         let _guard = MOCK.lock().await;
         let (dir, config) = mock();

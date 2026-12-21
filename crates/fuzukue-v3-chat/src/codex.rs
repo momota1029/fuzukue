@@ -72,9 +72,14 @@ impl Stage<'_> {
 
 // Probe once per server, before writing the schema or preparing any workspace
 // data. Never retry an actual turn to negotiate command-line options.
-async fn supports_no_subagents(config: &Config, path: &Path, work: &Path) -> Result<bool> {
+#[derive(Clone, Copy)]
+pub(super) struct CliOptions {
+    no_subagents: bool,
+    remote: bool,
+}
+async fn cli_options(config: &Config, path: &Path, work: &Path) -> Result<CliOptions> {
     let supported = config
-        .supports_no_subagents
+        .cli_options
         .get_or_try_init(|| async {
             let mut help = Command::new(path);
             help.env_clear().current_dir(work).args(["exec", "--help"]);
@@ -83,11 +88,15 @@ async fn supports_no_subagents(config: &Config, path: &Path, work: &Path) -> Res
                 .await
                 .context("Codex CLI help timed out")?
                 .context("Could not check codex exec options")?;
-            Ok::<_, anyhow::Error>(
-                String::from_utf8_lossy(&output)
-                    .lines()
-                    .any(|line| line.split_ascii_whitespace().next() == Some("--no-subagents")),
-            )
+            let help = String::from_utf8_lossy(&output);
+            let has = |flag| {
+                help.lines()
+                    .any(|line| line.split_ascii_whitespace().next() == Some(flag))
+            };
+            Ok::<_, anyhow::Error>(CliOptions {
+                no_subagents: has("--no-subagents"),
+                remote: has("--remote"),
+            })
         })
         .await?;
     Ok(*supported)
@@ -112,11 +121,12 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     path: &Path,
     input: &Input,
     stage: Stage<'_>,
+    drafts: Option<&super::mpsc::Sender<super::Event>>,
 ) -> Result<T> {
     check_executable(path)?;
     let _slot = config.slots.acquire().await?;
     let dir = tempfile::Builder::new().prefix("v3-chat-").tempdir()?;
-    let no_subagents = supports_no_subagents(config, path, dir.path()).await?;
+    let options = cli_options(config, path, dir.path()).await?;
     let schema = dir.path().join("response.json");
     let mut response = stage.schema();
     if config.journal && matches!(stage, Stage::Plan | Stage::Synthesize { .. }) {
@@ -188,7 +198,7 @@ pub(super) async fn invoke<T: DeserializeOwned>(
             "--output-schema",
         ])
         .arg(schema);
-    if no_subagents {
+    if options.no_subagents {
         command.arg("--no-subagents");
     }
     set_model(&mut command, config)?;
@@ -227,7 +237,16 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     command.arg("-");
     configure_cli(&mut command, dir.path());
     // A research task may run for days. The server owns explicit cancellation.
-    let output = exchange(&mut command, &prompt).await?;
+    let stream = match drafts {
+        Some(tx) if options.remote => stream::connect(&command, dir.path(), config)
+            .await
+            .map(|rpc| (rpc, tx)),
+        _ => None,
+    };
+    let output = match stream {
+        Some((rpc, tx)) => stream::answer(rpc, std::str::from_utf8(&prompt)?, response, tx).await?,
+        None => exchange(&mut command, &prompt).await?,
+    };
     // Do not echo model output in a diagnostic.
     let value = serde_json::from_slice(&output)
         .map_err(|_| anyhow::anyhow!("Invalid structured Codex response"))?;
@@ -295,6 +314,7 @@ fn configure_cli(command: &mut Command, work: &Path) {
 }
 
 mod catalog;
+mod stream;
 
 async fn exchange(command: &mut Command, prompt: &[u8]) -> Result<Vec<u8>> {
     exchange_events(command, prompt, None).await
@@ -470,11 +490,17 @@ pub(super) async fn develop(
         command.arg("--add-dir").arg(p);
     }
     command.args(["-c", "approval_policy=\"never\""]);
+    // Local test servers and dependency downloads need sockets, even on loopback.
+    let network = std::env::var_os("FUZUKUE_DEVELOPMENT_NETWORK").is_none_or(|v| v == "1");
+    command
+        .arg("-c")
+        .arg(format!("sandbox_workspace_write.network_access={network}"));
     set_model(&mut command, config)?;
     let _workspace = attach_workspace(&mut command, config, input, false)?;
     command.arg("-");
     configure_cli(&mut command, dir.path());
     for key in [
+        "YULANG_DIR",
         "CARGO_HOME",
         "RUSTUP_HOME",
         "PKG_CONFIG_PATH",

@@ -27,7 +27,7 @@ bash scripts/worker-cargo.sh test --locked --manifest-path crates/fuzukue/Cargo.
 ## Actions から更新を準備する
 
 更新対象の端末、OS、リポジトリ、コミットを確認する。push、Actions の起動、導入、Release 公開は個別に依頼された範囲で行う。
-開発タブの workspace-write ではネットワークやインストール先を使えない場合がある。その場合は端末側で実行するコマンドと対象コミットを示す。
+開発タブの通信は既定で有効だが、サーバーの起動環境（`FUZUKUE_DEVELOPMENT_NETWORK=0` など）によって制限される。workspace-write ではインストール先に書き込めない場合もある。その場合は端末側で実行するコマンドと対象コミットを示す。
 
 1. [v3-demo.yml](../../.github/workflows/v3-demo.yml) の YULANG_REV と対象環境を確認する。新規ビルドを依頼されたら、対象コミットのリモートブランチに対して `gh workflow run v3-demo.yml --ref "$branch"` を使う。
 2. `gh run list --workflow v3-demo.yml --commit "$sha" --json databaseId,headSha,headBranch,event,conclusion` で候補を絞る。期待したリポジトリ・ブランチ・コミットの成功した run を選び、対象 OS のジョブが成功したことを `gh run view "$run"` で確かめる。

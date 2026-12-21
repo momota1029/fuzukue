@@ -1,0 +1,195 @@
+//! One ephemeral app-server per visible structured answer.
+use super::{catalog::Rpc, configure_cli, Config};
+use crate::{mpsc, Event};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use tokio::{process::Command, time::timeout};
+
+const LIMIT: usize = 2 * 1024 * 1024;
+
+// Only negotiate before sending the prompt. Never replay a turn on an RPC error.
+pub(super) async fn connect(exec: &Command, work: &Path, config: &Config) -> Option<(Rpc, String)> {
+    let mut cmd = Command::new(exec.as_std().get_program());
+    cmd.env_clear()
+        .current_dir(work)
+        .args(["app-server", "--listen", "stdio://"]);
+    // Share feature restrictions, effort and the per-turn workspace registration with exec.
+    let mut args = exec.as_std().get_args();
+    while let Some(arg) = args.next() {
+        if arg == "-c" {
+            cmd.arg(arg).arg(args.next()?);
+        }
+    }
+    configure_cli(&mut cmd, work);
+    timeout(Duration::from_secs(15), async {
+        let mut rpc = Rpc::start(&mut cmd).await.ok()?;
+        // app-server lacks exec's --ignore-user-config. Fall back for custom
+        // providers, MCP servers, instructions, plugins and other overrides.
+        let profile = rpc
+            .call(2, "config/read", json!({"includeLayers":true}))
+            .await
+            .ok()?;
+        for layer in profile["layers"].as_array()? {
+            if layer["name"]["type"] != "sessionFlags"
+                && layer["config"].as_object()?.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "projects"
+                            | "notice"
+                            | "tui"
+                            | "model"
+                            | "model_reasoning_effort"
+                            | "history"
+                    )
+                })
+            {
+                return None;
+            }
+        }
+        let mut params = json!({"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"});
+        if !config.models.default.is_empty() {
+            params["model"] = json!(config.models.default);
+        }
+        let opened = rpc.call(3, "thread/start", params).await.ok()?;
+        if opened["sandbox"]["type"] != "readOnly"
+            || opened["sandbox"]["networkAccess"] != false
+            || opened["approvalPolicy"] != "never"
+        {
+            return None;
+        }
+        Some((rpc, opened["thread"]["id"].as_str()?.to_owned()))
+    })
+    .await
+    .ok()?
+}
+
+pub(super) async fn answer(
+    (mut rpc, thread): (Rpc, String),
+    prompt: &str,
+    schema: Value,
+    tx: &mpsc::Sender<Event>,
+) -> Result<Vec<u8>> {
+    let started = rpc
+        .call(
+            4,
+            "turn/start",
+            json!({
+                "threadId":thread, "input":[{"type":"text","text":prompt}],
+                "outputSchema":schema, "approvalPolicy":"never",
+                "sandboxPolicy":{"type":"readOnly","networkAccess":false}
+            }),
+        )
+        .await?;
+    let turn = started["turn"]["id"]
+        .as_str()
+        .context("Missing Codex turn")?;
+    let mut item = String::new();
+    let mut draft = String::new();
+    let mut last = None;
+    let mut visible_len = 0;
+    loop {
+        let frame = rpc.read().await?;
+        let p = &frame["params"];
+        if p["threadId"] != thread {
+            continue;
+        }
+        match frame["method"].as_str() {
+            Some("item/agentMessage/delta") if p["turnId"] == turn => {
+                let id = p["itemId"].as_str().context("Missing message ID")?;
+                if id != item {
+                    item = id.into();
+                    draft.clear();
+                    last = None;
+                    if visible_len != 0 {
+                        visible_len = 0;
+                        let _ = tx.send(Event::Draft(String::new())).await;
+                    }
+                }
+                draft.push_str(p["delta"].as_str().context("Missing message delta")?);
+                ensure!(draft.len() <= LIMIT, "Codex output exceeds 2 MiB");
+                if last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(80)) {
+                    // Large edits can come before reply. Bound work even when no
+                    // complete reply prefix is available yet.
+                    if draft.len() > 4096 {
+                        last = Some(Instant::now());
+                    }
+                    if let Some(text) = preview(&draft) {
+                        if text.len() > visible_len && text.len() <= 512 * 1024 {
+                            let len = text.len();
+                            if tx.try_send(Event::Draft(text)).is_ok() {
+                                visible_len = len;
+                            }
+                            last = Some(Instant::now());
+                        }
+                    }
+                }
+            }
+            Some("item/completed")
+                if p["turnId"] == turn && p["item"]["type"] == "agentMessage" =>
+            {
+                item = p["item"]["id"]
+                    .as_str()
+                    .context("Missing message ID")?
+                    .into();
+                draft = p["item"]["text"]
+                    .as_str()
+                    .context("Missing Codex answer")?
+                    .into();
+                ensure!(draft.len() <= LIMIT, "Codex output exceeds 2 MiB");
+            }
+            Some("turn/completed") if p["turn"]["id"] == turn => {
+                ensure!(
+                    p["turn"]["status"] == "completed",
+                    "Codex turn did not complete"
+                );
+                return Ok(draft.into_bytes());
+            }
+            _ => {}
+        }
+    }
+}
+
+// Only expose a top-level reply. In particular, synthesis can put edits
+// before reply, and an edit may itself contain arbitrary JSON.
+fn preview(raw: &str) -> Option<String> {
+    let mut fields = raw.trim_start().strip_prefix('{')?;
+    loop {
+        let mut keys = serde_json::Deserializer::from_str(fields).into_iter::<String>();
+        let key = keys.next()?.ok()?;
+        let value = fields[keys.byte_offset()..]
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        if key == "reply" {
+            value.strip_prefix('"')?;
+            // A split escape (including a surrogate pair) waits for the next update.
+            let mut prefix = value.to_owned();
+            prefix.push('"');
+            return serde_json::Deserializer::from_str(&prefix)
+                .into_iter::<String>()
+                .next()?
+                .ok();
+        }
+        let mut skip =
+            serde_json::Deserializer::from_str(value).into_iter::<serde::de::IgnoredAny>();
+        skip.next()?.ok()?;
+        fields = value[skip.byte_offset()..].trim_start().strip_prefix(',')?;
+    }
+}
+
+#[test]
+fn preview_skips_other_fields_and_incomplete_escapes() {
+    assert_eq!(
+        preview(r#"{"edits":[{"reply":"private"}],"note":"private"}"#),
+        None
+    );
+    assert_eq!(preview(r#"{"edits":[],"reply":"\uD83D"#), None);
+    assert_eq!(
+        preview(r#"{"edits":[],"reply":"\uD83D\uDCDA\"本","note":"private"#).as_deref(),
+        Some("📚\"本")
+    );
+}
