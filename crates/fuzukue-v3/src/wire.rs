@@ -13,7 +13,10 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -97,6 +100,7 @@ impl Listener {
 pub struct Endpoint {
     addr: SocketAddr,
     tls: Option<Arc<ClientConfig>>,
+    manage_workspaces: Arc<AtomicBool>,
 }
 impl Endpoint {
     pub fn address(&self) -> SocketAddr {
@@ -117,7 +121,15 @@ impl Endpoint {
             ensure!(addr.ip().is_loopback(), "use --tls DIR for remote servers");
             None
         };
-        Ok(Self { addr, tls })
+        Ok(Self {
+            addr,
+            tls,
+            manage_workspaces: Default::default(),
+        })
+    }
+    // UI hint shared by clones of this endpoint, never an authorization token.
+    pub fn manages_workspaces(&self) -> bool {
+        self.tls.is_some() && self.manage_workspaces.load(Ordering::Relaxed)
     }
     pub fn connection(&self) -> Remote {
         Remote {
@@ -170,6 +182,14 @@ impl Remote {
             }
             other => other?,
         };
+        if let Reply::Files {
+            manage_workspaces, ..
+        } = &reply
+        {
+            self.endpoint
+                .manage_workspaces
+                .store(*manage_workspaces, Ordering::Relaxed);
+        }
         self.pipe = Some(p);
         if let Reply::Error { message } = reply {
             bail!("{message}")

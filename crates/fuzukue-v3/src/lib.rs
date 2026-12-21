@@ -539,6 +539,8 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        manage_workspaces: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desktop_projects: Option<Vec<String>>,
         #[serde(default)]
@@ -695,7 +697,7 @@ pub struct InboxItem {
     pub mime: String,
 }
 
-/// Only available to the launcher of a private desktop server.
+/// Available to the desktop launcher or on explicitly managed mTLS servers.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FolderAction {

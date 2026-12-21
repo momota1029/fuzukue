@@ -229,6 +229,7 @@ fn exchange(
             workspaces,
             journal,
             files: _,
+            manage_workspaces: _,
             draft_apps,
             drafts,
             demo,

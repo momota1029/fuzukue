@@ -32,6 +32,8 @@ param(
     [string]$Connect = '127.0.0.1:39741',
     [Alias('Profile')][string]$ClientProfile,
     [string]$Tls,
+    [switch]$ManageWorkspaces,
+    [switch]$Development,
     [switch]$Local
 )
 
@@ -112,6 +114,8 @@ try {
         if ($Codex) { $options += @('--codex', (Resolve-Path -LiteralPath $Codex).ProviderPath) }
         else { $options += '--demo' }
         if ($Tls) { $options += @('--tls', $Tls) }
+        if ($ManageWorkspaces) { $options += '--manage-workspaces' }
+        if ($Development) { $options += '--development' }
         & $server @options
         if ($LASTEXITCODE) { throw "Server exited with code $LASTEXITCODE" }
         return

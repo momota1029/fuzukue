@@ -351,7 +351,7 @@ impl Desk {
                 }
             }
         }
-        if !history && !chat && self.tab_app() != "development" && roots::available(&self.servers) {
+        if !history && !chat && roots::available(&self.servers) {
             files = files.child(self.add_workspace("rail-add", false, cx));
         }
         let mut pane = v_flex()

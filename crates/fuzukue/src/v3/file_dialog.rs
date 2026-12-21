@@ -665,7 +665,8 @@ impl Render for Picker {
                     .ghost()
                     .justify_start()
                     .flex_none()
-                    .label(tr!("v3-manage-roots"))
+                    .label(tr!("v3-picker-add-root"))
+                    .tooltip(tr!("v3-manage-roots"))
                     .on_click(cx.listener(|s, _, w, cx| {
                         let picker = cx.weak_entity();
                         crate::roots::open(

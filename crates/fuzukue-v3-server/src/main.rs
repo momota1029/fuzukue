@@ -31,6 +31,7 @@ struct Server {
     space: String,
     demo: bool,
     development: bool,
+    manage_workspaces: bool,
     chat: Config,
     runtime: Handle,
     jobs: Arc<Semaphore>,
@@ -111,8 +112,9 @@ impl Server {
             }
             Request::DesktopFolders { key, action } => {
                 ensure!(
-                    self.desktop.as_ref() == Some(&key),
-                    "フォルダの管理は起動した端末に限られます"
+                    self.desktop.as_ref() == Some(&key)
+                        || (self.manage_workspaces && key.is_empty()),
+                    "この接続ではワークスペースを登録できません"
                 );
                 if let fuzukue_v3::FolderAction::Browse { path } = action {
                     return self.folders().desktop_browse(&path);
@@ -262,6 +264,7 @@ impl Server {
                     Request::List => {
                         let (drafts, draft_apps) = s.drafts()?;
                         Ok(Reply::Files {
+                            manage_workspaces: self.manage_workspaces,
                             journal: true,
                             thread_settings: true,
                             desktop_projects: self
@@ -488,10 +491,12 @@ fn main() -> Result<()> {
     let mut extra = Vec::new();
     let mut desktop = None;
     let mut development = false;
+    let mut manage_workspaces = false;
     while let Some(option) = args.next() {
         let mut path = || args.next().map(PathBuf::from).context("expected path");
         match option.as_str() {
             "--development"=>development=true,
+            "--manage-workspaces"=>manage_workspaces=true,
             "--desktop" => desktop=Some(format!("{:032x}",rand::random::<u128>())),
             "--folder" => extra.push(args.next().context("--folder NAME=DIR")?),
             "--root" => root = Some(path()?),
@@ -501,7 +506,7 @@ fn main() -> Result<()> {
             "--local-codex" => codex = Some(local_codex::find().context("No local Codex CLI. Set FUZUKUE_SERVER_CODEX to the full executable path.")?),
             "--demo" => demo = true,
             "--connect" | "--listen" => addr = args.next().context("expected ip:port")?.parse()?,
-            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] [--development] (--demo | --codex EXE | --local-codex)"),
+            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] [--development] [--manage-workspaces] (--demo | --codex EXE | --local-codex)"),
         }
     }
     let home = home.context("--home DIR")?;
@@ -515,6 +520,10 @@ fn main() -> Result<()> {
     ensure!(
         desktop.is_none() || (addr.ip().is_loopback() && addr.port() == 0 && tls.is_none()),
         "--desktop requires a private ephemeral loopback listener"
+    );
+    ensure!(
+        !manage_workspaces || tls.is_some(),
+        "--manage-workspaces requires --tls DIR"
     );
     let listener = wire::Listener::new(addr, tls.as_deref())?;
     ensure!(
@@ -533,8 +542,8 @@ fn main() -> Result<()> {
     };
     let mut store = Store::open(&root.context("--root DIR")?, &home)?;
     store.folders.register(extra)?;
-    if desktop.is_some() {
-        store.folders.restore_desktop()?;
+    if desktop.is_some() || manage_workspaces {
+        store.folders.restore_workspaces(manage_workspaces)?;
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -567,6 +576,7 @@ fn main() -> Result<()> {
         home,
         demo,
         development,
+        manage_workspaces,
         chat,
         runtime: runtime.handle().clone(),
         jobs: Arc::new(Semaphore::new(MAX_JOBS)),

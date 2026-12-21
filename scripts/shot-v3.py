@@ -1668,7 +1668,8 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get("V3_SHOT_CHAT") == "1":
         exercise_chat(d)
         sys.exit(0)
-    connections = os.environ.get("V3_SHOT_CONNECTIONS")
+    remote_roots = os.environ.get("V3_SHOT_REMOTE_ROOTS")
+    connections = os.environ.get("V3_SHOT_CONNECTIONS") or remote_roots
     development = os.environ.get("V3_SHOT_DEVELOPMENT")
     desktop_chat = os.environ.get("V3_SHOT_WORKSPACES")
     keys = (
@@ -1731,7 +1732,8 @@ with tempfile.TemporaryDirectory() as tmp:
         sp.run(["bash", ROOT / "scripts/v3-identity.sh", identities], check=True)
         service = d / "tls"
         service.mkdir()
-        peer = tls["listen"](os.environ["V3SERVER"], service, identities / "server")
+        options = ["--manage-workspaces", "--development"] if remote_roots else []
+        peer = tls["listen"](os.environ["V3SERVER"], service, identities / "server", *options)
     project = os.environ.get("V3_SHOT_PROJECT")
     if development:
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-development.py"))
@@ -1879,8 +1881,37 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(912, 222)
                 wait(lambda: on("HNO3"), "activate new endpoint")
                 shot("remote")
+                if remote_roots:
+                    (service / "fuzukue").mkdir()
+                    click(623, 435)
+                    time.sleep(1)
+                    shot("remote-manager")
+                    click(503, 308)
+                    time.sleep(0.6)
+                    click(892, 554)
+                    def remote_list(**request):
+                        return tls["rpc"](second, identities / "client-2", True, **request)
+                    wait(lambda: remote_list().get("workspaces") == ["fuzukue"],
+                         "register remote folder")
+                    assert not api("list", "files").get("workspaces")
+                    shot("remote-registered")
+                    click(1006, 550)
+                    click(195, 842)
+                    click(34, 727)
+                    time.sleep(1)
+                    shot("remote-dev")
+                    click(1122, 199)
+                    shot("remote-choose")
+                    click(350, 330)
+                    time.sleep(0.5)
+                    click(1028, 592)
+                    wait(lambda: any(t.get("development") == ["fuzukue"]
+                                     for t in remote_list()["threads"]), "use new remote folder")
+                    shot("remote-selected")
+                    print("remote workspace: register, second client, select in development passed")
+                    sys.exit(0)
                 click(535, 477)  # New document on the added server.
-                wait(lambda: tls["list_files"](second, identities / "client", True)["drafts"],
+                wait(lambda: tls["rpc"](second, identities / "client", True)["drafts"],
                      "new draft belongs to the selected remote server")
                 assert not api("list", "files")["drafts"]
                 time.sleep(1)

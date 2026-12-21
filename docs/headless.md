@@ -11,6 +11,7 @@ Xvfb、XTest、xsel、ImageMagick の `import` と `compare` が必要です。
 リポジトリのルートで、[シナリオ](headless-scenarios.md)を選んで実行します。
 
 ```sh
+V3_SHOT_REMOTE_ROOTS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-roots
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 ```
 

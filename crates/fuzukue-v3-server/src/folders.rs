@@ -1,5 +1,6 @@
 //! Public folder names are stable workspace identities. Only the server knows
-//! their native paths. Reads and directory enumeration run outside the store lock.
+//! their native paths until a workspace manager requests them. Reads and
+//! directory enumeration run outside the store lock.
 use crate::store::{legal, regular, replace, stage};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -20,6 +21,7 @@ pub struct Folders {
     roots: Vec<(String, PathBuf)>,
     home: PathBuf,
     registered: BTreeMap<String, PathBuf>,
+    remote_registry: bool,
 }
 
 fn plain(meta: &fs::Metadata) -> bool {
@@ -39,6 +41,7 @@ impl Folders {
             roots: vec![(PRIMARY.to_owned(), root.to_owned())],
             home: home.to_owned(),
             registered: BTreeMap::new(),
+            remote_registry: false,
         }
     }
 
@@ -390,12 +393,17 @@ impl Folders {
 }
 
 // "folders.json" reserves identities even after removal. Only explicitly
-// enabled desktop roots are restored, and never by a remote server.
+// enabled registrations are restored. The desktop and TLS lists stay separate.
 impl Folders {
     fn index(&self) -> PathBuf {
-        self.home.join("desktop-folders.json")
+        self.home.join(if self.remote_registry {
+            "remote-folders.json"
+        } else {
+            "desktop-folders.json"
+        })
     }
-    pub fn restore_desktop(&mut self) -> Result<()> {
+    pub fn restore_workspaces(&mut self, remote: bool) -> Result<()> {
+        self.remote_registry = remote;
         if !self.index().try_exists()? {
             return Ok(());
         }

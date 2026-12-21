@@ -1,5 +1,5 @@
 //! The launcher hands this process a separate key for each server it owns.
-//! A normal --connect session, even over loopback, has no folder controls.
+//! A TLS server can also allow folder controls, independently of desktop access.
 use super::*;
 use crate::appearance::rgb;
 use file_dialog::Servers;
@@ -60,11 +60,19 @@ pub fn init() {
 pub(super) fn key(server: &Endpoint) -> Option<String> {
     keys().read().unwrap().get(&server.address()).cloned()
 }
+// Never grant other launcher-only operations to a remote workspace manager.
+fn manager_key(server: &Endpoint) -> Option<String> {
+    if server.manages_workspaces() {
+        Some(String::new())
+    } else {
+        key(server)
+    }
+}
 pub fn available(servers: &Servers) -> bool {
     servers
         .items
         .iter()
-        .any(|(_, server)| key(server).is_some())
+        .any(|(_, server)| manager_key(server).is_some())
 }
 type Done = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -72,9 +80,13 @@ pub fn open(mut servers: Servers, done: Option<Done>, w: &mut Window, cx: &mut A
     if servers
         .items
         .get(servers.current)
-        .is_none_or(|(_, s)| key(s).is_none())
+        .is_none_or(|(_, s)| manager_key(s).is_none())
     {
-        let Some(i) = servers.items.iter().position(|(_, s)| key(s).is_some()) else {
+        let Some(i) = servers
+            .items
+            .iter()
+            .position(|(_, s)| manager_key(s).is_some())
+        else {
             return;
         };
         servers.current = i;
@@ -148,7 +160,7 @@ impl Manager {
             return;
         }
         let endpoint = &self.servers.items[self.servers.current].1;
-        let Some(key) = key(endpoint) else {
+        let Some(key) = manager_key(endpoint) else {
             return;
         };
         let mut remote = endpoint.connection();
@@ -203,7 +215,7 @@ impl Render for Manager {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tabs = h_flex().gap_2();
         for (id, (name, endpoint)) in self.servers.items.iter().enumerate() {
-            if key(endpoint).is_none() {
+            if manager_key(endpoint).is_none() {
                 continue;
             }
             tabs = tabs.child(
@@ -334,10 +346,16 @@ impl Render for Manager {
             .gap_3()
             .child(tabs)
             .child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .child(tr!("v3-root-hint")),
+                div().text_sm().whitespace_normal().child(
+                    if self.servers.items[self.servers.current]
+                        .1
+                        .manages_workspaces()
+                    {
+                        tr!("v3-root-remote-hint")
+                    } else {
+                        tr!("v3-root-hint")
+                    },
+                ),
             )
             .child(
                 h_flex()
