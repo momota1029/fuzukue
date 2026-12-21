@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/38dd279624be539f9cd5464c0809adb707cf5c8c) の Git アーカイブに `math.patch`、`engine.patch` を順に適用し、追加ソースを `src/` から取り込む。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/448aa105a317154596285c4ee4c13fac1381b812) の Git アーカイブに `math.patch`、`engine.patch` を順に適用し、追加ソースを `src/` から取り込む。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex

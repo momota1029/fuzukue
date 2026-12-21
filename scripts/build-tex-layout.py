@@ -14,7 +14,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 PATCHES = ROOT / "tools/tex-layout"
-REVISION = "38dd279624be539f9cd5464c0809adb707cf5c8c"
+REVISION = "448aa105a317154596285c4ee4c13fac1381b812"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",

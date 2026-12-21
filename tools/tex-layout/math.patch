@@ -122,48 +122,71 @@
              "operatorname" => self.emit(&format!("op(\"{arg}\")")),
              "mathrm" => self.emit(&format!("\"{arg}\"")),
              _ => {
---- a/crates/yu-core/src/yumark/tex_draft/formula/fences.rs
-+++ b/crates/yu-core/src/yumark/tex_draft/formula/fences.rs
-@@ -6,6 +6,10 @@
-     pub(super) fn sized_fence(&mut self, name: &str, depth: usize) -> Result<(), String> {
-         let prefix = match name {
-             "left" => "right",
-+            "big" => "big",
-+            "Big" => "Big",
-+            "bigg" => "bigg",
-+            "Bigg" => "Bigg",
-             "bigl" => "bigr",
-             "Bigl" => "Bigr",
-             "biggl" => "biggr",
-@@ -86,6 +90,7 @@
-         if self.rest().is_empty() {
-             return Err(format!("missing delimiter: {close}"));
-         }
-+        let saved = self.at;
-         if let Some(name) = prefix {
-             if !self.take_command(name)? {
-                 return Ok(false);
-@@ -94,6 +99,11 @@
-         }
-         let closed = self.take_delimiter(close)?
-             || comma && (close == ")" && self.consume("]") || close == "]" && self.consume(")"));
-+        if !closed && matches!(prefix, Some("big" | "Big" | "bigg" | "Bigg")) {
-+            // Symmetric sizing commands can open a nested pair as well.
-+            self.at = saved;
-+            return Ok(false);
-+        }
-         if prefix.is_some() && !closed {
-             return Err(format!("expected delimiter: {close}"));
-         }
-@@ -108,7 +118,7 @@
-         }
-     }
+--- a/crates/yu-core/src/yumark/tex_draft/formula/ams.rs
++++ b/crates/yu-core/src/yumark/tex_draft/formula/ams.rs
+@@ -44,6 +44,62 @@
+ }
  
--    fn take_command(&mut self, name: &str) -> Result<bool, String> {
-+    pub(super) fn take_command(&mut self, name: &str) -> Result<bool, String> {
-         if let Some(tail) = self
-             .rest()
-             .strip_prefix('\\')
+ impl Formula<'_, '_> {
++    // Convert table cells in place so macro-use spans still refer to the
++    // original formula. Reject ragged matrices and unsupported row options.
++    pub(super) fn grid(&mut self, env: &str, depth: usize) -> Result<(), String> {
++        let target = match env {
++            "matrix" => "matrix",
++            "pmatrix" => "mat",
++            "bmatrix" => "bmat",
++            "Bmatrix" => "Bmat",
++            "vmatrix" => "vmat",
++            "Vmatrix" => "Vmat",
++            "cases" => "cases",
++            _ => return Err(format!("unsupported environment: {env}")),
++        };
++        if (self.lookup)("end")?.is_some() {
++            return Err("shadowed environment end".into());
++        }
++        let closing = format!(r"\end{{{env}}}");
++        self.emit(target);
++        self.emit("(");
++        let mut width = None;
++        loop {
++            let mut columns = 1;
++            loop {
++                self.row(End::Cell, depth + 1)?;
++                if !self.consume("&") {
++                    break;
++                }
++                columns += 1;
++                self.emit(if env == "cases" { " & " } else { "," });
++            }
++            if (env == "cases" && columns > 2)
++                || (env != "cases" && width.is_some_and(|n| n != columns))
++            {
++                return Err(format!("unsupported columns: {env}"));
++            }
++            width = Some(columns);
++            if self.consume(&closing) {
++                self.emit(")");
++                return Ok(());
++            }
++            if !self.consume(r"\\") {
++                return Err(format!("missing end of {env}"));
++            }
++            self.space();
++            if self.rest().starts_with(['[', '*']) {
++                return Err("unsupported table row option".into());
++            }
++            // A trailing row terminator is allowed by amsmath.
++            if self.consume(&closing) {
++                self.emit(")");
++                return Ok(());
++            }
++            self.emit(if env == "cases" { ", " } else { "; " });
++        }
++    }
++
+     pub(super) fn annotation(&mut self, name: &str, depth: usize) -> Result<(), String> {
+         self.emit(name);
+         self.emit("(");
 --- a/crates/yu-core/src/yumark/tex_draft/formula/symbols.rs
 +++ b/crates/yu-core/src/yumark/tex_draft/formula/symbols.rs
 @@ -2,6 +2,90 @@
@@ -266,15 +289,6 @@
          "cup" => "∪",
          "cap" => "∩",
          "to" | "rightarrow" => "→",
-@@ -73,7 +157,7 @@
-         "cdot" => "⋅",
-         "circ" => "∘",
-         "colon" => ":",
--        "coloneqq" => "≔",
-+        "coloneqq" => ":=",
-         "mid" => "mid",
-         "mapsto" => "mapsto",
-         "quad" => "quad",
 @@ -89,8 +173,8 @@
          "bigcup" => "⋃",
          "bigcap" => "⋂",
@@ -286,12 +300,10 @@
          "vdots" => "⋮",
          "ddots" => "⋱",
          "longrightarrow" => "⟶",
-@@ -127,7 +211,10 @@
-         "dagger" => "†",
+@@ -128,6 +212,9 @@
          "ddagger" => "‡",
          "prime" => "′",
--        "eqqcolon" => "≕",
-+        "eqqcolon" => "=:",
+         "eqqcolon" => "=:",
 +        "deg" => "op(\"deg\")",
 +        "arg" => "op(\"arg\")",
 +        "gcd" => "limits(\"gcd\")",
@@ -310,152 +322,20 @@
          ("mathsf", 'A'..='Z') => ('A', '𝖠'),
          ("mathsf", 'a'..='z') => ('a', '𝖺'),
          ("mathsf", '0'..='9') => ('0', '𝟢'),
---- a/crates/yu-core/src/yumark/tex_draft/formula/tests.rs
-+++ b/crates/yu-core/src/yumark/tex_draft/formula/tests.rs
-@@ -11,6 +11,7 @@
-         ("{x+y}^{i+1}", "lr(x+y)^(i+1)"),
-         (r"\mathcal{TB}", "lr(𝒯 ℬ)"),
-         ("x'_i+y_1z_2", "x^′_i+y_1 z_2"),
-+        ("x:=y=:z: =w= :v", "x:=y=:z: =w= :v"),
-         ("x<=y->z!=>w||x", "x< =y- >z! = >w| |x"),
-         (r"\frac{(a,b)}{x_{i,j}}", "frac((a,b),x_(i,j))"),
-         (r"\frac{\frac{x}{y}}{z}", "frac(frac(x,y),z)"),
-@@ -23,7 +24,8 @@
-             r"\sup_{i\in I}\operatorname{op}_1",
-             r#"limits("sup")_(i∈I)op("op")_1"#,
-         ),
--        (r"in\mu\varphi x\circ y\coloneqq\infty", "i n μ φ x∘y≔∞"),
-+        (r"in\mu\varphi x\circ y\coloneqq\infty", "i n μ φ x∘y:=∞"),
-+        (r"a\eqqcolon b: =c= :d", "a=:b: =c= :d"),
-         (r"\{x\mid x\in A\}", "lr(brace.l x mid x∈A brace.r)"),
-         ("a/b", "a slash b"),
-         (
-@@ -47,8 +49,8 @@
-     let s = r"  \mu x\F{#1\A}+\A";
-     let t = translate(s, true, &mut |name| {
-         Ok(match name {
--            "F" => Some(1),
--            "A" => Some(0),
-+            "F" => Some(super::Target::Unary),
-+            "A" => Some(super::Target::Value),
-             _ => None,
-         })
-     })
-@@ -64,7 +66,7 @@
-         Err("unsupported syntax".into())
-     });
-     assert_eq!(failure.unwrap_err(), "unsupported syntax");
--    let overridden = translate(r"\mu", false, &mut |_| Ok(Some(0))).unwrap();
-+    let overridden = translate(r"\mu", false, &mut |_| Ok(Some(super::Target::Value))).unwrap();
-     assert_eq!(overridden.text, r"\texmmu;");
-     assert_eq!(
-         translate(r"\in", false, &mut |_| Err("cycle".into())).unwrap_err(),
-@@ -76,7 +78,7 @@
- fn nested_arguments_are_rendered_as_math_and_not_host_expressions() {
-     let body = translate("{#1}^2", true, &mut |_| Ok(None)).unwrap();
-     assert_eq!(body.text, r"lr(\arg;)^2");
--    let mut lookup = |name: &str| Ok((name == "sq").then_some(1));
-+    let mut lookup = |name: &str| Ok((name == "sq").then_some(super::Target::Unary));
-     let call = translate(r"x\sq{\sq{f(a,b)}}", false, &mut lookup).unwrap();
-     assert_eq!(call.text, "x texmsq(texmsq(f(a,b)))");
-     for invalid in [r"\sq{x,y}", r"\sq{x", r"\sq()", r#"\sq{"x"}"#, r"\sq{#1}"] {
-@@ -158,7 +160,7 @@
-         assert!(simple(invalid).is_err(), "{invalid}");
-     }
-     let hidden = translate(r"\lVert x\rVert", false, &mut |name| {
--        Ok((name == "rVert").then_some(0))
-+        Ok((name == "rVert").then_some(super::Target::Value))
-     });
-     assert!(hidden.is_err());
- }
---- a/crates/yu-core/src/yumark/tex_draft/formula/text.rs
-+++ b/crates/yu-core/src/yumark/tex_draft/formula/text.rs
-@@ -74,8 +74,8 @@
-         let input = r"\mu\text{例 $\F{\A}$ の値 $\A$}";
-         let out = translate(input, false, &mut |name| {
-             Ok(match name {
--                "A" => Some(0),
--                "F" => Some(1),
-+                "A" => Some(super::super::Target::Value),
-+                "F" => Some(super::super::Target::Unary),
-                 _ => None,
-             })
-         })
 --- a/crates/yu-core/src/yumark/tex_draft/formula.rs
 +++ b/crates/yu-core/src/yumark/tex_draft/formula.rs
-@@ -2,6 +2,7 @@
- //! evaluation occurs here. The only executable names come from lookup and
- //! the one parameter of an approved definition.
- mod alphabet;
-+pub(super) mod ams;
- mod fences;
- mod symbols;
- #[cfg(test)]
-@@ -13,12 +14,22 @@
-     pub text: String,
-     pub uses: Vec<Usage>,
-     pub ams: std::collections::BTreeSet<&'static str>,
-+    pub highlight: bool,
-     pub normalized_size: bool,
-     pub needs_single_token: bool,
- }
- 
-+#[derive(Clone, Copy, Debug)]
-+pub(super) enum Target {
-+    Highlight,
-+    Value,
-+    Unary,
-+    Inner([usize; 2]),
-+}
-+
- #[derive(Debug)]
- pub(super) struct Usage {
-+    pub inner: Option<[usize; 2]>,
-     pub name: String,
-     pub start: usize,
-     pub end: usize,
-@@ -32,7 +43,7 @@
- pub(super) fn translate(
-     s: &str,
-     parameter: bool,
--    lookup: &mut dyn FnMut(&str) -> Result<Option<u8>, String>,
-+    lookup: &mut dyn FnMut(&str) -> Result<Option<Target>, String>,
- ) -> Result<Translation, String> {
-     if s.len() > 4096 {
-         return Err("math limit".into());
-@@ -52,7 +63,7 @@
-     s: &'s str,
-     at: usize,
-     parameter: bool,
--    lookup: &'f mut dyn FnMut(&str) -> Result<Option<u8>, String>,
-+    lookup: &'f mut dyn FnMut(&str) -> Result<Option<Target>, String>,
-     out: Translation,
- }
- 
-@@ -67,6 +78,8 @@
-         prefix: Option<&'static str>,
+@@ -79,6 +79,7 @@
      },
      Array,
-+    Aligned,
+     Aligned,
 +    Cell,
  }
  
  const UNSUPPORTED: &str = "unsupported syntax";
-@@ -98,7 +111,8 @@
-     fn emit(&mut self, text: &str) {
-         let out = &mut self.out.text;
-         if out.ends_with(char::is_alphanumeric) && text.starts_with(char::is_alphanumeric)
--            || out.ends_with(['<', '>', '!']) && text == "="
-+            || out.ends_with(['<', '>', '!', ':']) && text.starts_with('=')
-+            || out.ends_with('=') && text.starts_with(':')
-             || out.ends_with(['-', '=']) && text == ">"
-             || out.ends_with('|') && text == "|"
-         {
-@@ -134,6 +148,12 @@
-             self.space();
+@@ -148,6 +149,11 @@
              let done = match end {
                  End::Formula => self.rest().is_empty(),
-+                End::Aligned => self.rest().is_empty() || self.rest().starts_with(r"\\"),
+                 End::Aligned => self.rest().is_empty() || self.rest().starts_with(r"\\"),
 +                End::Cell => {
 +                    self.rest().starts_with('&')
 +                        || self.rest().starts_with(r"\\")
@@ -464,30 +344,9 @@
                  End::Argument | End::Brace => self.consume("}"),
                  End::Dollar => self.consume("$"),
                  End::Fence { close, prefix } => self.close_fence(close, prefix, comma)?,
-@@ -144,15 +164,38 @@
-                     .then_some(())
-                     .ok_or_else(|| UNSUPPORTED.into());
+@@ -179,14 +185,17 @@
+                 continue;
              }
-+            if end == End::Aligned && self.consume("&") {
-+                self.alignment_point(start)?;
-+                continue;
-+            }
-+            if matches!(
-+                end,
-+                End::Fence {
-+                    prefix: Some("right"),
-+                    ..
-+                }
-+            ) && self.take_command("middle")?
-+            {
-+                self.space();
-+                if !(self.consume("|") || self.take_command("vert")?) {
-+                    return Err("unsupported middle delimiter".into());
-+                }
-+                self.emit("mid");
-+                self.out.normalized_size = true;
-+                continue;
-+            }
              if self.consume(",") {
 -                if end == End::Argument {
 -                    return Err("ambiguous comma in argument".into());
@@ -506,74 +365,7 @@
                  return Err("unsupported array separator".into());
              }
              self.atom(depth, false)?;
-@@ -221,6 +264,8 @@
-                 self.row(End::Brace, depth + 1)?;
-                 self.emit(")");
-             }
-+            ':' if !single && self.consume("=") => self.emit(":="),
-+            '=' if !single && self.consume(":") => self.emit("=:"),
-             '0'..='9' => {
-                 if !single {
-                     self.at += self.rest().bytes().take_while(u8::is_ascii_digit).count();
-@@ -261,29 +306,47 @@
-         let name = &s[..n];
-         self.at += n;
-         let command = &self.s[start..self.at];
--        if let Some(arity) = (self.lookup)(name)? {
--            if arity > 1 || single && arity != 0 {
-+        if let Some(target) = (self.lookup)(name)? {
-+            let (callee, arity, inner) = match target {
-+                Target::Value => (format!("texm{name}"), 0, None),
-+                Target::Unary | Target::Highlight => (format!("texm{name}"), 1, None),
-+                Target::Inner(span) => ("inner".into(), 2, Some(span)),
-+            };
-+            if single && arity != 0 {
-                 return Err(format!("invalid argument: {command}"));
-+            }
-+            if inner.is_some() {
-+                self.out.ams.insert("inner");
-             }
-             if arity == 0 {
-                 self.emit("\\");
-             }
--            self.emit("texm");
--            let yu_start = self.out.text.len() - 4;
--            self.out.text.push_str(name);
-+            self.emit(&callee);
-+            let yu_end = self.out.text.len();
-             self.out.uses.push(Usage {
-                 name: name.into(),
-                 start,
-                 end: self.at,
--                yu_start,
--                yu_end: self.out.text.len(),
-+                yu_start: yu_end - callee.len(),
-+                yu_end,
-+                inner,
-             });
-             if arity == 0 {
-                 self.emit(";");
-             } else {
--                self.emit("(");
--                self.argument(depth + 1, false, command)?;
--                self.emit(")");
-+                if matches!(target, Target::Highlight)
-+                    && super::scan::group(self.rest(), '{', '}')
-+                        .is_some_and(|(s, _)| s.contains(','))
-+                {
-+                    // A comma inside the colored box is not an argument separator.
-+                    self.emit("(lr(");
-+                    self.space();
-+                    self.at += 1;
-+                    self.row(End::Brace, depth + 1)?;
-+                    self.emit("))");
-+                } else {
-+                    self.arguments(arity, depth, command)?;
-+                }
-             }
-             return Ok(());
-         }
-@@ -303,15 +366,23 @@
+@@ -357,6 +366,7 @@
          }
          match name {
              "frac" => self.call("frac", 2, depth, command)?,
@@ -581,18 +373,12 @@
              "sqrt" | "overline" | "underline" | "hat" | "tilde" | "widehat" | "widetilde"
              | "bar" => self.call(name, 1, depth, command)?,
              "text" => self.text(depth)?,
-             "lvert" | "lVert" | "langle" | "lfloor" | "lceil" => {
-                 self.fence(command, None, depth)?
+@@ -369,8 +379,10 @@
+             "left" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" => {
+                 self.sized_fence(name, depth)?
              }
--            "left" | "bigl" | "Bigl" | "biggl" | "Biggl" => self.sized_fence(name, depth)?,
 -            "operatorname" | "mathrm" | "mathcal" | "mathbb" | "mathsf" | "mathfrak" | "mathbf"
 -            | "boldsymbol" | "mathscr" | "begin" => self.simple_argument(name, command, depth)?,
-+            "xrightarrow" | "xleftarrow" | "underbrace" | "overbrace" => {
-+                self.annotation(name, depth)?
-+            }
-+            "left" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" => {
-+                self.sized_fence(name, depth)?
-+            }
 +            "operatorname" | "mathrm" | "mathtt" | "mathcal" | "mathbb" | "mathsf" | "mathfrak"
 +            | "mathbf" | "boldsymbol" | "mathscr" | "begin" => {
 +                self.simple_argument(name, command, depth)?
@@ -600,14 +386,3 @@
              _ => return Err(format!("unsupported command: {command}")),
          }
          Ok(())
-@@ -325,6 +396,10 @@
-         command: &str,
-     ) -> Result<(), String> {
-         self.emit(name);
-+        self.arguments(arity, depth, command)
-+    }
-+
-+    fn arguments(&mut self, arity: usize, depth: usize, command: &str) -> Result<(), String> {
-         self.emit("(");
-         for i in 0..arity {
-             if i > 0 {
