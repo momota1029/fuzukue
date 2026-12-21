@@ -86,7 +86,29 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 対象は [writing-harness のカード形式](https://github.com/yoshihito-nakajima/labo-skills/blob/97d29fea823e8167887687763f8d9441a49a305b/skills/writing-harness/references/cards.md)
 に沿う `cards/種類/ID.md`。原稿を生成した TeX や過去の原稿はそのまま残す。
 
-#### コピーを作る
+#### 専用の対話を開く（Mac・WSL）
+
+普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
+Python 3.9 以降を使用する。追加の Python パッケージは不要。
+カード対応版のアプリを展開し、Mac の例では既存のアプリと別のフォルダに置く。
+スクリプトを保存した場所から、パスを実際の環境に合わせて実行する。
+
+    app="$HOME/Downloads/cards/Fuzukue v3.app"
+    python3 -I open-v3-card-copy.py --app "$app" --new "$HOME/lab" "$HOME/cards-work"
+
+既存のフォルダを上書きしない。元のフォルダと Git の管理外に新規の作業先を指定する。
+WSL では app に展開後の `Fuzukue-v3` フォルダを指定する。
+原稿数とカード枚数を確認し、起動した対話の［カード］を開く。画面を開かずに
+読み込みだけを確認したい場合は `--check` を追加する。
+
+    python3 -I open-v3-card-copy.py --app "$app" "$HOME/cards-work"
+
+2 回目からは上のように `--new` とコピー元を外す。編集するファイルは
+`cards-work/documents/カード/` 以下にある。元のフォルダは接続先に登録されない。
+この起動方法ではデモを使用し、外部モデルを呼び出さずに本文の編集と
+`/cards`・`/card` を利用できる。設定と対話履歴も作業先に残る。
+
+#### コピーだけを作る
 
 コマンドを実行する端末にある現在のファイルから複製する。Git に未反映のカードも含む。
 元のフォルダの外で、Git 管理外の既存の親フォルダに新規の保存先を指定する。

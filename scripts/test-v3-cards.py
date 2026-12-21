@@ -97,6 +97,50 @@ def copy_cards(server, base, root):
     assert all(p.read_bytes() == data for p, data in before.items())
 
 
+def launcher(server, base, original, app=None):
+    """Exercise a private first start, edit and resume without a source folder."""
+    script = Path(__file__).with_name("open-v3-card-copy.py")
+    if app is None:
+        app = base / "Fuzukue v3.app"
+        programs = app / "Contents/MacOS"
+        programs.mkdir(parents=True)
+        (programs / "fuzukue-v3-server").symlink_to(Path(server).resolve())
+        (programs / "fuzukue").symlink_to(Path(sys.executable).resolve())
+    work = base / "独立した 作業先"
+    paths = {p: p.read_bytes() for p in original.rglob("*") if p.is_file()}
+
+    def invoke(*params, ok=False):
+        run = subprocess.run([sys.executable, "-I", script, "--app", app, "--check", *params],
+                             capture_output=True, timeout=60)
+        assert (run.returncode == 0) == ok, run
+        if ok:
+            assert "カード 6 枚" in run.stdout.decode(), run
+
+    alias = base / "alias"
+    alias.symlink_to(original, target_is_directory=True)
+    invoke("--new", alias, original / "must-not-exist")
+    invoke("--new", original, alias / "must-not-exist")
+    assert not (original / "must-not-exist").exists()
+    invoke(original)
+    invoke("--new", original, work, ok=True)
+    saved = work / "documents/カード" / DECK / LEMMA
+    assert saved.read_text() == PAPER
+    revised = PAPER.replace("境界", "端点")
+    saved.write_text(revised)
+    invoke("--new", original, work)
+    hidden = original.rename(base / "away")
+    try:
+        invoke(work, ok=True)
+        assert saved.read_text() == revised
+        (work / "documents/カード").rename(work / "safe")
+        (work / "documents/カード").symlink_to(hidden, target_is_directory=True)
+        invoke(work)
+    finally:
+        hidden.rename(original)
+    assert all(p.read_bytes() == data for p, data in paths.items())
+    print("Private desktop copy, resume without the input and link guards passed")
+
+
 def many_cards(server):
     """Multiple manuscripts can reuse IDs. Include CRLF, BOM, Lean and pagination."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -173,6 +217,7 @@ def exercise(server):
         folder = fixture(root)
         copy = fixture(root, "writing/other/harness")
         copy_cards(server, base, root)
+        launcher(server, base, root)
         path = f"{DECK}/{LEMMA}"
         before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         args = dict(file=THREAD, project=PROJECT)
@@ -270,5 +315,14 @@ def exercise(server):
 
 
 if __name__ == "__main__":
-    exercise(sys.argv[1])
-    many_cards(sys.argv[1])
+    if sys.argv[1:2] == ["--app"]:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "original"
+            fixture(root)
+            fixture(root, "writing/other/harness")
+            (root / ".git").mkdir()
+            launcher(None, base, root, Path(sys.argv[2]))
+    else:
+        exercise(sys.argv[1])
+        many_cards(sys.argv[1])
