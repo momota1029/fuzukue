@@ -54,6 +54,13 @@ pub(super) fn record(
                 formulas: count(&d["math"]["formulas"]),
                 literal: count(&d["math"]["literal"]),
                 pending: count(&d["pending_blocks"]),
+                reference: d["reference_pdf"]["status"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                reference_pages: d["reference_pdf"]["pages"]
+                    .as_u64()
+                    .and_then(|n| n.try_into().ok()),
             });
         } else {
             publish(ChatUpdate::TexFailed);

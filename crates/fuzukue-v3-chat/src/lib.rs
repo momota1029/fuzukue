@@ -8,7 +8,7 @@ use tokio::{
 };
 
 mod bridge;
-pub use bridge::{project_component, Bridge, Desktop, Project, TexExport};
+pub use bridge::{project_component, serve_tex_pdf, Bridge, Desktop, Project, TexExport};
 mod codex;
 mod demo;
 mod models;

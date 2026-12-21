@@ -15,7 +15,10 @@ Use this migration skill only when the user asks to migrate a project to Yumark.
    For a whole manuscript or Beamer presentation, use project_tex_document
    with the entry path and project_read revision. The reviewed .yu and .yu.map.json
    go beside the TeX entry (papers/talk.tex becomes papers/talk.yu). Use the
-   returned draft.path. Never overwrite existing work. Report pending blocks, literal
+   returned draft.path. This conversion checks for a matching PDF locally,
+   including output/. Only draft.reference_pdf.status "applied" means the
+   layout was adjusted. Tell the user when the PDF is missing or could not be
+   used. Never promise identical pages. Never overwrite existing work. Report pending blocks, literal
    formulas, and unresolved references. For a large proposal use the desktop
    TeX import panel. For a section request, list sections with project_tex_sections. After the user
    chooses a section, use project_tex_draft with the listed revision, its exact

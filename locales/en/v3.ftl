@@ -594,6 +594,10 @@ v3-progress-tex-ready = I prepared a draft from { $files } input { $files ->
     }
 v3-progress-tex-formulas = I converted { $converted } of { $formulas } formulas.
 v3-progress-tex-blocks = Figures, code and other blocks to review total { $pending }.
+v3-tex-reference-applied = I adjusted the layout using the original PDF ({ $pages } pages).
+v3-tex-reference-missing = I found no matching PDF and used the TeX layout settings.
+v3-tex-reference-mismatch = The PDF didn’t match the draft. I used the TeX layout settings.
+v3-tex-reference-skipped = I couldn’t apply the PDF layout and used the TeX layout settings.
 v3-progress-tex-failed = I couldn’t prepare a draft from this input.
 v3-progress-edit-ready = I checked the current file and prepared a diff covering { $changes } { $changes ->
     [one] change.

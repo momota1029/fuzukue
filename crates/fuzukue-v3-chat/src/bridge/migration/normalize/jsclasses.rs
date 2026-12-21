@@ -40,8 +40,24 @@ pub(super) struct Japanese {
     pub title: f64,
     pub link: [u8; 3],
     pub settings: String,
+    pub guide: Option<String>,
     foot_keys: Vec<String>,
     units: Units,
+}
+
+#[test]
+fn footer_links_are_outside_the_reference_coordinates() {
+    let mut js = Japanese::read(
+        r"\documentclass{jsarticle}
+\fancyfoot[L]{\hyperref[proof]{Proof}}",
+        "",
+    )
+    .unwrap();
+    let guide = "g1.01010101010101010101010101010101|0.0.1.50.10.5";
+    js.guide = Some(guide.into());
+    let mut helpers = String::new();
+    js.helpers(&mut helpers, &[], &serde_json::json!({"items":[]}), "");
+    assert!(helpers.contains(&format!(" links=- guides={guide}\"")));
 }
 
 fn scale(option: &str) -> Option<f64> {
@@ -808,6 +824,7 @@ impl Japanese {
             title,
             link,
             settings,
+            guide: None,
             foot_keys,
             units,
         })
@@ -859,6 +876,11 @@ impl Japanese {
                 .map(|key| labels.get(key.as_str()).map(String::as_str).unwrap_or("-"))
                 .collect::<Vec<_>>();
             write!(settings, " links={}", links.join(",")).unwrap();
+        }
+        // PageStyle reads the entire rest of this field as coordinates.
+        // Finish resolving footer links before writing the guide.
+        if let Some(guide) = &self.guide {
+            write!(settings, " guides={guide}").unwrap();
         }
         writeln!(out,r#"my tex_label(tag: str, p: span) = span {{font:p.font,kind:p.kind,content:p.content,target:cite "layout" tag}}
 my tex_config(value: rows) =

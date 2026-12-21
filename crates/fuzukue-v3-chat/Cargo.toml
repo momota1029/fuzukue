@@ -16,6 +16,7 @@ serde_json.workspace = true
 tempfile = "3"
 tokio.workspace = true
 qrcodegen = "1.8"
+hayro-interpret = { version = "0.10.0", default-features = false, features = ["embed-cmaps"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

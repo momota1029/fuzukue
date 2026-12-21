@@ -322,6 +322,16 @@ fn empty(key: &str, demo: bool, app: &str) -> Div {
         })
 }
 
+pub(super) fn reference_text(status: &str, pages: u32) -> Option<String> {
+    Some(match status {
+        "" => return None,
+        "applied" => tr!("v3-tex-reference-applied", pages = pages).into(),
+        "missing" => tr!("v3-tex-reference-missing").into(),
+        "mismatch" => tr!("v3-tex-reference-mismatch").into(),
+        _ => tr!("v3-tex-reference-skipped").into(),
+    })
+}
+
 fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<String> {
     use fuzukue_v3::ChatUpdate::*;
     Some(match update {
@@ -333,6 +343,8 @@ fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<Strin
             formulas,
             literal,
             pending,
+            reference,
+            reference_pages,
         } => {
             let mut report = tr!("v3-progress-tex-ready", files = *files);
             if *formulas > 0 {
@@ -346,6 +358,10 @@ fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<Strin
             if *pending > 0 {
                 report.push(' ');
                 report.push_str(&tr!("v3-progress-tex-blocks", pending = *pending));
+            }
+            if let Some(note) = reference_text(reference, reference_pages.unwrap_or(0)) {
+                report.push(' ');
+                report.push_str(&note);
             }
             report
         }

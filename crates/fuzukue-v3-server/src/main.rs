@@ -496,6 +496,9 @@ impl Server {
     }
 }
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--measure-tex-pdf")) {
+        return fuzukue_v3_chat::serve_tex_pdf();
+    }
     let mut args = std::env::args().skip(1);
     if std::env::args().nth(1).as_deref() == Some("--check-codex") {
         println!(

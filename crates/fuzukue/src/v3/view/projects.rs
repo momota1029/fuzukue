@@ -191,6 +191,17 @@ fn migration_review(source: &str, map: &Value) -> String {
         tr!("v3-tex-pending", count = items.len(), flagged = flagged),
     );
     let _ = writeln!(preview, "{}", conversion_counts(source, map));
+    let reference = &map["reference_pdf"];
+    if let Some(note) = conversation::reference_text(
+        reference["status"].as_str().unwrap_or_default(),
+        reference["pages"].as_u64().unwrap_or(0) as u32,
+    ) {
+        let _ = writeln!(
+            preview,
+            "{note} {}",
+            reference["path"].as_str().unwrap_or_default()
+        );
+    }
     if let Some(files) = map["project"]["inputs"].as_object() {
         let snapshot = map["origin"]["path"].as_str().unwrap_or("");
         let mut sidecars = vec![snapshot.to_owned()];

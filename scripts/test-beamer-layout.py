@@ -129,7 +129,7 @@ def test(case, converter, base):
     original = source(case)
     main.write_text(original, encoding="utf-8")
     run(["pdflatex", "-no-shell-escape", "-halt-on-error", "-interaction=batchmode", main.name], path)
-    run([converter, main, "--out", path / "out", "--pdf"], path)
+    run([converter, main, "--out", path / "out", "--pdf", "--no-reference"], path)
     if main.read_text(encoding="utf-8") != original:
         raise ValueError("modified TeX source")
     return compare(path / "main.pdf", path / "out/main.pdf")

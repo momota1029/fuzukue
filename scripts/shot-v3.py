@@ -159,7 +159,7 @@ def exercise_project(api, directory):
         time.sleep(.7)
         shot("chat-migration")
         click(595, 275)
-        time.sleep(.7)
+        time.sleep(1.8)
         shot("chat-migration-review")
         click(983, 116)
         target = root / "talk.yu"
@@ -993,7 +993,15 @@ def mock_github(directory):
             files.append((f"skills/{key}/SKILL.md", guide))
     (mock / "starters").write_text(json.dumps(files))
     (mock / "python3").symlink_to(sys.executable)
-    return {"PATH": str(mock)}
+    env = {"PATH": str(mock)}
+    if os.environ.get("V3_SHOT_SKILLS") == "local":
+        checkout = directory / "apps-src"
+        for name, content in files:
+            path = checkout / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        env["FUZUKUE_APPS_DIR"] = str(checkout)
+    return env
 
 
 def exercise_starters(api, directory):
@@ -1006,7 +1014,19 @@ def exercise_starters(api, directory):
 
     before = (directory / "papers" / PAPER).read_text()
     path = directory / "local/starter-links.json"
+    skills = os.environ.get("V3_SHOT_SKILLS")
     time.sleep(5)
+    if skills == "local":
+        click(1147, 842)  # notes
+        time.sleep(1)
+        shot("before")
+        app = directory / "apps-src/studio.yu"
+        source = app.read_text()
+        assert "# メモ" in source
+        app.write_text(source.replace("# メモ", "# 推敲の記録"))
+        time.sleep(2.4)
+        shot("reloaded")
+        assert current()["source"] == before
     click(198, 842)
     time.sleep(0.75)
     shot("apps")
@@ -1014,6 +1034,13 @@ def exercise_starters(api, directory):
     time.sleep(1.8)
     shot("check")
     assert not path.exists() and not writes()
+    if skills == "issue":
+        click(363, 520)
+        time.sleep(1)
+        shot("core-issue")
+        assert not writes() and current()["source"] == before
+        print("v3 desktop: core issue form opened without publishing")
+        return
     click(313, 420)
     if os.environ.get("V3_SHOT_SKILLS"):
         time.sleep(1.5)
@@ -1034,7 +1061,6 @@ def exercise_starters(api, directory):
     time.sleep(0.7)
     key("Control_L", "l", delay=1)
     click(399, 828)
-    skills = os.environ.get("V3_SHOT_SKILLS")
     paste("/skill 執筆 追記 例には等号成立の条件も添える。" if skills else "「校正待ち」を「確認待ち」に置換")
     key("Control_L", "Return")
     wait(lambda: any(t["phase"] == "proposed" for t in current()["chat"]), "proposal")
@@ -1046,11 +1072,13 @@ def exercise_starters(api, directory):
     if skills:
         assert current()["chat"][-1]["skill_edit"] == "writing"
         assert current()["source"] == before
-        if skills == "apply":
+        if skills in ("apply", "local"):
             click(912, 122)
-            path = directory / "local/skills/v3-writing/SKILL.md"
-            wait(path.exists, "local skill")
-            assert "等号成立" in path.read_text()
+            root = "apps-src" if skills == "local" else "local"
+            path = directory / root / "skills/v3-writing/SKILL.md"
+            wait(lambda: path.exists() and "等号成立" in path.read_text(), "local skill")
+            if skills == "local":
+                assert not (directory / "local/skills/v3-writing/SKILL.md").exists()
             assert current()["source"] == before
             shot("skill-saved")
             assert writes() == ["/forks"]

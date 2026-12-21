@@ -611,6 +611,66 @@ def check_bibliography(api, root):
     print("Nested multi-dot TeX, included file, sibling bibliography and PDF passed")
 
 
+def make_reference(api, name):
+    result = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path=name)
+    assert result["map"]["reference_pdf"]["status"] == "missing"
+    file = Path(name).stem + "-preview.yu"
+    api("create", "saved", file=file, source=result["source"])
+    known = api("sync", "snapshot", file=file)["known"]
+    return v3["export"](api, file, known, "pdf")
+
+
+def check_pdf_reference(api, root):
+    name = "sub/topic.tex"
+    tex = r"""\documentclass{jsarticle}
+\begin{document}
+\section{原稿と組版の照合}
+学会の予稿を編集できるまま、文字の位置やページの切れ目をそろえる。
+同じ名前のファイルがある場合には本文を照合する。
+
+元のファイルには変更を加えず、数式 $\mathcal{F} * x$ もそのまま編集できる。
+\end{document}"""
+    original = root / name
+    original.write_text(tex)
+    data = make_reference(api, name)
+    query = dict(file=THREAD, project=PROJECT, path=name)
+    def preview():
+        return api("preview_migration", "migration_draft", **query)
+
+    dest = root / "sub/topic.yu"
+    output = root / "output/topic.pdf"
+    output.parent.mkdir(exist_ok=True)
+    output.symlink_to(root / "existing.yu")
+    assert preview()["map"]["reference_pdf"]["status"] == "missing"
+    output.unlink()
+    output.write_bytes(b"%PDF-unreadable")
+    assert preview()["map"]["reference_pdf"]["status"] == "unreadable"
+    output.write_bytes(data)
+    original.write_text(r"\documentclass{jsarticle}\begin{document}まったく違う内容の文書を渡す場合は座標を利用しない。\end{document}")
+    other = preview()
+    assert other["map"]["reference_pdf"]["status"] == "mismatch"
+    assert "guides=" not in other["source"]
+    original.write_text(tex)
+    # A broken PDF next to the entry must not mask the compiled copy.
+    original.with_suffix(".pdf").write_bytes(b"unfinished")
+    draft = preview()
+    r = draft["map"]["reference_pdf"]
+    assert r["status"] == "applied" and r["path"] == "output/topic.pdf", r
+    assert r["pages"] == 1 and r["layout"]["matched"] > 40 and "guides=" in draft["source"]
+    assert "学会の予稿" in draft["source"] and not dest.exists()
+    cmd = dict(file=THREAD, workspace=PROJECT, folder="", source=draft["source"], map=draft["map"])
+    output.write_bytes(data + b"\n")
+    api("save_migration", "error", **cmd)
+    assert not dest.exists()
+    output.write_bytes(data)
+    api("save_migration", "saved", **cmd)
+    assert dest.read_text() == draft["source"] and original.read_text() == tex
+    file = PROJECT + "/sub/topic.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    v3["export"](api, file, known, "pdf")
+    print("Automatic PDF matching, output/, safe fallback, stale reference and re-export passed")
+
+
 def check_slides(api, root):
     query = dict(file=THREAD,project=PROJECT)
     (root/"talk.tex").write_text(SLIDES)
@@ -618,6 +678,8 @@ def check_slides(api, root):
         (root/"body.tex").write_text(r"\input{" + bad + "}")
         api("preview_migration", "error", **query, path="talk.tex")
     (root/"body.tex").write_text(BODY)
+    (root/"output").mkdir(exist_ok=True)
+    (root/"output/talk.pdf").write_bytes(make_reference(api, "talk.tex"))
     gates = {stage: root.parents[1] / ("hold-" + stage) for stage in ("tex_read", "tex_ready")}
     for gate in gates.values():
         gate.touch()
@@ -640,6 +702,7 @@ def check_slides(api, root):
     events = turn["progress"]
     assert [event["kind"] for event in events] == ["tex_read", "tex_converting", "tex_ready"], events
     assert events[-1]["files"] == 2 and events[-1]["formulas"] == 2 and not events[-1]["literal"], events
+    assert events[-1]["reference"] == "applied" and events[-1]["reference_pages"] == 3, events
     print("Chat showed TeX read and conversion results before the answer; no files saved")
     source, mapping = offer["source"], offer["map"]
     assert "積の極限定理" in source and "研究会" in source and "第一段階" in source, source
@@ -741,6 +804,7 @@ def test_tex(server):
             check_slides(api, path.parent)
             check_folder(api, path.parent, text)
             check_bibliography(api, path.parent)
+            check_pdf_reference(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
 

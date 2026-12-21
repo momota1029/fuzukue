@@ -3,6 +3,8 @@
 mod book;
 mod media;
 mod normalize;
+mod reference;
+pub use reference::serve_tex_pdf;
 mod syntax;
 use super::{collation, project_component, Project};
 use anyhow::{ensure, Context, Result};
@@ -118,7 +120,7 @@ impl Project {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(draft)
+        Ok(self.automatic_reference(path, draft, TexExport::default()))
     }
 
     /// Convert in memory. The caller chooses and exclusively creates the
@@ -320,6 +322,7 @@ impl Project {
         let entry = map["project"]["entry"].as_str().unwrap_or(path);
         let outputs = Outputs::new(entry, folder)?;
         check_draft(&outputs.draft, source, map)?;
+        self.check_reference(entry, map)?;
         let mut files = fuzukue_v3::Files::new();
         let tex = if let Some(info) = map.get("project") {
             let entry = info["entry"].as_str().context("Missing TeX entry")?;
@@ -407,6 +410,35 @@ fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_beamer_table_rows_fit_without_wrapping() -> Result<()> {
+        let tex = r"\documentclass{beamer}
+\begin{document}
+\begin{frame}{Results}
+\begin{columns}[t]
+\column{.3\textwidth}First column
+\column{.3\textwidth}
+\begin{exampleblock}{A compact table}
+$H\colon$
+\begin{tabular}{ccc}
+A & B & C \\\hline
+1 & 0 & 2 \\
+3 & 2 & 1 \\
+0 & 0 & 0 \\
+3 & 0 & 0 \\
+0 & 0 & 1 \\
+2 & 0 & 0 \\
+2 & 0 & 2 \\
+1 & 1 & 0
+\end{tabular}
+\end{exampleblock}
+\column{.4\textwidth}Last column
+\end{columns}
+\end{frame}
+\end{document}";
+        verify_layout_fixture(tex, &["A │ B │ C", "3 │ 2 │ 1", "1 │ 1 │ 0"])
+    }
 
     #[test]
     fn appendix_flags_do_not_treat_math_iff_as_a_branch() -> Result<()> {

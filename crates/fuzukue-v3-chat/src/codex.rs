@@ -471,11 +471,13 @@ fn attach_workspace(
         ));
     // A thread-bound project runs its read tools in the isolated MCP
     // process. Desktop roots use the canvas on their own server.
-    if let Some(canvas) = std::env::var_os("FUZUKUE_YUMARK_CANVAS") {
-        command.arg("-c").arg(format!(
-            "mcp_servers.fuzukue.env.FUZUKUE_YUMARK_CANVAS={}",
-            serde_json::to_string(&std::path::PathBuf::from(canvas))?
-        ));
+    for name in ["FUZUKUE_YUMARK_CANVAS", "YUMARK_FONTS"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.arg("-c").arg(format!(
+                "mcp_servers.fuzukue.env.{name}={}",
+                serde_json::to_string(&std::path::PathBuf::from(value))?
+            ));
+        }
     }
 
     Ok(workspace)

@@ -12,7 +12,7 @@ from pypdf import PdfReader, PdfWriter, Transformation
 
 def sample(entry, original, output, converter, pages, images=False):
     flags = ["--images"] if images else []
-    subprocess.run([converter, entry, "--out", output, "--pdf", *flags], check=True)
+    subprocess.run([converter, entry, "--out", output, "--pdf", "--no-reference", *flags], check=True)
     return pair_existing(entry, original, output, pages)
 
 

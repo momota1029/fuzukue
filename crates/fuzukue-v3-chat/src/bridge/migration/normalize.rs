@@ -700,8 +700,7 @@ impl Document {
             !js.columns,
             "二段組の参照 PDF 調整には未対応です。--reference を外すと二段組のまま変換できます"
         );
-        js.settings.push_str(" guides=");
-        js.settings.push_str(value);
+        js.guide = Some(value.to_owned());
         Ok(())
     }
 
@@ -1826,7 +1825,15 @@ impl Document {
                                     continue;
                                 }
                                 self.paragraph();
-                                self.render(&row, depth + 1)?;
+                                if self.slides {
+                                    // Full-width padding can wrap each row in a narrow
+                                    // column, doubling its height. Keep one separator.
+                                    let cells =
+                                        row.split("　│　").map(str::trim).collect::<Vec<_>>();
+                                    self.render(&cells.join(" │ "), depth + 1)?;
+                                } else {
+                                    self.render(&row, depth + 1)?;
+                                }
                             }
                             self.paragraph();
                             next = tail;

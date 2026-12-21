@@ -671,6 +671,10 @@ pub enum ChatUpdate {
         formulas: u32,
         literal: u32,
         pending: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        reference: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference_pages: Option<u32>,
     },
     TexFailed,
     EditReady {

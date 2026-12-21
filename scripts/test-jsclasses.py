@@ -393,7 +393,7 @@ def test(case, folder, cli, env):
              "main.tex"], path, env)
     if case.engine == "uplatex":
         run(["dvipdfmx", "-q", "main.dvi"], path, env)
-    run([cli, main, "--out", path / "out", "--pdf"], path, env)
+    run([cli, main, "--out", path / "out", "--pdf", "--no-reference"], path, env)
     if main.read_text(encoding="utf8") != source(case):
         raise ValueError("the original TeX file was modified")
     return compare(case, path)

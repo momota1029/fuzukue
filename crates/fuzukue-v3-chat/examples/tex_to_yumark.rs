@@ -59,6 +59,9 @@ fn export(source: &str, files: &fuzukue_v3::Files) -> Result<Vec<u8>> {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--measure-tex-pdf")) {
+        return fuzukue_v3_chat::serve_tex_pdf();
+    }
     let mut args = std::env::args_os().skip(1);
     let path = std::path::absolute(args.next().context("Expected an entry .tex path")?)?;
     let private = tempfile::tempdir()?;
@@ -67,6 +70,7 @@ fn main() -> Result<()> {
     let mut images = false;
     let mut pdf = false;
     let mut reference = None;
+    let mut auto = true;
     let mut allow_missing = false;
     while let Some(flag) = args.next() {
         if flag == "--root" && root.is_none() {
@@ -83,12 +87,14 @@ fn main() -> Result<()> {
             images = true;
         } else if flag == "--allow-missing" && !allow_missing {
             allow_missing = true;
-        } else if flag == "--reference" && reference.is_none() {
+        } else if flag == "--no-reference" && auto && reference.is_none() {
+            auto = false;
+        } else if flag == "--reference" && auto && reference.is_none() {
             reference = Some(PathBuf::from(
                 args.next().context("Expected a reference PDF path")?,
             ));
         } else {
-            anyhow::bail!("usage: tex_to_yumark ENTRY.tex [--root PROJECT] [--out NEW_DIRECTORY [--pdf] [--images] [--allow-missing] [--reference ORIGINAL.pdf]]")
+            anyhow::bail!("usage: tex_to_yumark ENTRY.tex [--root PROJECT] [--out NEW_DIRECTORY [--pdf] [--images] [--allow-missing] [--reference ORIGINAL.pdf | --no-reference]]")
         }
     }
     ensure!(
@@ -138,10 +144,15 @@ fn main() -> Result<()> {
                 .into(),
             options,
         )?,
-        None => project.document_draft(entry)?,
+        None if auto => project.document_draft(entry)?,
+        None => project.document_draft_for(entry, String::new())?,
     };
+    if auto && output.is_some() && reference.is_none() {
+        (_, source, map) =
+            project.automatic_reference(entry, (folder.clone(), source, map), options);
+    }
     let (mut files, attachments) = project.verify_export(&folder, &source, &map, images)?;
-    let mut report = None;
+    let mut report = map["reference_pdf"].get("layout").cloned();
     if let Some(path) = reference {
         ensure!(
             attachments.is_empty(),
