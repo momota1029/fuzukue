@@ -147,6 +147,7 @@ def main():
             if reply != {
                 "result": "files",
                 "thread_settings": True,
+                "app_skills": True,
                 "journal": True,
                 "files": ["main.yu"],
                 "drafts": [],

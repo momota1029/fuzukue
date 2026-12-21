@@ -113,6 +113,7 @@ def check_files(root, a, b):
         "files": [],
         "journal": True,
         "thread_settings": True,
+        "app_skills": True,
         "drafts": [],
         "demo": True,
         "threads": [{"key": ":dialogue", "title": ""}],
