@@ -1,4 +1,4 @@
-//! One ephemeral app-server per visible structured answer.
+//! One ephemeral app-server per visible answer.
 use super::{catalog::Rpc, configure_cli, Config};
 use crate::{mpsc, Event};
 use anyhow::{ensure, Context, Result};
@@ -12,7 +12,18 @@ use tokio::{process::Command, time::timeout};
 const LIMIT: usize = 2 * 1024 * 1024;
 
 // Only negotiate before sending the prompt. Never replay a turn on an RPC error.
-pub(super) async fn connect(exec: &Command, work: &Path, config: &Config) -> Option<(Rpc, String)> {
+pub(super) struct Session {
+    rpc: Rpc,
+    thread: String,
+    policy: Value,
+}
+
+pub(super) async fn connect(
+    exec: &Command,
+    work: &Path,
+    config: &Config,
+    network: Option<bool>,
+) -> Option<Session> {
     let mut cmd = Command::new(exec.as_std().get_program());
     cmd.env_clear()
         .current_dir(work)
@@ -25,6 +36,28 @@ pub(super) async fn connect(exec: &Command, work: &Path, config: &Config) -> Opt
         }
     }
     configure_cli(&mut cmd, work);
+    let mut policy = json!({"type":"readOnly","networkAccess":false});
+    let mut params = json!({"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"});
+    if let Some(network) = network {
+        let root = &config.development.first()?.1;
+        let extra: Vec<_> = config
+            .development
+            .iter()
+            .skip(1)
+            .map(|(_, path)| path)
+            .collect();
+        cmd.args(["-c", "features.codex_hooks=false"]);
+        for (key, value) in exec.as_std().get_envs() {
+            if let Some(value) = value {
+                cmd.env(key, value);
+            }
+        }
+        params["cwd"] = json!(root);
+        params["sandbox"] = json!("workspace-write");
+        params["config"] =
+            json!({"sandbox_workspace_write":{"network_access":network,"writable_roots":extra}});
+        policy = json!({"type":"workspaceWrite","networkAccess":network,"writableRoots":extra});
+    }
     timeout(Duration::from_secs(15), async {
         let mut rpc = Rpc::start(&mut cmd).await.ok()?;
         // app-server lacks exec's --ignore-user-config. Fall back for custom
@@ -43,6 +76,7 @@ pub(super) async fn connect(exec: &Command, work: &Path, config: &Config) -> Opt
                             | "tui"
                             | "model"
                             | "model_reasoning_effort"
+                            | "service_tier"
                             | "history"
                     )
                 })
@@ -50,29 +84,43 @@ pub(super) async fn connect(exec: &Command, work: &Path, config: &Config) -> Opt
                 return None;
             }
         }
-        let mut params = json!({"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"});
+
         if !config.models.default.is_empty() {
             params["model"] = json!(config.models.default);
         }
         let opened = rpc.call(3, "thread/start", params).await.ok()?;
-        if opened["sandbox"]["type"] != "readOnly"
-            || opened["sandbox"]["networkAccess"] != false
+        if network.is_some()
+            && opened["cwd"].as_str().map(Path::new) != Some(config.development[0].1.as_path())
+        {
+            return None;
+        }
+        if opened["sandbox"]["type"] != policy["type"]
+            || opened["sandbox"]["networkAccess"] != policy["networkAccess"]
             || opened["approvalPolicy"] != "never"
         {
             return None;
         }
-        Some((rpc, opened["thread"]["id"].as_str()?.to_owned()))
+        Some(Session {
+            rpc,
+            thread: opened["thread"]["id"].as_str()?.to_owned(),
+            policy,
+        })
     })
     .await
     .ok()?
 }
 
 pub(super) async fn answer(
-    (mut rpc, thread): (Rpc, String),
+    Session {
+        mut rpc,
+        thread,
+        policy,
+    }: Session,
     prompt: &str,
     schema: Value,
     tx: &mpsc::Sender<Event>,
 ) -> Result<Vec<u8>> {
+    let development = policy["type"] == "workspaceWrite";
     let started = rpc
         .call(
             4,
@@ -80,7 +128,7 @@ pub(super) async fn answer(
             json!({
                 "threadId":thread, "input":[{"type":"text","text":prompt}],
                 "outputSchema":schema, "approvalPolicy":"never",
-                "sandboxPolicy":{"type":"readOnly","networkAccess":false}
+                "sandboxPolicy":policy
             }),
         )
         .await?;
@@ -91,6 +139,7 @@ pub(super) async fn answer(
     let mut draft = String::new();
     let mut last = None;
     let mut visible_len = 0;
+    let mut completed_answer = false;
     loop {
         let frame = rpc.read().await?;
         let p = &frame["params"];
@@ -100,6 +149,7 @@ pub(super) async fn answer(
         match frame["method"].as_str() {
             Some("item/agentMessage/delta") if p["turnId"] == turn => {
                 let id = p["itemId"].as_str().context("Missing message ID")?;
+                completed_answer = false;
                 if id != item {
                     item = id.into();
                     draft.clear();
@@ -117,7 +167,12 @@ pub(super) async fn answer(
                     if draft.len() > 4096 {
                         last = Some(Instant::now());
                     }
-                    if let Some(text) = preview(&draft) {
+                    let text = if development {
+                        Some(draft.clone())
+                    } else {
+                        preview(&draft)
+                    };
+                    if let Some(text) = text {
                         if text.len() > visible_len && text.len() <= 512 * 1024 {
                             let len = text.len();
                             if tx.try_send(Event::Draft(text)).is_ok() {
@@ -140,11 +195,22 @@ pub(super) async fn answer(
                     .context("Missing Codex answer")?
                     .into();
                 ensure!(draft.len() <= LIMIT, "Codex output exceeds 2 MiB");
+                completed_answer = p["item"]["phase"] != "commentary";
+                if development && draft.len() <= 512 * 1024 {
+                    let _ = tx.send(Event::Draft(draft.clone())).await;
+                }
+            }
+            Some("item/completed") if development && p["turnId"] == turn => {
+                super::report_activity(&p["item"], tx);
             }
             Some("turn/completed") if p["turn"]["id"] == turn => {
                 ensure!(
                     p["turn"]["status"] == "completed",
                     "Codex turn did not complete"
+                );
+                ensure!(
+                    !development || completed_answer,
+                    "Missing final development answer"
                 );
                 return Ok(draft.into_bytes());
             }

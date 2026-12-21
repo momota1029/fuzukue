@@ -193,14 +193,18 @@ impl Workspace {
         self.desks[server].update(cx, |desk, cx| {
             let restore =
                 is_dialogue(&key) && desk.tabs.closed(&app, &key) && desk.tabs.thread_settings;
-            if !returning || key != desk.file || index != desk.active || desk.special() {
+            let same_tab = key == desk.file && index == desk.active;
+            if !returning || !same_tab || desk.special() {
                 desk.switch(key.clone(), index, w, cx);
             } else {
                 desk.tabs.show_history = false;
                 desk.apps_open = false;
             }
             if key == desk.file && index == desk.active {
-                desk.tabs.activate(&app, &key);
+                // Switching to a different tab already recorded the selection.
+                if same_tab {
+                    desk.tabs.activate(&app, &key);
+                }
                 if restore {
                     desk.schedule(sync::Operation::Archive(key.clone(), false), cx);
                 }
@@ -286,7 +290,8 @@ impl Desk {
                     return;
                 }
             }
-            let (_, id, key) = last.unwrap_or_else(|| (Instant::now(), server, String::new()));
+            let (_, id, key) =
+                last.unwrap_or_else(|| (std::time::SystemTime::now(), server, String::new()));
             s.visit_as(id, app, key, w, cx)
         });
     }

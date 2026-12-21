@@ -1816,7 +1816,7 @@ with tempfile.TemporaryDirectory() as tmp:
             os.environ["V3CLIENT"] = str(binary)
             (d / "local/disable-updates").touch()
 
-        def start_client():
+        def start_client(resume=False):
             return sp.Popen(
                 [
                     os.environ["V3CLIENT"],
@@ -1825,7 +1825,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "--connect",
                     f"{addr[0]}:{addr[1]}",
                     *extras,
-                    *([] if os.environ.get("V3_SHOT_HOME") else ["--file", PAPER]),
+                    *([] if resume or os.environ.get("V3_SHOT_HOME") else ["--file", PAPER]),
                 ],
                 env={
                     **os.environ,
@@ -1966,9 +1966,29 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(195, 842)
                 time.sleep(2)
                 click(450, 826)
+                hold = root / "example/hold"
+                hold.touch()
                 paste("answer が 42 を返すように直して検査して")
                 key("Control_L", "Return", delay=1)
+                wait(lambda: api("sync", "snapshot", file=":dialogue")["chat"][-1].get("reply") == "answer.py が 41 を返すのを再現したよ。42 に直して再検査するね。", "development preview")
+                time.sleep(1)
+                paste("取り消す依頼")
+                key("Control_L", "Return", delay=0.5)
+                click(986, 742)  # Cancel the only queued request.
+                click(450, 826)
+                paste("結果をもう一度確認して")
+                shot("development-send")
+                click(1000, 826)  # Send replaces Stop while composing.
+                click(450, 826)
+                paste("検査結果をまとめて")
+                key("Control_L", "Return", delay=0.5)
+                def dev_messages():
+                    return [t["message"] for t in api("sync", "snapshot", file=":dialogue")["chat"]]
+                assert len(dev_messages()) == 2
+                shot("development-stream")
+                hold.unlink()
                 wait(lambda: (root / "notes/result.txt").exists(), "development turn")
+                wait(lambda: dev_messages()[2:] == ["結果をもう一度確認して", "検査結果をまとめて"], "queued turns in order")
                 time.sleep(1)
                 shot("development")
                 click(1096, 289)
@@ -2132,6 +2152,25 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_versions(api, addr, d, previous)
             elif starters:
                 exercise_starters(api, d)
+            elif os.environ.get("V3_SHOT_RESTORE_TABS"):
+                time.sleep(4)
+                click(190, 64)
+                time.sleep(0.5)
+                click(103, 103)
+                wait(lambda: bool(api("list", "files")["drafts"]), "new draft")
+                time.sleep(1.5)
+                shot("tabs-before")
+                client.terminate()
+                client.wait(timeout=5)
+                client = start_client(resume=True)
+                time.sleep(4)
+                shot("tabs-restored")
+                # Compare the manuscript tabs including the selection.
+                def strip(name):
+                    return sp.check_output([
+                        "convert", OUT / (name + ".png"), "-crop", "200x140+0+88", "rgb:-"
+                    ])
+                assert strip("tabs-before") == strip("tabs-restored"), "restored tabs"
             elif os.environ.get("V3_SHOT_TABS") == "1":
                 exercise_tabs(api, d)
             else:

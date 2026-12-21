@@ -25,6 +25,12 @@ fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
     });
 }
 
+pub(super) struct QueuedAsk {
+    pub op: Operation,
+    pub held: bool,
+}
+
+#[derive(Clone)]
 pub enum Operation {
     Stop(String),
     BindProject {
@@ -188,6 +194,7 @@ impl Operation {
 }
 enum Response {
     List(
+        Option<tabs::Session>,
         bool,
         Option<Vec<String>>,
         Vec<String>,
@@ -208,6 +215,7 @@ fn exchange(
     op: Option<Operation>,
     list: bool,
     journal: bool,
+    profile: Option<PathBuf>,
 ) -> Result<Response> {
     if let Some(op) = op {
         let request = op.request(file, app, &known, journal);
@@ -228,7 +236,7 @@ fn exchange(
             desktop_projects,
             workspaces,
             journal,
-            files: _,
+            files,
             manage_workspaces: _,
             draft_apps,
             drafts,
@@ -236,7 +244,13 @@ fn exchange(
             threads,
         } = remote.call(Request::List)?
         {
+            let session = profile.and_then(|profile| {
+                tabs::Session::load(profile, remote, files, &drafts)
+                    .map_err(|e| eprintln!("loading tabs: {e:#}"))
+                    .ok()
+            });
             return Ok(Response::List(
+                session,
                 thread_settings,
                 desktop_projects,
                 workspaces,
@@ -419,12 +433,22 @@ impl Desk {
         } else {
             self.pending.take()
         };
+        let profile = (!self.tabs.initialized && list).then(|| self.config.profile.clone());
         let journal = self.journal;
         self.sending = op.is_some();
         self.sync_busy = true;
         cx.spawn_in(w, async move |view, cx| {
             let (remote, r, file, app, known) = smol::unblock(move || {
-                let r = exchange(&mut remote, &file, &app, known.clone(), op, list, journal);
+                let r = exchange(
+                    &mut remote,
+                    &file,
+                    &app,
+                    known.clone(),
+                    op,
+                    list,
+                    journal,
+                    profile,
+                );
                 (remote, r, file, app, known)
             })
             .await;
@@ -462,6 +486,7 @@ impl Desk {
                         }
                         match result {
                             Response::List(
+                                session,
                                 thread_settings,
                                 desktop_projects,
                                 workspaces,
@@ -485,8 +510,11 @@ impl Desk {
                                     this.tabs.sync_archives(&threads);
                                 }
                                 this.threads = threads;
+                                if let Some(session) = session {
+                                    this.restore_tabs(session, w, cx);
+                                }
                                 let app = this.tab_app().to_owned();
-                                this.tabs.refresh(&app, &this.file, drafts, draft_apps);
+                                this.tabs.refresh(&app, &file, drafts, draft_apps);
                                 if !this.file.is_empty() {
                                     this.next_sync = Instant::now()
                                 }
@@ -512,7 +540,8 @@ impl Desk {
                                     }
                                     cx.notify();
                                 }
-                                this.apply(s, w, cx)
+                                this.apply(s, w, cx);
+                                this.advance_queue(cx);
                             }
                             Response::Operation(op, result) => {
                                 match (op, result) {
@@ -602,8 +631,15 @@ impl Desk {
                                         },
                                         Reply::Accepted,
                                     ) => {
+                                        let key = this.room_key();
+                                        let queued = this.queued.get_mut(&key).is_some_and(|q| {
+                                            if matches!(q.front().map(|a| &a.op), Some(Operation::Ask { id: first, .. }) if *first == id) {
+                                                q.pop_front();
+                                                true
+                                            } else { false }
+                                        });
                                         this.sent_turn = Some(id);
-                                        this.uploads.accept(&this.room_key(), &attachments);
+                                        if !queued { this.uploads.accept(&key, &attachments); }
                                         if !attachments.is_empty() {
                                             this.uploads.close_preview();
                                             this.inbox = "@files".into();
@@ -612,7 +648,7 @@ impl Desk {
                                             this.last_list =
                                                 Instant::now() - Duration::from_secs(5);
                                         }
-                                        if this.prompt.read(cx).text() == message.as_str()
+                                        if !queued && this.prompt.read(cx).text() == message.as_str()
                                             && !w.has_marked_text(cx)
                                         {
                                             this.prompt.update(cx, |e, cx| e.set_value("", w, cx));
@@ -694,6 +730,38 @@ impl Desk {
         })
         .detach()
     }
+    // Only a fresh snapshot can confirm the preceding turn has finished.
+    fn advance_queue(&mut self, cx: &mut Cx) {
+        let key = self.room_key();
+        if self.busy()
+            || self.archive.is_some()
+            || self.known.source.is_empty()
+            || self.chat.last().is_none_or(|t| t.phase.active())
+        {
+            return;
+        }
+        let development = self.development().cloned();
+        let Some(queue) = self.queued.get_mut(&key) else {
+            return;
+        };
+        // An acknowledgement may have been lost during a disconnect.
+        queue.retain(
+            |q| !matches!(&q.op, Operation::Ask {id,..} if self.chat.iter().any(|t| &t.id == id)),
+        );
+        let Some(front) = queue.front_mut() else {
+            return;
+        };
+        if !front.held
+            && matches!(&front.op, Operation::Ask {development: folders,..} if *folders == development)
+        {
+            // Keep a copy until acceptance. Never retry an uncertain send automatically.
+            front.held = true;
+            self.pending = Some(front.op.clone());
+            self.next_sync = Instant::now();
+            cx.notify();
+        }
+    }
+
     fn apply(&mut self, mut s: Snapshot, w: &mut Window, cx: &mut Cx) {
         self.previous = s.previous;
         if self.previous.is_none() && !is_dialogue(&self.file) {

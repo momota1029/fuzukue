@@ -352,6 +352,7 @@ struct Desk {
     status: String,
     layout_error: String,
     app_error: String,
+    queued: HashMap<String, std::collections::VecDeque<sync::QueuedAsk>>,
     pending: Option<sync::Operation>,
     sending: bool,
     exporting: bool,
@@ -557,6 +558,7 @@ impl Desk {
             status,
             layout_error: String::new(),
             app_error: String::new(),
+            queued: Default::default(),
             pending: None,
             sending: false,
             exporting: false,
@@ -920,6 +922,18 @@ impl Desk {
         .detach();
         self.submission = Some(form)
     }
+    fn queueing(&self) -> bool {
+        self.chat.last().is_some_and(|t| t.phase.active())
+            || self
+                .sent_turn
+                .as_ref()
+                .is_some_and(|id| !self.chat.iter().any(|t| &t.id == id))
+            || self
+                .queued
+                .get(&self.room_key())
+                .is_some_and(|q| !q.is_empty())
+    }
+
     fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.archive.is_some() {
             return;
@@ -930,10 +944,7 @@ impl Desk {
             return;
         }
         let message = self.prompt.read(cx).text().to_string();
-        if !self.online
-            || self.known.source.is_empty()
-            || self.chat.last().is_some_and(|t| t.phase.active())
-        {
+        if !self.online || self.known.source.is_empty() || self.pending.is_some() || self.sending {
             self.status = tr!("v3-waiting").into();
             cx.notify();
             return;
@@ -974,54 +985,65 @@ impl Desk {
             self.dev_changes = None;
             self.task = None;
             self.review = None;
-            self.schedule(
-                sync::Operation::Ask {
-                    development: self.development().cloned(),
-                    desktop: self.desktop_chat(cx),
-                    notebook: self.notebook().to_owned(),
-                    open_apps: if self.development().is_none()
-                        && self.tabs.thread_settings
-                        && is_dialogue(&self.file)
-                        && (!self.project().is_empty() || self.tabs.desktop_projects.is_some())
-                    {
-                        self.apps
-                            .iter()
-                            .filter(|a| a.key != "development")
-                            .map(|a| (a.key.clone(), a.name.clone()))
-                            .collect()
-                    } else {
-                        Default::default()
-                    },
-                    tabs: if self.development().is_none()
-                        && is_dialogue(&self.file)
-                        && self.previous.is_some()
-                    {
-                        self.open_tools(cx)
-                    } else {
-                        vec![]
-                    },
-                    project: if self.development().is_none() {
-                        self.project().to_owned()
-                    } else {
-                        String::new()
-                    },
-                    references: self
-                        .references
-                        .get(&self.room_key())
-                        .cloned()
-                        .unwrap_or_default(),
-                    attachments,
-                    message,
-                    app: Some(if self.tab_app().is_empty() {
-                        include_str!("studio.yu").into()
-                    } else {
-                        self.apps[self.active].source.clone()
-                    }),
-                    selected,
-                    id: format!("{:032x}", rand::random::<u128>()),
+            let op = sync::Operation::Ask {
+                development: self.development().cloned(),
+                desktop: self.desktop_chat(cx),
+                notebook: self.notebook().to_owned(),
+                open_apps: if self.development().is_none()
+                    && self.tabs.thread_settings
+                    && is_dialogue(&self.file)
+                    && (!self.project().is_empty() || self.tabs.desktop_projects.is_some())
+                {
+                    self.apps
+                        .iter()
+                        .filter(|a| a.key != "development")
+                        .map(|a| (a.key.clone(), a.name.clone()))
+                        .collect()
+                } else {
+                    Default::default()
                 },
-                cx,
-            )
+                tabs: if self.development().is_none()
+                    && is_dialogue(&self.file)
+                    && self.previous.is_some()
+                {
+                    self.open_tools(cx)
+                } else {
+                    vec![]
+                },
+                project: if self.development().is_none() {
+                    self.project().to_owned()
+                } else {
+                    String::new()
+                },
+                references: self
+                    .references
+                    .get(&self.room_key())
+                    .cloned()
+                    .unwrap_or_default(),
+                attachments,
+                message,
+                app: Some(if self.tab_app().is_empty() {
+                    include_str!("studio.yu").into()
+                } else {
+                    self.apps[self.active].source.clone()
+                }),
+                selected,
+                id: format!("{:032x}", rand::random::<u128>()),
+            };
+            if self.queueing() {
+                let key = self.room_key();
+                if let sync::Operation::Ask { attachments, .. } = &op {
+                    self.uploads.accept(&key, attachments);
+                }
+                self.queued
+                    .entry(key)
+                    .or_default()
+                    .push_back(sync::QueuedAsk { op, held: false });
+                self.prompt.update(cx, |e, cx| e.set_value("", w, cx));
+                cx.notify();
+            } else {
+                self.schedule(op, cx);
+            }
         }
     }
     fn drop_image(

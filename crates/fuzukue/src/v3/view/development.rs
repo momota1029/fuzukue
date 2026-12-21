@@ -56,7 +56,10 @@ impl Desk {
         }
         if let Some(t) = self.chat.last().filter(|t| !t.tasks.is_empty()) {
             panel = panel.child(line()).child(label("Codex"));
-            for (i, task) in t.tasks.iter().enumerate().rev().take(5) {
+            if t.phase.active() && !t.reply.is_empty() {
+                panel = panel.child(div().flex_none().whitespace_normal().child(t.reply.clone()));
+            }
+            for (i, task) in conversation::visible_tasks(t).rev().take(5) {
                 panel = panel.child(
                     conversation::task(format!("dev-{}-{i}", t.id), task, t.phase).flex_none(),
                 );

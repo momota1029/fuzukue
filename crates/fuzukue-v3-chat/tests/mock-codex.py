@@ -16,7 +16,9 @@ if "workspace-write" in args:
     flags = [a for a in args if a.startswith("sandbox_workspace_write.network_access=")]
     Path(args[args.index("--output-last-message") + 1]).write_text(",".join(flags) or "unset")
     sys.exit(0)
-assert "sandbox_workspace_write.network_access=true" not in args
+dev = (record / "development").exists()
+if not dev:
+    assert "sandbox_workspace_write.network_access=true" not in args
 legacy = (record / "legacy").exists()
 if args == ["exec", "--help"]:
     assert not sys.stdin.read() and not list(Path.cwd().iterdir())
@@ -27,8 +29,9 @@ if args == ["exec", "--help"]:
     print("  --subagents     See --no-subagents" if legacy else "  --no-subagents")
     sys.exit(0)
 if args[0] == "app-server":
-    assert "features.shell_tool=false" in args
-    assert 'web_search="disabled"' in args
+    if not dev:
+        assert "features.shell_tool=false" in args
+        assert 'web_search="disabled"' in args
     assert any(a.startswith("mcp_servers.fuzukue.command=") for a in args)
 
     def respond(result):
@@ -47,13 +50,34 @@ if args[0] == "app-server":
             if (record / "custom").exists():
                 respond({"layers": [{"name": {"type": "user"}, "config": {"mcp_servers": {}}}]})
             else:
-                respond({"layers": []})
+                respond({"layers": [{"name": {"type": "user"}, "config": {"service_tier": "fast"}}]})
         elif method == "thread/start":
             assert req["params"]["ephemeral"]
+            if dev:
+                assert Path(req["params"]["cwd"]).samefile(record)
+                assert req["params"]["sandbox"] == "workspace-write"
+                policy = {"type": "workspaceWrite", "networkAccess": "sandbox_workspace_write.network_access=true" in args,
+                          "writableRoots": [str(record / "extra")]}
+                respond({"thread": {"id": "thread"}, "approvalPolicy": "never", "sandbox": policy, "cwd": req["params"]["cwd"]})
+                continue
             respond({"thread": {"id": "thread"}, "approvalPolicy": "never",
                      "sandbox": {"type": "readOnly", "networkAccess": False}})
         elif method == "turn/start":
             (record / "submitted").touch(exist_ok=False)
+            if dev:
+                assert req["params"]["sandboxPolicy"] == policy
+                respond({"turn": {"id": "active"}})
+                event("item/completed", turnId="active", item={"type":"reasoning", "text":"private"})
+                event("item/completed", turnId="active", item={
+                    "type":"agentMessage", "id":"a", "phase":"commentary", "text":"調査中"})
+                event("item/completed", turnId="active", item={"type":"commandExecution", "exitCode":0})
+                event("item/completed", turnId="active", item={"type":"fileChange", "status":"completed", "changes":[{"path":"test.rs"}]})
+                event("item/agentMessage/delta", turnId="active", itemId="b", delta="回答")
+                while not (record / "continue").exists():
+                    time.sleep(0.01)
+                event("item/completed", turnId="active", item={"type":"agentMessage", "id":"b", "text":"回答完了"})
+                event("turn/completed", turn={"id":"active", "status":"completed"})
+                break
             assert "reply" in req["params"]["outputSchema"]["required"]
             respond({"turn": {"id": "active"}})
             event("item/agentMessage/delta", turnId="other", itemId="a", delta='{"reply":"wrong')

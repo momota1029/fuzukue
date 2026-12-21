@@ -1,16 +1,109 @@
 //! A tab is a window-local view of a server document, never its lifetime.
 use super::*;
 
-#[derive(Default)]
+use std::time::SystemTime;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Session {
+    #[serde(skip)]
+    path: PathBuf,
+    active: Option<String>,
+    rails: HashMap<String, Rail>,
+}
+
+impl Session {
+    // The launcher may assign a different port at every startup.
+    pub(super) fn load(
+        profile: PathBuf,
+        remote: &mut fuzukue_v3::wire::Remote,
+        files: Vec<String>,
+        drafts: &[String],
+    ) -> Result<Self> {
+        let Reply::MemorySpace { key } = remote.call(Request::MemorySpace)? else {
+            bail!("missing memory space")
+        };
+        anyhow::ensure!(
+            key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid memory space"
+        );
+        let path = profile.join(format!("tabs-{key}.json"));
+        let mut session = Self::read(path)?;
+        // List only includes the primary folder. Browse each other parent once.
+        let mut available: std::collections::HashSet<_> =
+            files.into_iter().chain(drafts.iter().cloned()).collect();
+        let parents: std::collections::HashSet<_> = session
+            .rails
+            .values()
+            .flat_map(|rail| &rail.open)
+            .filter(|k| !is_draft(k) && k.ends_with(".yu"))
+            .filter_map(|k| k.rsplit_once('/').map(|(parent, _)| parent))
+            .collect();
+        for parent in parents {
+            if let Ok(Reply::Entries { entries }) = remote.call(Request::Browse {
+                path: parent.into(),
+            }) {
+                available.extend(
+                    entries
+                        .into_iter()
+                        .filter(|e| !e.folder)
+                        .map(|e| format!("{parent}/{}", e.name)),
+                );
+            }
+        }
+        session.retain_available(&available);
+        Ok(session)
+    }
+
+    fn read(path: PathBuf) -> Result<Self> {
+        let mut session: Self = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e.into()),
+        };
+        session.path = path;
+        Ok(session)
+    }
+
+    fn retain_available(&mut self, available: &std::collections::HashSet<String>) {
+        self.rails.retain(|_, rail| {
+            let mut seen = std::collections::HashSet::new();
+            rail.open
+                .retain(|k| available.contains(k) && k.ends_with(".yu") && seen.insert(k.clone()));
+            if !rail
+                .last
+                .as_ref()
+                .is_some_and(|(_, key)| rail.open.contains(key))
+            {
+                rail.last = rail
+                    .open
+                    .last()
+                    .map(|key| (SystemTime::UNIX_EPOCH, key.clone()));
+            }
+            !rail.open.is_empty()
+        });
+    }
+
+    fn write(&self) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().context("tab profile")?)?;
+        serde_json::to_writer(&mut tmp, self)?;
+        tmp.persist(&self.path)?;
+        Ok(())
+    }
+}
+
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Rail {
     open: Vec<String>,
+    #[serde(skip)]
     closed: Vec<String>,
-    last: Option<(Instant, String)>,
+    last: Option<(SystemTime, String)>,
 }
 
 #[derive(Default)]
 pub(super) struct Tabs {
     pub initialized: bool,
+    path: Option<PathBuf>,
+    active: Option<String>,
     pub workspaces: Vec<String>,
     pub desktop_projects: Option<Vec<String>>,
     pub roots_version: usize,
@@ -24,6 +117,33 @@ pub(super) struct Tabs {
 }
 
 impl Tabs {
+    fn restore(&mut self, session: Session) {
+        self.path = Some(session.path);
+        self.active = session.active;
+        for (app, saved) in session.rails {
+            let rail = self.rails.entry(app).or_default();
+            rail.open = saved.open;
+            rail.last = saved.last;
+        }
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let session = Session {
+            path: path.clone(),
+            active: self.active.clone(),
+            rails: self
+                .rails
+                .iter()
+                .filter(|(_, r)| !r.open.is_empty())
+                .map(|(app, r)| (app.clone(), r.clone()))
+                .collect(),
+        };
+        if let Err(e) = session.write() {
+            eprintln!("saving tabs: {e:#}");
+        }
+    }
+
     pub fn refresh(
         &mut self,
         app: &str,
@@ -91,15 +211,25 @@ impl Tabs {
     pub fn activate(&mut self, app: &str, file: &str) {
         self.close_after_save = None;
         self.show_history = false;
-        if file.is_empty() {
-            return;
+        if file.is_empty() || is_dialogue(file) {
+            if self.active.take().is_some() {
+                self.save();
+            }
+            if file.is_empty() {
+                return;
+            }
+        } else {
+            self.active = Some(app.to_owned());
         }
         let rail = self.rails.entry(app.into()).or_default();
         rail.closed.retain(|key| key != file);
         if !is_dialogue(file) && !rail.open.iter().any(|key| key == file) {
             rail.open.push(file.into());
         }
-        rail.last = Some((Instant::now(), file.into()));
+        rail.last = Some((SystemTime::now(), file.into()));
+        if !is_dialogue(file) {
+            self.save();
+        }
     }
     fn close(&mut self, app: &str, file: &str) {
         self.tools.remove(&(app.into(), file.into()));
@@ -107,10 +237,13 @@ impl Tabs {
         rail.open.retain(|k| k != file);
         rail.closed.push(file.into());
         if rail.last.as_ref().is_some_and(|(_, k)| k == file) {
-            rail.last = rail.open.last().map(|k| (Instant::now(), k.clone()));
+            rail.last = rail.open.last().map(|k| (SystemTime::now(), k.clone()));
+        }
+        if !is_dialogue(file) {
+            self.save();
         }
     }
-    pub fn last(&self, app: &str) -> Option<&(Instant, String)> {
+    pub fn last(&self, app: &str) -> Option<&(SystemTime, String)> {
         self.rails.get(app)?.last.as_ref()
     }
     fn open(&self, app: &str) -> &[String] {
@@ -147,6 +280,21 @@ fn neighbor<'a>(mut available: impl Iterator<Item = &'a str>, file: &str) -> Opt
 }
 
 impl Desk {
+    pub(super) fn restore_tabs(&mut self, session: Session, w: &mut Window, cx: &mut Cx) {
+        if self.file.is_empty() && self.config.app.is_none() && !self.special() {
+            if let Some(app) = &session.active {
+                let index = self.apps.iter().position(|a| &a.key == app);
+                let last = session.rails.get(app).and_then(|rail| rail.last.as_ref());
+                if let (Some(index), Some((_, file))) = (index, last) {
+                    self.switch(file.clone(), index, w, cx);
+                }
+            }
+        }
+        // Apply saved timestamps after switching so background desks don't
+        // become the most recently used connection just by loading last.
+        self.tabs.restore(session);
+    }
+
     pub fn development(&self) -> Option<&Vec<String>> {
         if self.tab_app() != "development" {
             return None;
@@ -351,6 +499,60 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restart_preserves_document_order_selection_and_server_boundaries() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("first.json");
+        let mut tabs = Tabs::default();
+        tabs.restore(Session::read(path.clone())?);
+        let draft = ":draft/無題 1.yu";
+        tabs.activate("studio", "one.yu");
+        tabs.activate("studio", draft);
+        tabs.activate("studio", "one.yu");
+        tabs.activate("reading", "one.yu");
+        tabs.activate("reading", "other/sub/two.yu");
+        tabs.close("reading", "one.yu");
+        tabs.activate("book", draft);
+        tabs.rename(draft, "named.yu");
+        tabs.activate("book", "named.yu");
+        tabs.activate("book", "deleted.yu");
+        let mut saved = Session::read(path)?;
+        saved.retain_available(
+            &["one.yu", "other/sub/two.yu", "named.yu"]
+                .map(String::from)
+                .into(),
+        );
+        let mut reopened = Tabs::default();
+        reopened.restore(saved);
+        assert_eq!(reopened.active.as_deref(), Some("book"));
+        assert_eq!(reopened.open("studio"), ["one.yu", "named.yu"]);
+        assert_eq!(reopened.last("studio"), tabs.last("studio"));
+        assert_eq!(reopened.open("reading"), ["other/sub/two.yu"]);
+        assert_eq!(reopened.last("book").unwrap().1, "named.yu");
+        reopened.refresh("studio", "launch.yu", vec![], Default::default());
+        assert_eq!(reopened.last("studio").unwrap().1, "launch.yu");
+        assert_eq!(reopened.open("studio"), ["one.yu", "named.yu", "launch.yu"]);
+        assert!(Session::read(profile.path().join("second.json"))?
+            .rails
+            .is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn restart_after_closing_last_tab_keeps_it_closed() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("tabs.json");
+        let mut tabs = Tabs::default();
+        tabs.restore(Session::read(path.clone())?);
+        tabs.activate("studio", "one.yu");
+        tabs.activate("studio", "");
+        tabs.close("studio", "one.yu");
+        let saved = Session::read(path)?;
+        assert!(saved.rails.is_empty());
+        assert!(saved.active.is_none());
+        Ok(())
+    }
+
     #[test]
     fn close_selects_right_then_left_then_empty() {
         assert_eq!(

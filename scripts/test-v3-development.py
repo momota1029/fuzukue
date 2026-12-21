@@ -4,6 +4,7 @@ import runpy
 import subprocess as sp
 import sys
 import tempfile
+import time
 
 v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
 APP = Path(__file__).resolve().parents[1] / "crates/fuzukue/src/v3/apps/development.yu"
@@ -40,6 +41,8 @@ if "read-only" in args:
 def option(name):
     return args[args.index(name)+1]
 import time
+print(json.dumps({"type":"item.completed","item":{"type":"reasoning","text":"not public"}}))
+print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"answer.py が 41 を返すのを再現したよ。42 に直して再検査するね。"}}), flush=True)
 for _ in range(200):
     if not Path("hold").exists():
         break
@@ -47,6 +50,9 @@ for _ in range(200):
 assert option("--sandbox")=="workspace-write" and "--json" in args
 assert not any("shell_tool=false" in a or "apply_patch_freeform=false" in a for a in args)
 assert "調査を始めよう" in prompt and "AGENTS.md" in prompt
+if '結果をもう一度確認して' in prompt or '検査結果をまとめて' in prompt:
+    Path(option("--output-last-message")).write_text("再検査の結果も 42 だよ。")
+    sys.exit()
 p=Path("answer.py")
 assert Path.cwd()==Path(option("--cd")) and Path.cwd().name=="example"
 notes=Path(option("--add-dir"))
@@ -86,11 +92,19 @@ def prepare(api, keys, *, submit=True, hold=None):
     api("ask", "accepted", **ask, desktop={"key": key, "peers": []})
     if hold:
         api("desktop_idle", "error", key=key)
+        for _ in range(60):
+            turn = api("sync", "snapshot", file=file)["chat"][-1]
+            assert "not public" not in str(turn)
+            if turn.get("reply") == "answer.py が 41 を返すのを再現したよ。42 に直して再検査するね。":
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(turn)
         hold.unlink()
     turn = v3["until_complete"](api, "dev1", file)["chat"][-1]
     assert turn["phase"] == "done" and "42" in turn["reply"], turn
     assert "not public" not in str(turn) and "answer.py" in str(turn["tasks"]), turn
-    assert [w.get("failed", False) for w in turn["tasks"]] == [False, True, False, False], turn
+    assert [w.get("failed", False) for w in turn["tasks"]] == [False, False], turn
     return file
 
 

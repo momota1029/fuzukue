@@ -438,6 +438,7 @@ impl Render for Manager {
 
 /// Only endpoints started together by this desktop can participate. The
 /// conversation server never learns how to connect to, or manage, a peer.
+#[derive(Clone)]
 pub(super) struct Chat {
     host: Endpoint,
     peers: HashMap<String, (Endpoint, String)>,

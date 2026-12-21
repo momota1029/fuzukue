@@ -6,6 +6,7 @@
 | --- | --- |
 | 初回の画面、テンプレート、研究 | `V3_SHOT_HOME=1` |
 | 原稿の引用とコメント | `V3_SHOT_COMMENTS=1` |
+| 原稿と下書きのタブを再起動後に復元 | `V3_SHOT_RESTORE_TABS=1` |
 | アプリ別の対話と添付 | `V3_SHOT_APP_TABS=1` |
 | 複数の接続先と編集 | `V3_SHOT_SERVERS=1` |
 | 研究フォルダ、資料庫と変更案の承認 | `V3_SHOT_PROJECT=1` |

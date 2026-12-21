@@ -133,7 +133,7 @@ pub fn conversation<T: 'static>(
                     })),
                 ),
             );
-        if turn.phase.active() || (turn.phase == Phase::Failed && reply.is_empty()) {
+        if reply.is_empty() && (turn.phase.active() || turn.phase == Phase::Failed) {
             entry = entry.child(header(turn, SharedString::default()));
         }
 
@@ -307,8 +307,15 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
         Phase::Planning => tr!("v3-review-request").into(),
         Phase::Running if turn.tasks.is_empty() => tr!("v3-preparing").into(),
         Phase::Running => {
-            let finished = turn.tasks.iter().filter(|t| t.report.is_some()).count();
-            tr!("v3-progress", finished = finished, total = turn.tasks.len())
+            let total = visible_tasks(turn).count();
+            let finished = visible_tasks(turn)
+                .filter(|(_, t)| t.report.is_some())
+                .count();
+            if total <= 1 {
+                tr!("v3-working").into()
+            } else {
+                tr!("v3-progress", finished = finished, total = total)
+            }
         }
         Phase::Synthesizing => tr!("v3-summarizing").into(),
         Phase::Done => String::new(),
@@ -363,6 +370,13 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
                     }),
             )
         })
+}
+
+// Older servers included a worker for every shell exit status.
+pub(super) fn visible_tasks(turn: &Turn) -> impl DoubleEndedIterator<Item = (usize, &Worker)> {
+    turn.tasks.iter().enumerate().filter(|(_, worker)| {
+        !(worker.task.starts_with("Command · exit ") && worker.report.as_deref() == Some(""))
+    })
 }
 
 pub(super) fn task(id: String, worker: &Worker, phase: Phase) -> Div {

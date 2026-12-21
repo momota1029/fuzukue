@@ -112,6 +112,44 @@ mod cli {
     }
 
     #[tokio::test]
+    async fn development_streams_messages_and_keeps_only_the_answer() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        for marker in ["stream", "development"] {
+            fs::write(dir.path().join(marker), "").unwrap();
+        }
+        let extra = dir.path().join("extra");
+        fs::create_dir(&extra).unwrap();
+        let config = config.with_development(vec![
+            ("project".into(), dir.path().into()),
+            ("extra".into(), extra),
+        ]);
+        let (tx, mut rx) = mpsc::channel(16);
+        let task = tokio::spawn(run(config, input("stream"), tx));
+        let mut updates = vec![];
+        while let Some(event) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+        {
+            match event {
+                Event::Draft(text) if !text.is_empty() => updates.push(text),
+                Event::Activity {
+                    detail,
+                    failed: false,
+                } => updates.push(detail),
+                _ => continue,
+            }
+            if updates.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(updates, ["調査中", "test.rs", "回答"]);
+        assert!(!task.is_finished());
+        fs::write(dir.path().join("continue"), "").unwrap();
+        assert_eq!(task.await.unwrap().unwrap().reply, "回答完了");
+    }
+
+    #[tokio::test]
     async fn reply_is_visible_before_codex_completes() {
         let _guard = MOCK.lock().await;
         let (dir, config) = mock();

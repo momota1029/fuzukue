@@ -1588,7 +1588,15 @@ impl Desk {
                     .whitespace_normal()
                     .child(turn.message.clone()),
             );
-            for (n, task) in turn.tasks.iter().enumerate() {
+            if turn.phase.active() && !turn.reply.is_empty() {
+                list = list.child(
+                    div()
+                        .flex_none()
+                        .whitespace_normal()
+                        .child(turn.reply.clone()),
+                );
+            }
+            for (n, task) in conversation::visible_tasks(turn) {
                 list = list.child(
                     conversation::task(format!("inbox-{}-{n}", turn.id), task, turn.phase)
                         .flex_none(),
@@ -2026,14 +2034,78 @@ impl Desk {
             let count = self.materials.read(cx).count();
             let files = self.uploads.pending(&self.room_key());
             let loading = self.uploads.loading(&self.room_key());
-            let busy = self.chat.last().is_some_and(|t| t.phase.active())
-                || self.pending.is_some()
-                || self.sending;
-            let enabled = !busy
-                && !loading
-                && self.online
-                && (!files.is_empty()
-                    || !self.prompt.read(cx).text().to_string().trim().is_empty());
+            let busy = self.pending.is_some() || self.sending;
+            let send_label = if self.queueing() {
+                tr!("v3-queue")
+            } else {
+                tr!("v3-send")
+            };
+            if let Some(queue) = self.queued.get(&self.room_key()).filter(|q| !q.is_empty()) {
+                let mut rows = v_flex()
+                    .id("queued-asks")
+                    .max_h(px(110.))
+                    .overflow_y_scroll();
+                for (index, queued) in queue.iter().enumerate() {
+                    let sync::Operation::Ask {
+                        message,
+                        attachments,
+                        ..
+                    } = &queued.op
+                    else {
+                        continue;
+                    };
+                    let title = if message.trim().is_empty() {
+                        format!("📎 {}", attachments.len())
+                    } else {
+                        message.clone()
+                    };
+                    rows = rows.child(
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .child(label(tr!("v3-queued")))
+                            .child(div().flex_1().min_w_0().truncate().child(title))
+                            .when(!busy && queued.held, |row| {
+                                row.child(btn(
+                                    "retry-queued",
+                                    tr!("v3-retry-queued"),
+                                    true,
+                                    cx,
+                                    |s, _, _| {
+                                        let key = s.room_key();
+                                        if let Some(first) =
+                                            s.queued.get_mut(&key).and_then(|q| q.front_mut())
+                                        {
+                                            first.held = false;
+                                        }
+                                    },
+                                ))
+                            })
+                            .when(!busy, |row| {
+                                row.child(btn(
+                                    &format!("cancel-queued-{index}"),
+                                    tr!("v3-cancel"),
+                                    false,
+                                    cx,
+                                    move |s, _, _| {
+                                        let key = s.room_key();
+                                        if let Some(queue) = s.queued.get_mut(&key) {
+                                            queue.remove(index);
+                                        }
+                                    },
+                                ))
+                            }),
+                    );
+                }
+                d = d.child(rows);
+            }
+            let has_content =
+                !files.is_empty() || !self.prompt.read(cx).text().to_string().trim().is_empty();
+            let enabled = has_content && !busy && !loading && self.online;
+            let stop = self
+                .chat
+                .last()
+                .filter(|t| !has_content && !loading && t.phase.active() && t.cancellable);
             d = d
                 .max_w(px(conversation::WIDTH))
                 .mx_auto()
@@ -2174,30 +2246,24 @@ impl Desk {
                                         }),
                                 ),
                         )
-                        .child(
-                            if let Some(turn) = self
-                                .chat
-                                .last()
-                                .filter(|t| t.phase.active() && t.cancellable)
-                            {
-                                let id = turn.id.clone();
-                                sizes::touch_button("stop-turn")
-                                    .label(tr!("v3-stop"))
-                                    .outline()
-                                    .disabled(self.busy())
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.schedule(sync::Operation::Stop(id.clone()), cx)
-                                    }))
-                            } else {
-                                sizes::touch_button("send")
-                                    .icon(IconName::ArrowUp)
-                                    .primary()
-                                    .disabled(!enabled)
-                                    .tooltip(tr!("v3-send"))
-                                    .accessibility_label(tr!("v3-send"))
-                                    .on_click(cx.listener(|s, _, w, cx| s.ask(w, cx)))
-                            },
-                        ),
+                        .child(if let Some(turn) = stop {
+                            let id = turn.id.clone();
+                            sizes::touch_button("stop-turn")
+                                .label(tr!("v3-stop"))
+                                .outline()
+                                .disabled(self.busy())
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.schedule(sync::Operation::Stop(id.clone()), cx)
+                                }))
+                        } else {
+                            sizes::touch_button("send")
+                                .icon(IconName::ArrowUp)
+                                .primary()
+                                .disabled(!enabled)
+                                .tooltip(send_label)
+                                .accessibility_label(send_label)
+                                .on_click(cx.listener(|s, _, w, cx| s.ask(w, cx)))
+                        }),
                 );
         } else {
             d = d.border_t_1().border_color(rgb(LINE)).px_4();

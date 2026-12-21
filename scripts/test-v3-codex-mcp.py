@@ -11,9 +11,10 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread, Timer
+from threading import Event, Thread, Timer
 
 MARKER = "sampleOnlyForSecondRequest"
 PROMPT = "原稿の冒頭を確認して。"
@@ -84,6 +85,11 @@ class Model(BaseHTTPRequestHandler):
             }
         for event in [
             {"type": "response.created", "response": {"id": f"resp_{turn}"}},
+            *([
+                {"type": "response.output_item.added", "item": dict(item, content=[])},
+                {"type": "response.output_text.delta", "delta": "4"},
+                {"type": "response.output_text.delta", "delta": "2"},
+            ] if turn == 6 else []),
             {"type": "response.output_item.done", "item": item},
             {
                 "type": "response.completed",
@@ -93,6 +99,8 @@ class Model(BaseHTTPRequestHandler):
                 },
             },
         ]:
+            if event.get("delta") == "2":
+                self.server.resume.wait(12)
             self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
 
 
@@ -103,6 +111,7 @@ def fixture(folder, api):
     home = folder / "home"
     home.mkdir()
     (home / ".codex").mkdir()
+    (home / ".codex/config.toml").write_text('service_tier="fast"\n')
     url = f"http://127.0.0.1:{api.server_port}/v1"
     options = []
     for option in (
@@ -116,7 +125,7 @@ def fixture(folder, api):
     wrapper = folder / "fixture-cli"
     wrapper.write_text(
         "#!/usr/bin/env python3\nimport os, sys\n"
-        f"if sys.argv[1]=='app-server' and 'features.shell_tool=false' not in sys.argv: os.execv({cli!r}, [{cli!r}]+sys.argv[1:])\n"
+        f"if sys.argv[1]=='app-server' and 'features.shell_tool=false' not in sys.argv and not any('sandbox_workspace_write' in a for a in sys.argv): os.execv({cli!r}, [{cli!r}]+sys.argv[1:])\n"
         f"os.execv({cli!r}, [{cli!r}, sys.argv[1]] + {options!r} + sys.argv[2:])\n"
     )
     wrapper.chmod(0o700)
@@ -198,11 +207,19 @@ def exercise(folder, binary, api):
                 call("develop", "thread", file=thread, key=key, previous=[], workspaces=["lab"])
                 call("ask", "accepted", file=thread, id="development", development=["lab"],
                      message="result.txt に 42 と書いて。", desktop={"key": key, "peers": []})
+                for _ in range(160):
+                    [turn] = call("sync", "snapshot", file=thread)["chat"]
+                    if turn.get("reply") == "4":
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError(turn)
+                api.resume.set()
                 [turn] = v3["until_complete"](call, "development", file=thread)["chat"]
                 assert turn["phase"] == "done" and turn["reply"].strip() == "42", turn
                 assert (folder / "lab/result.txt").read_text() == "42", turn
                 assert not (folder / "yulang/result.txt").exists()
-                assert "exit 0" in str(turn["tasks"]), turn
+                assert "Command · exit" not in str(turn["tasks"]), turn
         finally:
             timer.cancel()
             server.kill()
@@ -217,6 +234,7 @@ def main():
         ThreadingHTTPServer(("127.0.0.1", 0), Model) as api,
     ):
         api.observed = []
+        api.resume = Event()
         thread = Thread(target=api.serve_forever, daemon=True)
         thread.start()
         try:
