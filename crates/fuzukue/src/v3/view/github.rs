@@ -87,7 +87,14 @@ impl Desk {
         cx.spawn(async move |desk, cx| {
             let result = smol::unblock(move || -> Result<_> {
                 let origins = match state {
-                    State::Review(plan) if !detach => plan.confirm()?,
+                    State::Review(plan) if !detach => {
+                        let skills = plan.skills()?;
+                        let origins = plan.confirm()?;
+                        if !skills.is_empty() {
+                            app_skills::save_published(&profile, &origins[0].commit, &skills)?;
+                        }
+                        origins
+                    }
                     _ => vec![],
                 };
                 starter::save(&profile, &origins)?;
@@ -291,6 +298,18 @@ impl Desk {
                 panel = panel.child(label(tr!("v3-unlink-info")));
             }
         }
-        panel.into_any_element()
+        panel
+            .child(btn(
+                "report-core",
+                tr!("v3-core-issue"),
+                false,
+                cx,
+                |s, w, cx| {
+                    s.settings = false;
+                    s.github.open = false;
+                    s.open_submission(None, None, w, cx);
+                },
+            ))
+            .into_any_element()
     }
 }

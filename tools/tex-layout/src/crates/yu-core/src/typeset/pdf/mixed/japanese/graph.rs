@@ -1,0 +1,547 @@
+//! Positioning and connectors for editable, text-bearing TikZ nodes.
+//! Measurements come from the same paragraphs as the print and hit maps.
+//! Coordinates are PDF points, positive down. The metadata uses integer
+//! millipoints, including signed coordinates and interline adjustments.
+use super::super::{DiagramPath, runs::Shaped};
+use super::{BlockStyle, PT, PageStyle, Paragraph, Role, Row, table::Placement};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone, Copy, PartialEq)]
+struct Pen {
+    radius: f32,
+    width: f32,
+    ink: [u8; 3],
+    fill: Option<[u8; 3]>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Position {
+    At(P, f32),
+    Relative(usize, P, f32),
+    OnEdge(usize, f32),
+}
+#[derive(PartialEq)]
+struct Node {
+    first: usize,
+    pos: Position,
+    lines: Vec<(u8, f32)>,
+    pad: Option<f32>,
+    min: P,
+    pen: Pen,
+}
+#[derive(PartialEq)]
+enum Path {
+    Edge(usize, usize, u8, f32, Pen),
+    Panel(P, P, Pen),
+}
+#[derive(PartialEq)]
+struct Plan {
+    start: usize,
+    nodes: Vec<Node>,
+    paths: Vec<Path>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Label {
+    plan: Arc<Plan>,
+    pub size: u8,
+}
+pub(super) struct Builder(Plan);
+
+struct Input<'a>(std::str::SplitAsciiWhitespace<'a>);
+type Parsed<T> = Result<T, &'static str>;
+const INVALID: &str = "invalid diagram specification";
+impl<'a> Input<'a> {
+    fn word(&mut self) -> Parsed<&'a str> {
+        self.0.next().ok_or(INVALID)
+    }
+    fn number(&mut self, lo: i32, hi: i32) -> Parsed<i32> {
+        self.word()?
+            .parse()
+            .ok()
+            .filter(|n| (lo..=hi).contains(n))
+            .ok_or(INVALID)
+    }
+    fn dim(&mut self) -> Parsed<f32> {
+        Ok(self.number(-2_000_000, 2_000_000)? as f32 * 0.001)
+    }
+    fn point(&mut self) -> Parsed<P> {
+        Ok([self.dim()?, self.dim()?])
+    }
+    fn index(&mut self) -> Parsed<usize> {
+        Ok(self.number(0, 95)? as usize)
+    }
+    fn pen(&mut self) -> Parsed<Pen> {
+        let rgb = |v: i32| [(v >> 16) as u8, (v >> 8) as u8, v as u8];
+        let radius = self.number(0, 144000)? as f32 * 0.001;
+        let width = self.number(0, 12000)? as f32 * 0.001;
+        let ink = rgb(self.number(0, 0xffffff)?);
+        let f = self.number(-1, 0xffffff)?;
+        Ok(Pen {
+            radius,
+            width,
+            ink,
+            fill: (f >= 0).then(|| rgb(f)),
+        })
+    }
+}
+
+impl Builder {
+    pub fn read(start: usize, text: &str) -> Parsed<Self> {
+        let mut paths = vec![];
+        for part in text.split('|') {
+            if paths.len() == 96 {
+                return Err(INVALID);
+            }
+            let mut s = Input(part.split_ascii_whitespace());
+            paths.push(match s.word()? {
+                "line" => Path::Edge(
+                    s.index()?,
+                    s.index()?,
+                    s.number(0, 7)? as u8,
+                    (s.number(-75000, 75000)? as f32 * 0.001).to_radians(),
+                    s.pen()?,
+                ),
+                "box" => Path::Panel(s.point()?, s.point()?, s.pen()?),
+                _ => return Err(INVALID),
+            });
+            if s.0.next().is_some() {
+                return Err(INVALID);
+            }
+        }
+        Ok(Self(Plan {
+            start,
+            nodes: vec![],
+            paths,
+        }))
+    }
+    pub fn node(&mut self, first: usize, text: &str) -> Parsed<()> {
+        let mut s = Input(text.split_ascii_whitespace());
+        let plan = &mut self.0;
+        if plan.nodes.len() == 64 {
+            return Err(INVALID);
+        }
+        let mode = s.word()?;
+        let pos = match mode {
+            "at" | "west" | "east" => Position::At(
+                s.point()?,
+                match mode {
+                    "west" => 1.,
+                    "east" => -1.,
+                    _ => 0.,
+                },
+            ),
+            "right" | "left" | "above" | "below" => {
+                let index = s.index()?;
+                if index >= plan.nodes.len() {
+                    return Err(INVALID);
+                }
+                let dir = match mode {
+                    "right" => [1., 0.],
+                    "left" => [-1., 0.],
+                    "above" => [0., -1.],
+                    _ => [0., 1.],
+                };
+                Position::Relative(index, dir, s.dim()?)
+            }
+            "labelabove" | "labelbelow" => {
+                let index = s.index()?;
+                if index >= plan.paths.len() || s.dim()? != 0. {
+                    return Err(INVALID);
+                }
+                Position::OnEdge(index, if mode == "labelabove" { -1. } else { 1. })
+            }
+            _ => return Err(INVALID),
+        };
+        let min = s.point()?;
+        let pad = s.number(-1, 144000)?;
+        let pad = (pad >= 0).then_some(pad as f32 * 0.001);
+        let pen = s.pen()?;
+        let mut lines = vec![];
+        while s.0.clone().next().is_some() {
+            if lines.len() >= 12 {
+                return Err(INVALID);
+            }
+            lines.push((
+                s.number(5, 48)? as u8,
+                s.number(-72000, 288000)? as f32 * 0.001,
+            ));
+        }
+        if lines.is_empty() {
+            return Err(INVALID);
+        }
+        plan.nodes.push(Node {
+            first,
+            pos,
+            lines,
+            pad,
+            min,
+            pen,
+        });
+        Ok(())
+    }
+    pub fn finish(self, end: usize, blocks: &mut BTreeMap<usize, BlockStyle>) {
+        // If a user splits a label mid-edit keep all the paragraphs
+        // visible. Do not assign another node's text to a missing line.
+        let plan = Arc::new(self.0);
+        let mut index = plan.start;
+        for node in &plan.nodes {
+            if node.first != index {
+                return;
+            }
+            index += node.lines.len();
+        }
+        if index != end
+            || blocks
+                .range(plan.start..end)
+                .any(|(_, b)| b.role != Role::Body)
+        {
+            return;
+        }
+        for node in &plan.nodes {
+            for (i, &(size, _)) in node.lines.iter().enumerate() {
+                let b = blocks.entry(node.first + i).or_default();
+                b.role = Role::Node;
+                b.label = Some(Label {
+                    plan: plan.clone(),
+                    size,
+                });
+            }
+        }
+    }
+}
+
+type P = [f32; 2];
+fn add([x, y]: P, [u, v]: P) -> P {
+    [x + u, y + v]
+}
+fn mul([x, y]: P, s: f32) -> P {
+    [x * s, y * s]
+}
+fn sub(a: P, b: P) -> P {
+    add(a, mul(b, -1.))
+}
+fn angle(t: f32) -> P {
+    [t.cos(), t.sin()]
+}
+fn mean(a: P, b: P) -> P {
+    mul(add(a, b), 0.5)
+}
+
+#[derive(Default, Clone, Copy)]
+struct Rect {
+    c: P,
+    half: P,
+}
+impl Rect {
+    fn low(self) -> P {
+        sub(self.c, self.half)
+    }
+    fn high(self) -> P {
+        add(self.c, self.half)
+    }
+    fn outer(self, d: f32) -> Self {
+        Self {
+            c: self.c,
+            half: add(self.half, [d, d]),
+        }
+    }
+    fn border(self, a: f32) -> P {
+        let [x, y] = angle(a);
+        add(
+            self.c,
+            mul(
+                [x, y],
+                (self.half[0] / x.abs().max(1e-6)).min(self.half[1] / y.abs().max(1e-6)),
+            ),
+        )
+    }
+    fn union(self, other: Self) -> Self {
+        let [x, y] = self.low();
+        let [u, v] = self.high();
+        let a = [x.min(other.low()[0]), y.min(other.low()[1])];
+        let b = [u.max(other.high()[0]), v.max(other.high()[1])];
+        Self {
+            c: mean(a, b),
+            half: mul(sub(b, a), 0.5),
+        }
+    }
+}
+struct Item {
+    rect: Rect,
+    pad: f32,
+    baselines: Vec<f32>,
+}
+impl Pen {
+    fn path(self, points: Vec<P>, closed: bool) -> DiagramPath {
+        DiagramPath {
+            points,
+            closed,
+            width: self.width,
+            ink: self.ink,
+            fill: self.fill,
+            dash: None,
+        }
+    }
+    fn panel(self, rect: Rect, out: &mut Vec<DiagramPath>) {
+        if (self.width == 0. && self.fill.is_none()) || rect.half.contains(&0.) {
+            return;
+        }
+        let r = self.radius.min(rect.half[0]).min(rect.half[1]);
+        let [x, y] = rect.low();
+        let [u, v] = rect.high();
+        let mut points = vec![];
+        if r > 0. {
+            for (i, c) in [
+                [u - r, v - r],
+                [x + r, v - r],
+                [x + r, y + r],
+                [u - r, y + r],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for j in 0..=10 {
+                    points.push(add(
+                        c,
+                        mul(angle((i * 10 + j) as f32 * std::f32::consts::PI / 20.), r),
+                    ));
+                }
+            }
+        } else {
+            points = vec![[x, y], [u, y], [u, v], [x, v]];
+        }
+        out.push(self.path(points, true));
+    }
+}
+
+fn tip(out: &mut Vec<DiagramPath>, end: P, toward: P, pen: Pen) {
+    let d = sub(toward, end);
+    let len = d[0].hypot(d[1]);
+    if len < 0.5 {
+        return;
+    }
+    let back = mul(d, ((3. * PT + pen.width * 3.).min(len * 0.5)) / len);
+    let normal = mul([-back[1], back[0]], 0.355);
+    let base = add(end, back);
+    let points = vec![
+        end,
+        add(base, normal),
+        add(end, mul(back, 0.77)),
+        sub(base, normal),
+    ];
+    out.push(
+        Pen {
+            width: 0.,
+            fill: Some(pen.ink),
+            ..pen
+        }
+        .path(points, true),
+    );
+}
+
+fn edge(out: &mut Vec<DiagramPath>, from: Rect, to: Rect, flags: u8, bend: f32, pen: Pen) -> P {
+    let diff = sub(to.c, from.c);
+    let theta = diff[1].atan2(diff[0]);
+    let a = from.border(theta + bend);
+    let b = to.border(theta - bend + std::f32::consts::PI);
+    let diff = sub(b, a);
+    // TikZ's in/out angles are relative to the line of centres.
+    let length = diff[0].hypot(diff[1]) * 0.3915;
+    let u = add(a, mul(angle(theta + bend), length));
+    let v = sub(b, mul(angle(theta - bend), length));
+    let pos = |t: f32| {
+        let s = 1. - t;
+        add(
+            add(mul(a, s * s * s), mul(u, 3. * s * s * t)),
+            add(mul(v, 3. * s * t * t), mul(b, t * t * t)),
+        )
+    };
+    let points = if bend == 0. {
+        vec![a, b]
+    } else {
+        (0..=40).map(|i| pos(i as f32 / 40.)).collect()
+    };
+    let mut path = pen.path(points, false);
+    if flags & 4 != 0 {
+        path.dash = Some([3. * PT, 3. * PT]);
+    }
+    out.push(path);
+    if flags & 1 != 0 {
+        tip(out, b, v, pen);
+    }
+    if flags & 2 != 0 {
+        tip(out, a, u, pen);
+    }
+    pos(0.5)
+}
+
+fn draw(
+    plan: &Plan,
+    js: &PageStyle,
+    rows: &mut [Row],
+    shaped: &[Shaped],
+    scale: f32,
+    width: f32,
+) -> Option<()> {
+    let length = |r: &Row| {
+        let g = &shaped[r.paragraph].glyphs;
+        (g.position(r.glyphs.end) - g.position(r.glyphs.start)) as f32 * scale
+    };
+    let mut items: Vec<Item> = vec![];
+    let mut paths = vec![];
+    let mut bounds: Option<Rect> = None;
+    let mut include = |r: Rect| bounds = Some(bounds.map_or(r, |a| a.union(r)));
+    for node in &plan.nodes {
+        let start = node.first - plan.start;
+        let lines = rows.get(start..start + node.lines.len())?;
+        let mut baselines = vec![];
+        let mut max_width = 0f32;
+        let mut y = 0.;
+        let mut depth = 0.;
+        // A TikZ node uses one alignment box. Local size changes in
+        // braces affect the glyph metrics but not the interline pitch.
+        for (i, r) in lines.iter().enumerate() {
+            if r.paragraph != node.first + i {
+                return None;
+            }
+            let rise = r.up as f32 * 0.001;
+            let step = if depth + rise > js.leading {
+                depth + rise + PT
+            } else {
+                js.leading
+            };
+            y += if i == 0 {
+                rise
+            } else {
+                (step + node.lines[i].1).max(depth + rise)
+            };
+            depth = r.down as f32 * 0.001;
+            max_width = max_width.max(length(r));
+            baselines.push(y);
+        }
+        let height = y + depth;
+        let pad = node.pad.unwrap_or(js.em / 3.);
+        let half = [
+            (0.5 * max_width + pad).max(node.min[0] * 0.5),
+            (height * 0.5 + pad).max(node.min[1] * 0.5),
+        ];
+        for v in &mut baselines {
+            *v -= height * 0.5;
+        }
+        let d = node.pen.width * 0.5;
+        let c = match node.pos {
+            Position::At(p, anchor) => add(p, [anchor * (half[0] + d), 0.]),
+            Position::Relative(index, dir, gap) => {
+                let base = items
+                    .get(index)?
+                    .rect
+                    .outer(plan.nodes[index].pen.width * 0.5);
+                let delta = add(add(base.half, half), [gap + d, gap + d]);
+                add(base.c, [dir[0] * delta[0], dir[1] * delta[1]])
+            }
+            Position::OnEdge(..) => [0.; 2],
+        };
+        let rect = Rect { c, half };
+        if !matches!(node.pos, Position::OnEdge(..)) {
+            include(rect.outer(d));
+        }
+        items.push(Item {
+            rect,
+            pad: d,
+            baselines,
+        });
+    }
+    for path in &plan.paths {
+        if let &Path::Panel(a, b, pen) = path {
+            let d = mul(sub(a, b), 0.5);
+            let rect = Rect {
+                c: mean(a, b),
+                half: [d[0].abs(), d[1].abs()],
+            };
+            include(rect.outer(pen.width * 0.5));
+            pen.panel(rect, &mut paths);
+        }
+    }
+    for (item, node) in items.iter().zip(&plan.nodes) {
+        if !matches!(node.pos, Position::OnEdge(..)) {
+            node.pen.panel(item.rect, &mut paths);
+        }
+    }
+    for (index, path) in plan.paths.iter().enumerate() {
+        if let &Path::Edge(a, b, flags, angle, pen) = path {
+            let node = |i: usize| items.get(i).map(|v| v.rect.outer(v.pad));
+            let mid = edge(&mut paths, node(a)?, node(b)?, flags, angle, pen);
+            for (item, spec) in items.iter_mut().zip(&plan.nodes) {
+                if let Position::OnEdge(k, sign) = spec.pos
+                    && index == k
+                {
+                    item.rect.c = add(mid, [0., sign * (item.rect.half[1] + item.pad)]);
+                    include(item.rect.outer(item.pad));
+                    spec.pen.panel(item.rect, &mut paths);
+                }
+            }
+        }
+    }
+    let bounds = bounds?;
+    if 2. * bounds.half[0] > width + 0.2 || 2. * bounds.half[1] > js.height {
+        return None;
+    }
+    // All labels on the same diagram share a page and reserve a single
+    // block in the vertical list. The first baseline is the reference.
+    let first = items.first()?;
+    let origin = first.rect.c[1] + first.baselines[0];
+    let dx = width * 0.5 - bounds.c[0];
+    let up = ((origin - bounds.low()[1]) * 1000.).round() as u64;
+    let down = ((bounds.high()[1] - origin) * 1000.).round() as u64;
+    for path in &mut paths {
+        for pt in &mut path.points {
+            *pt = add(*pt, [dx, -origin]);
+        }
+    }
+    for (item, node) in items.iter().zip(&plan.nodes) {
+        for (i, baseline) in item.baselines.iter().enumerate() {
+            let row = &mut rows[node.first - plan.start + i];
+            row.inset = (dx + item.rect.c[0] - 0.5 * length(row)) / scale;
+            let offset = ((item.rect.c[1] + baseline - origin) * 1000.).round() as i64;
+            let continuation = row.paragraph != plan.start;
+            row.up = up;
+            row.down = down;
+            row.table = Some(Box::new(Placement::graph(continuation, offset)));
+            if continuation {
+                row.locked = true;
+            }
+        }
+    }
+    rows[0].table.as_mut()?.paths = Some(paths.into());
+    Some(())
+}
+
+pub(in super::super) fn prepare(
+    js: &PageStyle,
+    ps: &[Paragraph],
+    rows: &mut [Row],
+    shaped: &[Shaped],
+    scale: f32,
+) {
+    let label = |r: &Row| ps[r.paragraph].composition.label.as_ref();
+    let mut i = 0;
+    while i < rows.len() {
+        let Some(first) = label(&rows[i]) else {
+            i += 1;
+            continue;
+        };
+        let mut end = i + 1;
+        while end < rows.len()
+            && label(&rows[end]).is_some_and(|n| Arc::ptr_eq(&n.plan, &first.plan))
+        {
+            end += 1;
+        }
+        let width = if js.columns && !ps[rows[i].paragraph].full_width {
+            (js.width - js.gutter) / 2.
+        } else {
+            js.width
+        };
+        let _ = draw(&first.plan, js, &mut rows[i..end], shaped, scale, width);
+        i = end;
+    }
+}

@@ -1277,6 +1277,24 @@ impl Desk {
             return;
         };
         let code = text(draft, cx);
+        if let Some((key, base)) = self.review.as_ref().and_then(|r| r.skill.as_ref()) {
+            let result = app_skills::approve(
+                &self.config.profile,
+                *key,
+                self.apps[0].origin.as_ref(),
+                base,
+                &code,
+            );
+            match result {
+                Ok(()) => {
+                    self.status = tr!("v3-skill-saved", path = key.path());
+                    self.review = None;
+                }
+                Err(e) => self.status = format!("{e:#}"),
+            }
+            cx.notify();
+            return;
+        }
         if let Some(base) = self.review.as_ref().and_then(|r| r.manuscript.as_ref()) {
             let old = text(&self.source, cx);
             if self.busy()
@@ -1379,6 +1397,7 @@ impl Desk {
             return compare.into_any_element();
         }
         if let Some(Review {
+            skill,
             manuscript,
             source: proposed,
             diff,
@@ -1415,7 +1434,11 @@ impl Desk {
                 .size_full()
                 .child(
                     bar()
-                        .child(tr!("v3-proposal"))
+                        .child(if skill.is_some() {
+                            tr!("v3-skill-proposal")
+                        } else {
+                            tr!("v3-proposal")
+                        })
                         .when(diff.is_some(), |d| {
                             d.child(btn("patch", tr!("v3-diff"), !*full, cx, |s, _, _| {
                                 if let Some(r) = &mut s.review {
@@ -1437,7 +1460,12 @@ impl Desk {
                         .when(diff.is_none(), |d| d.child(label(tr!("v3-older-proposal"))))
                         .child(div().flex_1())
                         .when(
-                            manuscript.is_none() && self.apps[self.active].origin.is_some(),
+                            manuscript.is_none()
+                                && (if skill.is_some() {
+                                    self.apps[0].origin.is_some()
+                                } else {
+                                    self.apps[self.active].origin.is_some()
+                                }),
                             |d| {
                                 d.child(btn("pr", "Draft PR", false, cx, |s, w, cx| {
                                     s.submit(true, w, cx)
@@ -1445,13 +1473,21 @@ impl Desk {
                             },
                         )
                         .when(
-                            manuscript.is_none()
-                                || diff.is_some()
-                                    && manuscript.as_ref() == Some(&self.known.source),
+                            (skill.is_some() && diff.is_some())
+                                || skill.is_none()
+                                    && (manuscript.is_none()
+                                        || diff.is_some()
+                                            && manuscript.as_ref() == Some(&self.known.source)),
                             |d| {
                                 d.child(btn(
                                     "install",
-                                    if manuscript.is_some() {
+                                    if skill.is_some() {
+                                        if app_skills::checkout().is_some() {
+                                            tr!("v3-skill-write")
+                                        } else {
+                                            tr!("v3-skill-apply")
+                                        }
+                                    } else if manuscript.is_some() {
                                         tr!("v3-apply")
                                     } else {
                                         tr!("v3-enable")
@@ -1466,6 +1502,7 @@ impl Desk {
                             s.review = None
                         })),
                 )
+                .when_some(skill.as_ref(), |d, (key, _)| d.child(label(key.path())))
                 .child(body)
                 .into_any_element();
         }
@@ -1606,7 +1643,9 @@ impl Desk {
                 let id = turn.id.clone();
                 list = list.child(btn(
                     &format!("task-{id}"),
-                    if turn.document_edit {
+                    if turn.skill_edit.is_some() {
+                        tr!("v3-skill-proposal")
+                    } else if turn.document_edit {
                         tr!("v3-manuscript-proposal")
                     } else {
                         tr!("v3-app-proposal")

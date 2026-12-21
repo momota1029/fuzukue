@@ -1,0 +1,162 @@
+//! The article class normally restarts equation numbers at each section.
+//! Keep global article numbers and literal AMS tags on the same display
+//! as their anchors. Resolve references inside math after all forward
+//! definitions have been seen, without rewriting quoted prose.
+use super::{finish::Change, group, strip_comments, BTreeMap, BTreeSet, Document};
+use serde_json::Value;
+
+#[derive(Default)]
+pub(super) struct Numbers {
+    tags: BTreeMap<usize, String>,
+    pub(super) links: BTreeSet<usize>,
+}
+
+impl Document {
+    pub(super) fn math_reference(&mut self, key: &str) -> String {
+        if let Some(value) = self.external_number(key, false) {
+            return value;
+        }
+        if key.len() > 150
+            || !key
+                .chars()
+                .all(|c| c.is_alphanumeric() || ":-._".contains(c))
+        {
+            self.notes
+                .insert("数式内に複雑なラベル。参照先を確認".into());
+            return key.to_owned();
+        }
+        self.notes
+            .insert("数式内の参照は移行時の番号で固定。編集後は参照先を照合".into());
+        self.numbering.links.insert(self.markers.len());
+        self.mark(key)
+    }
+}
+
+pub(super) fn by_section(source: &str) -> bool {
+    let source = strip_comments(source);
+    source.contains(r"\numberwithin{equation}{section}")
+        || source.contains(r"\counterwithin{equation}{section}")
+}
+
+impl Numbers {
+    pub(super) fn record(&mut self, at: usize, body: &str) {
+        if !body.contains(r"\tag") {
+            return;
+        }
+        let body = strip_comments(body);
+        if let Some((v, _)) = body.split_once(r"\tag").and_then(|(_, t)| group(t)) {
+            if !v.trim().is_empty()
+                && v.len() <= 40
+                && v.chars()
+                    .all(|c| c.is_alphanumeric() || ".-+*: ".contains(c))
+            {
+                self.tags.insert(at, v.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn resolve(
+        &self,
+        old: &str,
+        map: &Value,
+        preamble: &str,
+        notes: bool,
+        changes: &mut Vec<Change>,
+    ) -> BTreeMap<String, String> {
+        let mut references = BTreeMap::new();
+        let by_section = by_section(preamble);
+        let numbered = (notes || !self.tags.is_empty()) && !by_section;
+        if !numbered && self.links.is_empty() && self.tags.is_empty() {
+            return references;
+        }
+        let mut counter = 0;
+        let mut section = 0;
+        let mut theorem = 0;
+        for item in map["items"].as_array().into_iter().flatten() {
+            let original = item["original"].as_str().unwrap_or_default().trim_start();
+            let label = item["label"].as_str();
+            match item["kind"].as_str() {
+                Some("heading") if original.starts_with(r"\section{") => {
+                    section += 1;
+                    if by_section {
+                        counter = 0;
+                    }
+                    if let Some(key) = label {
+                        references.insert(key.into(), format!("§{section}"));
+                    }
+                }
+                Some(
+                    "lemma" | "theorem" | "proposition" | "definition" | "corollary" | "remark",
+                ) => {
+                    theorem += 1;
+                    if let Some(key) = label {
+                        references.insert(key.into(), format!("({theorem})"));
+                    }
+                }
+                Some("equation") => {
+                    let (Some(start), Some(end), Some(at)) = (
+                        item["yu_start"].as_u64(),
+                        item["yu_end"].as_u64(),
+                        item["start"].as_u64(),
+                    ) else {
+                        continue;
+                    };
+                    let start = start as usize;
+                    let Some(block) = old.get(start..end as usize).map(str::trim_end) else {
+                        continue;
+                    };
+                    if !block.starts_with("$$")
+                        || !block.ends_with("$$")
+                        || block.contains(r"\tex_literal(")
+                    {
+                        continue;
+                    }
+                    let custom = self.tags.get(&(at as usize));
+                    let n = if let Some(tag) = custom {
+                        tag.clone()
+                    } else {
+                        counter += 1;
+                        if by_section && section > 0 {
+                            format!("{section}.{counter}")
+                        } else {
+                            counter.to_string()
+                        }
+                    };
+                    if let Some(key) = label {
+                        references.insert(key.into(), format!("({n})"));
+                    }
+                    if !numbered && custom.is_none() {
+                        continue;
+                    }
+                    let mut suffix = String::new();
+                    if let Some(header) = block.strip_prefix("$$:") {
+                        let Some((id, _)) = header.split_once('\n') else {
+                            continue;
+                        };
+                        if !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                            continue;
+                        }
+                        // The short $$:name form is a numbered group. A
+                        // custom tag instead needs a label on the final row.
+                        changes.push(Change {
+                            start: start + 2,
+                            end: start + 3 + id.len(),
+                            insert: String::new(),
+                        });
+                        suffix.push_str(&format!(r#" \label("{id}")"#));
+                    }
+                    let stop = start + block.len() - 2;
+                    let pos = old[..stop].trim_end().len();
+                    suffix.push_str(&format!(r#" \tag("{n}")"#));
+                    changes.push(Change {
+                        start: pos,
+                        end: pos,
+                        insert: suffix,
+                    });
+                }
+                _ => {}
+            }
+        }
+        references
+    }
+}

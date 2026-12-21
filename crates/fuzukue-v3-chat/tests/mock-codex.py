@@ -80,6 +80,9 @@ if args[0] == "app-server":
                 break
             assert "reply" in req["params"]["outputSchema"]["required"]
             respond({"turn": {"id": "active"}})
+            event("item/completed", turnId="active", item={"type":"reasoning","text":"private"})
+            event("item/completed", turnId="active", item={"type":"agentMessage", "id":"a",
+                  "phase":"commentary", "text":"原稿を読んだよ。"})
             event("item/agentMessage/delta", turnId="other", itemId="a", delta='{"reply":"wrong')
             event("item/agentMessage/delta", turnId="active", itemId="b", delta='{"reply":"途中\\n\\u')
             event("item/agentMessage/delta", turnId="active", itemId="b", delta='6587","note":"private')

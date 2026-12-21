@@ -1,0 +1,217 @@
+//! Small, non-executing TikZ subset. Emit native vector objects for named
+//! boxes and links. Keep formula-bearing labels in the editable legend.
+use super::*;
+use std::fmt::Write;
+
+struct Node<'a> {
+    name: &'a str,
+    body: &'a str,
+    x: i32,
+    y: i32,
+}
+struct Edge<'a> {
+    from: usize,
+    to: usize,
+    label: &'a str,
+    dashed: bool,
+}
+
+fn key(text: &str) -> Option<(&str, &str)> {
+    let (id, t) = text.trim_start().strip_prefix('(')?.split_once(')')?;
+    if id.is_empty() || id.len() > 15 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    Some((id, t))
+}
+
+struct Diagram<'a> {
+    nodes: Vec<Node<'a>>,
+    edges: Vec<Edge<'a>>,
+}
+impl<'a> Diagram<'a> {
+    fn read(text: &'a str) -> Option<Self> {
+        let raw = text
+            .strip_prefix(r"\begin{tikzpicture}")?
+            .strip_suffix(r"\end{tikzpicture}")?;
+        let mut nodes: Vec<Node> = vec![];
+        let mut edges = vec![];
+        for step in skip_option(raw)
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if nodes.len() > 8 || edges.len() > 12 {
+                return None;
+            }
+            let (cmd, t) = command(step)?;
+            let (options, t) = option(t).unwrap_or(("", t));
+            let (name, t) = key(t)?;
+            let index = |key: &str| nodes.iter().position(|n| n.name == key);
+            match cmd {
+                "node" => {
+                    if index(name).is_some() {
+                        return None;
+                    }
+                    let (body, rest) = group(t)?;
+                    if !rest.is_empty() || body.contains(r"\begin") {
+                        return None;
+                    }
+                    let mut pos = None;
+                    if nodes.is_empty() {
+                        pos = Some((0, 0));
+                    }
+                    for opt in options.split(',') {
+                        if let Some((direction, relation)) = opt.trim().split_once('=') {
+                            let (dx, dy) = match direction {
+                                "right" => (1, 0),
+                                "below" => (0, 1),
+                                "left" => (-1, 0),
+                                "above" => (0, -1),
+                                _ => continue,
+                            };
+                            let other = nodes.get(index(relation.rsplit_once("of ")?.1.trim())?)?;
+                            pos = Some((other.x + dx, other.y + dy));
+                        }
+                    }
+                    let (x, y) = pos?;
+                    if nodes.iter().any(|n| n.x == x && n.y == y) {
+                        return None;
+                    }
+                    nodes.push(Node { name, body, x, y });
+                }
+                "draw" => {
+                    let from = index(name)?;
+                    let t = t.trim_start();
+                    let t = if let Some(t) = t.strip_prefix("to") {
+                        skip_option(t)
+                    } else {
+                        t.strip_prefix("--")?
+                    };
+                    let (label, t) = if let Some(t) = t.trim_start().strip_prefix("node") {
+                        group(skip_option(t))?
+                    } else {
+                        ("", t)
+                    };
+                    let (name, rest) = key(t)?;
+                    if !rest.is_empty() {
+                        return None;
+                    }
+                    let to = index(name)?;
+                    if from == to {
+                        return None;
+                    }
+                    edges.push(Edge {
+                        from,
+                        to,
+                        label,
+                        dashed: options.contains("dashed"),
+                    });
+                }
+                _ => return None,
+            }
+        }
+        (nodes.len() >= 2 && !edges.is_empty()).then_some(Self { nodes, edges })
+    }
+
+    fn drawing(&self) -> String {
+        let x0 = self.nodes.iter().map(|n| n.x).min().unwrap();
+        let y0 = self.nodes.iter().map(|n| n.y).min().unwrap();
+        let cols = self.nodes.iter().map(|n| n.x).max().unwrap() - x0 + 1;
+        let rows = self.nodes.iter().map(|n| n.y).max().unwrap() - y0 + 1;
+        let cell = 9200.min(36000 / cols);
+        let mut code = format!("\\drawing({}, {}, {{\n", cell * cols, rows * 3500);
+        for (i, node) in self.nodes.iter().enumerate() {
+            let x = (node.x - x0) * cell + cell / 2;
+            let y = (node.y - y0) * 3500 + 1750;
+            let _ = writeln!(
+                code,
+                "    my vertex{i} = box_node(pt({x},{y}), {}, 2050, \"{}\")",
+                cell * 2 / 3,
+                node.name
+            );
+        }
+        for edge in &self.edges {
+            let style = if edge.dashed {
+                "dash=280,gap=180,bend=-1800,"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                code,
+                "    connect({style}vertex{}, vertex{}, \"\")",
+                edge.from, edge.to
+            );
+        }
+        code.push_str("})");
+        code
+    }
+}
+
+impl Document {
+    pub(super) fn diagram(&mut self, text: &str, depth: usize) -> Result<bool> {
+        if let Some(js) = &self.layout.js {
+            if let Some(graph) =
+                scene::nodes::Graph::parse(js, &self.text[..self.preamble_end], text)
+            {
+                graph.write(self, depth)?;
+                self.notes.insert(
+                    "図のラベルと数式を編集可能な節点に変換。曲線と矢印の先端は近似".into(),
+                );
+                return Ok(true);
+            }
+        }
+        if let Some(drawing) = plot::drawing(text, &self.text[..self.preamble_end]) {
+            self.paragraph();
+            self.emit(drawing);
+            self.paragraph();
+            self.notes
+                .insert("TikZ の座標図をベクトル化。円弧は折れ線で近似".into());
+            return Ok(true);
+        }
+        let fg = self.layout.theme.as_ref().map_or([23, 50, 77], |t| t.fg);
+        if let Some(drawing) = scene::drawing(
+            text,
+            &self.text[..self.preamble_end],
+            fg,
+            &self.text,
+            self.slides,
+            self.picture_height,
+        ) {
+            self.paragraph();
+            self.emit(drawing);
+            self.paragraph();
+            self.notes.insert("TikZ の座標・接続を作図命令に変換。図中の数式は文字と上下付き文字で近似。角丸・曲線・ラベル位置を確認".into());
+            return Ok(true);
+        }
+        if self.slides {
+            return Ok(false);
+        }
+        let Some(graph) = Diagram::read(text) else {
+            return Ok(false);
+        };
+        self.paragraph();
+        self.emit(graph.drawing());
+        self.paragraph();
+        for (i, node) in graph.nodes.iter().enumerate() {
+            if i > 0 {
+                self.text.push('　');
+            }
+            self.text.push_str(node.name);
+            self.text.push('　');
+            self.render(&node.body.replace(r"\\", " "), depth + 1)?;
+        }
+        for edge in graph.edges.iter().filter(|edge| !edge.label.is_empty()) {
+            self.paragraph();
+            self.text.push_str(&format!(
+                "{} → {}　",
+                graph.nodes[edge.from].name, graph.nodes[edge.to].name
+            ));
+            self.render(edge.label, depth + 1)?;
+        }
+        self.paragraph();
+        self.notes
+            .insert("TikZ の接続図を再配置。各頂点の本文と数式は図の下の凡例に移動".into());
+        Ok(true)
+    }
+}

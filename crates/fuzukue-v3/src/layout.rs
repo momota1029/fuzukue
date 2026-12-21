@@ -37,6 +37,7 @@ fn read_reply(reader: &mut impl BufRead, pdf: bool) -> Result<(Value, Vec<u8>)> 
 /// One owner per stdio session. Never inherit the transport's input or stdout.
 pub struct Host {
     child: Child,
+    deadline: Duration,
     commands: mpsc::SyncSender<(Vec<u8>, bool)>,
     replies: mpsc::Receiver<Result<(Value, Vec<u8>)>>,
 }
@@ -76,6 +77,7 @@ impl Host {
         });
         Ok(Self {
             child,
+            deadline: Duration::from_secs(30),
             commands,
             replies,
         })
@@ -87,9 +89,16 @@ impl Host {
             .send((bytes, pdf))
             .map_err(|_| anyhow::anyhow!("host is closed"))?;
         self.replies
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(self.deadline)
             .context("host did not respond")?
     }
+    /// A batch import can lay out an entire book in a single request.
+    /// Keep the short deadline for previews, edits and interactive requests.
+    pub fn for_batch(mut self) -> Self {
+        self.deadline = Duration::from_secs(180);
+        self
+    }
+
     pub fn request(&mut self, req: Value) -> Result<Value> {
         Ok(self.exchange(req, false)?.0)
     }
@@ -110,8 +119,8 @@ struct Session {
     delivered: Option<u64>,
 }
 #[derive(Default)]
-pub struct Composer(Option<Session>);
-fn normalize(text: &str) -> String {
+pub struct Composer(Option<Session>, Option<String>, bool);
+pub fn normalize(text: &str) -> String {
     text.trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -126,6 +135,17 @@ fn normalized_files(file: &str, source: &str, inputs: &Files) -> Files {
 }
 
 impl Composer {
+    /// Use an alternate bundle for this session only. Other open
+    /// manuscripts retain their own font metrics and page offsets.
+    pub fn with_fonts(path: String) -> Self {
+        Self(None, Some(path), false)
+    }
+    /// Select the book export deadline without changing any live session.
+    pub fn for_batch(mut self) -> Self {
+        self.2 = true;
+        self.0 = None;
+        self
+    }
     /// A remote drag is scoped to the same open book on the same connection.
     /// Do not start another session or execute a modified manuscript here.
     #[allow(clippy::too_many_arguments)]
@@ -196,9 +216,14 @@ impl Composer {
 
     fn prepare(&mut self, file: &str, source: &str, inputs: &Files) -> Result<Session> {
         if self.0.as_ref().is_none_or(|s| s.entry != file) {
-            let fonts = std::env::var("YUMARK_FONTS").context("YUMARK_FONTS が未設定")?;
+            let fonts = self
+                .1
+                .clone()
+                .or_else(|| std::env::var("YUMARK_FONTS").ok())
+                .context("YUMARK_FONTS が未設定")?;
+            let host = Host::launch("FUZUKUE_YUMARK_CANVAS", &[crate::leaf(file), &fonts, ""])?;
             self.0 = Some(Session {
-                host: Host::launch("FUZUKUE_YUMARK_CANVAS", &[crate::leaf(file), &fonts, ""])?,
+                host: if self.2 { host.for_batch() } else { host },
                 entry: file.to_owned(),
                 sent: Files::new(),
                 info: None,
@@ -212,7 +237,12 @@ impl Composer {
             let mut changes = BTreeMap::new();
             for (key, text) in &next {
                 if s.sent.get(key) != Some(text) {
-                    changes.insert(key, Some(text));
+                    let body = if key.ends_with(".yu") {
+                        crate::math::lower(text).text
+                    } else {
+                        text.clone()
+                    };
+                    changes.insert(key, Some(body));
                 }
             }
             for key in s.sent.keys() {

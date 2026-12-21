@@ -103,7 +103,7 @@ v3-link-fork = Create and link public fork
 v3-upstream = Upstream　{ $upstream }
 v3-link-upstream = Link upstream
 v3-owner = You own this repository and can create a branch for a draft PR there.
-v3-link-info = Link Writing, Reading, Book and Research together. Your manuscripts, notes and apps stay intact.
+v3-link-info = Link the four apps and fetch their standard skills. Your manuscripts, notes and private skills stay intact.
 v3-keep-link = Keep current setting
 v3-send-info = Proposals become public only when you review the diff and destination and press Send.
 v3-feedback-info = Use + Issue in an app for suggestions and Draft PR in the diff for changes.
@@ -586,7 +586,21 @@ v3-template-study = Open a notebook
 v3-template-chat = Start research without a manuscript
 v3-template-sample = Draft from sample
 v3-migrate = Plan a Yumark migration
-v3-migrate-prompt = Help me move this project to Yumark. First map TeX, Lean, bibliography and cards, list unresolved dependencies and recommend one section to migrate. Keep originals intact and wait for my confirmation before proposing a new .yu file.
+v3-progress-tex-read = I read the TeX source.
+v3-progress-tex-converting = I’m following included files and references to build the Yumark draft and its source map.
+v3-progress-tex-ready = I prepared a draft from { $files } input { $files ->
+    [one] file.
+   *[other] files.
+    }
+v3-progress-tex-formulas = I converted { $converted } of { $formulas } formulas.
+v3-progress-tex-blocks = Figures, code and other blocks to review total { $pending }.
+v3-progress-tex-failed = I couldn’t prepare a draft from this input.
+v3-progress-edit-ready = I checked the current file and prepared a diff covering { $changes } { $changes ->
+    [one] change.
+   *[other] changes.
+    }
+v3-tex-review-block = [Review { $number }]
+v3-migrate-prompt = Identify the TeX entry and propose a complete Yumark migration including inputs and bibliography. Keep Beamer slides as slides and flag anything left to convert. Preserve originals.
 v3-template = Templates
 v3-study-files = Research materials
 v3-chat-roots = Chat can read folders marked MCP.
@@ -692,7 +706,7 @@ v3-tex-math-ambiguous-argument = Converting the argument could change the order 
 
 v3-tex-folder = Import TeX
 v3-tex-find = Filter by path
-v3-tex-select = Select TeX files to convert individually. Original files and collation records stay in place.
+v3-tex-select = Select root manuscripts. Conversion includes inputs and bibliography and keeps Beamer slides. Originals stay in place.
 v3-tex-empty = No readable .tex files in this folder.
 v3-tex-prepare = Prepare drafts ({ $count })
 v3-tex-review-pairs = Compare each draft with the original. Save each selected draft and its map in a new folder.
@@ -728,3 +742,16 @@ v3-update-dev = Use main builds (gh)
 v3-update-preview = Use releases
 v3-update-gh = Main build unavailable. Check gh login and Actions
 v3-update-main = No newer verified main build
+v3-tex-chat = Edit in chat
+v3-tex-edit-prompt = Edit “{ $path }/main.yu” converted from “{ $original }”. Keep the original and map. Propose a diff.
+v3-edit-line = Line { $line }
+v3-tex-counts = { $literal } literal passages · { $pending } figures or code blocks to check
+v3-tex-inputs = Input files (TeX shown after expansion and normalization, saved as source.tex.snapshot alongside refs.bib if present)
+v3-core-issue = Report a Fuzukue issue · momota1029/fuzukue
+v3-skill-stale = The skill changed. Request a new proposal.
+v3-skill-review = Review the skill changes before applying them.
+v3-skill-proposal = Skill change
+v3-skill-apply = Apply on this device
+v3-skill-write = Apply to checkout
+v3-skill-saved = Updated { $path }. The next request will use it.
+v3-skill-pr-base = Private edits or a changed upstream version were detected. Refresh the link and propose a change against the published version.

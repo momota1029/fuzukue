@@ -20,6 +20,8 @@ assert sys.argv[1:5] == ["api", "--hostname", "github.com", "--method"]
 method, route = sys.argv[5:7]
 starters = root / "starters"
 slug = "momota1029/fuzukue-apps" if starters.exists() else "owner/book"
+if route in ("/repos/momota1029/fuzukue","/repos/momota1029/fuzukue/issues"):
+    slug = "momota1029/fuzukue"
 repo_name = slug.split("/")[1]
 route = route.removeprefix("/repos/" + slug)
 assert sys.argv[7:] == (
@@ -112,7 +114,7 @@ if starters.exists():
             continue
         if mode == "different" and path == "research.yu":
             source = "!" + source[1:]
-        sha = str(i + 1) * 40
+        sha = f"{i+1:040x}"
         data = source.encode()
         listing.append(
             {

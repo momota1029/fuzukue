@@ -133,6 +133,101 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
+    if os.environ.get("V3_SHOT_TEX") == "chat":
+        root = directory / "papers/study"
+        sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
+        (root / "talk.tex").write_text(sample["SLIDES"])
+        (root / "body.tex").write_text(sample["BODY"])
+
+        def latest():
+            turns = api("sync", "snapshot", file=":dialogue")["chat"]
+            return turns[-1] if turns else {}
+
+        for stage in ("tex_read", "tex_ready"):
+            (directory / ("hold-" + stage)).touch()
+        click(452, 828)
+        paste(sample["CHAT_MIGRATION"])
+        key("Control_L", "Return")
+        for stage in ("tex_read", "tex_ready"):
+            wait(lambda: any(p["kind"] == stage for p in latest().get("progress", [])), stage)
+            assert latest()["phase"] == "planning" and not latest()["reply"]
+            time.sleep(.8)
+            shot(stage)
+            (directory / ("hold-" + stage)).unlink()
+        wait(lambda: bool(latest().get("suggestions")), "TeX migration proposal")
+        assert not list(root.glob("yumark-*"))
+        time.sleep(.7)
+        shot("chat-migration")
+        click(595, 275)
+        time.sleep(.7)
+        shot("chat-migration-review")
+        click(983, 116)
+        wait(lambda: len(list(root.glob("yumark-*/main.yu"))) == 1, "chat saved migration")
+        target = next(root.glob("yumark-*/main.yu"))
+        assert target.with_name("main.yu.map.json").is_file()
+        assert "原稿の説明" in target.read_text()
+        time.sleep(.7)
+        shot("chat-migration-saved")
+        click(1026, 107)
+        click(452, 828)
+        paste("main.yu の「原稿の説明」を「重み付き積の説明」にして")
+        key("Control_L", "Return")
+        wait(lambda: any(p.get("kind") == "edit" for p in latest().get("suggestions", [])), "edit offer")
+        time.sleep(.7)
+        shot("chat-edit")
+        click(595, 500)
+        time.sleep(.6)
+        shot("chat-edit-review")
+        assert "原稿の説明" in target.read_text()
+        click(983, 116)
+        wait(lambda: "重み付き積の説明" in target.read_text(), "chat applied edit")
+        assert (root / "body.tex").read_text() == sample["BODY"]
+        assert (root / "talk.tex").read_text() == sample["SLIDES"]
+        time.sleep(.6)
+        shot("chat-edit-saved")
+        print("v3 chat: intermediate updates, Beamer import, review, save and diff")
+        return
+    if os.environ.get("V3_SHOT_TEX") == "edit":
+        root = directory / "papers/study"
+        sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
+        (root / "talk.tex").write_text(sample["SLIDES"])
+        (root / "body.tex").write_text(sample["BODY"])
+        click(647, 63)
+        time.sleep(0.7)
+        click(347, 145)
+        paste("talk.tex")
+        time.sleep(0.5)
+        click(924, 145)
+        click(966, 843)
+        time.sleep(1.5)
+        shot("slides-draft")
+        click(1005, 195)
+        time.sleep(0.75)
+        shot("slides-review")
+        click(256, 114)
+        time.sleep(0.8)
+        click(977, 839)
+        wait(lambda: len(list(root.glob("yumark-*/main.yu"))) == 1, "save slide deck")
+        target = next(root.glob("yumark-*/main.yu"))
+        time.sleep(0.5)
+        shot("slides-saved")
+        click(996, 195)
+        time.sleep(0.5)
+        shot("tex-chat")
+        key("Control_L", "Return")
+        wait(lambda: any(turn.get("suggestions") for turn in api("sync", "snapshot", file=":dialogue")["chat"]),
+             "missing project edit")
+        time.sleep(0.8)
+        shot("edit-proposal")
+        click(595, 262)
+        time.sleep(0.7)
+        shot("edit-review")
+        assert "原稿の説明" in target.read_text()
+        click(983, 116)
+        wait(lambda: "重み付き積の説明" in target.read_text(), "apply diff")
+        assert (root / "body.tex").read_text() == sample["BODY"]
+        print("v3 UI: Beamer, project edit review, original preserved")
+        return
     if os.environ.get("V3_SHOT_TEX") == "batch":
         exercise_tex_batch(directory / "papers/study")
         assert not api("sync", "snapshot", file=":dialogue")["chat"]
@@ -167,7 +262,7 @@ def exercise_project(api, directory):
              "missing TeX proposal")
         time.sleep(0.8)
         shot("tex-proposal")
-        click(595, 207)
+        click(595, 271)
         time.sleep(0.7)
         shot("tex-math-review" if math else "tex-review")
         destination = directory / "papers/study/translation"
@@ -891,6 +986,11 @@ def mock_github(directory):
         (p.name, p.read_text())
         for p in [source / "studio.yu", *(source / "apps").glob("*.yu")]
     ]
+    if os.environ.get("V3_SHOT_SKILLS"):
+        for name in ("manuscript", "writing", "research", "book", "reading"):
+            key = f"v3-{name}"
+            guide = f"---\nname: {key}\ndescription: Test\n---\n\n# 手引き\n\n根拠と観察を区別する。\n"
+            files.append((f"skills/{key}/SKILL.md", guide))
     (mock / "starters").write_text(json.dumps(files))
     (mock / "python3").symlink_to(sys.executable)
     return {"PATH": str(mock)}
@@ -915,6 +1015,9 @@ def exercise_starters(api, directory):
     shot("check")
     assert not path.exists() and not writes()
     click(313, 420)
+    if os.environ.get("V3_SHOT_SKILLS"):
+        time.sleep(1.5)
+        shot("link-result")
     wait(path.exists, "starter apps linked")
     time.sleep(0.7)
     shot("linked")
@@ -931,7 +1034,8 @@ def exercise_starters(api, directory):
     time.sleep(0.7)
     key("Control_L", "l", delay=1)
     click(399, 828)
-    paste("「校正待ち」を「確認待ち」に置換")
+    skills = os.environ.get("V3_SHOT_SKILLS")
+    paste("/skill 執筆 追記 例には等号成立の条件も添える。" if skills else "「校正待ち」を「確認待ち」に置換")
     key("Control_L", "Return")
     wait(lambda: any(t["phase"] == "proposed" for t in current()["chat"]), "proposal")
     time.sleep(1.1)
@@ -939,6 +1043,19 @@ def exercise_starters(api, directory):
     click(641, 242)
     time.sleep(0.85)
     shot("change")
+    if skills:
+        assert current()["chat"][-1]["skill_edit"] == "writing"
+        assert current()["source"] == before
+        if skills == "apply":
+            click(912, 122)
+            path = directory / "local/skills/v3-writing/SKILL.md"
+            wait(path.exists, "local skill")
+            assert "等号成立" in path.read_text()
+            assert current()["source"] == before
+            shot("skill-saved")
+            assert writes() == ["/forks"]
+            print("v3 desktop: local skill approved, manuscript preserved")
+            return
     click(818, 122)
     time.sleep(0.85)
     shot("draft-pr")

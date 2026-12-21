@@ -38,6 +38,7 @@ pub enum Operation {
         project: String,
     },
     Ask {
+        skills: fuzukue_v3::skills::Skills,
         development: Option<Vec<String>>,
         desktop: Option<roots::Chat>,
         open_apps: std::collections::BTreeMap<String, String>,
@@ -94,6 +95,7 @@ impl Operation {
                 project: project.clone(),
             },
             Self::Ask {
+                skills,
                 development,
                 desktop: _,
                 open_apps,
@@ -107,6 +109,7 @@ impl Operation {
                 selected,
                 attachments,
             } => Request::Ask {
+                skills: skills.clone(),
                 development: development.clone(),
                 desktop: None,
                 open_apps: open_apps.clone(),
@@ -196,6 +199,7 @@ enum Response {
     List(
         Option<tabs::Session>,
         bool,
+        bool,
         Option<Vec<String>>,
         Vec<String>,
         std::collections::BTreeMap<String, String>,
@@ -232,6 +236,7 @@ fn exchange(
     }
     if list {
         if let Reply::Files {
+            app_skills,
             thread_settings,
             desktop_projects,
             workspaces,
@@ -251,6 +256,7 @@ fn exchange(
             });
             return Ok(Response::List(
                 session,
+                app_skills,
                 thread_settings,
                 desktop_projects,
                 workspaces,
@@ -303,6 +309,30 @@ impl Desk {
                 self.page = page;
                 self.invalidate();
                 cx.notify();
+            }
+        }
+        if !marked
+            && self.foreground
+            && self.last_app_check.elapsed() >= Duration::from_millis(750)
+            && self.vm.is_some()
+            && !self.busy()
+            && self.review.is_none()
+            && self.app_event.is_none()
+            && self.app_dirty(cx).is_none()
+        {
+            self.last_app_check = Instant::now();
+            if let Some(root) = app_skills::checkout() {
+                let app = &mut self.apps[self.active];
+                match app_skills::local_app(&root, &app.key) {
+                    Ok(Some(source)) if source != app.source => {
+                        app.source = source;
+                        self.resume = true;
+                        self.app_error.clear();
+                        cx.notify();
+                    }
+                    Err(e) => self.status = e.to_string(),
+                    _ => (),
+                }
             }
         }
         if !marked && self.foreground {
@@ -487,6 +517,7 @@ impl Desk {
                         match result {
                             Response::List(
                                 session,
+                                app_skills,
                                 thread_settings,
                                 desktop_projects,
                                 workspaces,
@@ -500,6 +531,7 @@ impl Desk {
                                 this.last_list = Instant::now();
                                 this.demo = demo;
                                 this.journal = journal;
+                                this.tabs.app_skills = app_skills;
                                 this.tabs.thread_settings = thread_settings;
                                 this.tabs.desktop_projects = desktop_projects
                                     .filter(|_| roots::key(&this.config.endpoint).is_some());
@@ -657,6 +689,19 @@ impl Desk {
                                     (Operation::Stop(_), Reply::Accepted) => {
                                         this.status.clear();
                                     }
+                                    (Operation::Proposal(id), Reply::SkillProposal { source }) => {
+                                        let Some(turn) = this.chat.iter().find(|t| t.id == id) else {return;};
+                                        let Some(key) = turn.skill_edit else {return;};
+                                        let Some(base) = turn.skill_bases.get(&key) else {return;};
+                                        let original = app_skills::effective(&this.config.profile,key,this.apps[0].origin.as_ref());
+                                        let diff = original.ok().flatten().filter(|s| stamp(s) == *base).map(|s| submission::Change::new(base,s,source.clone()));
+                                        this.review = Some(Review {
+                                            skill: Some((key,base.clone())),
+                                            manuscript: None,
+                                            id, source: input(w,cx,&source),
+                                            full: diff.is_none(),diff,
+                                        });
+                                    }
                                     (Operation::Proposal(id), Reply::Proposal { source }) => {
                                         let Some(turn) = this.chat.iter().find(|t| t.id == id)
                                         else {
@@ -680,6 +725,7 @@ impl Desk {
                                             )
                                         });
                                         this.review = Some(Review {
+                                            skill: None,
                                             manuscript,
                                             id,
                                             source: input(w, cx, &source),

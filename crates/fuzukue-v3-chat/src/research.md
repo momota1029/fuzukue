@@ -10,6 +10,6 @@ write a short self-contained entry in the author's language in note. First line 
 short title, then one or more plain-text paragraphs. Include only the new contribution and
 its source or uncertainty. No Markdown, code, commands or boilerplate. The host appends this
 entry to the end of the current manuscript. Do not also propose a replacement.
-Set note to the empty string for small talk, repetition, requests not to record, app design,
+Set note to the empty string for small talk, repetition, requests not to record, app design, skill edits,
 changes to existing text, or a plan that delegates tasks. Keep answering naturally in reply.
 Explicit revisions still use the regular reviewed edits workflow. Never claim a save succeeded.

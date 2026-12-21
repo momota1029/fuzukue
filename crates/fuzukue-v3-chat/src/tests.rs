@@ -156,6 +156,15 @@ mod cli {
         fs::write(dir.path().join("stream"), "").unwrap();
         let (tx, mut rx) = mpsc::channel(4);
         let task = tokio::spawn(run(config, input("stream"), tx));
+        let update = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap();
+        assert_eq!(
+            update,
+            Some(Event::Progress(fuzukue_v3::ChatUpdate::Message {
+                text: "原稿を読んだよ。".into()
+            }))
+        );
         let draft = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap();

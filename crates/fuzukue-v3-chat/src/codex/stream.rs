@@ -196,6 +196,18 @@ pub(super) async fn answer(
                     .into();
                 ensure!(draft.len() <= LIMIT, "Codex output exceeds 2 MiB");
                 completed_answer = p["item"]["phase"] != "commentary";
+                // Only a complete, explicitly public commentary item may
+                // accompany the structured answer. Never show tool arguments,
+                // reasoning, incomplete JSON, edits or worker output here.
+                if !development && !completed_answer {
+                    let text = draft.trim();
+                    if !text.is_empty() && text.len() <= 4096 && !text.starts_with(['{', '[']) {
+                        let update = fuzukue_v3::ChatUpdate::Message {
+                            text: text.to_owned(),
+                        };
+                        let _ = tx.send(Event::Progress(update)).await;
+                    }
+                }
                 if development && draft.len() <= 512 * 1024 {
                     let _ = tx.send(Event::Draft(draft.clone())).await;
                 }

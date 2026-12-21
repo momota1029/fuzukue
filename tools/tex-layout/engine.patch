@@ -1,0 +1,3617 @@
+--- a/crates/yu-core/examples/math_pdf/canvas.rs
++++ b/crates/yu-core/examples/math_pdf/canvas.rs
+@@ -120,6 +120,27 @@
+ }
+ 
+ impl Page for Sheets<'_> {
++    fn diagram_path(
++        &mut self,
++        at: Point,
++        path: &yu_core::typeset::pdf::mixed::DiagramPath,
++    ) -> Result<(), Error> {
++        self.print.diagram_path(at, path)?;
++        let [dash, gap] = path.dash.unwrap_or_default();
++        self.items.push(Item::Path(Box::new(Vector(
++            -3,
++            at.x,
++            at.y,
++            1.,
++            path.svg(),
++            f64::from(path.width),
++            f64::from(dash),
++            f64::from(gap),
++            path.fill.map(color),
++            color(path.ink),
++        ))));
++        Ok(())
++    }
+     fn link(&mut self, rect: Rect, page: usize, point: Point) {
+         self.print.link(rect, page, point);
+     }
+--- a/crates/yu-core/examples/math_pdf/editor.rs
++++ b/crates/yu-core/examples/math_pdf/editor.rs
+@@ -30,6 +30,12 @@
+ fn serve() -> Result<(), String> {
+     let mut args = env::args().skip(1);
+     let name = args.next().ok_or("missing entry file")?;
++    let measure = name == "--measure-layout";
++    let name = if measure {
++        args.next().ok_or("missing entry file")?
++    } else {
++        name
++    };
+     if matches!(
+         name.as_str(),
+         "--tex-draft" | "--tex-document" | "--check-map"
+@@ -80,7 +86,18 @@
+     for line in io::stdin().lock().lines() {
+         let line = line.map_err(|e| e.to_string())?;
+         let mut bytes = Vec::new();
+-        let response = connection.reply(&mut session, &line, &mut bytes);
++        let response = if measure {
++            yu_core::typeset::pdf::mixed::measurement::capture(|| {
++                let reply = connection.reply(&mut session, &line, &mut bytes);
++                if reply.get("error").is_some() {
++                    Err(reply.to_string())
++                } else {
++                    Ok(())
++                }
++            })?
++        } else {
++            connection.reply(&mut session, &line, &mut bytes)
++        };
+         // Only an explicit export has a binary payload after the JSON line.
+         writeln!(out, "{response}")
+             .and_then(|_| out.write_all(&bytes))
+--- a/crates/yu-core/examples/math_pdf/flow.rs
++++ b/crates/yu-core/examples/math_pdf/flow.rs
+@@ -35,10 +35,16 @@
+     // Keep all explicit body slots and the numbering of existing mtext
+     // entries. Only a two-face set has the extension slots available.
+     if bodies.len() == 2
+-        && super::texts::english_article(&layout.commands)
++        && (super::texts::english_article(&layout.commands)
++            || super::texts::extended(&layout.commands))
+         && let Some(roman) = super::fonts::roman(None)
+     {
+         bodies.extend(roman);
++        if super::texts::extended(&layout.commands)
++            && let Some(family) = super::fonts::japanese(None)
++        {
++            bodies.extend(family);
++        }
+     }
+     let texts = &layout.texts;
+     let mut sites = origins::Origins::new(entries.is_some(), layout.files.clone());
+--- a/crates/yu-core/examples/math_pdf/fonts.rs
++++ b/crates/yu-core/examples/math_pdf/fonts.rs
+@@ -75,5 +75,32 @@
+     family.try_into().ok()
+ }
+ 
++pub fn japanese(directory: Option<&std::path::Path>) -> Option<Vec<Vec<u8>>> {
++    let mut family = Vec::new();
++    for (name, _) in super::texts::JAPANESE {
++        let path = directory
++            .map(|dir| dir.join(name))
++            .filter(|p| p.is_file())
++            .or_else(|| locate(name).ok())?;
++        family.push(std::fs::read(path).ok()?);
++    }
++    for names in super::texts::OPTIONAL {
++        let extra = names
++            .iter()
++            .map(|(name, _)| {
++                let path = directory
++                    .map(|dir| dir.join(name))
++                    .filter(|p| p.is_file())
++                    .or_else(|| locate(name).ok())?;
++                std::fs::read(path).ok()
++            })
++            .collect::<Option<Vec<_>>>();
++        if let Some(extra) = extra.filter(|data| super::texts::matches_family(data, names)) {
++            family.extend(extra);
++        }
++    }
++    super::texts::japanese_family(&family).then_some(family)
++}
++
+ #[allow(unused_imports)]
+ pub use super::measure::SYMBOLS;
+--- a/crates/yu-core/examples/math_pdf/latex/math.rs
++++ b/crates/yu-core/examples/math_pdf/latex/math.rs
+@@ -50,7 +50,7 @@
+         "mi" | "mn" | "mo" | "mtext" => Some(0),
+         "mfrac" | "mroot" | "msup" | "msub" | "mover" | "munder" => Some(2),
+         "msubsup" | "munderover" => Some(3),
+-        "mrow" | "msqrt" | "mtable" | "mtr" | "mtd" => None,
++        "mrow" | "menclose" | "msqrt" | "mtable" | "mtr" | "mtd" => None,
+         _ => return Err(format!("unsupported MathML element <{tag}>")),
+     };
+     if let Some(count) = arity
+@@ -61,6 +61,7 @@
+     for attr in n.attributes() {
+         match (tag, attr.name(), attr.value()) {
+             ("mpadded", "data-yu", _) => (),
++            ("menclose", "notation", "updiagonalstrike") => (),
+             ("mo", "form", "prefix")
+             | ("mo", "movablelimits" | "stretchy", "true" | "false")
+             | ("mo", "class", "brace" | "wide")
+@@ -118,6 +119,9 @@
+         }
+         "mfrac" => row::fraction(n, "", false),
+         "mtable" => row::matrix(n, "matrix", None),
++        "menclose" if n.attribute("notation") == Some("updiagonalstrike") => {
++            Ok(format!("\\not {}", row::sequence(&children(n))?))
++        }
+         "msqrt" => Ok(format!("\\sqrt{{{}}}", row::sequence(&children(n))?)),
+         "mroot" => {
+             let parts = children(n);
+--- a/crates/yu-core/examples/math_pdf/measure.rs
++++ b/crates/yu-core/examples/math_pdf/measure.rs
+@@ -12,8 +12,18 @@
+     "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵",
+     "𝔸𝔹𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄𝕆ℙ𝕊𝕋𝕌𝕍𝕎𝕏𝕐",
+     "𝖠𝖡𝖢𝖣𝖤𝖥𝖦𝖧𝖨𝖩𝖪𝖫𝖬𝖭𝖮𝖯𝖰𝖱𝖲𝖳𝖴𝖵𝖶𝖷𝖸𝖹",
+-    "–—↦",
+-    "↓△↑⟼⟹⟸⋊⊙⋄⊣",
++    "–—↦≶≷",
++    "♯♭♮⊠⊞⊟⊡≢",
++    "𝙰𝙱𝙲𝙳𝙴𝙵𝙶𝙷𝙸𝙹𝙺𝙻𝙼𝙽𝙾𝙿𝚀𝚁𝚂𝚃𝚄𝚅𝚆𝚇𝚈𝚉",
++    "𝚊𝚋𝚌𝚍𝚎𝚏𝚐𝚑𝚒𝚓𝚔𝚕𝚖𝚗𝚘𝚙𝚚𝚛𝚜𝚝𝚞𝚟𝚠𝚡𝚢𝚣",
++    "𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿",
++    "𝕒𝕓𝕔𝕕𝕖𝕗𝕘𝕙𝕚𝕛𝕜𝕝𝕞𝕟𝕠𝕡𝕢𝕣𝕤𝕥𝕦𝕧𝕨𝕩𝕪𝕫",
++    "𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡",
++    // Also needed inside macros: those glyphs never occur literally
++    // in the unexpanded markup used to build the PDF font tables.
++    "§ıȷΑϰ•ℏ℘ℵ↖↗↘↙↛↞↠↩↪↼↽⇀⇁⇄⇆⇌⇜∄∋∐∠∡∤∦∭∮∴∵≀≍≒≪≫≰≱≲≳",
++    "⊈⊉⊊⊋⊎⊑⊒⊓⊔⊖⊘⊢⊨⊩⊬⊲⊳⊴⊵⋀⋁⋆⋉⋐⋑▪▷◁◊✓⟷⨀⨁⨂⨄⨌⩽⩾𝜜\\",
++    "↓△↑⟼⟹⟸⋊⊙⋄⊣&⌞⌟⌜⌝≍",
+     "𝔄𝔅ℭ𝔇𝔈𝔉𝔊ℌℑ𝔍𝔎𝔏𝔐𝔑𝔒𝔓𝔔ℜ𝔖𝔗𝔘𝔙𝔚𝔛𝔜ℨ",
+     "𝔞𝔟𝔠𝔡𝔢𝔣𝔤𝔥𝔦𝔧𝔨𝔩𝔪𝔫𝔬𝔭𝔮𝔯𝔰𝔱𝔲𝔳𝔴𝔵𝔶𝔷",
+     "𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑𝐒𝐓𝐔𝐕𝐖𝐗𝐘𝐙𝐚𝐛𝐜𝐝𝐞𝐟𝐠𝐡𝐢𝐣𝐤𝐥𝐦𝐧𝐨𝐩𝐪𝐫𝐬𝐭𝐮𝐯𝐰𝐱𝐲𝐳",
+@@ -22,6 +32,8 @@
+     "𝟢𝟣𝟤𝟥𝟦𝟧𝟨𝟩𝟪𝟫",
+     "𝑨𝑩𝑪𝑫𝑬𝑭𝑮𝑯𝑰𝑱𝑲𝑳𝑴𝑵𝑶𝑷𝑸𝑹𝑺𝑻𝑼𝑽𝑾𝑿𝒀𝒁𝒂𝒃𝒄𝒅𝒆𝒇𝒈𝒉𝒊𝒋𝒌𝒍𝒎𝒏𝒐𝒑𝒒𝒓𝒔𝒕𝒖𝒗𝒘𝒙𝒚𝒛",
+     "𝜞𝜟𝜣𝜦𝜩𝜫𝜮𝜰𝜱𝜳𝜴𝜶𝜷𝜸𝜹𝜺𝜻𝜼𝜽𝜾𝜿𝝀𝝁𝝂𝝃𝝄𝝅𝝆𝝇𝝈𝝉𝝊𝝋𝝌𝝍𝝎𝝐𝝑𝝒𝝓𝝔𝝕",
++    "𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆𝑇𝑈𝑉𝑊𝑋𝑌𝑍",
++    "𝛼𝛽𝛾𝛿𝜀𝜁𝜂𝜃𝜄𝜅𝜆𝜇𝜈𝜉𝜊𝜋𝜌𝜍𝜎𝜏𝜐𝜑𝜒𝜓𝜔𝜕𝜖𝜗𝜙𝜚𝜛",
+ );
+ 
+ // All inputs fit an i16 coordinate or u16 advance. Round half away from zero.
+@@ -41,6 +53,8 @@
+ 
+ #[path = "measure/script.rs"]
+ mod script;
++#[path = "measure/tex_metrics.rs"]
++mod tex_metrics;
+ 
+ pub struct Table {
+     pub script: Option<script::ScriptFace>,
+@@ -418,10 +432,20 @@
+                     .filter(|id| id.0 != 0 && id.0 != g.id)
+                     .and_then(|id| read(id, g.symbol));
+                 let slot = match alt {
+-                    Some(alt) if prev == Some(alt.id) => glyphs.len() - 1,
++                    Some(alt)
++                        if prev == Some(alt.id) && tex_metrics::dimensions(g.symbol).is_none() =>
++                    {
++                        glyphs.len() - 1
++                    }
+                     Some(alt) => {
+                         prev = Some(alt.id);
+                         glyphs.push(alt);
++                        glyphs.len() - 1
++                    }
++                    // Even a shared outline can have a different TeX
++                    // advance at 7pt and 5pt (operators and parentheses).
++                    None if tex_metrics::dimensions(g.symbol).is_some() => {
++                        glyphs.push(g);
+                         glyphs.len() - 1
+                     }
+                     None => i,
+@@ -448,7 +472,36 @@
+         // Optional companion script face starts one word before the stack directory.
+         extra.push(-1);
+         let stacks = i32::try_from(fraction.len() + extra.len()).map_err(|_| "large MATH table")?;
++        // Relative directory, indexed by the actual base or ssty slot.
++        // Imported TeX can request TFM advances without changing the
++        // OpenType metrics or the actual outline used for rendering.
++        let tex = i32::try_from(fraction.len() + extra.len() + stack_data.len())
++            .map_err(|_| "large MATH table")?;
++        let mut directory = vec![0; 1 + glyphs.len()];
++        directory[0] = glyphs.len() as i32;
++        for (i, base) in glyphs[..count].iter().enumerate() {
++            let Some(records) = tex_metrics::dimensions(base.symbol) else {
++                continue;
++            };
++            // Store one bank of optical designs per character. Each script
++            // slot first points at its level, then back to the same bank.
++            let bank = tex + directory.len() as i32;
++            directory.extend([0, 1, 2]);
++            for level in 0..3 {
++                let slot = match level {
++                    0 => i,
++                    _ => stack_data[6 + 2 * i + level - 1] as usize,
++                };
++                if directory[1 + slot] == 0 {
++                    directory[1 + slot] = bank + level as i32;
++                }
++            }
++            for record in records {
++                directory.extend(record.map(|v| v.max(0)));
++            }
++        }
+         extra.extend(stack_data);
++        extra.extend(directory);
+         let corners = append_corners(
+             &glyphs,
+             info.and_then(|i| i.kern_infos),
+@@ -457,7 +510,7 @@
+             fraction.len(),
+         )?;
+         // Keep the original corner directory pointer immediately before metrics.
+-        extra.extend([stacks, horizontal, decoration, corners]);
++        extra.extend([tex, stacks, horizontal, decoration, corners]);
+         let metrics = fraction.len() + extra.len();
+         extra[18 - fraction.len()] = i32::try_from(metrics).map_err(|_| "large MATH table")?;
+         extra[19 - fraction.len()] =
+--- a/crates/yu-core/examples/math_pdf/print/selection.rs
++++ b/crates/yu-core/examples/math_pdf/print/selection.rs
+@@ -88,7 +88,7 @@
+                             Mark::Stroke(..) | Mark::Path(_) | Mark::Image(_) => {}
+                         });
+                 }
+-                Draw::Rule(..) | Draw::Link(..) => {}
++                Draw::Rule(..) | Draw::Link(..) | Draw::Path(..) => {}
+             }
+         }
+         layer.runs
+--- a/crates/yu-core/examples/math_pdf/print.rs
++++ b/crates/yu-core/examples/math_pdf/print.rs
+@@ -31,6 +31,7 @@
+ 
+ type Ink = [u8; 3];
+ enum Draw {
++    Path(Point, Box<mixed::DiagramPath>),
+     Text(Point, Range<usize>, usize, Range<usize>, f32, Ink),
+     Rule(f32, f32, f32, f32, Ink),
+     Object(usize, f32, f32, f32, Ink),
+@@ -90,6 +91,7 @@
+             target.page(i, settings, |page| {
+                 for draw in &self.commands[*start..end] {
+                     match *draw {
++                        Draw::Path(at, ref path) => page.diagram_path(at, path)?,
+                         Draw::Text(at, ref glyphs, face, ref text, size, ink) => page.text(
+                             at,
+                             &self.glyphs[glyphs.clone()],
+@@ -111,6 +113,10 @@
+ }
+ 
+ impl Page for Pages {
++    fn diagram_path(&mut self, at: Point, path: &mixed::DiagramPath) -> Result<(), Error> {
++        self.commands.push(Draw::Path(at, Box::new(path.clone())));
++        Ok(())
++    }
+     fn text(
+         &mut self,
+         at: Point,
+--- a/crates/yu-core/examples/math_pdf/proof.rs
++++ b/crates/yu-core/examples/math_pdf/proof.rs
+@@ -321,6 +321,14 @@
+         self.fonts.bodies.extend(extra.map(krilla::Data::from));
+         self.lines = LineCache::default();
+         true
++    }
++
++    pub fn add_japanese(&mut self, family: Vec<Vec<u8>>) {
++        if self.fonts.bodies.len() == 7 && texts::japanese_family(&family) {
++            self.fonts
++                .bodies
++                .extend(family.into_iter().map(krilla::Data::from));
++        }
+     }
+ 
+     /// Isolate the transient editing view from the compiled paper, its
+@@ -679,8 +687,10 @@
+         let tables = self.tables;
+         let entry = self.entry;
+         let lines = &mut *self.lines;
+-        let bodies = if texts::english_article(commands) {
++        let bodies = if texts::extended(commands) {
+             &fonts.bodies[..]
++        } else if texts::english_article(commands) {
++            &fonts.bodies[..fonts.bodies.len().min(7)]
+         } else {
+             &fonts.bodies[..2]
+         };
+--- a/crates/yu-core/examples/math_pdf/scene/references.rs
++++ b/crates/yu-core/examples/math_pdf/scene/references.rs
+@@ -136,9 +136,29 @@
+             }
+             "citation" => self.work(value)?,
+             "ref" => self.lookup(value)?,
+-            "named" | "auto-ref" => self.named(value)?,
++            "named" | "auto-ref" | "number-ref" | "paren-ref" => self.named(value)?,
+             _ => return Err("unknown link".into()),
+         };
++        if matches!(op, "number-ref" | "paren-ref") {
++            let text = target.text;
++            let number = if target.family == "equation" {
++                text.strip_prefix('(')
++                    .and_then(|s| s.strip_suffix(')'))
++                    .unwrap_or(text)
++            } else {
++                let brief = text.split_once('　').map_or(text, |(n, _)| n);
++                let digits = brief.trim_start_matches(|ch: char| !ch.is_ascii_digit());
++                if digits.is_empty() { brief } else { digits }
++            };
++            return Ok((
++                if op == "paren-ref" {
++                    format!("({number})")
++                } else {
++                    number.to_owned()
++                },
++                target,
++            ));
++        }
+         let text = if op == "auto-ref" {
+             target.description
+         } else {
+--- a/crates/yu-core/examples/math_pdf/scene/slides.rs
++++ b/crates/yu-core/examples/math_pdf/scene/slides.rs
+@@ -17,6 +17,9 @@
+ }
+ 
+ impl Slides {
++    pub(super) fn current(&self) -> Option<usize> {
++        self.open.then_some(self.page)
++    }
+     pub fn image(&mut self, count: usize) -> Result<Panel, &'static str> {
+         let panel = self.panel.ok_or("image requires a placed rectangle")?;
+         if self.at != count {
+--- a/crates/yu-core/examples/math_pdf/scene.rs
++++ b/crates/yu-core/examples/math_pdf/scene.rs
+@@ -209,6 +209,10 @@
+         let beamer = commands.lines().next() == Some("beamer-169");
+         let mut spacing = Spacing::default();
+         let mut ink = [0; 3];
++        let mut layout = yu_core::typeset::pdf::mixed::japanese::Layout::default();
++        let mut slide_formats = Vec::new();
++        let mut stock = std::collections::BTreeMap::new();
++        let mut slide_fills = Vec::new();
+         let mut block = Block::default();
+         let mut auto = true;
+         let mut face = 0;
+@@ -287,6 +291,55 @@
+                     gutter: gutter.parse().map_err(|_| fail("invalid gutter"))?,
+                     before: before.parse().map_err(|_| fail("invalid opening space"))?,
+                 });
++            } else if let Some(spec) = line.strip_prefix("layout beamer-v1 ") {
++                let frame = slides
++                    .current()
++                    .filter(|_| beamer)
++                    .ok_or_else(|| fail("expected Beamer slide"))?;
++                if stock.insert(frame, spec).is_some() {
++                    return Err(fail("duplicate Beamer settings"));
++                }
++            } else if let Some(spec) = line.strip_prefix("layout slide-guide ") {
++                let book = scene
++                    .book
++                    .as_mut()
++                    .filter(|_| beamer)
++                    .ok_or_else(|| fail("expected Beamer sheet"))?;
++                if spec.len() > 786432 || book.slide_guide.is_some() {
++                    return Err(fail("invalid Beamer guide"));
++                }
++                book.slide_guide = Some(spec.to_owned());
++            } else if let Some(spec) = line.strip_prefix("layout slide-fill ") {
++                if !beamer {
++                    return Err(fail("expected Beamer sheet"));
++                }
++                let mut fields = spec.split_ascii_whitespace();
++                let mut channel = || {
++                    fields
++                        .next()
++                        .and_then(|s| s.parse::<u8>().ok())
++                        .ok_or_else(|| fail("invalid slide colour"))
++                };
++                let color = [channel()?, channel()?, channel()?];
++                if fields.next().is_some() {
++                    return Err(fail("unexpected slide colour field"));
++                }
++                slide_fills.push((paragraphs.len(), color));
++            } else if let Some(spec) = line.strip_prefix("layout slide-v1 ") {
++                if !beamer {
++                    return Err(fail("expected Beamer sheet"));
++                }
++                slide_formats.push((paragraphs.len(), spec));
++            } else if let Some(tag) = line.strip_prefix("layout line ") {
++                // Markers can precede the first painted item in a paragraph.
++                let (index, byte) = if let Some(p) = paragraphs.last().filter(|_| open) {
++                    (paragraphs.len() - 1, p.byte_len())
++                } else {
++                    (paragraphs.len(), 0)
++                };
++                layout.line_mark(index, byte, tag).map_err(fail)?;
++            } else if let Some(spec) = line.strip_prefix("layout ") {
++                layout.record(paragraphs.len(), spec).map_err(fail)?;
+             } else if let Some(spec) = line.strip_prefix("paper ") {
+                 if scene.book.is_some() {
+                     return Err(fail("multiple paper settings"));
+@@ -499,6 +552,7 @@
+                     p.block.align = Alignment::Center;
+                 }
+                 p.set_initial_ink(ink);
++                layout.picture(paragraphs.len());
+                 paragraphs.push(p);
+                 open = false;
+             } else if line == "keep" || line == "whole" {
+@@ -569,17 +623,26 @@
+                 p.set_ink(ink);
+                 let slot = PageSlot {
+                     target: target.paragraph,
+-                    sample: sample.to_owned(),
++                    sample: if layout.active() && line.starts_with("page ") {
++                        "8".into()
++                    } else {
++                        sample.to_owned()
++                    },
+                     trailing: !line.starts_with("page "),
+                     description: format!("{location}, label {name:?}"),
+                 };
+-                if line.starts_with("auto-page-end ") {
++                if line.starts_with("auto-page-end ")
++                    || layout.active() && line.starts_with("page ")
++                {
+                     p.auto_page_reference(slot, face, size);
+                 } else {
+                     p.page_reference(slot, face, size);
+                 }
+             } else if let Some((op, value)) = line.split_once(' ')
+-                && matches!(op, "ref" | "citation" | "prefix-ref" | "auto-ref")
++                && matches!(
++                    op,
++                    "ref" | "citation" | "prefix-ref" | "auto-ref" | "number-ref" | "paren-ref"
++                )
+             {
+                 let (text, target) = labels.link(op, value).map_err(|e| fail(&e))?;
+                 let p = paragraphs
+@@ -590,12 +653,24 @@
+                 if let Some(class) = &article {
+                     class.text(p, &text, face, size, Some(target.paragraph));
+                 } else {
+-                    p.reference(&text, face, size, target.paragraph);
++                    let mut ref_face = face;
++                    if let Some(color) = layout.link_ink() {
++                        p.set_ink(color);
++                        if op == "paren-ref" && layout.sans_label() {
++                            ref_face = 9;
++                        }
++                    }
++                    p.reference(&text, ref_face, size, target.paragraph);
+                 }
+             } else if let Some(text) = line
+                 .strip_prefix("text ")
+                 .or_else(|| line.strip_prefix("heading "))
+             {
++                let text = if line.starts_with("heading ") {
++                    layout.heading(paragraphs.len().saturating_sub(1), text)
++                } else {
++                    text
++                };
+                 let p = paragraphs
+                     .last_mut()
+                     .filter(|_| open)
+@@ -614,7 +689,10 @@
+                     .filter(|_| open)
+                     .ok_or_else(|| fail("break outside paragraph"))?
+                     .styled_text("\n", face, size);
+-            } else if let Some(spec) = line.strip_prefix("display wrap ") {
++            } else if let Some(spec) = line
++                .strip_prefix("display wrap ")
++                .or_else(|| line.strip_prefix("inline wrap "))
++            {
+                 let mut words = spec.split_whitespace();
+                 let gap = words
+                     .next()
+@@ -666,16 +744,36 @@
+                     return Err(fail("inconsistent display marks"));
+                 }
+                 observe(whole);
+-                let mut p = Paragraph::breakable_display(whole, first, rest, gap, size)
+-                    .map_err(|_| fail("invalid breakable display"))?;
+-                p.block = block;
+-                if auto {
+-                    p.block.align = Alignment::Center;
+-                }
+-                p.set_initial_ink(ink);
+-                p.end_label = tag.take();
+-                paragraphs.push(p);
+-                open = false;
++                if line.starts_with("inline ") {
++                    let slide_run = slide_formats
++                        .last()
++                        .is_some_and(|(i, _)| *i + 1 == paragraphs.len())
++                        || slides.current().is_some_and(|n| stock.contains_key(&n));
++                    let p = paragraphs
++                        .last_mut()
++                        .filter(|_| {
++                            open && (layout.active()
++                                || beamer && (!stock.is_empty() || !slide_formats.is_empty()))
++                        })
++                        .ok_or_else(|| fail("inline break outside Japanese paragraph"))?;
++                    p.set_ink(ink);
++                    if beamer && !slide_run {
++                        p.styled_object(whole, size);
++                    } else {
++                        p.breakable_inline(whole, first, rest, size);
++                    }
++                } else {
++                    let mut p = Paragraph::breakable_display(whole, first, rest, gap, size)
++                        .map_err(|_| fail("invalid breakable display"))?;
++                    p.block = block;
++                    if auto {
++                        p.block.align = Alignment::Center;
++                    }
++                    p.set_initial_ink(ink);
++                    p.end_label = tag.take();
++                    paragraphs.push(p);
++                    open = false;
++                }
+             } else if let Some(spec) = line.strip_prefix("display multline ") {
+                 let mut words = spec.split_whitespace();
+                 let gap = words
+@@ -750,7 +848,7 @@
+             } else {
+                 scene.push(line, tables, limit, Some(texts)).map_err(fail)?;
+             }
+-            if beamer
++            if (beamer || layout.active())
+                 && line.starts_with("display ")
+                 && let Some(p) = paragraphs.last_mut()
+             {
+@@ -797,6 +895,49 @@
+             if let Some(last) = paragraphs.last_mut() {
+                 last.keep_next = false;
+             }
++        }
++        let roman = bodies.len() >= 7 && super::texts::has_roman(&bodies[..7]);
++        let fonts = if roman {
++            super::texts::extended_fonts(&bodies[7..]).unwrap_or_default()
++        } else {
++            Default::default()
++        };
++        let (extra, ipa) = (fonts.extra, fonts.ipa);
++        for (index, color) in slide_fills {
++            if let Some(p) = paragraphs.get_mut(index) {
++                p.slide_fill = Some(color);
++            }
++        }
++        if !stock.is_empty() {
++            for frame in paragraphs.chunk_by_mut(|a, b| {
++                a.slide.as_ref().map(|s| s.page) == b.slide.as_ref().map(|s| s.page)
++            }) {
++                if let Some(spec) = frame[0].slide.as_ref().and_then(|s| stock.get(&s.page)) {
++                    Paragraph::beamer_frame(frame, spec, fonts)?;
++                }
++            }
++        }
++        for (index, spec) in slide_formats {
++            let previous = index
++                .checked_sub(1)
++                .and_then(|i| paragraphs[i].slide.as_ref()?.panel);
++            if let Some(p) = paragraphs.get_mut(index) {
++                let first = previous != p.slide.as_ref().and_then(|s| s.panel);
++                p.slide_format(spec, fonts, first)?;
++            }
++        }
++        layout.apply(
++            scene.book.as_mut(),
++            &mut paragraphs,
++            roman,
++            extra,
++            ipa,
++            |name| labels.named(name).ok().map(|l| l.paragraph),
++        )?;
++        if let Some(book) = &scene.book
++            && book.composition.is_some()
++        {
++            scene.columns = book.columns;
+         }
+         paragraphs.extend(notes);
+         Ok((scene, paragraphs, labels))
+--- a/crates/yu-core/examples/math_pdf/texts.rs
++++ b/crates/yu-core/examples/math_pdf/texts.rs
+@@ -67,28 +67,105 @@
+     ("lmroman7-regular.otf", "LMRoman7-Regular"),
+ ];
+ 
++pub(super) const JAPANESE: [(&str, &str); 10] = [
++    ("lmsans10-bold.otf", "LMSans10-Bold"),
++    ("lmsans12-regular.otf", "LMSans12-Regular"),
++    ("lmsans9-regular.otf", "LMSans9-Regular"),
++    ("lmsans10-regular.otf", "LMSans10-Regular"),
++    ("lmsans17-regular.otf", "LMSans17-Regular"),
++    ("lmroman12-regular.otf", "LMRoman12-Regular"),
++    ("lmroman9-regular.otf", "LMRoman9-Regular"),
++    ("lmsans8-regular.otf", "LMSans8-Regular"),
++    ("lmroman12-bold.otf", "LMRoman12-Bold"),
++    ("lmroman17-regular.otf", "LMRoman17-Regular"),
++];
++
++pub(super) const IPA: [(&str, &str); 2] =
++    [("ipaexm.ttf", "IPAexMincho"), ("ipaexg.ttf", "IPAexGothic")];
++
++pub(super) const SLIDES: [(&str, &str); 5] = [
++    ("HaranoAjiGothic-Bold.otf", "HaranoAjiGothic-Bold"),
++    ("texgyreheros-regular.otf", "TeXGyreHeros-Regular"),
++    ("texgyreheros-bold.otf", "TeXGyreHeros-Bold"),
++    ("texgyreheros-italic.otf", "TeXGyreHeros-Italic"),
++    ("texgyreheros-bolditalic.otf", "TeXGyreHeros-BoldItalic"),
++];
++
++pub(super) const LIBERATION: [(&str, &str); 4] = [
++    ("LiberationSans-Regular.ttf", "LiberationSans"),
++    ("LiberationSans-Bold.ttf", "LiberationSans-Bold"),
++    ("LiberationSans-Italic.ttf", "LiberationSans-Italic"),
++    ("LiberationSans-BoldItalic.ttf", "LiberationSans-BoldItalic"),
++];
++pub(super) const SYMBOLS: [(&str, &str); 1] =
++    [("FuzukueSymbols-Regular.otf", "FuzukueSymbols-Regular")];
++pub(super) const OPTIONAL: [&[(&str, &str)]; 4] = [&IPA, &SLIDES, &LIBERATION, &SYMBOLS];
++use yu_core::typeset::pdf::mixed::SlideFonts;
++
++pub(super) fn extended_fonts(faces: &[impl AsRef<[u8]>]) -> Option<SlideFonts> {
++    if faces.len() < JAPANESE.len() || !matches_family(&faces[..JAPANESE.len()], &JAPANESE) {
++        return None;
++    }
++    let mut index = JAPANESE.len();
++    let [ipa, heros, liberation, symbols] = OPTIONAL.map(|family| {
++        let fonts = faces.get(index..index + family.len())?;
++        if !matches_family(fonts, family) {
++            return None;
++        }
++        let slot = 7 + index;
++        index += family.len();
++        Some(slot)
++    });
++    (index == faces.len()).then_some(SlideFonts {
++        extra: true,
++        ipa: ipa.is_some(),
++        heros,
++        liberation,
++        symbols,
++    })
++}
++
++pub(super) fn japanese_family(faces: &[impl AsRef<[u8]>]) -> bool {
++    extended_fonts(faces).is_some()
++}
++
++pub(super) fn extended(commands: &str) -> bool {
++    commands.lines().any(|s| {
++        s.starts_with("layout js-v1 ")
++            || s.starts_with("layout slide-v1 ")
++            || s.starts_with("layout beamer-v1 ")
++    })
++}
++
+ pub(super) fn has_roman(bodies: &[impl AsRef<[u8]>]) -> bool {
+     bodies.len() == 2 + ROMAN.len() && roman_faces(&bodies[2..])
+ }
+ 
+ pub(super) fn roman_faces(faces: &[impl AsRef<[u8]>]) -> bool {
+-    faces.len() == ROMAN.len()
+-        && faces.iter().zip(ROMAN).all(|(data, (_, expected))| {
+-            let Ok(face) = Face::parse(data.as_ref(), 0) else {
+-                return false;
+-            };
+-            face.names().into_iter().any(|name| {
+-                name.name_id == name_id::POST_SCRIPT_NAME
+-                    && if name.is_unicode() {
+-                        name.name
+-                            .iter()
+-                            .copied()
+-                            .eq(expected.bytes().flat_map(|b| [0, b]))
+-                    } else {
+-                        name.name == expected.as_bytes()
+-                    }
++    matches_family(faces, &ROMAN)
++}
++
++pub(super) fn matches_family(faces: &[impl AsRef<[u8]>], names: &[(&str, &str)]) -> bool {
++    faces.len() == names.len()
++        && faces
++            .iter()
++            .zip(names.iter().copied())
++            .all(|(data, (_, expected))| {
++                let Ok(face) = Face::parse(data.as_ref(), 0) else {
++                    return false;
++                };
++                face.names().into_iter().any(|name| {
++                    name.name_id == name_id::POST_SCRIPT_NAME
++                        && if name.is_unicode() {
++                            name.name
++                                .iter()
++                                .copied()
++                                .eq(expected.bytes().flat_map(|b| [0, b]))
++                        } else {
++                            name.name == expected.as_bytes()
++                        }
++                })
+             })
+-        })
+ }
+ 
+ #[cfg(test)]
+--- a/crates/yu-core/src/effect/nominal/syntax/yumark/math.rs
++++ b/crates/yu-core/src/effect/nominal/syntax/yumark/math.rs
+@@ -452,6 +452,11 @@
+                         self.row(g, b)?;
+                         self.push("</mfrac>");
+                     }
++                    "cancel" => {
++                        self.push("<menclose notation='updiagonalstrike'>");
++                        self.row(g, &inner)?;
++                        self.push("</menclose>");
++                    }
+                     "sqrt" => {
+                         self.push("<msqrt>");
+                         self.row(g, &inner)?;
+@@ -484,6 +489,42 @@
+                     "cases" | "stack" => self.left_aligned(g, &inner, op == "cases")?,
+                     "matrix" => self.table(g, &inner, ";", ",", None)?,
+                     "lr" => self.row(g, &inner)?,
++                    "big" | "Big" | "bigg" | "Bigg" => {
++                        let [T(t)] = inner.as_slice() else {
++                            return Err(error(g, Cause::Arity));
++                        };
++                        let mark = match t.text() {
++                            "brace.l" => "{",
++                            "brace.r" => "}",
++                            "bracket.l" => "[",
++                            "bracket.r" => "]",
++                            "paren.l" => "(",
++                            "paren.r" => ")",
++                            "angle.l" | "⟨" => "⟨",
++                            "angle.r" | "⟩" => "⟩",
++                            "floor.l" | "⌊" => "⌊",
++                            "floor.r" | "⌋" => "⌋",
++                            "ceil.l" | "⌈" => "⌈",
++                            "ceil.r" | "⌉" => "⌉",
++                            "bar" | "|" => "|",
++                            "norm" | "‖" => "‖",
++                            "slash" => "/",
++                            _ => return Err(unsupported(g)),
++                        };
++                        let size = match op {
++                            "big" => "1.2em",
++                            "Big" => "1.8em",
++                            "bigg" => "2.4em",
++                            _ => "3em",
++                        };
++                        self.push("<mo minsize='");
++                        self.push(size);
++                        self.push("' maxsize='");
++                        self.push(size);
++                        self.push("'>");
++                        self.push(mark);
++                        self.push("</mo>");
++                    }
+                     "" if strip && arguments(g) => self.row(g, &inner)?,
+                     _ => {
+                         let (l, r) = match op {
+@@ -537,6 +578,12 @@
+             "paren.r" => ("mo", ")"),
+             "brace.l" => ("mo", "{"),
+             "brace.r" => ("mo", "}"),
++            "angle.l" => ("mo", "⟨"),
++            "angle.r" => ("mo", "⟩"),
++            "floor.l" => ("mo", "⌊"),
++            "floor.r" => ("mo", "⌋"),
++            "ceil.l" => ("mo", "⌈"),
++            "ceil.r" => ("mo", "⌉"),
+             "alpha" => ("mi", "α"),
+             "beta" => ("mi", "β"),
+             "gamma" => ("mi", "γ"),
+@@ -594,9 +641,10 @@
+         N(e) if e.kind() == K::YmInlineRef => Ok(Primary::Embed(e)),
+         T(t) => match t.text() {
+             "underbrace" | "overbrace" | "xrightarrow" | "xleftarrow" | "op" | "limits"
+-            | "sqrt" | "frac" | "abs" | "lr" | "mat" | "bmat" | "Bmat" | "vmat" | "Vmat"
+-            | "matrix" | "cases" | "stack" | "scr" | "frak" | "bold" | "widehat" | "widetilde"
+-            | "bar" | "hat" | "tilde" | "arrow" | "overline" | "underline" => {
++            | "sqrt" | "cancel" | "frac" | "abs" | "lr" | "big" | "Big" | "bigg" | "Bigg"
++            | "mat" | "bmat" | "Bmat" | "vmat" | "Vmat" | "matrix" | "cases" | "stack" | "scr"
++            | "frak" | "bold" | "widehat" | "widetilde" | "bar" | "hat" | "tilde" | "arrow"
++            | "overline" | "underline" => {
+                 let Some((N(g), rest)) = tail.split_first() else {
+                     return Err(unsupported(n));
+                 };
+--- a/crates/yu-core/src/recursive/branch/vm/lists/walk.rs
++++ b/crates/yu-core/src/recursive/branch/vm/lists/walk.rs
+@@ -159,7 +159,8 @@
+ 
+     fn at(&mut self, xs: &List, i: usize) -> Option<Value> {
+         let root = xs.0.as_ref()?;
+-        let resume = self.next == i && self.root.as_ptr() == Rc::as_ptr(root);
++        let resume =
++            self.next == i && !self.pending.is_empty() && self.root.as_ptr() == Rc::as_ptr(root);
+         let (mut node, mut offset) = if resume {
+             (self.pending.pop()?.upgrade()?, self.offset)
+         } else {
+@@ -207,7 +208,22 @@
+                     self.advance(i, &node, offset, items.len());
+                     return Some(v);
+                 }
+-                Node::Link { left, right, .. } => {
++                Node::Link {
++                    left, right, skip, ..
++                } => {
++                    // On non-local jumps the pending chain can cost more
++                    // than the read. Keep a short suffix for ordinary walks.
++                    // When the skipped subtree ends, resume from the root.
++                    if let Some(s) = skip
++                        && s.child.height() >= 32
++                        && offset >= s.base
++                        && offset - s.base < s.child.len()
++                    {
++                        self.pending.clear();
++                        offset -= s.base;
++                        node = s.child.0.as_ref()?.clone();
++                        continue;
++                    }
+                     let n = left.len();
+                     let r = right.0.as_ref()?;
+                     if offset < n {
+--- a/crates/yu-core/src/recursive/branch/vm/lists.rs
++++ b/crates/yu-core/src/recursive/branch/vm/lists.rs
+@@ -576,6 +576,14 @@
+     }
+ }
+ 
++// Document fields can be long chains of single appends. A shortcut
++// points into the deeper child, with an offset in the current list.
++// It is an optional index only; no element or backing array is copied.
++struct Shortcut {
++    base: usize,
++    child: List,
++}
++
+ enum Node {
+     // A singleton (in particular [x] + xs) needs only the node allocation.
+     One(Value),
+@@ -585,6 +593,8 @@
+     Lines(lines::Lines),
+     Link {
+         len: usize,
++        height: u32,
++        skip: Option<Box<Shortcut>>,
+         left: List,
+         right: List,
+         flat: OnceCell<Box<[Value]>>,
+@@ -620,6 +630,52 @@
+         }
+     }
+ 
++    fn height(&self) -> u32 {
++        match self.0.as_deref() {
++            Some(Node::Link { height, .. }) => *height,
++            _ => 0,
++        }
++    }
++
++    // At heights divisible by 2^k, skip up to 2^k links. Every
++    // intermediate path remains available to sparse indexing and trim.
++    // Reuse earlier skips to construct a longer one. The minimum step
++    // keeps short lists and large packed columns free of extra nodes.
++    fn shortcut(&self, other: &Self, height: u32) -> Option<Box<Shortcut>> {
++        if height < 64 || height % 8 != 0 {
++            return None;
++        }
++        let goal = height - (1 << height.trailing_zeros().min(16));
++        let (mut base, mut child) = if self.height() >= other.height() {
++            (0, self)
++        } else {
++            (self.len(), other)
++        };
++        while child.height() > goal {
++            let Some(Node::Link {
++                left, right, skip, ..
++            }) = child.0.as_deref()
++            else {
++                return None;
++            };
++            if let Some(s) = skip
++                && s.child.height() >= goal
++            {
++                base += s.base;
++                child = &s.child;
++            } else if left.height() >= right.height() {
++                child = left;
++            } else {
++                base += left.len();
++                child = right;
++            }
++        }
++        Some(Box::new(Shortcut {
++            base,
++            child: child.clone(),
++        }))
++    }
++
+     fn append(&self, other: &Self) -> Option<Self> {
+         if self.0.is_none() {
+             return Some(other.clone());
+@@ -628,8 +684,11 @@
+             return Some(self.clone());
+         }
+         let len = self.len().checked_add(other.len())?;
++        let height = self.height().max(other.height()).saturating_add(1);
+         Some(Self(Some(Rc::new(Node::Link {
+             len,
++            height,
++            skip: self.shortcut(other, height),
+             left: self.clone(),
+             right: other.clone(),
+             flat: OnceCell::new(),
+@@ -796,11 +855,23 @@
+     fn seek(&self, mut i: usize) -> Option<(&Rc<Node>, usize)> {
+         let mut node = self.0.as_ref()?;
+         while let Node::Link {
+-            left, right, flat, ..
++            left,
++            right,
++            flat,
++            skip,
++            ..
+         } = node.as_ref()
+         {
+             if flat.get().is_some() {
+                 break;
++            }
++            if let Some(s) = skip
++                && i >= s.base
++                && i - s.base < s.child.len()
++            {
++                i -= s.base;
++                node = s.child.0.as_ref()?;
++                continue;
+             }
+             let n = left.len();
+             node = if i < n {
+@@ -977,6 +1048,29 @@
+     }
+ 
+     #[test]
++    fn sparse_reads_of_mixed_appends_match_the_flat_sequence() {
++        let mut xs = List::default();
++        let mut plain = std::collections::VecDeque::new();
++        for i in 0..5081 {
++            let value = Value::Num(i.into());
++            let item = List::one(value.clone());
++            if i % 7 < 3 {
++                xs = item.append(&xs).unwrap();
++                plain.push_front(value);
++            } else {
++                xs = xs.append(&item).unwrap();
++                plain.push_back(value);
++            }
++        }
++        for (i, v) in plain.iter().enumerate() {
++            let (node, offset) = xs.seek(i).unwrap();
++            assert_eq!(node.item(offset), Some(v));
++        }
++        let part = xs.trim(71, 263).unwrap();
++        assert_eq!(part.slice(), &plain.make_contiguous()[71..5081 - 263]);
++    }
++
++    #[test]
+     fn skewed_shared_chunks_materialize_once_and_release_iteratively() {
+         let mut xs = List::default();
+         let item = List::leaf(vec![Value::Bit(true)]);
+--- a/crates/yu-core/src/typeset/alphabet.rs
++++ b/crates/yu-core/src/typeset/alphabet.rs
+@@ -17,6 +17,11 @@
+ 
+ pub fn unstyled(c: char) -> Option<(&'static str, char)> {
+     let (name, first, base) = match c {
++        '𝙰'..='𝚉' => ("mathtt", '𝙰', 'A'),
++        '𝚊'..='𝚣' => ("mathtt", '𝚊', 'a'),
++        '𝟶'..='𝟿' => ("mathtt", '𝟶', '0'),
++        '𝕒'..='𝕫' => ("mathbb", '𝕒', 'a'),
++        '𝟘'..='𝟡' => ("mathbb", '𝟘', '0'),
+         '𝔞'..='𝔷' => ("mathfrak", '𝔞', 'a'),
+         '𝐀'..='𝐙' => ("mathbf", '𝐀', 'A'),
+         '𝐚'..='𝐳' => ("mathbf", '𝐚', 'a'),
+--- a/crates/yu-core/src/typeset/pdf/mixed/book.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed/book.rs
+@@ -31,6 +31,8 @@
+ }
+ 
+ pub struct Book {
++    pub composition: Option<super::japanese::PageStyle>,
++    pub slide_guide: Option<String>,
+     pub style: PageStyle,
+     pub frame: Option<TextFrame>,
+     pub columns: Option<Columns>,
+@@ -81,6 +83,8 @@
+                 .map_or(Head::Off, Head::Fixed)
+         };
+         Self {
++            composition: None,
++            slide_guide: None,
+             style: PageStyle::Standard,
+             frame: None,
+             columns: None,
+@@ -110,6 +114,9 @@
+     }
+ 
+     pub(crate) fn width(&self) -> f64 {
++        if let Some(js) = &self.composition {
++            return f64::from(js.width);
++        }
+         self.frame.map_or_else(
+             || {
+                 f64::from(self.settings.width)
+@@ -121,6 +128,9 @@
+     }
+ 
+     pub(crate) fn height(&self) -> f32 {
++        if let Some(js) = &self.composition {
++            return js.height;
++        }
+         self.frame.map_or_else(
+             || self.settings.height - (self.settings.margin_y + self.bottom),
+             |f| f.height as f32,
+@@ -128,7 +138,9 @@
+     }
+ 
+     pub(super) fn validate(&self) -> Result<(), Error> {
+-        if let Some(f) = self.frame {
++        if let Some(js) = &self.composition {
++            js.validate(self)?;
++        } else if let Some(f) = self.frame {
+             let s = &self.settings;
+             // Margins travel through the PDF backend as single precision points.
+             let fits = |paper: f32, near: f32, body: u32, far: f32| {
+@@ -161,6 +173,8 @@
+     pub(crate) fn left(&self, index: usize) -> f32 {
+         if self.number(index) % 2 == 1 {
+             self.settings.margin_x
++        } else if let Some(js) = &self.composition {
++            js.even
+         } else {
+             self.outside
+         }
+--- a/crates/yu-core/src/typeset/pdf/mixed/columns/spanning/tests.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed/columns/spanning/tests.rs
+@@ -24,6 +24,7 @@
+             area: None,
+             locked: false,
+             extra: 0,
++            table: None,
+         })
+         .collect()
+ }
+--- a/crates/yu-core/src/typeset/pdf/mixed/cuts.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed/cuts.rs
+@@ -65,7 +65,9 @@
+         rows[r].extra = rows[r].extra.checked_add(extent).ok_or(Error::Overflow)?;
+         attached[r].push((i, shift));
+     }
+-    let regions = if let Some(c) = columns {
++    let regions = if let Some(style) = &book.composition {
++        style.paginate(&mut rows[..n], paragraphs, shaped, height)?
++    } else if let Some(c) = columns {
+         let front = ranges.get(c.start).map_or(n, |r| r.start);
+         let space = u64::from(c.before) * 1000;
+         if paragraphs[c.start..body].iter().any(|p| p.full_width) {
+@@ -101,6 +103,11 @@
+     for region in regions {
+         let b = region.end;
+         if region.new_page {
++            if let Some(js) = &book.composition
++                && js.blank_before(counts.len(), &paragraphs[rows[a].paragraph])
++            {
++                counts.push(0);
++            }
+             counts.push(0);
+         }
+         let count = counts.last_mut().ok_or(Error::Geometry)?;
+@@ -111,6 +118,14 @@
+         let y = region.top + rows[a].up;
+         for row in &mut rows[a..b] {
+             row.baseline = y + (row.baseline - base);
++            if let Some(t) = row.table.as_mut()
++                && let Some(at) = &t.parallel
++            {
++                row.baseline = row.baseline.saturating_add_signed(at.dy);
++                row.up = at.up.min(row.baseline);
++                row.down = at.down;
++                t.offset = at.relative;
++            }
+             row.right = region.right;
+         }
+         if !attached.is_empty() {
+--- a/crates/yu-core/src/typeset/pdf/mixed/equations.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed/equations.rs
+@@ -12,7 +12,7 @@
+ }
+ 
+ impl MathBreak {
+-    fn space(self) -> u32 {
++    pub(super) fn space(self) -> u32 {
+         match self {
+             Self::Wide(g) | Self::Relation(g) | Self::Binary(g) => g,
+         }
+@@ -62,6 +62,20 @@
+ impl Equation {
+     pub fn len(&self) -> usize {
+         self.parts.len()
++    }
++
++    // Shrinking the whole formula before line breaking defeats its legal
++    // cuts. Only apply the limit imposed by one indivisible part.
++    pub(super) fn max_em(&self, room: f32, last: f32) -> f32 {
++        self.parts
++            .iter()
++            .enumerate()
++            .filter(|(_, (_, b))| b.width > 0)
++            .map(|(i, (_, b))| {
++                let available = if i + 1 == self.len() { last } else { room };
++                (available - 0.02) * 1000. / b.width as f32
++            })
++            .fold(f32::INFINITY, f32::min)
+     }
+ 
+     // The final row alone shares its measure with the label. Fit in the
+--- a/crates/yu-core/src/typeset/pdf/mixed/output.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed/output.rs
+@@ -16,7 +16,39 @@
+     fn finish(self) -> Result<Self::Output, Error>;
+ }
+ 
++/// A path relative to an editable graph origin in physical PDF points.
++/// The positions are computed only after the node labels have been shaped.
++#[derive(Clone, Debug, PartialEq)]
++pub struct DiagramPath {
++    pub points: Vec<[f32; 2]>,
++    pub closed: bool,
++    pub width: f32,
++    pub ink: [u8; 3],
++    pub fill: Option<[u8; 3]>,
++    pub dash: Option<[f32; 2]>,
++}
++impl DiagramPath {
++    pub fn svg(&self) -> String {
++        use std::fmt::Write;
++        let mut text = String::new();
++        for (i, [x, y]) in self.points.iter().enumerate() {
++            let op = if i == 0 { 'M' } else { 'L' };
++            let _ = write!(text, "{op}{x:.4} {y:.4}");
++        }
++        if self.closed {
++            text.push('Z');
++        }
++        text
++    }
++}
++
+ pub trait Page {
++    fn diagram_path(&mut self, _at: Point, _path: &DiagramPath) -> Result<(), Error> {
++        Err(Error::Furniture(
++            "this output does not support diagram paths".into(),
++        ))
++    }
++
+     /// Empty source with a nonempty glyph run is an outline-only
+     /// discretionary mark. It has no selectable text.
+     fn text(
+@@ -88,6 +120,43 @@
+ }
+ 
+ impl Page for PdfPage<'_, '_> {
++    fn diagram_path(&mut self, at: Point, path: &DiagramPath) -> Result<(), Error> {
++        use krilla::{
++            color::rgb,
++            geom::PathBuilder,
++            paint::{LineJoin, Stroke, StrokeDash},
++        };
++        let mut builder = PathBuilder::new();
++        for (i, &[x, y]) in path.points.iter().enumerate() {
++            if i == 0 {
++                builder.move_to(at.x + x, at.y + y);
++            } else {
++                builder.line_to(at.x + x, at.y + y);
++            }
++        }
++        if path.closed {
++            builder.close();
++        }
++        let shape = builder.finish().ok_or(Error::Geometry)?;
++        let color = |[r, g, b]: [u8; 3]| rgb::Color::new(r, g, b).into();
++        self.surface.set_fill(path.fill.map(|ink| Fill {
++            paint: color(ink),
++            ..Fill::default()
++        }));
++        self.surface.set_stroke((path.width > 0.).then(|| Stroke {
++            width: path.width,
++            paint: color(path.ink),
++            line_join: LineJoin::Round,
++            dash: path.dash.map(|d| StrokeDash {
++                array: d.to_vec(),
++                offset: 0.,
++            }),
++            ..Stroke::default()
++        }));
++        self.surface.draw_path(&shape);
++        self.surface.set_stroke(None);
++        Ok(())
++    }
+     fn text(
+         &mut self,
+         at: Point,
+--- a/crates/yu-core/src/typeset/pdf/mixed/runs.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed/runs.rs
+@@ -159,7 +159,17 @@
+             (reserved[i].up as f64, reserved[i].down as f64)
+         } else if let (Some(ascent), Content::Text) = (geo.frame.map(|f| f.ascent), run.content) {
+             shapers.get(run.face).ok_or(Error::Font)?;
+-            cell(size, ascent)
++            // JFM cells apply to Japanese text. For a Latin run TeX
++            // measures the glyph, not a full-width ideographic cell.
++            if p.composition.enabled
++                && (p.composition.ink_metrics
++                    || run.face >= 2
++                    || p.composition.separator(run.start))
++            {
++                (0., 0.)
++            } else {
++                cell(size, ascent)
++            }
+         } else {
+             let face = &shapers.get(run.face).ok_or(Error::Font)?.face;
+             if initial && let Content::Page(i) = run.content {
+@@ -205,7 +215,19 @@
+         label: p
+             .end_label
+             .as_ref()
+-            .map(|text| shapers[0].label(text))
++            .map(|text| {
++                if let Some((face, size, _)) = p.composition.tag {
++                    let font = shapers.get(face).ok_or(Error::Font)?;
++                    let (items, advance) = font.label(text)?;
++                    let width = (advance as f64 * f64::from(size)
++                        / f64::from(font.face.units_per_em())
++                        / f64::from(geo.scale))
++                    .round() as u64;
++                    Ok((items, width))
++                } else {
++                    shapers[0].label(text)
++                }
++            })
+             .transpose()?,
+         glyphs: Glyphs {
+             trim_open: geo.frame.is_some_and(|f| f.trim_open),
+@@ -229,20 +251,34 @@
+         )
+     });
+     let full = area.as_ref().map_or(geo.width.get(), |a| a.units(geo));
+-    let side = (f64::from(p.side_inset) / f64::from(geo.scale)).round() as u32;
++    let full = p
++        .composition
++        .column_width()
++        .map_or(full, |w| ((w / geo.scale).round() as u32).min(full));
++    let side = (f64::from(p.composition.side.unwrap_or(p.side_inset as f32)) / f64::from(geo.scale))
++        .round() as u32;
++    let right = if p.composition.left_only { 0 } else { side };
+     let text_width = full
+-        .checked_sub(side.checked_mul(2).ok_or(Error::Geometry)?)
++        .checked_sub(side.checked_add(right).ok_or(Error::Geometry)?)
+         .and_then(|w| w.checked_sub(marker.map_or(0, |m| m.inset)))
+         .filter(|w| *w > 0)
+         .ok_or_else(|| {
+             Error::Furniture(format!("paragraph {}: no room for list text", index + 1))
+         })?;
+-    let indent = if geo.frame.is_some() {
++    let indent = if let Some(indent) = p.composition.indent {
++        (f64::from(indent) * base / f64::from(geo.settings.size)).round() as u32
++    } else if geo.frame.is_some() {
+         (p.block.indent as f64 * base / f64::from(geo.settings.size)).ceil() as u32
+     } else {
+         (p.block.indent as f64 / f64::from(geo.scale)).ceil() as u32
+     };
+-    let first_room = text_width.checked_sub(indent).ok_or(Error::Geometry)?;
++    let hang = p
++        .slide_format
++        .map_or(0, |f| (f.hang / geo.scale).round() as u32)
++        .min(side);
++    let first_room = (text_width + hang)
++        .checked_sub(indent)
++        .ok_or(Error::Geometry)?;
+     if let Some(eq) = &p.equation {
+         *budget = budget
+             .checked_sub(eq.len() - 1)
+@@ -264,7 +300,7 @@
+     let mut pieces = typeset::measure(
+         &p.text,
+         index,
+-        if p.english.is_some() {
++        if p.english.is_some() || p.composition.enabled && !p.display_math && p.slide.is_none() {
+             u32::MAX
+         } else {
+             text_width
+@@ -283,7 +319,20 @@
+                 if let Some(layout) = &shaped.wrapped {
+                     run.content = Content::Object(layout.envelope);
+                 }
++                let first_in_run = shaped.glyphs.items.len();
+                 shaped.append(run, &mut shapers[run.face], i, at..stop, &p.text, dims[k].0)?;
++                if p.composition.enabled
++                    && !p.composition.xe
++                    && matches!(run.content, Content::Text)
++                {
++                    super::latin::advances(
++                        p,
++                        &mut shaped.glyphs,
++                        first_in_run,
++                        run.face,
++                        dims[k].0,
++                    )?;
++                }
+                 shaped.owners.resize(shaped.glyphs.items.len(), k);
+                 at = stop;
+             }
+@@ -311,6 +360,17 @@
+             }))
+         },
+     )?;
++    if p.composition.enabled && !p.display_math && p.slide.is_none() {
++        super::japanese::horizontal::emergency(
++            p,
++            &shaped.glyphs,
++            &mut pieces,
++            index,
++            first_room,
++            text_width,
++            *budget,
++        )?;
++    }
+     *budget -= pieces.len();
+     let g = &mut shaped.glyphs;
+     for (n, &(byte, color)) in p.colors.iter().enumerate() {
+@@ -348,12 +408,30 @@
+         }
+     }
+     let em = |i: usize| dims[shaped.owners[i]].0;
+-    let mut slots = if p.glues.is_empty() {
++    let japanese = if (area.is_none() || p.slide_format.is_some())
++        && marker.is_none()
++        && !p.display_math
++        && p.composition.enabled
++    {
++        super::japanese::horizontal::layout(
++            p,
++            g,
++            &shaped.owners,
++            em,
++            &pieces,
++            first,
++            text_width,
++            geo.scale,
++        )
++    } else {
++        None
++    };
++    let mut slots = if p.glues.is_empty() || japanese.is_some() {
+         vec![]
+     } else {
+         super::glue::slots(p, g, em, &mut pieces)?
+     };
+-    let english = if p.english.is_some() {
++    let english = if p.english.is_some() && japanese.is_none() {
+         Some(super::glue::english::EnglishLines::new(
+             p,
+             g,
+@@ -398,8 +476,17 @@
+                 up = up.max(dims[owner].1);
+                 down = down.max(dims[owner].2);
+             }
+-            if geo.frame.is_some() && matches!(run.content, Content::Text) {
+-                let (u, d) = shapers[run.face].ink(glyph, run.size.unwrap_or(geo.settings.size));
++            if geo.frame.is_some()
++                && matches!(run.content, Content::Text)
++                && (!p.composition.enabled || p.composition.ink_metrics || run.face >= 2)
++            {
++                let size = run.size.unwrap_or(geo.settings.size);
++                let tex = if p.composition.enabled && !p.composition.xe {
++                    super::latin::dimensions(run.face, size, &p.text[glyph.text_range.clone()])
++                } else {
++                    None
++                };
++                let (u, d) = tex.unwrap_or_else(|| shapers[run.face].ink(glyph, size));
+                 up = up.max(u);
+                 down = down.max(d);
+             }
+@@ -409,7 +496,13 @@
+         }
+         (up, down)
+     };
+-    let inset = |i| full - text_width + if i == 0 { indent } else { 0 };
++    let inset = |i| {
++        if i == 0 {
++            full - text_width - hang + indent
++        } else {
++            full - text_width
++        }
++    };
+     let (planned, bands) = if let Some(area) = area.as_ref().filter(|a| a.variable()) {
+         let reserve = shaped.label.as_ref().map_or(0, |(_, w)| *w + base as u64);
+         let (para, bands) = area.wrap(
+@@ -436,7 +529,9 @@
+         (None, Vec::new())
+     };
+     let available = |i: usize| bands.get(i).map_or(full, |b| b.units) - inset(i);
+-    let para = if let Some(plan) = english {
++    let para = if let Some(para) = japanese {
++        para
++    } else if let Some(plan) = english {
+         plan.layout(
+             p,
+             index,
+@@ -467,7 +562,7 @@
+     for (line_no, line) in para.lines.iter().enumerate() {
+         let room = available(line_no);
+         let slack = (room - line.columns) as f32;
+-        let inset = (inset(line_no) - side) as f32
++        let inset = (inset(line_no) - right) as f32
+             + if shaped.wrapped.is_some() {
+                 0.
+             } else if let Some((last, _)) = p.multline.last() {
+@@ -510,6 +605,7 @@
+             })
+             .transpose()?;
+         rows.push(Row {
++            table: None,
+             paragraph: index,
+             glyphs: a..b,
+             up,
+--- a/crates/yu-core/src/typeset/pdf/mixed/slides.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed/slides.rs
+@@ -1,12 +1,15 @@
+ //! One explicit frame per logical page. Flow and fixed panels have independent
+ //! cursors. All exclusions are known before breaking the first body line,
+ //! even if the corresponding panel occurs late in the source.
++mod tex;
+ use super::{
+     Error, Geometry, Paragraph, Row,
+     book::{Book, PageStyle},
+     typeset,
+ };
+ use std::{num::NonZeroU32, ops::Range};
++pub use tex::SlideFonts;
++pub(super) use tex::{Format, fit, paint};
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct Panel {
+@@ -100,6 +103,7 @@
+ 
+ pub(super) struct Flow {
+     frames: Vec<Frame>,
++    paper_height: f32,
+     title_width: u32,
+     masks: Vec<Vec<Panel>>,
+     pub counts: Vec<u32>,
+@@ -176,6 +180,7 @@
+         }
+         Ok(Some(Self {
+             frames,
++            paper_height: s.height,
+             title_width: (s.width - 2. * TITLE_INSET).floor() as u32,
+             counts: vec![0; masks.len()],
+             pages,
+@@ -201,7 +206,11 @@
+             let end = start + count as usize;
+             let lines = &mut rows[start..end];
+             start = end;
++            if tex::stock::position(lines, paragraphs, self.paper_height) {
++                continue;
++            }
+             if !frame.center {
++                tex::position(lines, paragraphs);
+                 continue;
+             }
+             let split = lines.partition_point(|r| {
+--- a/crates/yu-core/src/typeset/pdf/mixed.rs
++++ b/crates/yu-core/src/typeset/pdf/mixed.rs
+@@ -26,6 +26,8 @@
+ 
+ pub mod book;
+ mod cache;
++pub mod japanese;
++pub mod measurement;
+ pub use super::words::Hyphenation;
+ use book::{Book, Heading, Titles};
+ pub use cache::LineCache;
+@@ -36,15 +38,16 @@
+ mod list;
+ pub use glue::{Flex, Glue};
+ pub(super) mod output;
+-pub use output::{BookTarget, Page};
++pub use output::{BookTarget, DiagramPath, Page};
+ mod deferred;
+ mod outline;
+ pub use deferred::{Deferred, Labels};
++mod latin;
+ mod runs;
+ mod slides;
+ mod spelling;
+ use runs::{Content, Run, prepare};
+-pub use slides::{Panel, Slide, slide_pages};
++pub use slides::{Panel, Slide, SlideFonts, slide_pages};
+ 
+ /// Select the em for quarter spacing when the two sides have different sizes.
+ #[derive(Default, Clone, Copy, PartialEq)]
+@@ -139,6 +142,8 @@
+     references: Vec<(Range<usize>, usize)>,
+     /// A display formula, distinct from a drawing of the same dimensions.
+     pub display_math: bool,
++    pub composition: japanese::BlockStyle,
++    inline_cuts: Vec<(usize, MathBreak)>,
+     /// Right-aligned text for a single display, in the base text face.
+     pub end_label: Option<String>,
+     pub heading: Option<Heading>,
+@@ -159,6 +164,9 @@
+     pub full_width: bool,
+     /// A fixed presentation frame or an absolute rectangle on that frame.
+     pub slide: Option<Box<Slide>>,
++    slide_format: Option<slides::Format>,
++    /// A full-bleed colour layer, including the fractional paper edges.
++    pub slide_fill: Option<[u8; 3]>,
+     /// Place this paragraph below the body, on the page containing
+     /// the indicated (body paragraph, byte). Supply attachments last.
+     pub bottom_at: Option<(usize, usize)>,
+@@ -355,6 +363,7 @@
+ 
+ #[derive(Clone)]
+ struct Row {
++    table: Option<Box<japanese::table::Placement>>,
+     paragraph: usize,
+     glyphs: Range<usize>,
+     up: u64,
+@@ -611,6 +620,8 @@
+     if !s.japanese || s.joint || s.manuscript.is_some() || !min_gap.is_finite() || min_gap < 0. {
+         return Err(Error::Geometry);
+     }
++    let arranged = slides::fit(paragraphs, data, book, min_gap, max_pieces)?;
++    let paragraphs = arranged.as_deref().unwrap_or(paragraphs);
+     target.prepare(data)?;
+     if data.is_empty() {
+         return Err(Error::Font);
+@@ -619,21 +630,29 @@
+         .iter()
+         .map(|d| Shaper::new(d.as_ref()))
+         .collect::<Result<Vec<_>, _>>()?;
+-    if book.frame.is_some() && s.size + min_gap > s.leading {
++    // JS supplies its own lineskip and validates actual line extents
++    // below. The generic 2bp minimum exceeds a standard article's 2pt.
++    if book.frame.is_some() && book.composition.is_none() && s.size + min_gap > s.leading {
+         return Err(Error::Geometry);
+     }
+-    let geo = Geometry::for_body(s, &shapers[0], book.width(), book.height(), book.frame)?;
++    let mut geo = Geometry::for_body(s, &shapers[0], book.width(), book.height(), book.frame)?;
++    if book.composition.is_some() {
++        // A full-width rule and a row of whole ems round upwards in the
++        // shaper. Use the same unit and rounding for fractional frames.
++        let units = book.width() * f64::from(shapers[0].face.units_per_em()) / f64::from(s.size);
++        geo.width = NonZeroU32::new(units.ceil() as u32).ok_or(Error::Geometry)?;
++    }
+     let narrow = if let Some(c) = book.columns {
+         if !c.gutter.is_finite() || c.gutter < 0. || c.start > paragraphs.len() {
+             return Err(Error::Geometry);
+         }
+-        Some(Geometry::for_body(
+-            s,
+-            &shapers[0],
+-            (book.width() - f64::from(c.gutter)) / 2.,
+-            book.height(),
+-            book.frame,
+-        )?)
++        let width = (book.width() - f64::from(c.gutter)) / 2.;
++        let mut narrow = Geometry::for_body(s, &shapers[0], width, book.height(), book.frame)?;
++        if book.composition.is_some() {
++            let units = width * f64::from(shapers[0].face.units_per_em()) / f64::from(s.size);
++            narrow.width = NonZeroU32::new(units.ceil() as u32).ok_or(Error::Geometry)?;
++        }
++        Some(narrow)
+     } else {
+         None
+     };
+@@ -648,13 +667,21 @@
+             &geo
+         }
+     };
++    let fitted = if book.composition.is_some() {
++        japanese::horizontal::fit_objects(paragraphs, &shapers, geometry)?
++    } else {
++        None
++    };
++    let paragraphs = fitted.as_deref().unwrap_or(paragraphs);
+     let left = |index, row: &Row| {
+         if let Some((x, _)) = row.area {
+             return x;
+         }
+         book.left(index)
++            + paragraphs[row.paragraph].composition.pane_left()
+             + if row.right {
+-                (book.width() as f32 + book.columns.unwrap().gutter) / 2.
++                book.columns
++                    .map_or(0., |c| (book.width() as f32 + c.gutter) / 2.)
+             } else {
+                 0.
+             }
+@@ -669,7 +696,16 @@
+     let marker = |i: usize| markers.get(i).and_then(Option::as_deref);
+     let mut automatic = Vec::new();
+     let mut slides = slides::Flow::new(paragraphs, book, min_gap)?;
+-    let mut pass = cache.and_then(|c| {
++    let guide = if slides.is_some() {
++        book.slide_guide.as_deref()
++    } else {
++        book.composition.as_ref().and_then(|s| s.guides.as_deref())
++    };
++    let mut layers = std::collections::BTreeMap::new();
++    let mut guided = false;
++    // A measured reflow changes advances. Never put these in the editor's
++    // reusable cache of natural paragraph shapes.
++    let mut pass = cache.filter(|_| guide.is_none()).and_then(|c| {
+         c.begin(
+             data,
+             &mut shapers,
+@@ -742,7 +778,7 @@
+     let mut destinations = vec![None; paragraphs.len()];
+     let mut boxes = deferred::Boxes::default();
+     let mut unplaced = Vec::new();
+-    let layout = loop {
++    let mut layout = loop {
+         // Placement can reorder footnotes and change row heights. Keep only
+         // the unplaced rows for retries, never a second copy of the book.
+         if !automatic.is_empty() && slides.is_none() {
+@@ -752,6 +788,10 @@
+             flow.align(&mut rows, paragraphs);
+             flow.counts.clone()
+         } else {
++            if let Some(js) = book.composition.as_ref() {
++                japanese::table::prepare(js, paragraphs, &mut rows, &shaped, geo.scale);
++                japanese::graph::prepare(js, paragraphs, &mut rows, &shaped, geo.scale);
++            }
+             cuts::place(
+                 paragraphs, &shaped, &ranges, &mut rows, &lengths, metrics, book,
+             )?
+@@ -850,10 +890,55 @@
+         }
+     };
+     drop(unplaced);
++    // The measured layout only applies once every page slot has reached
++    // its final width. Never reuse a measured advance in a reflow retry.
++    if let Some(src) = guide
++        && boxes.is_empty()
++        && book.columns.is_none()
++    {
++        guided = japanese::guide::apply(
++            src,
++            book,
++            paragraphs,
++            &mut shaped,
++            &mut rows,
++            &mut layout,
++            &geo,
++            &mut layers,
++        );
++        if guided {
++            destinations.fill(None);
++            let mut first = 0;
++            for (page, &count) in layout.iter().enumerate() {
++                for row in &rows[first..first + count as usize] {
++                    destinations[row.paragraph].get_or_insert((
++                        page,
++                        Point::from_xy(
++                            left(page, row),
++                            if row.area.is_some() { 0. } else { s.margin_y }
++                                + (row.baseline - row.up) as f32 / 1000.,
++                        ),
++                    ));
++                }
++                first += count as usize;
++            }
++        }
++    }
++    measurement::observe(
++        book,
++        paragraphs,
++        &rows,
++        &layout,
++        &shaped,
++        &mut shapers,
++        &geo,
++        guided,
++    );
+     (trace.phase)(BookPhase::Pages);
+     let em = shapers[0].face.units_per_em() as f32;
+     let mut offset = 0;
+     let mut titles = Titles::default();
++    let mut marks = japanese::decoration::Marks::default();
+     // Attached notes have shifted row indices. Use the final destination
+     // of each heading, in body order, just as for links and page slots.
+     let mut headings = paragraphs[..lengths.len()]
+@@ -880,8 +965,36 @@
+                 .next_if(|(page, _)| *page == index)
+                 .map(|(_, mark)| mark)
+         }));
++        let lines = &rows[offset..offset + count as usize];
++        if book.composition.is_some() {
++            marks.advance(lines, paragraphs);
++        }
+         let mut paint = |canvas: &mut dyn Page, page: usize, step: usize| {
+-            let running = if let book::Folio::Running(face) = book.position {
++            if slides.is_some()
++                && let Some(color) = lines
++                    .iter()
++                    .find_map(|r| paragraphs[r.paragraph].slide_fill)
++            {
++                canvas.rule(0., 0., s.width, s.height, color)?;
++            }
++            if slides.is_some() {
++                slides::paint(canvas, lines, paragraphs, step, &layers)?;
++            }
++            let running = if let Some(js) = &book.composition {
++                js.decorate(
++                    canvas,
++                    japanese::decoration::PageData {
++                        book,
++                        rows: lines,
++                        paragraphs,
++                        destinations: &destinations,
++                        shapers: &shapers,
++                        index,
++                    },
++                    &marks,
++                )?;
++                true
++            } else if let book::Folio::Running(face) = book.position {
+                 let width = book.width() as f32;
+                 let y = s.margin_y - 15.5;
+                 let size = 7. * (72. / 72.27);
+@@ -944,6 +1057,10 @@
+                     if row.area.is_some() { 0. } else { s.margin_y } + row.baseline as f32 / 1000.;
+                 let geo = geometry(row.paragraph);
+                 let row_width = row.area.map_or(geo.width.get(), |(_, width)| width);
++                let row_width = p
++                    .composition
++                    .pane_width()
++                    .map_or(row_width, |width| (width / geo.scale).round() as u32);
+                 let origin = left(index, row);
+                 let start = g.position(row.glyphs.start);
+                 let inset = row.inset;
+@@ -964,6 +1081,7 @@
+                     let extra = if i + 1 >= end { shift } else { 0. };
+                     origin + ((g.position(i) - start) as f32 + inset + extra) * geo.scale
+                 };
++                p.composition.draw_lines(canvas, row, runs, x, y, s.size)?;
+                 // Source mapping and paint use exactly the same row origins.
+                 let lines = runs.wrapped.as_ref().map_or(&p.multline, |w| &w.rows);
+                 let derivation = || {
+@@ -1069,7 +1187,8 @@
+                 }
+                 if let (Some(label), Some((items, width))) = (&p.end_label, &runs.label) {
+                     let left = origin + (row_width as u64 - width) as f32 * geo.scale;
+-                    canvas.text(Point::from_xy(left, y), items, 0, label, s.size, [0; 3]);
++                    let (face, size, color) = p.composition.tag.unwrap_or((0, s.size, [0; 3]));
++                    canvas.text(Point::from_xy(left, y), items, face, label, size, color);
+                 }
+                 let mut a = row.glyphs.start;
+                 let mut stop = runs.colors.partition_point(|&(i, _)| i < a);
+@@ -1225,6 +1344,7 @@
+ 
+     fn row(up: u64, down: u64) -> Row {
+         Row {
++            table: None,
+             paragraph: 0,
+             glyphs: 0..0,
+             up,
+--- a/crates/yu-core/src/yumark/tex_draft/inline.rs
++++ b/crates/yu-core/src/yumark/tex_draft/inline.rs
+@@ -121,6 +121,15 @@
+                     s = after;
+                     continue;
+                 }
++                if matches!(command, "quad" | "qquad") && !self.catalog.declared(command) {
++                    out.push_str(if command == "quad" {
++                        r"\glue(1000)"
++                    } else {
++                        r"\glue(2000)"
++                    });
++                    s = tail.trim_start();
++                    continue;
++                }
+                 if command == "cite" {
+                     let (locator, tail) =
+                         group(tail, '[', ']').map_or((None, tail), |(arg, next)| (Some(arg), next));
+@@ -149,7 +158,7 @@
+                         continue;
+                     }
+                 }
+-                if matches!(command, "ref" | "eqref" | "Cref" | "cref")
++                if self.catalog.reference(command)
+                     && let Some((key, after)) = group(tail, '{', '}')
+                     && let Some(Some(id)) = self.labels.get(key)
+                 {
+--- a/crates/yu-core/src/yumark/tex_draft/macros.rs
++++ b/crates/yu-core/src/yumark/tex_draft/macros.rs
+@@ -1,8 +1,9 @@
+ //! Closed, literal declarations only. Resolve dependencies lazily and emit
+ //! only the transitive closure of calls in successfully converted formulas.
++mod pattern;
+ use super::super::tex_map::math::{Definition, Formula, Span, Usage};
+ use super::{
+-    formula::{self, Translation},
++    formula::{self, Target, Translation},
+     scan::{group, literal_environment},
+ };
+ use std::collections::{BTreeMap, BTreeSet};
+@@ -10,6 +11,7 @@
+ #[derive(Default)]
+ pub(super) struct Catalog<'a> {
+     declarations: BTreeMap<&'a str, Result<Decl<'a>, String>>,
++    colors: BTreeMap<&'a str, Option<[u8; 3]>>,
+     cache: BTreeMap<String, Result<Translation, String>>,
+     active: BTreeSet<String>,
+     costs: BTreeMap<String, (usize, usize)>,
+@@ -55,8 +57,25 @@
+             }
+             let global = scope.groups == 0 && scope.conditionals == 0;
+             scope.observe(line);
+-            while let Some((name, decl, tail)) = declaration(line, end) {
+-                let decl = if global {
++            loop {
++                if let Some(tail) = catalog.read_color(line, global) {
++                    line = tail.trim_start();
++                    continue;
++                }
++                let Some((name, decl, tail)) = declaration(line, end) else {
++                    break;
++                };
++                // Keep observing each physical line for nested definitions.
++                // Only extend an incomplete, braced body, and borrow the
++                // source directly so usage offsets still include comments.
++                let decl = if global && decl.is_err() && scope.groups > 0 && tail.is_empty() {
++                    let start = end - line.len();
++                    let limit = preamble.floor_char_boundary((end + 4096).min(preamble.len()));
++                    match declaration(&preamble[start..limit], limit) {
++                        Some((key, Ok(d), _)) if key == name && d.at <= end && d.end > end => Ok(d),
++                        _ => decl,
++                    }
++                } else if global {
+                     decl
+                 } else {
+                     Err(format!("unsupported macro: \\{name}"))
+@@ -72,6 +91,23 @@
+         catalog
+     }
+ 
++    pub fn declared(&self, name: &str) -> bool {
++        self.declarations.contains_key(name)
++    }
++
++    pub fn equation(&mut self, s: &str) -> Result<Translation, String> {
++        if !s.starts_with(r"\begin{aligned}") {
++            return self.translate(s);
++        }
++        self.alignment(s, "aligned")
++    }
++
++    pub fn alignment(&mut self, s: &str, env: &str) -> Result<Translation, String> {
++        let mut body = formula::ams::aligned(s, env, &mut |name| self.lookup(name))?;
++        self.check_calls(s, &mut body)?;
++        Ok(body)
++    }
++
+     pub fn translate(&mut self, s: &str) -> Result<Translation, String> {
+         let mut body = formula::translate(s, false, &mut |name| self.lookup(name))?;
+         self.check_calls(s, &mut body)?;
+@@ -85,6 +121,9 @@
+         let mut depth = 0;
+         let mut bytes = out.text.len();
+         for u in &out.uses {
++            if u.inner.is_some() {
++                continue;
++            }
+             let body = self.cache[&u.name].as_ref().unwrap();
+             out.ams.extend(&body.ams);
+             out.normalized_size |= body.normalized_size;
+@@ -108,16 +147,26 @@
+         Ok((depth, bytes))
+     }
+ 
+-    fn lookup(&mut self, name: &str) -> Result<Option<u8>, String> {
++    fn lookup(&mut self, name: &str) -> Result<Option<Target>, String> {
+         let Some(decl) = self.declarations.get(name) else {
+             return Ok(None);
+         };
+         let decl = decl.clone()?;
++        let target = match decl.arity {
++            0 => Target::Value,
++            1 => Target::Unary,
++            2 if self.inner(decl.body) => return Ok(Some(Target::Inner([decl.start, decl.end]))),
++            _ => return Err(format!("unsupported macro: \\{name}")),
++        };
++        let resolved = |t: &Translation| {
++            Some(if t.highlight {
++                Target::Highlight
++            } else {
++                target
++            })
++        };
+         if let Some(result) = self.cache.get(name) {
+-            return result
+-                .as_ref()
+-                .map(|_| Some(decl.arity))
+-                .map_err(Clone::clone);
++            return result.as_ref().map(resolved).map_err(Clone::clone);
+         }
+         if self.active.len() >= 16 {
+             return Err("math limit".into());
+@@ -125,7 +174,16 @@
+         if !self.active.insert(name.to_owned()) {
+             return Err(format!("cyclic macro: \\{name}"));
+         }
+-        let translated = if decl.operator {
++        let translated = if decl.arity == 1
++            && let Some(text) = self.highlight(decl.body)
++        {
++            Ok(Translation {
++                text,
++                highlight: true,
++                ams: ["highlight"].into(),
++                ..Translation::default()
++            })
++        } else if decl.operator {
+             operator(decl.body).ok_or_else(|| format!("unsupported macro: \\{name}"))
+         } else {
+             formula::translate(decl.body, decl.arity == 1, &mut |n| self.lookup(n))
+@@ -139,10 +197,7 @@
+         if translated.is_ok() {
+             self.order.push(name.to_owned());
+         }
+-        let result = translated
+-            .as_ref()
+-            .map(|_| Some(decl.arity))
+-            .map_err(Clone::clone);
++        let result = translated.as_ref().map(resolved).map_err(Clone::clone);
+         self.cache.insert(name.to_owned(), translated);
+         result
+     }
+@@ -168,10 +223,15 @@
+             let yu_start = out.len();
+             let yu_name = format!("texm{name}");
+             let arg = if d.arity == 1 { " arg" } else { "" };
+-            out.push_str(&format!("my {yu_name}{arg} = '$"));
++            out.push_str(&format!("my {yu_name}{arg} = "));
++            if !body.highlight {
++                out.push_str("'$");
++            }
+             let uses = usages(body, d.at, out.len());
+             out.push_str(&body.text);
+-            out.push('$');
++            if !body.highlight {
++                out.push('$');
++            }
+             defs.push(Definition {
+                 name: name.clone(),
+                 yu_name,
+@@ -195,6 +255,7 @@
+         .iter()
+         .map(|u| Usage {
+             name: u.name.clone(),
++            inner: u.inner,
+             span: Span {
+                 start: at + u.start,
+                 end: at + u.end,
+@@ -246,12 +307,13 @@
+                     while let Some(c) = iter.next_if(char::is_ascii_alphabetic) {
+                         name.push(c);
+                     }
+-                    if self.groups == 0 {
++                    if name == "begingroup" {
++                        self.groups += 1;
++                    } else if self.groups == 0 {
+                         match name.as_str() {
+                             "fi" => self.conditionals = self.conditionals.saturating_sub(1),
+                             "if" | "iftrue" | "iffalse" | "ifx" | "ifnum" | "ifdim"
+                             | "ifdefined" | "ifcase" | "ifcsname" => self.conditionals += 1,
+-                            "begingroup" => self.groups += 1,
+                             _ => {}
+                         }
+                     } else if name == "endgroup" {
+@@ -265,7 +327,7 @@
+ }
+ 
+ // A known but unsupported redefinition must shadow a built-in spelling.
+-// The declaration and its body are slices of a single physical line.
++// The declaration and its body are slices of the original input.
+ fn declaration(line: &str, end: usize) -> Option<(&str, Result<Decl<'_>, String>, &str)> {
+     let s = line.strip_prefix('\\')?;
+     let (cmd, tail) = s.split_at(s.bytes().take_while(u8::is_ascii_alphabetic).count());
+@@ -313,7 +375,7 @@
+     let decl = if body.len() > 4096 || name.len() > 128 {
+         Err("math limit".into())
+     } else if symbol
+-        || !matches!(count, "0" | "1")
++        || !matches!(count, "0" | "1" | "2")
+         || !matches!(cmd, "newcommand" | "renewcommand" | "DeclareMathOperator")
+         || operator && (count != "0" || s[cmd.len()..].starts_with('*'))
+     {
+@@ -324,9 +386,13 @@
+             end: end - after.len(),
+             at: end - after.len() - 1 - body.len(),
+             body,
+-            arity: u8::from(count == "1"),
++            arity: count.as_bytes()[0] - b'0',
+             operator,
+         })
+     };
+     Some((name, decl, after))
+ }
++
++pub(in super::super) fn inner_decl(tex: &str, name: &str) -> bool {
++    matches!(declaration(tex, tex.len()), Some((key, Ok(d), "")) if key == name && d.arity == 2 && Catalog::default().inner(d.body))
++}
+--- a/crates/yu-core/src/yumark/tex_draft/scan.rs
++++ b/crates/yu-core/src/yumark/tex_draft/scan.rs
+@@ -8,6 +8,10 @@
+     while let Some((i, c)) = it.next() {
+         if c == '\\' {
+             it.next();
++            continue;
++        }
++        if c == '%' {
++            it.find(|(_, c)| *c == '\n');
+             continue;
+         }
+         if c == close && depth == 0 {
+@@ -235,6 +239,9 @@
+                 && let Some((_, body)) = command(raw, r"\begin")
+                 && let Some(mut text) = body.trim_end().strip_suffix(&closing)
+             {
++                if name == "align*" && raw.trim_start().starts_with(r"\begin{align*}") {
++                    b.kind = name;
++                }
+                 if name == "equation" || statement(name).is_some() {
+                     b.kind = name;
+                 }
+@@ -254,14 +261,28 @@
+                     b.statement.is_some() && b.statement != Some("proof") && !name.ends_with('*');
+             }
+         } else {
++            // An environment at the start of a line can belong to a display
++            // inside this paragraph. Keep it in the same item so an array is
++            // either translated whole or indexed as one unconverted formula.
++            let mut previous = line;
++            let mut display_end = end;
+             while let Some(next) = lines.peek() {
+-                if next.trim().is_empty()
+-                    || heading(next).is_some()
+-                    || command(next, r"\begin").is_some()
+-                {
+-                    break;
+-                }
+-                end += lines.next().unwrap().len();
++                if next.trim().is_empty() || heading(next).is_some() {
++                    break;
++                }
++                if end >= display_end && matches!(previous.trim(), r"\[" | "$$") {
++                    let tail = s[end - previous.len()..].trim_start();
++                    // Bound lookahead on unmatched openers to the formula budget.
++                    let limit = tail.floor_char_boundary(4100.min(tail.len()));
++                    if let Some(f) = super::math::delimited(&tail[..limit]) {
++                        display_end = s.len() - tail.len() + f.raw.len();
++                    }
++                }
++                if end >= display_end && command(next, r"\begin").is_some() {
++                    break;
++                }
++                previous = lines.next().unwrap();
++                end += previous.len();
+             }
+             b.text = s[start..end].trim();
+         }
+--- a/crates/yu-core/src/yumark/tex_draft.rs
++++ b/crates/yu-core/src/yumark/tex_draft.rs
+@@ -9,6 +9,7 @@
+ mod formula;
+ mod inline;
+ mod macros;
++pub(super) use macros::inner_decl;
+ mod math;
+ mod scan;
+ mod slides;
+@@ -55,7 +56,7 @@
+             if slides || b.kind != "equation" {
+                 return None;
+             }
+-            let translated = render.catalog.translate(b.text);
++            let translated = render.catalog.equation(b.text);
+             b.numbered = translated.is_ok();
+             Some(translated)
+         })
+@@ -233,6 +234,19 @@
+             if b.numbered || name == "proof" {
+                 out.push_str("\n}");
+             }
++        } else if b.kind == "align*" {
++            let raw = b.original.trim();
++            let result = self.catalog.alignment(raw, "align*");
++            self.write_formula(
++                out,
++                math::Delimited {
++                    raw,
++                    inner: raw,
++                    kind: "display",
++                },
++                result,
++                "",
++            );
+         } else if let Some(result) = equation {
+             self.write_formula(
+                 out,
+--- a/crates/yu-core/src/yumark/tex_map/math.rs
++++ b/crates/yu-core/src/yumark/tex_map/math.rs
+@@ -34,6 +34,9 @@
+ 
+ #[derive(Serialize, Deserialize)]
+ pub(crate) struct Usage {
++    /// Original declaration when the call was lowered directly to inner(a,b).
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub inner: Option<[usize; 2]>,
+     pub name: String,
+     #[serde(flatten)]
+     pub span: Span,
+@@ -127,12 +130,19 @@
+                         .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphabetic()))
+                 })
+             || !tex[span.start..span.end].ends_with('}')
+-            || !yu[span.yu_start..span.yu_end].starts_with(&format!("my {}{param} = '$", d.yu_name))
+-            || !yu[span.yu_start..span.yu_end].ends_with('$')
++            || !yu[span.yu_start..span.yu_end]
++                .strip_prefix(&format!("my {}{param} = ", d.yu_name))
++                .is_some_and(|body| {
++                    body.starts_with("'$") && body.ends_with('$')
++                        || d.arity == 1
++                            && body.starts_with("highlight {")
++                            && body.ends_with("} arg")
++                            && d.uses.is_empty()
++                })
+         {
+             return Err("invalid math declaration");
+         }
+-        verify_uses(span, &d.uses, &known, tex, yu)?;
++        verify_uses(span, &d.uses, &known, tex, yu, blocks[0].start)?;
+         if !known.insert(d.name.as_str()) {
+             return Err("duplicate math declaration");
+         }
+@@ -161,7 +171,9 @@
+         let pair = |a: &str, b: &str| original.starts_with(a) && original.ends_with(b);
+         let markers = match f.kind.as_str() {
+             "inline" => pair("$", "$") && !original.starts_with("$$") || pair(r"\(", r"\)"),
+-            "display" => pair("$$", "$$") || pair(r"\[", r"\]"),
++            "display" => {
++                pair("$$", "$$") || pair(r"\[", r"\]") || pair(r"\begin{align*}", r"\end{align*}")
++            }
+             "equation" => {
+                 original
+                     .strip_prefix(r"\begin")
+@@ -181,7 +193,7 @@
+             {
+                 return Err("invalid Yumark formula delimiters");
+             }
+-            verify_uses(span, &f.uses, &known, tex, yu)?;
++            verify_uses(span, &f.uses, &known, tex, yu, blocks[0].start)?;
+         }
+         prev = span.end;
+         last = span.yu_end;
+@@ -195,24 +207,52 @@
+     known: &BTreeSet<&str>,
+     tex: &str,
+     yu: &str,
++    preamble_end: usize,
+ ) -> Result<(), &'static str> {
+     let output = &yu[owner.yu_start..owner.yu_end];
+-    let mut sites = output.match_indices("texm").filter_map(|(i, _)| {
+-        let tail = output[i + 4..].trim_start_matches(|c: char| c.is_ascii_alphabetic());
+-        (!output[..i].ends_with(char::is_alphanumeric) && tail.starts_with([';', '(']))
+-            .then_some(owner.yu_start + i)
++    // Match generated names in formula order. A quoted text atom is
++    // opaque, even when its contents look exactly like a macro call.
++    let mut quoted = false;
++    let mut sites = output.char_indices().filter_map(|(i, ch)| {
++        if ch == '"' {
++            quoted = !quoted;
++        }
++        if quoted || !matches!(ch, 't' | 'i') || output[..i].ends_with(char::is_alphanumeric) {
++            return None;
++        }
++        let rest = &output[i..];
++        (rest.starts_with("inner(")
++            || rest.strip_prefix("texm").is_some_and(|tail| {
++                tail.trim_start_matches(|c: char| c.is_ascii_alphabetic())
++                    .starts_with([';', '('])
++            }))
++        .then_some(owner.yu_start + i)
+     });
+     let mut last = (owner.start, owner.yu_start);
+     for u in uses {
+         let s = &u.span;
+-        if !known.contains(u.name.as_str())
++        let callee = if let Some([start, end]) = u.inner {
++            if end > preamble_end
++                || !tex
++                    .get(start..end)
++                    .is_some_and(|decl| super::super::tex_draft::inner_decl(decl, &u.name))
++            {
++                return Err("invalid inner product declaration");
++            }
++            "inner".to_string()
++        } else {
++            if !known.contains(u.name.as_str()) {
++                return Err("invalid math usage");
++            }
++            format!("texm{}", u.name)
++        };
++        if sites.next() != Some(s.yu_start)
+             || !owner.contains(s)
+             || !s.valid(tex, yu)
+             || s.start < last.0
+             || s.yu_start < last.1
+-            || sites.next() != Some(s.yu_start)
+             || tex[s.start..s.end] != format!("\\{}", u.name)
+-            || yu[s.yu_start..s.yu_end] != format!("texm{}", u.name)
++            || yu[s.yu_start..s.yu_end] != callee
+             || tex[s.end..].starts_with(|c: char| c.is_ascii_alphabetic())
+             || yu[s.yu_end..].starts_with(char::is_alphanumeric)
+         {
+--- a/crates/yu-core/src/yumark.rs
++++ b/crates/yu-core/src/yumark.rs
+@@ -108,6 +108,9 @@
+         } else {
+             Self::new(entry, fonts, symbols)
+         }?;
++        if let Some(family) = renderer::fonts::japanese(Some(directory)) {
++            session.preview.add_japanese(family);
++        }
+         if let Some(bytes) = renderer::fonts::script(Some(directory)) {
+             session.preview.add_script(bytes);
+         }
+--- a/crates/yu-core/tests/tex_draft_math.rs
++++ b/crates/yu-core/tests/tex_draft_math.rs
+@@ -387,23 +387,13 @@
+ 
+ #[test]
+ fn explicit_ams_imports_and_escaped_number_sign_render_together() {
+-    use std::{path::PathBuf, thread};
+-    use yu_core::yumark::latex;
+     let d = draft(
+         r"\section{Test}
+ $\dfrac12+\binom nk+\|x\|+\# A$",
+     );
+     let yu = d["source"].as_str().unwrap();
+     assert!(yu.contains(r##"$ dfrac(1,2)+binom(n,k)+lr(|| x ||)+"#"A $"##));
+-    let main = PathBuf::from("main.yu");
+-    let files = [(main.clone(), yu.into())].into();
+-    let text = thread::Builder::new()
+-        .stack_size(32 * 1024 * 1024)
+-        .spawn(move || latex(&main, &files))
+-        .unwrap()
+-        .join()
+-        .unwrap()
+-        .unwrap_or_else(|e| panic!("{e}\n{yu}"));
++    let text = render_latex(yu);
+     assert!(text.contains(r"\#"), "{text}");
+ }
+ 
+@@ -442,3 +432,251 @@
+         r"\renewcommand{\downarrow}{z}"
+     );
+ }
++
++#[test]
++fn reference_wrappers_follow_their_argument_and_require_a_unique_converted_label() {
++    let tex = r"\newcommand{\seeit}[1]{\hyperref[#1]{\textsf{(\ref*{#1})}}}
++\newcommand{\fixed}[1]{\hyperref[else]{\ref*{#1}}}
++\newcommand{\more}[1]{\ref{#1} too}
++\begin{document}
++\section{Test}
++\seeit{a} \fixed{a} \more{a} \seeit{b} \seeit{absent}
++\begin{equation}\label{a}x\end{equation}
++\begin{equation}\label{b}\unknown\end{equation}";
++    let d = draft(tex);
++    let yu = d["source"].as_str().unwrap();
++    assert_eq!(yu.matches(r"\ref:texref3;").count(), 1);
++    for name in ["fixed{a}", "more{a}", "seeit{b}", "seeit{absent}"] {
++        assert!(yu.contains(name));
++    }
++    let shadow = draft(&format!("\\renewcommand{{\\ref}}[1]{{x}}\n{tex}"));
++    assert!(!shadow["source"].as_str().unwrap().contains(r"\ref:"));
++}
++
++#[test]
++fn inner_products_are_identified_by_the_whole_definition_not_the_name() {
++    let tex = r"\newcommand{\pair}[2]{\langle #1, #2 \rangle}
++\newcommand{\ip}[2]{\langle #2,#1\rangle}
++\begin{document}
++\section{Test}
++one\quad two\qquad three $\pair hk\qquad \pair{f(a,b)}{k_i}$ $\ip hk$";
++    let d = draft(tex);
++    let yu = d["source"].as_str().unwrap();
++    assert!(yu.contains(r"one\glue(1000)two\glue(2000)three"));
++    assert!(yu.contains("$ inner(h,k)wide inner(f(a,b),k_i) $"), "{yu}");
++    let fs = &d["map"]["math"]["formulas"];
++    for u in fs[0]["uses"].as_array().unwrap() {
++        assert_eq!(part(tex, u, ""), r"\pair");
++        assert_eq!(part(yu, u, "yu_"), "inner");
++        assert_eq!(u["inner"], json!([0, tex.find('\n').unwrap()]));
++    }
++    assert_eq!(fs[1]["reason"], r"unsupported macro: \ip");
++}
++
++#[test]
++fn inner_calls_cannot_be_omitted_or_redirected_in_a_rehashed_map() {
++    let tex = r"\newcommand{\ip}[2]{\langle#1,#2\rangle}
++\section{Test}
++$\text{inner(x) texmA;}\ip{\ip ab}c$";
++    let d = draft(tex);
++    assert_eq!(
++        d["map"]["math"]["formulas"][0]["uses"]
++            .as_array()
++            .unwrap()
++            .len(),
++        2
++    );
++    for (pointer, value) in [
++        ("/formulas/0/uses/1/inner", json!([0, 2])),
++        ("/formulas/0/uses", json!([])),
++    ] {
++        let mut map = d["map"].clone();
++        let m = &mut map["math"];
++        *m.pointer_mut(pointer).unwrap() = value;
++        m.as_object_mut().unwrap().remove("revision");
++        m.sort_all_objects();
++        m["revision"] = json!(format!("{:x}", Sha256::digest(m.to_string().as_bytes())));
++        assert!(verify(&map, tex, d["source"].as_str().unwrap()).is_err());
++    }
++}
++
++#[test]
++fn color_wrappers_require_a_whole_scoped_body_and_known_colors() {
++    let tex = r"\definecolor{paper}{HTML}{CCFFA0}
++\definecolor{pen}{RGB}{19, 71, 63}
++\newcommand{\spot}[1]{\mathord{\begingroup\setlength{\fboxsep}{2.5pt}\colorbox{paper}{\color{pen}$\bm{#1}$}\endgroup}}
++\newcommand{\result}[1]{\begingroup\setlength{\fboxsep}{6pt}\colorbox{paper}{\color{pen}$\displaystyle #1$}\endgroup}
++\newcommand{\ip}[2]{\langle #1,#2\rangle}
++\begin{document}
++\section{Test}
++$\spot{\ip hk}\coloneqq a\qquad b\eqqcolon\result{a,b}$";
++    let d = draft(tex);
++    let yu = d["source"].as_str().unwrap();
++    assert!(yu.contains("highlight {ink:rgb {red:19, green:71, blue:63}, fill:rgb {red:204, green:255, blue:160}, pad:2500, heavy:true, display:false} arg"),"{yu}");
++    assert!(yu.contains("pad:6000, heavy:false, display:true} arg"));
++    assert!(
++        yu.contains("texmspot(inner(h,k)):=a wide b=:texmresult(lr(a,b))"),
++        "{yu}"
++    );
++    let output = render_latex(yu);
++    assert!(
++        output.contains(r"\colorbox[RGB]{204,255,160}")
++            && output.contains(r"\color[RGB]{19,71,63}")
++    );
++    assert!(
++        output.contains(r"\bm{") && output.contains(r"\coloneqq") && output.contains(r"\eqqcolon")
++    );
++    for changed in [
++        tex.replace("19, 71", "256, 71"),
++        tex.replace("CCFFA0", "unknown"),
++        tex.replace("2.5pt", "2em"),
++        tex.replace(r"\bm{#1}", r"\bm{#1} + x"),
++        tex.replace(r"\endgroup}", r"\endgroup\unknown}"),
++        tex.replace(r"\begingroup", "").replace(r"\endgroup", ""),
++    ] {
++        let failed = draft(&changed);
++        assert!(
++            failed["map"]["math"]["formulas"][0]["reason"].is_string(),
++            "{changed}"
++        );
++        assert!(
++            failed["map"]["math"]["definitions"]
++                .as_array()
++                .unwrap()
++                .is_empty()
++        );
++    }
++}
++
++#[test]
++fn aligned_equation_keeps_one_label_and_native_annotations() {
++    let tex = r"\section{Test}
++\begin{equation}\label{step}
++\begin{aligned}
++\underbrace{a+b}_{c}&\coloneqq \Big(x+y\Big)\\
++&\xrightarrow{f}\left\{z\middle|z>0\right\}
++\end{aligned}
++\end{equation}
++\eqref{step}";
++    let d = draft(tex);
++    let yu = d["source"].as_str().unwrap();
++    assert!(
++        yu.contains("$$:texref")
++            && yu.contains("underbrace(a+b,text=c) &:=")
++            && yu.contains(r"\ref:texref"),
++        "{yu}"
++    );
++    assert!(
++        yu.contains("xrightarrow(f)") && yu.contains("brace.l z mid z>0 brace.r"),
++        "{yu}"
++    );
++    assert!(render_latex(yu).contains(r"\underbrace"));
++    for bad in [
++        tex.replace("aligned}", "aligned}[l]"),
++        tex.replace(r"\xrightarrow", r"\xrightarrow[k]"),
++        tex.replace(r"\Big)", r"\big)"),
++    ] {
++        assert!(
++            draft(&bad)["map"]["math"]["formulas"][0]["reason"].is_string(),
++            "{bad}"
++        );
++    }
++}
++
++fn render_latex(yu: &str) -> String {
++    use std::{path::PathBuf, thread};
++    use yu_core::yumark::latex;
++    let main = PathBuf::from("main.yu");
++    let files = [(main.clone(), yu.into())].into();
++    thread::Builder::new()
++        .stack_size(32 * 1024 * 1024)
++        .spawn(move || latex(&main, &files))
++        .unwrap()
++        .join()
++        .unwrap()
++        .unwrap_or_else(|e| panic!("{e}\n{yu}"))
++}
++
++#[test]
++fn a_line_initial_array_belongs_to_its_display_not_a_standalone_environment() {
++    for (open, close) in [(r"\[", r"\]"), ("$$", "$$")] {
++        let tex = format!(
++            r"\section{{Test}}
++before
++{open}
++\begin{{array}}{{l}}
++x,y\\
++z
++\end{{array}}
++{close}
++\begin{{equation}}
++x+y
++\end{{equation}}"
++        );
++        let d = draft(&tex);
++        assert!(
++            d["source"]
++                .as_str()
++                .unwrap()
++                .contains("$$ stack(x,y; z) $$")
++        );
++        let bad = tex.replace("{l}", "{ll}");
++        let d = draft(&bad);
++        let fs = &d["map"]["math"]["formulas"];
++        assert_eq!(fs[0]["reason"], "unsupported environment: array");
++        assert_eq!(fs[1]["kind"], "equation");
++        assert!(part(&bad, &fs[0], "").ends_with(close));
++    }
++}
++
++#[test]
++fn multiline_wrappers_keep_the_original_definition_bytes_and_scope() {
++    let tex = r"\definecolor{a}{HTML}{000000}
++\definecolor{b}{RGB}{200,210,220}
++\newcommand{\ip}[2]{% a comment with a closing brace }
++  \langle #1,
++  #2 \rangle}
++\newcommand{\focus}[1]{%
++  \begingroup
++  \setlength{\fboxsep}{2pt}%
++  \colorbox{b}{\color{a}$\bm{#1}$}%
++  \endgroup
++}
++\newcommand{\X}{x}
++\section{Test}
++$\focus{\ip h\X}$"
++        .replace('\n', "\r\n");
++    let d = draft(&tex);
++    let math = &d["map"]["math"];
++    let f = &math["formulas"][0];
++    assert!(f["reason"].is_null(), "{f}");
++    assert_eq!(
++        f["uses"][1]["inner"],
++        json!([
++            tex.find(r"\newcommand{\ip}").unwrap(),
++            tex.find("\r\n\\newcommand{\\focus}").unwrap()
++        ])
++    );
++    assert!(part(&tex, &math["definitions"][0], "").ends_with("\\endgroup\r\n}"));
++    assert_eq!(part(&tex, &f["uses"][2], ""), r"\X");
++}
++
++#[test]
++fn unnumbered_alignment_keeps_wide_gaps_and_the_original_call_offsets() {
++    let tex = r"\newcommand{\A}{a}
++\section{Test}
++\begin{align*}
++ &\A = b\\
++ &\qquad\le c .
++\end{align*}";
++    let d = draft(tex);
++    let yu = d["source"].as_str().unwrap();
++    assert!(yu.contains("&wide≤c.") && !yu.contains("$$:"), "{yu}");
++    let display = &d["map"]["math"]["formulas"][0];
++    assert_eq!(display["kind"], "display");
++    assert_eq!(part(tex, &display["uses"][0], ""), r"\A");
++    assert_eq!(part(yu, &display["uses"][0], "yu_"), "texmA");
++    assert!(render_latex(yu).contains(r"\qquad"));
++    let bad = draft(&tex.replace(r"\le", r"\unknown"));
++    assert!(bad["map"]["math"]["formulas"][0]["reason"].is_string());
++}
+--- a/crates/yu-syntax/src/yumark/grammar/math.rs
++++ b/crates/yu-syntax/src/yumark/grammar/math.rs
+@@ -131,8 +131,10 @@
+             } else if ch.is_alphabetic() {
+                 len = s.find(|c: char| !c.is_alphanumeric()).unwrap_or(s.len());
+                 let name = &s[..len];
+-                if matches!(name, "bracket" | "brace" | "paren")
+-                    && (s[len..].starts_with(".l") || s[len..].starts_with(".r"))
++                if matches!(
++                    name,
++                    "bracket" | "brace" | "paren" | "angle" | "floor" | "ceil"
++                ) && (s[len..].starts_with(".l") || s[len..].starts_with(".r"))
+                     && !s[len + 2..].starts_with(char::is_alphanumeric)
+                 {
+                     self.emit_token(K::MathSymbol, start..start + len + 2);
+@@ -142,6 +144,7 @@
+                     name,
+                     "frac"
+                         | "sqrt"
++                        | "cancel"
+                         | "hat"
+                         | "widehat"
+                         | "widetilde"
+@@ -155,6 +158,10 @@
+                         | "underline"
+                         | "abs"
+                         | "lr"
++                        | "big"
++                        | "Big"
++                        | "bigg"
++                        | "Bigg"
+                         | "mat"
+                         | "bmat"
+                         | "Bmat"
+--- a/lib/std/mark/beamer.yu
++++ b/lib/std/mark/beamer.yu
+@@ -14,9 +14,11 @@
+     if part.kind == "display": para {align:"center",indent:0,before:part.font.paragraph.before}
+     else: article_block part
+ 
+-my publish(kind: str, size: int, left: int, right: int, foot: int, manuscript) =
+-    if not(size == 10 or size == 11): builtin::abort "expected Beamer body size 10 or 11"
+-    if left < 0 or right < 0 or left > 452 or right > 452-left or foot < 0 or foot > 246:
++my on_stock(kind: str, width: float, height: float, w: int, h: int, size: int, left: int, right: int, foot: int, manuscript) =
++    if size < 8 or size > 20: builtin::abort "expected Beamer body size between 8 and 20 points"
++    if w < 48 or h < 48 or width < w or height < h or not(width < w+1) or not(height < h+1):
++        builtin::abort "invalid Beamer paper size"
++    if left < 0 or right < 0 or left > w-1 or right > w-left-1 or foot < 0 or foot > h-9:
+         builtin::abort "Beamer margins outside the slide"
+     my path = output_path()
+     my mode = presentation_mode kind path
+@@ -25,15 +27,23 @@
+         latex_source_with manuscript base: size.show + " 14 " + left.show + " " + right.show
+     else:
+         my page = page_format {
+-            width:453.543307, height:255.11811, inner:left, top:8,
+-            outer:right+0.543307, bottom:foot+0.11811,
+-            leading:if size == 10: 12.0 else: 13.6
++            width:width, height:height, inner:left, top:8,
++            outer:width-w+right, bottom:height-h+foot,
++            leading:if size == 11: 13.6 else if size == 12: 14.5 else if size < 10: size+2.0 else: size*1.2
+         }
+-        my setup() = page_setup(area=just (size,880,453-left-right,247-foot,true), position="none", page)
++        my setup() = page_setup(area=just (size,880,w-left-right,h-8-foot,true), position="none", page)
+         my defaults = just:with_style setup() base
+-        my leading = if size == 10: 12 else: 14
++        my leading = if size == 11: 14 else: std::int::div(size*6+2,5)
+         my output_kind = if mode == "pptx": "beamer-pptx" else: "beamer-pdf"
+         article_output_as output_kind path manuscript base presentation_block defaults leading
++
++my publish kind size left right foot manuscript =
++    on_stock kind 453.543307 255.11811 453 255 size left right foot manuscript
++
++// Format at the original stock size. Integer panel coordinates never
++// participate in rounding the PDF media box.
++pub write_screen width height w h size left right foot manuscript =
++    on_stock "auto" width height w h size left right foot manuscript
+ 
+ pub write_slides manuscript = publish "pdf" 11 28 28 4 manuscript
+ pub write_pptx manuscript = publish "pptx" 11 28 28 4 manuscript
+--- a/lib/std/yumark/typeset.yu
++++ b/lib/std/yumark/typeset.yu
+@@ -125,7 +125,7 @@
+             else: values
+     _ -> []
+ // Resolve offsets once, independent of how many formulas use the same face.
+-struct metrics {slot:int,offset:int,body:int,roman:int,pt:int}
++struct metrics {slot:int,offset:int,body:int,roman:int,pt:int,design:int,tex:bool}
+ my offsets(i: int) = {
+     if i == builtin::length data: []
+     else:
+@@ -135,15 +135,22 @@
+         [i] + offsets end
+ }
+ my starts = offsets 0
+-my math_face(slot: int, body: int, roman: int, pt: int) = {
++my measured_face(slot: int, body: int, roman: int, pt: int, design: int, tex: bool) = {
+     if slot < 0 or not (slot < builtin::length starts): builtin::abort "unknown math font"
+-    metrics {slot:slot,offset:starts[slot],body:body,roman:roman,pt:pt}
+-}
+-my face slot = math_face slot 0 0 standard.size
++    metrics {slot:slot,offset:starts[slot],body:body,roman:roman,pt:pt,design:design,tex:tex}
++}
++my math_face(slot: int, body: int, roman: int, pt: int, tex: bool) = measured_face slot body roman pt pt tex
++my face slot = math_face slot 0 0 standard.size false
+ my maximum(a: int, b: int) = if a > b: a else: b
+ my half(n: int) = std::int::div n 2
+ my scaled(size: int, n: int) = std::int::div(size*n+500, 1000)
+ my signed size n = if n < 0: 0 - scaled(size, 0-n) else: scaled size n
++// In the JS flow store the design size in thousandths of a TeX
++// point. This keeps fractional base sizes and nomag dimensions exact.
++my physical(f: metrics, n: int) =
++    my pt = maximum 1 f.pt
++    my raw = if f.tex: n*1000 else: n
++    std::int::div(raw + half pt, pt)
+ my metric(f: metrics, size, i) = scaled size data[f.offset+i]
+ my xy(x: int, y: int) = x.show + " " + y.show
+ my at(id: int, x, y) = id.show + " " + xy x y
+@@ -169,8 +176,34 @@
+             box {id:id,width:scaled size number(w),up:scaled size number(h),down:scaled size number(d),slot:(-1)}
+         _ -> builtin::abort "invalid formula text"
+ }
++// fontmath.ltx: script sizes are selected independently at each design.
++// Level 0 is the text font, level 1 a script, level 2 a nested script.
++my tex_points(pt: int, level: int) =
++    if level == 0: pt
++    else if pt < 7500: 5000
++    else if pt < 9500: if level == 1: 6000 else: 5000
++    else if pt < 10500: if level == 1: 7000 else: 5000
++    else if pt < 13200: if level == 1: 8000 else: 6000
++    else if pt < 15800: if level == 1: 10000 else: 7000
++    else if pt < 19000: if level == 1: 12000 else: 10000
++    else if pt < 23000: if level == 1: 14400 else: 12000
++    else: if level == 1: 20000 else: 17280
++my tex_design(pt: int) =
++    if pt < 5500: 0 else if pt < 6500: 1 else if pt < 7500: 2
++    else if pt < 8500: 3 else if pt < 9500: 4 else if pt < 11500: 5 else: 6
++my glyph_index(f: metrics, slot: int) =
++    my normal = data[f.offset+18] + slot * 4
++    if f.tex:
++        my tex = f.offset + data[f.offset+data[f.offset+18]-5]
++        if slot < data[tex] and data[tex+1+slot] > 0:
++            my entry = data[tex+1+slot]
++            my level = data[f.offset+entry]
++            my design = tex_design: tex_points f.design level
++            entry-level+3+4*design
++        else: normal
++    else: normal
+ my glyph(f: metrics, size, slot: int) = {
+-    my i = data[f.offset+18] + slot * 4
++    my i = glyph_index f slot
+     my id = drawing::store: "sized " + f.slot.show + " " + xy slot size
+     box {id:id,width:metric f size i,up:signed size data[f.offset+i+1],down:signed size data[f.offset+i+2],slot:slot}
+ }
+@@ -189,12 +222,32 @@
+         std::text::str::index_range_raw "𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧" left.len: left.len+1
+     else: s
+ }
++my tex_italic(s: str) =
++    my (found, left, _) = builtin::str_partition "ABCDEFGHIJKLMNOPQRSTUVWXYZαβγδεζηθικλμνξοπρςστυφχψω∂ϵϑϕϱϖ" s
++    if found:
++        std::text::str::index_range_raw "𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆𝑇𝑈𝑉𝑊𝑋𝑌𝑍𝛼𝛽𝛾𝛿𝜀𝜁𝜂𝜃𝜄𝜅𝜆𝜇𝜈𝜉𝜊𝜋𝜌𝜍𝜎𝜏𝜐𝜑𝜒𝜓𝜔𝜕𝜖𝜗𝜙𝜚𝜛" left.len: left.len+1
++    else: math_italic s
++// Roman operators and mathrm words have math-size metrics, including
++// the optical script sizes. Keep natural language with the shaping engine.
++my tex_word(s: str) =
++    my $ok = s.len > 0
++    for i in 0..<s.len:
++        my ch = std::text::str::index_range_raw s i: i+1
++        my (found,_,_) = builtin::str_partition "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" ch
++        if not found: &ok = false
++    $ok
+ my em_at(f: metrics, level: int) =
+-    if level < 2: 1000 else: data[f.offset + (if level == 2: 6 else: 7)]
++    if level < 2: 1000
++    else if f.tex and f.design > 0:
++        my pt = tex_points f.design: level-1
++        std::int::div(pt*1000 + half f.design, f.design)
++    else: data[f.offset + (if level == 2: 6 else: 7)]
+ my stack_info(f: metrics) = data[f.offset+data[f.offset+18]-4]
+ my token(f: metrics, level, tag: str, s: str) =
+     my size = em_at f level
+-    my text = if tag == "mi" and s.len == 1: math_italic s else: s
++    my text = if tag == "mi" and s.len == 1:
++        if f.tex: tex_italic s else: math_italic s
++    else: s
+     my $out = empty
+     for i in 0..<text.len:
+         my ch = std::text::str::index_range_raw text i: i+1
+@@ -314,11 +367,26 @@
+ 
+ // Simultaneous scripts share a nucleus. Resolve both baselines before
+ // sampling the four corners. Only the superscript gets italic correction.
+-my scripts(f: metrics, size, small, tight, italic, a: box, sub: box, sup: box) = {
++my scripts(f: metrics, size, small, display, tight, italic, a: box, sub: box, sup: box) = {
+     my both = sub.id > (-1) and sup.id > (-1)
+     my shift = metric f size: if tight: 25 else: 8
+-    my rise = maximum shift: maximum(metric f size 9 + sup.down, a.up - metric f size 10)
+-    my drop = maximum(metric f size 15, maximum(sub.up - metric f size 16, a.down + metric f size 17))
++    my tall = a.slot < 0 or a.up + a.down > scaled size 1100
++    // TeX's make_scripts uses the symbol font's sup1, sup2, sup3,
++    // sub1 and sub2. A single character has no nucleus box to drop.
++    my rise = if f.tex:
++        my minimum = scaled size: if size < 600: if tight: 294 else: 404
++            else if size < 900: if tight: 286 else: 431
++            else if tight: 289 else if display: 413 else: 363
++        my initial = if tall: a.up - scaled(small, if small < 600: 494 else: 353) else: 0
++        maximum minimum: maximum initial: sup.down + scaled size 108
++    else: maximum shift: maximum(metric f size 9 + sup.down, a.up - metric f size 10)
++    my drop = if f.tex:
++        my minimum = scaled size: if size < 600: if both: 400 else: 200
++            else if size < 900: if both: 286 else: 143
++            else if both: 247 else: 150
++        my initial = if tall: a.down + scaled(small, if small < 600: 100 else: 71) else: 0
++        maximum initial: maximum minimum: if both: 0 else: sub.up - scaled size 344
++    else: maximum(metric f size 15, maximum(sub.up - metric f size 16, a.down + metric f size 17))
+     my extra = if both: maximum 0: metric f size 26 + sup.down + sub.up - rise - drop else: 0
+     my lift = if both: maximum 0: metric f size 27 + sup.down - rise else: 0
+     my add = if lift < extra: lift else: extra
+@@ -327,17 +395,18 @@
+     my base = edge_of f size a 0
+     // Extended shapes already include the slant in their advance.
+     my extended = a.slot > (-1) and data[f.offset+(decoration f)+12+2*a.slot] == 1
+-    my origin = if extended: a.width - italic else: a.width
++    my origin = if extended or f.tex: a.width - italic else: a.width
+     my x = if sub.id < 0: a.width else:
+         my lower = edge_of f small sub: 0-d
+-        maximum 0: origin + kern f base lower false
++        if f.tex: maximum 0 origin else: maximum 0: origin + kern f base lower false
+     my y = if sup.id < 0: a.width else:
+         my upper = edge_of f small sup u
+-        maximum 0: origin + italic + kern f base upper true
++        if f.tex: a.width else: maximum 0: origin + italic + kern f base upper true
+     my top = if sup.id < 0: a.id else: pair a.id 0 0 sup.id y: 0-u
+     my id = if sub.id < 0: top else: pair top 0 0 sub.id x d
+     my extent = maximum(y + sup.width, x + sub.width)
+-    my width = maximum a.width extent + metric f size 11
++    my tail = if f.tex and f.pt > 0: physical f 500 else: metric f size 11
++    my width = maximum a.width extent + tail
+     my up = if sup.id < 0: a.up else: maximum a.up: sup.up + u
+     my down = if sub.id < 0: a.down else: maximum a.down: sub.down + d
+     box {id:id,width:width,up:up,down:down,slot:(-1)}
+@@ -480,7 +549,7 @@
+     my top = a.up + gap + weight + scaled(root.up+root.down-need, roots.share)
+     my y = root.up - top
+     my parts = pair root.id 0 y a.id root.width 0
+-    my length = a.width + scaled size roots.right
++    my length = if f.tex: a.width else: a.width + scaled size roots.right
+     my bar = stroke length 0 weight
+     my id = pair parts 0 0 bar root.width: half weight - top
+     box {id:id,width:root.width+length,up:top+metric f size 14,down:y+root.down,slot:(-1)}
+@@ -491,8 +560,7 @@
+     my base = if display: 2 else: 20
+     my axis = metric f size 0
+     my weight = metric f size 1
+-    my pt = maximum 1 f.pt
+-    my pad = std::int::div(1200+half(pt), pt)
++    my pad = physical f 1200
+     my w = maximum a.width b.width
+     my above = maximum(metric f size base, axis + half weight + metric(f, size, base+2) + a.down)
+     my below = maximum metric(f, size, base+1): b.up + metric(f, size, base+3) + half weight - axis
+@@ -517,10 +585,11 @@
+ struct frame {tag:str,level:int,tight:bool,a:box,b:box,c:box,atom:str,mark:str,cols:int,rows:int}
+ my start tag level tight = frame {tag:tag,level:level,tight:tight,a:empty,b:empty,c:empty,atom:"",mark:"",cols:0,rows:0}
+ my is_arrow(p: frame) = is_annotation p and (p.mark == "→" or p.mark == "←")
+-my has_note(p: frame) = p.mark == "note" or is_arrow p
++my stacked(p: frame) = p.tag == "mover" and p.mark.len > 6 and (std::text::str::index_range_raw p.mark 0 1) == "@"
++my has_note(p: frame) = p.mark == "note" or is_arrow p or stacked p
+ my next_level(p: frame) = {
+     my scripted = p.a.id > (-1) and (p.tag == "msup" or p.tag == "msub" or p.tag == "msubsup")
+-    if scripted or is_arrow p or (p.mark == "note" and p.a.id > (-1)): (if p.level < 2: 2 else: 3)
++    if scripted or is_arrow p or ((p.mark == "note" or stacked p) and p.a.id > (-1)): (if p.level < 2: 2 else: 3)
+     else if p.tag == "mfrac" and p.level < 3: p.level + 1
+     else: p.level
+ }
+@@ -581,6 +650,15 @@
+     "∏" -> "limits"
+     "∫" -> "op"
+     _ -> "ord"
++// AMS and Computer Modern binary operators and relations. Apply atom
++// spacing before the engine's ordinary binary-to-unary correction.
++my tex_atom(s: str) =
++    if s.len == 1:
++        my (bin,_,_) = builtin::str_partition "∗⊠⊞⊟⊡∓÷∘∪∩∧∨⊗⊕⊖⊘⊙⊎⊓⊔⋆⋄⋉⋊∖≀•◁▷⊲⊳" s
++        my (rel,_,_) = builtin::str_partition "∉≢≶≷∋⊂⊃⊆⊇⊊⊋⊈⊉⊑⊒⊣⊢⊥∥∣≈∼≡≃≅≍∝≺≻≼≽⪯⪰≪≫⩽⩾≲≳≰≱←↔⇔⇐⟶⟵⟷⟺↪↩↠↞⇀⇁↼↽⇌⇆⇄↗↘↖↙" s
++        my (large,_,_) = builtin::str_partition "⋂⋃∐⨁⨂⨀⋁⋀⨄" s
++        if bin: "bin" else if rel: "rel" else if large: "limits" else: atom_class s
++    else: atom_class s
+ my normalize_atom prev atom =
+     if atom == "bin" and (prev == "" or prev == "open" or prev == "rel" or prev == "bin" or prev == "op" or prev == "punct"): "ord"
+     else: atom
+@@ -592,13 +670,21 @@
+     else if left == "bin" or right == "bin": 222
+     else if left == "punct" or right == "op" or (left == "op" and not (right == "open")): 167
+     else: 0
+-my push(p: frame, child: box, kind) = {
++my math_gap(f: metrics, level: int, left, right) =
++    my gap = atom_gap level left right
++    // mu equals one eighteenth of the symbol font's quad (cmsy5..10).
++    if f.tex and gap > 0 and f.design < 9500:
++        my design = tex_design f.design
++        my quad = if design == 0: 1472 else if design == 1: 1278 else if design == 2: 1171 else if design == 3: 1063 else: 1028
++        scaled quad gap
++    else: gap
++my push(f: metrics, p: frame, child: box, kind) = {
+     my a = p.a
+     my atom = normalize_atom p.atom: if p.tag == "mrow" and kind == "limits": "op" else: kind
+     if a.id < 0:
+         frame {tag:p.tag,level:p.level,tight:p.tight,a:child,b:p.b,c:p.c,atom:atom,mark:p.mark,cols:0,rows:0}
+     else if p.tag == "mrow":
+-        my row = beside(a, atom_gap p.level p.atom atom, child)
++        my row = beside(a, math_gap f p.level p.atom atom, child)
+         frame {tag:p.tag,level:p.level,tight:p.tight,a:row,b:p.b,c:p.c,atom:atom,mark:p.mark,cols:0,rows:0}
+     else if p.b.id < 0:
+         frame {tag:p.tag,level:p.level,tight:p.tight,a:p.a,b:child,c:p.c,atom:p.atom,mark:p.mark,cols:0,rows:0}
+@@ -609,8 +695,12 @@
+ // Display sums and products carry their limits above and below the axis.
+ // The slant displaces the two centers in opposite directions.
+ my limits(f: metrics, size, italic, a: box, sub: box, sup: box) = {
+-    my rise = maximum(metric f size 30, a.up + metric f size 29 + sup.down)
+-    my drop = maximum(metric f size 32, a.down + metric f size 31 + sub.up)
++    // cmex10 big_op_spacing parameters include both an ink gap
++    // and a minimum offset relative to the operator, plus outer padding.
++    my rise = if f.tex: a.up + maximum(scaled size 200, scaled size 111 + sup.down)
++        else: maximum(metric f size 30, a.up + metric f size 29 + sup.down)
++    my drop = if f.tex: a.down + maximum(scaled size 600, scaled size 167 + sub.up)
++        else: maximum(metric f size 32, a.down + metric f size 31 + sub.up)
+     my left = half: maximum a.width maximum(sub.width+italic, sup.width-italic) + 1
+     my x = left - half a.width
+     my u = left + half italic - half sup.width
+@@ -618,16 +708,19 @@
+     my top = if sup.id < 0: pair a.id x 0 sub.id d drop else: pair a.id x 0 sup.id u: 0-rise
+     my id = if sub.id < 0 or sup.id < 0: top else: pair top 0 0 sub.id d drop
+     my w = maximum(x+a.width, maximum(u+sup.width, d+sub.width))
+-    my up = if sup.id < 0: a.up else: rise+sup.up
+-    my down = if sub.id < 0: a.down else: drop+sub.down
++    my pad = if f.tex: scaled size 100 else: 0
++    my up = if sup.id < 0: a.up else: rise+sup.up+pad
++    my down = if sub.id < 0: a.down else: drop+sub.down+pad
+     box {id:id,width:w,up:up,down:down,slot:(-1)}
+ }
+ my attach(f: metrics, p: frame, sub: box, sup: box) = {
+     my size = em_at f p.level
+     my slot = p.a.slot
+-    my italic = if slot < 0: 0 else: signed size data[f.offset+data[f.offset+18]+3+4*slot]
++    my italic = if slot < 0: 0
++        else if f.tex and p.mark == "∫" and p.level == 0: scaled size 444
++        else: signed size data[f.offset+glyph_index(f,slot)+3]
+     if p.level == 0 and p.atom == "limits": limits f size italic p.a sub sup
+-    else: scripts(f, size, em_at f next_level(p), p.tight, italic, p.a, sub, sup)
++    else: scripts(f, size, em_at f next_level(p), p.level == 0, p.tight, italic, p.a, sub, sup)
+ }
+ 
+ my matches(l: str, r: str) = case l:
+@@ -642,15 +735,48 @@
+ my fence_need(f: metrics, axis, a: box) =
+     my radius = maximum(a.up-axis, a.down+axis)
+     my proportional = std::int::div(901*radius, 500)
+-    my shortfall = std::int::div(5000, maximum 1 f.pt)
++    my shortfall = if f.tex: physical f 5000 else: std::int::div(5000, maximum 1 f.pt)
+     maximum(proportional, 2*radius - shortfall)
++// CMEX offers discrete 1.2, 1.8, 2.4 and 3 em fences. OpenType
++// includes intermediate optical sizes and narrower vertical bars.
++// Keep the TeX advance even when a nearby outline is selected.
++my tex_fence(f: metrics, size, symbol, need, axis) =
++    my unit = if not (need > scaled size 1201): 0 else if not (need > scaled size 1801): 1 else if not (need > scaled size 2401): 2 else: 3
++    my (round,_,_) = builtin::str_partition "()" symbol
++    my (square,_,_) = builtin::str_partition "[]" symbol
++    my (curly,_,_) = builtin::str_partition "{}" symbol
++    my (angle,_,_) = builtin::str_partition "⟨⟩" symbol
++    my bars = symbol == "|" or symbol == "‖"
++    my widths = if round: [458,597,736,792]
++        else if square: [417,472,528,583]
++        else if curly: [583,667,750,806]
++        else if angle: [472,611,750,806]
++        else if symbol == "/": [578,811,1044,1278]
++        else if symbol == "|": [333,333,333,333]
++        else if symbol == "‖": [556,556,556,556]
++        else: [472,528,583,639]
++    my width = scaled size widths[unit]
++    my total = scaled size (1200+600*unit)
++    my want = if bars: scaled size (1100+560*unit) else if symbol == "/": scaled size (1100+540*unit) else: total - scaled size 12
++    my slot = find_slot symbol
++    my b = recenter(axis, glyph f size: variant f size slot want)
++    my x = std::int::div(width-b.width, 2)
++    my id = if x == 0: b.id else: drawing::store: "shift " + at b.id x 0
++    box {id:id,width:width,up:half(total)+axis,down:half(total)-axis,slot:(-1)}
+ my fence_box(f: metrics, size, symbol, need, axis, fixed) =
++    if f.tex and need > scaled size 1001 and not (need > scaled size 3001):
++        tex_fence f size symbol need axis
++    else: ordinary_fence f size symbol need axis fixed
++my ordinary_fence(f: metrics, size, symbol, need, axis, fixed) =
+     my slot = find_slot symbol
+     // Angle brackets can have finite sizes but no extensible assembly.
+     my finite = if fixed: false else:
+         my r = construction f slot
+         r > 0 and data[f.offset+r+1] == data[f.offset+r+2]
+-    my b = if finite: glyph f size: variant f size slot need
++    my b = if f.tex and size < 1000 and not (height f size slot < need):
++            my small = stack_info(f)+6+2*slot+(if size < 600: 1 else: 0)
++            glyph f size data[f.offset+small]
++        else if finite: glyph f size: variant f size slot need
+         else: stretch f size slot need
+     recenter axis b
+ my enclose(f: metrics, size, l, a: box, r, binomial, level) =
+@@ -659,7 +785,12 @@
+         else: fence_need f axis a
+     my left = fence_box f size l need axis binomial
+     my right = fence_box f size r need axis binomial
+-    beside(beside left 0 a, 0, right)
++    my group = beside(beside left 0 a, 0, right)
++    // Scripts after an ordinary right parenthesis belong to that
++    // character. A tall or extensible delimiter is a box nucleus.
++    if f.tex and not binomial and (r == ")" or r == "]") and not (need > size):
++        box {id:group.id,width:group.width,up:group.up,down:group.down,slot:right.slot}
++    else: group
+ 
+ // Cells are pushed in reading order. An inner matrix consumes its own
+ // suffix before becoming one cell of the outer matrix.
+@@ -689,10 +820,17 @@
+             my up = maximum prior.up cells[k+2]
+             my down = maximum prior.down cells[k+3]
+             &line = box {id:id,width:w,up:up,down:down,slot:(-1)}
+-            &x = w + scaled size 800
+-        my row = $line
++            &x = w + scaled size (if f.tex: 1000 else: 800)
++        // amsmath's matrix uses an array strut. The cases environment
++        // stretches it by 1.2 and leaves its columns flush left.
++        my raw = $line
++        my h = if flush_left: 1008 else: 840
++        my d = if flush_left: 432 else: 360
++        my row = if f.tex:
++            box {id:raw.id,width:raw.width,up:maximum raw.up (scaled size h),down:maximum raw.down (scaled size d),slot:(-1)}
++        else: raw
+         my above = $out
+-        my y = above.down + scaled size 400 + row.up
++        my y = above.down + (if f.tex: 0 else: scaled size 400) + row.up
+         &out = if i == 0: row else:
+             my id = pair above.id 0 0 row.id 0 y
+             box {id:id,width:row.width,up:above.up,down:y+row.down,slot:(-1)}
+@@ -716,7 +854,7 @@
+     case builtin::str_decimals(p.mark.split " "):
+         [pad,r,g,b,x,y,z,weight] ->
+             if pad < 0 or f.pt < 1 or weight < 0 or weight > 1: builtin::abort "invalid highlight"
+-            my gap = std::int::div(pad + half f.pt, f.pt)
++            my gap = physical f pad
+             my w = a.width + 2*gap
+             my u = a.up + gap
+             my d = a.down + gap
+@@ -739,18 +877,38 @@
+         if is_arrow p: wide_arrow f size p.mark a b
+         else: finish_annotation f p size a b
+ }
++my overprint(p: frame, size, a: box, b: box) =
++    if b.id < 0 or p.c.id > (-1): builtin::abort "expected one overscript"
++    my raw = std::text::str::index_range_raw p.mark 1 p.mark.len
++    case builtin::str_decimals(raw.split " "):
++        [gap,lap,paint,r,g,blue] ->
++            if gap > 4000 or gap < 0: builtin::abort "invalid overscript gap"
++            my w = if lap == 1: a.width else: maximum a.width b.width
++            my rise = a.up + scaled size gap + b.down
++            my note = if paint == 1: colored b.id r g blue else: b.id
++            my id = pair(a.id, half(w-a.width), 0, note, half(w-b.width), 0-rise)
++            box {id:id,width:w,up:rise+b.up,down:a.down,slot:(-1)}
++        _ -> builtin::abort "invalid overscript"
+ my finish_annotation(f: metrics, p: frame, size, a: box, b: box) = {
+-    if p.mark == "note" and is_annotation p:
++    if stacked p: overprint p size a b
++    else if p.mark == "note" and is_annotation p:
+         if b.id < 0 or p.c.id > (-1): builtin::abort "expected one annotation"
+         annotated(a, b, scaled size 100, p.tag == "mover")
+     else if (p.mark == "⏞" or p.mark == "⏟") and is_annotation p:
+         annotated(a, wide f size p.mark a.width, scaled size 100, p.tag == "mover")
+     else: finish_atom f p size a b
+ }
++my cancel_mark(f: metrics, size, a: box) = {
++    my slash = glyph f size: find_slot "/"
++    my dx = half(a.width-slash.width)
++    my id = pair a.id 0 0 slash.id dx 0
++    box {id:id,width:a.width,up:maximum a.up slash.up,down:maximum a.down slash.down,slot:(-1)}
++}
+ my finish_atom(f: metrics, p: frame, size, a: box, b: box) = {
+     if b.id < 0 and is_annotation p: decorate f size a p.mark
+     else if b.id < 0:
+         case p.tag:
++            "menclose" -> cancel_mark f size a
+             "msqrt" -> radical(f, size, p.level == 0, a)
+             _ -> builtin::abort: "missing child in " + p.tag
+     else if p.tag == "mfrac" and p.mark == "stack": stack_box(f, size, p.level == 0, a, b)
+@@ -764,22 +922,28 @@
+         my upper = if p.tag == "msup": b else: p.c
+         attach f p lower upper
+ }
++my tex_op(f: metrics, size, level, text, op_box: box) =
++    if f.tex and level == 0 and (text == "∑" or text == "∏" or text == "∐"):
++        box {id:op_box.id,width:op_box.width,up:scaled size 1050,down:scaled size 550,slot:op_box.slot}
++    else if f.tex and level == 0 and text == "∫":
++        box {id:op_box.id,width:scaled size 1000,up:scaled size 1361,down:scaled size 861,slot:op_box.slot}
++    else: op_box
+ my open_tag(f: metrics, level, tight, tag: str, text: str) = {
+     my size = em_at f level
+     my p = start tag level tight
+     if tag == "mtext":
+-        my b = text_box f.body size text
++        my b = if f.tex and tex_word text: token f level "mn" text else: text_box f.body size text
+         frame {tag:tag,level:level,tight:tight,a:b,b:empty,c:empty,atom:"ord",mark:"",cols:0,rows:0}
+     else if tag == "mi" or tag == "mn" or tag == "mo":
+         if text.len == 0: builtin::abort: "empty " + tag
+-        my atom = if tag == "mo": atom_class text else: "ord"
++        my atom = if f.tex and not (tag == "mn"): tex_atom text else if tag == "mo": atom_class text else: "ord"
+         my op = atom == "op" or atom == "limits"
+         my leaf = if op:
+             my i = find_slot text
+             // A text integral can already exceed DisplayOperatorMinHeight.
+             my large = maximum(height f size i + 1, metric f size 28)
+             my slot = if level == 0: variant f size i large else: i
+-            recenter(metric f size 0, glyph f size slot)
++            tex_op f size level text: recenter(metric f size 0, glyph f size slot)
+         else: token f level tag text
+         frame {tag:tag,level:level,tight:tight,a:leaf,b:empty,c:empty,atom:atom,mark:text,cols:0,rows:0}
+     else:
+@@ -791,6 +955,7 @@
+             "mrow" -> p
+             "mover" -> p
+             "munder" -> p
++            "menclose" -> p
+             "msqrt" -> p
+             "msup" -> p
+             "msub" -> p
+@@ -804,15 +969,19 @@
+     if parent.tag == "msub" and parent.a.id < 0 and p.tag == "msup" and p.b.id > (-1):
+         frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:p.a,b:parent.b,c:p.b,atom:p.atom,mark:p.mark,cols:0,rows:0}
+     else:
+-        my kind = if is_arrow p: "rel" else if p.tag == "mo" or p.tag == "msup" or p.tag == "msub" or p.tag == "msubsup": p.atom else: "ord"
++        my kind = if is_arrow p or p.tag == "menclose": "rel" else if p.tag == "mo" or (f.tex and p.tag == "mi") or p.tag == "msup" or p.tag == "msub" or p.tag == "msubsup": p.atom else: "ord"
+         // A binomial consumes the same finished fraction as an ordinary
+         // atom. Keep its mark until the closing parenthesis arrives.
+         my child = if p.tag == "mpadded": padded f p else: finish f p
+         if parent.mark == "(" and parent.a.id < 0 and p.tag == "mfrac" and p.mark == "stack":
+             frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:child,b:empty,c:empty,atom:"ord",mark:"binom",cols:0,rows:0}
+-        else: push parent child kind
++        // A script nucleus still has no left context. Keep its binary
++        // class until the complete scripted atom joins the outer row.
++        else if f.tex and (kind == "bin" or p.mark == "∫") and parent.a.id < 0 and (parent.tag == "msub" or parent.tag == "msup" or parent.tag == "msubsup"):
++            frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:child,b:empty,c:empty,atom:kind,mark:p.mark,cols:0,rows:0}
++        else: push f parent child kind
+ my add_child(f: metrics, parent: frame, p: frame) =
+-    my fence = parent.tag == "mrow" and p.tag == "mo"
++    my fence = parent.tag == "mrow" and p.tag == "mo" and not (p.mark == "fixed")
+     my opening = p.atom == "open" or p.mark == "|" or p.mark == "‖"
+     if fence and parent.a.id < 0 and parent.mark == "" and opening:
+         frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:empty,b:empty,c:empty,atom:"",mark:p.mark,cols:0,rows:0}
+@@ -820,7 +989,7 @@
+         my binomial = parent.mark == "binom"
+         my left = if binomial: "(" else: parent.mark
+         my body = enclose(f, em_at f parent.level, left, parent.a, p.mark, binomial, parent.level)
+-        push(start parent.tag parent.level parent.tight, body, if binomial: "ord" else: "close")
++        push(f, start parent.tag parent.level parent.tight, body, if binomial: "ord" else: "close")
+     else: add_script_or_atom f parent p
+ my reduce_frame(f: metrics, parent: frame, p: frame, cells: list int) = {
+     if parent.mark == "note" and parent.a.id < 0 and parent.tag == "mover" and p.tag == "mo" and p.a.id < 0:
+@@ -844,8 +1013,8 @@
+             my size = em_at f p.level
+             my axis = metric f size 0
+             my left = fence_box(f, size, "{", fence_need(f, axis, body), axis, false)
+-            push(start parent.tag parent.level parent.tight, beside left 0 body, "ord")
+-        else: push parent body "ord"
++            push(f, start parent.tag parent.level parent.tight, beside left 0 body, "ord")
++        else: push f parent body "ord"
+     else: add_child f parent p
+ }
+ my closes(tag: str, word: str) =
+@@ -886,12 +1055,28 @@
+         else: ch
+         &out = $out + glyph
+     $out
++my extra_tag(raw: str) =
++    if raw.len < 20: raw
++    else if (std::text::str::index_range_raw raw 0 8) == "mpadded ": "mpadded"
++    else if (std::text::str::index_range_raw raw 0 14) == "mover data-yu=": "overprint"
++    else: raw
+ my highlight_frame(p: frame, raw: str, text: str) =
+     case raw.split "'":
+         ["mpadded data-yu=",mark,""] ->
+             if text.len > 0: builtin::abort "unexpected highlight text"
+             frame {tag:"mpadded",level:next_level p,tight:false,a:empty,b:empty,c:empty,atom:"",mark:mark,cols:0,rows:0}
++        ["mover data-yu=",mark,""] ->
++            if text.len > 0 or mark.len < 7: builtin::abort "invalid overscript"
++            frame {tag:"mover",level:next_level p,tight:false,a:empty,b:empty,c:empty,atom:"",mark:"@" + mark,cols:0,rows:0}
+         _ -> builtin::abort "invalid highlight"
++// Fixed delimiters are independent operators. An alignment cut can
++// separate them, so do not feed them to the matching-fence stack.
++my delimiter_size(tag: str) = case tag:
++    "mo minsize='1.2em' maxsize='1.2em'" -> 1200
++    "mo minsize='1.8em' maxsize='1.8em'" -> 1800
++    "mo minsize='2.4em' maxsize='2.4em'" -> 2400
++    "mo minsize='3em' maxsize='3em'" -> 3000
++    _ -> 0
+ my open_element(f: metrics, p: frame, word: str, heavy) = case word.split ">":
+     [raw,text] -> {
+         my tag = case raw:
+@@ -902,6 +1087,9 @@
+             "mrow" -> raw
+             "mrow displaystyle='true' scriptlevel='0'" -> "mrow"
+             "mrow displaystyle='false' scriptlevel='0'" -> "mrow"
++            "mrow displaystyle='false' scriptlevel='1'" -> "mrow"
++            "mrow displaystyle='false' scriptlevel='2'" -> "mrow"
++            "menclose notation='updiagonalstrike'" -> "menclose"
+             "mfrac linethickness='0'" -> "mfrac"
+             "mtable columnalign='left'" -> "mtable"
+             "mover" -> "msup"
+@@ -913,7 +1101,7 @@
+             "mo form='prefix' movablelimits='false'" -> "mo"
+             "mover accent='true'" -> "mover"
+             "munder accentunder='true'" -> "munder"
+-            _ -> if raw.len > 20 and (std::text::str::index_range_raw raw 0 8) == "mpadded ": "mpadded" else: raw
++            _ -> extra_tag raw
+         if p.tag == "mtable" and not (tag == "mtr"): builtin::abort "expected matrix row"
+         if p.tag == "mtr" and not (tag == "mtd"): builtin::abort "expected matrix cell"
+         if tag == "mtd" and not (p.tag == "mtr"): builtin::abort "unexpected matrix cell"
+@@ -925,16 +1113,23 @@
+         my level = case raw:
+             "mrow displaystyle='true' scriptlevel='0'" -> 0
+             "mrow displaystyle='false' scriptlevel='0'" -> 1
++            "mrow displaystyle='false' scriptlevel='1'" -> 2
++            "mrow displaystyle='false' scriptlevel='2'" -> 3
+             _ -> next_level p
+         my prefix = raw == "mo form='prefix' movablelimits='true'" or raw == "mo form='prefix' movablelimits='false'"
+-        my q = if raw == "mi mathvariant='script'":
++        my fixed = delimiter_size raw
++        my q = if fixed > 0:
++            my size = em_at f level
++            my b = fence_box f size text (scaled size (fixed-10)) (metric f size 0) true
++            frame {tag:"mo",level:level,tight:cramped p,a:b,b:empty,c:empty,atom:"ord",mark:"fixed",cols:0,rows:0}
++        else if raw == "mi mathvariant='script'":
+             my b = script_capital f level text
+             frame {tag:tag,level:level,tight:cramped p,a:b,b:empty,c:empty,atom:"ord",mark:"",cols:0,rows:0}
+         else if prefix:
+-            my b = text_box(f.roman, em_at f level, text)
++            my b = if f.tex and tex_word text: token f level "mn" text else: text_box(f.roman, em_at f level, text)
+             my atom = if raw == "mo form='prefix' movablelimits='true'": "limits" else: "op"
+             frame {tag:tag,level:level,tight:cramped p,a:b,b:empty,c:empty,atom:atom,mark:"",cols:0,rows:0}
+-        else if tag == "mpadded": highlight_frame p raw text
++        else if tag == "mpadded" or tag == "overprint": highlight_frame p raw text
+         else: open_tag f level cramped(p) tag value
+         if raw == "mfrac linethickness='0'":
+             frame {tag:tag,level:q.level,tight:q.tight,a:empty,b:empty,c:empty,atom:"",mark:"stack",cols:0,rows:0}
+@@ -957,7 +1152,7 @@
+     if p.tag == "mrow":
+         my row = if p.a.id < 0: b else: beside p.a 0 b
+         frame {tag:p.tag,level:p.level,tight:p.tight,a:row,b:p.b,c:p.c,atom:p.atom,mark:p.mark,cols:0,rows:0}
+-    else: push p b "ord"
++    else: push f p b "ord"
+ 
+ my expects_accent(p: frame) = is_annotation p and not (has_note p) and p.a.id > (-1)
+ // A combining accent and the preceding '>' form one grapheme.
+@@ -1012,6 +1207,22 @@
+ // Keep the current frame in scalar slots. An element immediately followed
+ // by its matching close reduces in place, without packing either frame
+ // into a list of columns. Only nested elements need the ancestor stack.
++// OML kern pairs with comma and period. These are ordinary
++// adjacent math characters even if TeX assigns a punctuation class.
++my comma_kern(s: str) =
++    if not (s.len == 1): 0 else:
++        my (a,_,_) = builtin::str_partition "FJPUΓΥ" s
++        my (b,_,_) = builtin::str_partition "CHKMNSTXZfjrΠΨδνρσ" s
++        my (c,_,_) = builtin::str_partition "VWY" s
++        if a: 111 else if b: 56 else if c: 167 else: 0
++my pair_kern(f: metrics, p: frame, words: list str, i) =
++    if not f.tex or not (p.tag == "mi") or not (i+2 < builtin::length words): p
++    else if words[i+2] == "mo>," or words[i+2] == "mo>.":
++        my n = scaled (em_at f p.level) (comma_kern p.mark)
++        my a = p.a
++        my k = box {id:a.id,width:maximum(0,a.width-n),up:a.up,down:a.down,slot:a.slot}
++        frame {tag:p.tag,level:p.level,tight:p.tight,a:k,b:p.b,c:p.c,atom:p.atom,mark:p.mark,cols:0,rows:0}
++    else: p
+ my math_parts(f: metrics, level, m: math, wrap, height) =
+     my $parts = ""
+     my $whole = empty
+@@ -1036,10 +1247,16 @@
+         if skip or word.len == 0: next
+         my parent = $top
+         my units = case word:
++            "mspace width='0em'/>" -> 0-1
+             "mspace width='0.166667em'/>" -> 1
+             "mspace width='1em'/>" -> 6
+             "mspace width='2em'/>" -> 12
+             _ -> 0
++        if units < 0:
++            my id = drawing::store "blank"
++            my zero = box {id:id,width:0,up:0,down:0,slot:(-1)}
++            &top = push f parent zero "ord"
++            next
+         if units > 0 and not (expects_accent parent):
+             // A wide gap belongs to the following part. Leading, trailing
+             // and nested spaces stay inside their original box.
+@@ -1051,7 +1268,7 @@
+             else: &top = add_space f parent units
+             next
+         my closing = closes parent.tag word
+-        my p = if closing: parent else: open_child(f, parent, word, $heavy > 0)
++        my p = if closing: parent else: pair_kern(f, open_child(f, parent, word, $heavy > 0), words, i)
+         if p.tag == "mpadded":
+             // Only the mark survives reducing the child into its frame.
+             case p.mark.split " ":
+@@ -1071,9 +1288,15 @@
+         else:
+             &skip = true
+             parent
+-        my kind = break_kind prev p wrap $parents $implicit
++        // TeX inserts relpenalty/binoppenalty after the atom in
++        // inline math. The next atom's glue is discarded at a cut.
++        my inline = f.tex and level == 1
++        my kind = if inline:
++            if can_break(prev,wrap,$parents,$implicit): prev.atom else: ""
++        else: break_kind prev p wrap $parents $implicit
+         my pending = if kind == "rel" or kind == "bin":
+-            my gap = atom_gap level prev.atom kind
++            my following = if inline and p.tag == "mrow": "ord" else if inline: normalize_atom prev.atom p.atom else: kind
++            my gap = math_gap f level prev.atom following
+             &whole = prefix_box $whole $space prev
+             &space = gap
+             my part = break_info height prev kind gap
+@@ -1099,15 +1322,15 @@
+ // Only the code is shared. Each request runs under the current drawing
+ // handler and allocates its own nodes, including for identical formulas.
+ act math_job:
+-    our shape: (int,int,int,int,int,int,str,bool,int) -> (int,int,int,int,int,str)
++    our shape: (int,int,int,int,int,int,str,bool,int,bool,int) -> (int,int,int,int,int,str)
+ my compose_math(a: [math_job] _) = catch a:
+-    math_job::shape (slot,offset,body,roman,pt,level,source,wrap,height), k ->
+-        my f = metrics {slot:slot,offset:offset,body:body,roman:roman,pt:pt}
++    math_job::shape (slot,offset,body,roman,pt,level,source,wrap,height,tex,design), k ->
++        my f = metrics {slot:slot,offset:offset,body:body,roman:roman,pt:pt,design:design,tex:tex}
+         my (b,parts) = math_parts(f, level, math {mathml:source,}, wrap, height)
+         compose_math:k (b.id,b.width,b.up,b.down,b.slot,parts)
+     v -> v
+ my request_math(f: metrics, level, source, wrap, height) = {
+-    my (id,w,u,d,slot,parts) = math_job::shape (f.slot,f.offset,f.body,f.roman,f.pt,level,source,wrap,height)
++    my (id,w,u,d,slot,parts) = math_job::shape (f.slot,f.offset,f.body,f.roman,f.pt,level,source,wrap,height,f.tex,f.design)
+     (box {id:id,width:w,up:u,down:d,slot:slot},parts)
+ }
+ my typeset_math(f: metrics, level, m: math) = {
+@@ -1226,7 +1449,29 @@
+         &label = $label + "." + component.show
+     ($label, $next)
+ 
+-my numbered(a: [numbering] _, ch, sec, eq, th, fig, tab, path: list int) = catch a:
++// TeX theorem environments may share a counter or own one. Keep
++// these counters in the composition pass, so editing a converted
++// manuscript also updates labels and forward references.
++my tex_statement_count(kind: str, ch, sec, th, names: list str, nums: list int) = {
++    my (tagged,scope,_) = builtin::str_partition kind "-"
++    if tagged and scope == "texstar": ("", th, names, nums)
++    else if tagged and (scope == "texdoc" or scope == "texsec" or scope == "texchap"):
++        my prefix = if scope == "texsec": hierarchy ch sec
++            else if scope == "texchap": hierarchy ch 0
++            else: ""
++        my key = prefix + kind
++        my $number = 1
++        my $next = []
++        my $keys = []
++        for i in 0..<builtin::length names:
++            if names[i] == key: &number = nums[i]+1
++            else:
++                &next = $next + [nums[i]]
++                &keys = $keys + [names[i]]
++        (prefix + ($number).show, th, $keys + [key], $next + [$number])
++    else: (hierarchy ch sec + th.show, th+1, names, nums)
++}
++my numbered(a: [numbering] _, ch, sec, eq, th, fig, tab, path: list int, names: list str, nums: list int) = catch a:
+     numbering::step family, k ->
+         my p = hierarchy ch sec
+         // Keep a single tail resume. No counter needs the suspended
+@@ -1239,11 +1484,13 @@
+             "table" -> (p + tab.show,ch,sec,eq,th,fig,tab+1)
+             _ -> builtin::abort "unknown numbering counter"
+         my next = if family == "section" or family == "chapter": [] else: path
+-        numbered k(label) c s e t f b next
++        numbered k(label) c s e t f b next names nums
+     numbering::nested level, k ->
+         my (label, next) = nested_number ch sec path level
+-        numbered k(label) ch sec eq th fig tab next
+-    numbering::statement family, k -> numbered(k(hierarchy ch sec + th.show), ch, sec, eq, th+1, fig, tab, path)
++        numbered k(label) ch sec eq th fig tab next names nums
++    numbering::statement family, k ->
++        my (label,t,keys,next) = tex_statement_count family ch sec th names nums
++        numbered k(label) ch sec eq t fig tab path keys next
+     v -> v
+ 
+ my field(s: str) = {
+@@ -1672,8 +1919,15 @@
+     [a] -> aligned {left:cell_box f a,right:empty,gap:0}
+     [a,b] ->
+         my x = cell_box f a
+-        my y = cell_box f b
+-        aligned {left:x,right:y,gap:cell_gap b}
++        // amsmath prepends an empty ordinary atom to each right
++        // cell. Relations and binary operators get their own left
++        // spacing and a leading plus stays binary within its cell.
++        my spaced = if f.tex and not (b == "<mrow></mrow>"):
++            my (row,start,rest) = builtin::str_partition b "<mrow>"
++            if row and start == "": "<mrow><mspace width='0em'/>" + rest else: b
++        else: b
++        my y = cell_box f spaced
++        aligned {left:x,right:y,gap:if f.tex: 0 else: cell_gap b}
+     _ -> builtin::abort "invalid alignment pair"
+ my measure_row(f: metrics, plain: str) =
+     my (found,prefix,cells) = builtin::str_partition plain lhs
+@@ -1715,8 +1969,11 @@
+ // Reuse the same leaves in the intact box and in the break candidates.
+ // Only the intact grouped version centers its number vertically.
+ my single_display(f: metrics, plain, grouped, spacing: math_spacing) = {
+-    my (raw,parts) = request_math f 0 plain true spacing.height
+-    my b = strut spacing.height raw
++    // A single TeX display has the dimensions of its contents. The
++    // alignment strut belongs to multiline rows, not to a standalone box.
++    my height = if f.tex: 0 else: spacing.height
++    my (raw,parts) = request_math f 0 plain true height
++    my b = strut height raw
+     my whole = if grouped: group_center f b else: b
+     if parts == "": "display " + dimensions whole
+     else: "display wrap " + spacing.gap.show + " " + dimensions whole + " " + parts
+@@ -1770,7 +2027,7 @@
+ 
+ // Each cell is boxed once. The complete width includes trailing empty
+ // pairs, so centering a shorter row cannot displace its occupied cells.
+-my write_table(f: metrics, lines: list equation_row, grouped: bool, group_name: str, parent: str, spacing: math_spacing) =
++my write_table(f: metrics, lines: list equation_row, grouped: bool, group_name: str, parent: str, spacing: math_spacing, sites: list str) =
+     my $measured: list (box, list aligned) = []
+     for row in lines:
+         my item = if row.aside == "": measure_row f row.plain else: (empty,[])
+@@ -1778,24 +2035,41 @@
+     my items = $measured
+     my (columns,width) = equation_columns items
+     my between_rows = para {align:spacing.align,indent:0,before:spacing.between}
++    my row_gap = if f.tex: 100 + physical f 3000 else: spacing.gap
+     my $stack = empty
+     for i in 0..<(builtin::length items):
+         if not (lines[i].aside == ""): print_job::line: "intertext " + lines[i].aside
+         else:
+             my (center,row) = items[i]
+-            my line = strut spacing.height: equation_line center row columns width
++            my raw = equation_line center row columns width
++            my tagged = not (lines[i].custom == "" and lines[i].name == "")
++            // The AMS alignment strut is a zero-width vbox with a
++            // one-point negative kern, shifted down half a point. The
++            // parentheses of an equation tag can exceed its ascent.
++            my ascent = if tagged: 750 else: 690
++            my line = if f.tex:
++                box {id:raw.id,width:raw.width,up:maximum raw.up ascent,down:maximum raw.down 410,slot:(-1)}
++            else: strut spacing.height raw
+             if line.id < 0: builtin::abort "empty equation row"
+             if grouped:
+                 my prev = $stack
+-                &stack = if prev.id < 0: line else: stack_boxes spacing.gap prev line
++                &stack = if prev.id < 0: line else: stack_boxes row_gap prev line
+             else:
+                 if i > 0 and spacing.height > 0:
+                     write_para between_rows
++                my site = if i < builtin::length sites: sites[i] else: ""
++                if not (site == ""): print_job::line: "enter " + field site
++                if f.tex: print_job::line: if i == 0: "layout ams-first" else: "layout ams-row"
+                 row_number lines[i] parent i
+                 put_display line
++                if not (site == ""): print_job::line "leave"
++                ()
+     if grouped:
+         my centered = group_center f $stack
+-        write_tag group_name "" 0 ""
++        my last = lines[builtin::length lines - 1]
++        if f.tex and group_name == "" and not (last.name == "" and last.custom == ""):
++            row_number last "" 0
++        else: write_tag group_name "" 0 ""
+         put_display centered
+     ()
+ my write_multline(f: metrics, lines: list equation_row, spacing: math_spacing) = {
+@@ -1815,7 +2089,15 @@
+             html_line "display " content
+         else: html_line "intertext " row.aside
+     print_job::line "endalign"
+-my write_display(slot: int, body: int, roman: int, pt: int, source: str, spacing: math_spacing) = {
++my inner_alignment(lines: list equation_row) =
++    my $plain = true
++    for i in 0..<(builtin::length lines):
++        my line = lines[i]
++        my named = not (line.name == "" and line.custom == "")
++        if not (line.aside == "") or (i+1 < builtin::length lines and named): &plain = false
++    $plain
++my write_display(slot: int, body: int, roman: int, pt: int, source: str, spacing: math_spacing, design: int, sites: list str) = {
++    my make() = measured_face slot body roman pt design: design > 0
+     my suffix = " columnspacing='0em' columnalign='right left'><mtr>"
+     my (table,before,raw) = builtin::str_partition source suffix
+     // A centered gather cell is an independent one-cell row in both backends.
+@@ -1834,7 +2116,7 @@
+         my lines = read_rows rest: grouped or branch
+         my parent = if branch and not grouped: begin_branches:strip_last family "'" else: ""
+         if multline:
+-            my command = if web: "display multline " + field rest else: write_multline(math_face slot body roman pt, lines, spacing)
++            my command = if web: "display multline " + field rest else: write_multline(make(), lines, spacing)
+             write_tag field(name) "" 0 ""
+             print_job::line command
+         else if web:
+@@ -1843,7 +2125,7 @@
+                 print_job::line: "display split " + field rest
+             else: html_equations lines parent
+         else:
+-            my f = math_face slot body roman pt
++            my f = make()
+             my one = if split and builtin::length lines == 1:
+                 my (explicit,_,_) = builtin::str_partition raw rhs
+                 my (single,leading,_) = builtin::str_partition raw lhs
+@@ -1854,13 +2136,17 @@
+                 my command = single_display(f, strip_last cell "</mtd>", true, spacing)
+                 write_tag(field name, "", 0, "")
+                 print_job::line command
+-            else: write_table f lines split name parent spacing
++            else:
++                // A bare unnumbered table in a TeX display is an
++                // aligned box. A top-level align has one site per row.
++                my nested = f.tex and builtin::length sites == 0 and not branch and inner_alignment lines
++                write_table f lines (split or nested) name parent spacing sites
+     else:
+         my row = equation_info source false
+         if not (row.aside == ""): builtin::abort "intertext must be between equation rows"
+         // Box construction emits drawing commands. The tag must be
+         // immediately followed by its display in the finished stream.
+-        my command = if web: "display " + field row.plain else: single_display(math_face slot body roman pt, row.plain, false, spacing)
++        my command = if web: "display " + field row.plain else: single_display(make(), row.plain, false, spacing)
+         row_number row "" 0
+         print_job::line command
+ }
+@@ -1871,7 +2157,7 @@
+         if not (p.kind == "display"): builtin::abort "use --flow for text"
+         my a = $out
+         my source = p.content
+-        my b = layout_at(math_face 0 0 0 p.font.size, math {mathml:source,})
++        my b = layout_at(math_face 0 0 0 p.font.size false, math {mathml:source,})
+         &out = if a.id < 0: b else: stack_boxes 1100 a b
+     my b = $out
+     if b.width > 11654 or b.up+b.down > 16535: builtin::abort "math exceeds the proof sheet"
+@@ -1894,9 +2180,12 @@
+     if space or t.family == "": builtin::abort "invalid reference family"
+     field: t.family + " " + t.name
+ }
+-my write_inline(font: style, body: int, source: str) = {
+-    my b = typeset_math(math_face font.formula body font.fonts.regular font.size, 1, math {mathml:source,})
+-    print_job::line: "inline " + at b.id b.width b.up + " " + b.down.show
++my write_inline(font: style, body: int, source: str, scale: int, optical: int) = {
++    my pt = font.size * maximum 1 scale
++    my f = measured_face font.formula body font.fonts.regular pt (font.size*optical): scale > 0
++    my (b,parts) = request_math f 1 source f.tex 0
++    if parts == "": print_job::line: "inline " + dimensions b
++    else: print_job::line: "inline wrap 0 " + dimensions b + " " + parts
+ }
+ my page_command(kind, part: span) = {
+     my (tab,_,_) = builtin::str_partition part.content "\t"
+@@ -1919,8 +2208,19 @@
+     write_ink font
+     print_job::line: "style " + xy(text_face font, font.size)
+ 
+-my write_part(english: bool, leading: int, body_em: int, part: span) = {
++my scale_value(tag: str, key: str, default_value: int) =
++    my (found,_,tail) = builtin::str_partition tag key
++    if found:
++        my (_,raw,_) = builtin::str_partition (tail + " ") " "
++        minimum 5000: maximum 100: number raw
++    else: default_value
++my design_scale(tag: str) =
++    my real = scale_value tag " design_scale=" 1000
++    (real, scale_value tag " optical=" real)
++my write_part(english: bool, leading: int, body_em: int, part: span, scales: (int,int)) = {
++    my (scale,optical) = scales
+     my font = part.font
++    my tex = scale > 0
+     write_ink font
+     my formula = part.kind == "inline" or part.kind == "display"
+     my slot = if formula:
+@@ -1945,7 +2245,11 @@
+             print_job::line "catalogue"
+             if web or leading == 0: write_para font.paragraph else: ()
+         "work" -> print_job::line: "work " + field part.content
+-        "auto-ref" -> print_job::line: "auto-ref " + field part.content
++        "auto-ref" ->
++            my command = if tex and part.target.family == "tex-number": "number-ref "
++                else if tex and part.target.family == "tex-paren": "paren-ref "
++                else: "auto-ref "
++            print_job::line: command + field part.content
+         "defer" -> print_job::line: "defer " + part.target.name + " " + field part.content
+         "prefix-ref" -> print_job::line: "prefix-ref " + page_text part.content + "\t" + key part.target
+         "ref" -> print_job::line: "ref " + key part.target
+@@ -1986,8 +2290,11 @@
+             my n = numbering::statement part.target.family
+             if not (part.target.name == ""): print_job::line: "anchor " + key part.target
+             print_job::line: "heading " + field part.content + n
+-        "display" -> write_display(font.formula, slot, font.fonts.regular, size, part.content, display_spacing english leading font)
+-        "inline" -> if web: print_job::line: "inline " + field part.content else: write_inline font slot part.content
++        "display" ->
++            my sites = if part.target.family == "tex-align": part.target.name.split "\n" else: []
++            my pt = size * maximum 1 scale
++            write_display(font.formula, slot, font.fonts.regular, pt, part.content, display_spacing english leading font, size*optical, sites)
++        "inline" -> if web: print_job::line: "inline " + field part.content else: write_inline font slot part.content scale optical
+         _ -> builtin::abort "unknown span"
+ }
+ // Preserve an invalid opening space for the usual diagnostic.
+@@ -2080,6 +2387,7 @@
+     my $after = 0
+     my $listing = false
+     my $previous_front = ""
++    my $tex_metrics = (0,0)
+     // Negative indices visit the class defaults first. Keep document indices
+     // unchanged for headings and first_item, and compile write_part only once.
+     for i in (0-count)..<(builtin::length document.items):
+@@ -2099,6 +2407,11 @@
+         if $listing and (edge or block or kind == "list-start" or kind == "outline" or kind == "auto-outline" or kind == "work" or kind == "columns"):
+             print_job::line "list-end"
+             &listing = false
++        // Optional non-printing layout metadata on structural spans. Links
++        // and equation labels keep their own namespace and cannot emit it.
++        if (block or item or kind == "paper" or kind == "statement-end") and part.target.family == "layout":
++            print_command: "layout " + field part.target.name
++            if kind == "paper" or beamer: &tex_metrics = design_scale part.target.name
+         if block or item:
+             my first = if kind == "paragraph": first_item document.items i else: part
+             my ams = english and print_article
+@@ -2146,7 +2459,7 @@
+         else if kind == "statement-end": ()
+         else:
+             my size = if initial: 0 else: body_em
+-            write_part english leading size part
++            write_part english leading size part $tex_metrics
+     if $listing: print_job::line "list-end"
+     else: ()
+ }
+@@ -2195,7 +2508,7 @@
+         my english = kind == "english-article" and (flow or web)
+         if english and flow: print_job::line "english-article"
+         if english: print_job::line "language-start en"
+-        draw_boxes(compose_math(if flow or web: numbered(article english beamer doc format_block defaults leading base.size, 0, 0, 1, 1, 1, 1, []) else: sheet doc), 0)
++        draw_boxes(compose_math(if flow or web: numbered(article english beamer doc format_block defaults leading base.size, 0, 0, 1, 1, 1, 1, [], [], []) else: sheet doc), 0)
+         if english: print_job::line "language-end" else: ()
+ our article_output(path: str, manuscript, base: style, format_block, defaults, leading: int) =
+     article_output_as "pdf" path manuscript base format_block defaults leading

@@ -1,0 +1,2004 @@
+use super::*;
+
+/// TeX prints individual delimiters, including [a,b), kets and
+/// delimiters spanning rows. Do not ask the expression parser to match
+/// those as grammar. Keep real pairs available to automatic sizing.
+fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
+    let mut pending = Vec::new();
+    let mut loose = BTreeMap::new();
+    while let Some(i) = s.find(['\\', '(', ')', '[', ']']) {
+        s = &s[i..];
+        let at = s.len();
+        let (mark, t) = if let Some((cmd, t)) = command(s) {
+            if matches!(
+                cmd,
+                "left"
+                    | "right"
+                    | "big"
+                    | "Big"
+                    | "bigg"
+                    | "Bigg"
+                    | "bigl"
+                    | "bigr"
+                    | "biggl"
+                    | "biggr"
+                    | "Bigl"
+                    | "Bigr"
+                    | "Biggl"
+                    | "Biggr"
+            ) {
+                s = arg(t).map_or(t, |p| p.1);
+                continue;
+            }
+            if matches!(cmd, "text" | "hbox" | "mbox" | "operatorname") {
+                s = group(t).map_or(t, |p| p.1);
+                continue;
+            }
+            (cmd, t)
+        } else {
+            (&s[..1], &s[1..])
+        };
+        s = t;
+        match mark {
+            "(" => pending.push((at, ")", " paren.l ")),
+            "[" => pending.push((at, "]", r#" "[" "#)),
+            "{" | "lbrace" => pending.push((at, "}", " brace.l ")),
+            "langle" => pending.push((at, "rangle", " angle.l ")),
+            ")" | "]" | "rangle" | "}" | "rbrace" => {
+                let mark = if mark == "rbrace" { "}" } else { mark };
+                if let Some((n, right, left_code)) = pending.pop() {
+                    if right == mark {
+                        continue;
+                    }
+                    loose.insert(n, left_code);
+                }
+                loose.insert(
+                    at,
+                    match mark {
+                        "}" => " brace.r ",
+                        ")" => " paren.r ",
+                        "]" => r#" "]" "#,
+                        _ => " angle.r ",
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    for (at, _, left) in pending {
+        loose.insert(at, left);
+    }
+    loose
+}
+
+/// A style declaration lasts until the end of this group or alignment
+/// cell. Skip balanced inner groups, including literal escaped braces.
+fn styled_part(mut s: &str) -> (&str, &str) {
+    let start = s;
+    let loose = loose_fences(s);
+    while !s.is_empty() {
+        if s.starts_with(['}', '&'])
+            || s.starts_with(r"\\")
+            || s.starts_with(r"\end{")
+            || s.starts_with(r"\right")
+            || loose.contains_key(&s.len())
+                && (s.starts_with([')', ']'])
+                    || s.starts_with(r"\}")
+                    || s.starts_with(r"\rbrace")
+                    || s.starts_with(r"\rangle"))
+        {
+            break;
+        }
+        if let Some((_, t)) = command(s) {
+            s = t;
+        } else if let Some((_, t)) = group(s) {
+            s = t;
+        } else {
+            s = &s[s.chars().next().unwrap().len_utf8()..];
+        }
+    }
+    (&start[..start.len() - s.len()], s)
+}
+
+// Find the closing side of this particular \left. Nested absolute values
+// and scalable fences often appear inside a split display.
+fn invisible_right(mut s: &str) -> bool {
+    let mut depth = 0usize;
+    while let Some(i) = s.find('\\') {
+        let Some((name, t)) = command(&s[i..]) else {
+            return false;
+        };
+        if name == "left" {
+            depth += 1;
+        } else if name == "right" {
+            if depth == 0 {
+                return t.trim_start().starts_with('.');
+            }
+            depth -= 1;
+        }
+        s = t;
+    }
+    false
+}
+
+/// TeX's explicitly sized delimiters are independent atoms. In particular,
+/// an aligned equation may put the two sides in different rows or cells.
+fn fixed_fence<'a>(cmd: &str, input: &'a str) -> Option<(String, &'a str)> {
+    let size = cmd.strip_suffix(['l', 'r', 'm']).unwrap_or(cmd);
+    if !matches!(size, "big" | "Big" | "bigg" | "Bigg") {
+        return None;
+    }
+    let input = input.trim_start();
+    let (mark, tail) = if let Some((name, rest)) = command(input) {
+        let symbol = match name {
+            "{" | "lbrace" => "brace.l",
+            "}" | "rbrace" => "brace.r",
+            "langle" => "angle.l",
+            "rangle" => "angle.r",
+            "lfloor" => "floor.l",
+            "rfloor" => "floor.r",
+            "lceil" => "ceil.l",
+            "rceil" => "ceil.r",
+            "lvert" | "rvert" | "vert" => "bar",
+            "|" | "lVert" | "rVert" | "Vert" => "norm",
+            _ => return None,
+        };
+        (symbol, rest)
+    } else {
+        let symbol = match input.as_bytes().first()? {
+            b'(' => "paren.l",
+            b')' => "paren.r",
+            b'[' => "bracket.l",
+            b']' => "bracket.r",
+            b'|' => "bar",
+            b'/' => "slash",
+            _ => return None,
+        };
+        (symbol, &input[1..])
+    };
+    Some((format!(" {size}({mark}) "), tail))
+}
+
+// The rows of a substack remain inside one mathematical atom. A line
+// break outside that atom would split the highlight across alignment cells.
+fn highlightable(mut body: &str) -> bool {
+    while let Some(i) = body.find(['\\', '&']) {
+        let Some((name, tail)) = command(&body[i..]) else {
+            return false;
+        };
+        match name {
+            "\\" | "begin" => return false,
+            "substack" => body = group(tail).map_or(tail, |(_, rest)| rest),
+            _ => body = tail,
+        }
+    }
+    true
+}
+
+// Only emit fixed grammar and a validated operator name. Simple unstarred
+// declarations stay with the converter, which preserves macro use sites.
+pub(super) fn operator(name: &str, limits: bool) -> Option<String> {
+    let label = name
+        .replace(r"\,", " ")
+        .replace(r"\ ", " ")
+        .replace('~', " ");
+    if label.is_empty()
+        || !limits && !label.contains([',', ' '])
+        || !label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | ',' | '-'))
+    {
+        return None;
+    }
+    let op = if limits { "limits" } else { "op" };
+    Some(format!(" {op}(\"{label}\") "))
+}
+
+// A TeX alignment may omit trailing cells. The drawing engine requires
+// rectangular rows. Restrict this to flat matrices with a literal column
+// count and preserve every supplied cell, including its original order.
+fn pad_matrix(body: &str) -> Option<String> {
+    if !body.contains(r"\hdotsfor") || body.contains(r"\begin{") {
+        return None;
+    }
+    let mut width = 0;
+    let rows = body
+        .split(r"\\")
+        .map(|row| {
+            let mut count = row.matches('&').count() + 1;
+            if let Some((_, t)) = row.split_once(r"\hdotsfor") {
+                let span = group(skip_option(t))?.0.parse::<usize>().ok()?;
+                if !(1..=24).contains(&span) {
+                    return None;
+                }
+                count += span - 1;
+            }
+            width = width.max(count);
+            Some((row, count))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if width > 24
+        || rows.len() > 64
+        || !rows.iter().any(|(s, n)| !s.trim().is_empty() && *n < width)
+    {
+        return None;
+    }
+    Some(
+        rows.into_iter()
+            .map(|(row, n)| {
+                let mut s = row.to_owned();
+                if !row.trim().is_empty() {
+                    s.push_str(&r"&\text{ }".repeat(width - n));
+                }
+                s
+            })
+            .collect::<Vec<_>>()
+            .join(r"\\"),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn pads_only_omitted_trailing_cells() {
+    assert_eq!(
+        pad_matrix(r"a&b\\\hdotsfor{3}\\x&y&z").as_deref(),
+        Some(r"a&b&\text{ }\\\hdotsfor{3}\\x&y&z")
+    );
+    assert_eq!(pad_matrix(r"a&b\\c&d"), None);
+    assert_eq!(pad_matrix(r"a\\\hdotsfor{65535}"), None);
+}
+
+impl Document {
+    pub(super) fn formula(&mut self, l: &str, body: &str, r: &str) -> Result<()> {
+        let (l, r) = match l {
+            r"\begin{math}" => ("$", "$"),
+            r"\begin{displaymath}" => (r"\[", r"\]"),
+            _ => (l, r),
+        };
+        if body.trim() == "'" {
+            self.text.push_str(l);
+            self.text.push_str(r"\prime ");
+            self.text.push_str(r);
+            return Ok(());
+        }
+        let multi = l.contains("eqnarray")
+            || l.contains("align")
+            || l.contains("gather")
+            || l.contains("multline");
+        let body = if l.contains("alignat") {
+            if let Some((_, rest)) = arg(body).filter(|(n, _)| n.parse::<usize>().is_ok()) {
+                rest
+            } else {
+                self.notes
+                    .insert("alignat の列数がないため区切りから推定".into());
+                body
+            }
+        } else {
+            body
+        };
+        if multi
+            && self.layout.js.is_some()
+            && !l.contains("multline")
+            && self.alignment(l, body)?
+        {
+            return Ok(());
+        }
+        if multi
+            && !l.contains('*')
+            && body.matches(r"\label{").count() > 1
+            && !body.contains(r"\begin{")
+        {
+            for row in body.split(r"\\") {
+                let row = skip_option(row);
+                if row.trim().is_empty() {
+                    continue;
+                }
+                self.paragraph();
+                if row.contains(r"\notag") || row.contains(r"\nonumber") {
+                    self.formula(r"\[", row, r"\]")?;
+                } else {
+                    self.formula(r"\begin{equation}", row, r"\end{equation}")?;
+                }
+            }
+            self.notes
+                .insert("複数の式番号を持つ行を個別の数式に分割".into());
+            return Ok(());
+        }
+        let unnumbered = l.contains("equation*") || multi && l.contains('*');
+        let explicit = !self.slides && body.contains(r"\tag{") && (unnumbered || l == r"\[");
+        let (left, right) = if explicit {
+            (r"\begin{equation}", r"\end{equation}")
+        } else if unnumbered {
+            (r"\[", r"\]")
+        } else if multi {
+            (r"\begin{equation}", r"\end{equation}")
+        } else {
+            (l, r)
+        };
+        if multi {
+            self.notes.insert("複数行の式番号を確認".into());
+        }
+        if left == r"\begin{equation}" && !self.slides {
+            self.numbering.record(self.text.len(), body);
+        }
+        self.text.push_str(left);
+        let mut body = if body.contains('%') {
+            strip_comments(body)
+        } else {
+            body.to_owned()
+        };
+        if left == r"\begin{equation}" && body.matches(r"\label{").count() > 1 {
+            let mut start = 0;
+            while let Some(at) = body[start..].find(r"\label{").map(|i| i + start) {
+                let Some((key, t)) = group(&body[at + 6..]) else {
+                    break;
+                };
+                let end = body.len() - t.len();
+                if self.crossrefs.aliases.contains_key(key.trim()) {
+                    body.replace_range(at..end, "");
+                    start = at;
+                } else {
+                    start = end;
+                }
+            }
+        }
+        if left == r"\begin{equation}" && body.matches(r"\label{").count() == 1 {
+            let at = body.find(r"\label{").unwrap();
+            if let Some((key, tail)) = group(&body[at + 6..]) {
+                body = format!("\\label{{{key}}}{}{}", &body[..at], tail);
+            }
+        }
+        if body.contains('\n')
+            && !body.contains('%')
+            && !body.contains("\r\n")
+            && (body.contains("\n\n") || body.contains(r"\begin{"))
+        {
+            body = body.replace('\n', " ");
+        }
+        self.math_text(&body, 0)?;
+        self.text.push_str(right);
+        Ok(())
+    }
+
+    // Use quoted text atoms as temporary separators for older readers that
+    // don't yet accept AMS alignments or matrices. finish() replaces only
+    // our own tokens, after the engine has translated individual math atoms.
+    pub(super) fn atom(&mut self, code: &str) {
+        let token = self.mark(code);
+        self.text.push_str(&format!("\\text{{{token}}}"));
+    }
+    pub(super) fn math_text(&mut self, s: &str, depth: usize) -> Result<()> {
+        self.formula_body(s, depth, false)
+    }
+    fn formula_body(&mut self, mut s: &str, depth: usize, argument: bool) -> Result<()> {
+        ensure!(depth < 48, "数式の入れ子が深すぎます");
+        let wrap = depth == 0
+            && self.layout.js.is_none()
+            && !self.slides
+            && s.len() > 110
+            && s.contains(r"\qquad")
+            && !s.contains('&')
+            && (self.text.ends_with(r"\begin{equation}") || self.text.ends_with(r"\["));
+        if depth > 0 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && ends_word(&self.text) {
+            self.text.push(' ');
+        }
+        if s.trim_start().starts_with(['^', '_']) {
+            self.atom(r#" "" "#);
+        }
+        let loose = if self.layout.js.is_some() {
+            loose_fences(s)
+        } else {
+            BTreeMap::new()
+        };
+        let nested_norm = self.layout.js.is_some() && s.contains(r"\|\|");
+        let mut grid = Vec::new();
+        let mut parens = 0usize;
+        let mut square_ends = Vec::new();
+        let mut fences = vec![];
+        let mut braces = 0usize;
+        while !s.is_empty() {
+            ensure!(self.text.len() < 8 * 1024 * 1024, "Math expansion limit");
+            if let Some(code) = loose.get(&s.len()) {
+                self.atom(code);
+                s = command(s).map_or(&s[1..], |p| p.1);
+                continue;
+            }
+            // A bracket spanning alignment points must not capture the
+            // column separator or line break inside a math group.
+            if s.starts_with('[') && depth == 0 {
+                if let Some((part, rest)) = option(s) {
+                    let crosses_group = ams::crosses_group(part);
+                    if crosses_group {
+                        self.notes
+                            .insert("グループをまたぐ角括弧は文字のまま配置。対応を確認".into());
+                    }
+                    if part.contains('&') || part.contains(r"\\") || crosses_group {
+                        square_ends.push(rest.len() + 1);
+                        self.atom(r#" "[" "#);
+                        s = &s[1..];
+                        continue;
+                    }
+                }
+            }
+            if square_ends.last() == Some(&s.len()) {
+                square_ends.pop();
+                self.atom(r#" "]" "#);
+                s = &s[1..];
+                continue;
+            }
+            let nested = !fences.is_empty() || braces > 0 || parens > 0;
+            if let Some(rest) = s.strip_prefix('~') {
+                self.text.push_str(r"\, ");
+                s = rest;
+                continue;
+            }
+            if s.starts_with('(') {
+                parens += 1;
+            }
+            if s.starts_with(')') {
+                parens = parens.saturating_sub(1);
+            }
+            if (!grid.is_empty() || argument && !nested) && s.starts_with(',') {
+                self.atom(r#" "," "#);
+                s = &s[1..];
+                continue;
+            }
+            if let Some(t) = s
+                .strip_prefix("{}")
+                .filter(|_| !self.text.ends_with(['^', '_']))
+            {
+                if t.starts_with(['^', '_']) {
+                    self.atom(r#" "" "#);
+                } else if ends_word(&self.text) {
+                    self.text.push(' ');
+                } else if self.text.ends_with(r"\text{") {
+                    self.text.push_str("{}");
+                }
+                s = t;
+                continue;
+            }
+            if self.layout.js.is_some()
+                && s.starts_with(
+                    |c: char| matches!(c,'\u{3041}'..='\u{30ff}'|'\u{3400}'..='\u{9fff}'),
+                )
+            {
+                let rest = s.trim_start_matches(jsclasses::japanese);
+                self.math_label(&s[..s.len() - rest.len()], depth + 1)?;
+                s = rest;
+                continue;
+            }
+            if s.starts_with(['．', '。', '、']) {
+                let c = s.chars().next().unwrap();
+                self.atom(&format!(r#" "{c}" "#));
+                s = &s[c.len_utf8()..];
+                continue;
+            }
+            if let Some((args, tail)) = s
+                .strip_prefix('{')
+                .filter(|s| s.contains(r"\choose"))
+                .and_then(|_| group(s))
+            {
+                if let Some((a, b)) = args.split_once(r"\choose").filter(|(x, y)| {
+                    !x.trim().is_empty()
+                        && !y.trim().is_empty()
+                        && !x.contains(['{', '}'])
+                        && !y.contains(['{', '}'])
+                        && !y.starts_with(char::is_alphabetic)
+                }) {
+                    self.text.push_str(r"\binom{");
+                    self.math_text(a.trim(), depth + 1)?;
+                    self.text.push_str("}{");
+                    self.math_text(b.trim(), depth + 1)?;
+                    self.text.push('}');
+                    s = tail;
+                    continue;
+                }
+            }
+            if let Some(rest) = s.strip_prefix("'") {
+                let primes = 1 + rest.bytes().take_while(|b| *b == b'\'').count();
+                if primes >= 2 {
+                    self.text.push_str("^{");
+                    for _ in 0..primes {
+                        self.text.push_str(r"\prime ");
+                    }
+                    self.text.push('}');
+                    s = &s[primes..];
+                    continue;
+                }
+            }
+            if s.starts_with('{') {
+                braces += 1;
+            }
+            if s.starts_with('}') {
+                braces = braces.saturating_sub(1);
+            }
+            if let Some((power, tail)) = s.strip_prefix("'^").and_then(arg) {
+                self.text.push_str(r"^{\prime ");
+                self.math_text(power, depth + 1)?;
+                self.text.push('}');
+                s = tail;
+                continue;
+            }
+            if s.starts_with('&') {
+                self.atom(match grid.last() {
+                    None if nested => " quad ",
+                    Some(&"cases") | None => " & ",
+                    Some(_) => ", ",
+                });
+                s = &s[1..];
+                continue;
+            }
+            let Some((cmd, t)) = command(s) else {
+                let c = s.chars().next().unwrap();
+                self.text.push(c);
+                s = &s[c.len_utf8()..];
+                continue;
+            };
+            let raw = &s[..s.len() - t.len()];
+            s = t;
+            if matches!(cmd, "lvert" | "rvert")
+                && self.text[..self.preamble_end].contains(&format!(r"\let\{cmd}=|"))
+            {
+                self.text.push('|');
+                continue;
+            }
+            if self.layout.js.is_some() {
+                if nested_norm && cmd == "|" {
+                    self.atom(" bar.v.double ");
+                    continue;
+                }
+                if matches!(
+                    cmd,
+                    "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle"
+                ) {
+                    let (part, rest) = styled_part(t);
+                    if !part.trim().is_empty() {
+                        let name = match cmd {
+                            "displaystyle" => "display",
+                            "textstyle" => "inline",
+                            "scriptstyle" => "script",
+                            _ => "sscript",
+                        };
+                        self.atom(&format!(" {name}("));
+                        self.formula_body(part, depth + 1, true)?;
+                        self.atom(") ");
+                    }
+                    s = rest;
+                    continue;
+                }
+                if let Some((symbol, rest)) = fixed_fence(cmd, t) {
+                    self.atom(&symbol);
+                    s = rest;
+                    continue;
+                }
+            }
+            if matches!(
+                cmd,
+                "mathbb" | "mathcal" | "mathsf" | "mathrm" | "mathbf" | "mathfrak" | "mathtt"
+            ) && self.text.ends_with(['^', '_'])
+            {
+                if let Some((body, rest)) = arg(t) {
+                    self.text.push('{');
+                    self.text.push_str(raw);
+                    self.text.push('{');
+                    self.text.push_str(body);
+                    self.text.push_str("}}");
+                    s = rest;
+                    continue;
+                }
+            }
+            if self.evaluations.contains(cmd) {
+                if let Some((v, tail)) = group(skip_option(t)) {
+                    self.math_text(v, depth + 1)?;
+                    self.atom("|");
+                    s = tail;
+                    continue;
+                }
+            }
+            if cmd == "stackon" && self.layout.js.is_some() {
+                if let Some((base, note, tail)) = group(skip_option(t))
+                    .and_then(|(base, next)| group(next).map(|(note, tail)| (base, note, tail)))
+                {
+                    self.stack_on(base, note, option(t).map(|p| p.0), depth + 1)?;
+                    s = tail;
+                    continue;
+                }
+            }
+            if let Some(alias) = self.aliases.get(cmd) {
+                self.text.push('\\');
+                self.text.push_str(alias);
+                self.text.push(' ');
+                continue;
+            }
+            if let Some(value) = self.operators.get(cmd).cloned() {
+                self.atom(&value);
+                continue;
+            }
+            if let Some(after) = self.external_list(cmd, t, true) {
+                s = after;
+                continue;
+            }
+            if let Some((n, body)) = self.macros.get(cmd) {
+                let short = body.split_whitespace().collect::<String>();
+                // Keep native unary macro definitions. Inline the other
+                // undelimited math macros after scanning each argument once.
+                // The scanner never substitutes into an argument a second time.
+                let script = short.strip_prefix("{}").unwrap_or(&short);
+                if *n == 0
+                    && script.starts_with(['_', '^'])
+                    && group(&script[1..]).is_some_and(|(v, t)| t.is_empty() && !v.is_empty())
+                    && !short.contains(&format!("\\{cmd}"))
+                {
+                    if script.len() != short.len() {
+                        self.atom(r#" "" "#);
+                    }
+                    self.text.push_str(&script[..1]);
+                    self.text.push('{');
+                    self.math_text(&script[2..script.len() - 1], depth + 1)?;
+                    self.text.push('}');
+                    continue;
+                }
+                let local = *n == 0 && short.contains(r"\mathrm{") && short.contains(',')
+                    || self.inline_definitions.contains(cmd)
+                    || *n == 0
+                        && (short.contains(r"\overleftarrow")
+                            || short.contains(r"\overrightarrow"))
+                    || *n == 0
+                        && [
+                            r"\mathbin",
+                            r"\mathord",
+                            r"\mathrel",
+                            r"\mathop",
+                            r"\mathopen",
+                            r"\mathclose",
+                        ]
+                        .iter()
+                        .any(|k| short.starts_with(k));
+                if *n <= 9
+                    && (*n >= 2 && short != r"\langle#1,#2\rangle"
+                        || local
+                        || cmd.bytes().all(|c| c.is_ascii_digit()))
+                    && short.len() <= 4096
+                    && !short.contains(&format!("\\{cmd}"))
+                    && !body.contains('$')
+                    && ![r"\def", r"\newcommand", r"\if", r"\begin{document}"]
+                        .iter()
+                        .any(|v| body.contains(v))
+                {
+                    let mut args = Vec::new();
+                    let mut after = t;
+                    for _ in 0..*n {
+                        let Some((value, next)) = arg(after) else {
+                            break;
+                        };
+                        args.push(value);
+                        after = next;
+                    }
+                    if let Some(expanded) = (args.len() == *n)
+                        .then(|| environments::math_substitute(body, &args))
+                        .flatten()
+                    {
+                        if !self.inline_definitions.contains(cmd) || *n > 0 {
+                            self.notes.insert(format!("数式命令を展開: \\{cmd}"));
+                        }
+                        self.math_text(&expanded, depth + 1)?;
+                        if expanded.trim_end().ends_with(char::is_alphabetic)
+                            && after.starts_with(|c: char| c.is_ascii_alphabetic())
+                        {
+                            self.text.push(' ');
+                        }
+                        s = after;
+                        continue;
+                    }
+                }
+                if *n == 0 {
+                    if let Some(label) = short
+                        .strip_prefix(r"\mathop{\mathrm{")
+                        .and_then(|v| v.strip_suffix(r"}}\nolimits"))
+                        .filter(|v| v.bytes().all(|b| b.is_ascii_alphabetic()))
+                    {
+                        self.text.push_str(&format!("\\operatorname{{{label}}}"));
+                        continue;
+                    }
+                }
+                if *n == 1
+                    && matches!(
+                        short.as_str(),
+                        r"\mathbf{#1}" | r"\boldsymbol{#1}" | r"\bm{#1}"
+                    )
+                {
+                    if let Some((value, tail)) = arg(t) {
+                        if let Some(code) = ams::bold(value) {
+                            self.atom(&code);
+                            s = tail;
+                            continue;
+                        }
+                    }
+                }
+                if *n == 1 && short == r"\mathinner{#1}" && arg(t).is_some() {
+                    let (v, tail) = arg(t).unwrap();
+                    self.math_text(v, depth + 1)?;
+                    s = tail;
+                    continue;
+                }
+                if *n == 0
+                    && matches!(
+                        short.as_str(),
+                        r"\widehat" | r"\widetilde" | r"\hat" | r"\tilde" | r"\bar"
+                    )
+                {
+                    if let Some((v, tail)) = arg(t) {
+                        self.text.push_str(&short);
+                        self.text.push('{');
+                        self.math_text(v, depth + 1)?;
+                        self.text.push('}');
+                        s = tail;
+                        continue;
+                    }
+                }
+                if *n == 0
+                    && short.contains(r"\operatorname{")
+                    && short.contains(',')
+                    && !short.contains(&format!("\\{cmd}"))
+                {
+                    self.math_text(&body.clone(), depth + 1)?;
+                    continue;
+                }
+                if *n == 0 && short == r"\mathbin{\mkern-3mu\circ\mkern-3mu}" {
+                    self.text.push_str(r"\circ ");
+                    continue;
+                }
+                if *n == 1
+                    && (short == r"\textbf{#1}"
+                        || short.starts_with(r"\textcolor{") && short.ends_with("{#1}")
+                        || short.starts_with(r"\textbf{\textcolor{") && short.ends_with("{#1}}"))
+                {
+                    if let Some((val, tail)) = group(t) {
+                        let val = val
+                            .strip_prefix('$')
+                            .and_then(|a| a.strip_suffix('$'))
+                            .unwrap_or(val);
+                        self.math_text(val, depth + 1)?;
+                        self.notes.insert("式内の書体・色を確認".into());
+                        s = tail;
+                        continue;
+                    }
+                }
+                if *n == 2 && matches!(short.as_str(), r"\langle#1,#2\rangle" | "(#1,#2)") {
+                    if let Some(((a, _), (b, after))) = arg(t).and_then(|p| Some((p, arg(p.1)?))) {
+                        let parens = short.starts_with('(');
+                        self.text.push_str(if parens { "(" } else { r"\langle " });
+                        self.math_text(a, depth + 1)?;
+                        self.text.push(',');
+                        self.math_text(b, depth + 1)?;
+                        self.text.push_str(if parens { ")" } else { r"\rangle " });
+                        s = after;
+                        continue;
+                    }
+                }
+                if *n == 1
+                    && (short.contains(r"\colorbox")
+                        && (short.contains(r"$\bm{#1}$") || short.contains(r"$\displaystyle#1$"))
+                        || short == r"\mathring{#1}")
+                {
+                    if let Some((a, after)) = arg(t) {
+                        let ring = short == r"\mathring{#1}";
+                        let preserve = !ring && !self.flatten_highlights && highlightable(a);
+                        if ring {
+                            self.text.push_str(r"\overset{\circ}{");
+                        } else if preserve {
+                            self.highlight_used = true;
+                            self.text.push_str(raw);
+                            self.text.push('{');
+                        } else {
+                            self.notes.insert(format!("式の強調色を省略: \\{cmd}"));
+                        }
+                        self.text.push(' ');
+                        self.math_text(a, depth + 1)?;
+                        self.text.push(' ');
+                        if ring || preserve {
+                            self.text.push('}');
+                        }
+                        s = after;
+                        continue;
+                    }
+                }
+                if *n == 1 && short.contains(r"\hyperref[#1]") && group(t).is_some() {
+                    let (key, tail) = group(t).unwrap();
+                    let link = self.math_reference(key);
+                    self.text.push_str(&format!("\\text{{{link}}}"));
+                    s = tail;
+                    continue;
+                }
+                if *n == 1
+                    && short.contains("#1^")
+                    && short.matches('#').count() == 1
+                    && group(t).is_some()
+                    && short.starts_with(r"\frac")
+                {
+                    let (a, tail) = group(t).unwrap();
+                    self.text.push_str(&body.replace("#1", &format!(" {a} ")));
+                    s = tail;
+                    continue;
+                }
+                if *n == 0 && short == r"\overset{\rmiid}{\sim}" {
+                    self.text.push_str(r"\overset{\mathrm{iid}}{\sim}");
+                    continue;
+                }
+                if *n == 0 && short == r"d_{\rmorb}" {
+                    self.text.push_str(r"d_{\mathrm{orb}}");
+                    continue;
+                }
+                if *n == 1 && short.starts_with(r"\quad\text{") && short.ends_with("#1}") {
+                    if let Some((val, after)) = group(t) {
+                        self.text.push_str(r"\quad ");
+                        self.math_label(val, depth + 1)?;
+                        s = after;
+                        continue;
+                    }
+                }
+                self.text.push_str(raw);
+                continue;
+            }
+            match cmd {
+                "mathbf"
+                    if group(t).is_some_and(|(v, _)| {
+                        v.strip_prefix('\\').is_some_and(|n| {
+                            n.starts_with(|c: char| c.is_ascii_lowercase())
+                                && fuzukue_v3::math::bold_greek(n).is_some()
+                        })
+                    }) =>
+                {
+                    let (v, tail) = group(t).unwrap();
+                    self.math_text(v, depth + 1)?;
+                    self.text.push(' ');
+                    s = tail;
+                }
+                "bm" | "mathbf" | "boldsymbol"
+                    if arg(t).is_some_and(|p| {
+                        (cmd == "bm" || p.0.contains('\\')) && ams::bold(p.0).is_some()
+                    }) =>
+                {
+                    let (v, tail) = arg(t).unwrap();
+                    self.atom(&ams::bold(v).unwrap());
+                    s = tail;
+                }
+                "mathbf" if group(t).is_some_and(|(v, _)| matches!(v, "+" | "-" | "=")) => {
+                    let (v, tail) = group(t).unwrap();
+                    self.text.push_str(v);
+                    s = tail;
+                    self.notes.insert("一部の演算子は標準の太さで表示".into());
+                }
+                "alt" | "agt" if self.text[..self.preamble_end].contains("{revtex") => {
+                    self.atom(if cmd == "alt" {
+                        " lt.tilde "
+                    } else {
+                        " gt.tilde "
+                    })
+                }
+                "displaybreak" => {
+                    s = skip_option(t);
+                    self.notes
+                        .insert("displaybreak の改ページ優先度を確認".into());
+                }
+                "gtrless" => self.atom(" gt.lt "),
+                "lessgtr" => self.atom(" lt.gt "),
+                "allowbreak" => self.text.push(' '),
+                "hbox" | "mbox" if group(t).is_some() => {
+                    let (words, after) = group(t).unwrap();
+                    self.math_label(words, depth + 1)?;
+                    s = after;
+                }
+                "vert" => self.atom(r#" "|" "#),
+                "lbrace" | "rbrace" => self.atom(if cmd == "lbrace" {
+                    " brace.l "
+                } else {
+                    " brace.r "
+                }),
+                "bigr" | "biggr" | "Bigr" | "Biggr"
+                    if t.starts_with(r"\rvert")
+                        && !self.text.rsplit_once(r"\lvert").is_some_and(|(_, x)| {
+                            !x.contains(r"\rvert") && !x.contains('$') && !x.contains(r"\]")
+                        }) =>
+                {
+                    self.atom(r#" "|" "#);
+                    s = &t[6..];
+                }
+                ";" | ":" => self.text.push_str(r"\, "),
+                "openone" => {
+                    self.atom(" bold(1) ");
+                    self.notes.insert("二重線の 1 を太字で表記".into());
+                }
+                "coprod" => {
+                    self.atom(r#" limits("coprod") "#);
+                    self.notes.insert("余積記号を coprod と表記".into());
+                }
+                "bf" if t
+                    .trim_start()
+                    .split_once('}')
+                    .is_some_and(|(v, _)| v.len() == 1) =>
+                {
+                    let (v, tail) = t.trim_start().split_once('}').unwrap();
+                    if let Some(code) = ams::bold(v) {
+                        self.atom(&code)
+                    } else if matches!(v, "[" | "]") {
+                        self.atom(&format!(" \"{v}\" "))
+                    } else {
+                        self.text.push_str(v)
+                    }
+                    s = &t[t.len() - tail.len() - 1..];
+                }
+                "left"
+                    if t.starts_with('[')
+                        && option(t).is_some_and(|(part, tail)| {
+                            !part.trim_end().ends_with(r"\right")
+                                && tail.split_once(r"\right]").is_some_and(|(extra, _)| {
+                                    !extra.contains(r"\left") && !extra.contains('[')
+                                })
+                        }) =>
+                {
+                    // A plain ] inside a sized pair is a printed symbol.
+                    // Preserve all three marks, including the unmatched one.
+                    let (part, tail) = option(t).unwrap();
+                    self.text.push_str(r"\left[");
+                    self.math_text(part, depth + 1)?;
+                    self.atom(r#" "]" "#);
+                    self.notes.insert(
+                        "角括弧の数が一致しないため原稿の括弧を残して配置。対応を確認".into(),
+                    );
+                    fences.push(false);
+                    s = tail;
+                }
+                "left"
+                    if (t.starts_with(['[', '(']) || t.starts_with(r"\{"))
+                        && invisible_right(t) =>
+                {
+                    let brace = t.starts_with(r"\{");
+                    self.atom(if brace {
+                        " brace.l "
+                    } else if t.starts_with('(') {
+                        " paren.l "
+                    } else {
+                        r#" "[" "#
+                    });
+                    s = &t[if brace { 2 } else { 1 }..];
+                    fences.push(true);
+                }
+                "lg" | "sec" | "hom" | "cot" | "csc" => self.atom(&format!(" op(\"{cmd}\") ")),
+                "projlim" | "injlim" => self.atom(if cmd == "projlim" {
+                    r#" limits("proj lim") "#
+                } else {
+                    r#" limits("inj lim") "#
+                }),
+                "varDelta" | "varGamma" | "varTheta" | "varLambda" | "varXi" | "varPi"
+                | "varSigma" | "varUpsilon" | "varPhi" | "varPsi" | "varOmega" => {
+                    self.atom(&format!(" {} ", &cmd[3..]));
+                    self.notes.insert("大文字ギリシャ文字の傾きを確認".into());
+                }
+                "kern" | "mkern" if ams::kern(t).is_some() => {
+                    s = ams::kern(t).unwrap();
+                    self.notes.insert("数式内の字間を確認".into());
+                }
+                "shoveleft" | "shoveright" if group(t).is_some() => {
+                    self.notes.insert("multline の行揃えを確認".into());
+                }
+                "framebox" if group(skip_option(skip_option(t))).is_some() => {
+                    let (v, tail) = group(skip_option(skip_option(t))).unwrap();
+                    self.math_label(v, depth + 1)?;
+                    self.notes.insert("framebox の枠と幅を確認".into());
+                    s = tail;
+                }
+                "intertext" | "shortintertext" if group(t).is_some() => {
+                    let (v, tail) = group(t).unwrap();
+                    self.math_label(v, depth + 1)?;
+                    self.atom(" \\ ");
+                    s = tail;
+                }
+                "genfrac" if ams::groups::<6>(t).is_some() => {
+                    let (parts, tail) = ams::groups(t).unwrap();
+                    self.fraction(parts, depth)?;
+                    s = tail;
+                }
+                "sideset" if ams::side_arguments(t).is_some() => {
+                    let (parts, tail) = ams::side_arguments(t).unwrap();
+                    self.sides(parts, depth)?;
+                    s = tail;
+                }
+                "Check"
+                | "check"
+                | "Acute"
+                | "acute"
+                | "Grave"
+                | "grave"
+                | "Dot"
+                | "dot"
+                | "Ddot"
+                | "ddot"
+                | "dddot"
+                | "ddddot"
+                | "Breve"
+                | "breve"
+                | "Bar"
+                | "Vec"
+                | "overleftrightarrow"
+                | "underleftrightarrow"
+                    if arg(t).is_some() =>
+                {
+                    let (v, tail) = arg(t).unwrap();
+                    self.text.push_str(match cmd {
+                        "Check" | "check" => r"\overset{\vee}",
+                        "Acute" | "acute" => r"\overset{\prime}",
+                        "Grave" | "grave" => r"\overset{\text{`}}",
+                        "Dot" | "dot" => r"\overset{\cdot}",
+                        "Ddot" | "ddot" => r"\overset{\cdot\cdot}",
+                        "dddot" => r"\overset{\cdots}",
+                        "ddddot" => r"\overset{\cdot\cdot\cdot\cdot}",
+                        "Breve" | "breve" => r"\overset{\cup}",
+                        "Bar" => r"\bar",
+                        "Vec" => r"\vec",
+                        "overleftrightarrow" => r"\overset{\leftrightarrow}",
+                        _ => r"\underset{\leftrightarrow}",
+                    });
+                    self.text.push('{');
+                    self.math_text(v, depth + 1)?;
+                    self.text.push('}');
+                    s = tail;
+                }
+                "alert" if self.slides && group(overlay(t).1).is_some() => {
+                    let (value, rest) = group(overlay(t).1).unwrap();
+                    self.math_text(value, depth + 1)?;
+                    self.notes.insert("数式内の強調色を確認".into());
+                    s = rest;
+                }
+                "cal"
+                    if arg(t).is_some_and(|(v, _)| {
+                        v.len() == 1 && v.as_bytes()[0].is_ascii_uppercase()
+                    }) =>
+                {
+                    let (v, rest) = arg(t).unwrap();
+                    self.text.push_str(&format!("\\mathcal{{{v}}}"));
+                    s = rest;
+                }
+                "not" if command(t.trim_start()).is_some_and(|p| matches!(p.0, "ll" | "gg")) => {
+                    let (name, tail) = command(t.trim_start()).unwrap();
+                    self.atom(if name == "ll" {
+                        " cancel(lt.double) "
+                    } else {
+                        " cancel(gt.double) "
+                    });
+                    s = tail;
+                }
+                "not" if t.trim_start().starts_with(':') => {
+                    self.atom(" cancel(:) ");
+                    s = &t.trim_start()[1..];
+                }
+                "not" if command(t.trim_start()).is_some_and(|p| p.0 == "equiv") => {
+                    self.text.push_str(r"\nequiv ");
+                    s = command(t.trim_start()).unwrap().1;
+                }
+                "not" if t.trim_start().starts_with('=') => {
+                    self.text.push_str(r"\neq ");
+                    s = &t.trim_start()[1..];
+                }
+                "not" if command(t.trim_start()).is_some_and(|p| p.0 == "in") => {
+                    self.text.push_str(r"\notin ");
+                    s = command(t.trim_start()).unwrap().1;
+                }
+                "sqrt" if option(t).is_some() => {
+                    let (index, rest) = option(t).unwrap();
+                    if let Some((body, tail)) = arg(rest) {
+                        self.atom(" root(");
+                        self.math_text(index, depth + 1)?;
+                        self.atom(", ");
+                        self.math_text(body, depth + 1)?;
+                        self.atom(") ");
+                        s = tail;
+                    } else {
+                        self.text.push_str(raw)
+                    }
+                }
+                "pmb" | "boldsymbol"
+                    if group(t).is_some_and(|(v, _)| {
+                        matches!(
+                            v.trim(),
+                            r"\sum" | r"\prod" | r"\bigg\vert" | r"\infty" | "+" | "0"
+                        )
+                    }) =>
+                {
+                    let (v, tail) = group(t).unwrap();
+                    if v.trim() == r"\bigg\vert" {
+                        self.atom(r#" "|" "#)
+                    } else {
+                        self.math_text(v, depth + 1)?;
+                    }
+                    self.notes.insert("一部の演算子は標準の太さで表示".into());
+                    s = tail;
+                }
+                "widehat" | "widetilde" | "Hat" | "Tilde" | "overrightarrow" | "pmb"
+                    if arg(t).is_some() =>
+                {
+                    let (v, tail) = arg(t).unwrap();
+                    self.text.push_str(match cmd {
+                        "Hat" => r"\hat",
+                        "Tilde" => r"\tilde",
+                        "overrightarrow" => r"\vec",
+                        "pmb" => r"\boldsymbol",
+                        _ => raw,
+                    });
+                    self.text.push('{');
+                    self.math_text(v, depth + 1)?;
+                    self.text.push('}');
+                    s = tail;
+                }
+                "biggl" | "biggr" | "bigl" | "bigr" if t.starts_with(['[', ']']) => {
+                    // Leave literal brackets for the alignment-aware scanner.
+                }
+                "leftroot" | "uproot" if group(t).is_some() => {
+                    s = group(t).unwrap().1;
+                    self.notes.insert("根指数の位置を標準に変更".into());
+                }
+                "hdotsfor" if !grid.is_empty() && group(skip_option(t)).is_some() => {
+                    let (count, tail) = group(skip_option(t)).unwrap();
+                    if let Some(n) = count.parse::<usize>().ok().filter(|n| (1..=24).contains(n)) {
+                        for i in 0..n {
+                            if i > 0 {
+                                self.atom(", ");
+                            }
+                            self.text.push_str(r"\cdots ");
+                        }
+                        self.notes
+                            .insert("行列の列をまたぐ点線を各セルの点列で表現".into());
+                        s = tail;
+                    } else {
+                        self.text.push_str(raw);
+                    }
+                }
+                "iiint" => self.text.push_str(r"\iint\int "),
+                "iiiint" => self.text.push_str(r"\iint\iint "),
+                "idotsint" => self.text.push_str(r"\int\cdots\int "),
+                "overleftarrow" if arg(t).is_some() => {
+                    let (v, tail) = arg(t).unwrap();
+                    self.text.push_str(r"\overset{\leftarrow}{");
+                    self.math_text(v, depth + 1)?;
+                    self.text.push('}');
+                    s = tail;
+                }
+                "underrightarrow" | "underleftarrow" if group(t).is_some() => {
+                    let (v, tail) = group(t).unwrap();
+                    self.text.push_str(if cmd == "underrightarrow" {
+                        r"\underset{\to}{"
+                    } else {
+                        r"\underset{\leftarrow}{"
+                    });
+                    self.math_text(v, depth + 1)?;
+                    self.text.push('}');
+                    s = tail;
+                }
+                "varlimsup" | "varliminf" | "varinjlim" | "varprojlim" => {
+                    self.atom(match cmd {
+                        "varlimsup" => r#" limits("lim sup") "#,
+                        "varliminf" => r#" limits("lim inf") "#,
+                        "varinjlim" => r#" limits("inj lim") "#,
+                        _ => r#" limits("proj lim") "#,
+                    });
+                }
+                "smash" if group(skip_option(t)).is_some() => {
+                    let (v, tail) = group(skip_option(t)).unwrap();
+                    self.math_text(v, depth + 1)?;
+                    s = tail;
+                    self.notes.insert("smash の高さ調整を省略".into());
+                }
+                "pod" if arg(t).is_some() => {
+                    let (v, tail) = arg(t).unwrap();
+                    self.text.push_str(r"\quad (");
+                    self.math_text(v, depth + 1)?;
+                    self.text.push(')');
+                    s = tail;
+                }
+                "backslash" => self.text.push_str(r"\setminus "),
+                "left" | "right"
+                    if t.starts_with(']') && cmd == "left"
+                        || t.starts_with('[')
+                            && (cmd == "right"
+                                || t.split_once(r"\right")
+                                    .is_some_and(|p| p.1.starts_with('['))) =>
+                {
+                    self.atom(if t.starts_with('[') {
+                        r#" "[" "#
+                    } else {
+                        r#" "]" "#
+                    });
+                    s = &t[1..];
+                }
+                "mod" | "bmod" => self.text.push_str(r"\quad\mathrm{mod}\quad "),
+                "qedhere" => self.text.push_str(r"\square "),
+                "cfrac" => {
+                    self.text.push_str(r"\dfrac");
+                    s = skip_option(t);
+                }
+                "pmod" if arg(t).is_some() => {
+                    let (v, tail) = arg(t).unwrap();
+                    self.text.push_str(r"\quad (\mathrm{mod}\,");
+                    self.math_text(v, depth + 1)?;
+                    self.text.push(')');
+                    s = tail;
+                }
+                "operatorname" if group(t.trim_start_matches('*')).is_some() => {
+                    let (name, tail) = group(t.trim_start_matches('*')).unwrap();
+                    if let Some(value) = operator(name, t.starts_with('*')) {
+                        self.atom(&value);
+                        s = tail;
+                    } else if let Some((a, b)) = name
+                        .split_once('^')
+                        .and_then(|(a, v)| arg(v).map(|b| (a, b)))
+                        .filter(|(a, (_, v))| {
+                            a.bytes().all(|c| c.is_ascii_alphabetic()) && v.starts_with(r"\text{-}")
+                        })
+                    {
+                        let (power, suffix) = b;
+                        let end = suffix.trim_start_matches(r"\text{-}");
+                        if end.bytes().all(|c| c.is_ascii_alphabetic()) {
+                            self.text.push_str(&format!(r"{{\mathrm{{{a}}}^{{"));
+                            self.math_text(power, depth + 1)?;
+                            self.text.push_str(&format!("}}\\text{{-{end}}}}}"));
+                            s = tail;
+                        } else {
+                            self.text.push_str(raw);
+                        }
+                    } else {
+                        self.text.push_str(raw);
+                    }
+                }
+                "frac" | "dfrac" | "tfrac" | "binom" | "tbinom" | "dbinom" => {
+                    if let Some(((a, _), (b, after))) = arg(t).and_then(|p| Some((p, arg(p.1)?))) {
+                        self.text.push_str(raw);
+                        for value in [a, b] {
+                            self.text.push('{');
+                            // A literal [ in a numerator may be closed after the
+                            // fraction. Treat both as symbols in their original
+                            // positions rather than moving either across a group.
+                            let crossing = value.rsplit_once('[').and_then(|(head, rest)| {
+                                let (middle, tail) = after.split_once(']')?;
+                                if rest.contains(']')
+                                    || middle.contains('[')
+                                    || head.ends_with(r"\left")
+                                    || head.ends_with('\\')
+                                    || middle.ends_with(r"\right")
+                                {
+                                    return None;
+                                }
+                                Some((head, rest, tail))
+                            });
+                            if let Some((head, rest, tail)) = crossing {
+                                self.math_text(head, depth + 1)?;
+                                self.atom(r#" "[" "#);
+                                self.math_text(rest, depth + 1)?;
+                                square_ends.push(tail.len() + 1);
+                                self.notes
+                                    .insert("分数をまたぐ角括弧の位置を原稿と照合".into());
+                            } else {
+                                self.math_text(value, depth + 1)?;
+                            }
+                            self.text.push('}');
+                        }
+                        s = after;
+                    } else {
+                        self.text.push_str(raw);
+                    }
+                }
+                "hphantom" | "phantom" if group(t).is_some() => {
+                    let (v, after) = group(t).unwrap();
+                    self.text.push_str(r"\qquad ");
+                    if v.contains(r"\qquad") {
+                        self.text.push_str(r"\qquad ");
+                    }
+                    self.notes.insert("数式の不可視部分を空きに近似".into());
+                    s = after;
+                }
+                "xrightleftharpoons" if group(skip_option(t)).is_some() => {
+                    let (below, rest) = option(t).unwrap_or(("", t));
+                    let (above, tail) = group(rest).unwrap();
+                    if !below.is_empty() {
+                        self.text.push_str(r"\underset{");
+                        self.math_text(below, depth + 1)?;
+                        self.text.push_str("}{");
+                    }
+                    self.text.push_str(r"\overset{");
+                    self.math_text(above, depth + 1)?;
+                    self.text.push_str(r"}{\text{⇌}}");
+                    if !below.is_empty() {
+                        self.text.push('}');
+                    }
+                    s = tail;
+                }
+                "twoheadrightarrow" | "rightsquigarrow" => {
+                    self.text.push_str(if cmd == "twoheadrightarrow" {
+                        r"\overset{\mathrm{onto}}{\to}"
+                    } else {
+                        r"\overset{\sim}{\to}"
+                    });
+                    self.notes.insert(format!("\\{cmd} を注記付きの矢印に変換"));
+                }
+                "not"
+                    if command(t.trim_start()).is_some_and(|(name, _)| {
+                        matches!(name, "to" | "rightarrow" | "longrightarrow")
+                    }) =>
+                {
+                    self.atom("↛");
+                    s = command(t.trim_start()).unwrap().1;
+                }
+                "begin" | "end" if group(t).is_some() => {
+                    let (env, next) = group(t).unwrap();
+                    if env == "array" && cmd == "begin" {
+                        if let Some((spec, content)) = group(next) {
+                            if let Some((rows, tail)) = environments::parts(content, "array")
+                                .filter(|p| p.0.contains(r"\begin{array}"))
+                            {
+                                let divider = spec
+                                    .split_once("@{")
+                                    .and_then(|(_, v)| v.split_once('}'))
+                                    .map_or(r"\quad", |p| p.0);
+                                let mut cells = rows.trim();
+                                while !cells.is_empty() {
+                                    if let Some(t) = cells
+                                        .strip_prefix(r"\begin{array}")
+                                        .and_then(group)
+                                        .and_then(|p| environments::parts(p.1, "array"))
+                                    {
+                                        self.atom(" stack(");
+                                        for (i, row) in t.0.split(r"\\").enumerate() {
+                                            if i > 0 {
+                                                self.atom("; ");
+                                            }
+                                            self.math_text(skip_option(row).trim(), depth + 1)?;
+                                        }
+                                        self.atom(") ");
+                                        cells = t.1.trim_start();
+                                    } else if let Some(t) = cells.strip_prefix('&') {
+                                        self.math_text(divider, depth + 1)?;
+                                        cells = t.trim_start();
+                                    } else {
+                                        self.math_text(cells, depth + 1)?;
+                                        break;
+                                    }
+                                }
+                                s = tail;
+                                continue;
+                            }
+                        }
+                    }
+                    if env == "CD" && cmd == "begin" {
+                        if let Some((cd, tail)) = next.split_once(r"\end{CD}") {
+                            if let Some(matrix) = ams::cd(cd) {
+                                self.math_text(&matrix, depth + 1)?;
+                                s = tail;
+                                continue;
+                            }
+                        }
+                    }
+                    let name = match env {
+                        "multlined" | "aligned" | "alignedat" | "gathered" | "split" | "align"
+                        | "align*" => Some(""),
+                        "pmatrix" | "psmallmatrix" => Some("mat"),
+                        "bmatrix" | "bsmallmatrix" => Some("bmat"),
+                        "Bmatrix" | "Bsmallmatrix" => Some("Bmat"),
+                        "vmatrix" | "vsmallmatrix" => Some("vmat"),
+                        "Vmatrix" | "Vsmallmatrix" => Some("Vmat"),
+                        "smallmatrix" | "matrix" => Some("matrix"),
+                        "cases" => Some("cases"),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        if !name.is_empty() {
+                            if cmd == "begin" {
+                                if name != "cases" && next.contains(r"\hdotsfor") {
+                                    if let Some((rows, tail)) =
+                                        next.split_once(&format!("\\end{{{env}}}"))
+                                    {
+                                        if let Some(padded) = pad_matrix(rows) {
+                                            self.notes.insert("行列の末尾の空欄を補完".into());
+                                            self.math_text(
+                                                &format!("\\begin{{{env}}}{padded}\\end{{{env}}}"),
+                                                depth + 1,
+                                            )?;
+                                            s = tail;
+                                            continue;
+                                        }
+                                    }
+                                }
+                                grid.push(name);
+                                if env.ends_with("smallmatrix") && self.layout.js.is_some() {
+                                    self.atom(" script(");
+                                }
+                                self.atom(&format!(" {name}("));
+                            } else {
+                                grid.pop();
+                                self.atom(") ");
+                                if env.ends_with("smallmatrix") && self.layout.js.is_some() {
+                                    self.atom(") ");
+                                }
+                            }
+                        }
+                        s = if cmd == "begin" && env == "alignedat" {
+                            arg(skip_option(next))
+                                .context("Missing alignedat column count")?
+                                .1
+                        } else if cmd == "begin" {
+                            skip_option(next)
+                        } else {
+                            next
+                        };
+                    } else if env == "subarray" && cmd == "begin" && group(next).is_some() {
+                        let (_, rows) = group(next).unwrap();
+                        if let Some((rows, rest)) = rows.split_once(r"\end{subarray}") {
+                            self.text.push_str(r"\begin{array}{l}");
+                            self.text.push_str(rows);
+                            self.text.push_str(r"\end{array}");
+                            s = rest;
+                        } else {
+                            self.text.push_str(raw);
+                        }
+                    } else if env == "array" && cmd == "begin" && group(next).is_some() {
+                        let (_, body) = group(next).unwrap();
+                        if let Some((rows, tail)) = body.split_once(r"\end{array}") {
+                            let rows = rows
+                                .replace(r"\hline", " ")
+                                .replace(r"\midrule", " ")
+                                .replace(r"\toprule", " ")
+                                .replace(r"\bottomrule", " ");
+                            if nested {
+                                self.atom(" stack(");
+                            }
+                            for (i, row) in rows.split(r"\\").enumerate() {
+                                if row.trim().is_empty() {
+                                    continue;
+                                }
+                                if i > 0 {
+                                    self.atom(if nested { "; " } else { " \\ " });
+                                }
+                                if nested {
+                                    for (j, cell) in skip_option(row).split('&').enumerate() {
+                                        if j > 0 {
+                                            self.atom(" quad ");
+                                        }
+                                        self.math_text(&cell.replace(',', r"\text{,}"), depth + 1)?;
+                                    }
+                                } else {
+                                    self.math_text(skip_option(row), depth + 1)?;
+                                }
+                            }
+                            if nested {
+                                self.atom(") ");
+                            }
+                            self.notes.insert("数式配列の列幅と罫線を確認".into());
+                            s = tail;
+                        } else {
+                            self.text.push_str(raw);
+                        }
+                    } else {
+                        self.text.push_str(raw);
+                    }
+                }
+                "\\" => {
+                    s = skip_option(t);
+                    if !s.trim().is_empty() && !s.trim_start().starts_with(r"\end{") {
+                        self.atom(match grid.last() {
+                            Some(&"cases") => ", ",
+                            Some(_) => "; ",
+                            None if nested => " wide ",
+                            None => " \\ ",
+                        });
+                    }
+                }
+                "boxed" | "mathinner" | "mathord" | "mathbin" | "mathrel" | "mathop"
+                | "mathopen" | "mathclose" | "mathpunct"
+                    if arg(t).is_some() =>
+                {
+                    let (v, after) = arg(t).unwrap();
+                    if cmd == "boxed" {
+                        self.notes.insert("囲み罫を省略".into());
+                    }
+                    self.math_text(v, depth + 1)?;
+                    s = after;
+                }
+                "xrightarrow" | "xleftarrow" if option(t).is_some() => {
+                    let (below, rest) = option(t).unwrap();
+                    let (above, tail) = group(rest).context("Missing arrow label")?;
+                    self.text.push_str(r"\underset{");
+                    self.math_text(below, depth + 1)?;
+                    self.text.push_str("}{");
+                    if !above.is_empty() {
+                        self.text.push_str(r"\overset{");
+                        self.math_text(above, depth + 1)?;
+                        self.text.push_str("}{");
+                    }
+                    self.text.push_str(if cmd == "xrightarrow" {
+                        r"\longrightarrow}"
+                    } else {
+                        r"\longleftarrow}"
+                    });
+                    if !above.is_empty() {
+                        self.text.push('}');
+                    }
+                    s = tail;
+                }
+                "xrightarrow" | "xleftarrow" if group(t).is_some() => {
+                    let (label, tail) = group(t).unwrap();
+                    self.text.push_str(r"\overset{");
+                    self.math_text(label, depth + 1)?;
+                    self.text.push_str(if cmd == "xrightarrow" {
+                        r"}{\longrightarrow}"
+                    } else {
+                        r"}{\longleftarrow}"
+                    });
+                    s = tail;
+                }
+                "underbrace" | "overbrace" if group(t).is_some() => {
+                    let (v, after) = group(t).unwrap();
+                    if let Some((label, tail)) = after
+                        .trim_start()
+                        .strip_prefix(if cmd == "underbrace" { '_' } else { '^' })
+                        .and_then(arg)
+                    {
+                        self.text.push_str(if cmd == "underbrace" {
+                            r"\underset{"
+                        } else {
+                            r"\overset{"
+                        });
+                        self.math_text(&label.replace(',', r"\text{,}"), depth + 1)?;
+                        self.text.push_str("}{");
+                        self.math_text(&v.replace(',', r"\text{,}"), depth + 1)?;
+                        self.text.push('}');
+                        self.notes.insert("上下の波括弧を注記に変換".into());
+                        s = tail;
+                    } else {
+                        self.text.push_str(raw);
+                    }
+                }
+                "substack" if group(t).is_some() => {
+                    let (body, tail) = group(t).unwrap();
+                    self.text.push_str(r"\begin{array}{l}");
+                    let body = body.replace(r"\varnothing", r"\emptyset");
+                    self.text.push_str(&body.replace(r"{\rm ", r"\mathrm{"));
+                    self.text.push_str(r"\end{array}");
+                    s = tail;
+                }
+                "mathring" => self.text.push_str(r"\overset{\circ}"),
+                "qquad" if wrap && !nested => {
+                    self.breakable_gaps.insert(self.markers.len());
+                    self.atom(" wide ");
+                }
+                "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr"
+                | "big" | "Big" | "bigg" | "Bigg"
+                    if t.starts_with(r"\{") || t.starts_with(r"\}") =>
+                {
+                    if t.starts_with(r"\{") {
+                        fences.push(false);
+                    } else {
+                        fences.pop();
+                    }
+                    self.text.push(' ');
+                }
+                "big" | "Big" | "bigg" | "Bigg" | "bigm" | "Bigm" | "biggm" | "Biggm"
+                | "displaystyle" | "textstyle" | "scriptstyle" | "!" | "limits" | "nolimits"
+                | "notag" | "nonumber" => {
+                    self.text.push(' ');
+                }
+                "middle" if t.starts_with('|') => {
+                    self.text.push_str(r"\mid ");
+                    s = &t[1..];
+                }
+                "rm" if t
+                    .trim_start()
+                    .split_once('}')
+                    .is_some_and(|(a, _)| !a.is_ascii() && !a.contains('{')) =>
+                {
+                    let (a, b) = t.trim_start().split_once('}').unwrap();
+                    self.math_label(a, depth + 1)?;
+                    self.text.push('}');
+                    s = b;
+                }
+                "rm" => {
+                    self.text.push_str(r"\mathrm ");
+                    if let Some((a, b)) = t.trim_start().split_once('}') {
+                        if a.chars().all(char::is_alphabetic) {
+                            self.text.push_str(&format!("{{{a}}}}}"));
+                            s = b;
+                        }
+                    }
+                }
+                "iff" => self.text.push_str(r"\Longleftrightarrow "),
+                "overstack" | "overset" | "underset" | "stackrel"
+                    if group(t).and_then(|a| group(a.1)).is_some() =>
+                {
+                    let (label, t) = group(t).unwrap();
+                    let (v, tail) = group(t).unwrap();
+                    self.text.push_str(if cmd == "underset" {
+                        r"\underset{"
+                    } else {
+                        r"\overset{"
+                    });
+                    self.math_text(&label.replace(',', r"\text{,}"), depth + 1)?;
+                    self.text.push_str("}{");
+                    self.math_text(&v.replace(',', r"\text{,}"), depth + 1)?;
+                    self.text.push('}');
+                    s = tail;
+                }
+                "stackrel" => self.text.push_str(r"\overset"),
+                "dots" | "dotsc" | "dotso" => self.text.push_str(r"\ldots "),
+                "dotsb" | "dotsi" | "dotsm" => self.text.push_str(r"\cdots "),
+                "implies" => self.text.push_str(r"\Longrightarrow "),
+                "impliedby" => self.text.push_str(r"\Longleftarrow "),
+                "because" => self.atom(" because "),
+                "therefore" => self.atom(" therefore "),
+                "nexists" => self.atom(" not exists "),
+                "subsetneq" | "varsubsetneq" => self.atom(" subset.neq "),
+                "supsetneq" | "varsupsetneq" => self.atom(" supset.neq "),
+                "nsubseteq" => self.atom(" not subset.eq "),
+                "nsupseteq" => self.atom(" not supset.eq "),
+                "lesssim" => self.atom(" lt.tilde "),
+                "Pr" | "deg" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
+                "varnothing" => self.text.push_str(r"\emptyset "),
+                "rightharpoonup" => {
+                    self.atom(r#" overset("w",→) "#);
+                    self.notes.insert("⇀ は弱収束の矢印として表示".into());
+                }
+                "left" => {
+                    fences.push(t.starts_with('.'));
+                    if let Some(rest) = t.strip_prefix('.') {
+                        s = rest;
+                    } else {
+                        self.text.push_str(raw);
+                    }
+                }
+                "right" => match (fences.pop(), t) {
+                    (Some(true), _) if t.starts_with('.') => s = &t[1..],
+                    (Some(true), _) if t.starts_with(')') => {
+                        self.atom(" paren.r ");
+                        s = &t[1..];
+                    }
+                    (Some(true), _) if t.starts_with(']') => {
+                        self.atom(r#" "]" "#);
+                        s = &t[1..];
+                    }
+                    (Some(true), _) if t.starts_with('|') => {
+                        self.atom("|");
+                        s = &t[1..];
+                    }
+                    (Some(true), _) if t.starts_with(r"\}") => {
+                        self.atom(" brace.r ");
+                        s = &t[2..];
+                    }
+                    _ => self.text.push_str(raw),
+                },
+                "multicolumn" if group(t).and_then(|p| group(p.1)).is_some() => {
+                    s = group(group(t).unwrap().1).unwrap().1;
+                    self.notes.insert("結合セルを通常のセルに変換".into());
+                }
+                "textbf" | "textup" | "texttt" | "textit" | "textrm" | "textsf" | "textnormal"
+                | "mbox"
+                    if group(t).is_some() =>
+                {
+                    let (body, tail) = group(t).unwrap();
+                    self.math_label(body, depth + 1)?;
+                    s = tail;
+                }
+                "llcorner" => self.atom("⌞"),
+                "lrcorner" => self.atom("⌟"),
+                "ulcorner" => self.atom("⌜"),
+                "urcorner" => self.atom("⌝"),
+                "asymp" => self.atom("≍"),
+                "mathrm" | "text"
+                    if group(t).is_some()
+                        && (cmd == "text"
+                            || group(t)
+                                .unwrap()
+                                .0
+                                .contains(|c: char| !c.is_ascii_alphanumeric())) =>
+                {
+                    let (body, tail) = group(t).unwrap();
+                    self.math_label(body, depth + 1)?;
+                    s = tail;
+                }
+                "colorbox" if group(t).and_then(|p| group(p.1)).is_some() => {
+                    let (body, tail) = group(group(t).unwrap().1).unwrap();
+                    let body = body
+                        .strip_prefix(r"\color")
+                        .and_then(group)
+                        .map_or(body, |p| p.1);
+                    let body = body
+                        .strip_prefix('$')
+                        .and_then(|s| s.strip_suffix('$'))
+                        .unwrap_or(body);
+                    self.math_text(body, depth + 1)?;
+                    s = tail;
+                    self.notes.insert("式の背景色を確認".into());
+                }
+                "color" | "textcolor" if group(t).is_some() => {
+                    s = group(t).unwrap().1;
+                    self.notes.insert("式の色を確認".into());
+                }
+                "bigvee" => self.atom("∨"),
+                "essinf" | "esssup" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
+                "%" => self.atom(r#""\u{25}""#),
+                "S" => self.text.push_str(r"\text{§}"),
+                "gtrsim" => self.atom(" gt.tilde "),
+                "ll" => self.text.push_str(r"\text{≪}"),
+                "gg" => self.text.push_str(r"\text{≫}"),
+                "rightleftarrows" => self.text.push_str(r"\text{⇄}"),
+                "fallingdotseq" => self.text.push_str(r"\text{≒}"),
+                "Downarrow" => self.text.push_str(r"\text{↓}"),
+                "tag" | "hspace" if group(t.trim_start_matches('*')).is_some() => {
+                    let (v, a) = group(t.trim_start_matches('*')).unwrap();
+                    s = a;
+                    self.notes.insert(format!("式の設定: \\{cmd}{{{v}}}"));
+                }
+                "eqref" | "ref" if group(t).is_some() => {
+                    let (key, tail) = group(t).unwrap();
+                    let link = self.math_reference(key);
+                    self.text.push_str(&format!("\\text{{{link}}}"));
+                    s = tail;
+                }
+                "renewcommand"
+                    if group(t).is_some_and(|(name, t)| {
+                        name == r"\arraystretch" && group(t).is_some()
+                    }) =>
+                {
+                    s = group(group(t).unwrap().1).unwrap().1;
+                }
+                "mathbf" if group(t).is_some_and(|(a, _)| a.contains('/')) => {
+                    let (v, a) = group(t).unwrap();
+                    self.math_text(v, depth + 1)?;
+                    s = a;
+                }
+                "bigotimes" => self.text.push_str(r"\otimes "),
+                "bigoplus" => self.text.push_str(r"\oplus "),
+                "longleftrightarrow" => self.text.push_str(r"\leftrightarrow "),
+                "arg" => self.text.push_str(r"\operatorname{arg}"),
+                "not"
+                    if command(t.trim_start()).is_some_and(|p| {
+                        matches!(p.0, "subset" | "supset" | "subseteq" | "supseteq")
+                    }) =>
+                {
+                    let (name, tail) = command(t.trim_start()).unwrap();
+                    self.atom(match name {
+                        "subset" => " subset.not ",
+                        "supset" => " supset.not ",
+                        "subseteq" => " not subset.eq ",
+                        _ => " not supset.eq ",
+                    });
+                    s = tail;
+                }
+                "ni" => self.text.push_str(r"\text{∋}"),
+                "bullet" => {
+                    self.text.push('{');
+                    self.atom(r#""•""#);
+                    self.text.push('}');
+                }
+                "sqcup" | "bigsqcup" => {
+                    self.atom(" overset(⋅,∪) ");
+                    self.notes.insert("⊔ を点付きの和集合記号で表示".into());
+                }
+                "star" => {
+                    self.text.push_str(r"\ast ");
+                    self.notes.insert("⋆ を ∗ で表示".into());
+                }
+                "rhd" => self.text.push_str(r"\text{▷}"),
+                _ => self.text.push_str(raw),
+            }
+        }
+        Ok(())
+    }
+
+    // A text atom cannot contain TeX commands. Split out its embedded math
+    // and keep each reference visible, with a review note for the label.
+    // A zero-width makebox centers the overscript on the nucleus even
+    // when the annotation is wider. Keep both arguments editable.
+    fn stack_on(&mut self, base: &str, note: &str, gap: Option<&str>, depth: usize) -> Result<()> {
+        let js = self.layout.js.as_ref().unwrap();
+        let space = js.space(gap.unwrap_or("3pt")).unwrap_or(0);
+        let mut note = note.trim();
+        let mut lap = false;
+        if let Some(("makebox", t)) = command(note) {
+            lap = option(t).is_some_and(|(s, _)| js.space(s) == Some(0));
+            if let Some((inner, "")) = group(skip_option(skip_option(t))) {
+                note = inner.trim();
+            }
+        }
+        let mut color = None;
+        if let Some((name, rest)) = command(note)
+            .filter(|(k, _)| *k == "color")
+            .and_then(|(_, t)| group(t))
+        {
+            color = theme::color(&self.text[..self.preamble_end], name);
+            note = rest.trim_start();
+        }
+        if let Some(rest) = note.strip_prefix(r"\scriptsize") {
+            note = rest.trim_start();
+        }
+        let [r, g, b] = color.unwrap_or_default();
+        // Gap in thousandths of the surrounding em.
+        let gap = (f64::from(space) / js.body).round().clamp(0., 4000.) as i32;
+        let code = format!(
+            "{gap} {} {} {r} {g} {b}",
+            u8::from(lap),
+            u8::from(color.is_some())
+        );
+        let n = self.stacks.len();
+        ensure!(
+            n < 676 || self.stacks.contains_key(&code),
+            "Too many annotation styles"
+        );
+        let name = self
+            .stacks
+            .entry(code)
+            .or_insert_with(|| {
+                format!(
+                    "texstack{}{}",
+                    (b'a' + (n / 26) as u8) as char,
+                    (b'a' + (n % 26) as u8) as char
+                )
+            })
+            .clone();
+        self.atom(&format!(" {name}("));
+        self.math_label(base, depth + 1)?;
+        self.atom(",");
+        self.math_label(note, depth + 1)?;
+        self.atom(") ");
+        Ok(())
+    }
+
+    fn math_label(&mut self, mut body: &str, depth: usize) -> Result<()> {
+        ensure!(depth < 48, "数式注記が深すぎます");
+        let mut label = String::new();
+        while !body.is_empty() {
+            if let Some((cmd, t)) = command(body) {
+                match cmd {
+                    _ if self.macros.get(cmd).is_some_and(|(n, v)| {
+                        *n == 0 && v.trim() == r"\reflectbox{$\rightsquigarrow$}"
+                    }) =>
+                    {
+                        if !label.is_empty() {
+                            self.text.push_str(&format!("\\text{{{label}}}"));
+                            label.clear();
+                        }
+                        self.atom(" ⇜ ");
+                        body = t;
+                        continue;
+                    }
+                    _ if super::accent(cmd, t).is_some() => {
+                        let (c, tail) = super::accent(cmd, t).unwrap();
+                        label.push(c);
+                        body = tail;
+                        continue;
+                    }
+                    "textup" | "textnormal" | "textsl" | "textit" | "textbf" | "textsf"
+                    | "textrm" | "texttt" | "textsc" | "emph" | "mbox" | "hbox" | "uline"
+                    | "uwave" | "uuline"
+                        if group(t).is_some() =>
+                    {
+                        let (inner, next) = group(t).unwrap();
+                        if !label.is_empty() {
+                            self.text.push_str(&format!("\\text{{{label}}}"));
+                            label.clear();
+                        }
+                        self.math_label(inner, depth + 1)?;
+                        body = next;
+                        continue;
+                    }
+                    "color" if group(t).is_some() => {
+                        body = group(t).unwrap().1.trim_start();
+                        continue;
+                    }
+                    "em" | "small" | "scriptsize" | "footnotesize" | "bfseries" | "itshape"
+                    | "normalfont" | "rmfamily" => {
+                        body = t.trim_start();
+                        continue;
+                    }
+                    "cn" if group(t)
+                        .is_some_and(|(v, _)| v.bytes().all(|c| c.is_ascii_alphabetic())) =>
+                    {
+                        let (name, tail) = group(t).unwrap();
+                        if !label.is_empty() {
+                            self.text.push_str(&format!("\\text{{{label}}}"));
+                            label.clear()
+                        }
+                        self.atom(&format!(r#" "\\{name}" "#));
+                        body = tail;
+                        continue;
+                    }
+                    "cite" if group(skip_option(t)).is_some() => {
+                        let (key, tail) = group(skip_option(t)).unwrap();
+                        let loc = option(t).map_or("", |p| p.0).replace(r"\S", "§");
+                        label.push_str(&format!("[{key} {loc}]"));
+                        body = tail;
+                        self.notes.insert("数式内の引用を文献キーで表示".into());
+                        continue;
+                    }
+                    "myref" | "autoref" | "eqref" | "ref" | "pageref" if group(t).is_some() => {
+                        let (key, tail) = group(t).unwrap();
+                        if cmd == "pageref" {
+                            label.push_str(key);
+                            self.notes.insert("式内のページ参照をラベル名で表示".into());
+                        } else {
+                            label.push_str(&self.math_reference(key));
+                        }
+                        body = tail;
+                        continue;
+                    }
+                    "go" if group(t).and_then(|p| group(p.1)).is_some() => {
+                        let (key, t) = group(t).unwrap();
+                        let (text, t) = group(t).unwrap();
+                        label.push_str(text);
+                        body = t;
+                        self.notes.insert(format!("式内のリンク先: {key}"));
+                        continue;
+                    }
+                    "," => {
+                        label.push(' ');
+                        body = t;
+                        continue;
+                    }
+                    " " => {
+                        label.push(' ');
+                        body = t;
+                        continue;
+                    }
+                    "%" => {
+                        if !label.is_empty() {
+                            self.text.push_str(&format!("\\text{{{label}}}"));
+                            label.clear();
+                        }
+                        self.atom(r#""\u{25}""#);
+                        body = t;
+                        continue;
+                    }
+                    "S" => {
+                        label.push('§');
+                        body = t;
+                        continue;
+                    }
+                    _ if font(cmd).is_some() => {
+                        body = t.trim_start();
+                        continue;
+                    }
+                    _ => (),
+                }
+            }
+            if let Some((_, inner, _, tail)) = math(body) {
+                if !label.is_empty() {
+                    self.text.push_str(&format!("\\text{{{label}}}"));
+                    label.clear();
+                }
+                self.formula_body(inner, depth + 1, true)?;
+                body = tail;
+                continue;
+            }
+            let c = body.chars().next().unwrap();
+            if c == '\r' || c == '\n' {
+                let next = body[c.len_utf8()..].trim_start();
+                if !next.is_empty()
+                    && !label.ends_with(jsclasses::japanese)
+                    && !label.ends_with(' ')
+                {
+                    label.push(' ');
+                }
+                body = next;
+                continue;
+            }
+            label.push(if c == '~' || c == '\t' { ' ' } else { c });
+            body = &body[c.len_utf8()..];
+        }
+        if !label.is_empty() {
+            self.text.push_str(&format!("\\text{{{label}}}"));
+        }
+        Ok(())
+    }
+}
+
+// Adjacent control words in the TeX token stream are distinct even
+// when argument substitution removes their original separator.
+pub(super) fn ends_word(text: &str) -> bool {
+    let prefix = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    prefix.len() != text.len() && prefix.ends_with('\\')
+}

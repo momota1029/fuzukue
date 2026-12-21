@@ -13,6 +13,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const CORE: &str = "momota1029/fuzukue";
+
+pub fn core_issue(title: &str, body: &str) -> Result<String> {
+    core_issue_with(cli_path(), title, body)
+}
+
+fn core_issue_with(cli: &Path, title: &str, body: &str) -> Result<String> {
+    validate_message(title, body)?;
+    let repo = api(cli, &format!("/repos/{CORE}"), None)?;
+    ensure!(named(&repo, CORE) && public(&repo), tr!("v3-repo-changed"));
+    let issue = api(
+        cli,
+        &format!("/repos/{CORE}/issues"),
+        Some(json!({"title":title,"body":body})),
+    )
+    .with_context(|| tr!("v3-issue-unconfirmed", slug = CORE))?;
+    let number = issue["number"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .context(tr!("v3-missing-number"))?;
+    Ok(format!("https://github.com/{CORE}/issues/{number}"))
+}
+
 pub fn draft(origin: &Origin, source: &str, title: &str, body: &str) -> Result<String> {
     Github {
         cli: cli_path(),
@@ -34,21 +57,26 @@ struct Github<'a> {
     origin: &'a Origin,
 }
 
+fn validate_message(title: &str, body: &str) -> Result<()> {
+    ensure!(
+        !title.trim().is_empty()
+            && title.chars().count() <= 128
+            && !title
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+        tr!("v3-subject-limit")
+    );
+    ensure!(
+        body.len() <= 60_000 && !body.contains('\0'),
+        tr!("v3-description-limit")
+    );
+    Ok(())
+}
+
 impl Github<'_> {
     fn check(&self, title: &str, body: &str) -> Result<Value> {
         self.origin.validate()?;
-        ensure!(
-            !title.trim().is_empty()
-                && title.chars().count() <= 128
-                && !title
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
-            tr!("v3-subject-limit")
-        );
-        ensure!(
-            body.len() <= 60_000 && !body.contains('\0'),
-            tr!("v3-description-limit")
-        );
+        validate_message(title, body)?;
         let repo = self.get("")?;
         ensure!(named(&repo, &self.origin.slug), tr!("v3-repo-changed"));
         if let Some(fork) = &self.origin.fork {
@@ -70,6 +98,9 @@ impl Github<'_> {
 
     fn draft(&self, source: &str, title: &str, body: &str) -> Result<String> {
         let base = self.origin;
+        if let Some(key) = fuzukue_v3::skills::Skill::by_path(&base.file) {
+            key.validate(source)?;
+        }
         ensure!(
             !source.trim().is_empty() && source.len() <= MAX_APP && !source.contains('\0'),
             tr!("v3-proposal-size")
@@ -393,6 +424,7 @@ impl Destination {
 }
 
 pub(super) struct ForkPlan {
+    starters: bool,
     pub upstream: String,
     branch: String,
     commit: String,
@@ -429,7 +461,10 @@ impl ForkPlan {
             let Some(file) = item["path"].as_str() else {
                 continue;
             };
-            if !catalog::app_path(file)
+            let skill = allow_owner
+                && slug == super::starter::UPSTREAM
+                && fuzukue_v3::skills::Skill::by_path(file).is_some();
+            if (!catalog::app_path(file) && !skill)
                 || item["type"] != "blob"
                 || !matches!(item["mode"].as_str(), Some("100644" | "100755"))
             {
@@ -447,6 +482,7 @@ impl ForkPlan {
             entries.insert(file.to_owned(), (oid(item)?.to_owned(), len));
         }
         Ok(Self {
+            starters: allow_owner,
             upstream: slug.to_owned(),
             branch: branch.to_owned(),
             commit: commit.to_owned(),
@@ -509,7 +545,7 @@ impl ForkPlan {
     // Revalidate after reading all pinned blobs, before any possible POST.
     fn confirm_target(&self, cli: &Path) -> Result<Option<Fork>> {
         let direct = self.target.upstream_owner == self.target.owner;
-        let fresh = Self::inspect_target(cli, &self.upstream, direct)?;
+        let fresh = Self::inspect_target(cli, &self.upstream, self.starters)?;
         ensure!(
             self.target == fresh.target
                 && self.commit == fresh.commit
@@ -573,6 +609,26 @@ impl StarterPlan {
 
     pub fn owner(&self) -> bool {
         self.0.target.upstream_owner == self.0.target.owner
+    }
+
+    pub fn skills(&self) -> Result<fuzukue_v3::skills::Skills> {
+        self.skills_with(cli_path())
+    }
+
+    fn skills_with(&self, cli: &Path) -> Result<fuzukue_v3::skills::Skills> {
+        let mut result = fuzukue_v3::skills::Skills::new();
+        for key in fuzukue_v3::skills::ALL {
+            if self.0.entries.contains_key(key.path()) {
+                let selection = self.0.preview_with(cli, key.path())?;
+                key.validate(&selection.source)?;
+                result.insert(key, selection.source);
+            }
+        }
+        ensure!(
+            result.is_empty() || result.len() == fuzukue_v3::skills::ALL.len(),
+            "Incomplete app skills"
+        );
+        Ok(result)
     }
 
     pub fn confirm(&self) -> Result<Vec<Origin>> {
@@ -862,6 +918,57 @@ mod tests {
         let files = super::super::STARTERS.map(|(key, _, source)| (format!("{key}.yu"), source));
         fs::write(temp.path().join("starters"), serde_json::to_vec(&files)?)?;
         Ok(temp)
+    }
+
+    #[test]
+    fn skills_go_to_the_personal_fork_and_core_issues_go_to_fuzukue() -> Result<()> {
+        use fuzukue_v3::skills::{Skill, ALL};
+        let temp = starters("existing")?;
+        let path = temp.path().join("starters");
+        let mut files: Vec<(String, String)> = serde_json::from_slice(&fs::read(&path)?)?;
+        for key in ALL {
+            let name = key.path().split('/').nth(1).unwrap();
+            files.push((
+                key.path().into(),
+                format!("---\nname: {name}\ndescription: Fixture\n---\nGuide\n"),
+            ));
+        }
+        fs::write(&path, serde_json::to_vec(&files)?)?;
+        let cli = temp.path().join("mock-gh");
+        let plan = StarterPlan::inspect_with(&cli)?;
+        let set = plan.skills_with(&cli)?;
+        let mut origin = plan.confirm_with(&cli)?.remove(0);
+        assert!(writes(&temp)?.is_empty());
+        let key = Skill::Writing;
+        origin.file = key.path().into();
+        origin.digest = stamp(&set[&key]);
+        let gh = Github {
+            cli: &cli,
+            origin: &origin,
+        };
+        let replacement = format!("{}\nAdd an example.\n", set[&key]);
+        assert!(gh.draft("Invalid guide", TITLE, BODY).is_err());
+        assert_eq!(
+            gh.draft(&replacement, TITLE, BODY)?,
+            "https://github.com/momota1029/fuzukue-apps/pull/23"
+        );
+        assert_eq!(
+            core_issue_with(&cli, TITLE, BODY)?,
+            "https://github.com/momota1029/fuzukue/issues/24"
+        );
+        let sent = writes(&temp)?;
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent[0][1], "/repos/me/notes/git/trees");
+        assert_eq!(
+            sent[0][2]["tree"],
+            json!([{"path":key.path(),"type":"blob","mode":"100644","content":replacement}])
+        );
+        assert_eq!(sent[3][2]["draft"], true);
+        assert_eq!(
+            sent[4],
+            json!(["POST","/issues",{"title":TITLE,"body":BODY}])
+        );
+        Ok(())
     }
 
     #[test]

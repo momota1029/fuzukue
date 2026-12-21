@@ -16,6 +16,8 @@ permissions:
   contents: read
 
 env:
+  APPS_REV: 9d36961cc6f0624f120322dbc73fc2d74cf3b7ab
+  FUZUKUE_RELEASE_APPS: fuzukue-apps
   YULANG_REV: 38dd279624be539f9cd5464c0809adb707cf5c8c
   CARGO_INCREMENTAL: '0'
 
@@ -23,21 +25,24 @@ jobs:
   fonts:
     runs-on: ubuntu-24.04
     steps:
-      - name: Extract preview fonts from TeX Live
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Extract preview fonts and redistribution licenses
         run: |
           sudo apt-get update
-          mkdir fonts
-          apt-get download texlive-lang-japanese fonts-lmodern
-          dpkg-deb --fsys-tarfile texlive-lang-japanese_*.deb | tar -x -C fonts --transform='s,.*/,,' \
-            --wildcards '*/haranoaji/HaranoAjiMincho-Regular.otf' '*/haranoaji/HaranoAjiGothic-Medium.otf'
-          dpkg-deb --fsys-tarfile fonts-lmodern_*.deb | tar -x -C fonts --transform='s,.*/,,' \
-            --wildcards '*/lm-math/latinmodern-math.otf' \
-              '*/lm/lmroman10-regular.otf' '*/lm/lmroman10-bold.otf' '*/lm/lmroman8-regular.otf' \
-              '*/lm/lmromancaps10-regular.otf' '*/lm/lmroman7-regular.otf'
+          sudo apt-get install -y --no-install-recommends python3-fonttools
+          mkdir -p packages/share
+          (cd packages && apt-get download texlive-lang-japanese fonts-lmodern fonts-ipaexfont-gothic fonts-ipaexfont-mincho fonts-texgyre fonts-liberation texlive-base)
+          # Noble ships STIX 1. Use a pinned STIX Two package for script capitals.
+          curl -fsSL --retry 3 https://archive.ubuntu.com/ubuntu/pool/universe/f/fonts-stix/fonts-stix_2.13b171+ds-2_all.deb -o packages/stix.deb
+          echo '9e61ffc22b977d094168effebde46d33a7646847e4a85f009e4496e087fbeaed  packages/stix.deb' | sha256sum -c -
+          for archive in packages/*.deb; do dpkg-deb -x "$archive" packages/share; done
+          /usr/bin/python3 -B scripts/release/tex-fonts.py packages/share fonts
       - uses: actions/upload-artifact@v7
         with:
           name: fonts
-          path: fonts/*.otf
+          path: fonts/
           if-no-files-found: error
 
   build:
@@ -53,10 +58,22 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
+          repository: momota1029/fuzukue-apps
+          ref: ${{ env.APPS_REV }}
+          path: fuzukue-apps
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
           repository: momota1029/yulang
           ref: ${{ env.YULANG_REV }}
           path: yulang
           persist-credentials: false
+      - name: Apply the same editable TeX layout engine on each platform
+        shell: bash
+        run: |
+          python=python3
+          if [[ $RUNNER_OS == Windows ]]; then python=python; fi
+          "$python" -B scripts/build-tex-layout.py --source-only --yulang yulang --out yulang-tex
       - name: Install Rust
         run: rustup toolchain install --profile minimal
       - name: Linux desktop libraries
@@ -80,7 +97,7 @@ jobs:
         shell: bash
         run: |
           (
-            cd yulang
+            cd yulang-tex
             flags=()
             if [[ $RUNNER_OS == Windows ]]; then
               flags=(--config ../scripts/yulang-windows.toml)
@@ -159,6 +176,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: momota1029/fuzukue-apps
+          ref: ${{ env.APPS_REV }}
+          path: fuzukue-apps
           persist-credentials: false
       - uses: actions/checkout@v6
         with:

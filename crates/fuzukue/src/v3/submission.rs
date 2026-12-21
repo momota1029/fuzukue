@@ -88,7 +88,7 @@ impl Change {
 }
 
 pub struct Submission {
-    origin: Origin,
+    origin: Option<Origin>,
     change: Option<Change>,
     title: Entity<InputState>,
     body: Entity<TextareaState>,
@@ -109,7 +109,7 @@ fn problem(title: &str, body: &str) -> Option<&'static str> {
 
 impl Submission {
     pub fn new(
-        origin: Origin,
+        origin: Option<Origin>,
         change: Option<(String, String)>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -135,7 +135,9 @@ impl Submission {
         })
         .detach();
         Self {
-            change: change.map(|(old, source)| Change::new(&origin.digest, old, source)),
+            change: change
+                .zip(origin.as_ref())
+                .map(|((old, source), base)| Change::new(&base.digest, old, source)),
             origin,
             title,
             body,
@@ -159,9 +161,10 @@ impl Submission {
         self.status = Status::Sending;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = smol::unblock(move || match source {
-                Some(source) => forge::draft(&origin, &source, &title, &body),
-                None => forge::issue(&origin, &title, &body),
+            let result = smol::unblock(move || match (origin, source) {
+                (Some(origin), Some(source)) => forge::draft(&origin, &source, &title, &body),
+                (Some(origin), None) => forge::issue(&origin, &title, &body),
+                (None, _) => forge::core_issue(&title, &body),
             })
             .await;
             let _ = view.update(cx, |this, cx| {
@@ -201,12 +204,10 @@ impl Render for Submission {
             .flex_none()
             .min_w_0()
             .gap(px(9.))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_semibold()
-                    .child(format!("GitHub  /  {}", self.origin.slug)),
-            )
+            .child(div().text_size(px(15.)).font_semibold().child(format!(
+                "GitHub  /  {}",
+                self.origin.as_ref().map_or(forge::CORE, |o| &o.slug)
+            )))
             .child(
                 div()
                     .text_color(rgb(MUTED))
@@ -214,12 +215,12 @@ impl Render for Submission {
                     .child(description),
             )
             .when(draft, |form| {
-                let branch = self
-                    .origin
+                let origin = self.origin.as_ref().unwrap();
+                let branch = origin
                     .fork
                     .as_ref()
                     .map(|fork| &fork.slug)
-                    .unwrap_or(&self.origin.slug);
+                    .unwrap_or(&origin.slug);
                 form.child(
                     v_flex()
                         .gap_1()
@@ -233,8 +234,8 @@ impl Render for Submission {
                         )
                         .child(div().whitespace_normal().child(tr!(
                             "v3-pr-target",
-                            repo = self.origin.slug,
-                            branch = self.origin.branch
+                            repo = origin.slug,
+                            branch = origin.branch
                         ))),
                 )
             })
@@ -259,7 +260,7 @@ impl Render for Submission {
                     ),
             );
         if let Some(change) = &self.change {
-            let origin = &self.origin;
+            let origin = self.origin.as_ref().unwrap();
             form = form
                 .child(
                     div()

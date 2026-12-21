@@ -1,0 +1,358 @@
+//! Literal Beamer palettes. On dark slides the background panel precedes
+//! the title so that the compositor paints the title above the rectangle.
+use super::{finish::Change, group};
+
+pub(super) type Color = [u8; 3];
+
+pub(super) fn color(preamble: &str, name: &str) -> Option<Color> {
+    let (name, weight) = name.trim().split_once('!').unwrap_or((name.trim(), "100"));
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || name.is_empty() {
+        return None;
+    }
+    let (weight, other) = weight.split_once('!').unwrap_or((weight, "white"));
+    if other.contains('!') {
+        return None;
+    }
+    let weight = weight.parse::<u16>().ok()?.min(100);
+    let rgb = match name {
+        _ if preamble.contains(&format!("\\definecolor{{{name}}}")) => defined(preamble, name)?,
+
+        "black" => [0; 3],
+        "white" => [255; 3],
+        "blue" => [0, 0, 255],
+        "red" => [255, 0, 0],
+        "green" => [0, 255, 0],
+        "yellow" => [255, 255, 0],
+        "gray" => [128; 3],
+        "lightgray" => [191; 3],
+        "darkgray" => [64; 3],
+        "cyan" => [0, 255, 255],
+        "magenta" => [255, 0, 255],
+        _ if preamble.contains("talkstyle}")
+            && !preamble.contains(&format!("\\definecolor{{{name}}}")) =>
+        {
+            talk_color(name)?
+        }
+        _ => return None,
+    };
+    if other == "white" {
+        return Some(rgb.map(|c| (255 - (255 - c as u16) * weight / 100) as u8));
+    }
+    let bg = color(preamble, other)?;
+    Some(std::array::from_fn(|i| {
+        ((u16::from(rgb[i]) * weight + u16::from(bg[i]) * (100 - weight) + 50) / 100) as u8
+    }))
+}
+
+fn defined(preamble: &str, name: &str) -> Option<Color> {
+    let (_, s) = preamble.split_once(&format!("\\definecolor{{{name}}}"))?;
+    let (model, t) = group(s)?;
+    let value = group(t)?.0.trim();
+    Some(match model {
+        "HTML" if value.len() == 6 && value.is_ascii() => [
+            u8::from_str_radix(&value[..2], 16).ok()?,
+            u8::from_str_radix(&value[2..4], 16).ok()?,
+            u8::from_str_radix(&value[4..], 16).ok()?,
+        ],
+        "RGB" => value
+            .split(',')
+            .map(|s| s.trim().parse::<u8>())
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?
+            .try_into()
+            .ok()?,
+        _ => return None,
+    })
+}
+// Default talkstyle palette. Explicit color definitions take priority.
+fn talk_color(name: &str) -> Option<Color> {
+    Some(match name {
+        "tsbg" => [14, 27, 42],
+        "tspanel" => [35, 56, 77],
+        "tsteal" => [92, 203, 192],
+        "tsamber" => [232, 163, 61],
+        "tstext" => [236, 241, 244],
+        "tsgrey" => [154, 168, 182],
+        "tstrack" => [52, 70, 90],
+        "tscodebg" => [20, 40, 59],
+        "tsfwd" => [232, 112, 122],
+        _ => return None,
+    })
+}
+pub(super) fn rgb([r, g, b]: Color) -> String {
+    format!("rgb {{red:{r},green:{g},blue:{b}}}")
+}
+
+pub(super) struct Theme {
+    pub fg: Color,
+    bg: Color,
+    accent: Color,
+    footer: Option<String>,
+    pub(super) talk: bool,
+    pub(super) appendix: Option<usize>,
+    restart: bool,
+    override_total: Option<usize>,
+    pub(super) plain: std::collections::BTreeSet<usize>,
+    pub(super) rules: Option<super::frame_rules::Rules>,
+    tabs: Vec<(String, String)>,
+    tags: std::collections::BTreeMap<usize, String>,
+}
+pub(super) fn plain_tag(text: &str) -> bool {
+    text.chars().count() <= 34
+        && !text.contains(['\\', '"', '{', '}', '$'])
+        && !text.chars().any(char::is_control)
+}
+
+impl Theme {
+    pub fn read(source: &str) -> Option<Self> {
+        let setting = |name: &str, key: &str| {
+            let (_, tail) = source.split_once(&format!("\\setbeamercolor{{{name}}}"))?;
+            let (args, _) = group(tail)?;
+            let (_, v) = args
+                .split(',')
+                .filter_map(|s| s.split_once('='))
+                .find(|p| p.0.trim() == key)?;
+            color(source, v)
+        };
+        let talk = source.contains("talkstyle}");
+        let palette = |k| if talk { color(source, k) } else { None };
+        let fg = setting("normal text", "fg").or_else(|| palette("tstext"))?;
+        let bg = setting("normal text", "bg").or_else(|| palette("tsbg"))?;
+        let rules = super::frame_rules::Rules::read(source).filter(|_| !talk);
+        if rules.is_none()
+            && fg.iter().map(|&c| c as u16).sum::<u16>()
+                <= bg.iter().map(|&c| c as u16).sum::<u16>()
+        {
+            return None;
+        }
+        let accent = rules
+            .as_ref()
+            .and_then(|_| setting("frametitle", "fg"))
+            .or_else(|| setting("structure", "fg"))
+            .or_else(|| palette("tsteal"))
+            .unwrap_or(fg);
+        let footer = source
+            .split_once(r"\setbeamertemplate{footline}")
+            .and_then(|p| group(p.1))
+            .and_then(|p| {
+                p.0.split_once(r"\insertframenumber/\inserttotalframenumber")
+            })
+            .map(|p| p.0.rsplit('}').next().unwrap_or("").replace(r"\quad", "　"))
+            .filter(|s| {
+                s.chars().count() <= 75
+                    && !s.contains(['\\', '"', '{', '}', '$'])
+                    && !s.chars().any(char::is_control)
+            });
+        let footer = footer.or_else(|| {
+            let (_, tail) = source.split_once(r"\renewcommand{\talkfooter}")?;
+            let (text, _) = group(tail)?;
+            (talk && plain_tag(text)).then(|| format!("{text}　"))
+        });
+        let mut tabs = Vec::new();
+        if let Some((mut list, _)) = source
+            .split_once(r"\renewcommand{\talktabs}")
+            .and_then(|p| group(p.1))
+            .filter(|_| talk)
+        {
+            while let Some((id, rest)) = list.trim_start().strip_prefix(r"\tab").and_then(group) {
+                let Some((title, rest)) = group(rest) else {
+                    break;
+                };
+                if tabs.len() >= 14 || !plain_tag(title) || !plain_tag(id) {
+                    break;
+                }
+                tabs.push((id.to_owned(), title.to_owned()));
+                list = rest;
+            }
+        }
+        Some(Self {
+            talk,
+            appendix: None,
+            restart: source.contains("appendixnumberbeamer"),
+            override_total: source
+                .split_once(r"\renewcommand{\talktotal}")
+                .and_then(|(_, t)| group(t))
+                .and_then(|(v, _)| v.trim().parse().ok())
+                .filter(|n| *n > 0),
+            plain: Default::default(),
+            rules,
+            tabs,
+            fg,
+            bg,
+            accent,
+            footer,
+            tags: Default::default(),
+        })
+    }
+    pub fn tag(&mut self, number: usize, label: &str) -> bool {
+        if !plain_tag(label) {
+            return false;
+        }
+        self.tags.insert(number, label.to_owned());
+        true
+    }
+    pub fn helpers(&self, helper: &mut String, total: usize) {
+        if self.talk {
+            use std::fmt::Write;
+            let tabs = self
+                .tabs
+                .iter()
+                .map(|(id, name)| format!(r#"("{id}","{name}")"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(helper, "my tex_tabs: list (str,str) = [{tabs}]").unwrap();
+            writeln!(
+                helper,
+                r#"my tex_footer = "{}""#,
+                self.footer.as_deref().unwrap_or("").trim_end()
+            )
+            .unwrap();
+            helper.push_str(include_str!("talk_header.yu"));
+            helper.push('\n');
+            return;
+        }
+        let [r, g, b] = self.bg;
+        let [a, c, d] = self.accent;
+        let (argument, tag) = if let Some(rules) = &self.rules {
+            helper.push_str(
+                r#"my tex_push(gap:int,d: _ -> [typography] rows) = {
+    my content = fragment d
+    my $done = false
+    my $out: list span = []
+    for p in content.items:
+        if not $done and (p.kind == "paragraph" or p.kind == "display" or p.kind == "drawing"):
+            my font = change p.font {paragraph:para {align:"left",indent:0,before:gap},}
+            &out = $out + [span {font:font,kind:p.kind,content:p.content,target:p.target}]
+            &done = true
+        else: &out = $out + [p]
+    rows {items:$out,}
+}
+"#,
+            );
+            (
+                ", tag:str,progress:float,serial:str,titled:bool",
+                rules.code(total),
+            )
+        } else if self.tags.is_empty() {
+            ("", String::new())
+        } else {
+            (
+                ", tag: str",
+                format!(
+                    r#"if tag == "": () else: text_at(align="start",size=520,ink=ink({a},{c},{d}),pt(1600,24750),tag)"#
+                ),
+            )
+        };
+        let footer=self.footer.as_ref().map_or(String::new(),|text|format!(r#"text_at(align="end",size=475,ink=ink({a},{c},{d}),pt(43700,24750),"{text}" + n.show + "/{total}")"#));
+        helper.push_str(&format!(r#"my tex_body(d: _ -> [typography] rows) = color(with_family(fragment d, faces(heavy=1,1)), {})
+my tex_banner(d: _ -> [typography] phrase) = color(with_size(d(paper {{site:"",}}),12), {})
+my tex_background(n: int{argument}) =
+    my wall = drawing(45200,25400,{{
+        fill(ink({r},{g},{b}),rect(pt(0,0),pt(45200,25400)))
+        {tag}
+        {footer}
+    }})
+    with_size(place(x=0,y=0,width=453,height=255,wrap=false,'{{\wall;}}),10)
+"#,rgb(self.fg),rgb(self.accent)));
+    }
+    pub fn frame(
+        &self,
+        head: &str,
+        start: usize,
+        end: usize,
+        (number, total): (usize, usize),
+        (left, right): (usize, usize),
+        changes: &mut Vec<Change>,
+    ) {
+        let Some(title) = head.strip_prefix(r"\slide[") else {
+            return;
+        };
+        if self.talk {
+            let label = self
+                .tags
+                .range(..=number)
+                .next_back()
+                .map_or("", |(_, s)| s.as_str());
+            let section = label.split_whitespace().next().unwrap_or("");
+            let main = self.appendix.filter(|_| self.restart).unwrap_or(total);
+            let appendix = number > main;
+            let serial = if appendix { number - main } else { number };
+            let count = self.override_total.unwrap_or(main).max(1);
+            let progress = 2551.1811 + 44787.4016 * serial.min(count) as f64 / count as f64;
+            let plain = self.plain.contains(&number);
+            let mut opening=format!("]{{\n\n\\tex_background({serial},\"{label}\",\"{section}\",{progress:.3},{appendix},{plain})\n\n\\tex_body{{\n\n");
+            let at = start - 3 - title.len();
+            if title.is_empty() {
+                changes.push(Change {
+                    start: at,
+                    end: start,
+                    insert: opening,
+                });
+            } else {
+                let baseline = if appendix { 42761 } else { 44255 };
+                opening.push_str(&format!("\\place(x=25,y=27,width=448,height=37,wrap=false){{\n\n\\tex_face(\"bold 15000 18000 512 {baseline}\"){{\n\n\\tex_banner["));
+                changes.push(Change {
+                    start: at,
+                    end: at,
+                    insert: opening,
+                });
+                changes.push(Change {
+                    start: start - 3,
+                    end: start,
+                    insert: "]\n\n}\n\n}\n\n".into(),
+                });
+            }
+            changes.push(Change {
+                start: end,
+                end,
+                insert: "\n}\n".into(),
+            });
+            return;
+        }
+        let tag = if let Some(rules) = &self.rules {
+            rules.args(number, total, !title.is_empty())
+        } else if self.tags.is_empty() {
+            String::new()
+        } else {
+            let label = self
+                .tags
+                .range(..=number)
+                .next_back()
+                .map_or("", |(_, text)| text);
+            format!(",\"{label}\"")
+        };
+        let mut opening = format!("]{{\n\n\\tex_background({number}{tag})\n\n\\tex_body{{\n\n");
+        let at = start - 3 - title.len();
+        if title.is_empty() {
+            changes.push(Change {
+                start: at,
+                end: start,
+                insert: opening,
+            });
+        } else {
+            let (left, width, y) = if self.rules.is_some() {
+                (left, 453 - left - right, 19)
+            } else {
+                (left, 453 - left - right, 5)
+            };
+            opening.push_str(&format!(
+                "\\place(x={left},y={y},width={width},height=30,wrap=false){{\n\n\\tex_banner["
+            ));
+            changes.push(Change {
+                start: at,
+                end: at,
+                insert: opening,
+            });
+            changes.push(Change {
+                start: start - 3,
+                end: start,
+                insert: "]\n\n}\n\n".into(),
+            });
+        }
+        changes.push(Change {
+            start: end,
+            end,
+            insert: "\n}\n".into(),
+        });
+    }
+}

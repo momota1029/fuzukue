@@ -78,7 +78,7 @@ pub(super) fn append(out: &mut String, source: &str, map: &Value, items: &[Value
                 item(formula.item),
                 location(&formula.span),
                 reason(problem),
-                formula.original(items).unwrap_or("—")
+                super::expanded_preview(formula.original(items).unwrap_or("—"), map)
             );
         }
     }

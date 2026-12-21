@@ -1,0 +1,587 @@
+//! ASCII spelling for Yumark mathematics. The compositor sees expanded
+//! symbols. The editor and migration maps keep the author's spelling.
+use std::collections::BTreeSet;
+
+const CAL: &str = "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵";
+const BB: &str = "𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙℚℝ𝕊𝕋𝕌𝕍𝕎𝕏𝕐ℤ";
+const GREEK: &str = "αβγδεζηθικλμνξοπρστυφχψω";
+const BOLD_CAPITALS: &str = "𝜜𝜝𝜞𝜟𝜠𝜡𝜢𝜣𝜤𝜥𝜦𝜧𝜨𝜩𝜪𝜫𝜬𝜮𝜯𝜰𝜱𝜲𝜳𝜴";
+const BOLD_GREEK: &str = "𝜶𝜷𝜸𝜹𝜺𝜻𝜼𝜽𝜾𝜿𝝀𝝁𝝂𝝃𝝄𝝅𝝆𝝈𝝉𝝊𝝋𝝌𝝍𝝎";
+const NAMES: [&str; 24] = [
+    "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+    "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi",
+    "psi", "omega",
+];
+const SYMBOLS: &[(&str, char)] = &[
+    ("in", '∈'),
+    ("notin", '∉'),
+    ("in.not", '∉'),
+    ("subset", '⊂'),
+    ("subset.eq", '⊆'),
+    ("supset", '⊃'),
+    ("supset.eq", '⊇'),
+    ("union", '∪'),
+    ("inter", '∩'),
+    ("emptyset", '∅'),
+    ("forall", '∀'),
+    ("exists", '∃'),
+    ("not", '¬'),
+    ("and", '∧'),
+    ("or", '∨'),
+    ("without", '∖'),
+    ("parallel", '∥'),
+    ("perp", '⊥'),
+    ("tilde.op", '∼'),
+    ("partial", '∂'),
+    ("nabla", '∇'),
+    ("plus.minus", '±'),
+    ("minus.plus", '∓'),
+    ("approx", '≈'),
+    ("equiv", '≡'),
+    ("neq", '≠'),
+    ("le", '≤'),
+    ("ge", '≥'),
+    ("arrow.r", '→'),
+    ("arrow.l", '←'),
+    ("arrow.l.squiggly", '⇜'),
+    ("arrow.l.r", '↔'),
+    ("arrow.r.double", '⇒'),
+    ("arrow.l.double", '⇐'),
+    ("arrow.r.long", '⟶'),
+    ("arrow.l.long", '⟵'),
+    ("arrow.r.double.long", '⟹'),
+    ("arrow.l.double.long", '⟸'),
+    ("arrow.l.r.double.long", '⟺'),
+    ("arrow.l.r.double", '⇔'),
+    ("infinity", '∞'),
+    ("dot", '⋅'),
+    ("times", '×'),
+    ("times.circle", '⊗'),
+    ("plus.circle", '⊕'),
+    ("ast", '∗'),
+    ("epsilon.alt", 'ϵ'),
+    ("phi.alt", 'ϕ'),
+    ("theta.alt", 'ϑ'),
+    ("ell", 'ℓ'),
+    ("dots.h", '…'),
+    ("dots.h.c", '⋯'),
+    ("dots.v", '⋮'),
+    ("prime", '′'),
+    ("colon.eq", '≔'),
+    ("eq.colon", '≕'),
+    ("angle.l", '⟨'),
+    ("angle.r", '⟩'),
+    ("floor.l", '⌊'),
+    ("floor.r", '⌋'),
+    ("ceil.l", '⌈'),
+    ("ceil.r", '⌉'),
+    ("square.stroked", '□'),
+    ("triangle.t", '△'),
+    ("compose", '∘'),
+    ("prec.eq", '⪯'),
+    ("succ.eq", '⪰'),
+    ("prec", '≺'),
+    ("succ", '≻'),
+    ("top", '⊤'),
+    ("arrow.b", '↓'),
+    ("arrow.t", '↑'),
+    ("arrow.r.bar.long", '⟼'),
+    ("union.big", '⋃'),
+    ("inter.big", '⋂'),
+    ("tilde.eq", '≃'),
+    ("tilde.equiv", '≅'),
+    ("integral.double", '∬'),
+    ("dot.circle", '⊙'),
+    ("times.r", '⋊'),
+    ("prop", '∝'),
+    ("sharp", '♯'),
+    ("flat", '♭'),
+    ("natural", '♮'),
+    ("times.square", '⊠'),
+    ("plus.square", '⊞'),
+    ("minus.square", '⊟'),
+    ("dot.square", '⊡'),
+    ("equiv.not", '≢'),
+    ("lt.double", '≪'),
+    ("gt.double", '≫'),
+    ("lt.gt", '≶'),
+    ("gt.lt", '≷'),
+    ("le.not", '≰'),
+    ("ge.not", '≱'),
+    ("parallel.not", '∦'),
+    ("subset.eq.not", '⊈'),
+    ("supset.eq.not", '⊉'),
+    ("bar.v.double", '‖'),
+    ("bar.v", '∣'),
+    ("star", '⋆'),
+    ("exists.not", '∄'),
+    ("integral.triple", '∭'),
+    ("integral.cont", '∮'),
+    ("divide", '÷'),
+    ("arrow.r.not", '↛'),
+    ("models", '⊨'),
+    ("tack.r", '⊢'),
+    ("tack.l", '⊣'),
+    ("oo", '∞'),
+    ("RR", 'ℝ'),
+    ("NN", 'ℕ'),
+    ("QQ", 'ℚ'),
+    ("ZZ", 'ℤ'),
+    ("CC", 'ℂ'),
+    ("EE", '𝔼'),
+    ("PP", 'ℙ'),
+];
+
+// These glyphs are available as text atoms in the compositor's fallback face.
+fn text_atom(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "because" => r#""∵""#,
+        "therefore" => r#""∴""#,
+        "subset.neq" => r#""⊊""#,
+        "supset.neq" => r#""⊋""#,
+        "subset.not" => r#""⊄""#,
+        "supset.not" => r#""⊅""#,
+        "lt.tilde" => r#""≲""#,
+        "gt.tilde" => r#""≳""#,
+        _ => return None,
+    })
+}
+
+fn symbol(name: &str) -> Option<char> {
+    if let Some((_, v)) = SYMBOLS.iter().find(|(n, _)| *n == name) {
+        return Some(*v);
+    }
+    let i = NAMES.iter().position(|n| n.eq_ignore_ascii_case(name))?;
+    let c = GREEK.chars().nth(i)?;
+    if name == NAMES[i] {
+        Some(c)
+    } else if name.as_bytes()[0].is_ascii_uppercase() && name[1..] == NAMES[i][1..] {
+        c.to_uppercase().next()
+    } else {
+        None
+    }
+}
+
+/// A single bold Greek symbol supported by the Yumark font.
+pub fn bold_greek(name: &str) -> Option<char> {
+    let i = NAMES.iter().position(|s| s.eq_ignore_ascii_case(name))?;
+    if name == NAMES[i] {
+        BOLD_GREEK.chars().nth(i)
+    } else if name.as_bytes()[0].is_ascii_uppercase() && name[1..] == NAMES[i][1..] {
+        BOLD_CAPITALS.chars().nth(i)
+    } else {
+        None
+    }
+}
+
+// Contiguous Unicode alphabets. The capital script and double-struck
+// letters above have gaps, so use an explicit lookup for those.
+const RANGES: &[(&str, u8, u8, char)] = &[
+    ("mono", b'A', b'Z', '𝙰'),
+    ("mono", b'a', b'z', '𝚊'),
+    ("mono", b'0', b'9', '𝟶'),
+    ("sans", b'A', b'Z', '𝖠'),
+    ("sans", b'a', b'z', '𝖺'),
+    ("sans", b'0', b'9', '𝟢'),
+    ("bb", b'a', b'z', '𝕒'),
+    ("bb", b'0', b'9', '𝟘'),
+];
+
+/// Return a typable spelling for symbols produced by the TeX reader.
+pub fn spelling(c: char) -> Option<String> {
+    if c == '∗' {
+        return Some("*".into());
+    }
+    for (name, alphabet) in [("cal", CAL), ("bb", BB)] {
+        if let Some(i) = alphabet.chars().position(|v| v == c) {
+            return Some(format!("{name}({})", (b'A' + i as u8) as char));
+        }
+    }
+    for &(name, lo, hi, first) in RANGES {
+        let n = (c as u32).wrapping_sub(first as u32);
+        if n <= u32::from(hi - lo) {
+            return Some(format!("{name}({})", char::from(lo + n as u8)));
+        }
+    }
+    if let Some(i) = BOLD_CAPITALS.chars().position(|v| v == c) {
+        let mut name = NAMES[i].to_owned();
+        name[..1].make_ascii_uppercase();
+        return Some(format!("bold({name})"));
+    }
+    if let Some(i) = BOLD_GREEK.chars().position(|v| v == c) {
+        return Some(format!("bold({})", NAMES[i]));
+    }
+    if let Some(i) = GREEK
+        .chars()
+        .position(|v| v == c || v.to_uppercase().next() == Some(c))
+    {
+        let mut name = NAMES[i].to_owned();
+        if c.is_uppercase() {
+            name[..1].make_ascii_uppercase();
+        }
+        return Some(name);
+    }
+    SYMBOLS
+        .iter()
+        .find(|(_, v)| *v == c)
+        .map(|(name, _)| name.to_string())
+}
+
+#[derive(Default)]
+pub struct Notation {
+    pub text: String,
+    // End positions in the lowered and original byte streams, in order.
+    ends: Vec<(usize, usize)>,
+}
+
+impl Notation {
+    pub fn original(&self, n: usize) -> Option<usize> {
+        let i = self.ends.partition_point(|&(at, _)| at <= n);
+        if i == 0 {
+            return Some(n);
+        }
+        let (at, src) = self.ends[i - 1];
+        src.checked_add(n - at)
+    }
+    pub fn lowered(&self, n: usize) -> Option<usize> {
+        let i = self.ends.partition_point(|&(_, src)| src <= n);
+        if i == 0 {
+            return Some(n);
+        }
+        let (at, src) = self.ends[i - 1];
+        at.checked_add(n - src)
+    }
+}
+
+fn alphabet(name: &str, rest: &str) -> Option<(usize, String)> {
+    if name == "bold" {
+        let (body, _) = rest.strip_prefix('(')?.split_once(')')?;
+        return Some((body.len() + 2, bold_greek(body.trim())?.to_string()));
+    }
+    let name = match name {
+        "cal" | "mathcal" => "cal",
+        "bb" | "mathbb" => "bb",
+        "mathtt" | "mono" => "mono",
+        "mathsf" | "sans" => "sans",
+        _ => return None,
+    };
+    let rest = rest.strip_prefix('(')?;
+    let (body, _) = rest.split_once(')')?;
+    let arg = body.trim();
+    if arg.is_empty() {
+        return None;
+    }
+    let value = arg
+        .bytes()
+        .map(|c| {
+            if c.is_ascii_uppercase() && matches!(name, "cal" | "bb") {
+                return (if name == "cal" { CAL } else { BB })
+                    .chars()
+                    .nth((c - b'A') as usize);
+            }
+            let &(_, lo, _, first) = RANGES
+                .iter()
+                .find(|&&(key, lo, hi, _)| name == key && (lo..=hi).contains(&c))?;
+            char::from_u32(first as u32 + u32::from(c - lo))
+        })
+        .collect::<Option<String>>()?;
+    Some((body.len() + 2, value))
+}
+
+fn binding(line: &str) -> Option<&str> {
+    let (name, rhs) = line
+        .trim_start()
+        .trim_start_matches('\\')
+        .strip_prefix("my ")?
+        .split_once('=')?;
+    let name = name.trim();
+    (name.len() > 1
+        && name.bytes().all(|b| b.is_ascii_alphabetic())
+        && rhs.trim_start().starts_with("'$"))
+    .then_some(name)
+}
+
+// The compositor can place the index as a left superscript on a radical.
+// Give the separator its own edit so both arguments keep source locations.
+fn root_separator(args: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote = false;
+    let mut sep = None;
+    for (i, c) in args.strip_prefix('(')?.char_indices().take(2048) {
+        match c {
+            '\n' | '$' => return None,
+            '"' => quote = !quote,
+            _ if quote => (),
+            '(' => depth += 1,
+            ')' if depth == 0 => return sep.filter(|s| *s < i),
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                if i == 0 || sep.is_some() {
+                    return None;
+                }
+                sep = Some(i + 1);
+            }
+            _ => (),
+        }
+    }
+    None
+}
+
+/// Lower complete tokens, including quoted formulas in Yulang definitions.
+/// Headings, comments, text atoms, escaped dollars and prose are opaque.
+pub fn lower(source: &str) -> Notation {
+    let mut out = Notation::default();
+    let mut last = 0;
+    let mut i = 0;
+    let mut block = 0usize;
+    let mut mode = 0usize;
+    let mut quoted = false;
+    let mut preamble = source.lines().any(|s| s.trim() == "...");
+    let mut bindings = BTreeSet::new();
+    let mut roots = Vec::new();
+    while i < source.len() {
+        let s = &source[i..];
+        let c = s.chars().next().unwrap();
+        let line = i == 0 || source.as_bytes()[i - 1] == b'\n';
+        if block > 0 {
+            if s.starts_with("*/") {
+                block -= 1;
+                i += 2;
+            } else if s.starts_with("/*") {
+                block += 1;
+                i += 2;
+            } else {
+                i += c.len_utf8();
+            }
+            continue;
+        }
+        if line && mode == 0 && !quoted {
+            let row = s.split('\n').next().unwrap();
+            if row.trim() == "..." {
+                preamble = false;
+            }
+            if row.trim_start().starts_with('#') {
+                i += row.len();
+                continue;
+            }
+            if let Some(name) = binding(row) {
+                bindings.insert(name);
+            }
+        }
+        if c == '\n' {
+            if mode == 1 {
+                mode = 0;
+            }
+            quoted = false;
+            i += 1;
+            continue;
+        }
+        if c == '\\' {
+            i += 1;
+            if let Some(next) = s[1..].chars().next() {
+                if matches!(next, '\\' | '$' | '"') {
+                    i += next.len_utf8();
+                } else if mode != 0 || !preamble {
+                    i += s[1..]
+                        .bytes()
+                        .take_while(|b| b.is_ascii_alphabetic())
+                        .count();
+                }
+            }
+            continue;
+        }
+        if c == '"' && (quoted || mode != 0 || preamble || source[..i].ends_with(['(', ',', '='])) {
+            quoted = !quoted;
+            i += 1;
+            continue;
+        }
+        if quoted {
+            i += c.len_utf8();
+            continue;
+        }
+        if s.starts_with("//") && (i == 0 || source[..i].ends_with(char::is_whitespace)) {
+            i += s.find('\n').unwrap_or(s.len());
+            continue;
+        }
+        if s.starts_with("/*") {
+            block = 1;
+            i += 2;
+            continue;
+        }
+        if c == '$' {
+            if mode == 0 {
+                if preamble && !source[..i].ends_with('\'') {
+                    i += 1;
+                    continue;
+                }
+                mode = if s.starts_with("$$") { 2 } else { 1 };
+                i += mode;
+                if mode == 2 && source[i..].starts_with(':') {
+                    i += source[i..]
+                        .find(char::is_whitespace)
+                        .unwrap_or(source.len() - i);
+                }
+            } else if mode == 1 || s.starts_with("$$") {
+                i += mode;
+                mode = 0;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if mode == 0 {
+            i += c.len_utf8();
+            continue;
+        }
+        let start = i;
+        let replacement = if roots.last() == Some(&i) {
+            roots.pop();
+            i += 1;
+            ")sqrt(".to_owned()
+        } else if let Some((token, value)) = [
+            ("<=>", "⇔"),
+            ("<->", "↔"),
+            ("->", "→"),
+            ("=>", "⇒"),
+            ("<=", "≤"),
+            (">=", "≥"),
+            ("!=", "≠"),
+        ]
+        .into_iter()
+        .find(|(token, _)| s.starts_with(token))
+        {
+            i += token.len();
+            value.to_owned()
+        } else if c == '*' {
+            i += 1;
+            "∗".to_owned()
+        } else if c.is_ascii_alphabetic() {
+            let n = s.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
+            i += n;
+            let mut name = &s[..n];
+            if let Some(sep) = (name == "root" && !bindings.contains(name))
+                .then(|| root_separator(&s[n..]))
+                .flatten()
+            {
+                roots.push(i + sep);
+                "\"\"^".to_owned()
+            } else if let Some((len, text)) = alphabet(name, &s[n..]) {
+                i += len;
+                text
+            } else if bindings.contains(name) && !s[n..].starts_with('(') {
+                format!("\\{name};")
+            } else {
+                if s[n..].starts_with('.') {
+                    let end = s
+                        .bytes()
+                        .take_while(|b| b.is_ascii_alphabetic() || *b == b'.')
+                        .count();
+                    let full = s[..end].trim_end_matches('.');
+                    if symbol(full).is_some() || text_atom(full).is_some() {
+                        i = start + full.len();
+                        name = full;
+                    }
+                }
+                if let Some(text) = text_atom(name) {
+                    text.to_string()
+                } else {
+                    let Some(value) = symbol(name) else { continue };
+                    value.to_string()
+                }
+            }
+        } else {
+            i += c.len_utf8();
+            continue;
+        };
+        out.text.push_str(&source[last..start]);
+        out.text.push_str(&replacement);
+        out.ends.push((out.text.len(), i));
+        last = i;
+    }
+    out.text.push_str(&source[last..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn formula_boundaries_and_source_sites() {
+        let s="my family = '$cal(F)$\n...\n# $cal(G)$\n*本文* \\$ $family subset.eq bb(R)^* * alpha_i$ 後\n$$:eq\nmathcal(A) \"* bb(Q)\" // *\n$$";
+        let out = lower(s);
+        assert_eq!(out.text,"my family = '$ℱ$\n...\n# $cal(G)$\n*本文* \\$ $\\family; ⊆ ℝ^∗ ∗ α_i$ 後\n$$:eq\n𝒜 \"* bb(Q)\" // *\n$$");
+        for word in ["本文", "$family", " 後", "$$:eq", "\"* bb(Q)\""] {
+            let i = s.find(word).unwrap();
+            let j = out.lowered(i).unwrap();
+            assert!(out.text[j..].starts_with(if word == "$family" {
+                "$\\family;"
+            } else {
+                word
+            }));
+            assert_eq!(out.original(j), Some(i));
+        }
+    }
+    #[test]
+    fn typst_operators_and_radical_index_keep_spans() {
+        let src = r#"-> $x<-1, root(n, frac(a,b)) >= alpha -> bb(R), "!=" $ "#;
+        let lowered = lower(src);
+        assert_eq!(
+            lowered.text,
+            r#"-> $x<-1, ""^(n)sqrt( frac(a,b)) ≥ α → ℝ, "!=" $ "#
+        );
+        for token in ["n,", "frac", "a,b", " $ "] {
+            let i = src.find(token).unwrap();
+            let j = lowered.lowered(i).unwrap();
+            assert_eq!(lowered.original(j), Some(i));
+        }
+    }
+    #[test]
+    fn symbol_spelling_round_trips() {
+        for c in CAL
+            .chars()
+            .chain(BB.chars())
+            .chain(GREEK.chars())
+            .chain(BOLD_GREEK.chars())
+            .chain(BOLD_CAPITALS.chars())
+            .chain(SYMBOLS.iter().map(|p| p.1))
+            .chain(RANGES.iter().flat_map(|&(_, lo, hi, c)| {
+                (0..=hi - lo).map(move |n| char::from_u32(c as u32 + u32::from(n)).unwrap())
+            }))
+        {
+            assert_eq!(
+                lower(&format!("$ {} $", spelling(c).unwrap())).text,
+                format!("$ {c} $")
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn authored_math_definitions_render_in_pdf() -> anyhow::Result<()> {
+    if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+        || std::env::var_os("YUMARK_FONTS").is_none()
+    {
+        return Ok(());
+    }
+    let source = r"use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::*
+use std::mark::article::*
+my family = '$cal(F)$
+my square arg = '$\arg;^2$
+write_article manuscript::get()
+
+...
+
+本文 $family subset.eq bb(R), alpha * square(x), x^*, frak(g), scr(A)$
+";
+    let pdf = crate::layout::Composer::default().export(
+        "main.yu",
+        source,
+        &crate::Files::new(),
+        "pdf",
+    )?;
+    assert!(pdf.starts_with(b"%PDF-"));
+    Ok(())
+}

@@ -1,0 +1,3606 @@
+//! Reduce wrappers to the structural TeX understood by yumark_canvas. The
+//! substitutions below produce data or fixed syntax, never executable TeX.
+use super::syntax::*;
+use anyhow::{ensure, Context, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod alignment;
+mod crossrefs;
+mod external;
+pub(super) use external::Catalog;
+mod ams;
+mod diagram;
+mod environments;
+mod finish;
+mod floats;
+mod formula;
+mod frame_rules;
+mod jsclasses;
+mod layout;
+mod lists;
+mod manual;
+mod minipage;
+mod numbering;
+mod paper;
+mod plot;
+mod qr;
+mod scene;
+mod statements;
+mod tables;
+mod talk;
+mod theme;
+mod verbatim;
+
+#[derive(Default)]
+pub(super) struct Document {
+    pub text: String,
+    pub notes: BTreeSet<String>,
+    pub pending: Vec<String>,
+    external: Catalog,
+    missing_inputs: bool,
+    pane: Option<f64>,
+    local_labels: BTreeSet<String>,
+    qr: qr::Codes,
+    bib_keys: BTreeMap<String, Option<String>>,
+    macros: BTreeMap<String, (usize, String)>,
+    inline_definitions: BTreeSet<String>,
+    operators: BTreeMap<String, String>,
+    outline: Vec<String>,
+    evaluations: BTreeSet<String>,
+    theorems: BTreeMap<String, String>,
+    aliases: BTreeMap<String, String>,
+    metadata: BTreeMap<String, String>,
+    pub(super) day: Option<chrono::NaiveDate>,
+    pub markers: Vec<String>,
+    stacks: BTreeMap<String, String>,
+    numbering: numbering::Numbers,
+    manual: manual::Items,
+    statements: statements::Statements,
+    bib_heading: Option<(String, String)>,
+    body_face: (u8, Option<i32>),
+    extensions: environments::Definitions,
+    crossrefs: crossrefs::CrossRefs,
+    claims: usize,
+    claim_numbers: BTreeMap<String, usize>,
+    breakable_gaps: BTreeSet<usize>,
+    pub highlight_used: bool,
+    flatten_highlights: bool,
+    switches: BTreeMap<String, bool>,
+    lists: Vec<bool>,
+    slide_lists: Vec<Option<u32>>,
+    pub(super) slides: bool,
+    images: BTreeMap<String, String>,
+    attached: bool,
+    frame_number: usize,
+    overlay_step: usize,
+    relative_step: usize,
+    picture_height: Option<f64>,
+    talkstyle: bool,
+    ams_manual: bool,
+    captions: floats::Captions,
+    caption_env: Option<bool>,
+    preamble_end: usize,
+    layout: layout::Layout,
+    title: bool,
+    title_abstract: Option<String>,
+    centered: bool,
+    chapters: bool,
+    steps: usize,
+}
+
+fn standalone_document(source: &str) -> Option<String> {
+    let rest = source.trim_start().strip_prefix(r"\ifdefined")?;
+    let (_, rest) = command(rest.trim_start())?;
+    let (yes, no, after) = branch(rest, &BTreeMap::new())?;
+    if !strip_comments(yes).trim().is_empty()
+        || !no.contains(r"\documentclass")
+        || !no.contains(r"\begin{document}")
+    {
+        return None;
+    }
+    Some(format!("{no}\n{after}"))
+}
+
+fn declaration(s: &str) -> Option<(&str, usize, &str, &str)> {
+    let (cmd, t) = command(s)?;
+    if !matches!(cmd, "newcommand" | "providecommand" | "renewcommand") {
+        return None;
+    }
+    let (name, t) = arg(t.strip_prefix('*').unwrap_or(t))?;
+    let name = name.strip_prefix('\\')?;
+    let (n, t) = option(t).unwrap_or(("0", t));
+    let (body, t) = group(t)?;
+    Some((name, n.parse().ok()?, body, t))
+}
+
+fn skip_option(s: &str) -> &str {
+    option(s).map_or(s, |(_, t)| t)
+}
+fn overlay(s: &str) -> (&str, &str) {
+    s.strip_prefix('<')
+        .and_then(|t| t.split_once('>'))
+        .unwrap_or(("", s))
+}
+fn accent<'s>(cmd: &str, s: &'s str) -> Option<(char, &'s str)> {
+    let (v, t) = arg(s)?;
+    let letter = match (cmd, v) {
+        ("~", "n") => 'ñ',
+        ("~", "N") => 'Ñ',
+        ("'", "c") => 'ć',
+        ("'", "C") => 'Ć',
+        ("'", "s") => 'ś',
+        ("'", "z") => 'ź',
+        ("v", "c") => 'č',
+        ("v", "s") => 'š',
+        ("v", "z") => 'ž',
+        ("v", "r") => 'ř',
+        ("v", "S") => 'Š',
+        ("c", "c") => 'ç',
+        ("c", "C") => 'Ç',
+        ("r", "a") => 'å',
+        ("r", "A") => 'Å',
+        _ => {
+            let chars = match cmd {
+                "'" => "áéíóúýÁÉÍÓÚÝ",
+                "\x60" => "àèìòùỳÀÈÌÒÙỲ",
+                "\"" => "äëïöüÿÄËÏÖÜŸ",
+                "^" => "âêîôûŷÂÊÎÔÛŶ",
+                "~" => "ãẽĩõũỹÃẼĨÕŨỸ",
+                _ => return None,
+            };
+            let v = if v == r"\i" { "i" } else { v };
+            if v.len() != 1 {
+                return None;
+            }
+            chars.chars().nth("aeiouyAEIOUY".find(v)?)?
+        }
+    };
+    Some((letter, t))
+}
+
+fn font(cmd: &str) -> Option<u8> {
+    Some(match cmd {
+        "tiny" => 6,
+        "scriptsize" => 7,
+        "footnotesize" => 8,
+        "small" => 9,
+        "normalsize" => 10,
+        "large" => 12,
+        "Large" => 14,
+        "LARGE" => 17,
+        "huge" => 20,
+        "Huge" => 22,
+        "HUGE" => 30,
+        _ => return None,
+    })
+}
+
+fn strip_comments(mut s: &str) -> String {
+    let mut clean = String::new();
+    while !s.is_empty() {
+        if s.starts_with('%') {
+            s = opaque(s).unwrap();
+        } else {
+            let n = command(s).map_or_else(
+                || s.chars().next().unwrap().len_utf8(),
+                |(_, tail)| s.len() - tail.len(),
+            );
+            clean.push_str(&s[..n]);
+            s = &s[n..];
+        }
+    }
+    clean
+}
+// A grouped size changes the ink. A declaration at paragraph level
+// also determines the baseline skip. Author rows keep the tabular strut.
+fn front_size(mut s: &str, base: u8, switches: &BTreeMap<String, bool>) -> (u8, u8) {
+    let mut grouped = false;
+    for _ in 0..16 {
+        s = s.trim();
+        if let Some((inside, "")) = group(s) {
+            grouped = true;
+            s = inside;
+            continue;
+        }
+        let Some((name, rest)) = command(s) else {
+            break;
+        };
+        if let Some(size) = font(name) {
+            return (size, if grouped { base } else { size });
+        }
+        if let Some(cond) = name.strip_prefix("if").and_then(|k| switches.get(k)) {
+            let Some((yes, no, _)) = branch(rest, switches) else {
+                break;
+            };
+            s = if *cond { yes } else { no };
+        } else if matches!(
+            name,
+            "bfseries"
+                | "mdseries"
+                | "sffamily"
+                | "rmfamily"
+                | "gtfamily"
+                | "mcfamily"
+                | "normalfont"
+                | "protect"
+        ) {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    (base, base)
+}
+
+fn author_separators(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some((a, b)) = rest.split_once(r"\and") {
+        if b.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            out.push_str(a);
+            out.push_str(r"\and");
+            rest = b;
+        } else {
+            out.push_str(a.trim_end());
+            out.push('　');
+            rest = b.trim_start();
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn metadata_lines(s: &str) -> String {
+    let without_comments = strip_comments(s);
+    let mut s = without_comments.as_str();
+    let mut clean = String::new();
+    while !s.is_empty() {
+        if let Some((cmd, tail)) = command(s) {
+            if cmd == "IEEEcompsocthanksitem" {
+                clean.push_str(r"\\");
+                s = tail;
+                continue;
+            }
+            if matches!(
+                cmd,
+                "IEEEauthorblockN" | "IEEEauthorblockA" | "IEEEcompsocitemizethanks"
+            ) {
+                if let Some((v, rest)) = group(tail) {
+                    clean.push_str(r"\\");
+                    clean.push_str(&v.replace(r"\IEEEcompsocthanksitem", r"\\"));
+                    clean.push_str(r"\\");
+                    s = rest;
+                    continue;
+                }
+            }
+            if cmd != "and"
+                || !s
+                    .trim_start_matches(r"\and")
+                    .trim_start()
+                    .starts_with(r"\IEEEauthorblock")
+            {
+                clean.push_str(&s[..s.len() - tail.len()]);
+            }
+            s = tail;
+        } else {
+            let c = s.chars().next().unwrap();
+            clean.push(c);
+            s = &s[c.len_utf8()..];
+        }
+    }
+    clean
+}
+
+impl Document {
+    #[cfg(test)]
+    pub fn parse(source: &str, flatten_highlights: bool) -> Result<Self> {
+        Self::with_bib(
+            source,
+            flatten_highlights,
+            "",
+            BTreeMap::new(),
+            Catalog::default(),
+            &[],
+        )
+    }
+    pub fn with_bib(
+        source: &str,
+        flatten_highlights: bool,
+        bib: &str,
+        images: BTreeMap<String, String>,
+        external: Catalog,
+        missing: &[String],
+    ) -> Result<Self> {
+        ensure!(
+            !source.contains(['\u{e000}', '\u{e001}']),
+            "Reserved TeX import character"
+        );
+        // A stand-alone chapter can put its entire preamble behind
+        // \ifdefined\Parent\else ... \begin{document}\fi. Outside
+        // the master that flag has not been defined.
+        let standalone = standalone_document(source);
+        let source = standalone.as_deref().unwrap_or(source);
+        let mut doc = Self {
+            images,
+            external,
+            missing_inputs: !missing.is_empty(),
+            pending: missing
+                .iter()
+                .map(|name| format!("入力ファイル不足: {name}"))
+                .collect(),
+            flatten_highlights,
+            ..Self::default()
+        };
+        for line in bib.lines() {
+            let Some((entry, key)) = line
+                .trim_start()
+                .strip_prefix('@')
+                .and_then(|s| s.split_once(['{', '(']))
+            else {
+                continue;
+            };
+            if matches!(
+                entry.trim().to_ascii_lowercase().as_str(),
+                "comment" | "preamble" | "string"
+            ) {
+                continue;
+            }
+            let Some((key, _)) = key.split_once(',') else {
+                continue;
+            };
+            let key = key.trim();
+            if !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".:/_-+".contains(&b))
+            {
+                doc.bib_keys
+                    .entry(key.to_ascii_lowercase())
+                    .and_modify(|v| *v = None)
+                    .or_insert_with(|| Some(key.to_owned()));
+            }
+        }
+        doc.switches.insert("false".into(), false);
+        doc.switches.insert("true".into(), true);
+        let mut rest = source;
+        let mut preamble = "";
+        while !rest.is_empty() {
+            if let Some(t) = opaque(rest) {
+                rest = t;
+                continue;
+            }
+            if let Some((name, n, body, tail)) = declaration(rest) {
+                doc.define(name, n, body);
+                rest = tail;
+                continue;
+            }
+            if let Some((cmd, t)) = command(rest) {
+                if let Some(after) = doc
+                    .register(cmd, t)
+                    .or_else(|| doc.flags(cmd, t))
+                    .or_else(|| doc.crossrefs.declaration(cmd, t))
+                {
+                    rest = after;
+                    continue;
+                }
+                if cmd == "newcommand" {
+                    // Optional delimiter size followed by an expression
+                    // and a right evaluation bar.
+                    if let Some((name, args)) = group(t) {
+                        if let Some(def) = args.strip_prefix(r"[2][\right]").and_then(group) {
+                            if def.0.split_whitespace().collect::<String>()
+                                == r"\relax\ifx#1\right\relax\left.\fi#2#1\rvert"
+                            {
+                                doc.evaluations.insert(name.trim_start_matches('\\').into());
+                            }
+                        }
+                    }
+                }
+                if cmd == "let" {
+                    if let Some((name, next)) = command(t.trim_start()) {
+                        if let Some((target, after)) =
+                            command(next.trim_start().trim_start_matches('=').trim_start())
+                        {
+                            if doc.macros.contains_key(target)
+                                && name.chars().all(|c| c.is_ascii_alphabetic())
+                            {
+                                doc.aliases.insert(name.into(), target.into());
+                            }
+                            rest = after;
+                            continue;
+                        }
+                    }
+                }
+                if cmd == "newtheorem" {
+                    if let Some((name, next)) = group(t.trim_start_matches('*')) {
+                        if let Some((title, after)) = group(skip_option(next)) {
+                            doc.statements.declare(
+                                name,
+                                title,
+                                option(next).map(|p| p.0),
+                                option(after).map(|p| p.0),
+                                t.starts_with('*'),
+                            );
+                            doc.theorems.insert(name.into(), title.into());
+                            rest = after;
+                            continue;
+                        }
+                    }
+                }
+                if cmd == "DeclareMathOperator" {
+                    if let Some(((name, _), (label, after))) =
+                        group(t.trim_start_matches('*')).and_then(|p| Some((p, group(p.1)?)))
+                    {
+                        if let Some(name) = name.strip_prefix('\\') {
+                            if let Some(op) = formula::operator(label, t.starts_with('*')) {
+                                doc.operators.insert(name.into(), op);
+                            }
+                        }
+                        rest = after;
+                        continue;
+                    }
+                }
+                if cmd == "begin" && group(t).is_some_and(|(kind, _)| kind == "document") {
+                    rest = group(t).unwrap().1;
+                    preamble = &source[..source.len() - rest.len()];
+                    break;
+                }
+                if matches!(cmd, "title" | "subtitle" | "author" | "date" | "institute") {
+                    if let Some((v, tail)) = group(skip_option(t)) {
+                        doc.metadata.insert(cmd.into(), v.trim().to_string());
+                        rest = tail;
+                        continue;
+                    }
+                }
+                rest = t;
+            } else if let Some((_, tail)) = rest.starts_with('{').then(|| group(rest)).flatten() {
+                rest = tail;
+            } else {
+                rest = &rest[rest.chars().next().unwrap().len_utf8()..];
+            }
+        }
+        if preamble.is_empty() {
+            doc.macros.clear();
+            doc.extensions = Default::default();
+            doc.crossrefs = Default::default();
+            doc.switches
+                .retain(|key, _| matches!(key.as_str(), "true" | "false"));
+            doc.evaluations.clear();
+            doc.aliases.clear();
+            doc.theorems.clear();
+            doc.statements = statements::Statements::default();
+            doc.operators.clear();
+            doc.metadata.clear();
+        }
+        let body = &source[preamble.len()..];
+        doc.slides = body.contains(r"\begin{frame}")
+            || preamble.contains("{beamer}")
+            || body.contains(r"\frame{");
+        if doc.slides && body.contains(r"\tableofcontents") {
+            let mut tail = body;
+            while !tail.is_empty() {
+                if let Some(next) = opaque(tail) {
+                    tail = next;
+                    continue;
+                }
+                if let Some((cmd, next)) = command(tail) {
+                    tail = next;
+                    if cmd == "section" {
+                        if let Some((title, rest)) = group(skip_option(overlay(next).1)) {
+                            if !title.is_empty()
+                                && title.len() <= 400
+                                && !title.contains(r"\tableofcontents")
+                            {
+                                doc.outline.push(title.to_owned());
+                            }
+                            tail = rest;
+                        }
+                    }
+                } else {
+                    tail = &tail[tail.chars().next().unwrap().len_utf8()..];
+                }
+            }
+        }
+        if let Some(class) = strip_comments(preamble)
+            .split_once(r"\documentclass")
+            .map(|p| p.1)
+        {
+            let opts = option(class).map_or("", |p| p.0);
+            let kind = group(skip_option(class)).map_or("", |p| p.0);
+            if kind == "IEEEtran" {
+                for key in ["compsoc", "captionsoff", "peerreview", "conference"] {
+                    doc.switches.insert(
+                        format!("CLASSOPTION{key}"),
+                        opts.split(',').any(|s| s.trim() == key),
+                    );
+                }
+            }
+            if !doc.slides
+                && matches!(
+                    kind,
+                    "article" | "amsart" | "IEEEtran" | "revtex4" | "revtex4-1" | "revtex4-2"
+                )
+            {
+                doc.captions =
+                    floats::Captions::read(body, kind.starts_with("revtex") || kind == "IEEEtran");
+            }
+        }
+        if body.contains("cref") || body.contains("Cref") || body.contains(r"\label{") {
+            doc.crossrefs.collect(body);
+        }
+        if body.contains(r"\label") && !doc.external.is_empty() {
+            doc.local_labels.extend(
+                body.split(r"\label")
+                    .skip(1)
+                    .filter_map(|v| group(skip_option(v)))
+                    .map(|(k, _)| k.trim().to_owned()),
+            );
+        }
+        doc.crossrefs.add_external(&doc.external);
+        doc.ams_manual = preamble.contains("{amsldoc}") || preamble.contains("{amsdtx}");
+        doc.talkstyle = preamble.contains("talkstyle}");
+        doc.layout = layout::Layout::parse(preamble, body, doc.slides);
+        if doc.layout.js.is_some() && bib.trim().is_empty() && body.contains(r"\bibitem") {
+            doc.manual = manual::Items::read(body);
+        }
+        if (doc.layout.custom_head
+            || doc
+                .layout
+                .js
+                .as_ref()
+                .is_some_and(|js| js.class == jsclasses::Class::Article))
+            && body.contains(r"\begin{equation}")
+            && !numbering::by_section(preamble)
+        {
+            doc.notes
+                .insert("通しの式番号を移行時の値で固定。式の追加・削除後に再確認".into());
+        }
+        doc.chapters = doc
+            .layout
+            .js
+            .as_ref()
+            .is_some_and(|js| js.class != jsclasses::Class::Article)
+            || body.contains(r"\chapter{")
+            || body.contains(r"\chapter[");
+        if let Some(prefix) = preamble.strip_suffix(r"\begin{document}") {
+            doc.text.push_str(prefix);
+            if !prefix.is_empty() && !prefix.ends_with('\n') {
+                doc.text.push('\n');
+            }
+            doc.text.push_str(r"\begin{document}");
+            if !body.starts_with(['\n', '\r']) {
+                doc.text.push('\n');
+            }
+        } else {
+            doc.text.push_str(preamble);
+        }
+        doc.preamble_end = doc.text.len();
+        if let Some(expanded) = doc.expand_displays(body)? {
+            doc.render(&expanded, 0)?;
+        } else {
+            doc.render(body, 0)?;
+        }
+        if doc.slides {
+            doc.notes
+                .insert("内容の多いスライドは文字サイズと余白を調整".into());
+        }
+        doc.text = doc.text.replace('\t', " ");
+        ensure!(
+            doc.text.len() <= 8 * 1024 * 1024,
+            "Expanded TeX exceeds 8 MiB"
+        );
+        Ok(doc)
+    }
+
+    // Shorthand delimiters need expansion before the math scanner runs.
+    // Only literal, zero-argument definitions qualify. Never re-expand the
+    // replacement or touch a code example, diagram or comment.
+    fn expand_displays(&self, mut body: &str) -> Result<Option<String>> {
+        let mut tags = BTreeMap::new();
+        for (name, (arity, definition)) in &self.macros {
+            if *arity != 0 {
+                continue;
+            }
+            if let Some((cmd, tail)) = command(definition.trim()) {
+                if matches!(cmd, "begin" | "end")
+                    && group(tail).is_some_and(|(env, rest)| {
+                        rest.is_empty()
+                            && matches!(
+                                env.trim_end_matches('*'),
+                                "equation"
+                                    | "align"
+                                    | "alignat"
+                                    | "eqnarray"
+                                    | "multline"
+                                    | "gather"
+                            )
+                    })
+                {
+                    tags.insert(name.as_str(), definition.trim());
+                }
+            }
+        }
+        if tags.is_empty() {
+            return Ok(None);
+        }
+        let mut out = String::new();
+        while !body.is_empty() {
+            if let Some(t) = opaque(body) {
+                out.push_str(&body[..body.len() - t.len()]);
+                body = t;
+            } else if let Some((name, t)) = command(body) {
+                out.push_str(
+                    tags.get(name)
+                        .copied()
+                        .unwrap_or(&body[..body.len() - t.len()]),
+                );
+                body = t;
+            } else {
+                let c = body.chars().next().unwrap();
+                out.push(c);
+                body = &body[c.len_utf8()..];
+            }
+            ensure!(out.len() <= 8 * 1024 * 1024, "TeX expansion limit");
+        }
+        Ok(Some(out))
+    }
+
+    fn define(&mut self, name: &str, n: usize, body: &str) {
+        if n <= 9 && !name.is_empty() {
+            self.macros
+                .entry(name.into())
+                .and_modify(|d| d.0 = 10)
+                .or_insert((n, body.into()));
+        }
+    }
+    fn mark(&mut self, value: impl Into<String>) -> String {
+        let id = self.markers.len();
+        self.markers.push(value.into());
+        format!("\u{e000}{id}\u{e001}")
+    }
+    fn emit(&mut self, value: impl Into<String>) {
+        let token = self.mark(value);
+        self.text.push_str(&token);
+    }
+    fn unresolved(&mut self, tex: &str) {
+        self.pending.push(tex.to_owned());
+        self.text
+            .push_str(&format!("【要確認 {}】", self.pending.len()));
+    }
+    fn paragraph(&mut self) {
+        if !self.text.ends_with("\n\n") {
+            self.text.push_str("\n\n");
+        }
+    }
+    pub fn guide(&mut self, value: &str) -> Result<()> {
+        let (signature, rows) = value
+            .strip_prefix("g1.")
+            .and_then(|s| s.split_once('|'))
+            .context("Missing layout digest")?;
+        ensure!(
+            value.len() <= 768 * 1024
+                && signature.len() == 32
+                && signature.bytes().all(|b| b.is_ascii_hexdigit())
+                && !rows.is_empty()
+                && rows
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',' | b'|' | b'~')),
+            "Invalid layout coordinates"
+        );
+        if self.slides {
+            self.layout.slide_guide = Some(value.to_owned());
+            return Ok(());
+        }
+        let js = self
+            .layout
+            .js
+            .as_mut()
+            .context("この文書クラスでは参照 PDF による配置を利用できません")?;
+        ensure!(
+            !js.columns,
+            "二段組の参照 PDF 調整には未対応です。--reference を外すと二段組のまま変換できます"
+        );
+        js.settings.push_str(" guides=");
+        js.settings.push_str(value);
+        Ok(())
+    }
+
+    fn set_body_face(&mut self, face: (u8, Option<i32>)) {
+        self.body_face = face;
+        let size = if face.0 == 0 { 10 } else { face.0 };
+        let gap = face.1.map_or(0, |n| n + 1);
+        self.paragraph();
+        self.emit(format!("\\tex_body({size},{gap})"));
+        self.paragraph();
+    }
+    fn vertical_space(&mut self, value: &str) {
+        if let Some(mp) = self.layout.js.as_ref().and_then(|j| j.space(value)) {
+            self.paragraph();
+            self.emit(format!("\\tex_space({mp})"));
+            self.paragraph();
+        } else if self.layout.js.is_some() {
+            self.notes.insert(format!("縦の空きの長さを確認: {value}"));
+        }
+    }
+
+    fn subheading(&mut self) {
+        self.emit(if self.layout.custom_head {
+            "\\tex_sub{\n\n"
+        } else {
+            r"\tex_size(12)["
+        });
+    }
+    // A leading size in a frame heading belongs to its argument. Sending it
+    // as a standalone frame command would change the following paragraphs.
+    fn render_title(&mut self, title: &str, depth: usize) -> Result<()> {
+        if self.slides && command(title.trim_start()).is_some_and(|(name, _)| font(name).is_some())
+        {
+            self.render(&format!("{{{title}}}"), depth)
+        } else {
+            self.render(title, depth)
+        }
+    }
+    fn front(&mut self, field: &str, body: &str, depth: usize) -> Result<()> {
+        if body.trim().is_empty() {
+            return Ok(());
+        }
+        self.paragraph();
+        if self.slides {
+            let n = if field == "title" { 18 } else { 11 };
+            self.text.push_str(if n == 18 {
+                r"{\LARGE "
+            } else {
+                r"{\normalsize "
+            });
+            self.render_title(body, depth + 1)?;
+            self.text.push('}');
+        } else {
+            self.emit(format!("\\{field}: "));
+            self.render(body, depth + 1)?;
+        }
+        self.paragraph();
+        Ok(())
+    }
+    fn summary(&mut self, text: &str, depth: usize, inline: bool) -> Result<()> {
+        let js = self.layout.js.as_ref().unwrap();
+        let (heading, body) = if inline {
+            ("section-star", "summary-column")
+        } else {
+            ("summary-title", "summary")
+        };
+        let name = js.abstract_name.clone();
+        self.paragraph();
+        if !name.trim().is_empty() {
+            self.emit(format!("\\tex_summary(\"{heading}\"){{\n\n"));
+            self.render_title(&name, depth + 1)?;
+            self.paragraph();
+            self.emit("}");
+            self.paragraph();
+        }
+        self.emit(format!("\\tex_summary(\"{body}\"){{\n\n"));
+        self.render(text.trim(), depth + 1)?;
+        self.paragraph();
+        self.emit("}");
+        self.paragraph();
+        Ok(())
+    }
+    fn make_title(&mut self, depth: usize) -> Result<()> {
+        self.title = true;
+        if self.layout.js.is_some() && !self.metadata.contains_key("date") {
+            self.metadata.insert("date".into(), r"\today".into());
+        }
+        for (field, style) in [
+            ("title", "title"),
+            ("subtitle", "author"),
+            ("author", "author"),
+            ("institute", "affiliation"),
+            ("date", "affiliation"),
+        ] {
+            if let Some(value) = self.metadata.get(field).cloned() {
+                let value = metadata_lines(&value);
+                let js = self.layout.js.as_ref().is_some_and(|j| !j.xe);
+                let mut base = if field == "title" { 17 } else { 12 };
+                let mut lines = value.as_str();
+                let mut first = true;
+                loop {
+                    let (line, tail) = lines
+                        .split_once(r"\\")
+                        .map_or((lines, None), |(s, t)| (s, Some(t)));
+                    let subtitle = self.layout.js.is_some()
+                        && !first
+                        && field == "title"
+                        && !line.trim().is_empty();
+                    let mut wrap = subtitle;
+                    let mut content = line.to_owned();
+                    if js && !line.trim().is_empty() {
+                        let (size, lead) = front_size(line, base, &self.switches);
+                        let lead = if field == "author" { 12 } else { lead };
+                        let role = if subtitle {
+                            "subtitle"
+                        } else if first {
+                            style
+                        } else {
+                            "author"
+                        };
+                        let split = field == "author" && line.contains(r"\and");
+                        if split {
+                            content = author_separators(line);
+                        }
+                        if subtitle && (size, lead) == (12, 17) {
+                            self.paragraph();
+                            self.emit("\\tex_subtitle{\n\n");
+                        } else if subtitle
+                            || size != if field == "title" { 17 } else { 12 }
+                            || split
+                            || lead != base
+                            || !first
+                        {
+                            let extra = if split { " and" } else { "" };
+                            self.paragraph();
+                            self.emit(format!(
+                                "\\tex_front(\"{role} {size} {lead}{extra}\"){{\n\n"
+                            ));
+                            wrap = true;
+                        }
+                        base = lead;
+                    } else if subtitle {
+                        self.paragraph();
+                        self.emit("\\tex_subtitle{\n\n");
+                    }
+                    self.front(if first { style } else { "author" }, &content, depth)?;
+                    if wrap {
+                        self.emit("}");
+                        self.paragraph();
+                    }
+                    let Some(tail) = tail else {
+                        break;
+                    };
+                    if let Some((length, rest)) = option(tail) {
+                        if let Some(mp) = self
+                            .layout
+                            .js
+                            .as_ref()
+                            .filter(|j| !j.xe)
+                            .and_then(|j| j.front_space(length, base))
+                        {
+                            self.paragraph();
+                            self.emit(format!("\\tex_space({mp})"));
+                            self.paragraph();
+                        } else {
+                            self.vertical_space(length);
+                        }
+                        lines = rest;
+                    } else {
+                        lines = tail;
+                    }
+                    first = false;
+                }
+            }
+        }
+        if let Some(text) = self.title_abstract.take() {
+            self.summary(&text, depth, false)?;
+        }
+        Ok(())
+    }
+    fn reference(&mut self, key: &str, page: bool) {
+        if self.external_ref(key, false, page) {
+            return;
+        }
+        // The importer assigns reference names after macro expansion.
+        // Mark page links until the target has been resolved.
+        if page && !self.slides {
+            self.emit(r"\pageref");
+        } else if page {
+            self.notes
+                .insert("スライドのページ参照を項目参照に変換".into());
+        }
+        let key = self.crossrefs.aliases.get(key).map_or(key, String::as_str);
+        self.text.push_str(&format!("\\ref{{{key}}}"));
+    }
+    fn heading(
+        &mut self,
+        level: &str,
+        title: &str,
+        id: Option<&str>,
+        depth: usize,
+        new_page: bool,
+    ) -> Result<()> {
+        let (title, id) =
+            if let Some((key, t)) = title.trim_start().strip_prefix(r"\label").and_then(group) {
+                (t, id.or(Some(key)))
+            } else {
+                (title, id)
+            };
+        self.paragraph();
+        if new_page {
+            self.emit(r"\tex_break{");
+            self.paragraph();
+        }
+        // A Yumark # heading accepts plain text only. Keep inline mathematics
+        // in a separate sized block instead of printing dollar signs.
+        if title.contains(['$', '\\', '{', '}', '[', ']', '%', '*', '/', '\n']) {
+            let rich = self.layout.js.is_some();
+            if rich {
+                self.emit("\\tex_join_heading{\n\n");
+                self.paragraph();
+            }
+            if rich || id.is_some() {
+                self.text.push_str(&format!("\\{level}{{§}}"));
+                if let Some(label) = id {
+                    self.text.push_str(&format!("\\label{{{label}}}"));
+                }
+                self.paragraph();
+            }
+            self.emit(r"\tex_size(13)[");
+            let title = title.replace(r"\\", " ").replace('\n', " ");
+            self.render_title(&title, depth + 1)?;
+            self.emit("]");
+            if rich {
+                self.paragraph();
+                self.emit("}");
+            } else {
+                self.notes
+                    .insert("見出し内の数式・装飾を独立した段落に変換".into());
+            }
+        } else {
+            self.text.push_str(&format!("\\{level}{{{title}}}"));
+            if let Some(key) = id {
+                self.text.push_str(&format!("\\label{{{key}}}"));
+            }
+        }
+        self.paragraph();
+        if new_page {
+            self.emit("}");
+            self.paragraph();
+        }
+        Ok(())
+    }
+    fn render(&mut self, mut s: &str, depth: usize) -> Result<()> {
+        ensure!(depth < 48, "TeX の入れ子が深すぎます");
+        while !s.is_empty() {
+            self.steps += 1;
+            ensure!(
+                self.steps <= 2_000_000 && self.text.len() < 8 * 1024 * 1024,
+                "TeX expansion limit"
+            );
+            if s.starts_with('|') && self.ams_manual {
+                if let Some((example, rest)) =
+                    s[1..].split_once('|').filter(|(x, _)| !x.contains('\n'))
+                {
+                    self.verbatim(&format!(r"\verb|{example}|"));
+                    s = rest;
+                    continue;
+                }
+            }
+            if let Some(t) = opaque(s) {
+                if s.starts_with('%') {
+                    let end = self.text.trim_end_matches([' ', '\t']);
+                    // A group can close just before a trailing comment.
+                    // Recognize the final display after removing wrappers.
+                    if end.ends_with(r"\end{equation}")
+                        || end.ends_with(r"\]")
+                        || end.ends_with("$$")
+                    {
+                        self.text.push('\n');
+                    } else {
+                        self.text.push_str(&s[..s.len() - t.len()]);
+                    }
+                } else {
+                    let region = &s[..s.len() - t.len()];
+                    if self.verbatim(region).is_none()
+                        && !self.qr_overlay(region, depth)?
+                        && !self.diagram(region, depth)?
+                    {
+                        self.unresolved(region);
+                    }
+                }
+                s = t;
+                continue;
+            }
+            if let Some((l, inner, r, t)) = math(s) {
+                if self.layout.js.is_some()
+                    && matches!(l, "$" | r"\(")
+                    && command(inner.trim()).is_some_and(|(name, rest)| {
+                        matches!(name, "cref" | "Cref" | "ref" | "eqref")
+                            && group(rest).is_some_and(|(_, r)| r.trim().is_empty())
+                    })
+                {
+                    self.render(inner.trim(), depth + 1)?;
+                    s = t;
+                    continue;
+                }
+                let display = self.layout.js.is_some()
+                    && (l.contains("equation")
+                        || l.starts_with(r"\begin{align")
+                        || l.starts_with(r"\begin{gather"));
+                if display && !self.text.trim_end_matches([' ', '\t']).ends_with('\n') {
+                    self.text.push('\n');
+                }
+                self.formula(l, inner, r)?;
+                if display
+                    && !t.trim_start_matches([' ', '\t']).starts_with(['\n', '%'])
+                    && !self.text.ends_with('\n')
+                {
+                    self.text.push('\n');
+                }
+                s = t;
+                continue;
+            }
+            if s.starts_with('{') {
+                if let Some((inside, tail)) = group(s) {
+                    let mut part = inside.trim();
+                    let mut size = None;
+                    let mut leading = None;
+                    let mut color = None;
+                    let mut bold = false;
+                    while let Some((cmd, t)) = command(part) {
+                        match cmd {
+                            "bfseries" | "gtfamily"
+                                if self.layout.js.is_some() || self.talkstyle =>
+                            {
+                                bold = true;
+                                part = t;
+                            }
+                            "bfseries" | "gtfamily" | "sffamily" | "normalfont" | "itshape"
+                            | "selectfont" => part = t,
+                            "color"
+                                if self.layout.js.is_some()
+                                    && group(t).is_some_and(|(_, a)| {
+                                        a.trim_start().starts_with(r"\hrule")
+                                    }) =>
+                            {
+                                break
+                            }
+                            "color" => {
+                                part = group(t).map_or(t, |(name, a)| {
+                                    if self.layout.theme.is_some() || self.layout.js.is_some() {
+                                        color = theme::color(&self.text[..self.preamble_end], name);
+                                    }
+                                    a
+                                })
+                            }
+                            "fontsize" => {
+                                if let Some((v, a)) = group(t) {
+                                    size = v
+                                        .trim_end_matches("pt")
+                                        .parse::<u8>()
+                                        .ok()
+                                        .map(|n| n.clamp(6, 32));
+                                    part = group(a).map_or(a, |(v, a)| {
+                                        leading = v
+                                            .trim()
+                                            .trim_end_matches("pt")
+                                            .parse::<f64>()
+                                            .ok()
+                                            .filter(|v| (1.0..=80.).contains(v));
+                                        a
+                                    });
+                                } else {
+                                    break;
+                                }
+                            }
+                            _ if font(cmd).is_some() => {
+                                size = font(cmd);
+                                part = t;
+                            }
+                            _ => break,
+                        }
+                        part = part.trim_start();
+                    }
+                    let content = part.trim_end_matches(r"\par").trim();
+                    if self.talkstyle
+                        && self.frame_number == 1
+                        && self
+                            .layout
+                            .theme
+                            .as_ref()
+                            .is_some_and(|t| t.plain.contains(&1))
+                        && !content.is_empty()
+                        && !content.contains(['\n', '\r'])
+                        && !content.contains(r"\\")
+                        && !content.contains(r"\begin")
+                    {
+                        if let (Some(n), Some(lead), Some(gap)) =
+                            (size, leading, self.layout.cover_space.take())
+                        {
+                            const PT: f64 = 72. / 72.27;
+                            let baseline = gap
+                                + self.layout.cover_baseline.map_or(
+                                    2. * 72. / 25.4 + f64::from(n) * PT * 0.962216 * 0.88,
+                                    |v| v + lead * PT,
+                                );
+                            if (f64::from(n)..=240.).contains(&baseline) {
+                                self.layout.cover_baseline = Some(baseline);
+                                self.layout.slide_gap = None;
+                                let face = if bold { "bold" } else { "heros" };
+                                let y = (baseline - f64::from(n)) as usize;
+                                self.paragraph();
+                                self.emit(format!("\\place(x=25,y={y},width=448,height=40,wrap=false){{\n\n\\tex_face(\"{face} {} {} 512 {}\"){{\n\n",n as usize*1000,(lead*1000.).round()as usize,(baseline*1000.).round()as usize));
+                                if let Some([r, g, b]) = color {
+                                    self.emit(format!("\\tex_ink({r},{g},{b})["));
+                                }
+                                self.emit(format!("\\tex_size({n})["));
+                                self.render(content, depth + 1)?;
+                                self.emit("]");
+                                if color.is_some() {
+                                    self.emit("]");
+                                }
+                                self.paragraph();
+                                self.emit("}\n\n}");
+                                self.paragraph();
+                                s = tail;
+                                continue;
+                            }
+                        }
+                    }
+                    let custom_title = self.layout.custom_head
+                        && self.centered
+                        && !self.title
+                        && size.is_some_and(|n| n >= 14);
+                    let decorated = bold
+                        && !custom_title
+                        && !content.is_empty()
+                        && !content.contains(['\n', '\r'])
+                        && !content.contains(r"\begin")
+                        && !content.contains(r"\\")
+                        && !content.contains(r"\[")
+                        && !content.contains(r"\par");
+                    if decorated {
+                        self.emit(r"\tex_strong[");
+                    }
+                    let accent = color.filter(|_| !custom_title).filter(|_| {
+                        !content.contains(['\n', '\r'])
+                            && !content.contains(r"\begin")
+                            && !content.contains(r"\\")
+                            && self.layout.slide_gap.is_none()
+                    });
+                    if let Some([r, g, b]) = accent {
+                        self.emit(format!("\\tex_ink({r},{g},{b})["));
+                    }
+                    if custom_title
+                        || (!self.slides
+                            && self.layout.js.is_none()
+                            && !self.title
+                            && size.is_some_and(|n| n >= 14))
+                    {
+                        self.title = true;
+                        if self.layout.custom_head {
+                            self.paragraph();
+                            self.emit(r"\tex_head: ");
+                            self.render(content, depth + 1)?;
+                            self.paragraph();
+                        } else {
+                            self.front("title", content, depth)?;
+                        }
+                    } else if let Some(n) = size.filter(|_| {
+                        !content.is_empty()
+                            && !content.contains(r"\par")
+                            && !content.contains('\n')
+                            && !content.contains(r"\\")
+                            && !content.contains(r"\[")
+                            && !content.contains(r"\begin")
+                    }) {
+                        let gap = self.layout.slide_gap.take().filter(|_| {
+                            self.text
+                                .split_once(r"\begin{document}")
+                                .map_or(self.text.as_str(), |p| p.1)
+                                .matches(r"\end{frame}")
+                                .next()
+                                .is_none()
+                        });
+                        if let Some(gap) = gap {
+                            self.layout.cover = true;
+                            self.paragraph();
+                            self.emit(format!("\\tex_skip({gap}){{\n\n"));
+                        }
+                        self.emit(format!("\\tex_size({n})["));
+                        self.render(content, depth + 1)?;
+                        self.emit("]");
+                        if gap.is_some() {
+                            self.emit("\n\n}");
+                            self.paragraph();
+                        }
+                    } else if let Some(n) = size.filter(|_| {
+                        self.layout.js.is_some()
+                            && !content.is_empty()
+                            && content.contains(['\n', '\r'])
+                    }) {
+                        let previous = self.body_face;
+                        self.set_body_face((n, previous.1));
+                        self.render(content, depth + 1)?;
+                        self.set_body_face(previous);
+                    } else {
+                        self.render(content, depth + 1)?;
+                    }
+                    if accent.is_some() {
+                        self.emit("]");
+                    }
+                    if decorated {
+                        self.emit("]");
+                    }
+                    if self.centered && part.trim_end().ends_with(r"\par") {
+                        self.paragraph();
+                    }
+                    s = tail;
+                    continue;
+                }
+            }
+            let Some((cmd, t)) = command(s) else {
+                let c = s.chars().next().unwrap();
+                if c == '~' && (self.slides || self.layout.js.is_some()) {
+                    self.emit(if self.talkstyle {
+                        r"\glue(278)"
+                    } else {
+                        r"\glue(333)"
+                    });
+                    s = &s[1..];
+                    continue;
+                }
+                if c == '\n' && self.layout.js.is_some() && self.text.ends_with(jsclasses::japanese)
+                {
+                    let rest = jsclasses::after_control_word(s);
+                    if rest.len() != s.len() && rest.starts_with(jsclasses::japanese) {
+                        s = rest;
+                        continue;
+                    }
+                }
+                if c == '(' || matches!(c, '/' | '[' | ']' | '*' | '#' | '\x60') {
+                    self.emit(format!("\\tex_char(\"\\u{{{:x}}}\")", c as u32));
+                } else {
+                    self.text.push(c);
+                }
+                s = &s[c.len_utf8()..];
+                continue;
+            };
+            if let Some((name, n, body, tail)) = declaration(s) {
+                self.define(name, n, body);
+                self.inline_definitions.insert(name.into());
+                self.notes.insert("本文中の命令定義を確認".into());
+                s = tail;
+                continue;
+            }
+            if let Some(after) = self
+                .external_list(cmd, t, false)
+                .or_else(|| self.clever(cmd, t))
+            {
+                s = after;
+                continue;
+            }
+            if self.crossrefs.url(cmd) {
+                if let Some((value, after)) = group(t) {
+                    let value = value
+                        .replace(r"\_", "_")
+                        .replace(r"\%", "%")
+                        .replace(r"\#", "#");
+                    self.emit(format!(
+                        "\\tex_char(\"{}\")",
+                        verbatim::quoted(&value, false)
+                    ));
+                    s = after;
+                    continue;
+                }
+            }
+            if self.layout.js.is_some() {
+                if let Some(after) = self
+                    .counter(cmd, t)
+                    .or_else(|| self.hrule(cmd, t))
+                    .or_else(|| self.register(cmd, t))
+                {
+                    s = after;
+                    continue;
+                }
+                if cmd == "ifdefined" {
+                    if let Some((name, t)) = command(t.trim_start()) {
+                        let active = self.macros.contains_key(name)
+                            || name
+                                .strip_prefix("if")
+                                .is_some_and(|k| self.switches.contains_key(k));
+                        let (yes, no, tail) =
+                            branch(t, &self.switches).context("Missing matching \\fi")?;
+                        self.render(if active { yes } else { no }, depth + 1)?;
+                        s = tail;
+                        continue;
+                    }
+                }
+            }
+            if cmd == "newif" {
+                if let Some((name, tail)) = command(t.trim_start()) {
+                    if let Some(flag) = name.strip_prefix("if").filter(|f| !f.is_empty()) {
+                        self.switches.insert(flag.into(), false);
+                        s = tail;
+                        continue;
+                    }
+                }
+            }
+            if let Some(value) = cmd
+                .strip_prefix("if")
+                .and_then(|key| self.switches.get(key))
+                .copied()
+            {
+                let (yes, no, tail) = branch(t, &self.switches).context("Missing matching \\fi")?;
+                self.render(if value { yes } else { no }, depth + 1)?;
+                s = tail;
+                continue;
+            }
+            if let Some(flag) = cmd
+                .strip_suffix("true")
+                .or_else(|| cmd.strip_suffix("false"))
+                .and_then(|key| self.switches.get_mut(key))
+            {
+                *flag = cmd.ends_with("true");
+                s = t;
+                continue;
+            }
+            let following_heading = if !self.slides
+                && is_page_break(cmd)
+                && !self.layout.js.as_ref().is_some_and(|j| j.columns)
+            {
+                command(t.trim_start()).filter(|(name, tail)| {
+                    *name == "phantomsection" && tail.trim_start().starts_with(r"\label")
+                        || matches!(
+                            *name,
+                            "chapter" | "section" | "subsection" | "subsubsection"
+                        ) && group(skip_option(tail.trim_start_matches('*'))).is_some()
+                })
+            } else {
+                None
+            };
+            let (cmd, t) = following_heading.unwrap_or((cmd, t));
+            let mut next = t;
+            if let Some(rules) = self.layout.theme.as_mut().and_then(|t| t.rules.as_mut()) {
+                rules.observe(self.frame_number, cmd, t);
+            }
+            match cmd {
+                "vspace"
+                    if self.layout.js.is_some() && group(t.trim_start_matches('*')).is_some() =>
+                {
+                    let (v, tail) = group(t.trim_start_matches('*')).unwrap();
+                    self.vertical_space(v);
+                    next = tail;
+                }
+                "thispagestyle"
+                    if self.layout.js.is_some()
+                        && group(t).is_some_and(|(style, _)| {
+                            matches!(style, "plain" | "empty" | "fancy")
+                        }) =>
+                {
+                    let (style, tail) = group(t).unwrap();
+                    self.paragraph();
+                    self.emit(format!("\\tex_thispage(\"{style}\")"));
+                    self.paragraph();
+                    next = tail;
+                }
+                "vspace" if self.slides && group(t.trim_start_matches('*')).is_some() => {
+                    let (v, tail) = group(t.trim_start_matches('*')).unwrap();
+                    if tail.trim_start().starts_with('{') {
+                        self.layout.space(v);
+                        if self.talkstyle && self.frame_number == 1 {
+                            self.layout.cover_space = layout::points(v);
+                        }
+                    }
+                    next = tail;
+                }
+                "vfill" if self.slides && t.trim_start().starts_with('{') => {
+                    self.layout.slide_gap = Some(24);
+                    self.paragraph();
+                }
+                "section" if self.layout.sections && group(skip_option(t)).is_some() => {
+                    let (title, tail) = group(skip_option(t)).unwrap();
+                    self.paragraph();
+                    self.start_frame();
+                    self.text.push_str(r"\begin{frame}{}");
+                    self.paragraph();
+                    self.emit(r"\tex_size(22)[");
+                    self.render_title(title, depth + 1)?;
+                    self.emit("]");
+                    self.paragraph();
+                    self.text.push_str(r"\end{frame}");
+                    self.paragraph();
+                    next = tail;
+                }
+                "fontsize" if group(t).and_then(|p| group(p.1)).is_some() => {
+                    let (size, tail) = group(t).unwrap();
+                    let size = size.trim_end_matches("pt").parse::<f32>().unwrap_or(10.);
+                    next = group(tail).unwrap().1;
+                    if self.slides {
+                        self.text.push_str(match size.round() as i32 {
+                            ..=6 => r"\tiny ",
+                            7 => r"\scriptsize ",
+                            8 => r"\footnotesize ",
+                            9 => r"\small ",
+                            10 | 11 => r"\normalsize ",
+                            12 | 13 => r"\large ",
+                            14..=16 => r"\Large ",
+                            _ => r"\LARGE ",
+                        });
+                    }
+                    self.notes.insert("文字サイズを近い段階に丸めて表示".into());
+                }
+                "maketitle" | "titlepage" if self.metadata.contains_key("title") => {
+                    let wrap = self.slides && cmd == "maketitle" && !self.inside_frame();
+                    if wrap {
+                        self.start_frame();
+                        self.text.push_str("\n\\begin{frame}{}\n");
+                    }
+                    self.make_title(depth)?;
+                    if wrap {
+                        self.text.push_str("\n\\end{frame}\n");
+                    }
+                }
+                "title" | "subtitle" | "author" | "date" | "institute" => {
+                    if let Some((value, tail)) = group(skip_option(t)) {
+                        if matches!(cmd, "author" | "institute") && self.metadata.contains_key(cmd)
+                        {
+                            let field = self.metadata.get_mut(cmd).unwrap();
+                            field.push_str(r"\\");
+                            field.push_str(value);
+                        } else {
+                            self.metadata.insert(cmd.into(), value.into());
+                        }
+                        next = tail;
+                    } else {
+                        self.text.push_str(&s[..s.len() - t.len()]);
+                    }
+                }
+                "frame" if self.slides && group(skip_option(t)).is_some() => {
+                    let (body, tail) = group(skip_option(t)).unwrap();
+                    self.start_frame();
+                    self.text.push_str("\n\\begin{frame}");
+                    if !body.trim_start().starts_with(r"\frametitle") {
+                        self.text.push_str("{}");
+                    }
+                    self.text.push('\n');
+                    self.render(body, depth + 1)?;
+                    self.text.push_str("\n\\end{frame}\n");
+                    next = tail;
+                }
+                "frametitle" | "framesubtitle" if self.slides => {
+                    let (title, tail) = group(skip_option(overlay(t.trim_start()).1))
+                        .context("Missing frame title")?;
+                    if cmd == "frametitle" {
+                        self.text.push_str("\\frametitle{");
+                    } else {
+                        self.paragraph();
+                    }
+                    let talk = self.talkstyle && self.layout.theme.is_some();
+                    if talk && cmd == "framesubtitle" {
+                        self.emit(r"\tex_ink(154,168,182)[");
+                    }
+                    self.render_title(title, depth + 1)?;
+                    if cmd == "frametitle" {
+                        self.text.push('}');
+                    } else if talk {
+                        self.emit("]");
+                    }
+                    self.paragraph();
+                    next = tail;
+                    if talk && cmd == "frametitle" {
+                        if let Some((body, _)) = tail.split_once(r"\end{frame}") {
+                            if self.talk_panels(body, depth + 1)? {
+                                next = &tail[body.len()..];
+                            }
+                        }
+                    }
+                }
+                "begin" | "end" if group(t).is_some() => {
+                    let (kind, tail) = group(t).unwrap();
+                    let open = cmd == "begin";
+                    if open && self.layout.js.is_some() {
+                        if let Some(after) = self.minipages(kind, tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                        if let Some(after) = self.defined_environment(kind, tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open && self.layout.js.is_some() && self.statements.has(kind) {
+                        if let Some(after) = self.js_statement(kind, tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open
+                        && self.layout.js.is_some()
+                        && self.lists.is_empty()
+                        && matches!(kind, "enumerate" | "itemize")
+                    {
+                        if let Some((items, after)) = lists::Items::read(self, kind, tail) {
+                            items.write(self, depth, 0)?;
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open
+                        && self.layout.js.is_some()
+                        && matches!(kind, "center" | "tabular" | "longtable")
+                    {
+                        if let Some((table, after)) = tables::Table::read(self, tail, kind) {
+                            table.write(self, depth)?;
+                            s = after;
+                            continue;
+                        }
+                    }
+                    next = tail;
+                    match kind {
+                        "document" if !open => {
+                            if !self.text.ends_with('\n') {
+                                self.text.push('\n');
+                            }
+                            self.text.push_str(s);
+                            break;
+                        }
+                        "abstract"
+                            if open
+                                && tail
+                                    .split_once(r"\end{abstract}")
+                                    .is_some_and(|p| strip_comments(p.0).trim().is_empty()) =>
+                        {
+                            next = tail.split_once(r"\end{abstract}").unwrap().1;
+                        }
+                        "abstract"
+                            if open
+                                && self.layout.js.as_ref().is_some_and(|j| !j.xe)
+                                && let Some((text, after)) = tail.split_once(r"\end{abstract}") =>
+                        {
+                            // A jsclasses two-column abstract preceding maketitle
+                            // lives inside its full-width title box.
+                            if self.layout.js.as_ref().is_some_and(|js| js.columns)
+                                && !self.title
+                                && after.contains(r"\maketitle")
+                                && self.metadata.contains_key("title")
+                                && self.title_abstract.is_none()
+                            {
+                                self.title_abstract = Some(text.to_owned());
+                            } else {
+                                if self.layout.js.as_ref().is_some_and(|js| js.columns)
+                                    && !self.title
+                                {
+                                    self.notes.insert(
+                                        "二段組の表題に組み込まれなかった要旨を編集可能な形で保持"
+                                            .into(),
+                                    );
+                                }
+                                self.summary(
+                                    text,
+                                    depth,
+                                    self.title
+                                        && self.layout.js.as_ref().is_some_and(|js| js.columns),
+                                )?;
+                            }
+                            next = after;
+                        }
+                        "error" if self.ams_manual => {
+                            self.paragraph();
+                            if open {
+                                if let Some((msg, tail)) = group(tail) {
+                                    self.emit(format!(
+                                        "\\tex_char(\"{}\")",
+                                        verbatim::quoted(msg, false)
+                                    ));
+                                    self.paragraph();
+                                    next = tail;
+                                }
+                            }
+                        }
+                        "eqxample" if self.ams_manual => self.paragraph(),
+                        "ruledtabular" | "widetext" => {
+                            self.paragraph();
+                            self.notes.insert("REVTeX の段抜き・表の罫線を確認".into());
+                        }
+                        "subequations" => {
+                            self.paragraph();
+                            self.notes
+                                .insert("subequations 内の枝番号は通し番号に変換".into());
+                        }
+                        "frame" if open => {
+                            self.paragraph();
+                            self.picture_height = tail
+                                .split_once(r"\end{frame}")
+                                .and_then(|(body, _)| scene::picture_height(body));
+                            let (_, tail) = overlay(tail);
+                            if let Some((opts, rest)) = option(tail) {
+                                if opts
+                                    .split(',')
+                                    .any(|v| v.trim().starts_with("allowframebreaks"))
+                                {
+                                    if let Some((title, body)) = group(rest) {
+                                        if let Some((content, after)) =
+                                            body.split_once(r"\end{frame}")
+                                        {
+                                            let pages = layout::continuations(content);
+                                            if pages.len() > 1 {
+                                                self.notes.insert("allowframebreaks の長いフレームを段落と別行数式の境界で分割".into());
+                                                for (index, page) in pages.iter().enumerate() {
+                                                    self.start_frame();
+                                                    self.text.push_str(r"\begin{frame}{");
+                                                    self.render_title(title, depth + 1)?;
+                                                    if index > 0 {
+                                                        self.text
+                                                            .push_str(&format!("　{}", index + 1));
+                                                    }
+                                                    self.text.push_str("}\n\\footnotesize ");
+                                                    self.render(page, depth + 1)?;
+                                                    self.text.push_str("\n\\end{frame}\n\n");
+                                                }
+                                                s = after;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            self.start_frame();
+                            if self.layout.screen.classic {
+                                self.layout
+                                    .frames
+                                    .insert(self.frame_number, paper::Frame::read(tail));
+                            }
+                            if option(tail)
+                                .is_some_and(|(v, _)| v.split(',').any(|s| s.trim() == "plain"))
+                            {
+                                if let Some(theme) = self.layout.theme.as_mut() {
+                                    theme.plain.insert(self.frame_number);
+                                }
+                            }
+                            self.text.push_str(r"\begin{frame}");
+                            let tail = skip_option(tail);
+                            if let Some((title, after)) = tail
+                                .trim_start_matches([' ', '\t'])
+                                .starts_with('{')
+                                .then(|| group(tail))
+                                .flatten()
+                            {
+                                self.text.push('{');
+                                self.render_title(title, depth + 1)?;
+                                self.text.push('}');
+                                next = after;
+                            } else {
+                                next = tail;
+                                if !tail.trim_start().starts_with(r"\frametitle") {
+                                    self.text.push_str("{}");
+                                }
+                            }
+                            self.text.push('\n');
+                        }
+                        "proof"
+                            if open
+                                && !self.slides
+                                && tail.split_once(r"\end{proof}").is_some_and(|(body, _)| {
+                                    body.contains(r"\begin{equation}")
+                                        || body.contains(r"\begin{align}")
+                                        || self.layout.js.is_some()
+                                            && [
+                                                r"\begin{enumerate}",
+                                                r"\begin{itemize}",
+                                                r"\begin{gather}",
+                                                r"\begin{align*}",
+                                                r"\tag{",
+                                            ]
+                                            .iter()
+                                            .any(|k| body.contains(k))
+                                }) =>
+                        {
+                            let (body, after) = tail.split_once(r"\end{proof}").unwrap();
+                            let (heading, body) = option(body).unwrap_or(("証明", body));
+                            self.paragraph();
+                            self.emit(r"\tex_strong[");
+                            self.render(heading, depth + 1)?;
+                            self.emit("]");
+                            self.text.push('　');
+                            self.render(body, depth + 1)?;
+                            self.text.push_str(r"　$\square$");
+                            self.paragraph();
+                            self.notes
+                                .insert("証明中の番号付き数式を独立させて参照を保持".into());
+                            next = after;
+                        }
+                        "minipage" => {
+                            self.paragraph();
+                            if open {
+                                next = group(skip_option(skip_option(skip_option(tail))))
+                                    .context("Missing minipage width")?
+                                    .1;
+                            }
+                            self.notes.insert("minipage の幅を本文幅に変更".into());
+                        }
+                        "center" | "quote" | "quotation"
+                            if open
+                                && (self.layout.js.is_some()
+                                    || kind == "center"
+                                        && self.layout.custom_head
+                                        && !self.title)
+                                && tail.split_once(&format!("\\end{{{kind}}}")).is_some_and(
+                                    |(body, _)| {
+                                        !body.contains(r"\begin{")
+                                            && !body.trim().is_empty()
+                                            && (self.layout.js.is_some()
+                                                || body.contains(r"\LARGE"))
+                                    },
+                                ) =>
+                        {
+                            let (mut body, after) =
+                                tail.split_once(&format!("\\end{{{kind}}}")).unwrap();
+                            let old_center = self.centered;
+                            self.centered = kind == "center";
+                            self.paragraph();
+                            if self.centered {
+                                self.emit(r"\tex_center{");
+                            } else {
+                                let mut n = 10;
+                                if let Some((size, inner)) = command(body.trim_start())
+                                    .and_then(|(cmd, t)| font(cmd).map(|n| (n, t)))
+                                {
+                                    n = size;
+                                    body = inner;
+                                }
+                                self.emit(format!("\\tex_quote({n}){{"));
+                            }
+                            self.paragraph();
+                            self.render(body.trim(), depth + 1)?;
+                            self.paragraph();
+                            self.emit("}");
+                            self.paragraph();
+                            self.centered = old_center;
+                            next = after;
+                        }
+                        "center" | "flushleft" | "flushright" | "quote" | "quotation"
+                        | "abstract" | "tbox" | "beamercolorbox" => {
+                            self.paragraph();
+                            if open && kind == "abstract" {
+                                self.emit(r"\abstract: ");
+                            }
+                            if open && matches!(kind, "beamercolorbox" | "tbox") {
+                                next = skip_option(tail);
+                                if kind == "beamercolorbox" {
+                                    next = group(next).map_or(next, |(_, t)| t);
+                                } else if self.talkstyle && self.layout.theme.is_some() {
+                                    if let Some((heading, rest)) = group(next) {
+                                        self.emit(r"\tex_ink(92,203,192)[");
+                                        self.render_title(heading, depth + 1)?;
+                                        self.emit("]");
+                                        self.paragraph();
+                                        next = rest;
+                                    }
+                                }
+                            }
+                            self.notes.insert(format!("配置を調整: {kind}"));
+                        }
+                        "itemize" | "enumerate"
+                            if self.layout.screen.classic
+                                || (self.talkstyle && self.layout.theme.is_some()) =>
+                        {
+                            self.paragraph();
+                            if open {
+                                self.slide_lists.push((kind == "enumerate").then_some(0));
+                                next = skip_option(tail);
+                            } else {
+                                self.slide_lists.pop();
+                            }
+                        }
+                        "itemize" | "enumerate" | "description" if !self.slides => {
+                            if open {
+                                self.lists.push(kind == "enumerate");
+                                next = skip_option(tail);
+                            } else {
+                                self.lists.pop();
+                            }
+                            if self.lists.is_empty() {
+                                self.paragraph();
+                            }
+                        }
+                        "ctab" | "tabular" | "tabular*" | "tabularx" | "longtable" if open => {
+                            let dims = if matches!(kind, "tabular" | "ctab" | "longtable") {
+                                tail
+                            } else {
+                                group(tail).context("Missing table width")?.1
+                            };
+                            let (_, body) =
+                                group(skip_option(dims)).context("Missing table columns")?;
+                            let (body, tail) =
+                                environments::parts(body, kind).context("Unclosed tabular")?;
+                            if self.slides
+                                && body.contains('&')
+                                && body.contains(r"\\")
+                                && body.chars().all(|c| {
+                                    c.is_ascii_digit()
+                                        || c.is_whitespace()
+                                        || matches!(c, '&' | '\\' | '-' | '.' | '+')
+                                })
+                            {
+                                self.paragraph();
+                                self.formula(
+                                    r"\[",
+                                    &format!("\\begin{{matrix}}{body}\\end{{matrix}}"),
+                                    r"\]",
+                                )?;
+                                self.paragraph();
+                                s = tail;
+                                continue;
+                            }
+                            self.notes.insert("表の各行を段落に変換".into());
+                            let rows = tables::expand_body(self, body);
+                            for row in table_rows(&rows) {
+                                if self.qr_row(&row).is_some() {
+                                    continue;
+                                }
+                                self.paragraph();
+                                self.render(&row, depth + 1)?;
+                            }
+                            self.paragraph();
+                            next = tail;
+                        }
+                        "thebibliography" => {
+                            self.paragraph();
+                            if open {
+                                next = group(tail).map_or(tail, |(_, a)| a);
+                                if self.slides {
+                                    self.emit(r"\tex_strong[参考文献]");
+                                    self.paragraph();
+                                } else if self.manual.active() {
+                                    let (title, key) = self
+                                        .bib_heading
+                                        .take()
+                                        .unwrap_or_else(|| ("参考文献".into(), String::new()));
+                                    let compact = self.layout.custom_head
+                                        && self
+                                            .macros
+                                            .get("section")
+                                            .is_some_and(|(_, s)| s.contains(r"\sub"));
+                                    self.emit(if compact {
+                                        "\\tex_division(\"sub-star\"){\n\n"
+                                    } else {
+                                        "\\tex_division(\"section-star\"){\n\n"
+                                    });
+                                    self.heading(
+                                        "section",
+                                        &title,
+                                        (!key.is_empty()).then_some(key.as_str()),
+                                        depth,
+                                        false,
+                                    )?;
+                                    self.emit("}");
+                                    self.paragraph();
+                                } else {
+                                    self.text.push_str("\\section*{参考文献}\n");
+                                }
+                            }
+                        }
+                        "theorem" | "thm" | "lemma" | "lem" | "defn" | "definition" | "prop"
+                        | "proposition" | "cor" | "corollary"
+                            if open
+                                && !self.slides
+                                && tail.split_once(&format!("\\end{{{kind}}}")).is_some_and(
+                                    |(body, _)| {
+                                        body.contains(r"\begin{equation}")
+                                            || body.contains(r"\begin{align}")
+                                    },
+                                ) =>
+                        {
+                            let name = match kind {
+                                "lem" => "lemma",
+                                "thm" => "theorem",
+                                "prop" => "proposition",
+                                "cor" => "corollary",
+                                "defn" => "definition",
+                                _ => kind,
+                            };
+                            let (body, after) =
+                                tail.split_once(&format!("\\end{{{kind}}}")).unwrap();
+                            let (title, body) = option(body).unwrap_or(("", body));
+                            let (key, body) = body
+                                .trim_start()
+                                .strip_prefix(r"\label")
+                                .and_then(group)
+                                .unwrap_or(("", body));
+                            self.paragraph();
+                            self.text.push_str(&format!("\\begin{{{name}}}"));
+                            if !key.is_empty() {
+                                self.text.push_str(&format!("\\label{{{key}}}"));
+                            }
+                            let start = body.find(r"\begin{").unwrap_or(body.len());
+                            if !title.is_empty() {
+                                self.render_title(title, depth + 1)?;
+                                self.text.push('　');
+                            }
+                            // An empty block aborts article composition when
+                            // the theorem begins with a numbered display.
+                            if title.is_empty() && body[..start].trim().is_empty() {
+                                self.emit(r#"\tex_char("\u{2003}")"#);
+                            }
+                            self.render(&body[..start], depth + 1)?;
+                            self.text.push_str(&format!("\\end{{{name}}}"));
+                            self.paragraph();
+                            self.render(&body[start..], depth + 1)?;
+                            self.paragraph();
+                            self.notes
+                                .insert("定理内の式番号を保持するため式以降を別段落に分離".into());
+                            next = after;
+                        }
+                        "lem" | "thm" | "prop" | "cor" | "defn" | "rem" if !self.slides => {
+                            let name = match kind {
+                                "lem" => "lemma",
+                                "thm" => "theorem",
+                                "prop" => "proposition",
+                                "cor" => "corollary",
+                                "defn" => "definition",
+                                _ => "remark",
+                            };
+                            self.text.push_str(&format!("\\{cmd}{{{name}}}"));
+                            if open {
+                                let (title, rest) = option(tail).unwrap_or(("", tail));
+                                next = rest;
+                                if let Some((key, after)) =
+                                    rest.trim_start().strip_prefix(r"\label").and_then(group)
+                                {
+                                    self.text.push_str(&format!("\\label{{{key}}}"));
+                                    next = after;
+                                }
+                                if !title.is_empty() {
+                                    self.text.push('（');
+                                    self.render_title(title, depth + 1)?;
+                                    self.text.push_str("）　");
+                                }
+                            }
+                        }
+                        "theorem" | "lemma" | "corollary" | "definition" | "proposition"
+                        | "example" | "remark" | "proof" | "claim"
+                            if open && !self.slides && option(tail).is_some() =>
+                        {
+                            let (name, after) = option(tail).unwrap();
+                            self.text.push_str(&s[..s.len() - tail.len()]);
+                            next = after;
+                            if let Some((label, rest)) =
+                                after.trim_start().strip_prefix(r"\label").and_then(group)
+                            {
+                                self.text.push_str(&format!("\\label{{{label}}}"));
+                                next = rest;
+                            }
+                            self.text.push('（');
+                            self.render(name, depth + 1)?;
+                            self.text.push_str("）　");
+                        }
+                        _ if self.theorems.contains_key(kind)
+                            && !matches!(
+                                kind,
+                                "theorem"
+                                    | "definition"
+                                    | "claim"
+                                    | "corollary"
+                                    | "example"
+                                    | "proposition"
+                                    | "remark"
+                                    | "lemma"
+                                    | "fact"
+                            ) =>
+                        {
+                            self.paragraph();
+                            if open {
+                                let caption = self.theorems[kind].clone();
+                                let (label, rest) = option(tail).unwrap_or(("", tail));
+                                next = rest;
+                                if !caption.is_empty() || !label.is_empty() {
+                                    self.emit(r"\tex_strong[");
+                                    self.render_title(&caption, depth + 1)?;
+                                    if !caption.is_empty() && !label.is_empty() {
+                                        self.text.push(' ');
+                                    }
+                                    self.render_title(label, depth + 1)?;
+                                    self.emit("]");
+                                    self.text.push('　');
+                                }
+                                self.notes
+                                    .insert(format!("{kind} の定理スタイルと番号を確認"));
+                            }
+                        }
+                        "overprint" | "overlayarea" if self.slides => {
+                            self.paragraph();
+                            if open && kind == "overlayarea" {
+                                next = group(tail).and_then(|p| group(p.1)).map_or(tail, |p| p.1);
+                            }
+                            self.notes.insert("重ね合わせを段階表示に変換".into());
+                        }
+                        "IEEEkeywords" | "IEEEbiography" | "IEEEbiographynophoto" => {
+                            self.paragraph();
+                            if open && kind == "IEEEkeywords" {
+                                self.text.push_str("Index Terms　");
+                            } else if open {
+                                next = skip_option(tail);
+                                if let Some((name, t)) = group(next) {
+                                    self.render_title(name, depth + 1)?;
+                                    next = t;
+                                    self.text.push('　');
+                                }
+                                if option(tail).is_some() {
+                                    self.notes.insert("著者略歴の顔写真を確認".into());
+                                }
+                            }
+                        }
+                        "samepage" | "figure" | "figure*" | "table" | "table*"
+                            if open
+                                && self
+                                    .layout
+                                    .js
+                                    .as_ref()
+                                    .is_some_and(|j| kind == "samepage" || !j.xe)
+                                && environments::parts(tail, kind).is_some() =>
+                        {
+                            let (inside, after) = environments::parts(tail, kind).unwrap();
+                            let saved = self.caption_env;
+                            let mut body = inside.trim_start();
+                            let mut tag = "same";
+                            if kind != "samepage" {
+                                body = skip_option(body).trim_start();
+                                self.caption_env = Some(kind.starts_with("table"));
+                                tag = "float";
+                                if let Some(("centering", rest)) = command(body) {
+                                    body = rest.trim_start();
+                                    tag = "centered";
+                                }
+                                self.notes.insert("図表の位置は本文中に固定".into());
+                            }
+                            self.paragraph();
+                            self.emit(format!("\\tex_group(\"{tag}\"){{\n\n"));
+                            self.render(body.trim(), depth + 1)?;
+                            self.paragraph();
+                            self.emit("}");
+                            self.paragraph();
+                            self.caption_env = saved;
+                            next = after;
+                        }
+                        "figure" | "figure*" | "table" | "table*" => {
+                            self.paragraph();
+                            self.caption_env = open.then_some(kind.starts_with("table"));
+                            if open {
+                                next = skip_option(tail);
+                            }
+                            self.notes.insert("図表の位置は本文中に固定".into());
+                        }
+                        "example" | "theorem" | "corollary" | "lemma" | "definition" | "proof"
+                            if self.slides =>
+                        {
+                            self.paragraph();
+                            if open {
+                                let (heading, rest) =
+                                    option(overlay(tail).1).unwrap_or((kind, overlay(tail).1));
+                                self.emit(r"\tex_strong[");
+                                self.render_title(heading, depth + 1)?;
+                                self.emit("]");
+                                self.text.push('　');
+                                next = rest;
+                            }
+                        }
+                        "fact" => {
+                            self.paragraph();
+                            if open {
+                                self.text.push_str(r"\begin{remark}");
+                                if let Some((key, after)) =
+                                    tail.trim_start().strip_prefix(r"\label").and_then(group)
+                                {
+                                    self.text.push_str(&format!("\\label{{{key}}}"));
+                                    next = after;
+                                }
+                                self.text.push_str("事実　");
+                            } else {
+                                self.text.push_str(r"\end{remark}");
+                            }
+                            self.notes.insert("fact の見出しと採番を確認".into());
+                        }
+                        "block" | "alertblock" | "exampleblock" | "column" | "columns"
+                        | "itemize" | "enumerate" | "description"
+                            if self.slides && open =>
+                        {
+                            self.text.push_str(&s[..s.len() - tail.len()]);
+                            let end = skip_option(tail);
+                            next = end;
+                            if !matches!(kind, "itemize" | "enumerate" | "description" | "columns")
+                            {
+                                if let Some((title, t)) = group(end) {
+                                    self.text.push('{');
+                                    self.render_title(title, depth + 1)?;
+                                    self.text.push('}');
+                                    next = t;
+                                }
+                            }
+                        }
+                        _ => self.text.push_str(&s[..s.len() - tail.len()]),
+                    }
+                }
+                "item" => {
+                    let (step, after) = overlay(t);
+                    if !self.slide_lists.is_empty() {
+                        self.reveal(step);
+                        self.paragraph();
+                        if option(after).is_none() {
+                            let n = if let Some(Some(num)) = self.slide_lists.last_mut() {
+                                *num = num.saturating_add(1);
+                                *num
+                            } else {
+                                0
+                            };
+                            self.emit(format!("\\tex_bullet({n})"));
+                        }
+                    } else if self.slides {
+                        self.reveal(step);
+                        self.text.push_str(r"\item ");
+                    } else {
+                        self.paragraph();
+                        self.emit(if self.lists.last() == Some(&true) {
+                            "1. "
+                        } else {
+                            "- "
+                        });
+                    }
+                    if let Some((label, a)) = option(after) {
+                        self.render(label, depth + 1)?;
+                        self.text.push('　');
+                        next = a;
+                    } else {
+                        next = after.trim_start();
+                    }
+                }
+                "pause" if self.slides => {
+                    self.pause();
+                    next = skip_option(t);
+                }
+                "only" | "uncover" | "visible" | "onslide" if self.slides => {
+                    let (step, t) = overlay(t);
+                    self.reveal(step);
+                    if !step.ends_with('-') || cmd == "only" {
+                        self.notes
+                            .insert("複雑なオーバーレイは段階表示を確認".into());
+                    }
+                    next = t;
+                }
+                "tableofcontents" if self.slides && !self.outline.is_empty() => {
+                    next = skip_option(t);
+                    for title in self.outline.clone() {
+                        self.paragraph();
+                        self.text.push_str("• ");
+                        self.render_title(&title, depth + 1)?;
+                    }
+                    self.paragraph();
+                    self.notes.insert("目次はセクション一覧に変換".into());
+                }
+                "section" | "subsection" if self.slides && overlay(t).1.starts_with('*') => {
+                    if let Some((title, rest)) = group(skip_option(&overlay(t).1[1..])) {
+                        if self.inside_frame() {
+                            self.render_title(title, depth + 1)?;
+                        }
+                        next = rest;
+                    }
+                }
+                "beamertemplatebookbibitems" | "beamertemplatearticlebibitems" if self.slides => (),
+                "newblock" => self.text.push(' '),
+                "em" | "allowbreak" | "colrule" => (),
+                "qedhere" => self.text.push('□'),
+                "producing" if self.ams_manual => self.paragraph(),
+                "latex" | "tex" | "amstex" | "amslatex" | "tikz" if t.starts_with('/') => {
+                    self.text.push_str(match cmd {
+                        "latex" => "LaTeX",
+                        "tex" => "TeX",
+                        "amstex" => "AMS-TeX",
+                        "amslatex" => "AMS-LaTeX",
+                        _ => "TikZ",
+                    });
+                    next = &t[1..];
+                }
+                "mdash" => self.text.push('—'),
+                "cs" | "qc" | "cn" | "env" | "pkg" | "fn" | "cls" | "opt" | "nipkg" | "ncn"
+                | "nfn" | "qq"
+                    if self.ams_manual && group(t).is_some() =>
+                {
+                    let (v, tail) = group(t).unwrap();
+                    if matches!(cmd, "cn" | "ncn" | "cs") {
+                        self.emit(r#"\tex_char("\\")"#);
+                    }
+                    if cmd == "qq" {
+                        self.text.push('“')
+                    }
+                    self.render(v, depth + 1)?;
+                    if cmd == "qq" {
+                        self.text.push('”')
+                    }
+                    next = tail;
+                }
+                "part"
+                    if self.layout.js.is_some()
+                        && group(skip_option(t.trim_start_matches('*'))).is_some() =>
+                {
+                    let (name, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
+                    self.paragraph();
+                    self.emit("\\tex_division(\"section-star\"){\n\n");
+                    self.heading("section", name, None, depth, false)?;
+                    self.emit("}");
+                    self.paragraph();
+                    self.notes.insert("部の見出しを独立見出しに変更".into());
+                    next = tail;
+                }
+                "chapter" | "section" | "subsection" | "subsubsection" if !self.slides => {
+                    let rank = match cmd {
+                        "chapter" => 0,
+                        "section" => 1,
+                        "subsection" => 2,
+                        _ => 3,
+                    };
+                    let star = t.starts_with('*')
+                        || self
+                            .layout
+                            .js
+                            .as_ref()
+                            .is_some_and(|j| j.secnumdepth < rank);
+                    let Some((name, tail)) = group(skip_option(t.trim_start_matches('*'))) else {
+                        self.text.push_str(&s[..s.len() - t.len()]);
+                        s = t;
+                        continue;
+                    };
+                    if cmd == "section" && !star {
+                        self.section_start();
+                    }
+                    let level = match cmd {
+                        "chapter" => "section",
+                        "section" if self.chapters => "subsection",
+                        "subsection" if self.chapters => "subsubsection",
+                        _ => cmd,
+                    };
+                    if strip_comments(name).trim().is_empty() {
+                        self.notes
+                            .insert(format!("空の見出しを編集用の仮見出しに変換: \\{cmd}"));
+                        self.text
+                            .push_str(&format!("\\{level}{{（見出し未入力）}}"));
+                        self.paragraph();
+                        s = tail;
+                        continue;
+                    }
+                    if self.layout.js.is_some() && !self.layout.custom_head
+                        || following_heading.is_some()
+                        || name.contains(['$', '\\'])
+                        || cmd != level
+                    {
+                        let post = tail
+                            .trim_start()
+                            .strip_prefix(r"\addcontentsline")
+                            .and_then(group)
+                            .and_then(|(file, t)| (file == "toc").then_some(t))
+                            .and_then(group)
+                            .and_then(|(_, t)| group(t))
+                            .map_or(tail, |(_, t)| t);
+                        let label = post.trim_start().strip_prefix(r"\label").and_then(group);
+                        let role = self.layout.js.is_some() && !self.layout.custom_head;
+                        if role {
+                            self.paragraph();
+                            self.emit(format!(
+                                "\\tex_division(\"{cmd}{}\"){{\n\n",
+                                if star { "-star" } else { "" }
+                            ));
+                        }
+                        self.heading(
+                            &format!("{level}{}", if star && !role { "*" } else { "" }),
+                            name,
+                            label.map(|p| p.0),
+                            depth,
+                            following_heading.is_some(),
+                        )?;
+                        if role {
+                            self.emit("}");
+                            self.paragraph();
+                        }
+                        next = label.map_or(tail, |p| p.1);
+                    } else {
+                        self.text.push_str(&s[..s.len() - tail.len()]);
+                        next = tail;
+                    }
+                }
+                "tableofcontents" if !self.slides => {
+                    self.paragraph();
+                    self.emit(r"\contents()");
+                    self.paragraph();
+                }
+                "refstepcounter" if group(t).is_some_and(|p| p.0 == "section") => {
+                    let (_, tail) = group(t).unwrap();
+                    if let Some((label, a)) =
+                        tail.trim_start().strip_prefix(r"\label").and_then(group)
+                    {
+                        if let Some((title, after)) =
+                            layout::bookmarked_heading(a).filter(|_| self.layout.custom_head)
+                        {
+                            let annotated = self.layout.js.is_some();
+                            if annotated {
+                                self.paragraph();
+                                self.emit(r"\tex_first{");
+                                self.paragraph();
+                            }
+                            self.heading("section", title, Some(label), depth, false)?;
+                            if annotated {
+                                self.emit("}");
+                                self.paragraph();
+                            }
+                            next = after;
+                        } else {
+                            self.heading("section", "§", Some(label), depth, false)?;
+                            next = a;
+                        }
+                    } else {
+                        next = tail;
+                    }
+                }
+                "setlength"
+                    if self.layout.js.is_some()
+                        && group(t).is_some_and(|(key, _)| key == r"\parskip") =>
+                {
+                    let (length, tail) =
+                        group(group(t).unwrap().1).context("Missing paragraph skip")?;
+                    if let Some(gap) = self
+                        .layout
+                        .js
+                        .as_ref()
+                        .and_then(|doc| doc.space(length))
+                        .filter(|v| (0..=144000).contains(v))
+                    {
+                        self.set_body_face((self.body_face.0, Some(gap)));
+                    } else {
+                        self.notes.insert("段落間隔の長さを確認".into());
+                    }
+                    next = tail;
+                }
+                "setcounter"
+                    if !self.slide_lists.is_empty()
+                        && group(t).is_some_and(|(name, _)| {
+                            matches!(name, "enumi" | "enumii" | "enumiii" | "enumiv")
+                        }) =>
+                {
+                    let (counter, tail) = group(t).unwrap();
+                    let (value, tail) = group(tail).context("Missing list counter")?;
+                    let level = counter.len() - "enumi".len();
+                    let slot = self
+                        .slide_lists
+                        .iter_mut()
+                        .filter_map(Option::as_mut)
+                        .nth(level);
+                    if let (Some(slot), Ok(value)) = (slot, value.trim().parse::<u32>()) {
+                        *slot = value;
+                    } else {
+                        self.notes.insert(format!("番号の設定を確認: {counter}"));
+                    }
+                    next = tail;
+                }
+                "setbeamercolor" | "setbeamerfont" | "setlength" | "addtolength" | "setcounter"
+                | "markboth" | "addcontentsline" | "pdfbookmark" => {
+                    next = skip_option(t);
+                    for _ in 0..if cmd == "addcontentsline" { 3 } else { 2 } {
+                        next = arg(next).context("Missing layout argument")?.1;
+                    }
+                    self.notes
+                        .insert("余白・柱・しおりは文書クラスに合わせて再設定".into());
+                }
+                "Needspace" | "needspace" if group(t.trim_start_matches('*')).is_some() => {
+                    next = group(t.trim_start_matches('*')).unwrap().1;
+                    self.notes
+                        .insert("改ページ位置を本文の高さに合わせて再計算".into());
+                }
+                "samepage" | "leavevmode" | "ignorespaces" | "unskip"
+                    if self.layout.js.is_some() => {}
+                "hspace"
+                    if self.layout.js.is_some() && group(t.trim_start_matches('*')).is_some() =>
+                {
+                    let (length, after) = group(t.trim_start_matches('*')).unwrap();
+                    let js = self.layout.js.as_ref().unwrap();
+                    if let Some((gap, em)) = js
+                        .space(length)
+                        .zip(js.space("1em"))
+                        .filter(|(v, em)| *v > 0 && *v < 16 * em)
+                    {
+                        self.emit(format!("\\glue({})", (1000 * gap + em / 2) / em));
+                    } else {
+                        self.notes.insert(format!("水平の空きを確認: {length}"));
+                    }
+                    next = after;
+                }
+                "color" | "vspace" | "hspace" | "addvspace" | "thispagestyle" | "pagestyle"
+                | "bibliographystyle" | "bibliography" | "addbibresource" | "refstepcounter"
+                | "phantom" | "index"
+                    if group(t.trim_start_matches('*')).is_some() =>
+                {
+                    next = group(t.trim_start_matches('*')).unwrap().1;
+                    self.notes.insert(format!("レイアウト・設定: \\{cmd}"));
+                }
+                "textcolor" | "colorbox" | "href" | "hyperlink" if group(t).is_some() => {
+                    let (arg, tail) = group(t).unwrap();
+                    next = tail;
+                    if cmd == "textcolor" && !self.slides {
+                        if let Some((body, after)) = group(tail) {
+                            if let Some(rule) = body.trim().strip_prefix(r"\rule").and_then(|s| {
+                                let (width, t) = group(s)?;
+                                let (height, t) = group(t)?;
+                                if !t.trim().is_empty() {
+                                    return None;
+                                }
+                                let ink = theme::color(&self.text[..self.preamble_end], arg)?;
+                                self.layout.horizontal_rule(width, height, ink)
+                            }) {
+                                self.paragraph();
+                                self.emit(rule);
+                                self.paragraph();
+                                next = after;
+                            }
+                        }
+                    }
+                    if matches!(cmd, "href" | "hyperlink") {
+                        self.notes.insert(format!("リンク先: {arg}"));
+                    }
+                }
+                "hyperref" if option(t).is_some() => {
+                    next = skip_option(t);
+                }
+                "texorpdfstring" if group(t).is_some() => {
+                    let (body, tail) = group(t).unwrap();
+                    self.render(body, depth + 1)?;
+                    next = group(tail).map_or(tail, |p| p.1);
+                }
+                "orientation"
+                    if self.slides
+                        && group(t).and_then(|p| group(p.1)).is_some()
+                        && self.macros.get(cmd).is_some_and(|d| d.1.contains(r"\gdef")) =>
+                {
+                    let (topic, tail) = group(t).unwrap();
+                    let (starter, tail) = group(tail).unwrap();
+                    self.notes
+                        .insert(format!("スライドの案内: {topic} / {starter}"));
+                    next = tail;
+                }
+                "talktag" if self.talkstyle && !self.inside_frame() && group(t).is_some() => {
+                    let (label, tail) = group(t).unwrap();
+                    // A section tag belongs to the following frames. It
+                    // must not turn into an untitled slide of its own.
+                    if !self
+                        .layout
+                        .theme
+                        .as_mut()
+                        .is_some_and(|theme| theme.tag(self.frame_number + 1, label))
+                    {
+                        self.notes.insert(format!("スライドの節表示: {label}"));
+                    }
+                    next = tail;
+                }
+                "teal" | "grey" | "muted" | "srctag" | "closing" | "talktag" | "recall"
+                    if (self.talkstyle || self.slides && cmd == "muted") && group(t).is_some() =>
+                {
+                    let (body, tail) = group(t).unwrap();
+                    let block = matches!(cmd, "srctag" | "closing" | "talktag" | "recall");
+                    if block {
+                        self.paragraph();
+                    }
+                    let tinted = self.talkstyle
+                        && self.layout.theme.is_some()
+                        && matches!(cmd, "teal" | "grey" | "muted" | "srctag")
+                        && !body.contains(['\n', '\r'])
+                        && !body.contains(r"\\")
+                        && !body.contains(r"\begin");
+                    if tinted {
+                        self.emit(if cmd == "teal" {
+                            r"\tex_ink(92,203,192)["
+                        } else {
+                            r"\tex_ink(154,168,182)["
+                        });
+                    }
+                    self.render(body, depth + 1)?;
+                    if tinted {
+                        self.emit("]");
+                    }
+                    if block {
+                        self.paragraph();
+                    }
+                    self.notes
+                        .insert(format!("スライドの装飾を簡略化: \\{cmd}"));
+                    next = tail;
+                }
+                "*" => self.emit(r#"\tex_char("\u{2a}")"#),
+                "let" if t.trim_start().starts_with(r"\emph\titleemph") => {
+                    next = t.trim_start().strip_prefix(r"\emph\titleemph").unwrap();
+                }
+                "qrcode" if group(skip_option(t)).is_some() => {
+                    let (url, tail) = group(skip_option(t)).unwrap();
+                    self.single_qr(t, url, &s[..s.len() - tail.len()]);
+                    next = tail;
+                }
+                "grey" | "muted" if self.slides => {
+                    self.notes.insert("淡色の文字を本文色で表示".into());
+                }
+                "textbackslash" => self.emit(r#"\tex_char("\\")"#),
+                "textquotesingle" => self.text.push('\''),
+                "tabularnewline" => self.paragraph(),
+                "addlinespace" => next = skip_option(t),
+                "multicolumn" if group(t).and_then(|p| group(p.1)).is_some() => {
+                    next = group(group(t).unwrap().1).unwrap().1
+                }
+                "rule" if group(skip_option(t)).and_then(|p| group(p.1)).is_some() => {
+                    let (w, t) = group(skip_option(t)).unwrap();
+                    let (h, tail) = group(t).unwrap();
+                    next = tail;
+                    if let Some(rule) = self
+                        .layout
+                        .horizontal_rule(w, h, [0; 3])
+                        .filter(|_| !self.slides)
+                    {
+                        self.paragraph();
+                        self.emit(rule);
+                        self.paragraph();
+                    } else {
+                        self.notes.insert("罫線または支柱の寸法を確認".into());
+                    }
+                }
+                "'" | "\x60" | "\"" | "^" | "~" | "v" | "c" | "r"
+                    if !self.macros.contains_key(cmd) && accent(cmd, t).is_some() =>
+                {
+                    let (c, tail) = accent(cmd, t).unwrap();
+                    self.text.push(c);
+                    next = tail;
+                }
+                "cite" | "onlinecite" | "citep" | "citet" | "citeauthor"
+                    if group(skip_option(t)).is_some() =>
+                {
+                    let (key, tail) = group(skip_option(t)).unwrap();
+                    if self.manual.active()
+                        && self.manual_cite(key, option(t).map(|p| p.0), depth)?
+                    {
+                        s = tail;
+                        continue;
+                    }
+                    if self.layout.js.is_some()
+                        && !self.bib_keys.is_empty()
+                        && key.split(',').any(|name| {
+                            !self
+                                .bib_keys
+                                .contains_key(&name.trim().to_ascii_lowercase())
+                        })
+                    {
+                        let mut first = true;
+                        for name in key.split(',').map(str::trim) {
+                            if !first {
+                                self.text.push('、');
+                            }
+                            first = false;
+                            if let Some(exact) = self.bib_keys.get(&name.to_ascii_lowercase()) {
+                                self.text.push_str(&format!(
+                                    "\\cite{{{}}}",
+                                    exact.as_deref().unwrap_or(name)
+                                ));
+                            } else {
+                                self.unresolved(&format!("\\cite{{{name}}}"));
+                                self.notes.insert(format!(
+                                    "文献データベースに見つからない引用キー: {name}"
+                                ));
+                            }
+                        }
+                        if let Some((loc, _)) = option(t) {
+                            self.text.push('（');
+                            self.render(loc, depth + 1)?;
+                            self.text.push('）');
+                        }
+                        s = tail;
+                        continue;
+                    }
+                    self.text.push_str(r"\cite");
+                    if let Some((loc, _)) = option(t) {
+                        self.text
+                            .push_str(&format!("[{}]", loc.replace(r"\S", "§")));
+                    }
+                    let keys = key
+                        .split(',')
+                        .map(|k| {
+                            if let Some(Some(exact)) =
+                                self.bib_keys.get(&k.trim().to_ascii_lowercase())
+                            {
+                                if k.trim() != exact {
+                                    self.notes
+                                        .insert(format!("文献キーを照合: {} → {exact}", k.trim()));
+                                    return exact.as_str();
+                                }
+                            }
+                            k
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    self.text.push_str(&format!("{{{keys}}}"));
+                    next = tail;
+                }
+                "LaTeX" | "TeX" | "AmS" => {
+                    self.text.push_str(if cmd == "AmS" { "AMS" } else { cmd });
+                    next = t.strip_prefix("{}").unwrap_or(t);
+                }
+                "dots" | "ldots" => self.text.push('…'),
+                "inst" if self.slides && group(t).is_some() => {
+                    let (v, tail) = group(t).unwrap();
+                    self.text.push('(');
+                    self.render(v, depth + 1)?;
+                    self.text.push(')');
+                    next = tail;
+                }
+                "IEEEauthorrefmark" if group(t).is_some() => {
+                    let (v, t) = group(t).unwrap();
+                    self.text.push('(');
+                    self.render(v, depth + 1)?;
+                    self.text.push(')');
+                    next = t;
+                }
+                "IEEEPARstart" if ams::groups::<2>(t).is_some() => {
+                    let ([a, b], tail) = ams::groups(t).unwrap();
+                    self.render(a, depth + 1)?;
+                    self.render(b, depth + 1)?;
+                    next = tail;
+                }
+                "IEEEpeerreviewmaketitle" | "IEEEdisplaynontitleabstractindextext" | "scshape" => {
+                    self.notes.insert(format!("組版指定を確認: \\{cmd}"));
+                }
+                "appendices" => {
+                    self.paragraph();
+                    self.text.push_str(r"\section{Appendices}");
+                    self.paragraph();
+                }
+                "vskip" | "hskip" if ams::kern(t).is_some() => {
+                    let mut rest = ams::kern(t).unwrap();
+                    for key in ["plus", "minus"] {
+                        if let Some(t) = rest.trim_start().strip_prefix(key).and_then(ams::kern) {
+                            rest = t;
+                        }
+                    }
+                    next = rest;
+                    if cmd == "vskip" {
+                        self.paragraph()
+                    } else {
+                        self.text.push(' ');
+                    }
+                }
+                "footnotemark" | "footnotetext"
+                    if option(t).is_some_and(|(k, _)| k.bytes().all(|b| b.is_ascii_digit())) =>
+                {
+                    let (n, tail) = option(t).unwrap();
+                    if cmd == "footnotetext" {
+                        self.paragraph();
+                    }
+                    self.text.push_str(&format!("〔{n}〕"));
+                    next = tail;
+                    self.notes.insert("脚注記号と脚注本文の対応を確認".into());
+                }
+                "paragraph" | "subparagraph"
+                    if self.layout.js.is_some()
+                        && group(skip_option(t.trim_start_matches('*'))).is_some() =>
+                {
+                    let (body, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
+                    let top = cmd == "paragraph";
+                    let article = self.layout.js.as_ref().unwrap().xe;
+                    self.paragraph();
+                    self.emit(if top {
+                        r#"\tex_start("runin")"#
+                    } else {
+                        r#"\tex_start("noindent")"#
+                    });
+                    self.paragraph();
+                    self.emit(r"\tex_strong[");
+                    if top && !article {
+                        let mark = self.layout.js.as_ref().unwrap().paragraph_mark.clone();
+                        self.render_title(&mark, depth + 1)?;
+                    }
+                    self.render_title(body, depth + 1)?;
+                    self.emit("]");
+                    if article {
+                        self.emit(r"\glue(1000)");
+                    } else {
+                        self.text.push('　');
+                    }
+                    next = tail.trim_start();
+                }
+                "textonehalf" => self.text.push('½'),
+                "textonequarter" => self.text.push('¼'),
+                "textthreequarters" => self.text.push('¾'),
+                "ss" | "ae" | "AE" | "oe" | "OE" | "aa" | "AA" | "o" | "O" | "l" | "L"
+                    if !self.macros.contains_key(cmd) =>
+                {
+                    self.text.push(match cmd {
+                        "ss" => 'ß',
+                        "ae" => 'æ',
+                        "AE" => 'Æ',
+                        "oe" => 'œ',
+                        "OE" => 'Œ',
+                        "aa" => 'å',
+                        "AA" => 'Å',
+                        "o" => 'ø',
+                        "O" => 'Ø',
+                        "l" => 'ł',
+                        _ => 'Ł',
+                    });
+                    next = jsclasses::after_control_word(t);
+                }
+                "caption"
+                    if self.caption_env.is_some()
+                        && self.layout.js.is_some()
+                        && group(skip_option(t)).is_some() =>
+                {
+                    let (caption, tail) = group(skip_option(t)).unwrap();
+                    next = self.js_caption(caption, tail, depth)?;
+                }
+                "stackon"
+                    if self.layout.js.is_some()
+                        && group(skip_option(t)).and_then(|p| group(p.1)).is_some() =>
+                {
+                    let (_, tail) = group(group(skip_option(t)).unwrap().1).unwrap();
+                    let part = &t[..t.len() - tail.len()];
+                    self.formula("$", &format!("\\stackon{part}"), "$")?;
+                    next = tail;
+                }
+                "underline" | "uline" | "uuline" | "uwave" | "sout"
+                    if self.layout.js.is_some() && group(t).is_some() =>
+                {
+                    let (v, tail) = group(t).unwrap();
+                    let tag = match cmd {
+                        "uuline" => "double",
+                        "uwave" => "wave",
+                        "sout" => "strike",
+                        _ => "under",
+                    };
+                    self.emit(format!("\\tex_line(\"{tag}\")["));
+                    self.render(v, depth + 1)?;
+                    self.emit("]");
+                    next = tail;
+                }
+                "textsc"
+                | "uline"
+                | "uuline"
+                | "uwave"
+                | "IEEEraisesectionheading"
+                | "preprint"
+                | "collaboration"
+                | "IEEEmembership"
+                | "lowercase"
+                | "MakeLowercase"
+                | "IEEEtitleabstractindextext"
+                | "IEEEauthorblockN"
+                | "IEEEauthorblockA"
+                | "affiliation"
+                | "altaffiliation"
+                | "homepage"
+                | "thanks"
+                | "address"
+                | "curraddr"
+                | "email"
+                | "keywords"
+                | "dedicatory"
+                | "textup"
+                | "textbf"
+                | "shortstack"
+                | "centerline"
+                | "textit"
+                | "textsf"
+                | "texttt"
+                | "textrm"
+                | "textnormal"
+                | "emph"
+                | "alert"
+                | "underline"
+                | "mbox"
+                | "fbox"
+                | "url"
+                | "path"
+                | "structure"
+                | "footnote"
+                | "paragraph"
+                | "subparagraph"
+                | "caption" => {
+                    next = skip_option(overlay(t).1);
+                    if matches!(cmd, "paragraph" | "subparagraph" | "caption") {
+                        self.paragraph();
+                    }
+                    if let Some((body, tail)) = group(next) {
+                        if cmd == "footnote" && !self.slides && self.layout.custom_head {
+                            if let Some(note) = layout::note(body) {
+                                self.emit(note);
+                                self.notes.insert(
+                                    "脚注の書体を統一し、短い上付き数字を文字に変換".into(),
+                                );
+                                s = tail;
+                                continue;
+                            }
+                        }
+                        let bold = matches!(
+                            cmd,
+                            "textbf"
+                                | "alert"
+                                | "emph"
+                                | "structure"
+                                | "paragraph"
+                                | "subparagraph"
+                        ) && !body.contains("\n\n")
+                            && !body.contains(r"\[")
+                            && !body.contains(r"\pause")
+                            && !body.contains(r"\only")
+                            && !body.contains(r"\uncover");
+                        let italic = self.talkstyle
+                            && self.layout.theme.is_some()
+                            && (bold && cmd == "emph"
+                                || cmd == "textit" && !body.contains(['\n', '\r']));
+                        if italic {
+                            self.emit(r"\tex_emph[");
+                        }
+                        let sans =
+                            cmd == "textsf" && self.layout.js.is_some() && !body.contains("\n\n");
+                        if sans {
+                            self.emit(r"\tex_sans[");
+                        }
+                        if bold && !italic {
+                            self.emit(r"\tex_strong[");
+                        }
+                        if cmd == "footnote" {
+                            self.text.push('（');
+                        }
+                        if cmd == "shortstack" {
+                            self.render(&body.replace(r"\\", "　"), depth + 1)?;
+                            self.notes.insert("shortstack の改行を空きに変換".into());
+                        } else {
+                            self.render(body, depth + 1)?;
+                        }
+                        if cmd == "footnote" {
+                            self.text.push('）');
+                        }
+                        if bold || sans || italic {
+                            self.emit("]");
+                        }
+                        next = tail;
+                    }
+                }
+                "bibitem" if group(skip_option(t)).is_some() => {
+                    let (key, tail) = group(skip_option(t)).unwrap();
+                    self.paragraph();
+                    if self.manual_work(key) {
+                        next = tail.trim_start();
+                    } else {
+                        self.text.push_str(&format!("〔{key}〕 "));
+                        next = tail;
+                    }
+                }
+                "phantomsection" if t.trim_start().starts_with(r"\label") => {
+                    let (_, a) = command(t.trim_start()).unwrap();
+                    if let Some((key, tail)) = group(a) {
+                        if let Some((title, after)) = tail
+                            .trim_start()
+                            .strip_prefix(r"\pdfbookmark")
+                            .and_then(|s| group(skip_option(s)))
+                        {
+                            next = group(after).map_or(after, |p| p.1);
+                            if self.manual.active()
+                                && next.trim_start().starts_with(r"\begin{thebibliography}")
+                            {
+                                self.bib_heading = Some((title.to_owned(), key.to_owned()));
+                                if following_heading.is_some() {
+                                    self.paragraph();
+                                    self.emit(r"\tex_newpage()");
+                                    self.paragraph();
+                                }
+                            } else if let Some((mark, rest)) =
+                                layout::repeated_bookmark(title, next).filter(|_| {
+                                    self.layout.js.is_some()
+                                        && self.layout.has_line()
+                                        && following_heading.is_some()
+                                })
+                            {
+                                self.paragraph();
+                                self.emit(format!("\\tex_unlisted(\"{mark}\"){{\n\n"));
+                                self.heading("section", title, Some(key), depth, true)?;
+                                self.emit("}");
+                                self.paragraph();
+                                next = rest;
+                            } else {
+                                self.heading(
+                                    "section",
+                                    title,
+                                    Some(key),
+                                    depth,
+                                    following_heading.is_some(),
+                                )?;
+                            }
+                        }
+                    }
+                }
+                "breakline" if self.layout.has_line() => {
+                    self.paragraph();
+                    self.emit(r"\tex_line()");
+                    self.paragraph();
+                }
+                "clearpage" | "cleardoublepage"
+                    if self.layout.js.as_ref().is_some_and(|js| js.columns) =>
+                {
+                    self.paragraph();
+                    self.emit(r#"\tex_start("clear")"#);
+                    self.paragraph();
+                }
+                "clearpage" | "newpage" | "cleardoublepage" if self.layout.js.is_some() => {
+                    self.paragraph();
+                    self.emit(r"\tex_newpage()");
+                    self.paragraph();
+                }
+                "noindent"
+                    if self.layout.js.is_some()
+                        && self.text.trim_end_matches([' ', '\t']).ends_with("\n\n") =>
+                {
+                    self.emit(r#"\tex_start("noindent")"#);
+                    self.paragraph();
+                    next = jsclasses::after_control_word(t);
+                }
+                "appendix" if self.slides => {
+                    if let Some(theme) = self.layout.theme.as_mut() {
+                        theme.appendix.get_or_insert(self.frame_number);
+                    }
+                    self.paragraph();
+                }
+                "smallskip" | "medskip" | "bigskip"
+                    if self.layout.js.is_some() && !self.layout.custom_head =>
+                {
+                    self.vertical_space(match cmd {
+                        "smallskip" => "3pt",
+                        "medskip" => "6pt",
+                        _ => "12pt",
+                    });
+                }
+                "par" | "clearpage" | "newpage" | "cleardoublepage" | "linebreak" | "newline"
+                | "medskip" | "smallskip" | "bigskip" | "vfill" | "appendix" | "breakline" => {
+                    self.paragraph()
+                }
+                "\\" => {
+                    self.paragraph();
+                    let t = t.strip_prefix('*').unwrap_or(t);
+                    if let Some((v, tail)) = option(t) {
+                        self.vertical_space(v);
+                        next = tail;
+                    } else {
+                        next = t;
+                    }
+                }
+                "bfseries" | "normalfont" | "gtfamily" | "sffamily" | "itshape" | "rmfamily"
+                | "noindent" | "selectfont" | "nobreak" | "centering" | "raggedright"
+                | "raggedleft" | "protect" | "midrule" | "bottomrule" | "toprule" | "hline"
+                | "phantomsection" | "printbibliography" | "begingroup" | "endgroup" => {}
+                "quad" | "qquad" => {
+                    self.emit(if cmd == "quad" {
+                        r"\glue(1000)"
+                    } else {
+                        r"\glue(2000)"
+                    });
+                    if self.layout.js.is_some() {
+                        next = jsclasses::after_control_word(t);
+                    }
+                }
+                "S" => self.text.push('§'),
+                "enlargethispage" if group(t.trim_start_matches('*')).is_some() => {
+                    next = group(t.trim_start_matches('*')).unwrap().1;
+                    self.notes.insert("ページの高さ指定を確認".into());
+                }
+                "goodbreak" => self.paragraph(),
+                "ndash" => self.text.push('–'),
+                "LaTeXe" => self.text.push_str("LaTeX2ε"),
+                "AA" => self.text.push('Å'),
+                "aa" => self.text.push('å'),
+                "spx" if self.ams_manual && group(t).is_some() => {
+                    let (v, tail) = group(t).unwrap();
+                    self.text.push('⇒');
+                    self.render(v, depth + 1)?;
+                    self.text.push('⇐');
+                    next = tail;
+                }
+                "errexa" | "errexpl" if self.ams_manual => self.paragraph(),
+                "relax" | "ignorespaces" | "@" => (),
+                "ctagsplit@true" | "ctagsplit@false" => {
+                    self.paragraph();
+                    self.notes.insert("分割式の番号位置を確認".into());
+                }
+                "delimiterfactor" | "penalty"
+                    if t.trim_start().starts_with(|c: char| c.is_ascii_digit()) =>
+                {
+                    next = t
+                        .trim_start()
+                        .trim_start_matches(|c: char| c.is_ascii_digit());
+                    self.paragraph();
+                    self.notes.insert(format!("組版指定を省略: \\{cmd}"));
+                }
+                "thesection" | "thesubsection" | "makeatletter" | "makeatother" => {
+                    self.notes.insert(format!("番号・書式を確認: \\{cmd}"));
+                }
+                "parbox" if group(skip_option(t)).is_some() => {
+                    next = group(skip_option(t)).unwrap().1
+                }
+                "includegraphics" if group(skip_option(t)).is_some() => {
+                    next = group(skip_option(t)).unwrap().1;
+                    let raw = &s[..s.len() - next.len()];
+                    if let Some(name) = self
+                        .images
+                        .get(raw)
+                        .filter(|_| self.slides && !self.attached)
+                    {
+                        self.notes.insert(format!(
+                            "スライド下部に画像を配置。本文との重なりを確認: {name}"
+                        ));
+                        let top = if self
+                            .layout
+                            .theme
+                            .as_ref()
+                            .is_some_and(|t| t.rules.is_some())
+                        {
+                            121
+                        } else {
+                            108
+                        };
+                        let image=format!("\\place(x=26,y={top},width=401,height={},wrap=false){{\n\n\\image(\"{name}\")\n\n}}",234-top);
+                        self.paragraph();
+                        self.emit(image);
+                        self.paragraph();
+                        self.attached = true;
+                    } else {
+                        self.unresolved(raw);
+                    }
+                }
+                "strut" | "ttfamily" => {
+                    self.notes.insert(format!("文字組みを確認: \\{cmd}"));
+                }
+                "hfill" if self.talkstyle || self.layout.js.is_some() => {
+                    self.emit(r"\hfill()");
+                    next = jsclasses::after_control_word(t);
+                }
+                "hfill" | " " | "," | ";" | "and" => self.text.push('　'),
+                "_" | "&" | "#" | "%" | "$" | "{" | "}" => self.emit(format!(
+                    "\\tex_char(\"{}\")",
+                    if cmd == "%" { r"\u{25}" } else { cmd }
+                )),
+                "today" => {
+                    self.emit(r"\tex_today()");
+                    self.notes
+                        .insert("自動日付を tex_today の定義に保存".into());
+                    next = jsclasses::after_control_word(t);
+                }
+                "label"
+                    if group(t)
+                        .is_some_and(|(key, _)| self.crossrefs.aliases.contains_key(key)) =>
+                {
+                    next = group(t).unwrap().1;
+                }
+                "label" | "ref" | "autoref"
+                    if group(t).is_some_and(|p| self.captions.get(p.0).is_some()) =>
+                {
+                    let (key, tail) = group(t).unwrap();
+                    let (kind, number) = self.captions.get(key).unwrap();
+                    if cmd != "ref" {
+                        self.text.push_str(kind);
+                        self.text.push(' ');
+                    }
+                    self.text.push_str(number);
+                    if cmd == "label" {
+                        self.text.push('　');
+                    }
+                    self.notes.insert(
+                        "図表の番号と参照は原稿順で固定。並べ替えた場合は番号を確認".into(),
+                    );
+                    next = tail;
+                }
+                "ref" | "eqref" | "autoref" | "pageref"
+                    if group(t.trim_start_matches('*')).is_some() =>
+                {
+                    let (key, tail) = group(t.trim_start_matches('*')).unwrap();
+                    if self.external_ref(key, cmd == "eqref", cmd == "pageref") {
+                        s = tail;
+                        continue;
+                    }
+                    if self.layout.js.is_some() && matches!(cmd, "ref" | "eqref") {
+                        self.emit(if cmd == "eqref" {
+                            r"\tex_paren"
+                        } else {
+                            r"\tex_number"
+                        });
+                    }
+                    self.reference(key, cmd == "pageref");
+                    next = tail;
+                }
+                _ if self.layout.js.is_some()
+                    && font(cmd).is_some()
+                    && (depth == 0
+                        && (self.text[self.preamble_end..].trim().is_empty()
+                            || self.text.trim_end_matches([' ', '\t']).ends_with("\n\n"))
+                        || t.trim_start().starts_with(r"\setlength")
+                        || t.trim_start_matches([' ', '\t', '\r']).starts_with('\n')) =>
+                {
+                    self.set_body_face((font(cmd).unwrap(), self.body_face.1));
+                    next = jsclasses::after_control_word(t);
+                }
+                _ if font(cmd).is_some() => {
+                    if self.slides {
+                        self.text.push_str(&s[..s.len() - t.len()]);
+                        self.text.push(' ');
+                    } else {
+                        let tail = t.trim_start();
+                        let end = ["\n", r"\end{document}"]
+                            .iter()
+                            .filter_map(|p| tail.find(p))
+                            .min()
+                            .unwrap_or(tail.len());
+                        let text = &tail[..end];
+                        if !text.is_empty()
+                            && ![r"\begin", r"\end", r"\par", r"\[", r"\\", r"\section"]
+                                .iter()
+                                .any(|p| text.contains(p))
+                        {
+                            self.emit(format!("\\tex_size({})[", font(cmd).unwrap()));
+                            self.render(text, depth + 1)?;
+                            self.emit("]");
+                            next = &tail[end..];
+                        } else {
+                            self.notes.insert(format!("本文の文字サイズ: \\{cmd}"));
+                        }
+                    }
+                }
+                _ if self.macros.contains_key(cmd) => {
+                    if let Some(tail) = self.wrapper(cmd, t, depth)? {
+                        next = tail;
+                    } else {
+                        for _ in 0..self.macros[cmd].0.min(9) {
+                            if let Some((_, tail)) = group(next) {
+                                next = tail;
+                            } else {
+                                break;
+                            }
+                        }
+                        self.text.push_str(&s[..s.len() - next.len()]);
+                    }
+                }
+                _ if self.missing_inputs
+                    && cmd.len() > 1
+                    && cmd.as_bytes()[0].is_ascii_uppercase() =>
+                {
+                    // Keep the invocation in the review map, including any
+                    // empty delimiter group. Never fabricate measured values.
+                    let end = group(t).filter(|(v, _)| v.is_empty()).map_or(t, |(_, u)| u);
+                    self.unresolved(&s[..s.len() - end.len()]);
+                    next = end;
+                }
+                _ => {
+                    let after = group(skip_option(t)).map_or(t, |p| p.1);
+                    self.text.push_str(&s[..s.len() - after.len()]);
+                    next = after;
+                }
+            }
+            s = next;
+        }
+        Ok(())
+    }
+    fn inside_frame(&self) -> bool {
+        self.text.rfind(r"\begin{frame}") > self.text.rfind(r"\end{frame}")
+    }
+    fn start_frame(&mut self) {
+        self.frame_number += 1;
+        self.attached = false;
+        self.overlay_step = 1;
+        self.relative_step = 1;
+    }
+    // Several list items and onslide blocks may share one reveal.
+    // Yumark can accumulate content, but cannot hide earlier items again.
+    fn reveal(&mut self, spec: &str) {
+        if spec.is_empty() {
+            return;
+        }
+        let first = spec.split('-').next().unwrap_or("").trim();
+        let start = match first {
+            "+" => {
+                let next = self.relative_step;
+                self.relative_step += 1;
+                next
+            }
+            "." => self.relative_step.saturating_sub(1),
+            "" => 1,
+            n => match n.parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => {
+                    self.notes
+                        .insert("複雑なオーバーレイは段階表示を確認".into());
+                    return;
+                }
+            },
+        };
+        if !spec.ends_with('-')
+            || start < self.overlay_step
+            || start > self.overlay_step.saturating_add(1)
+        {
+            self.notes
+                .insert("複雑なオーバーレイは段階表示を確認".into());
+        }
+        if start > self.overlay_step {
+            self.pause();
+            self.overlay_step = start;
+        }
+    }
+    fn pause(&mut self) {
+        self.overlay_step = self.overlay_step.saturating_add(1);
+        self.relative_step = self.relative_step.max(self.overlay_step);
+        self.paragraph();
+        self.emit(r"\pause()");
+        self.paragraph();
+    }
+}
+
+fn is_page_break(cmd: &str) -> bool {
+    matches!(cmd, "clearpage" | "newpage" | "cleardoublepage")
+}
+
+// Match the definition, not a manuscript name. The arguments of a heading,
+// navigation link or coloured box can themselves contain formulae.
+impl Document {
+    fn wrapper<'a>(&mut self, cmd: &str, tail: &'a str, depth: usize) -> Result<Option<&'a str>> {
+        let (n, body) = self.macros[cmd].clone();
+        if n == 0 && body.trim() == r"\end{document}" {
+            self.paragraph();
+            self.text.push_str(r"\end{document}");
+            return Ok(Some(tail));
+        }
+        if n == 1 && body == r"{\protect\ntt\bslash#1}" {
+            if let Some((a, t)) = group(tail) {
+                self.emit(r#"\tex_char("\\")"#);
+                self.render(a, depth + 1)?;
+                return Ok(Some(t));
+            }
+        }
+        if n == 1 && body == r"{\protect\ntt#1}" {
+            if let Some((a, t)) = group(tail) {
+                self.render(a, depth + 1)?;
+                return Ok(Some(t));
+            }
+        }
+        if n == 1 && body.ends_with(r"\ref{#1}") && group(tail).is_some() {
+            let prefix = body.trim_end_matches(r"\ref{#1}");
+            if prefix.chars().all(|c| c.is_alphabetic() || c == '~') || prefix == r"\S" {
+                let (key, t) = group(tail).unwrap();
+                self.text
+                    .push_str(&prefix.replace('~', " ").replace(r"\S", "§"));
+                self.reference(key, false);
+                return Ok(Some(t));
+            }
+        }
+        if n == 1 && body.contains(r"\qrcode") && body.contains(r"\begin{tikzpicture}") {
+            if let Some((links, after)) = group(tail) {
+                if !qr::is_corner_loop(&body)
+                    || self
+                        .qr_panel(&links.split(',').take(5).collect::<Vec<_>>(), 32, true)
+                        .is_none()
+                {
+                    self.unresolved(&format!("\\{cmd}{{{links}}}"));
+                }
+                return Ok(Some(after));
+            }
+        }
+        if n == 0
+            && (body.starts_with(r"\par\noindent\textbf")
+                || body.starts_with(r"\par\smallskip\noindent"))
+            && body.len() < 256
+        {
+            self.render(&body, depth + 1)?;
+            return Ok(Some(tail));
+        }
+        if self.layout.js.is_some()
+            && n == 0
+            && (body.is_empty()
+                || body.contains(r"\gdef")
+                || body.contains(r"\part*")
+                || body.len() <= 2048
+                    && !body.contains(&format!("\\{cmd}"))
+                    && (body.contains(r"\cite{")
+                        || body.starts_with(r"\paragraph{")
+                        || body.starts_with(r"\par\") && body.contains(r"\hrule")))
+        {
+            self.render(&body, depth + 1)?;
+            return Ok(Some(tail));
+        }
+        if n == 0 && body.contains("査読前") {
+            self.text.push_str("査読前　");
+            return Ok(Some(tail));
+        }
+        if n > 4 || body.len() > 4096 {
+            return Ok(None);
+        }
+        let mut args = vec![];
+        let mut rest = tail;
+        for _ in 0..n {
+            let Some((a, t)) = group(rest) else {
+                return Ok(None);
+            };
+            args.push(a);
+            rest = t;
+        }
+        if self.layout.js.is_some()
+            && n == 2
+            && body.contains(r"\begin{minipage}")
+            && body.contains(r"\hfill")
+            && body.contains("#1")
+            && body.contains("#2")
+            && !body.contains(&format!("\\{cmd}"))
+        {
+            if let Some(expanded) = environments::substitute(&body, &args) {
+                self.render(&expanded, depth + 1)?;
+                return Ok(Some(rest));
+            }
+        }
+        if n == 2
+            && self.layout.custom_head
+            && body.contains(r"\colorbox{")
+            && body.contains(r"\parbox")
+            && body.contains(r"\mini{#1}")
+            && body.contains("#2")
+        {
+            self.paragraph();
+            if self.layout.js.is_some() {
+                self.emit("\\tex_box{\n\n");
+            }
+            self.emit(r"\tex_accent[");
+            self.render(args[0], depth + 1)?;
+            self.emit("]　");
+            self.render(args[1], depth + 1)?;
+            self.paragraph();
+            if self.layout.js.is_some() {
+                self.emit("}");
+                self.paragraph();
+            } else {
+                self.notes
+                    .insert("色付きの段落は見出しの文字色で強調".into());
+            }
+        } else if n >= 2 && body.contains(r"\refstepcounter{") && body.contains(r"\label{#1}") {
+            if body.contains(r"\refstepcounter{claim}") && body.contains("補題") {
+                if self.layout.js.is_some() {
+                    self.claims += 1;
+                    self.claim_numbers.insert(args[0].into(), self.claims);
+                    self.paragraph();
+                    self.emit(format!("\\tex_claim({}){{\n\n", self.claims));
+                }
+                self.text
+                    .push_str(&format!("\n\\begin{{lemma}}\\label{{{}}}\n", args[0]));
+                self.render(args[1], depth + 1)?;
+                if self.layout.js.is_some() {
+                    if let Some(action) = rest
+                        .trim_start()
+                        .strip_prefix(r"\hfill")
+                        .map(str::trim_start)
+                    {
+                        if let Some((_, tail)) = action
+                            .strip_prefix(r"\go")
+                            .and_then(group)
+                            .and_then(|(_, s)| group(s))
+                        {
+                            self.text.push('　');
+                            self.render(&action[..action.len() - tail.len()], depth + 1)?;
+                            rest = tail;
+                        }
+                    }
+                }
+                self.text.push_str("\n\\end{lemma}\n");
+                if self.layout.js.is_some() {
+                    self.paragraph();
+                    self.emit("}");
+                    self.paragraph();
+                }
+            } else if body.contains(r"\refstepcounter{section}")
+                || body.contains(r"\refstepcounter{subsection}")
+            {
+                let new_page = !self.slides
+                    && command(body.trim_start()).is_some_and(|(name, _)| is_page_break(name));
+                let marked = new_page
+                    && self.layout.js.is_some()
+                    && body.contains(r"\markboth{#3}")
+                    && n >= 3;
+                let mark = marked
+                    .then(|| jsclasses::running_mark(args[2], &self.claim_numbers))
+                    .flatten();
+                if let Some(mark) = &mark {
+                    self.paragraph();
+                    self.emit(format!("\\tex_marked(\"{mark}\"){{\n\n"));
+                }
+                self.heading(
+                    if body.contains(r"\refstepcounter{section}") {
+                        "section"
+                    } else {
+                        "subsection"
+                    },
+                    args[1],
+                    Some(args[0]),
+                    depth,
+                    new_page,
+                )?;
+                if mark.is_some() {
+                    self.emit("}");
+                    self.paragraph();
+                }
+            } else {
+                return Ok(None);
+            }
+        } else if n == 1
+            && body.contains(r"\hyperref[#1]")
+            && (body.contains(r"\ref*{#1}") || body.contains(r"\pageref*{#1}"))
+        {
+            if body.contains(r"p.\pageref") {
+                self.text.push_str("p.");
+            }
+            if self.layout.js.is_some() && !body.contains(r"\pageref") {
+                self.emit(if body.contains(r"(\ref") {
+                    r"\tex_paren"
+                } else {
+                    r"\tex_number"
+                });
+            }
+            self.reference(args[0], body.contains(r"\pageref"));
+        } else if n == 1 && (body == r"\cite{#1}" || body == r"[\citeauthor{#1}]") {
+            self.text.push_str(&format!("\\cite{{{}}}", args[0]));
+        } else if n == 1 && body.contains(r"\addvspace") && body.contains("#1") {
+            self.paragraph();
+            if let Some((id, tail)) = rest
+                .trim_start()
+                .strip_prefix(r"\phantomsection")
+                .and_then(|s| s.trim_start().strip_prefix(r"\label"))
+                .and_then(group)
+            {
+                self.heading("subsection", args[0], Some(id), depth, false)?;
+                rest = tail;
+            } else if args[0].contains(r"\result") {
+                self.render(args[0], depth + 1)?;
+            } else {
+                self.subheading();
+                self.render(args[0], depth + 1)?;
+                self.emit(if self.layout.custom_head {
+                    "\n\n}"
+                } else {
+                    "]"
+                });
+            }
+            self.paragraph();
+        } else if n == 2 && body.contains(r"\hyperref[#1]{#2}") {
+            let tinted = self.layout.custom_head && !args[1].contains('\n');
+            if tinted {
+                self.emit(r"\tex_link[");
+            }
+            self.render(args[1], depth + 1)?;
+            let tiny = self.layout.js.is_some()
+                && body.contains(r"\scriptsize")
+                && body.contains(r"\pageref*{#1}");
+            if tiny {
+                if body.contains(r"\,") {
+                    self.emit(r"\glue(167)");
+                }
+                self.emit(r"\tex_size(7)[");
+            }
+            if tinted && !tiny {
+                self.emit("]");
+            }
+            if body.contains(r"\pageref*{#1}") {
+                if !tiny {
+                    self.text.push(' ');
+                }
+                if body.contains(r"p.\pageref") {
+                    self.text.push_str("p.");
+                }
+                self.reference(args[0], true);
+            } else {
+                self.text.push_str(&format!("（\\ref{{{}}}）", args[0]));
+            }
+            if tiny {
+                self.emit("]");
+                if tinted {
+                    self.emit("]");
+                }
+            }
+        } else if n >= 3 && body.contains("$#2$") && body.contains(r"\makebox") {
+            self.paragraph();
+            // Index rows often put a page link in the first column.
+            let equation = body.contains("eq:#1");
+            let page_column = body
+                .match_indices('\\')
+                .filter_map(|(i, _)| command(&body[i..]))
+                .filter(|(_, t)| {
+                    group(t).is_some_and(|(s, _)| s == if equation { "eq:#1" } else { "#1" })
+                })
+                .filter_map(|(cmd, _)| self.macros.get(cmd))
+                .find(|(n, b)| *n == 1 && b.contains(r"\pageref"))
+                .map(|(_, b)| b.contains(r"p.\pageref"));
+            let columns = self
+                .layout
+                .js
+                .as_ref()
+                .and_then(|_| jsclasses::index_columns(&body));
+            if let Some((left, math, right)) = columns {
+                self.emit(format!("\\tex_index({left},{math},{right}){{\n\n"));
+                self.paragraph();
+            }
+            let tail_page = columns.is_some_and(|c| c.2 > 0);
+            if let Some(prefix) = page_column.filter(|_| !equation && !tail_page) {
+                if prefix {
+                    self.text.push_str("p.");
+                }
+                self.reference(args[0], true);
+                self.text.push('　');
+            }
+            self.text.push('$');
+            self.math_text(args[1], 0)?;
+            self.text.push_str("$　");
+            let linked = columns.is_some() && self.layout.custom_head && body.contains("]{#3}");
+            if linked {
+                self.emit(r"\tex_link[");
+            }
+            self.render(args[2], depth + 1)?;
+            if linked {
+                self.emit("]");
+            }
+            if n == 4 {
+                self.text.push('　');
+                self.render(args[3], depth + 1)?;
+            }
+            if tail_page {
+                self.text.push_str(if page_column == Some(true) {
+                    "　p."
+                } else {
+                    "　"
+                });
+                self.reference(args[0], true);
+            } else if equation || page_column.is_none() {
+                let key = format!("{}{}", if equation { "eq:" } else { "" }, args[0]);
+                self.text.push('　');
+                if self.layout.js.is_some() {
+                    self.emit(r"\tex_paren");
+                }
+                self.reference(&key, false);
+                if let Some(prefix) = page_column {
+                    self.text.push_str(if prefix { "　p." } else { "　" });
+                    self.reference(&key, true);
+                }
+            }
+            self.paragraph();
+            if columns.is_some() {
+                self.emit("}");
+                self.paragraph();
+            }
+        } else if n == 0 && body.contains(r"$\square$") {
+            self.text.push_str(r"　$\square$");
+        } else if n > 0
+            && (body.contains("color")
+                || body.contains("text")
+                || body.contains("scriptsize")
+                || body.starts_with(r"\stackon")
+                || (body.starts_with(r"\par\smallskip")
+                    && body.contains("#1")
+                    && !body.contains(&format!("\\{cmd}")))
+                || body.contains("itshape")
+                || body.contains("bfseries")
+                || body.contains("href")
+                || body.contains(r"\fbox")
+                || self.layout.js.is_some()
+                    && (body.contains(r"\gdef")
+                        || body.contains(r"\begin{minipage}")
+                        || body.starts_with(r"\if")
+                        || body.contains(r"\ref{")
+                        || body.contains(r"\Cref{")))
+            && !body.contains("tikzpicture")
+            && !body.contains("newcommand")
+        {
+            let mut expanded = String::new();
+            let mut chunks = body.split('#');
+            expanded.push_str(chunks.next().unwrap());
+            for part in chunks {
+                let Some(digit) = part.chars().next().and_then(|c| c.to_digit(10)) else {
+                    return Ok(None);
+                };
+                let Some(arg) = args.get((digit as usize).wrapping_sub(1)) else {
+                    return Ok(None);
+                };
+                ensure!(
+                    expanded.len() + arg.len() < 256 * 1024,
+                    "Macro expansion limit"
+                );
+                expanded.push_str(arg);
+                expanded.push_str(&part[1..]);
+            }
+            self.render(&expanded, depth + 1)?;
+        } else {
+            return Ok(None);
+        }
+        self.notes.insert(format!("命令定義を展開: \\{cmd}"));
+        Ok(Some(rest))
+    }
+}

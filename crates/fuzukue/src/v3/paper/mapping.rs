@@ -135,11 +135,15 @@ impl Map {
 
 pub(super) fn original_offset(text: &str) -> impl Fn(usize) -> Option<usize> {
     let bom = bom_len(text);
+    let math = fuzukue_v3::math::lower(&fuzukue_v3::layout::normalize(text));
     let mut breaks = Vec::new();
     for (i, _) in text[bom..].match_indices("\r\n") {
         breaks.push(i + 1 - breaks.len());
     }
-    move |offset: usize| offset.checked_add(bom + breaks.partition_point(|&n| n <= offset))
+    move |offset: usize| {
+        let offset = math.original(offset)?;
+        offset.checked_add(bom + breaks.partition_point(|&n| n <= offset))
+    }
 }
 
 fn bom_len(text: &str) -> usize {
@@ -152,12 +156,13 @@ fn bom_len(text: &str) -> usize {
 
 pub(super) fn normalized_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let bom = bom_len(text);
+    let math = fuzukue_v3::math::lower(&fuzukue_v3::layout::normalize(text));
     let offset = |n| {
         let before = text.get(bom..n)?;
         if before.ends_with('\r') && text[n..].starts_with('\n') {
             return None;
         }
-        Some(before.len() - before.matches("\r\n").count())
+        math.lowered(before.len() - before.matches("\r\n").count())
     };
     if range.start > range.end {
         return None;
@@ -176,6 +181,22 @@ pub(super) fn hit(sites: &[Site], x: f32, y: f32) -> Option<&Site> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn input_aliases_keep_their_source_positions() {
+        let source = "\u{feff}前\r\n$cal(F) * alpha$\r\n次";
+        let rendered = "前\n$ℱ ∗ α$\n次";
+        for (key, mark) in [("cal(F)", "ℱ"), ("*", "∗"), ("alpha", "α"), ("次", "次")] {
+            let i = source.find(key).unwrap();
+            let j = rendered.find(mark).unwrap();
+            assert_eq!(
+                normalized_range(source, i..i + key.len()),
+                Some(j..j + mark.len())
+            );
+            assert_eq!(original_offset(source)(j), Some(i));
+            assert_eq!(original_offset(source)(j + mark.len()), Some(i + key.len()));
+        }
+    }
 
     #[test]
     fn projects_only_the_active_file_and_preserves_clusters_across_normalization() {

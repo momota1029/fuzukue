@@ -12,6 +12,7 @@ macro_rules! tr {
     }};
 }
 
+mod app_skills;
 mod appearance;
 mod catalog;
 mod chat_input;
@@ -267,6 +268,7 @@ fn open_desk(config: Settings, cx: &mut gpui_kit::App) -> Result<()> {
 type Input = Entity<EditorState>;
 type Cx<'a> = Context<'a, Desk>;
 struct Review {
+    skill: Option<(fuzukue_v3::skills::Skill, String)>,
     id: String,
     source: Input,
     diff: Option<submission::Change>,
@@ -345,6 +347,7 @@ struct Desk {
     references: HashMap<String, Vec<String>>,
     drafts: HashMap<String, String>,
     last_list: Instant,
+    last_app_check: Instant,
     next_sync: Instant,
     editing: Instant,
     sync_busy: bool,
@@ -414,6 +417,15 @@ impl Desk {
         let mut status = String::new();
         if let Err(e) = starter::restore(&config.profile, &mut apps) {
             status = tr!("v3-links-error", e = e);
+        }
+        if let Some(root) = app_skills::checkout() {
+            for app in &mut apps {
+                match app_skills::local_app(&root, &app.key) {
+                    Ok(Some(source)) => app.source = source,
+                    Ok(None) => (),
+                    Err(e) => status = e.to_string(),
+                }
+            }
         }
         apps.push(Application {
             key: "development".into(),
@@ -550,6 +562,7 @@ impl Desk {
             migration: None,
             references: HashMap::new(),
             drafts: Default::default(),
+            last_app_check: Instant::now() - Duration::from_secs(2),
             last_list: Instant::now() - Duration::from_secs(5),
             next_sync: Instant::now(),
             editing: Instant::now(),
@@ -888,6 +901,32 @@ impl Desk {
         self.market = Some(form);
     }
     fn submit(&mut self, pr: bool, w: &mut Window, cx: &mut Cx) {
+        if pr {
+            if let Some(Review {
+                skill: Some((key, base)),
+                source,
+                ..
+            }) = &self.review
+            {
+                let Some(mut origin) = self.apps[0].origin.clone() else {
+                    return;
+                };
+                let Ok(Some(original)) =
+                    app_skills::published(&self.config.profile, *key, Some(&origin))
+                else {
+                    self.status = tr!("v3-app-revision").into();
+                    return;
+                };
+                origin.file = key.path().to_owned();
+                origin.digest = stamp(&original);
+                if &origin.digest != base {
+                    self.status = tr!("v3-skill-pr-base").into();
+                    return;
+                }
+                self.open_submission(Some(origin), Some((original, text(source, cx))), w, cx);
+                return;
+            }
+        }
         let app = &self.apps[self.active];
         let Some(origin) = app.origin.clone() else {
             return;
@@ -914,6 +953,15 @@ impl Desk {
         } else {
             None
         };
+        self.open_submission(Some(origin), change, w, cx);
+    }
+    fn open_submission(
+        &mut self,
+        origin: Option<catalog::Origin>,
+        change: Option<(String, String)>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let form = cx.new(|cx| submission::Submission::new(origin, change, w, cx));
         cx.subscribe(&form, |this, _, _: &submission::Close, cx| {
             this.submission = None;
@@ -985,7 +1033,25 @@ impl Desk {
             self.dev_changes = None;
             self.task = None;
             self.review = None;
+            let skills = if self.tabs.app_skills {
+                match app_skills::request(
+                    &self.config.profile,
+                    self.tab_app(),
+                    &message,
+                    self.apps[0].origin.as_ref(),
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.status = format!("SKILL.md · {e:#}");
+                        cx.notify();
+                        return;
+                    }
+                }
+            } else {
+                Default::default()
+            };
             let op = sync::Operation::Ask {
+                skills,
                 development: self.development().cloned(),
                 desktop: self.desktop_chat(cx),
                 notebook: self.notebook().to_owned(),

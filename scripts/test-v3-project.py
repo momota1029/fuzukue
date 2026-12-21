@@ -31,6 +31,30 @@ $$
 \end{document}
 """
 
+CHAT_MIGRATION = "talk.tex を分割ファイルごと Yumark に移して"
+
+SLIDES = r"""\documentclass{beamer}
+\title[略題]{\Large 積の極限定理}
+\author{研究会}
+\date{2026年}
+\begin{document}
+\begin{frame}[plain]\titlepage\end{frame}
+\input{body}
+\end{document}
+"""
+
+BODY = r"""\begin{frame}{\large 主張}
+{\large 原稿の説明}
+
+$\mathcal{F} * x$ と $\mathbb{R}$。
+
+\begin{itemize}
+\item 第一段階
+\item<2-> 第二段階
+\end{itemize}
+\end{frame}
+"""
+
 SAMPLE = """use std::mark::format::*
 use std::mark::typeset::*
 use std::mark::article::*
@@ -107,6 +131,38 @@ def invoke(argv, prompt):
 
         rpc("initialize", protocolVersion="2025-06-18")
         tools = {t["name"] for t in rpc("tools/list")["tools"]}
+        if packet["input"]["message"] in ("TeX slides", CHAT_MIGRATION):
+            def checkpoint(stage):
+                # The test owns these gates. Wait until the client has seen
+                # each update before the fixture sends its final answer.
+                gate = Path(sys.argv[0]).with_name("hold-" + stage)
+                deadline = time.monotonic() + 25
+                while gate.exists():
+                    assert time.monotonic() < deadline, stage
+                    time.sleep(.05)
+
+            page = call("project_read", path="talk.tex")
+            checkpoint("tex_read")
+            if packet["input"]["message"] == "TeX slides":
+                call("project_tex_document", True, path="talk.tex", revision="stale")
+            result = call("project_tex_document", path="talk.tex", revision=page["revision"])
+            assert result["draft"]["inputs"] == 2
+            checkpoint("tex_ready")
+            return {"tasks": [], "reply": "スライドの移行案を用意したよ。内容を確認して保存してね。"}
+        if "main.yu" in packet["input"]["message"]:
+            folder = next(f["path"] for f in call("project_list", path="")["items"]
+                          if f["path"].startswith("yumark-"))
+            path = folder + "/main.yu"
+            revision = call("project_read", path=path)["revision"]
+            edit = dict(path=path, revision=revision,
+                        replacements=[dict(before="原稿の説明", after="重み付き積の説明")])
+            for change in (dict(revision="old"), dict(path="../main.yu"),dict(replacements=[]),
+                           dict(replacements=edit["replacements"]*2),
+                           dict(replacements=[dict(before=" ", after="x")])):
+                call("project_edit", True, **{**edit, **change})
+            result = call("project_edit", **edit)
+            assert result["pending_user_review"] and not result["applied"]
+            return {"tasks": [], "reply": "変更案を用意したよ。"}
         if packet["input"]["message"].startswith("TeX"):
             assert "project_tex_sections" in tools and "project_tex_draft" in tools
             if packet["input"]["message"] == "TeX desktop":
@@ -502,6 +558,69 @@ def check_folder(api, root, text):
     print("TeX folder listing, isolation, whole documents and independent pair saves passed")
 
 
+def check_slides(api, root):
+    query = dict(file=THREAD,project=PROJECT)
+    (root/"talk.tex").write_text(SLIDES)
+    for bad in ("talk", "../other", "reference/file"):
+        (root/"body.tex").write_text(r"\input{" + bad + "}")
+        api("preview_migration", "error", **query, path="talk.tex")
+    (root/"body.tex").write_text(BODY)
+    gates = {stage: root.parents[1] / ("hold-" + stage) for stage in ("tex_read", "tex_ready")}
+    for gate in gates.values():
+        gate.touch()
+    api("ask", "accepted", id="slides", message=CHAT_MIGRATION, **query)
+    for stage, gate in gates.items():
+        deadline = time.monotonic() + 15
+        while True:
+            current = api("sync", "snapshot", file=THREAD)["chat"][-1]
+            assert current["id"] == "slides" and current["phase"] == "planning", current
+            assert not current.get("suggestions") and not current["reply"]
+            if any(event["kind"] == stage for event in current.get("progress", [])):
+                break
+            assert time.monotonic() < deadline, (stage, current)
+            time.sleep(.05)
+        assert not list(root.glob("yumark-*/main.yu"))
+        gate.unlink()
+    turn = v3["until_complete"](api, "slides", THREAD)["chat"][-1]
+    assert turn["phase"] == "done", turn
+    (offer,) = turn["suggestions"]
+    events = turn["progress"]
+    assert [event["kind"] for event in events] == ["tex_read", "tex_converting", "tex_ready"], events
+    assert events[-1]["files"] == 2 and events[-1]["formulas"] == 2 and not events[-1]["literal"], events
+    print("Chat showed TeX read and conversion results before the answer; no files saved")
+    source, mapping = offer["source"], offer["map"]
+    assert "積の極限定理" in source and "研究会" in source and "第一段階" in source, source
+    assert all(command in source for command in (r"\slide", r"\tex_size(12)[", r"\pause()")), source
+    assert r"\tex_literal(" not in source and "\ue000" not in source, source
+    cmd = dict(file=THREAD, workspace=PROJECT, folder=offer["folder"], source=source, map=mapping)
+    target = root/offer["folder"]/"main.yu"
+    (root/"body.tex").write_text(BODY+"changed")
+    api("save_migration","error", **cmd)
+    assert not target.exists()
+    (root/"body.tex").write_text(BODY)
+    api("save_migration","saved", **cmd)
+    assert (target.parent/"source.tex.snapshot").is_file()
+    api("ask", "accepted", id="edit",message="main.yu を編集", **query)
+    turn = v3["until_complete"](api, "edit", THREAD)["chat"][-1]
+    assert turn["phase"] == "done", turn
+    (offer,) = turn["suggestions"]
+    assert turn["progress"] == [{"kind": "edit_ready", "changes": 1}]
+    assert offer["kind"] == "edit" and target.read_text() == source
+    assert offer["lines"] == [source[:source.index("原稿の説明")].count("\n")+1]
+    edit = dict(file=THREAD, workspace=PROJECT, edit=offer["edit"])
+    api("apply_project_edit","error",key="bad",**edit)
+    target.write_text(source+"changed")
+    api("apply_project_edit","error",**edit)
+    assert target.read_text() == source+"changed"
+    target.write_text(source)
+    api("apply_project_edit","saved",**edit)
+    api("apply_project_edit","error",**edit)
+    assert target.read_text() == source.replace("原稿の説明","重み付き積の説明")
+    assert json.loads(target.with_name("main.yu.map.json").read_bytes()) == mapping
+    assert (root/"body.tex").read_text() == BODY
+    print("Beamer, nested inputs, edit review and revision checks passed")
+
+
 def test_tex(server):
     """Real local canvas, project MCP, server commit, and stale revisions."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -562,6 +681,7 @@ def test_tex(server):
             assert json.loads((target / "main.yu.map.json").read_text()) == mapping
             assert path.read_bytes() == text.encode()
             assert not list(path.parent.glob(".fuzukue-*"))
+            check_slides(api, path.parent)
             check_folder(api, path.parent, text)
     print("TeX section selection, proposal, revision checks and paired save passed")
 

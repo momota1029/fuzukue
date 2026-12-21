@@ -1,0 +1,421 @@
+//! Read the small declarative part of an author's class extensions. No TeX
+//! execution, disk access, catcode changes, or delimited argument matching.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Definitions {
+    environments: BTreeMap<String, Environment>,
+    pub(super) columns: BTreeMap<char, (usize, String)>,
+    counters: BTreeMap<String, (usize, String)>,
+    section: usize,
+}
+
+impl Definitions {
+    pub(super) fn minipage(&self, name: &str) -> Option<&str> {
+        let env = self.environments.get(name)?;
+        if env.arity != 0 || env.close.trim() != r"\end{minipage}" {
+            return None;
+        }
+        env.open.trim().strip_prefix(r"\begin{minipage}")
+    }
+}
+
+#[derive(Clone)]
+struct Environment {
+    arity: usize,
+    default: Option<String>,
+    open: String,
+    close: String,
+}
+
+pub(super) fn substitute(template: &str, args: &[&str]) -> Option<String> {
+    replace_args(template, args, false)
+}
+pub(super) fn math_substitute(template: &str, args: &[&str]) -> Option<String> {
+    replace_args(template, args, true)
+}
+fn replace_args(template: &str, args: &[&str], math: bool) -> Option<String> {
+    let mut chunks = template.split('#');
+    let mut out = String::from(chunks.next()?);
+    for part in chunks {
+        let k = part.as_bytes().first()?.checked_sub(b'1')? as usize;
+        let arg = args.get(k)?;
+        if out.len() + arg.len() + part.len() > 256 * 1024 {
+            return None;
+        }
+        let word = |tail: &str| tail.starts_with(|c: char| c.is_ascii_alphabetic());
+        if math && word(arg) && formula::ends_word(&out) {
+            out.push(' ');
+        }
+        out.push_str(arg);
+        if math && word(&part[1..]) && formula::ends_word(&out) {
+            out.push(' ');
+        }
+        out.push_str(&part[1..]);
+    }
+    Some(out)
+}
+
+// Consume the matching \end, skipping literal examples and nested instances.
+pub(super) fn parts<'a>(mut s: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    let start = s;
+    let mut nested = 0usize;
+    while !s.is_empty() {
+        if let Some(t) = opaque(s) {
+            s = t;
+            continue;
+        }
+        if let Some((cmd, t)) = command(s) {
+            if matches!(cmd, "begin" | "end") {
+                if let Some((_, tail)) = group(t).filter(|x| x.0 == name) {
+                    if cmd == "begin" {
+                        nested += 1;
+                    } else if nested == 0 {
+                        return Some((&start[..start.len() - s.len()], tail));
+                    } else {
+                        nested -= 1;
+                    }
+                    s = tail;
+                    continue;
+                }
+            }
+            s = t;
+        } else {
+            s = &s[s.chars().next()?.len_utf8()..];
+        }
+    }
+    None
+}
+
+impl Document {
+    pub(super) fn register<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
+        match cmd {
+            "long" => {
+                let (op, s) = command(t.trim_start())?;
+                if matches!(op, "def" | "gdef") {
+                    self.register(op, s)
+                } else {
+                    None
+                }
+            }
+            "def" | "gdef" => {
+                let (key, mut rest) = command(t.trim_start())?;
+                if !key.bytes().all(|c| c.is_ascii_alphabetic() || c == b'@') {
+                    return None;
+                }
+                let mut count = 0;
+                rest = rest.trim_start();
+                while count < 9 && rest.starts_with(&format!("#{}", count + 1)) {
+                    count += 1;
+                    rest = &rest[2..];
+                }
+                let (body, tail) = group(rest)?;
+                self.macros.insert(key.into(), (count, body.into()));
+                Some(tail)
+            }
+            "newif" => {
+                let (name, tail) = command(t.trim_start())?;
+                let flag = name.strip_prefix("if").filter(|f| !f.is_empty())?;
+                self.switches.insert(flag.into(), false);
+                Some(tail)
+            }
+            "newenvironment" | "renewenvironment" | "provideenvironment" | "newcolumntype" => {
+                let (key, t) = group(t.trim_start_matches('*'))?;
+                let (n, t) = option(t).unwrap_or(("0", t));
+                let arity: usize = n.trim().parse().ok()?;
+                if arity > 9 || key.is_empty() {
+                    return None;
+                }
+                if cmd == "newcolumntype" {
+                    let (body, tail) = group(t)?;
+                    if key.chars().count() == 1 {
+                        self.extensions
+                            .columns
+                            .insert(key.chars().next()?, (arity, body.into()));
+                    }
+                    return Some(tail);
+                }
+                let (default, t) = option(t).map_or((None, t), |(s, t)| (Some(s.to_owned()), t));
+                let (open, t) = group(t)?;
+                let (close, t) = group(t)?;
+                if !key.contains('\\')
+                    && (cmd != "provideenvironment"
+                        || !self.extensions.environments.contains_key(key))
+                {
+                    self.extensions.environments.insert(
+                        key.into(),
+                        Environment {
+                            arity,
+                            default,
+                            open: strip_comments(open),
+                            close: strip_comments(close),
+                        },
+                    );
+                }
+                Some(t)
+            }
+            "newcounter" => {
+                let (name, t) = group(t)?;
+                let (parent, t) = option(t).unwrap_or(("", t));
+                self.extensions
+                    .counters
+                    .insert(name.into(), (0, parent.into()));
+                Some(t)
+            }
+            _ => {
+                let flag = cmd
+                    .strip_suffix("true")
+                    .or_else(|| cmd.strip_suffix("false"))?;
+                *self.switches.get_mut(flag)? = cmd.ends_with("true");
+                Some(t)
+            }
+        }
+    }
+
+    // Only select literal branches in the preamble. Leave package-dependent
+    // tests alone when their contents cannot be read as declarations.
+    pub(super) fn flags<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
+        let (take, t) = if cmd == "ifdefined" {
+            let (name, t) = command(t.trim_start())?;
+            (
+                self.macros.contains_key(name)
+                    || name
+                        .strip_prefix("if")
+                        .is_some_and(|k| self.switches.contains_key(k)),
+                t,
+            )
+        } else {
+            (*self.switches.get(cmd.strip_prefix("if")?)?, t)
+        };
+        let (yes, no, end) = branch(t, &self.switches)?;
+        let mut rest = if take { yes } else { no };
+        let mut changes = Vec::new();
+        while !rest.trim_start().is_empty() {
+            rest = rest.trim_start();
+            if let Some(s) = opaque(rest) {
+                rest = s;
+                continue;
+            }
+            let (name, t) = command(rest)?;
+            let key = name
+                .strip_suffix("true")
+                .or_else(|| name.strip_suffix("false"))?;
+            if !self.switches.contains_key(key) {
+                return None;
+            }
+            changes.push((key, name.ends_with("true")));
+            rest = t;
+        }
+        for (name, value) in changes {
+            self.switches.insert(name.into(), value);
+        }
+        Some(end)
+    }
+
+    pub(super) fn defined_environment<'s>(
+        &mut self,
+        name: &str,
+        s: &'s str,
+        depth: usize,
+    ) -> Result<Option<&'s str>> {
+        let Some(def) = self.extensions.environments.get(name).cloned() else {
+            return Ok(None);
+        };
+        let mut args = vec![];
+        let mut t = s;
+        for i in 0..def.arity {
+            if let Some(default) = def.default.as_deref().filter(|_| i == 0) {
+                let (value, tail) = option(t).unwrap_or((default, t));
+                args.push(value);
+                t = tail;
+            } else if let Some((value, tail)) = arg(t) {
+                args.push(value);
+                t = tail;
+            } else {
+                return Ok(None);
+            }
+        }
+        let Some((body, tail)) = parts(t, name) else {
+            return Ok(None);
+        };
+        let Some(open) = substitute(&def.open, &args) else {
+            return Ok(None);
+        };
+        let prior = self.body_face;
+        if let Some((counter, title, suffix, pre, post, key, content)) = counted_head(&open, body) {
+            let within = self
+                .extensions
+                .counters
+                .get(counter)
+                .map(|(_, parent)| parent.as_str());
+            let family = match within {
+                Some("section") => Some("texsec"),
+                Some("chapter") => Some("texchap"),
+                Some("") => Some("texdoc"),
+                _ => None,
+            };
+            if let Some(family) = family {
+                self.render(pre, depth + 1)?;
+                if post.trim_start().starts_with(r"\small") {
+                    self.set_body_face((9, prior.1));
+                }
+                self.numbered_head("tex_statement", &title, &format!("{family}-{counter}"), key);
+                self.emit(r"\tex_strong[");
+                self.render(suffix, depth + 1)?;
+                self.emit("]");
+                self.text.push_str(r"\end{theorem}");
+                self.paragraph();
+                self.render(content, depth + 1)?;
+                self.render(&def.close, depth + 1)?;
+                if prior != self.body_face {
+                    self.set_body_face(prior);
+                }
+                return Ok(Some(tail));
+            }
+        }
+        // Separate control words from adjacent text, but keep wrappers around
+        // a whole table or list in the same scanner invocation.
+        let expanded = format!("{open}\n{body}\n{}", def.close);
+        ensure!(
+            expanded.len() < 8 * 1024 * 1024,
+            "Environment expansion limit"
+        );
+        self.render(&expanded, depth + 1)?;
+        if self.body_face != prior {
+            self.set_body_face(prior);
+        }
+        self.notes.insert(format!("環境定義を展開: {name}"));
+        Ok(Some(tail))
+    }
+
+    pub(super) fn section_start(&mut self) {
+        self.extensions.section += 1;
+        for (count, parent) in self.extensions.counters.values_mut() {
+            if parent == "section" {
+                *count = 0;
+            }
+        }
+    }
+
+    pub(super) fn counter<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
+        if matches!(cmd, "stepcounter" | "refstepcounter" | "setcounter") {
+            let (key, t) = group(t)?;
+            let (count, _) = self.extensions.counters.get_mut(key)?;
+            if cmd == "setcounter" {
+                let (v, tail) = group(t)?;
+                *count = v.trim().parse().ok()?;
+                return Some(tail);
+            }
+            *count = count.saturating_add(1);
+            return Some(t);
+        }
+        let key = cmd.strip_prefix("the")?;
+        let (value, parent) = self.extensions.counters.get(key)?;
+        let num = match self.macros.get(cmd) {
+            Some((0, fmt))
+                if fmt == &format!("\\thesection.\\arabic{{{key}}}") && parent == "section" =>
+            {
+                format!("{}.{value}", self.extensions.section)
+            }
+            None => value.to_string(),
+            _ => return None,
+        };
+        self.text.push_str(&num);
+        Some(jsclasses::after_control_word(t))
+    }
+
+    pub(super) fn hrule<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
+        let js = self.layout.js.as_ref()?;
+        let (rgb, mut tail) = match cmd {
+            "hrule" => ([0, 0, 0], t),
+            "color" => {
+                let (name, rest) = group(t)?;
+                let ("hrule", tail) = command(rest.trim_start())? else {
+                    return None;
+                };
+                let palette = &self.text[..self.preamble_end];
+                let rgb = theme::color(palette, name).unwrap_or([0; 3]);
+                (rgb, tail)
+            }
+            _ => return None,
+        };
+        let [r, g, b] = rgb;
+        let mut w = (self.pane.unwrap_or(js.measure) * 1000.).round() as i32;
+        let mut h = js.space(".4pt")?;
+        loop {
+            let rest = tail.trim_start();
+            let (key, after) = ["width", "height", "depth"]
+                .iter()
+                .find_map(|&k| rest.strip_prefix(k).map(|s| (k, s)))
+                .unwrap_or(("", rest));
+            if key.is_empty() {
+                break;
+            }
+            let after = after.trim_start();
+            let len = after
+                .bytes()
+                .take_while(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, b'.' | b'-')
+                        || key == "width" && *c == b'\\'
+                })
+                .count();
+            let v = &after[..len];
+            if key == "width" {
+                w = js.column_width(v)?;
+            } else if key == "height" {
+                h = js.space(v)?;
+            } else {
+                h = h.checked_add(js.space(v)?)?;
+            }
+            tail = &after[len..];
+        }
+        self.paragraph();
+        if h > 0 && w > 0 {
+            self.emit(format!(
+                "\\tex_hrule({},{},{r},{g},{b})",
+                (w + 1) / 2,
+                (h + 1) / 2
+            ));
+            self.paragraph();
+        }
+        Some(jsclasses::after_control_word(tail))
+    }
+}
+
+pub(super) const RULE: &str = r#"my tex_hrule(w: int, h: int, r: int, g: int, b: int) =
+    my bar = drawing(w,h,{fill(ink(r,g,b),rect(pt(0,0),pt(w,h)))})
+    tex_role "rule": with_size((paper {site:"",}).render_block bar,2)
+"#;
+
+type Head<'a> = (&'a str, String, &'a str, &'a str, &'a str, &'a str, &'a str);
+fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<Head<'a>> {
+    let (pre, t) = open.split_once(r"\refstepcounter")?;
+    let (name, t) = group(t)?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let (post, t) = t.split_once(r"\textbf")?;
+    let (text, after) = group(t)?;
+    if !after
+        .trim()
+        .replace(r"\par", "")
+        .replace(r"\nobreak", "")
+        .replace(r"\smallskip", "")
+        .trim()
+        .is_empty()
+    {
+        return None;
+    }
+    let (title, suffix) = text.split_once(&format!("\\the{name}"))?;
+    let (key, body) = group(body.trim_start().strip_prefix(r"\label")?)?;
+    Some((
+        name,
+        jsclasses::literal(title)?,
+        suffix,
+        pre,
+        post,
+        key,
+        body,
+    ))
+}

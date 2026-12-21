@@ -29,9 +29,43 @@ base_files=(
     licenses/yulang/{LICENSE-MIT,LICENSE-APACHE}
     licenses/fuzukue/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD_PARTY_NOTICES}
 )
+skill_files=(
+    skills/v3-{manuscript,writing,research,book,reading}/SKILL.md
+    licenses/fuzukue-apps/{LICENSE-MIT,LICENSE-APACHE,NOTICE}
+)
 roman_files=(
     fonts/{lmroman10-regular,lmroman10-bold,lmroman8-regular,lmromancaps10-regular,lmroman7-regular}.otf
     fonts/LatinModern-LICENSE.txt
+)
+tex_files=(
+    fonts/lmroman12-regular.otf
+    fonts/lmroman9-regular.otf
+    fonts/lmroman12-bold.otf
+    fonts/lmroman17-regular.otf
+    fonts/lmsans8-regular.otf
+    fonts/lmsans9-regular.otf
+    fonts/lmsans10-bold.otf
+    fonts/lmsans10-regular.otf
+    fonts/lmsans12-regular.otf
+    fonts/lmsans17-regular.otf
+    fonts/HaranoAjiGothic-Bold.otf
+    fonts/texgyreheros-regular.otf
+    fonts/texgyreheros-bold.otf
+    fonts/texgyreheros-italic.otf
+    fonts/texgyreheros-bolditalic.otf
+    fonts/TeXGyre-LICENSE.txt
+    fonts/ipaexm.ttf
+    fonts/ipaexg.ttf
+    fonts/IPAex-LICENSE.txt
+    fonts/LiberationSans-Regular.ttf
+    fonts/LiberationSans-Bold.ttf
+    fonts/LiberationSans-Italic.ttf
+    fonts/LiberationSans-BoldItalic.ttf
+    fonts/Liberation-LICENSE.txt
+    fonts/FuzukueSymbols-Regular.otf
+    fonts/FuzukueSymbols-OFL.txt
+    fonts/STIXTwoMath-Regular.otf
+    fonts/STIX-LICENSE.txt
 )
 # Determine the manifest separately for the incoming bundle and each
 # installed version. Keep the digest order of the three-font releases.
@@ -43,6 +77,11 @@ has_roman() {
 }
 files=("${base_files[@]}" linux/yulang-lsp)
 if has_roman "$data"; then files+=("${roman_files[@]}"); fi
+if exists "$data/fonts/FuzukueSymbols-Regular.otf"; then
+    has_roman "$data" || fail 'Latin Modern の書体一式がありません。'
+    files+=("${tex_files[@]}")
+fi
+if exists "$data/skills"; then files+=("${skill_files[@]}"); fi
 for file in "${files[@]}"; do
     [[ -f "$data/$file" && ! -L "$data/$file" && -s "$data/$file" ]] ||
         fail "配布ファイルを確認してください。data/$file"
@@ -60,6 +99,11 @@ managed() {
     local -a files=("${base_files[@]}")
     if exists "$dir/linux/yulang-lsp"; then files+=(linux/yulang-lsp); fi
     if has_roman "$dir"; then files+=("${roman_files[@]}"); fi
+    if exists "$dir/fonts/FuzukueSymbols-Regular.otf"; then
+        has_roman "$dir" || return 1
+        files+=("${tex_files[@]}")
+    fi
+    if exists "$dir/skills"; then files+=("${skill_files[@]}"); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&
        ${dir##*/} =~ ^[0-9a-f]{64}$ && -x "$dir/$launcher" ]] || return 1
     [[ -z $(find "$dir" ! -type d ! -type f -print -quit) ]] || return 1

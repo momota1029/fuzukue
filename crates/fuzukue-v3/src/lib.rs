@@ -1,8 +1,10 @@
 //! An endpoint can publish several named folders. State tokens are scoped to a document.
 pub mod layout;
+pub mod math;
 pub mod memory;
 pub mod migration;
 pub mod replica;
+pub mod skills;
 pub mod wire;
 pub mod yumark_images;
 use serde::{Deserialize, Serialize};
@@ -170,6 +172,11 @@ pub struct TabTools {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Suggestion {
+    Edit {
+        project: String,
+        edit: ProjectEdit,
+        lines: Vec<usize>,
+    },
     Open {
         project: String,
         path: String,
@@ -193,6 +200,20 @@ pub enum Suggestion {
         name: String,
         source: String,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectEdit {
+    pub path: String,
+    pub revision: String,
+    pub replacements: Vec<Replacement>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Replacement {
+    pub before: String,
+    pub after: String,
 }
 
 pub type Files = BTreeMap<String, String>;
@@ -226,6 +247,13 @@ pub enum WorkspaceOp {
     Read {
         path: String,
         offset: usize,
+    },
+    CheckEdit {
+        edit: ProjectEdit,
+    },
+    TexDocument {
+        path: String,
+        revision: String,
     },
     CheckNew {
         name: String,
@@ -319,6 +347,12 @@ pub enum Request {
         file: String,
         project: String,
         path: String,
+    },
+    ApplyProjectEdit {
+        file: String,
+        key: Option<String>,
+        workspace: String,
+        edit: ProjectEdit,
     },
     SaveMigration {
         file: String,
@@ -424,6 +458,8 @@ pub enum Request {
         id: String,
     },
     Ask {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        skills: skills::Skills,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         development: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -539,6 +575,8 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default)]
+        app_skills: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         manage_workspaces: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -566,6 +604,9 @@ pub enum Reply {
         revision: String,
     },
     Accepted,
+    SkillProposal {
+        source: String,
+    },
     Proposal {
         source: String,
     },
@@ -613,8 +654,38 @@ pub struct JournalEntry {
     pub text: String,
 }
 
+/// Visible updates are separate from the answer, worker tasks and review
+/// proposals. A new client can open an older conversation without these.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatUpdate {
+    Message {
+        text: String,
+    },
+    TexRead,
+    TexConverting,
+    TexReady {
+        files: u32,
+        formulas: u32,
+        literal: u32,
+        pending: u32,
+    },
+    TexFailed,
+    EditReady {
+        changes: u32,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_bases: skills::Skills,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_edit: Option<skills::Skill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress: Vec<ChatUpdate>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancellable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

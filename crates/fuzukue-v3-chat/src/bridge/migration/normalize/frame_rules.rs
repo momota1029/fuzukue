@@ -1,0 +1,153 @@
+//! Beamer title rules and the optional section bar are vector objects.
+//! Frame numbers count source frames, including all their reveal steps.
+use super::{
+    group,
+    layout::points,
+    option,
+    theme::{color, plain_tag, Color},
+};
+use std::fmt::Write;
+
+pub(super) struct Rules {
+    rule: Color,
+    thickness: usize,
+    progress: Option<(Color, usize)>,
+    legend: Option<String>,
+    appendix: Option<usize>,
+    tabs: Vec<(usize, String)>,
+    plain: Vec<usize>,
+}
+
+impl Rules {
+    pub(super) fn read(source: &str) -> Option<Self> {
+        let template = |name: &str| {
+            group(
+                source
+                    .split_once(&format!("\\setbeamertemplate{{{name}}}"))?
+                    .1,
+            )
+            .map(|v| v.0)
+        };
+        let title = template("frametitle")?;
+        let (name, tail) = group(title.split_once(r"\textcolor")?.1)?;
+        let rule = color(source, name)?;
+        let line = group(tail)?.0.trim().strip_prefix(r"\rule{\linewidth}")?;
+        let thickness = points(group(line)?.0)?;
+        if !(0.05..=4.).contains(&thickness) {
+            return None;
+        }
+        let progress = template("headline").and_then(|h| {
+            let (before, _) = h.split_once(r"\insertframenumber/\mainframetotal*\paperwidth")?;
+            let name = before.rsplit_once(r"\fill[")?.1.split_once(']')?.0;
+            let height = points(before.split_once(r"(\paperwidth,")?.1.split_once(')')?.0)?;
+            if !(0.1..=5.).contains(&height) {
+                return None;
+            }
+            Some((color(source, name)?, (height * 100.).round() as usize))
+        });
+        let legend = template("footline").and_then(|f| {
+            let text = f
+                .split_once(r"\insertsectionhead")?
+                .1
+                .split_once('}')?
+                .0
+                .replace(r"\quad", "　");
+            plain_tag(&text).then_some(text)
+        });
+        Some(Self {
+            rule,
+            thickness: (thickness * 100.).round() as usize,
+            progress,
+            legend,
+            appendix: None,
+            tabs: vec![],
+            plain: vec![],
+        })
+    }
+    pub(super) fn observe(&mut self, n: usize, cmd: &str, t: &str) {
+        match cmd {
+            "section" => {
+                if let Some((label, _)) = option(t).or_else(|| group(t)) {
+                    if !label.is_empty() && plain_tag(label) && self.tabs.len() < 48 {
+                        self.tabs.push((n + 1, label.to_owned()));
+                    }
+                }
+            }
+            "appendix" if self.appendix.is_none() => self.appendix = Some(n),
+            "begin"
+                if group(t).is_some_and(|(k, tail)| {
+                    k == "frame"
+                        && option(tail).is_some_and(|p| p.0.split(',').any(|s| s.trim() == "plain"))
+                }) =>
+            {
+                self.plain.push(n + 1)
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn code(&self, total: usize) -> String {
+        let [r, g, b] = self.rule;
+        let mut code = format!(
+            r#"if titled: fill(ink({r},{g},{b}),rect(pt(2500,4550),pt(42800,{}))) else: ()"#,
+            4550 + self.thickness
+        );
+        let limit = self.appendix.unwrap_or(total).max(1);
+        if let Some(([a, c, d], h)) = self.progress {
+            let _ = write!(
+                code,
+                r#"
+        if progress > 0: fill(ink({r},{g},{b}),rect(pt(0,0),pt(45200,{h}))) else: ()
+        if progress > 0: fill(ink({a},{c},{d}),rect(pt(0,0),pt(progress,{h}))) else: ()"#
+            );
+            let tabs = self
+                .tabs
+                .iter()
+                .take_while(|(i, _)| *i <= limit)
+                .collect::<Vec<_>>();
+            let pitch = 40200 / tabs.len().max(1);
+            for (i, (_, title)) in tabs.into_iter().enumerate() {
+                if title.chars().count() * 720 > pitch {
+                    continue;
+                }
+                let x = 2500 + i * pitch + pitch / 2;
+                let _ = write!(
+                    code,
+                    r#"
+        if progress > 0: text_at(align="center",size=710,ink=(if tag == "{title}": ink({a},{c},{d}) else: ink(134,151,171)),pt({x},730),"{title}") else: ()"#
+                );
+            }
+        }
+        if let Some(info) = &self.legend {
+            let _ = write!(
+                code,
+                r#"
+        if serial == "": () else: text_at(align="start",size=700,ink=ink(82,101,116),pt(2500,24700),tag + "{info}")
+        if serial == "": () else: text_at(align="end",size=700,ink=ink(82,101,116),pt(42800,24700),serial)"#
+            );
+        }
+        code
+    }
+    pub(super) fn args(&self, n: usize, total: usize, titled: bool) -> String {
+        let label = self
+            .tabs
+            .iter()
+            .rev()
+            .find(|p| p.0 <= n)
+            .map_or("", |p| p.1.as_str());
+        let limit = self.appendix.unwrap_or(total).max(1);
+        let plain = self.plain.binary_search(&n).is_ok();
+        let progress = if plain || n > limit {
+            0
+        } else {
+            45200 * n / limit
+        };
+        let serial = if plain {
+            String::new()
+        } else if n > limit {
+            format!("付録 {}", n - limit)
+        } else {
+            format!("{n}/{limit}")
+        };
+        format!(r#","{label}",{progress},"{serial}",{titled}"#)
+    }
+}

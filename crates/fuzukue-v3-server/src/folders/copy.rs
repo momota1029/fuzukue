@@ -54,8 +54,12 @@ impl Folders {
             .tempdir_in(target.parent().context("保存先が不正です")?)?;
         fs::File::create_new(stage.path().join("main.yu"))?.write_all(source.as_bytes())?;
         fs::File::create_new(stage.path().join("main.yu.map.json"))?.write_all(&data)?;
-        self.project(workspace)?
-            .verify_migration(folder, source, map)?;
+        for (name, data) in self
+            .project(workspace)?
+            .verify_migration(folder, source, map)?
+        {
+            fs::File::create_new(stage.path().join(name))?.write_all(data.as_bytes())?;
+        }
         ensure!(self.copy_target(&key)? == target, "保存先が変わりました");
         publish(stage.path(), &target)?;
         let _ = stage.keep();

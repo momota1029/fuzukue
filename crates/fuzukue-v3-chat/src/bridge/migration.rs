@@ -1,9 +1,23 @@
 //! Drafts preserve the source revision of a whole document or a selected section.
-//! The project host reads one file. The converter sees relative names, not filesystem handles.
+//! Only the project host reads files. The converter sees relative names, not filesystem handles.
+mod book;
+mod media;
+mod normalize;
+mod syntax;
 use super::{collation, project_component, Project};
 use anyhow::{ensure, Context, Result};
 use fuzukue_v3::{layout::Host, stamp};
 use serde_json::{json, Value};
+
+/// Options for an explicit, verifiable conversion of a complete project.
+#[derive(Default, Clone, Copy)]
+pub struct TexExport<'a> {
+    pub images: bool,
+    /// Continue only for absent literal \input, \include and \subfile targets.
+    pub allow_missing: bool,
+    pub guide: Option<&'a str>,
+    pub day: Option<chrono::NaiveDate>,
+}
 
 impl Project {
     fn tex(&self, path: &str) -> Result<String> {
@@ -11,13 +25,28 @@ impl Project {
             path.to_ascii_lowercase().ends_with(".tex"),
             "Select a TeX source"
         );
-        let text = String::from_utf8(self.read_bytes(path, false)?)?;
+        let text = match String::from_utf8(self.read_bytes(path, false)?) {
+            Ok(text) => text,
+            Err(err) => {
+                // Decode only a declared legacy encoding. Never guess based
+                // on the extension or replace invalid bytes with U+FFFD.
+                let decoded: String = err.as_bytes().iter().copied().map(char::from).collect();
+                let header = decoded.split_once(r"\begin{document}").map_or("", |p| p.0);
+                if !header.lines().any(|line| {
+                    line.trim_start()
+                        .starts_with(r"\usepackage[latin1]{inputenc}")
+                }) {
+                    return Err(err.into());
+                }
+                decoded
+            }
+        };
         ensure!(!text.contains('\0'), "Not a text file");
         Ok(text)
     }
 
     /// Listing only visits the same directories as the project browser.
-    /// The converter receives a single selected file, never the project tree.
+    /// The converter sees only the assembled manuscript, never the project tree.
     pub fn migration_files(&self) -> Result<Vec<String>> {
         let mut pending = vec![String::new()];
         let mut paths = Vec::new();
@@ -35,7 +64,10 @@ impl Project {
     }
 
     pub fn document_draft(&self, path: &str) -> Result<(String, String, Value)> {
-        let text = self.tex(path)?;
+        ensure!(
+            path.to_ascii_lowercase().ends_with(".tex"),
+            "Select a TeX source"
+        );
         // Avoid collisions between nested main.tex files and between case variants.
         let leaf = fuzukue_v3::leaf(path);
         let stem: String = leaf[..leaf.len() - 4]
@@ -54,13 +86,124 @@ impl Project {
             !self.resolve("")?.join(&folder).try_exists()?,
             "{folder} は既に存在します"
         );
-        let mut response = self.draft(&text, path, None, &folder)?;
+        self.document_draft_for(path, folder)
+    }
+
+    /// Convert in memory. The caller chooses and exclusively creates the
+    /// destination directory. Its leaf is also the base of the map paths.
+    pub fn document_draft_for(
+        &self,
+        path: &str,
+        folder: String,
+    ) -> Result<(String, String, Value)> {
+        self.document_export(path, folder, false)
+    }
+
+    pub fn document_export(
+        &self,
+        path: &str,
+        folder: String,
+        images: bool,
+    ) -> Result<(String, String, Value)> {
+        let draft = self.document_export_with_guide(path, folder, images, None)?;
+        ensure!(
+            draft.1.len() <= 1024 * 1024
+                && serde_json::to_vec_pretty(&draft.2)?.len() <= 4 * 1024 * 1024,
+            "下書きまたは対応表のサイズが範囲外です"
+        );
+        Ok(draft)
+    }
+
+    /// Use measurements made by the native layout engine. Insert these
+    /// before rebasing the map, so even macro-use offsets are verified.
+    pub fn document_export_with_guide(
+        &self,
+        path: &str,
+        folder: String,
+        images: bool,
+        guide: Option<&str>,
+    ) -> Result<(String, String, Value)> {
+        self.document_export_config(
+            path,
+            folder,
+            TexExport {
+                images,
+                guide,
+                ..TexExport::default()
+            },
+        )
+    }
+
+    pub fn document_export_config(
+        &self,
+        path: &str,
+        folder: String,
+        options: TexExport<'_>,
+    ) -> Result<(String, String, Value)> {
+        let TexExport {
+            images,
+            guide,
+            day,
+            allow_missing,
+        } = options;
+        ensure!(
+            !folder.is_empty() && folder != "." && folder != ".." && !folder.contains(['/', '\\']),
+            "Expected a directory name"
+        );
+        let mut book = if allow_missing {
+            book::Book::read_with_options(self, path, true)?
+        } else {
+            book::Book::read(self, path)?
+        };
+        if images {
+            book.load_media(self, path)?;
+        }
+        let mut manifest = book.manifest(path);
+        let snapshot = format!("{folder}/source.tex.snapshot");
+        let attempt = |flatten| {
+            let doc = book.document(flatten)?;
+            let changed = manifest["missing_bibliographies"].is_array()
+                || manifest["missing_inputs"].is_array()
+                || manifest["inputs"].as_object().unwrap().len() > 1
+                || doc.text != book.tex;
+            let origin = if changed { &snapshot } else { path };
+            let response = self.draft(&doc.text, origin, None, &folder)?;
+            Ok::<_, anyhow::Error>((doc, changed, response))
+        };
+        let (mut doc, mut changed, mut response) = attempt(false)?;
+        // Older readers cannot translate xcolor wrappers. Retry only if the
+        // first pass actually left an equation unconverted.
+        let failures = |r: &Value| {
+            r["map"]["math"]["formulas"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|f| f["reason"].is_string())
+                .count()
+        };
+        if doc.highlight_used && failures(&response) > 0 {
+            let plain = attempt(true)?;
+            if failures(&plain.2) < failures(&response) {
+                (doc, changed, response) = plain;
+                manifest["flatten_highlights"] = json!(true);
+            }
+        }
+        if let Some(coordinates) = guide {
+            doc.guide(coordinates)?;
+        }
+        doc.day = day;
+        doc.finish(&mut response, !book.bib.is_empty())?;
+        if changed {
+            manifest["notes"] = json!(doc.notes);
+            manifest["pending"] = json!(doc.pending);
+            manifest["tokens"] = json!(doc.markers);
+            response["map"]["project"] = manifest;
+        }
         let map = response["map"].take();
         let source = response["source"].as_str().context("Empty draft")?;
         ensure!(
-            source.len() <= 1024 * 1024
-                && serde_json::to_vec_pretty(&map)?.len() <= 4 * 1024 * 1024,
-            "下書きまたは対応表のサイズが範囲外です"
+            source.len() <= 4 * 1024 * 1024 && serde_json::to_vec(&map)?.len() <= 23 * 1024 * 1024,
+            "書き出し用の下書きまたは対応表のサイズが範囲外です"
         );
         Ok((folder, source.to_owned(), map))
     }
@@ -89,7 +232,9 @@ impl Project {
         );
         let text = self.tex(path)?;
         ensure!(stamp(&text) == revision, "TeX changed, list sections again");
-        self.draft(&text, path, Some(section), folder)
+        let mut reply = self.draft(&text, path, Some(section), folder)?;
+        normalize::Document::default().finish(&mut reply, false)?;
+        Ok(reply)
     }
 
     fn draft(&self, text: &str, path: &str, section: Option<usize>, folder: &str) -> Result<Value> {
@@ -112,24 +257,72 @@ impl Project {
 
     /// The proposal is a snapshot. Editing either side invalidates its
     /// offsets. Never replace the reviewed bytes with a fresh conversion.
-    pub fn verify_migration(&self, folder: &str, source: &str, map: &Value) -> Result<()> {
+    pub fn verify_migration(
+        &self,
+        folder: &str,
+        source: &str,
+        map: &Value,
+    ) -> Result<fuzukue_v3::Files> {
+        Ok(self.verify_export(folder, source, map, false)?.0)
+    }
+
+    pub fn verify_export(
+        &self,
+        folder: &str,
+        source: &str,
+        map: &Value,
+        images: bool,
+    ) -> Result<(
+        fuzukue_v3::Files,
+        std::collections::BTreeMap<String, Vec<u8>>,
+    )> {
+        let mut assets = std::collections::BTreeMap::new();
         let path = map["origin"]["path"]
             .as_str()
             .context("Missing source path")?;
-        let tex = self.tex(path)?;
+        let mut files = fuzukue_v3::Files::new();
+        let tex = if let Some(info) = map.get("project") {
+            let entry = info["entry"].as_str().context("Missing TeX entry")?;
+            let mut book =
+                book::Book::read_with_options(self, entry, info["missing_inputs"].is_array())?;
+            if images {
+                book.load_media(self, entry)?;
+            }
+            let mut manifest = book.manifest(entry);
+            let flatten = info["flatten_highlights"] == true;
+            let doc = book.document(flatten)?;
+            if flatten {
+                manifest["flatten_highlights"] = json!(true);
+            }
+            manifest["notes"] = json!(doc.notes);
+            manifest["pending"] = json!(doc.pending);
+            manifest["tokens"] = json!(doc.markers);
+            ensure!(
+                *info == manifest && path == format!("{folder}/source.tex.snapshot"),
+                "原稿または文献が更新されました。変換をやり直してください"
+            );
+            files.insert("source.tex.snapshot".into(), doc.text.clone());
+            if !book.bib.is_empty() {
+                files.insert("refs.bib".into(), book.bib);
+            }
+            assets = book.media.files;
+            doc.text
+        } else {
+            self.tex(path)?
+        };
         ensure!(
             map["origin"]["revision"] == stamp(&tex),
             "TeX が更新されました。下書きを作り直してください"
         );
         check_draft(folder, source, map)?;
-        let mut host = Host::launch("FUZUKUE_YUMARK_CANVAS", &["--check-map"])?;
+        let mut host = Host::launch("FUZUKUE_YUMARK_CANVAS", &["--check-map"])?.for_batch();
         let verified = host.request(json!({"tex":tex, "yu":source, "map":map}))?;
         ensure!(
             verified["review"] == "pending"
                 && verified["items"] == map["items"].as_array().context("Missing items")?.len(),
             "対応表の照合に失敗しました。下書きを作り直してください"
         );
-        Ok(())
+        Ok((files, assets))
     }
 }
 
@@ -161,10 +354,684 @@ fn convert(
         "--tex-draft"
     };
     let mut host = Host::launch("FUZUKUE_YUMARK_CANVAS", &[mode])?;
+    if mode == "--tex-document" && text.len() > 256 * 1024 {
+        host = host.for_batch();
+    }
     let response =
         host.request(json!({"source":text,"section":section,"path":path,"draft_path":draft_path}))?;
     if let Some(message) = response["error"].as_str() {
         anyhow::bail!("Cannot import TeX: {message}");
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appendix_flags_do_not_treat_math_iff_as_a_branch() -> Result<()> {
+        let doc = normalize::Document::parse(
+            r"\newif\ifextra\newif\ifmore
+\extratrue
+\ifextra $a \iff b$\ifmore hidden\else visible\fi\else wrong\fi",
+            false,
+        )?;
+        assert!(doc.text.contains(r"\Longleftrightarrow") && doc.text.contains("visible"));
+        assert!(!doc.text.contains("wrong") && !doc.text.contains("hidden"));
+        assert_eq!(
+            syntax::table_rows(r"a&{\shortstack{b\\c}}\\[1ex]d&$x$"),
+            [r"a　│　{\shortstack{b\\c}}", "d　│　$x$"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn shared_bibliography_and_moved_chapters_stay_in_project() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            root: temp.path().canonicalize()?,
+            label: "test".into(),
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let name = "papers/topic/parts/a.tex";
+        let root = &project.root;
+        std::fs::create_dir_all(root.join("papers/topic/parts"))?;
+        std::fs::write(root.join("index.bib"), "@book{main,title={First}}")?;
+        std::fs::write(root.join("papers/topic/chapter.tex"), "$x$")?;
+        std::fs::write(root.join("papers/topic/intro.tex"), "intro")?;
+        let path = root.join(name);
+        std::fs::write(
+            &path,
+            r"\input{old/topic/chapter}\input{../intro}\bibliography{index}",
+        )?;
+        let shared = book::Book::read(&project, name)?;
+        let map = shared.manifest(name);
+        assert!(map["inputs"]["index.bib"].is_string());
+        assert!(map["inputs"]["papers/topic/chapter.tex"].is_string());
+        assert!(map["inputs"]["papers/topic/intro.tex"].is_string());
+        std::fs::write(
+            root.join("papers/topic/parts/index.bib"),
+            "@book{local,title={Local}}",
+        )?;
+        let local = book::Book::read(&project, name)?;
+        assert!(local.bib.contains("Local") && !local.bib.contains("First"));
+        assert_ne!(local.manifest(name), map);
+        for invalid in [
+            "../../../../outside",
+            "../.state/inner",
+            "../../reference/hidden",
+            "bad/../../file",
+        ] {
+            std::fs::write(&path, format!(r"\input{{{invalid}}}"))?;
+            assert!(book::Book::read(&project, name).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_template_bib_requires_no_live_citations() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "paper".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let path = project.root.join("a.tex");
+        let tex="\\documentclass{article}\n\\begin{document}\n% \\cite{example}\n\\bibliography{sample}\n\\end{document}";
+        std::fs::write(&path, tex)?;
+        let book = book::Book::read(&project, "a.tex")?;
+        let manifest = book.manifest("a.tex");
+        assert_eq!(manifest["missing_bibliographies"], json!(["sample.bib"]));
+        assert!(book
+            .document(false)?
+            .notes
+            .iter()
+            .any(|s| s.contains("sample.bib")));
+        std::fs::write(&path, tex.replace("% ", ""))?;
+        assert!(book::Book::read(&project, "a.tex").is_err());
+        std::fs::write(project.root.join("sample.bib"), "@book{Example,title={A}}")?;
+        let book = book::Book::read(&project, "a.tex")?;
+        assert_ne!(book.manifest("a.tex"), manifest);
+        assert!(book.document(false)?.text.contains(r"\cite{Example}"));
+        std::fs::write(
+            project.root.join("sample.bib"),
+            "@book{Example,title={A}}\n@book{EXAMPLE,title={B}}",
+        )?;
+        assert!(book::Book::read(&project, "a.tex")?
+            .document(false)?
+            .text
+            .contains(r"\cite{example}"));
+        std::fs::write(&path, tex.replace("{sample}", "{../outside}"))?;
+        assert!(book::Book::read(&project, "a.tex").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn attached_images_are_separate_from_the_normal_chat_draft() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let p = Project {
+            label: "slides".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let tex = r"\documentclass{beamer}\graphicspath{{images/}}\begin{document}
+\begin{frame}{Sample}\includegraphics[width=.9\textwidth]{plot.png}\end{frame}\end{document}";
+        std::fs::write(p.root.join("a.tex"), tex)?;
+        std::fs::create_dir(p.root.join("images"))?;
+        let img = p.root.join("images/plot.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\nA")?;
+        let mut book = book::Book::read(&p, "a.tex")?;
+        assert_eq!(book.document(false)?.pending.len(), 1);
+        book.load_media(&p, "a.tex")?;
+        assert!(book.document(false)?.pending.is_empty());
+        assert!(book.media.files.contains_key("figure-1.png"));
+        let before = book.manifest("a.tex");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\nB")?;
+        let mut updated = book::Book::read(&p, "a.tex")?;
+        updated.load_media(&p, "a.tex")?;
+        assert_ne!(before, updated.manifest("a.tex"));
+        Ok(())
+    }
+
+    #[test]
+    fn displayed_equations_keep_comments_outside_and_examples_literal() -> Result<()> {
+        let doc = normalize::Document::parse(
+            r"\documentclass{article}
+\begin{document}
+\iffalse skip $5$\else shown\fi
+\begin{math}a*b\end{math}
+{\begin{equation}\bm{\Delta}=\genfrac{(}{)}{0pt}{}{n}{k}\end{equation}}%
+Text \verb|$\unknown$|
+\begin{displaymath}\dddot{x}\end{displaymath}
+\end{document}",
+            false,
+        )?;
+        assert!(doc.pending.is_empty());
+        assert!(!doc.text.contains("skip $5$") && doc.text.contains("shown"));
+        assert!(doc.text.contains("$a*b$") && doc.text.contains(r"\binom{n}{k}"));
+        assert!(doc.text.contains("\\end{equation}\nText"));
+        assert!(doc.markers.iter().any(|s| s.contains("bold(Delta)")));
+        assert!(!doc.text.contains("unknown"));
+        Ok(())
+    }
+
+    #[test]
+    fn comments_overlays_and_arbitrary_theorem_names() -> Result<()> {
+        let doc = normalize::Document::parse(
+            r"\documentclass{beamer}
+\title[short] % note
+{A title}
+\begin{document}\begin{frame}\titlepage\end{frame}
+\begin{frame}\frametitle<presentation>{Results}Text\end{frame}
+\end{document}",
+            false,
+        )?;
+        assert!(doc.text.contains("A title") && doc.text.contains(r"\frametitle{Results}"));
+        assert!(!doc.text.contains(r"\titlepage"));
+        let doc = normalize::Document::parse(
+            r"\newtheorem*{auxcase}{Auxiliary case}
+\begin{document}\begin{auxcase}Text\end{auxcase}\end{document}",
+            false,
+        )?;
+        assert!(doc.text.contains("Auxiliary case") && !doc.text.contains(r"\begin{auxcase}"));
+        Ok(())
+    }
+
+    #[test]
+    fn beamer_reveal_steps_are_shared_and_reset_per_frame() -> Result<()> {
+        let doc = normalize::Document::parse(
+            r"\documentclass{beamer}
+\usepackage{talkstyle}
+\begin{document}
+\section{A}\talktag{First group}
+\begin{frame}{One}
+\begin{itemize}
+\item<1-> A
+\item<2-> B
+\end{itemize}
+\onslide<2->{C}
+\uncover<3->{D}
+\visible<3->{E}
+\end{frame}
+\frame{F\onslide<2->{G}}
+\begin{frame}{Three}
+\begin{itemize}\item<+-> H\item<+-> I\end{itemize}
+\end{frame}
+\end{document}",
+            false,
+        )?;
+        assert!(!doc.text.contains("First group"));
+        assert_eq!(doc.markers.iter().filter(|m| *m == r"\pause()").count(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn dark_beamer_diagrams_render_with_declared_latin1() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "deck".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let tex = r"\documentclass[11pt,aspectratio=169]{beamer}
+\usepackage[latin1]{inputenc}
+\definecolor{night}{HTML}{10253A}
+\setbeamercolor{normal text}{fg=white,bg=night}
+\begin{document}
+\begin{frame}
+\frametitle<presentation>{Café}
+\begin{tikzpicture}
+\draw[->] (0,0) -- (4,0);
+\node at (2,1) {$x_i$};
+\end{tikzpicture}
+\end{frame}
+\end{document}";
+        std::fs::write(
+            project.root.join("deck.tex"),
+            tex.chars().map(|c| c as u8).collect::<Vec<_>>(),
+        )?;
+        let (folder, source, map) = project.document_draft("deck.tex")?;
+        for expected in ["Café", "ink(16,37,58)", r"\tex_background(1)", r"\drawing("] {
+            assert!(source.contains(expected), "{expected}: {source}");
+        }
+        let files = project.verify_migration(&folder, &source, &map)?;
+        let pdf =
+            fuzukue_v3::layout::Composer::default().export("main.yu", &source, &files, "pdf")?;
+        assert!(pdf.starts_with(b"%PDF-"));
+        Ok(())
+    }
+
+    fn verify_layout_fixture(input: &str, expected: &[&str]) -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "layout".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        std::fs::write(project.root.join("fixture.tex"), input)?;
+        let (path, source, map) = project.document_draft("fixture.tex")?;
+        let files = project.verify_migration(&path, &source, &map)?;
+        for part in expected {
+            assert!(source.contains(part), "missing {part} in {source}");
+        }
+        assert!(!source.contains(r"\tex_literal("));
+        let mut composer = fuzukue_v3::layout::Composer::default();
+        assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn minipages_keep_independent_lines_and_inline_annotations() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{stackengine,ulem,xcolor}
+\definecolor{memo}{RGB}{20,90,200}
+\newcommand{\noteabove}[2]{\stackon[1pt]{#1}{\makebox[0pt]{\color{memo}\scriptsize #2}}}
+\begin{document}
+\begin{minipage}[t]{.46\linewidth}
+\uline{左側の見出し}
+
+\noteabove{average}{平均}
+\hrule
+\uwave{波線}
+\end{minipage}\hfill\vrule\hfill
+\begin{minipage}[t]{.47\linewidth}
+\uuline{$a*b$}
+
+$\noteabove{$x+y$}{$x,y$ の和}\le 1$
+\end{minipage}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.markers.iter().any(|m| m.contains("t 4600 4700 1 0")));
+        verify_layout_fixture(
+            input,
+            &[
+                r"\tex_pair(",
+                r"\tex_other()",
+                r#"\tex_line("double")"#,
+                r#"\tex_line("wave")"#,
+                r#"texstackaa("#,
+                "平均",
+                "の和",
+            ],
+        )
+    }
+
+    #[test]
+    fn proof_gaps_start_a_new_block() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{amsthm}
+\begin{document}
+\begin{proof}
+First.
+
+\smallskip
+\noindent\textbf{Step 1.} Next.
+\end{proof}
+\end{document}",
+            &[r"\tex_space(", "Next."],
+        )
+    }
+
+    #[test]
+    fn japanese_mathematics_uses_unpaired_fences_and_real_scripts() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{mathtools}
+\newcommand{\backwards}{d_{\overleftarrow{\mathrm F}}}
+\begin{document}
+$F=\{$ 左右に分けた括弧 $\}$ と $[0,r)$。
+
+$\|\|g\|_2\|_q$ と $\backwards$。
+\[
+ 0<x\le 1ならば，\quad A=\begin{psmallmatrix}0&-1\\1&0\end{psmallmatrix}
+ \text{ by \emph{definition}}
+\]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "brace.l",
+                "brace.r",
+                "bar.v.double",
+                "script(",
+                "ならば",
+                "definition",
+            ],
+        )
+    }
+
+    #[test]
+    fn rules_are_coloured_vectors_with_physical_dimensions() -> Result<()> {
+        let input = r"\documentclass{article}
+\begin{document}
+First
+\textcolor{blue}{\rule{.5\linewidth}{.7pt}}
+Second
+\rule{20mm}{1bp}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.markers.iter().any(|m| m.contains("drawing(21000,70,")));
+        verify_layout_fixture(input, &["ink(0,0,255)", "drawing(5669,100,"])
+    }
+
+    #[test]
+    fn beamer_title_rule_and_section_bar_use_the_template() -> Result<()> {
+        let input = r"\documentclass[aspectratio=169]{beamer}
+\definecolor{track}{HTML}{D6DEE5}
+\definecolor{active}{HTML}{007B78}
+\setbeamercolor{normal text}{fg=black,bg=white}
+\setbeamertemplate{frametitle}{\insertframetitle\textcolor{track}{\rule{\linewidth}{0.7pt}}}
+\setbeamertemplate{headline}{\fill[track] (0,0) rectangle (\paperwidth,2pt);\fill[active] (0,0) rectangle ({\insertframenumber/\mainframetotal*\paperwidth},2pt);}
+\begin{document}
+\section[Intro]{Introduction}
+\begin{frame}{First}
+One
+\end{frame}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "ink(214,222,229)",
+                "ink(0,123,120)",
+                r#"\tex_background(1,"Intro",45200,"1/1",true)"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn standalone_heading_rules_follow_geometry_and_bookmarks() -> Result<()> {
+        let input = r"\documentclass[11pt,a4paper]{jsarticle}
+\usepackage[margin=17.5mm]{geometry}
+\definecolor{ink}{HTML}{172E52}
+\newcommand{\breakline}{\color{ink}\hrule height .7pt}
+\newcommand{\parthead}[2]{\clearpage\refstepcounter{section}\label{#1}#2\breakline}
+\begin{document}
+\begin{center}{\LARGE Title\par}\end{center}
+\refstepcounter{section}\label{a}\pdfbookmark[1]{1 First}{nav}
+{\Large\bfseries 1\quad First\par}\breakline
+Text.
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.text.contains(r"\section{First}\label{a}"));
+        assert!(doc.markers.iter().any(|m| m == r"\tex_line()"));
+        verify_layout_fixture(input, &[r"\tex_center{", "rect(pt(0,0),pt(271594,382))"])
+    }
+
+    #[test]
+    fn notes_keep_the_rule_small_headings_and_bottom_notes() -> Result<()> {
+        let input = r"\documentclass[11pt,a4paper]{jsarticle}
+\usepackage[margin=20mm]{geometry}
+\definecolor{ink}{HTML}{172E52}
+\definecolor{blueink}{HTML}{225C8F}
+\newcommand{\breakline}{\par{\color{blueink}\hrule height .7pt}}
+\newcommand{\parthead}[2]{\clearpage\refstepcounter{section}\label{#1}#2\breakline}
+\newcommand{\sub}[1]{\par\addvspace{1.55ex}#1\par}
+\begin{document}
+\parthead{a}{Test}
+\sub{Measure}
+Body\footnote{A \textit{citation} about $\ell^1$.}
+\begin{equation}\label{a1}a=b\end{equation}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        for marker in [
+            r"\tex_break{",
+            "\\tex_sub{\n\n",
+            r#"\note("A citation about ℓ¹.")"#,
+        ] {
+            assert!(doc.markers.iter().any(|m| m == marker), "{:?}", doc.markers);
+        }
+        verify_layout_fixture(
+            input,
+            &[
+                "ink(34,92,143)",
+                // platex + dvipdfmx: geometry receives the class's explicit
+                // a4paper option. 11pt usemag scales paper, margin and rule.
+                // 527.669bp between the margins, in a local 2bp em.
+                "drawing(263834,382,",
+                "leading=17.454545",
+                "left=62.078740",
+                r#"\tag("1")"#,
+            ],
+        )
+    }
+    #[test]
+    fn jsclasses_retain_rich_headings_and_one_linked_bibliography() -> Result<()> {
+        let input = r"\documentclass[11pt,nomag*]{jsarticle}
+\usepackage[margin=20mm]{geometry}
+\title{測度空間\\[2pt]{\large 定義と例}}
+\author{}\date{研究会}
+\begin{document}
+\maketitle
+\section{空間 $K(X)$}\label{sec:k}
+第\ref{sec:k}節，\cite{second} と式\eqref{eq:x}．
+\begin{equation}\label{eq:x}x=1\end{equation}
+\phantomsection\label{sec:bib}\pdfbookmark[1]{参考文献}{nav}
+\begin{thebibliography}{9}
+\bibitem{first} First.
+\bibitem{second} Second.
+\end{thebibliography}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert_eq!(doc.text.matches("参考文献").count(), 1);
+        assert!(doc.markers.iter().any(|m| m.contains("tex_join_heading")));
+        verify_layout_fixture(
+            input,
+            &[
+                "left=56.692913",
+                "leading=17.454545",
+                r"\tex_subtitle{",
+                r"\tex_join_heading{",
+                r"\tex_number:texref",
+                r"\tex_paren:texref",
+                r#"\tex_cite("texbib2")"#,
+                r#"\tex_work("texbib1","1")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn tagged_display_and_forward_math_reference() -> Result<()> {
+        let input = r"\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+See $\eqref{eq:later}$.
+\begin{equation}x=1\end{equation}
+\begin{equation*}\tag{UI}\label{eq:later}y=2\end{equation*}
+\begin{equation}z=3\end{equation}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.markers.iter().any(|s| s == "eq:later"));
+        verify_layout_fixture(
+            input,
+            &[r#"\tag("1")"#, r#"\tag("UI")"#, r#"\tag("2")"#, "(UI)"],
+        )
+    }
+    #[test]
+    fn talkstyle_columns_stay_in_separate_placed_panels() -> Result<()> {
+        let input = r"\documentclass[aspectratio=169]{beamer}
+\usepackage{talkstyle}
+\renewcommand{\talktabs}{\tab{1}{Overview}\tab{2}{Results}}
+\renewcommand{\talkfooter}{Talk}
+\begin{document}
+\talktag{1 Overview}
+\begin{frame}
+\frametitle{Heading}
+\framesubtitle{Subtitle}
+\begin{columns}[T]
+\begin{column}{0.50\textwidth}
+\begin{tbox}{Left}Here is $x^2$.\end{tbox}
+\end{column}
+\begin{column}{0.46\textwidth}
+\begin{tbox}{Right}Here is $y^2$.\end{tbox}
+\end{column}
+\end{columns}
+\srctag{Source}
+\closing{Takeaway}
+\end{frame}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert_eq!(
+            doc.markers
+                .iter()
+                .filter(|s| s.starts_with(r"\tex_panel("))
+                .count(),
+            2
+        );
+        assert!(doc
+            .markers
+            .iter()
+            .any(|s| s.starts_with(r#"\tex_panel(277,190,"heros "#)));
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\tex_panel(30,208,"heros "#,
+                r#"\tex_stripe("heros "#,
+                "write_screen 498.897638 280.629921 498 280",
+                "slide-fill 14 27 42",
+                "Results",
+                "Subtitle",
+                "Takeaway",
+            ],
+        )
+    }
+
+    #[test]
+    fn page_headings_and_page_references_survive_renumbering() -> Result<()> {
+        let input = r"\documentclass[11pt,a4paper]{jsarticle}
+\usepackage[margin=20mm]{geometry}
+\setlength{\parindent}{0pt}
+\newcommand{\parthead}[2]{\clearpage\refstepcounter{section}\label{#1}#2}
+\newcommand{\localhead}[3]{\refstepcounter{subsection}\label{#1}#2 #3}
+\newcommand{\whereis}[1]{\hyperref[#1]{p.\pageref*{#1}}}
+\begin{document}
+\parthead{a}{First}
+See \whereis{b} and \ref{b}.
+\localhead{s}{Small}{}
+Text.
+\newpage
+\section{Second}\label{b}
+See \pageref{a}.
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert_eq!(
+            doc.markers.iter().filter(|m| *m == r"\tex_break{").count(),
+            2
+        );
+        assert_eq!(doc.markers.iter().filter(|m| *m == r"\pageref").count(), 2);
+        assert!(doc.text.contains(r"\section{First}") && doc.text.contains(r"\subsection{Small}"));
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "test".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        std::fs::write(project.root.join("note.tex"), input)?;
+        let (folder, source, map) = project.document_draft("note.tex")?;
+        let files = project.verify_migration(&folder, &source, &map)?;
+        assert_eq!(source.matches(r"\tex_page:texref").count(), 2);
+        assert_eq!(source.matches(r"\tex_number:texref").count(), 1);
+        let mut composer = fuzukue_v3::layout::Composer::default();
+        assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn whole_article_to_pdf_and_changed_bibliography() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "test".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let entry = r"\documentclass{article}
+\usepackage{amsmath,amssymb}
+\title{Theory of $\mathcal F$}
+\author{Tester}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\newcommand{\Family}{\mathcal{F}}
+\begin{document}
+\maketitle
+{\large Large text} and $\Family\subseteq \mathbb{R}^*$.
+\begin{alignat}2
+A&=\begin{pmatrix}1&2\\3&4\end{pmatrix} & a&=b\label{eq:A}
+\end{alignat}
+\[\begin{cases} a, & x<0 \\ b, & x\geq 0\end{cases}\]
+\[\operatorname*{arg\,min}_{x\in \mathbb R} f(x)\]
+\[\argmax_x f(x)\implies \nexists y\in A\subsetneq B\]
+\[\begin{smallmatrix}1&2\\3&4\end{smallmatrix}\quad\dotsb\]
+\[\sum_{\substack{i\in I\\j\in J}} x_{ij}+\dfrac{a}{b}+\tbinom{n}{k}\]
+\[\sqrt[n]{x_i} \not= \frac{1}{2}_3\]
+\begin{subequations}
+\begin{eqnarray}
+a &=& b\\
+c &=& d
+\end{eqnarray}
+\end{subequations}
+\cite{test}.
+\bibliography{refs}
+\end{document}";
+        let bib = project.root.join("refs.bib");
+        std::fs::write(
+            &bib,
+            "@article{test,author={A Test},title={Worked example},year={2008}}",
+        )?;
+        std::fs::write(project.root.join("a.tex"), entry)?;
+        let (folder, source, map) = project.document_draft("a.tex")?;
+        let files = project.verify_migration(&folder, &source, &map)?;
+        for needle in [
+            r"\title: Theory",
+            r"\tex_size(12)[Large text]",
+            "cal(F)",
+            "subset.eq bb(R)^*",
+            "mat(1, 2; 3, 4)",
+            "cases(",
+            r#"limits("arg min")"#,
+            r#"limits("arg max")"#,
+            "subset.neq",
+            "matrix(1, 2; 3, 4)",
+            "stack(",
+            "root(n, x_i)",
+            "frac(1,2)_3",
+            "dfrac(",
+            "tbinom(",
+        ] {
+            assert!(source.contains(needle), "{needle}\n{source}");
+        }
+        assert!(!source.contains(r"\tex_literal(") && !source.contains('\u{e000}'));
+        assert!(files["refs.bib"].contains("Worked example"));
+        let pdf =
+            fuzukue_v3::layout::Composer::default().export("main.yu", &source, &files, "pdf")?;
+        assert!(pdf.starts_with(b"%PDF-"));
+        std::fs::write(bib, "changed")?;
+        assert!(project.verify_migration(&folder, &source, &map).is_err());
+        Ok(())
+    }
 }

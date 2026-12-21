@@ -136,6 +136,41 @@ impl Library {
     }
 }
 
+fn conversion_counts(source: &str, map: &Value) -> String {
+    tr!(
+        "v3-tex-counts",
+        literal = source.matches(r"\tex_literal(").count(),
+        pending = map["project"]["pending"].as_array().map_or(0, Vec::len)
+    )
+    .to_string()
+}
+
+// Display the generated notation at a placeholder in the normalized snapshot.
+// The saved snapshot stays byte-identical for --check-map.
+fn expanded_preview(value: &str, map: &Value) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some((prefix, after)) = rest.split_once('\u{e000}') {
+        let Some((id, tail)) = after.split_once('\u{e001}') else {
+            break;
+        };
+        let Some(token) = id
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| map["project"]["tokens"][index].as_str())
+        else {
+            break;
+        };
+        out.push_str(prefix);
+        out.push('⟦');
+        out.push_str(token);
+        out.push('⟧');
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 // Keep the serialized record for inspection, but lead with the text a person
 // can actually compare, in section order and with the original identifiers.
 fn migration_review(source: &str, map: &Value) -> String {
@@ -147,10 +182,43 @@ fn migration_review(source: &str, map: &Value) -> String {
         .count();
     let mut preview = format!(
         "{}  →  {}\n{}\n",
-        map["origin"]["path"].as_str().unwrap_or("TeX"),
+        map["project"]["entry"]
+            .as_str()
+            .or_else(|| map["origin"]["path"].as_str())
+            .unwrap_or("TeX"),
         map["draft"]["path"].as_str().unwrap_or("main.yu"),
         tr!("v3-tex-pending", count = items.len(), flagged = flagged),
     );
+    let _ = writeln!(preview, "{}", conversion_counts(source, map));
+    if let Some(files) = map["project"]["inputs"].as_object() {
+        let _ = writeln!(
+            preview,
+            "{}\n{}",
+            tr!("v3-tex-inputs"),
+            files.keys().cloned().collect::<Vec<_>>().join("\n")
+        );
+    }
+    for note in map["project"]["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let _ = writeln!(preview, "  · {note}");
+    }
+    for (n, original) in map["project"]["pending"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        let _ = writeln!(
+            preview,
+            "\n{}\n{original}",
+            tr!("v3-tex-review-block", number = n + 1)
+        );
+    }
     math::append(&mut preview, source, map, items);
     for (index, item) in items.iter().enumerate() {
         let offset = |key: &str| item[key].as_u64().and_then(|n| usize::try_from(n).ok());
@@ -196,7 +264,7 @@ fn migration_review(source: &str, map: &Value) -> String {
         let _ = writeln!(
             preview,
             "   TeX\n{}\n   Yumark\n{}",
-            item["original"].as_str().unwrap_or("").trim_end(),
+            expanded_preview(item["original"].as_str().unwrap_or("").trim_end(), map),
             converted.unwrap_or("—").trim_end()
         );
     }
@@ -237,7 +305,9 @@ impl TaskReview {
                     }))
                     .child(btn(
                         "apply-task",
-                        if self.ticket.is_some() {
+                        if self.ticket.is_some()
+                            || matches!(&self.request, Request::ApplyProjectEdit { .. })
+                        {
                             tr!("v3-apply-action")
                         } else {
                             tr!("v3-save-new")
@@ -628,6 +698,58 @@ impl Desk {
                 })
                 .detach()
             }
+            Suggestion::Edit {
+                project,
+                edit,
+                lines,
+            } => {
+                use std::fmt::Write;
+                let Some((server, workspace)) = self.project_target(&project, cx) else {
+                    self.status = tr!("v3-tab-expired").into();
+                    cx.notify();
+                    return;
+                };
+                let key = if project == self.project() {
+                    None
+                } else {
+                    let Some(key) = roots::key(&self.servers.items[server].1) else {
+                        self.status = tr!("v3-tab-expired").into();
+                        cx.notify();
+                        return;
+                    };
+                    Some(key)
+                };
+                let mut preview = format!("{workspace}/{}\n{}\n", edit.path, edit.revision);
+                for (index, change) in edit.replacements.iter().enumerate() {
+                    let line = lines.get(index).copied().unwrap_or_default();
+                    let _ = writeln!(preview, "\n@@ {} @@", tr!("v3-edit-line", line = line));
+                    for (mark, text) in [("-", &change.before), ("+", &change.after)] {
+                        for line in text.split('\n') {
+                            let _ = writeln!(
+                                preview,
+                                "{mark} {}",
+                                line.replace('\r', "␍").replace('\t', "⇥")
+                            );
+                        }
+                    }
+                }
+                self.task = Some(TaskReview {
+                    title: format!(
+                        "{}  /  {workspace}/{}",
+                        self.servers.name(server),
+                        edit.path
+                    ),
+                    body: input(w, cx, &preview),
+                    request: Request::ApplyProjectEdit {
+                        file: self.file.clone(),
+                        key,
+                        workspace,
+                        edit,
+                    },
+                    ticket: None,
+                });
+                cx.notify()
+            }
             Suggestion::Migration {
                 project,
                 folder,
@@ -755,6 +877,7 @@ impl Desk {
             },
             None => match &task.request {
                 Request::SaveWorkspace { key, .. }
+                | Request::ApplyProjectEdit { key: Some(key), .. }
                 | Request::SaveMigration { key: Some(key), .. } => {
                     let Some((_, endpoint)) = self
                         .servers

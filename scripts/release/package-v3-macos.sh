@@ -19,6 +19,20 @@ for file in "${roman[@]}"; do
     if [[ ! -f $file || ! -s $file ]]; then complete=false; break; fi
 done
 if [[ $complete == true ]]; then cp "${roman[@]}" "$data/fonts/"; fi
+if [[ -f fonts/FuzukueSymbols-Regular.otf ]]; then
+    [[ $complete == true ]]
+    while IFS= read -r name; do
+        cp "fonts/$name" "$data/fonts/"
+    done < scripts/release/tex-fonts.txt
+fi
+if [[ -n ${FUZUKUE_RELEASE_APPS:-} ]]; then
+    for key in manuscript writing research book reading; do
+        mkdir -p "$data/skills/v3-$key"
+        cp "$FUZUKUE_RELEASE_APPS/skills/v3-$key/SKILL.md" "$data/skills/v3-$key/"
+    done
+    mkdir -p "$data/licenses/fuzukue-apps"
+    cp "$FUZUKUE_RELEASE_APPS"/{LICENSE-MIT,LICENSE-APACHE,NOTICE} "$data/licenses/fuzukue-apps/"
+fi
 cp yulang/LICENSE-{MIT,APACHE} "$data/licenses/yulang/"
 cp LICENSE-{MIT,APACHE} NOTICE THIRD_PARTY_NOTICES "$data/licenses/fuzukue/"
 for example in yumark_structure yumark_slides; do

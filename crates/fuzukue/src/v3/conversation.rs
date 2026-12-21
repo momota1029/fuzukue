@@ -133,6 +133,20 @@ pub fn conversation<T: 'static>(
                     })),
                 ),
             );
+        for (index, update) in turn.progress.iter().enumerate() {
+            let latest = index + 1 == turn.progress.len();
+            if let Some(text) = progress_text(update, latest && turn.phase.active()) {
+                entry = entry.child(
+                    div()
+                        .id(format!("v3-update-{}-{index}", turn.id))
+                        .w_full()
+                        .min_w_0()
+                        .text_color(rgb(MUTED))
+                        .whitespace_normal()
+                        .child(text),
+                );
+            }
+        }
         if reply.is_empty() && (turn.phase.active() || turn.phase == Phase::Failed) {
             entry = entry.child(header(turn, SharedString::default()));
         }
@@ -172,7 +186,9 @@ pub fn conversation<T: 'static>(
                         .whitespace_normal()
                         .text_color(rgb(MUTED))
                         .text_size(px(13.))
-                        .child(if turn.document_edit {
+                        .child(if turn.skill_edit.is_some() {
+                            tr!("v3-skill-review")
+                        } else if turn.document_edit {
                             tr!("v3-review-apply")
                         } else {
                             tr!("v3-review-local")
@@ -205,6 +221,9 @@ pub fn conversation<T: 'static>(
                         ..
                     } => format!("{title} · {project}/{path}"),
                     fuzukue_v3::Suggestion::Call { name, .. } => name.clone(),
+                    fuzukue_v3::Suggestion::Edit { project, edit, .. } => {
+                        format!("{project}/{}", edit.path)
+                    }
                     fuzukue_v3::Suggestion::Migration {
                         project, folder, ..
                     } => format!("{project}/{folder}/  ·  main.yu + main.yu.map.json"),
@@ -302,8 +321,47 @@ fn empty(key: &str, demo: bool, app: &str) -> Div {
         })
 }
 
+fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<String> {
+    use fuzukue_v3::ChatUpdate::*;
+    Some(match update {
+        Message { text } => text.clone(),
+        TexRead => tr!("v3-progress-tex-read").into(),
+        TexConverting if current => tr!("v3-progress-tex-converting").into(),
+        TexReady {
+            files,
+            formulas,
+            literal,
+            pending,
+        } => {
+            let mut report = tr!("v3-progress-tex-ready", files = *files);
+            if *formulas > 0 {
+                report.push(' ');
+                report.push_str(&tr!(
+                    "v3-progress-tex-formulas",
+                    formulas = *formulas,
+                    converted = formulas.saturating_sub(*literal)
+                ));
+            }
+            if *pending > 0 {
+                report.push(' ');
+                report.push_str(&tr!("v3-progress-tex-blocks", pending = *pending));
+            }
+            report
+        }
+        TexFailed if current => tr!("v3-progress-tex-failed").into(),
+        EditReady { changes } => tr!("v3-progress-edit-ready", changes = *changes),
+        _ => return None,
+    })
+}
+
 fn header(turn: &Turn, reply: SharedString) -> Div {
     let status = match turn.phase {
+        Phase::Planning if !turn.progress.is_empty() => match turn.progress.last() {
+            Some(
+                fuzukue_v3::ChatUpdate::TexReady { .. } | fuzukue_v3::ChatUpdate::EditReady { .. },
+            ) => tr!("v3-preparing").into(),
+            _ => tr!("v3-working").into(),
+        },
         Phase::Planning => tr!("v3-review-request").into(),
         Phase::Running if turn.tasks.is_empty() => tr!("v3-preparing").into(),
         Phase::Running => {

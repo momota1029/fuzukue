@@ -40,6 +40,15 @@ $files = [ordered]@{
     'Start.cmd' = "$PSScriptRoot/fuzukue-v3-demo.cmd"
 }
 
+if ($env:FUZUKUE_RELEASE_APPS) {
+    foreach ($key in 'manuscript','writing','research','book','reading') {
+        $files["data/skills/v3-$key/SKILL.md"] = "$env:FUZUKUE_RELEASE_APPS/skills/v3-$key/SKILL.md"
+    }
+    foreach ($name in 'LICENSE-MIT','LICENSE-APACHE','NOTICE') {
+        $files["data/licenses/fuzukue-apps/$name"] = "$env:FUZUKUE_RELEASE_APPS/$name"
+    }
+}
+
 # Keep the optional body slots and their redistribution license together.
 # Earlier Yulang checkouts only supply the three required fonts.
 $roman = [ordered]@{
@@ -57,6 +66,13 @@ foreach ($source in $roman.Values) {
 }
 if ($complete) {
     foreach ($file in $roman.GetEnumerator()) { $files[$file.Key] = $file.Value }
+}
+
+if (Test-Path -LiteralPath "$Fonts/FuzukueSymbols-Regular.otf" -PathType Leaf) {
+    if (!$complete) { throw 'Incomplete Latin Modern font bundle' }
+    foreach ($name in (Get-Content -LiteralPath "$PSScriptRoot/release/tex-fonts.txt")) {
+        $files["data/fonts/$name"] = "$Fonts/$name"
+    }
 }
 
 if ($WslServer -or $WslCanvas) {

@@ -120,6 +120,11 @@ struct Workspace {
 impl Workspace {
     fn new(mut input: Input) -> Self {
         let mut files = BTreeMap::new();
+        for key in fuzukue_v3::skills::ALL {
+            if let Some(source) = input.documents.remove(key.path()) {
+                files.insert(key.path().into(), source);
+            }
+        }
         if let Some(app) = input.documents.remove("app.yu") {
             files.insert("app.yu".into(), app);
         }

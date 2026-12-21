@@ -1,0 +1,108 @@
+//! Resolve forward references to a labelled figure/table caption by
+//! document order. Only index simple floats in article-like classes.
+use super::{command, group, opaque, skip_option};
+use std::collections::BTreeMap;
+#[derive(Default)]
+pub(super) struct Captions {
+    labels: BTreeMap<String, Option<(String, String)>>,
+}
+
+fn roman(mut n: usize) -> String {
+    let mut out = String::new();
+    for (size, symbol) in [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ] {
+        while n >= size {
+            out.push_str(symbol);
+            n -= size;
+        }
+    }
+    out
+}
+
+impl Captions {
+    pub(super) fn read(mut s: &str, roman_tables: bool) -> Self {
+        let mut result = Self::default();
+        let mut active = None;
+        let mut counts = [0, 0];
+        while !s.is_empty() {
+            if let Some(t) = opaque(s) {
+                s = t;
+                continue;
+            }
+            let Some((cmd, t)) = command(s) else {
+                s = &s[s.chars().next().unwrap().len_utf8()..];
+                continue;
+            };
+            s = t;
+            if matches!(cmd, "begin" | "end") {
+                if let Some((env, t)) = group(s) {
+                    if matches!(env, "figure" | "figure*" | "table" | "table*") {
+                        active = (cmd == "begin").then_some(env.starts_with("table"));
+                    }
+                    s = t;
+                }
+                continue;
+            }
+            let Some(table) = active else { continue };
+            if cmd != "caption" {
+                continue;
+            }
+            let Some((caption, after)) = group(skip_option(s)) else {
+                continue;
+            };
+            s = after;
+            let n = &mut counts[usize::from(table)];
+            *n += 1;
+            let find = |s: &str| {
+                s.trim_start()
+                    .strip_prefix(r"\label")
+                    .and_then(group)
+                    .map(|p| p.0.to_owned())
+            };
+            let Some(key) = find(caption).or_else(|| find(after)) else {
+                continue;
+            };
+            let name = if table { "Table" } else { "Fig." };
+            let number = if table && roman_tables {
+                roman(*n)
+            } else {
+                n.to_string()
+            };
+            result
+                .labels
+                .entry(key)
+                .and_modify(|v| *v = None)
+                .or_insert(Some((name.into(), number)));
+        }
+        result
+    }
+    pub(super) fn get(&self, key: &str) -> Option<&(String, String)> {
+        self.labels.get(key)?.as_ref()
+    }
+}
+
+#[test]
+fn floats_skip_verbs_and_ambiguous_keys() {
+    let refs = Captions::read(
+        r"\verb|\begin{table}\caption{bad}|\begin{table*}\caption{\label{a}A}\end{table*}
+    \begin{table}\caption{B}\label{b}\end{table}
+    \begin{figure}\caption{\label{c}C}\caption{\label{c}D}\end{figure}",
+        true,
+    );
+    assert_eq!(refs.get("a").unwrap().1, "I");
+    assert_eq!(refs.get("b").unwrap().1, "II");
+    assert!(refs.get("c").is_none());
+}

@@ -1,0 +1,217 @@
+//! A bounded scanner for TeX control sequences, groups and opaque regions.
+//! It deliberately does not interpret category codes or execute definitions.
+pub(super) fn command(s: &str) -> Option<(&str, &str)> {
+    let tail = s.strip_prefix('\\')?;
+    let n = tail
+        .bytes()
+        .take_while(|b| b.is_ascii_alphabetic() || *b == b'@')
+        .count();
+    Some(tail.split_at(if n == 0 {
+        tail.chars().next()?.len_utf8()
+    } else {
+        n
+    }))
+}
+
+pub(super) fn opaque(s: &str) -> Option<&str> {
+    if s.starts_with('%') {
+        return Some(s.split_once('\n').map_or("", |(_, t)| t));
+    }
+    let (name, t) = command(s)?;
+    if name == "verb" {
+        let t = t.strip_prefix('*').unwrap_or(t);
+        let mark = t.chars().next()?;
+        return Some(t[mark.len_utf8()..].split_once(mark).map_or("", |(_, t)| t));
+    }
+    if name == "begin" {
+        let (kind, t) = group(t)?;
+        if matches!(
+            kind,
+            "verbatim" | "verbatim*" | "lstlisting" | "minted" | "comment" | "tikzpicture"
+        ) {
+            return Some(
+                t.split_once(&format!("\\end{{{kind}}}"))
+                    .map_or("", |(_, t)| t),
+            );
+        }
+    }
+    None
+}
+
+fn balanced(s: &str, open: char, close: char) -> Option<(&str, &str)> {
+    let mut s = s.trim_start();
+    while let Some(comment) = s.strip_prefix('%') {
+        s = comment.split_once('\n')?.1.trim_start();
+    }
+    let s = s.strip_prefix(open)?;
+    let mut depth = 0usize;
+    let mut braces = 0usize;
+    let mut it = s.char_indices();
+    while let Some((i, c)) = it.next() {
+        if c == '\\' {
+            it.next();
+            continue;
+        }
+        if c == '%' {
+            it.find(|(_, c)| *c == '\n');
+            continue;
+        }
+        if open == '[' {
+            if c == '{' {
+                braces += 1;
+            }
+            if c == '}' {
+                braces = braces.saturating_sub(1);
+            }
+            if braces > 0 {
+                continue;
+            }
+        }
+        if c == open {
+            depth += 1;
+        }
+        if c == close {
+            if depth == 0 {
+                return Some((&s[..i], &s[i + 1..]));
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+pub(super) fn group(s: &str) -> Option<(&str, &str)> {
+    balanced(s, '{', '}')
+}
+pub(super) fn option(s: &str) -> Option<(&str, &str)> {
+    balanced(s, '[', ']')
+}
+pub(super) fn arg(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    if s.starts_with('{') {
+        return group(s);
+    }
+    if let Some((_, t)) = command(s) {
+        return Some((&s[..s.len() - t.len()], t));
+    }
+    Some(s.split_at(s.chars().next()?.len_utf8()))
+}
+pub(super) fn math(s: &str) -> Option<(&str, &str, &str, &str)> {
+    let (left, right) = [
+        ("$$", "$$"),
+        ("$", "$"),
+        (r"\[", r"\]"),
+        (r"\(", r"\)"),
+        (r"\begin{math}", r"\end{math}"),
+        (r"\begin{displaymath}", r"\end{displaymath}"),
+        (r"\begin{equation}", r"\end{equation}"),
+        (r"\begin{equation*}", r"\end{equation*}"),
+        (r"\begin{align}", r"\end{align}"),
+        (r"\begin{align*}", r"\end{align*}"),
+        (r"\begin{alignat}", r"\end{alignat}"),
+        (r"\begin{alignat*}", r"\end{alignat*}"),
+        (r"\begin{flalign}", r"\end{flalign}"),
+        (r"\begin{flalign*}", r"\end{flalign*}"),
+        (r"\begin{multline}", r"\end{multline}"),
+        (r"\begin{multline*}", r"\end{multline*}"),
+        (r"\begin{eqnarray}", r"\end{eqnarray}"),
+        (r"\begin{eqnarray*}", r"\end{eqnarray*}"),
+        (r"\begin{gather}", r"\end{gather}"),
+        (r"\begin{gather*}", r"\end{gather*}"),
+    ]
+    .into_iter()
+    .find(|(l, _)| s.starts_with(l))?;
+    let inner = &s[left.len()..];
+    let mut it = inner.char_indices();
+    let mut depth = 0usize;
+    while let Some((i, c)) = it.next() {
+        if depth == 0 && inner[i..].starts_with(right) {
+            return Some((left, &inner[..i], right, &inner[i + right.len()..]));
+        }
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '\\' => {
+                it.next();
+            }
+            '%' => {
+                it.find(|(_, c)| *c == '\n');
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Literal \newif conditionals in split Beamer appendices.
+pub(super) fn branch<'a>(
+    source: &'a str,
+    known: &std::collections::BTreeMap<String, bool>,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    let mut rest = source;
+    let mut alternate = None;
+    let mut depth = 0;
+    while !rest.is_empty() {
+        if let Some(t) = opaque(rest) {
+            rest = t;
+            continue;
+        }
+        if let Some((name, t)) = command(rest) {
+            let prefix = &source[..source.len() - rest.len()];
+            match name {
+                "else" if depth == 0 => alternate = Some((prefix, t)),
+                "fi" if depth == 0 => {
+                    return Some(match alternate {
+                        Some((yes, no)) => (yes, &no[..no.len() - rest.len()], t),
+                        None => (prefix, "", t),
+                    })
+                }
+                "fi" => depth -= 1,
+                _ if name == "ifdefined"
+                    || name
+                        .strip_prefix("if")
+                        .is_some_and(|key| known.contains_key(key)) =>
+                {
+                    depth += 1
+                }
+                _ => (),
+            }
+            rest = t;
+        } else {
+            rest = &rest[rest.chars().next()?.len_utf8()..];
+        }
+    }
+    None
+}
+
+/// Split top-level rows without cutting shortstack, braced labels or inline math.
+pub(super) fn table_rows(mut s: &str) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    while !s.is_empty() {
+        if let Some(tail) = opaque(s)
+            .or_else(|| s.starts_with('{').then(|| group(s)).flatten().map(|v| v.1))
+            .or_else(|| math(s).map(|v| v.3))
+        {
+            row.push_str(&s[..s.len() - tail.len()]);
+            s = tail;
+        } else if let Some((name, t)) = command(s) {
+            if name == "\\" {
+                rows.push(std::mem::take(&mut row));
+                s = option(t).map_or(t, |p| p.1);
+            } else {
+                row.push_str(&s[..s.len() - t.len()]);
+                s = t;
+            }
+        } else {
+            let c = s.chars().next().unwrap();
+            if c == '&' {
+                row.push_str("　│　");
+            } else {
+                row.push(c);
+            }
+            s = &s[c.len_utf8()..];
+        }
+    }
+    rows.push(row);
+    rows
+}

@@ -169,6 +169,7 @@ impl Server {
             }
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
             Request::Ask {
+                skills,
                 development,
                 desktop,
                 open_apps,
@@ -206,6 +207,7 @@ impl Server {
                     references,
                     open_apps,
                     notebook,
+                    skills,
                 )
             }
             Request::Export {
@@ -267,6 +269,7 @@ impl Server {
                             manage_workspaces: self.manage_workspaces,
                             journal: true,
                             thread_settings: true,
+                            app_skills: true,
                             desktop_projects: self
                                 .desktop
                                 .as_ref()
@@ -289,6 +292,26 @@ impl Server {
                         base,
                         destination,
                     } => s.name_draft(&file, &base, &destination),
+                    Request::ApplyProjectEdit {
+                        file,
+                        key,
+                        workspace,
+                        edit,
+                    } => {
+                        if let Some(key) = key {
+                            ensure!(
+                                self.desktop.as_ref() == Some(&key)
+                                    && s.folders.workspaces().contains(&workspace),
+                                "ワークスペースが変更されました"
+                            );
+                        } else {
+                            ensure!(
+                                !workspace.is_empty() && s.thread(&file)?.project == workspace,
+                                "プロジェクトが変更されました"
+                            );
+                        }
+                        s.folders.apply_project_edit(&workspace, &edit)
+                    }
                     Request::SaveMigration {
                         file,
                         key,
@@ -410,8 +433,16 @@ impl Server {
                     } => s.state(&file, &base, state, app_id),
                     Request::Proposal { file, id, app_id } => {
                         s.check_target(&file)?;
-                        Ok(Reply::Proposal {
-                            source: std::fs::read_to_string(s.proposal(&file, &app_id, &id))?,
+                        let source = std::fs::read_to_string(s.proposal(&file, &app_id, &id))?;
+                        let is_skill = s
+                            .doc(&file)?
+                            .room(&file, &app_id)
+                            .and_then(|r| r.turns.iter().find(|t| t.id == id))
+                            .is_some_and(|t| t.skill_edit.is_some());
+                        Ok(if is_skill {
+                            Reply::SkillProposal { source }
+                        } else {
+                            Reply::Proposal { source }
                         })
                     }
                     Request::Image { file, name } => s.image(&file, &name),

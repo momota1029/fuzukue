@@ -351,6 +351,31 @@ impl Folders {
             current: self.target(path)?.1,
         })
     }
+    pub fn apply_project_edit(
+        &self,
+        workspace: &str,
+        edit: &fuzukue_v3::ProjectEdit,
+    ) -> Result<Reply> {
+        let project = self.project(workspace)?;
+        let key = format!("{workspace}/{}", edit.path);
+        let path = self.resolve(&key, false)?;
+        let (text, _) = project.prepare_edit(edit)?;
+        let permissions = path.metadata()?.permissions();
+        ensure!(!permissions.readonly(), "読み取り専用のファイルです");
+        let temp = stage(&path, text.as_bytes())?;
+        temp.as_file().set_permissions(permissions)?;
+        if self.resolve(&key, false)? != path
+            || self.project(workspace)?.root != project.root
+            || stamp(fs::read(&path)?) != edit.revision
+        {
+            return Ok(Reply::Conflict);
+        }
+        temp.persist(&path)?;
+        Ok(Reply::Saved {
+            revision: stamp(&text),
+        })
+    }
+
     pub fn write(&self, path: &str, base: Option<String>, body: String) -> Result<Reply> {
         let data = STANDARD.decode(body)?;
         ensure!(data.len() <= LIMIT, "保存上限は20 MiBです");

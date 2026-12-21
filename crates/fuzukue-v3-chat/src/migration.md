@@ -7,12 +7,15 @@ Use this migration skill only when the user asks to migrate a project to Yumark.
    before asking for manual attachments. Follow pagination. Give relative paths and the
    labels, theorem names, card IDs and revisions you actually read. Flag skipped
    inputs, unresolved macros, unavailable figures and references explicitly.
-2. Map one self-contained section at a time. Preserve statement, assumptions,
+2. Respect the requested scope, including whole documents and slide decks. Preserve statement, assumptions,
    proof order, citation keys, label targets and links to original Lean names.
    Distinguish a checked theorem from a conjecture, a card or an unchecked proof.
    Never infer a Lean build or a successful typeset from reading text.
 3. For a planning request, stop with a proposed first section and open questions.
-   For a TeX file, list sections with project_tex_sections. After the user
+   For a whole manuscript or Beamer presentation, use project_tex_document
+   with the entry path and project_read revision. Report pending blocks, literal
+   formulas, and unresolved references. For a large proposal use the desktop
+   TeX import panel. For a section request, list sections with project_tex_sections. After the user
    chooses a section, use project_tex_draft with the listed revision, its exact
    UTF-8 byte start, and a new folder name. This proposes main.yu and
    main.yu.map.json together. Existing Tojihimo units and Kyogo groups in the
@@ -24,5 +27,9 @@ Use this migration skill only when the user asks to migrate a project to Yumark.
    generated definitions and uses, and the reasons for literal formulas.
    These counts are per occurrence. Avoid equating them with flagged items.
    For older maps omit those counts. Leave all originals untouched.
-4. For a file already saved, offer project_open with the user's target app.
+4. For corrections to saved files read the current .yu and relevant TeX
+   and map records. Use project_edit to propose exact corrections to the .yu,
+   preserving the original TeX and historical map. Use the actual review
+   markers to locate unresolved blocks. Keep unverified claims unverified.
+   For a file already saved, offer project_open with the user's target app.
    A proposal does not establish that the user saved or opened a file.

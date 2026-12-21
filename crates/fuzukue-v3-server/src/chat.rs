@@ -26,6 +26,7 @@ impl Server {
         references: Vec<String>,
         open_apps: std::collections::BTreeMap<String, String>,
         notebook: String,
+        skills: fuzukue_v3::skills::Skills,
     ) -> Result<Reply> {
         ensure!(
             !id.is_empty()
@@ -203,6 +204,15 @@ impl Server {
             store.check_target(&file)?;
             None
         };
+        let kind = references.as_ref().map_or("", |r| r.kind.as_str());
+        let allowed = fuzukue_v3::skills::targets(kind, &message);
+        let mut skill_bases = fuzukue_v3::skills::Skills::new();
+        for (key, text) in skills {
+            ensure!(allowed.contains(&key), "対象外のスキルです");
+            key.validate(&text)?;
+            skill_bases.insert(key, stamp(&text));
+            documents.insert(key.path().into(), text);
+        }
         let base = app.as_ref().map(stamp).unwrap_or_default();
         let room = references
             .as_ref()
@@ -219,6 +229,7 @@ impl Server {
         if let Some(t) = doc.turns.iter().find(|t| t.id == id) {
             ensure!(
                 t.attachments == names
+                    && t.skill_bases == skill_bases
                     && t.notebook == notebook
                     && t.base == base
                     && t.message == message
@@ -254,6 +265,7 @@ impl Server {
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
             cancellable: true,
+            skill_bases,
             notebook,
             attachments: names.clone(),
             demo: Some(self.demo),
@@ -369,6 +381,15 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
                 .insert((file.into(), app.into(), id.into()), text);
             return Ok(());
         }
+        Event::Progress(update) => {
+            if t.progress.last() == Some(&update) {
+                return Ok(());
+            }
+            if t.progress.len() >= 12 {
+                t.progress.remove(0);
+            }
+            t.progress.push(update);
+        }
         Event::Model(model) => t.model = model,
         Event::Effort(effort) => t.effort = effort,
         Event::Plan(tasks) => {
@@ -435,15 +456,22 @@ fn finish(
             t.reply = format!("{e:#}");
         }
         Ok(out) => {
+            let skill = out
+                .edits
+                .keys()
+                .next()
+                .and_then(|p| fuzukue_v3::skills::Skill::by_path(p));
+            if let Some(key) = skill {
+                ensure!(t.skill_bases.contains_key(&key), "スキルの版がありません");
+                key.validate(&out.edits[key.path()])?;
+            }
             ensure!(
                 out.edits.len() <= 1
-                    && out
-                        .edits
-                        .keys()
-                        .all(|k| (!t.base.is_empty() && k == "app.yu")
-                            || (t.notebook.is_empty()
-                                && !t.manuscript.is_empty()
-                                && k == "manuscript.yu")),
+                    && out.edits.keys().all(|k| skill.is_some()
+                        || (!t.base.is_empty() && k == "app.yu")
+                        || (t.notebook.is_empty()
+                            && !t.manuscript.is_empty()
+                            && k == "manuscript.yu")),
                 "変更先が依頼の範囲外です"
             );
             ensure!(out.reply.len() <= 512 * 1024, "返答が長すぎます");
@@ -461,6 +489,7 @@ fn finish(
             );
             t.suggestions = out.suggestions;
             t.reply = out.reply;
+            t.skill_edit = skill;
             t.document_edit = out.edits.contains_key("manuscript.yu");
             t.phase = if let Some(edit) = out.edits.values().next() {
                 store.keep(file, app, id, edit)?;

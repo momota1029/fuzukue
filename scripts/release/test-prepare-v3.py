@@ -148,7 +148,36 @@ class Preview(unittest.TestCase):
             BUILD["package_linux"](windows, linux)
         self.assertFalse(linux.exists())
 
-    def test_linux_recognizes_both_font_manifests_on_update(self):
+    def test_missing_tex_license_rejects_the_archive(self):
+        windows = self.input / ARCHIVES["WINDOWS"]
+        with zipfile.ZipFile(windows, "a") as bundle:
+            for name in (*BUILD["ROMAN"], *BUILD["TEX_FONTS"]):
+                if not name.endswith("IPAex-LICENSE.txt"):
+                    bundle.writestr("Fuzukue-v3/data/" + name, b"stub")
+        with self.assertRaisesRegex(ValueError, "Incomplete TeX"):
+            BUILD["package_linux"](windows, self.home / "missing.tar.gz")
+
+    def test_complete_skill_set_survives_staging_and_upgrade(self):
+        self.install("WSL")
+        first = self.out
+        bundle_path = self.input / ARCHIVES["WINDOWS"]
+        with zipfile.ZipFile(bundle_path, "a") as bundle:
+            bundle.writestr("Fuzukue-v3/data/" + BUILD["APP_SKILLS"][0], b"first")
+        with self.assertRaisesRegex(ValueError, "Incomplete app skills"):
+            BUILD["package_linux"](bundle_path, self.home / "partial.tar.gz")
+        with zipfile.ZipFile(bundle_path, "a") as bundle:
+            for name in BUILD["APP_SKILLS"][1:]:
+                bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
+        self.out = first.parent / "with-skills"
+        BUILD["prepare"](self.input, self.out, TAG)
+        self.install("WSL")
+        dest = (self.home / ".local/bin/fuzukue").resolve().parent.parent
+        for name in BUILD["APP_SKILLS"]:
+            self.assertTrue((dest / name).is_file())
+        self.out = first
+        self.install("WSL")
+
+    def test_linux_recognizes_font_manifests_on_update(self):
         three = self.out
         self.install("WSL")
         command = self.home / ".local/bin/fuzukue"
@@ -168,6 +197,17 @@ class Preview(unittest.TestCase):
         self.assertEqual(len(list((new / "fonts").glob("*.otf"))), 8)
         for name in BUILD["ROMAN"]:
             self.assertEqual((new / name).read_bytes(), name.encode())
+
+        with zipfile.ZipFile(self.input / ARCHIVES["WINDOWS"], "a") as bundle:
+            for name in BUILD["TEX_FONTS"]:
+                bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
+        self.out = self.out.parent / "with-tex"
+        BUILD["prepare"](self.input, self.out, TAG)
+        self.install("WSL")
+        tex = command.resolve().parent.parent
+        self.assertNotEqual(tex, new)
+        for name in BUILD["TEX_FONTS"]:
+            self.assertEqual((tex / name).read_bytes(), name.encode())
 
         # The installer's digest must use the installed manifest even
         # when the next bundle no longer includes the optional fonts.

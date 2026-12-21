@@ -36,7 +36,27 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         turn = len(self.server.observed)
-        if turn == 5:
+        if turn in (7, 8, 10, 11):
+            # The model may use only the revision actually returned through
+            # MCP. A synthetic desktop project checks the registered-root path.
+            path = "root.tex" if turn < 10 else self.server.entry
+            args = {"workspace": "lab", "path": path}
+            tool = "project_read"
+            if turn in (8, 11):
+                import re
+                data = json.loads(body)
+                replies = [v["output"] for v in data["input"] if v.get("type") == "function_call_output"]
+                stamp = re.search(r'[0-9a-f]{64}', str(replies[-1]))
+                assert stamp, replies[-1]
+                args["revision"] = stamp[0]
+                if turn == 8:
+                    tool = "project_tex_document"
+                else:
+                    tool = "project_edit"
+                    args["replacements"] = [{"before": "標本の説明", "after": "標本平均の説明"}]
+            item = {"type": "function_call", "namespace": "mcp__fuzukue", "name": tool,
+                    "arguments": json.dumps(args), "call_id": f"call_{turn}", "id": f"fc_{turn}"}
+        elif turn == 5:
             assert b"exec_command" in body, [tool.get("name") for tool in json.loads(body)["tools"]]
             item = {
                 "type": "function_call",
@@ -83,6 +103,10 @@ class Model(BaseHTTPRequestHandler):
                     }
                 ],
             }
+        if turn == 9:
+            # A second thread verifies that the real client/server dialog
+            # sees the results before the model sends the final response.
+            self.server.migration.wait(15)
         for event in [
             {"type": "response.created", "response": {"id": f"resp_{turn}"}},
             *([
@@ -139,7 +163,67 @@ def fixture(folder, api):
         "NO_PROXY": "127.0.0.1",
         "LANG": "C.UTF-8",
     }
+    for name in ("FUZUKUE_YUMARK_CANVAS", "YUMARK_FONTS"):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
     return env
+
+
+def exercise_tex(root, call, v3, api, key):
+    message = "lab の root.tex から分割原稿を含めて Yumark の移行案を作って。"
+    original = r"""\documentclass{jsarticle}
+\usepackage{amsmath}
+\newcommand{\F}{\mathcal{F}}
+\title{確率空間}\author{研究会}
+\begin{document}
+\maketitle
+\input{body}
+\end{document}
+"""
+    body = r"""{\large 標本の説明}
+
+$\F * x$ と $\mathbb{R}$。
+\begin{align}
+f(x)&=x^2 \\
+g(y)&=\frac{1}{1+y}
+\end{align}
+"""
+    (root / "root.tex").write_text(original)
+    (root / "body.tex").write_text(body)
+    thread = ":dialogue"
+    scope = dict(file=thread, desktop={"key": key, "peers": []})
+    call("ask", "accepted", id="tex-cli", message=message, **scope)
+    deadline = time.monotonic() + 13
+    try:
+        while True:
+            turn = call("sync", "snapshot", file=thread)["chat"][-1]
+            assert turn["id"] == "tex-cli" and turn["phase"] == "planning", turn
+            if any(p["kind"] == "tex_ready" for p in turn.get("progress", [])):
+                break
+            assert time.monotonic() < deadline, turn
+            time.sleep(.05)
+        ready = turn["progress"][-1]
+        assert ready["files"] == 2 and ready["formulas"] >= 3 and ready["literal"] == 0, ready
+        assert not turn["reply"] and not turn.get("suggestions")
+        assert not list(root.glob("yumark-*"))
+    finally:
+        api.migration.set()
+    turn = v3["until_complete"](call, "tex-cli", thread)["chat"][-1]
+    (offer,) = turn["suggestions"]
+    entry = root / offer["folder"] / "main.yu"
+    assert not entry.exists() and offer["kind"] == "migration"
+    assert r"\tex_literal(" not in offer["source"] and "標本の説明" in offer["source"]
+    call("save_migration", "saved", file=thread, workspace="lab", key=key,
+         folder=offer["folder"], source=offer["source"], map=offer["map"])
+    api.entry = entry.relative_to(root).as_posix()
+    call("ask", "accepted", id="edit-cli", message="この " + api.entry + " の標本の説明を直して。", **scope)
+    turn = v3["until_complete"](call, "edit-cli", thread)["chat"][-1]
+    (diff,) = turn["suggestions"]
+    assert diff["kind"] == "edit" and entry.read_text() == offer["source"]
+    call("apply_project_edit", "saved", file=thread, workspace="lab", key=key, edit=diff["edit"])
+    assert entry.read_text() == offer["source"].replace("標本の説明", "標本平均の説明")
+    assert (root / "root.tex").read_text() == original and (root / "body.tex").read_text() == body
+    print("v3 Codex CLI: jsarticle migration, live chat updates before completion, saved draft and edit passed")
 
 
 def exercise(folder, binary, api):
@@ -165,7 +249,7 @@ def exercise(folder, binary, api):
     with subprocess.Popen(
         cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
     ) as server:
-        timer = Timer(30, server.kill)
+        timer = Timer(90, server.kill)
         timer.start()
         try:
             addr, key = server.stdout.readline().decode().strip().rsplit(" ", 1)
@@ -220,6 +304,8 @@ def exercise(folder, binary, api):
                 assert (folder / "lab/result.txt").read_text() == "42", turn
                 assert not (folder / "yulang/result.txt").exists()
                 assert "Command · exit" not in str(turn["tasks"]), turn
+                if env.get("FUZUKUE_YUMARK_CANVAS") and env.get("YUMARK_FONTS"):
+                    exercise_tex(folder / "lab", call, v3, api, key)
         finally:
             timer.cancel()
             server.kill()
@@ -235,6 +321,7 @@ def main():
     ):
         api.observed = []
         api.resume = Event()
+        api.migration = Event()
         thread = Thread(target=api.serve_forever, daemon=True)
         thread.start()
         try:

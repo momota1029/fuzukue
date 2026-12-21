@@ -92,6 +92,21 @@ def builtin(directory, kind):
     return app, skill, notes
 
 
+def guides(kind):
+    """The exact selected app pair, from the release checkout or a small fixture."""
+    profile = {"studio": "writing"}.get(kind, kind)
+    result, paths = {}, {}
+    for key in ("common", profile):
+        name = "v3-" + ("manuscript" if key == "common" else key)
+        path = f"skills/{name}/SKILL.md"
+        root = os.environ.get("FUZUKUE_RELEASE_APPS")
+        value = (Path(root) / path).read_text() if root else (
+            f"---\nname: {name}\ndescription: Fixture\n---\n\n# {name}\n\n試験用の手引き。\n"
+        )
+        result[key] = paths[path] = value
+    return result, paths
+
+
 def read_snapshot(binary, snapshot, expected, allow_legacy_notes=False, inbox=False):
     """Drive the actual JSONL tool server. Reassemble even short entries in pages."""
     with subprocess.Popen(
@@ -223,6 +238,10 @@ def fake_codex(binary, argv, prompt, apps_from=None, allow_legacy_notes=False):
             assert apps_from is not None
             expected["app.yu"], skill, notes = builtin(apps_from, kind)
             assert skill not in prompt
+            if not allow_legacy_notes:
+                _, paths = guides(kind)
+                assert packet["app_guidance"] == paths
+                expected.update(paths)
         target = "manuscript.yu"
         expected.update(
             {
@@ -357,7 +376,7 @@ def selected():
     ]
 
 
-def check_apps(call, until_complete, directory):
+def check_apps(call, until_complete, directory, legacy=False):
     for kind in BUILTINS:
         app, skill, notes = builtin(directory, kind)
         file = f"{kind}.yu"
@@ -379,6 +398,7 @@ def check_apps(call, until_complete, directory):
             "accepted",
             file=file,
             id=kind,
+            **({} if legacy else {"skills": guides(kind)[0]}),
             app=app,
             scope=scope,
             message="edit paper",
@@ -395,6 +415,28 @@ def check_apps(call, until_complete, directory):
             f"{kind} ({len(skill)} skill characters, {len(notes)} input fields): "
             "plan, both workers and synthesis read the full skill, notes and selected materials"
         )
+
+
+def check_skill_changes(call, until_complete):
+    assert call("list", "files")["app_skills"]
+    controls = guides("research")[0]
+    source = controls["research"]
+    message = "/skill 研究 追記 実行条件を記す。"
+    thread = call("create_research", "thread")["thread"]["key"]
+    call("ask", "error", id="wrong", message=message, file=thread, skills={"writing": source})
+    call("ask", "error", id="invalid", message=message, file=thread, skills={"research": "bad"})
+    call("ask", "accepted", id="guide", file=thread, message=message, skills={"research": source})
+    turn = until_complete(call, "guide", thread)["chat"][-1]
+    assert turn["phase"] == "proposed" and turn["skill_edit"] == "research", turn
+    assert not turn["document_edit"] and not turn.get("journal")
+    assert turn["skill_bases"] == {"research": stamp(source)}
+    proposal = call("proposal", "skill_proposal", file=thread, id="guide")["source"]
+    assert proposal == source + "\n実行条件を記す。\n"
+    call("ask", "error", id="guide", file=thread, message=message, skills={"research": proposal})
+    call("ask", "accepted", id="again", file=thread, message="/skill 研究", skills={"research": proposal})
+    reply = until_complete(call, "again", thread)["chat"][-1]["reply"]
+    assert proposal.strip() in reply
+    print("research: scoped skill proposal, stale retry rejection and reread passed")
 
 
 def main():
@@ -442,6 +484,11 @@ def main():
             fake,
         ]
         env = {"PATH": os.environ["PATH"], "HOME": folder, "LANG": "C.UTF-8"}
+        if os.environ.get("FUZUKUE_RELEASE_APPS"):
+            # The CLI clears the environment, so give the fixture its own
+            # read-only path for the independent expectation.
+            directory = str(Path(os.environ["FUZUKUE_RELEASE_APPS"]).resolve())
+            fake.write_text(fake.read_text().replace("import json, runpy, sys", "import json, runpy, sys, os\nos.environ['FUZUKUE_RELEASE_APPS'] = " + repr(directory)))
         with subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env
         ) as server:
@@ -455,7 +502,9 @@ def main():
                     if not args.allow_legacy_notes:
                         check_inbox(call, v3["until_complete"])
                     if apps_from:
-                        check_apps(call, v3["until_complete"], apps_from)
+                        check_apps(call, v3["until_complete"], apps_from, args.allow_legacy_notes)
+                        if not args.allow_legacy_notes:
+                            check_skill_changes(call, v3["until_complete"])
             finally:
                 timer.cancel()
                 server.kill()

@@ -12,6 +12,8 @@
 | 研究フォルダ、資料庫と変更案の承認 | `V3_SHOT_PROJECT=1` |
 | TeX の節と数式の対応表 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=math` |
 | フォルダ内の TeX をまとめて移行 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch` |
+| 対話で分割原稿の移行を依頼し、進捗・保存・差分の反映を確認 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=chat` |
+| Beamer の分割原稿を移行し、対話で編集 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=edit` |
 
 ほかの検査と必要なツールは[回帰検査の一覧](experiments/fuzukue-v3.md#linux-のデモと回帰検査)にあります。
 旧クライアント用の JSON と実行方法は[当時のシナリオ一覧](https://github.com/momota1029/fuzukue/blob/e1c5d8d96bd2ff4536261d870863f7bb32868bf3/docs/headless-scenarios.md)から参照できます。

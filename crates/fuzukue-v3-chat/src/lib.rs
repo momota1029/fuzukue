@@ -8,7 +8,7 @@ use tokio::{
 };
 
 mod bridge;
-pub use bridge::{project_component, Bridge, Desktop, Project};
+pub use bridge::{project_component, Bridge, Desktop, Project, TexExport};
 mod codex;
 mod demo;
 mod models;
@@ -146,6 +146,8 @@ pub enum Event {
     Plan(Vec<String>),
     /// Replace the visible draft only. Never add it to history.
     Draft(String),
+    /// A public intermediate message, never a partial structured response.
+    Progress(fuzukue_v3::ChatUpdate),
     Started(usize),
     Activity {
         detail: String,
@@ -271,6 +273,11 @@ async fn execute(
     mut input: Arc<Input>,
     tx: mpsc::Sender<Event>,
 ) -> Result<Output> {
+    if config.development.is_empty() {
+        if let Some(output) = codex::harness::quick(&input) {
+            return Ok(output);
+        }
+    }
     config.journal &= input
         .references
         .as_ref()
@@ -438,6 +445,9 @@ async fn execute(
             input.documents.contains_key(&edit.path),
             "Unknown document in proposal"
         );
+        if let Some(key) = fuzukue_v3::skills::Skill::by_path(&edit.path) {
+            key.validate(&edit.text)?;
+        }
         ensure!(
             edits.insert(edit.path, edit.text).is_none(),
             "Duplicate document in proposal"

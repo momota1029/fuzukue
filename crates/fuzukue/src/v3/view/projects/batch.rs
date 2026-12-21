@@ -75,7 +75,11 @@ impl Migration {
             } else if row.saved {
                 format!("{}  ·  {}/main.yu", tr!("v3-tex-pair-saved"), row.folder)
             } else {
-                row.folder.clone()
+                row.draft
+                    .as_ref()
+                    .map_or_else(String::new, |(source, map)| {
+                        format!("{}  ·  {}", conversion_counts(source, map), row.folder)
+                    })
             };
             items.push((
                 id,
@@ -84,15 +88,17 @@ impl Migration {
                 row.selected,
                 enabled,
                 row.draft.is_some(),
+                row.saved,
             ));
         }
         let owner = cx.weak_entity();
         let list = uniform_list("tex-files", items.len(), move |range, _, _| {
             range
                 .map(|i| {
-                    let (id, path, note, selected, enabled, inspect) = items[i].clone();
+                    let (id, path, note, selected, enabled, inspect, saved) = items[i].clone();
                     let select = owner.clone();
                     let compare = owner.clone();
+                    let chat = owner.clone();
                     h_flex()
                         .id(("tex-row", id))
                         .h(px(54.))
@@ -141,6 +147,37 @@ impl Migration {
                                         }),
                                 ),
                         )
+                        .when(!busy && saved, |d| {
+                            d.child(
+                                div()
+                                    .id(("tex-chat", id))
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .text_color(rgb(GREEN))
+                                    .hover(|d| d.bg(rgb(0xedf3f0)))
+                                    .child(tr!("v3-tex-chat"))
+                                    .on_click(move |_, w, cx| {
+                                        let _ = chat.update(cx, |s, cx| {
+                                            let Some(row) =
+                                                s.migration.as_ref().and_then(|m| m.rows.get(id))
+                                            else {
+                                                return;
+                                            };
+                                            let prompt = tr!(
+                                                "v3-tex-edit-prompt",
+                                                path = row.folder.clone(),
+                                                original = row.path.clone()
+                                            )
+                                            .to_string();
+                                            s.migration = None;
+                                            s.compose_request(&prompt, w, cx);
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        })
                         .when(!busy && inspect, |d| {
                             d.child(
                                 div()

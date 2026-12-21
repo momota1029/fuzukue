@@ -1,0 +1,103 @@
+//! Keep the author's order, display labels and citation links for a
+//! local thebibliography. A manual entry is a normal editable paragraph.
+use super::{command, group, opaque, option, skip_option, BTreeMap, Document, Result};
+
+#[derive(Default)]
+pub(super) struct Items(BTreeMap<String, (usize, String)>);
+
+impl Items {
+    pub(super) fn read(body: &str) -> Self {
+        let mut items = BTreeMap::new();
+        let mut active = false;
+        let mut s = body;
+        while !s.is_empty() {
+            if let Some(t) = opaque(s) {
+                s = t;
+                continue;
+            }
+            if let Some((cmd, t)) = command(s) {
+                s = t;
+                if matches!(cmd, "begin" | "end")
+                    && group(t).is_some_and(|p| p.0 == "thebibliography")
+                {
+                    active = cmd == "begin";
+                }
+                if active && cmd == "bibitem" {
+                    let Some((key, rest)) = group(skip_option(t)) else {
+                        return Self::default();
+                    };
+                    if key.is_empty() || key.len() > 150 || items.contains_key(key) {
+                        return Self::default();
+                    }
+                    let i = items.len() + 1;
+                    let value = option(t).map_or_else(|| i.to_string(), |p| p.0.to_owned());
+                    if value.len() > 100
+                        || value.is_empty()
+                        || !value
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || " .-,:+".contains(c))
+                    {
+                        return Self::default();
+                    }
+                    items.insert(key.to_owned(), (i, value));
+                    s = rest;
+                }
+            } else {
+                s = &s[s.chars().next().unwrap().len_utf8()..];
+            }
+        }
+        Self(items)
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
+impl Document {
+    pub(super) fn manual_work(&mut self, key: &str) -> bool {
+        if let Some((i, name)) = self.manual.0.get(key) {
+            self.emit(format!("\\tex_work(\"texbib{i}\",\"{name}\")"));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn manual_cite(
+        &mut self,
+        keys: &str,
+        loc: Option<&str>,
+        depth: usize,
+    ) -> Result<bool> {
+        let Some(ids) = keys
+            .split(',')
+            .map(|k| self.manual.0.get(k.trim()).map(|v| v.0))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(false);
+        };
+        self.emit(r#"\tex_char("[")"#);
+        for (j, i) in ids.iter().enumerate() {
+            if j > 0 {
+                self.text.push_str(", ");
+            }
+            self.emit(format!("\\tex_cite(\"texbib{i}\")"));
+        }
+        if let Some(page) = loc.filter(|s| !s.is_empty()) {
+            self.text.push_str(", ");
+            self.render(page, depth + 1)?;
+        }
+        self.emit(r#"\tex_char("]")"#);
+        Ok(true)
+    }
+}
+
+pub(super) const HELPERS: &str = r#"my tex_work(key: str, label: str) =
+    my font = current()
+    my open = span {font:font,kind:"text",content:"[",target:cite "" ""}
+    my mark = span {font:font,kind:"caption",content:label,target:cite "tex-bib" key}
+    my close = span {font:font,kind:"text",content:"] ",target:cite "" ""}
+    phrase {items:[open,mark,close],}
+my tex_cite(key: str) = phrase {items:[span {font:current(),kind:"ref",content:"",target:cite "tex-bib" key}],}
+"#;

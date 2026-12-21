@@ -1,0 +1,177 @@
+//! Recognize two adjacent minipages and equal-column environments, including
+//! literal shorthand around their widths. Retain the two bodies as paragraphs.
+use super::*;
+
+struct Pane<'a> {
+    align: char,
+    fixed: bool,
+    width: u32,
+    body: &'a str,
+}
+
+fn fraction(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let factor = s
+        .strip_suffix(r"\linewidth")
+        .or_else(|| s.strip_suffix(r"\textwidth"))?
+        .trim();
+    let f = if factor.is_empty() {
+        1.
+    } else {
+        factor.parse::<f64>().ok()?
+    };
+    (0.02..=0.98)
+        .contains(&f)
+        .then(|| (f * 10_000.).round() as u32)
+}
+
+fn pane<'s>(doc: &Document, env: &str, tail: &'s str) -> Option<(Pane<'s>, &'s str)> {
+    let (inside, after) = environments::parts(tail, env)?;
+    let (width, align, fixed, body) = if env == "minipage" {
+        descriptor(inside)?
+    } else {
+        let (width, align, fixed, rest) = descriptor(doc.extensions.minipage(env)?)?;
+        if !rest.trim().is_empty() {
+            return None;
+        }
+        (width, align, fixed, inside)
+    };
+    Some((
+        Pane {
+            width,
+            align,
+            fixed,
+            body,
+        },
+        after,
+    ))
+}
+fn descriptor(input: &str) -> Option<(u32, char, bool, &str)> {
+    let (pos, t) = option(input).unwrap_or(("c", input));
+    let align = match pos.trim() {
+        "c" => 'c',
+        "t" => 't',
+        "b" => 'b',
+        _ => return None,
+    };
+    let (height, t) = option(t).unwrap_or(("", t));
+    let (width, t) = group(skip_option(t))?;
+    let width = fraction(width)?;
+    Some((width, align, height.trim() == r"\textheight", t))
+}
+
+fn next_token(mut t: &str) -> &str {
+    loop {
+        t = t.trim_start();
+        let Some(after) = t.strip_prefix('%').and_then(|s| s.split_once('\n')) else {
+            return t;
+        };
+        t = after.1;
+    }
+}
+
+impl Document {
+    pub(super) fn minipages<'a>(
+        &mut self,
+        name: &str,
+        tail: &'a str,
+        depth: usize,
+    ) -> Result<Option<&'a str>> {
+        if name != "minipage" && self.extensions.minipage(name).is_none() {
+            return Ok(None);
+        }
+        let Some((left, t)) = pane(self, name, tail) else {
+            return Ok(None);
+        };
+        let mut rest = next_token(t);
+        let mut rule = false;
+        let mut fill = false;
+        for _ in 0..6 {
+            let Some((name, t)) = command(rest) else {
+                return Ok(None);
+            };
+            match name {
+                "begin" => break,
+                "hfill" => fill = true,
+                "vrule" => rule = true,
+                _ => {
+                    let Some((0, body)) = self.macros.get(name) else {
+                        return Ok(None);
+                    };
+                    match body.split_whitespace().collect::<String>().as_str() {
+                        r"\hfill\vrule\hfill" => {
+                            rule = true;
+                            fill = true;
+                        }
+                        r"\hfill" => fill = true,
+                        _ => return Ok(None),
+                    }
+                }
+            }
+            rest = next_token(t);
+        }
+        let Some(("begin", t)) = command(rest) else {
+            return Ok(None);
+        };
+        let Some((other, t)) = group(t) else {
+            return Ok(None);
+        };
+        let Some((right, after)) = pane(self, other, t) else {
+            return Ok(None);
+        };
+        if !fill || left.align != right.align || left.width + right.width > 10000 {
+            return Ok(None);
+        }
+        let fixed = left.fixed && right.fixed;
+        let Some(js) = self.layout.js.as_ref() else {
+            return Ok(None);
+        };
+        let saved = self.pane;
+        let width = saved.unwrap_or(js.measure);
+        let code = format!(
+            "{} {} {} {} {}",
+            left.align,
+            left.width,
+            right.width,
+            u8::from(rule),
+            u8::from(fixed)
+        );
+        self.paragraph();
+        self.emit(format!("\\tex_pair(\"{code}\"){{\n\n"));
+        for (i, p) in [left, right].into_iter().enumerate() {
+            let style = self.body_face;
+            let prior = self.centered;
+            self.pane = Some(width * f64::from(p.width) / 10_000.);
+            if i == 1 {
+                self.emit("\\tex_other()\n\n");
+            }
+            let body = next_token(p.body);
+            if let Some(("centering", inner)) = command(body) {
+                self.centered = true;
+                self.emit("\\tex_center{");
+                self.paragraph();
+                self.render(inner.trim(), depth + 1)?;
+                self.paragraph();
+                self.emit("}");
+            } else {
+                self.render(body.trim(), depth + 1)?;
+            }
+            self.centered = prior;
+            self.paragraph();
+            if style != self.body_face {
+                self.set_body_face(style);
+            }
+        }
+        self.pane = saved;
+        self.emit("}");
+        self.paragraph();
+        Ok(Some(after))
+    }
+}
+
+pub(super) const HELPERS: &str = r#"my tex_part(t: str) = span {font:standard,kind:"statement-end",content:"",target:cite "layout" t}
+my tex_other() = rows {items:[tex_part "other"],}
+my tex_pair(spec: str, d: _ -> [typography] rows) =
+    my body = fragment d
+    rows {items:[tex_part ("pair " + spec)] + body.items + [tex_part "endpair"],}
+"#;

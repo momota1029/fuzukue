@@ -14,7 +14,7 @@ With preview.6 or later on both ends, you can [register remote workspaces](docs/
 
 Use the offline demo to edit a sample or export a PDF. To use Codex, sign in to the Codex CLI on the server. Charges may apply. Codex can read registered desktop workspaces and selected materials during a conversation.
 
-Open a conversation, select a project folder and choose **Import TeX** to review and save Yumark drafts with source maps. Original files are preserved. [Project workflow](docs/experiments/project-dialogue.md)
+Open a conversation, select a project folder and choose **Import TeX** to review and save Yumark drafts with source maps. Select the main TeX file for a multi-file paper or Beamer deck. Import preserves the originals. Propose edits to the saved manuscript in chat and review each change before applying it. [Project workflow](docs/experiments/project-dialogue.md)
 
 ## Build from source
 

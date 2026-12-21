@@ -3,7 +3,7 @@
 ## 今使える操作
 
 Codex モードで、独立した対話から既存の研究フォルダを参照し、確認した新しい Yumark 原稿を
-保存できる。開いているアプリの登録操作も、変更前後を確認してから反映できる。
+保存できる。既存の原稿の編集と、開いているアプリの登録操作も、変更前後を確認してから反映できる。
 デモの定型応答は MCP を呼び出さない。
 
 ### 開発アプリで直接作業する
@@ -88,16 +88,171 @@ AI が読んだ資料・ワークスペースの内容は Codex に送られる�
    隠しフォルダ、ビルド先、シンボリックリンク、資料庫はプロジェクトの一覧と同じく除外する。
 3. ［下書きを作る］で、選択した各ファイルを一つの原稿として変換する。
    ［比較］から原文・変換結果・注意点・対応表を確認し、保存しないものは選択を外す。
-   ここで閉じれば何も保存されない。TeX や外部コマンドを実行したり、別ファイルの
-   `\input` を展開したりはしない。組版や内容の検証は別途行う。
+   ここで閉じれば何も保存されない。分割原稿では親の `.tex` だけを選ぶ。
+   固定の相対パスを指定した `\input`、`\include`、`\subfile` と、`\bibliography`、`\addbibresource`
+   の `.bib` をプロジェクト内で読み込む。TeX の処理系や原稿に書かれたコマンドは実行しない。
+   親ディレクトリはプロジェクト内で解決できる範囲に限る。外部への参照、循環参照、動的なファイル名は使えない。
 4. ［新規保存］で、選んだプロジェクト直下の `yumark-原稿名-相対パスのハッシュ先頭12桁/` に
    `main.yu` と `main.yu.map.json` を対で作る。各行に保存先を表示する。
    同名の原稿でも相対パスが異なれば区別できる。新規原稿はすべて未確認で、
    原本と既存の確認記録には書き込まない。
+5. 保存した行の［対話で編集］で、移行先のパスが入った依頼を用意する。
+   たとえば「2 枚目で定理の仮定を箇条書きにして」と追記して送る。
 
-保存時には原本の版と下書き・対応表の整合性を再確認する。既存の出力先、版の変更、
+複数ファイルの展開や構文の正規化を行った場合、対応表の TeX 側の位置は保存先の
+`source.tex.snapshot` を指す。これは変換器に渡した中間テキストで、単独での TeX 組版には使えない。
+`project.inputs` に入力ごとの相対パスと版、`project.tokens` に置換した記法を保存する。
+比較画面ではその記法を ⟦ ⟧ で囲む。取り込んだ文献は `refs.bib` にまとめる。
+
+保存時には分割ファイルと文献を含む原本の版と下書き・対応表の整合性を再確認する。既存の出力先、版の変更、
 サイズ超過などはその行に表示し、ほかの行は続行する。［この原稿で止める］は処理中の一件の後で止まり、
 保存済みの対はそのまま残る。原本を変更したら一覧を閉じ、もう一度開いて下書きを作り直す。
+
+### 原稿全体の移行と編集を対話で依頼する
+
+Codex を使う対話で「papers/talk.tex をスライド全体で Yumark に移して」と依頼できる。
+読み込みと変換が進むと、最終回答より先に対話欄に読み込んだファイル数や数式の変換件数が表示される。進捗の表示だけでは保存されない。
+［変更案を見る］で読み込んだファイル、原文のまま残った式、要確認の図やコード、変換結果を確認する。
+［新規保存］の後はファイルを指定して修正を頼める。［変更案を見る］で行番号と変更前後を確認し、
+［変更を反映］でそのファイルを更新する。編集後も移行時の対応表は当初の版を記録し続ける。
+
+既存ファイルの変更案は 1 件につき 1 ファイル、最大 64 か所、512 KiB まで。
+元の版で一意に一致する重ならない範囲に限る。曖昧な場合や、反映前に版が変わった場合は読み直して提案を作り直す。
+対象の拡張子は `.yu`、`.tex`、`.md`、`.markdown`、`.bib`、`.bibtex`、`.lean`。
+移行元の TeX を残したい場合は `main.yu` を指定する。
+
+#### 変換の範囲と数式の入力
+
+文書全体の変換は `\title`、`\maketitle`、`{\large 本文}`、定理・証明、AMS の
+`align`、`alignat`、`gather`、`split`、`cases`、行列、分数、二項係数、上下注記、`\DeclareMathOperator*` などを扱う。
+Beamer では表紙、フレーム、段階表示、段組み、`allowframebreaks` による長い証明の分割を扱う。
+同じフレームにある `\item<2->` と `\onslide<2->` などは、同じ段階で表示する。
+指定範囲の終了時に要素を消す表示や、順序が前後する指定は近似となる。
+talkstyle のフレーム外の `\talktag` は、暗色テーマで短い固定文字列なら次以降のフッターに置く。
+`\newcommand` で別名を付けた数式環境、`\let` で別名を付けた定義済みの数学マクロ、
+`\newtheorem` の独自見出しにも対応する。`subequations` の枝番号は通し番号に近似する。
+記事の見出し直前や `\refstepcounter` と `\label` を含む見出しマクロの先頭では、
+`\clearpage`・`\newpage` を組版時の改ページに変換する。本文だけの区切りや左右ページの指定は再現しない。
+本文の `\pageref` は解決できたラベルのページ番号を組版時に計算する。
+`geometry` を使う 10pt・11pt の `jsarticle` では本文サイズ・行送りと字下げを調整し、欧文の分綴を有効にする。
+長い別行数式や情報量の多いスライドでは文字を縮小することがある。
+`\colorbox` を使う定型の数式強調は `highlight` を扱える組版器で色を保持する。
+旧版で数式を読めない場合は装飾を外して再試行し、改善した場合だけ採用する。
+
+暗色の Beamer では明示された背景色・文字色と一部のフッターを反映する。
+TikZ の直線、矢印、矩形、円、楕円、ノード、座標、平行移動、ベジェ曲線、一部の数式プロットや入れ子の `\foreach` などは編集可能な Yumark の作図命令に変換する。
+スタイル、ラベル、曲線や位置は近似となる。任意の TeX コードは実行しない。
+`\qrcode` の固定文字列はオフラインで符号化し、白い余白付きのベクトル図にする。リンク先への通信は行わない。
+`\verb` と `verbatim` の内容は文字列として保持し、コード例の `$` や `%` を数式やコメントとして解釈しない。
+`\genfrac`、`\sideset`、`\intertext`、一部の `CD` 可換図式、`\dddot` などを変換する。添字やアクセントの位置は近似を含む。
+`bold(alpha)`、`bold(Delta)` などで太字のギリシャ文字を入力できる。
+一部の文書クラスでは、図表の通し番号を原稿順で固定する。図表を並べ替えた場合は番号と参照を照合する。
+文献キーは大文字小文字だけが異なり候補が一意のときに照合する。引用がない文書で未配置の文献は記録して変換を続ける。
+テンプレートの空見出しは「（見出し未入力）」と表示する。
+式番号、未解決の参照、字形や色の近似、図の配置、改ページは元 PDF と見比べる。
+複雑な表は段落に、対応できない図などは【要確認 n】に変換し、対応表の `project.pending` に該当部分を残す。
+変換器が解釈できない式やコマンドは `\tex_literal` で残ることがある。件数がゼロでも組版や数学的な同値性は保証しない。
+
+fuzukue の Yumark では、数式内で `cal(F)`、`bb(R)`、`alpha`、`subset.eq`、`*`、`x^*` と入力できる。
+`root(n, x_i)`、`frac(1,2)_3`、`mat(1, 2; 3, 4)`、`cases(x & x > 0, 0 & x <= 0)`、
+`->`、`=>`、`!=` も使用できる。根指数は根号の左肩に置いた上付き文字で近似する。
+`cal` と `bb` はラテン大文字に対応し、`mathcal` と `mathbb` も使える。本文の強調記法や式中の引用文字列は保つ。
+次の 2 行を `write_article` などの前に置くと、本文で `$family subset.eq bb(R), alpha * square(x)$` と書ける。
+
+```yu
+my family = '$cal(F)$
+my square arg = '$\arg;^2$
+```
+
+#### コマンドラインでの変換と PDF 比較
+
+サーバーと同じ版の `FUZUKUE_YUMARK_CANVAS` と `YUMARK_FONTS` を指定して実行する。
+変換先には未作成のディレクトリを指定する。`main.yu` が編集用で、`native.yu` は fuzukue の
+数式記法を展開した外部組版用のコピー。`--pdf` を付けると `main.pdf` も生成する。
+
+```sh
+cargo build --locked -p fuzukue-v3-chat --example tex_to_yumark
+target/debug/examples/tex_to_yumark papers/talk.tex --out talk-yumark --pdf
+target/debug/examples/tex_to_yumark papers/main.tex --root . --out fitted --reference papers/main.pdf --pdf
+target/debug/examples/tex_to_yumark papers/talk.tex --out talk-images --pdf --images
+python3 -B scripts/compare-tex-pdf.py target/debug/examples/tex_to_yumark comparisons \
+  --pages 1 2 3 9 --pair papers/talk.tex papers/talk.pdf --pair notes/main.tex notes/main.pdf
+```
+
+`--root` は取り込みを許す範囲を指定する。省略時は親原稿があるディレクトリを使う。
+`--allow-missing` は見つからない入力を残したまま調査する単体変換用の指定。欠けた部分を確認するまで完全な原稿として扱わない。
+
+`--reference` は単体変換で明示した元 PDF と、組版後のテキストの位置を照合するオプション。
+Python 3.11 以降と PyMuPDF、[対応する組版エンジン](../../tools/tex-layout/README.md) を使う。
+一致した部分を編集可能な文字や式のまま元の位置に寄せる。外部画像入りの原稿とは併用できない。
+本文を変更すると位置の補正が適用されなくなる場合がある。対話からの移行や一括移行では元 PDF は読まない。
+
+`--images` は単体変換用のオプション。Beamer の `\includegraphics` で参照した PNG・JPEG を `figure-1.png` などの名前で同梱する。
+原稿フォルダー内の固定パスと `\graphicspath` を使い、プロジェクトの外に画像を探しに行かない。
+1 ファイル 4 MiB、合計 32 MiB、32 点までを扱う。各フレームの下部に 1 点を置き、解決できない参照は対応表に残す。
+画像のある PDF は PATH 上の `yulang` で `native.yu` を組版する。再出力には `yulang run native.yu -o rendered.pdf` を使う。
+対話側の変換では外部画像は引き続き要確認となる。
+Linux の単体変換では、既定フォントで字形が欠ける場合、インストール済みの IPA P明朝・IPA Pゴシックで PDF 出力を再試行する。
+フォントを切り替えた場合は標準エラーに記録する。本文と文献の綴りは変更しない。
+
+比較スクリプトも `--images` を受け付ける。Python の `pypdf` と Poppler の `pdftotext` が必要。`--pair` は異なる原稿名で繰り返せる。
+`comparison.pdf` は同じページ番号で左に元 PDF、右に Yumark を等倍で並べる。
+`samples.csv` にはページ数、先頭ページの寸法、抽出した文字数、変換した原稿の式数と要確認件数を出す。
+各原稿の `page-text.csv` では、元の各ページについて同じ番号のページとの本文の類似度と、
+類似度が最も高い移行先のページ番号を示す。PDF から抽出した文字列に NFKC 正規化を行い、文字だけを残し、
+連続する 4 文字の集合で Dice 係数を計算する。同点や一致する断片がない場合はページ番号を空欄にする。
+この比較は改ページのずれを見つけるためのもので、数値・式・図の一致を検査するものではない。
+文字数は PDF のフォントや文字抽出方法にも左右される。
+
+#### 文字サイズ、罫線、段組みの照合
+
+jsarticle の研究ノートでは、用紙と本文幅、クラスの文字サイズ、独自の見出し `\parthead` と罫線の定義を読み取る。
+TikZ の線幅は図全体を拡大・縮小しても物理寸法を保つ。色の透過は背景色との混合で近似する。
+短い脚注はページ下に置き、脚注内に参照や複雑な式があれば本文中に残す。
+通し番号を持つ研究ノートの式番号や数式中の参照は変換時の値に固定されることがある。
+式を追加、削除、並べ替えた場合は式番号と参照を照合する。
+
+Beamer は、認識できたテンプレートの見出し下の罫線、進捗バー、節名をベクター描画で出力する。
+talkstyle の定型フレームでは、1 列に最大 3 個の tbox と、右列の tbox または TikZ 図を別々に配置する。
+囲みの背景と本文は別の要素なので、本文を増やしたときは背景の高さと本文領域を合わせて調整する。
+未対応の環境を含むフレームでは、通常の段落に戻す場合がある。
+
+Python の PyMuPDF がある環境では、PDF から紙面上の寸法を取り出せる。出力には未作成の CSV を指定する。
+
+    python3 -B scripts/check-tex-layout.py dimensions.csv \
+      --pair notes/main.pdf notes-yumark/main.pdf \
+      --pair papers/talk.pdf talk-yumark/main.pdf
+
+各ページの原点は左上で、単位は PDF ポイント。本文サイズは、中央部分で日本語の文字数が最も多いサイズを採用する。
+見出しは上部にある本文の 1.15 倍を超える文字、罫線はページ幅の 60% 以上で太さ 3 pt 以下の横線を候補とする。
+罫線の位置・幅・太さは、縦長のページでは上端から 8〜16%、横長では 0〜12% の範囲で最も上にある候補を測る。
+該当候補がない項目は空欄となる。図中の文字や装飾線を拾う場合もあるので左右の PDF と併せて使う。
+
+#### 公開例と Typst での比較
+
+```sh
+python3 -B scripts/test-tex-samples.py target/debug/examples/tex_to_yumark ctan-result --cache ctan-input
+python3 -B scripts/compare-typst-math.py target/debug/examples/tex_to_yumark math-result
+python3 -B scripts/check-tex-qr.py target/debug/examples/tex_to_yumark
+```
+
+公開例の検査は `scripts/tex-samples.sha256` の CTAN 相対パスを使う。専用のキャッシュ先を指定する。
+出典は [CTAN](https://ctan.org/) の [AMS の数式例](https://ctan.org/pkg/testmath)、
+[Beamer](https://ctan.org/pkg/beamer)、REVTeX、IEEEtran など。
+初回に TeX 39 本と文献・参照 PDF を取得し、再実行時もハッシュを照合する。
+更新でハッシュが一致しない場合は入力の変更内容を確認する。ダウンロードした TeX は実行しない。
+`report.csv` の `stage` は PDF 生成、下書きのみ、変換エラーの三段階。
+`literal_math` は認識済みの式で変換に失敗した数、`literal_calls` は出力本文に残る
+`\tex_literal` 呼び出し数、`pending` は図などの要確認件数を表す。集計範囲は一部重複する。
+
+数式比較には `pdflatex`、`typst`、`pypdf`、`pdftotext`、フォント DejaVu Sans Mono と
+[tex2typst](https://pypi.org/project/tex2typst/) 0.1.7 を使用する。
+スクリプトに記載した 35 式だけを組版し、左から LaTeX、tex2typst 経由の Typst、Yumark の順で
+入力と組版を `comparison.pdf` に並べる。`formulas.csv` にも各入力を記録する。
+Typst が未定義名を検出した場合はその欄に明記し、診断を各例の `typst-error.txt` に保存する。
+Typst との比較は分数の添字、行列の列・行区切り、演算子などの照合に用いる。
+
+QR 検査は Poppler の `pdftoppm`、Python の Pillow と zxing-cpp を使用する。各ページの PDF から URL を復号し、入力と照合する。
 
 ### 一節ずつ Yumark に移す
 
@@ -143,7 +298,7 @@ intro-draft に移して」と頼む。取りまとめ担当が節の位置と�
   編集前の下書き全文、各項目の UTF-8 バイト位置、変換時の注意を含む。共有時は原文の扱いにも注意する。
 
 元の TeX が変わった場合は再度節を選ぶ。既存の保存先や原本には書き込まない。
-提案は一度に合計 512 KiB まで。大きい場合は小節を選ぶ。
+提案は一度に合計 4 MiB まで。大きい場合は小節を選ぶ。
 登録先の直下に `.kyogo` があれば、現行の追跡情報から一意に照合できる綴紐 ID と校合群を
 出典として追加する。分割や統合の途中、同文の繰り返しなどで特定できない場合には対応を確定しない。
 移行先の内容は全項目とも未確認で始める。既存の確認履歴とストアには書き込まない。
@@ -168,6 +323,8 @@ kyogo yumark-diff papers/example.tex intro-draft/main.yu intro-draft/main.yu.map
 | `reference_list` / `reference_read` | 選択したキーの配下。上記に加えて `ref.toml`、Markdown、テキスト、文字を抽出できる PDF |
 | `app_list` / `app_call` | 投稿元の端末が通知したタブと、各タブが明示登録した操作の提案 |
 | `project_tex_sections` / `project_tex_draft` | TeX 一ファイルの節一覧、選んだ節の下書きと対応表を一緒に保存する提案 |
+| `project_tex_document` | 入力の版を指定した原稿全体の移行提案。分割ファイルや文献を含む |
+| `project_edit` | `project_read` で取得した版への置換提案。承認前のファイルは更新しない |
 | `project_yumark` | 新しい原稿名と本文の提案 |
 | `project_open` | 連携中のプロジェクトにある既存の `.yu` と、端末で利用できるアプリの組を提案 |
 
@@ -182,7 +339,7 @@ kyogo yumark-diff papers/example.tex intro-draft/main.yu intro-draft/main.yu.map
 抽出結果は 4 MiB まで。スキャン画像の OCR は行わない。
 親への移動、隠しファイル、リンク、再解析ポイント、サーバーの状態ディレクトリ、
 `target` などのビルド先は対象外。提案は取りまとめ担当だけが作成できる。
-既存ファイルの編集、シェル実行、Kyogo のデータベース更新はこの経路では行えない。
+シェル実行、Kyogo のデータベース更新はこの経路では行えない。
 
 作業の経過時間だけで対話は打ち切られない。実行中の入力欄の［中断］で担当を含めて停止できる。
 起動元のサーバー自体を終了すると作業も終了する。終了後の自動再開はない。
@@ -193,6 +350,7 @@ TeX の一対の保存は対応版の `FUZUKUE_YUMARK_CANVAS` を設定し、`sc
 `tex-math-review.png` を撮り、保存された原稿と対応表で各バイト範囲を照合する。
 フォルダ全体の一括移行は `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3`
 で同名の二つの原稿を選び、[比較画面と保存結果](../headless.md)を確認する。
+`V3_SHOT_TEX=edit` に切り替えると、分割した Beamer 原稿の移行から対話での差分確認・反映まで検査する。
 検査は `scripts/test-v3-project.py`、`V3_SHOT_PROJECT=1`、`V3_SHOT_WORKSPACES=1` で実行できる。
 一時フォルダの架空の資料と検査用 CLI で実際の MCP 通信、未選択キーの拒否、原本の保持、
 別端末の競合、再起動、画面での承認を確認する。外部のモデルや研究原稿は使わない。

@@ -1,11 +1,16 @@
 //! Per-request MCP capabilities. Only the host selects a project root and
 //! open tabs. A tool can enqueue a suggestion but cannot commit any changes.
 mod collation;
+mod edit;
+// Large books include every formula and a copy of the reviewed draft.
+pub(crate) const PROPOSAL_BYTES: usize = 4 * 1024 * 1024;
 mod migration;
+pub(super) mod progress;
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_v3::{
     wire::Endpoint, Reply, Request, Suggestion, TabTools, WorkspaceOp, WorkspaceQuery,
 };
+pub use migration::TexExport;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -114,6 +119,18 @@ impl Project {
                 section,
                 folder,
             } => self.tex_draft(path, revision, *section, folder),
+            WorkspaceOp::CheckEdit { edit } => Ok(json!(self.prepare_edit(edit)?.1)),
+            WorkspaceOp::TexDocument { path, revision } => {
+                let (folder, source, map) = self.document_draft(path)?;
+                ensure!(
+                    map["project"]["inputs"]
+                        .get(path)
+                        .unwrap_or(&map["origin"]["revision"])
+                        == revision,
+                    "TeX changed, read again"
+                );
+                Ok(json!({"folder":folder,"source":source,"map":map}))
+            }
             WorkspaceOp::CheckNew { name } => {
                 ensure!(
                     project_component(name)
@@ -365,6 +382,10 @@ impl Bridge {
             tool("project_tex_sections", "List TeX section titles and UTF-8 byte starts without executing TeX. Return the file revision for project_tex_draft.",
                 json!({"workspace":target, "path":{"type":"string"}}), required(vec!["path"]));
             if propose {
+                tool("project_tex_document", "Convert a complete TeX or Beamer entry, including literal project inputs. Pass its project_read revision. Propose a new Yumark folder for review. No TeX execution.",
+                    json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"}}),required(vec!["path","revision"]));
+                tool("project_edit", "Propose changes to one existing .yu, .tex, .md, .markdown, .bib, .bibtex or .lean file. Use project_read revision. Give unique non-overlapping exact excerpts and replacements against that revision, all changes in one call. Human review required.",
+                    json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"replacements":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"properties":{"before":{"type":"string","minLength":1},"after":{"type":"string"}},"required":["before","after"]}}}),required(vec!["path","revision","replacements"]));
                 tool("project_tex_draft", "Propose one TeX section as a new folder containing main.yu and main.yu.map.json. Pass revision and section start from project_tex_sections. The optional draft.math summary counts converted and literal formulas, generated definitions and uses, and groups formulas by kind and failure reason. A person reviews both files before saving. Does not confirm translations.",
                     json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"section":{"type":"integer","minimum":0},"folder":{"type":"string","description":"New single directory name at workspace root"}}),
                     required(vec!["path","revision","section","folder"]));
@@ -381,6 +402,9 @@ impl Bridge {
         }
     }
     pub fn call(&self, params: &Value, queue: Option<&Path>) -> Result<Value> {
+        progress::record(params, queue, || self.call_tool(params, queue))
+    }
+    fn call_tool(&self, params: &Value, queue: Option<&Path>) -> Result<Value> {
         let args = &params["arguments"];
         let off = args
             .get("offset")
@@ -490,6 +514,40 @@ impl Bridge {
                 page["project"] = json!(workspace);
                 return Ok(page);
             }
+            Some("project_edit") => {
+                ensure!(queue.is_some(), "Only the coordinator can propose edits");
+                let project = project()?;
+                let edit = fuzukue_v3::ProjectEdit {
+                    path: field("path")?.into(),
+                    revision: field("revision")?.into(),
+                    replacements: serde_json::from_value(args["replacements"].clone())?,
+                };
+                let lines = serde_json::from_value(
+                    self.query(&project, WorkspaceOp::CheckEdit { edit: edit.clone() })?,
+                )?;
+                Suggestion::Edit {
+                    project,
+                    edit,
+                    lines,
+                }
+            }
+            Some("project_tex_document") => {
+                ensure!(queue.is_some(), "Only the coordinator can propose imports");
+                let project = project()?;
+                let mut draft = self.query(
+                    &project,
+                    WorkspaceOp::TexDocument {
+                        path: field("path")?.into(),
+                        revision: field("revision")?.into(),
+                    },
+                )?;
+                Suggestion::Migration {
+                    project,
+                    folder: draft["folder"].as_str().context("Missing folder")?.into(),
+                    source: draft["source"].as_str().context("Missing draft")?.into(),
+                    map: draft["map"].take(),
+                }
+            }
             Some("project_tex_draft") => {
                 ensure!(queue.is_some(), "Only the coordinator can propose imports");
                 let workspace = project()?;
@@ -548,6 +606,11 @@ impl Bridge {
             }
             outcome["draft"] = json!({"path":map["draft"]["path"], "items":items.len(),
                 "flagged":flagged, "warnings":warnings, "review":"pending"});
+            if let Some(info) = map.get("project") {
+                outcome["draft"]["inputs"] = json!(info["inputs"].as_object().map(|o| o.len()));
+                outcome["draft"]["pending_blocks"] =
+                    json!(info["pending"].as_array().map(|p| p.len()));
+            }
             if let Some(report) = fuzukue_v3::migration::MathReport::from_map(map)? {
                 outcome["draft"]["math"] = json!(report.summary());
             }
@@ -558,7 +621,7 @@ impl Bridge {
         }
         let bytes = serde_json::to_vec(&actions)?;
         ensure!(
-            actions.len() <= 16 && bytes.len() <= 512 * 1024,
+            actions.len() <= 16 && bytes.len() <= PROPOSAL_BYTES,
             "Proposal limit reached"
         );
         fs::write(queue, bytes)?;
@@ -570,7 +633,7 @@ pub(super) fn collect(queue: &Path) -> Result<Vec<Suggestion>> {
         return Ok(Vec::new());
     }
     ensure!(
-        queue.metadata()?.len() <= 512 * 1024,
+        queue.metadata()?.len() <= PROPOSAL_BYTES as u64,
         "Proposal limit reached"
     );
     Ok(serde_json::from_slice(&fs::read(queue)?)?)

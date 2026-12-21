@@ -37,6 +37,12 @@ RESOURCES = (
     "licenses/fuzukue/NOTICE",
     "licenses/fuzukue/THIRD_PARTY_NOTICES",
 )
+APP_SKILLS = tuple(f"skills/v3-{name}/SKILL.md" for name in ("manuscript", "writing", "research", "book", "reading")) + (
+    "licenses/fuzukue-apps/LICENSE-MIT",
+    "licenses/fuzukue-apps/LICENSE-APACHE",
+    "licenses/fuzukue-apps/NOTICE",
+)
+TEX_FONTS = tuple("fonts/" + n for n in (HERE / "tex-fonts.txt").read_text(encoding="utf-8").splitlines())
 ROMAN = (
     "fonts/lmroman10-regular.otf",
     "fonts/lmroman10-bold.otf",
@@ -53,7 +59,13 @@ def resources(members, prefix):
     extra = tuple(name for name in ROMAN if prefix + name in members)
     if extra and extra != ROMAN:
         raise ValueError(f"Incomplete Latin Modern family in {prefix}")
-    return RESOURCES + extra
+    tex = tuple(name for name in TEX_FONTS if prefix + name in members)
+    if tex and (extra != ROMAN or tex != TEX_FONTS):
+        raise ValueError(f"Incomplete TeX layout fonts or licenses in {prefix}")
+    skills = tuple(name for name in APP_SKILLS if prefix + name in members)
+    if skills and skills != APP_SKILLS:
+        raise ValueError(f"Incomplete app skills or licenses in {prefix}")
+    return RESOURCES + extra + tex + skills
 
 
 

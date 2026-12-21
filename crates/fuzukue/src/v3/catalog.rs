@@ -59,7 +59,12 @@ impl Origin {
                 "Invalid personal fork"
             );
         }
-        ensure!(app_path(&self.file), "Invalid repository app path");
+        ensure!(
+            app_path(&self.file)
+                || (self.slug == super::starter::UPSTREAM
+                    && fuzukue_v3::skills::Skill::by_path(&self.file).is_some()),
+            "Invalid repository app path"
+        );
         validate_revision(&self.branch, &self.commit)?;
         ensure!(
             self.digest.len() == 64 && hex(&self.digest),
@@ -235,6 +240,7 @@ pub fn origin(profile: &Path, enabled_path: &Path) -> Result<Option<Origin>> {
     }
     let base: Origin = serde_json::from_slice(&read_regular(&path, 16 * 1024)?)?;
     base.validate()?;
+    ensure!(app_path(&base.file), "Expected .yu app");
     let expected = base.stem();
     ensure!(
         stem == expected

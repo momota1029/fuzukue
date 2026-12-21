@@ -1,0 +1,515 @@
+//! Assemble an entry in memory. Only literal paths pass through the project
+//! reader. Never run TeX, search TEXINPUTS or follow paths from a saved map.
+use super::super::project_component;
+use super::syntax::{command, group, opaque};
+use super::{ensure, json, stamp, Context, Project, Result, Value};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Book {
+    pub tex: String,
+    pub bib: String,
+    files: BTreeMap<String, String>,
+    missing: Vec<String>,
+    allow_missing: bool,
+    missing_inputs: Vec<String>,
+    duplicate_keys: Vec<String>,
+    external: super::normalize::Catalog,
+    external_reads: usize,
+    pub media: super::media::Media,
+    stack: Vec<String>,
+    relocated: BTreeMap<String, String>,
+    reads: usize,
+    bytes: usize,
+}
+
+// BibTeX can prefix a database with TeX declarations. Keep the original
+// bytes in the revision check and comment the declarations in the copy.
+// Percent signs inside a quoted declaration are data, not TeX comments.
+fn bibliography(text: &str) -> String {
+    let s = text.trim_start();
+    if !s
+        .get(..10)
+        .is_some_and(|h| h.eq_ignore_ascii_case("@preamble{"))
+    {
+        return text.to_owned();
+    }
+    let mut depth = 0;
+    let mut it = s.char_indices();
+    while let Some((i, ch)) = it.next() {
+        match ch {
+            '\\' => {
+                it.next();
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let mut out = String::new();
+                    for line in s[..=i].lines() {
+                        out.push_str("% ");
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                    out.push_str(&s[i + 1..]);
+                    return out;
+                }
+            }
+            _ => (),
+        }
+    }
+    text.to_owned()
+}
+
+// BibTeX keeps the first definition of an exact key. Preserve the later
+// records as comments in the exported copy and report every collision.
+// Parse whole entries so an @ in a field can never start another record.
+fn unique_records(text: &str) -> (String, Vec<String>) {
+    let mut rest = text;
+    let mut out = String::with_capacity(text.len());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut duplicate = Vec::new();
+    while !rest.is_empty() {
+        let (line, next) = rest.split_once('\n').map_or((rest, ""), |(s, t)| (s, t));
+        let Some((kind, fields)) = line
+            .trim_start()
+            .strip_prefix('@')
+            .and_then(|s| s.split_once(['{', '(']))
+        else {
+            out.push_str(&rest[..rest.len() - next.len()]);
+            rest = next;
+            continue;
+        };
+        if !kind.trim().bytes().all(|c| c.is_ascii_alphabetic()) {
+            out.push_str(&rest[..rest.len() - next.len()]);
+            rest = next;
+            continue;
+        }
+        let start = line.len() - fields.len() - 1;
+        let braced = rest.as_bytes()[start] == b'{';
+        let mut depth = 0usize;
+        let mut quote = false;
+        let mut escaped = false;
+        let mut limit = None;
+        for (i, c) in rest[start + 1..].char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match c {
+                '\\' => escaped = true,
+                '"' if depth == 0 => quote = !quote,
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                '}' | ')' if (c == '}') == braced && depth == 0 && !quote => {
+                    limit = Some(start + 2 + i);
+                    break;
+                }
+                _ => (),
+            }
+        }
+        let Some(end) = limit else {
+            out.push_str(rest);
+            break;
+        };
+        let (record, after) = rest.split_at(end);
+        let key = record[start + 1..]
+            .split_once(',')
+            .map(|p| p.0.trim())
+            .unwrap_or("");
+        if !matches!(
+            kind.trim().to_ascii_lowercase().as_str(),
+            "comment" | "preamble" | "string"
+        ) && !key.is_empty()
+            && !key.contains(char::is_whitespace)
+            && !seen.insert(key)
+        {
+            duplicate.push(key.to_owned());
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            for line in record.lines() {
+                out.push_str("% ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        } else {
+            out.push_str(record);
+        }
+        rest = after;
+    }
+    (out, duplicate)
+}
+
+impl Book {
+    pub fn read(project: &Project, path: &str) -> Result<Self> {
+        Self::read_with_options(project, path, false)
+    }
+    pub fn read_with_options(project: &Project, path: &str, allow_missing: bool) -> Result<Self> {
+        let mut book = Self {
+            allow_missing,
+            ..Self::default()
+        };
+        book.include(project, path, false)?;
+        (book.bib, book.duplicate_keys) = unique_records(&book.bib);
+        if !book.missing.is_empty() {
+            // Template bibliography slots may have no corresponding file.
+            // Even one citation keeps the normal missing-input error.
+            let mut rest = book.tex.as_str();
+            while !rest.is_empty() {
+                if let Some(t) = opaque(rest) {
+                    rest = t;
+                    continue;
+                }
+                if let Some((name, t)) = command(rest) {
+                    ensure!(
+                        !name.to_ascii_lowercase().contains("cite"),
+                        "{} を読み込めません",
+                        book.missing[0]
+                    );
+                    rest = t;
+                } else {
+                    rest = &rest[rest.chars().next().unwrap().len_utf8()..];
+                }
+            }
+        }
+        Ok(book)
+    }
+
+    pub fn document(&self, flatten: bool) -> Result<super::normalize::Document> {
+        let mut doc = super::normalize::Document::with_bib(
+            &self.tex,
+            flatten,
+            &self.bib,
+            self.media.names.clone(),
+            self.external.clone(),
+            &self.missing_inputs,
+        )?;
+        for key in &self.duplicate_keys {
+            doc.notes.insert(format!(
+                "重複した文献キー {key} は先の定義を採用し、残りを refs.bib のコメントに保存"
+            ));
+        }
+        for path in &self.missing {
+            doc.notes
+                .insert(format!("引用のない未配置の文献ファイル: {path}"));
+        }
+        Ok(doc)
+    }
+
+    pub fn manifest(&self, entry: &str) -> Value {
+        let mut m = json!({"relocated":self.relocated,"entry":entry,"inputs":self.files,"bibliography":!self.bib.is_empty()});
+        if !self.missing_inputs.is_empty() {
+            m["missing_inputs"] = json!(self.missing_inputs);
+        }
+        if !self.media.digests.is_empty() {
+            m["media"] = json!(self.media.digests);
+        }
+        if !self.missing.is_empty() {
+            m["missing_bibliographies"] = json!(self.missing)
+        }
+        m
+    }
+
+    fn file(&mut self, project: &Project, path: &str, bib: bool) -> Result<String> {
+        self.reads += 1;
+        ensure!(self.reads <= 512, "読み込みは512回までです");
+        let text = if bib {
+            ensure!(path.to_ascii_lowercase().ends_with(".bib"), "Expected .bib");
+            String::from_utf8(project.read_bytes(path, false)?)?
+        } else {
+            project.tex(path)?
+        };
+        self.bytes += text.len();
+        ensure!(
+            !text.contains('\0') && self.bytes <= 4 * 1024 * 1024,
+            "TeX と文献は合計 4 MiB までです"
+        );
+        let hash = stamp(&text);
+        if let Some(previous) = self.files.insert(path.into(), hash.clone()) {
+            ensure!(previous == hash, "{path} が更新されました");
+        }
+        Ok(text)
+    }
+
+    fn relative(&mut self, project: &Project, name: &str, ext: &str) -> Result<String> {
+        let name = name.trim().trim_start_matches("./");
+        // Some authoring systems write an absolute \bibliography path.
+        // Resolve it only as a literal name inside the opened project.
+        let absolute = std::path::Path::new(name).is_absolute();
+        let name = if absolute {
+            std::path::Path::new(name)
+                .strip_prefix(&project.root)
+                .ok()
+                .and_then(|p| p.to_str())
+                .context("プロジェクト外のファイルは参照できません")?
+        } else {
+            name
+        };
+        let mut base = self.stack[0].rsplit_once('/').map_or("", |p| p.0);
+        let mut relative = name;
+        // A nested entry may refer to a sibling chapter. Remove leading
+        // parent components lexically, never handing ".." to the OS.
+        if !absolute {
+            while let Some(t) = relative.strip_prefix("../") {
+                ensure!(!base.is_empty(), "プロジェクト外のファイルは参照できません");
+                base = base.rsplit_once('/').map_or("", |p| p.0);
+                relative = t;
+            }
+        }
+        ensure!(
+            relative
+                .split('/')
+                .all(|p| project_component(p) && !p.eq_ignore_ascii_case("reference"))
+                && !relative.contains(['\\', '{', '}', '#', '%']),
+            "固定のファイル名が必要です"
+        );
+        if relative != name {
+            let mut local = if base.is_empty() {
+                relative.to_owned()
+            } else {
+                format!("{base}/{relative}")
+            };
+            if !local.to_ascii_lowercase().ends_with(ext) {
+                local.push_str(ext);
+            }
+            return Ok(local);
+        }
+        let mut shared = name.to_owned();
+        if !shared.to_ascii_lowercase().ends_with(ext) {
+            shared.push_str(ext);
+        }
+        if absolute {
+            return Ok(shared);
+        }
+        let mut path = self.stack[0]
+            .rsplit_once('/')
+            .map_or(String::new(), |(dir, _)| format!("{dir}/"));
+        path.push_str(&shared);
+        // Preserve entry-relative precedence. Only a genuinely absent file
+        // can use the opened project's root as its second search directory.
+        // Both are ordinary project reads, recorded in the revision manifest.
+        let missing = project.resolve(&path).is_err_and(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        });
+        if path != shared && missing {
+            if project.resolve(&shared).is_ok() {
+                self.relocated.insert(path, shared.clone());
+                return Ok(shared);
+            }
+            // An entry moved with its enclosing topic directory. Match a
+            // complete directory component, never a substring or a basename
+            // alone. The destination still has to be a regular project file.
+            if let Some((_, tail)) = shared.split_once('/') {
+                if let Some((topic, _)) = tail.split_once('/') {
+                    let mut dirs = base.split('/');
+                    if let Some(parent) = dirs.next().filter(|_| dirs.next() == Some(topic)) {
+                        let moved = format!("{parent}/{tail}");
+                        if project.resolve(&moved).is_ok() {
+                            self.relocated.insert(path, moved.clone());
+                            return Ok(moved);
+                        }
+                    }
+                    // A different project may cite that same topic. Only
+                    // accept a unique full suffix in a regular top-level
+                    // directory of the opened project, never a symlink.
+                    let parents = project.entries("", false)?;
+                    let mut matches = parents
+                        .iter()
+                        .filter(|(_, dir)| *dir)
+                        .map(|(dir, _)| format!("{dir}/{tail}"))
+                        .filter(|name| project.resolve(name).is_ok_and(|p| p.is_file()));
+                    if let Some(moved) = matches.next().filter(|_| matches.next().is_none()) {
+                        self.relocated.insert(path, moved.clone());
+                        return Ok(moved);
+                    }
+                }
+            }
+        }
+        // A moved project may still use its former parent as a prefix.
+        // Only try a sibling when the folder name agrees and the original
+        // path does not exist. Both paths still go through Project::resolve.
+        if let Some((dir, file)) = name.rsplit_once('/') {
+            let entry = &self.stack[0];
+            let (base, folder) = entry.rsplit_once('/').map_or_else(
+                || {
+                    (
+                        "",
+                        project
+                            .root
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(""),
+                    )
+                },
+                |(base, _)| (base, fuzukue_v3::leaf(base)),
+            );
+            if fuzukue_v3::leaf(dir) == folder && !file.is_empty() && missing {
+                let leaf = fuzukue_v3::leaf(&path);
+                let sibling = if base.is_empty() {
+                    leaf.into()
+                } else {
+                    format!("{base}/{leaf}")
+                };
+                project.resolve(&sibling)?;
+                self.relocated.insert(path, sibling.clone());
+                return Ok(sibling);
+            }
+        }
+        Ok(path)
+    }
+
+    fn read_external(&mut self, project: &Project, prefix: &str, path: &str) -> Result<()> {
+        if self.external_reads >= 32 {
+            return Ok(());
+        }
+        self.external_reads += 1;
+        self.external.add(prefix, "");
+        // xr often names the auxiliary output in a build directory.
+        // Only look for the corresponding visible .tex source. Normal
+        // project component checks and revision tracking still apply.
+        let path = path.trim().trim_end_matches(".aux");
+        let source;
+        let path = if let Some((base, name)) = path.rsplit_once('/') {
+            if let Some((parent, ".temp" | "build" | "out")) = base.rsplit_once('/') {
+                source = format!("{parent}/{name}");
+                source.as_str()
+            } else {
+                path
+            }
+        } else {
+            path
+        };
+        let Ok(file) = self.relative(project, path, ".tex") else {
+            return Ok(());
+        };
+        if self.stack.contains(&file) || !project.resolve(&file).is_ok_and(|p| p.is_file()) {
+            return Ok(());
+        }
+        let text = self.file(project, &file, false)?;
+        self.external.add(prefix, &text);
+        Ok(())
+    }
+    fn include(&mut self, project: &Project, path: &str, subfile: bool) -> Result<()> {
+        ensure!(
+            self.stack.len() < 32 && !self.stack.iter().any(|p| p == path),
+            "TeX の循環参照または深すぎる読み込み: {path}"
+        );
+        let source = self
+            .file(project, path, false)
+            .with_context(|| format!("{path} を読み込めません"))?;
+        self.stack.push(path.into());
+        let mut rest = source.as_str();
+        if subfile {
+            if let Some((_, body)) = rest.split_once(r"\begin{document}") {
+                rest = body
+                    .split_once(r"\end{document}")
+                    .context("subfile の終端がありません")?
+                    .0;
+            }
+        }
+        let mut depth = 0usize;
+        let mut start = rest;
+        while !rest.is_empty() {
+            if let Some(tail) = opaque(rest) {
+                rest = tail;
+                continue;
+            }
+            if let Some((cmd, tail)) = command(rest) {
+                if depth == 0 && cmd == "externaldocument" {
+                    let tail = tail.trim_start_matches('*');
+                    let (prefix, t) = super::syntax::option(tail).unwrap_or(("", tail));
+                    if let Some((name, after)) = group(t) {
+                        self.read_external(project, prefix, name)?;
+                        rest = after;
+                        continue;
+                    }
+                }
+                if depth == 0
+                    && matches!(
+                        cmd,
+                        "input" | "include" | "subfile" | "bibliography" | "addbibresource"
+                    )
+                {
+                    let (name, after) = group(tail).with_context(|| {
+                        format!("{path}: \\{cmd} のファイル名を確認してください")
+                    })?;
+                    if matches!(cmd, "bibliography" | "addbibresource") {
+                        for name in name.split(',').filter(|name| !name.trim().is_empty()) {
+                            let file = self.relative(project, name, ".bib")?;
+                            if !self.files.contains_key(&file) {
+                                let bib = match self.file(project, &file, true) {
+                                    Ok(text) => text,
+                                    Err(e)
+                                        if e.downcast_ref::<std::io::Error>().is_some_and(
+                                            |e| e.kind() == std::io::ErrorKind::NotFound,
+                                        ) =>
+                                    {
+                                        self.missing.push(file);
+                                        continue;
+                                    }
+                                    Err(e) => {
+                                        return Err(e)
+                                            .with_context(|| format!("{file} を読み込めません"))
+                                    }
+                                };
+                                self.bib
+                                    .push_str(&bibliography(bib.trim_start_matches('\u{feff}')));
+                                self.bib.push('\n');
+                            }
+                        }
+                    } else {
+                        self.tex.push_str(&start[..start.len() - rest.len()]);
+                        if !name.trim().is_empty() || cmd != "include" {
+                            let file = self.relative(project, name, ".tex")?;
+                            if self.allow_missing
+                                && project.resolve(&file).is_err_and(|e| {
+                                    e.downcast_ref::<std::io::Error>()
+                                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                                })
+                            {
+                                ensure!(
+                                    self.missing_inputs.len() < 512,
+                                    "入力ファイルの不足が多すぎます"
+                                );
+                                self.missing_inputs.push(name.trim().to_owned());
+                                if self.tex.contains(r"\begin{document}") {
+                                    self.tex.push_str(&format!(
+                                        "\n\n【要確認 {}】\n\n",
+                                        self.missing_inputs.len()
+                                    ));
+                                } else {
+                                    self.tex.push('\n');
+                                }
+                            } else {
+                                self.include(project, &file, cmd == "subfile")?;
+                            }
+                        }
+                        start = after;
+                    }
+                    rest = after;
+                } else {
+                    if depth == 0
+                        && cmd == "end"
+                        && group(tail).is_some_and(|(n, _)| n == "document")
+                    {
+                        break;
+                    }
+                    rest = tail;
+                }
+            } else {
+                let ch = rest.chars().next().unwrap();
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth = depth.saturating_sub(1),
+                    _ => (),
+                }
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+        self.tex.push_str(start);
+        self.stack.pop();
+        Ok(())
+    }
+}
