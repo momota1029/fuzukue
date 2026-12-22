@@ -1,7 +1,3 @@
-# git archive exports Yulang with LF on every platform. Apply the same
-# patch bytes on the Windows, Linux and macOS runners.
-tools/tex-layout/*.patch text eol=lf whitespace=-blank-at-eol
-tools/tex-layout/src/** text eol=lf
 scripts/release/tex-fonts.txt text eol=lf
 crates/fuzukue/src/v3/studio.yu text eol=lf
 crates/fuzukue/src/v3/apps/*.yu text eol=lf

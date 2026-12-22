@@ -13,8 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-PATCHES = ROOT / "tools/tex-layout"
-REVISION = "df8ddf9be0c412dec8a33b09b391a863b7a05385"
+REVISION = "a326aa0302ffa42bf347f28744198e0be652a54b"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",
@@ -24,28 +23,23 @@ ITALIC = tuple(f"lmroman{n}-italic" for n in (7, 8, 9, 10, 12))
 
 
 def extract(repo, dest):
-    dest.mkdir()
+    if os.environ.get("YULANG_REV", REVISION) != REVISION:
+        raise SystemExit("YULANG_REV differs from the pinned revision in scripts/build-tex-layout.py")
+    # Archive the committed files on every OS, independent of core.autocrlf
+    # and of any local edits in the sibling checkout.
     with tempfile.TemporaryFile() as tar:
         subprocess.run(
             ["git", "-C", repo, "archive", "--format=tar", REVISION, "--",
              "Cargo.toml", "Cargo.lock", ".cargo", "rustfmt.toml", "LICENSE-APACHE",
              "LICENSE-MIT", "crates", "apps", "lib", "examples", "web/playground/fonts", "tools/xtask",
+             "tools/tex-layout",
              "notes/verification/2026-12-16-type-sharing/quotation.yu", "tools/script-time/filtered.yu",
              "notes/verification/yumark-amsmath-fractions.yu", "notes/verification/yumark-fences.yu"],
             stdout=tar, check=True,
         )
+        dest.mkdir()
         tar.seek(0)
         subprocess.run(["tar", "-xf", "-"], cwd=dest, stdin=tar, check=True)
-    # A build directory may be inside another Git work tree. Without this
-    # ceiling git apply silently skips paths outside the current prefix.
-    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(dest.parent.resolve()))
-    for name in ("math", "engine"):
-        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--no-index", PATCHES / (name + ".patch")],
-                       cwd=dest, env=env, check=True)
-    scene = dest / "crates/yu-core/examples/math_pdf/scene.rs"
-    if b'line.strip_prefix("layout line ")' not in scene.read_bytes():
-        raise SystemExit("TeX layout patch did not apply")
-    shutil.copytree(PATCHES / "src", dest, dirs_exist_ok=True)
 
 
 def copy_fonts(src, dest):
@@ -79,7 +73,7 @@ def main():
     parser.add_argument("--fonts", type=Path, default=Path(os.environ.get(
         "YUMARK_FONTS", Path.home() / ".yulang/share/yulang/fonts")))
     parser.add_argument("--out", type=Path, required=True, help="new local tools directory")
-    parser.add_argument("--source-only", action="store_true", help="only extract the patched source")
+    parser.add_argument("--source-only", action="store_true", help="only extract the pinned source")
     parser.add_argument("--cache", type=Path, help="reuse a dedicated Cargo build directory")
     parser.add_argument("--release", action="store_true")
     args = parser.parse_args()

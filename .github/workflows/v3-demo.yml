@@ -18,7 +18,7 @@ permissions:
 env:
   APPS_REV: 9d36961cc6f0624f120322dbc73fc2d74cf3b7ab
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: df8ddf9be0c412dec8a33b09b391a863b7a05385
+  YULANG_REV: a326aa0302ffa42bf347f28744198e0be652a54b
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -68,7 +68,7 @@ jobs:
           ref: ${{ env.YULANG_REV }}
           path: yulang
           persist-credentials: false
-      - name: Apply the same editable TeX layout engine on each platform
+      - name: Extract the pinned Yulang source for editable TeX documents
         shell: bash
         run: |
           python=python3
