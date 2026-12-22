@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Round-trip the built-in jsclasses fixtures through the actual v3 editor server.
+
+Only fixed documents created below enter a TeX engine. User files and reference
+PDFs are never inputs to the converter or the export operation. Requires the
+same environment as test-jsclasses.py --extended, plus the v3 server.
+"""
+import argparse
+from collections import Counter
+import csv
+import os
+from pathlib import Path
+import re
+import runpy
+import tempfile
+import unicodedata
+
+import pymupdf
+
+
+HERE = Path(__file__).resolve().parent
+JS = runpy.run_path(str(HERE / "test-jsclasses.py"))
+V3 = runpy.run_path(str(HERE / "test-v3.py"))
+TABLES = {"grid", "grid-array", "grid-resized"}
+MATRICES = {"commutative", "commutative-wide"}
+FIGURES = MATRICES | {"picture", "xe-graph", "sloped", "stealth"}
+FLOWS = {"standard-flow", "double-flow", "double11-flow"}
+SMOKE = TABLES | FIGURES | FLOWS | {
+    "custom-tags", "math-styles", "page-points", "matter", "jsreport",
+    "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
+    "book-number-jsbook-section", "appendix-equations", "book-open-left",
+    "counter-families", "report-inline-title",
+}
+# Edit only a disposable server document. Replacements have the same width
+# so the original drawing coordinates still make a useful comparison.
+EDITS = {"grid": ("札幌", "神戸"), "picture": ("座標と曲線", "図形と曲線")}
+
+
+def export_case(api, file, name, directory):
+    source = (directory / "out/main.yu").read_text(encoding="utf-8")
+    api("create", "saved", file=file, source=source)
+    snapshot = api("sync", "snapshot", file=file)
+    if source != snapshot["source"]:
+        raise ValueError("server did not load the migrated source")
+    if name in EDITS:
+        before, after = EDITS[name]
+        if source.count(before) != 1 or after in source:
+            raise ValueError("ambiguous fixture edit")
+        source = source.replace(before, after)
+        api("save", "saved", file=file, base=snapshot["known"]["source"], source=source)
+        snapshot = api("sync", "snapshot", file=file)
+    tex = V3["export"](api, file, snapshot["known"], "tex")
+    if source != snapshot["source"] or not tex.rstrip().endswith(r"\end{document}"):
+        raise ValueError("incomplete source or document")
+    if re.search(r"\\(?:write|input|include|read|openout|openin|catcode|immediate)\b", tex):
+        raise ValueError("unexpected file command in generated fixture")
+    required = {
+        "custom-tags": [r"\tag*{特例A}", r"\tag{通常B}"],
+        "math-styles": [r"\scriptstyle", r"\scriptscriptstyle"],
+        "picture": [r"\captionof{figure}", "controls"],
+        "matter": [r"\frontmatter", r"\mainmatter", r"\backmatter", r"\chapter{基本}"],
+        "appendix-jsbook": [r"\appendix", r"\chapter{証明}"],
+        "counter-families": [r"\newtheorem*", "[section]"],
+        "book-open-left": [r"\usepackage[even]{emptypage}"],
+        "display-size-large": [r"\fontsize", r"\newpage"],
+        "double-breaks": [r"\newpage", r"\clearpage"],
+    }.get(name, [])
+    if name in FIGURES:
+        required.append(r"\begin{tikzpicture}")
+    if name in TABLES:
+        required.extend([r"\begin{tabular}", r"\hline"])
+    if name in EDITS:
+        before, after = EDITS[name]
+        required.append(after)
+        if before in tex:
+            raise ValueError("exported the original content after saving an edit")
+    for token in required:
+        if token not in tex:
+            raise ValueError(f"missing {token!r} in LaTeX")
+    return tex
+
+
+def marks(page):
+    # Exclude the short strokes of arrowheads. Keep rules and shafts.
+    return [tuple(i["rect"]) for i in page.get_drawings()
+            if max(i["rect"].width, i["rect"].height) > 13]
+
+
+def check_marks(original, result):
+    source, target = marks(original), marks(result)
+    if not source or len(source) != len(target):
+        raise ValueError(f"rule or shaft count {len(source)} → {len(target)}")
+    worst = 0
+    for rect in source:
+        def delta(candidate):
+            return max(abs(a - b) for a, b in zip(rect, candidate))
+
+        other = min(target, key=delta)
+        worst = max(worst, delta(other))
+        target.remove(other)
+    if worst > 0.05:
+        raise ValueError(f"rule or shaft moved by {worst:.5f} PDF pt")
+    return round(worst, 5)
+
+
+def check_flow(original, result):
+    # Compare ordered glyphs across all columns, including the title,
+    # author tabular, date and the final paragraph on each page.
+    worst = 0
+    for p, q in zip(original, result, strict=True):
+        for a, b in zip(JS["glyphs"](p), JS["glyphs"](q), strict=True):
+            if a[0] != b[0]:
+                raise ValueError(f"page {p.number + 1} changed paragraph order")
+            worst = max(worst, *(abs(x - y) for x, y in zip(a[1:], b[1:])))
+    if worst > 0.1:
+        raise ValueError(f"title or body moved by {worst:.5f} PDF pt")
+    return round(worst, 5)
+
+
+def links(doc):
+    result = []
+    for page in doc:
+        for entry in page.get_links():
+            target = entry.get("page", -1)
+            if target not in range(len(doc)):
+                raise ValueError(f"unresolved link on page {page.number + 1}")
+            result.append((page.number, target))
+    return sorted(result)
+
+
+def check_text(name, migrated, exported):
+    def compact(page):
+        return "".join(unicodedata.normalize("NFKC", page.get_text()).split())
+
+    expected = compact(migrated)
+    actual = compact(exported)
+    if name in EDITS:
+        expected = expected.replace(*EDITS[name])
+    # Header, body and folio can be stored in a different drawing order.
+    # Count Japanese text on each page, including repeated running heads.
+    japanese = re.compile("[一-龥ぁ-んァ-ヴー]")
+    if Counter(japanese.findall(expected)) != Counter(japanese.findall(actual)):
+        raise ValueError(f"page {migrated.number + 1} changed Japanese text")
+    if name.startswith(("book-number-", "appendix-")):
+        numbers = re.compile(r"\((?:付録)?(?:[A-Z]\.)?\d+(?:\.\d+)*\)")
+        if Counter(numbers.findall(expected)) != Counter(numbers.findall(actual)):
+            raise ValueError(f"page {migrated.number + 1} changed equation numbers")
+    if name == "counter-families":
+        for text in ("補題1.", "補題2.", "定理1.1.", "注.補足", "定理1.2."):
+            if text not in actual:
+                raise ValueError(f"incorrect theorem counter or punctuation: {text}")
+
+
+def compile_and_check(name, directory, tex, env):
+    folder = directory / "export"
+    folder.mkdir()
+    (folder / "main.tex").write_text(tex, encoding="utf-8")
+    engine = "xelatex" if "program = xelatex" in tex else "pdflatex"
+    for _ in range(3):
+        JS["run"]([engine, "-no-shell-escape", "-interaction=nonstopmode",
+                   "-halt-on-error", "main.tex"], folder, env)
+        log = (folder / "main.log").read_text(encoding="utf-8", errors="replace")
+        if "Rerun" not in log and "undefined" not in log:
+            break
+    for warning in ("Missing character", "undefined references", "multiply defined", "Overfull "):
+        if warning in log:
+            raise ValueError(f"{engine}: {warning.strip()}")
+    with (
+        pymupdf.open(directory / "main.pdf") as original,
+        pymupdf.open(directory / "out/main.pdf") as migrated,
+        pymupdf.open(folder / "main.pdf") as exported,
+    ):
+        if len(original) != len(migrated) or len(original) != len(exported):
+            raise ValueError(f"pages {len(original)} → {len(migrated)} → {len(exported)}")
+        for x, y, z in zip(original, migrated, exported, strict=True):
+            # Dvipdfmx writes hundredths of a point. At 595 pt the PDF
+            # reader's float32 subtraction gives 0.0200195 for 595.28-595.26.
+            source_delta = max(abs(a - b) for a, b in zip(x.rect, z.rect))
+            output_delta = max(abs(a - b) for a, b in zip(y.rect, z.rect))
+            if round(source_delta, 3) > 0.02 or output_delta > 0.0051:
+                raise ValueError(f"page {x.number + 1} sizes {x.rect} → {y.rect} → {z.rect}")
+            check_text(name, y, z)
+        targets = links(migrated)
+        if links(exported) != targets:
+            raise ValueError(f"link destinations {targets} → {links(exported)}")
+        if name in EDITS:
+            text = "".join(page.get_text() for page in exported)
+            if EDITS[name][1] not in "".join(text.split()):
+                raise ValueError("saved text is missing in the new PDF")
+        delta = check_marks(original[0], exported[0]) if name in TABLES | MATRICES else ""
+        flow = check_flow(original, exported) if name in FLOWS else ""
+        return [name, len(original), len(targets), delta, flow, log.count("Underfull ")]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("converter", type=Path)
+    parser.add_argument("server", type=Path)
+    cases = {case.name: case for case in JS["cases"](True)}
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--only", nargs="+", choices=cases, metavar="CASE")
+    group.add_argument("--all", action="store_true", help="include every extended jsclasses fixture")
+    parser.add_argument("--out", type=Path, help="new folder to keep the fixtures, exports and report")
+    args = parser.parse_args()
+    chosen = cases if args.all else set(args.only or SMOKE)
+    with tempfile.TemporaryDirectory(prefix="roundtrip-") as tmp:
+        root = Path(tmp).resolve()
+        folder = args.out.resolve() if args.out else root / "fixtures"
+        folder.mkdir(parents=True)
+        cache = root / "tex-cache"
+        cache.mkdir()
+        env = dict(os.environ, TEXMFVAR=str(cache), TEXMFCACHE=str(cache),
+                   openin_any="p", openout_any="p")
+        documents = root / "documents"
+        documents.mkdir()
+        positions, results = [], []
+        with (
+            V3["server"](args.server.resolve(), documents, root / "state") as address,
+            V3["client"](address) as api,
+        ):
+            for i, name in enumerate(sorted(chosen)):
+                case = cases[name]
+                try:
+                    # Luaotfload opens its installed font database by absolute
+                    # path. Allow this only for our fixed LuaLaTeX inputs.
+                    source_env = dict(env, openin_any="a") if case.engine == "lualatex" else env
+                    positions.append(JS["test"](case, folder, args.converter.resolve(), source_env))
+                    directory = folder / name
+                    tex = export_case(api, f"paper{i}.yu", name, directory)
+                    results.append(compile_and_check(name, directory, tex, env))
+                except Exception as exc:
+                    raise RuntimeError(f"{name}: {exc}") from exc
+                print(f"{name} passed", flush=True)
+        with (folder / "positions.csv").open("x", encoding="utf-8", newline="") as file:
+            report = csv.writer(file)
+            report.writerow(["case", "pages", "ja_glyphs", "max_dx_pt", "max_dy_pt", "max_size_pt"])
+            report.writerows(positions)
+        with (folder / "roundtrip.csv").open("x", encoding="utf-8", newline="") as file:
+            report = csv.writer(file)
+            report.writerow(["case", "pages", "links", "max_rule_or_shaft_error_pt",
+                             "max_flow_error_pt", "underfull"])
+            report.writerows(results)
+        print(f"{len(results)} passed, {sum(row[1] for row in results)} pages, "
+              f"{sum(row[2] for row in results)} links")
+
+
+if __name__ == "__main__":
+    main()

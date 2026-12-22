@@ -656,6 +656,23 @@ $x$の値。
     yield Case("matter-odd", short, cls="jsbook")
     yield Case("matter-openany", short, "openany", "jsbook")
     yield Case("matter-oneside", short, "oneside", "jsbook")
+    yield Case("book-open-left", r"""\chapter{最初}
+余白を比べる。
+\chapter{次章}
+一つの例。
+""", "openleft", "jsbook")
+    yield Case("report-inline-title", TITLE + "最初の文。\n", "notitlepage", "jsreport")
+    yield Case("counter-families", r"""\begin{lemma}一つ目。\end{lemma}
+\section{初節}
+\begin{lemma}二つ目。\end{lemma}
+\begin{theorem}大事な内容。\end{theorem}
+\begin{note}補足説明。\end{note}
+\begin{theorem}別の内容。\end{theorem}
+""", preamble=r"""\usepackage{amsthm}
+\newtheorem{lemma}{補題}
+\newtheorem{theorem}{定理}[section]
+\newtheorem*{note}{注}
+""")
     yield Case("stealth", STEALTH, preamble=r"\usepackage{tikz}"+"\n")
     yield Case("sloped", SLOPED,
                preamble="\\usepackage{tikz}\n\\usetikzlibrary{arrows.meta,decorations.pathreplacing}\n")

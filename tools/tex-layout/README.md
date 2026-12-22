@@ -24,6 +24,27 @@ Computer Modern の文字幅、斜体補正量、単語間の空きと伸縮量�
 
     python3 -B scripts/test-jsclasses.py target/debug/examples/tex_to_yumark --only undated book-number italic proof
 
+### 編集後の TeX を再度組版する
+
+同じ版の `tex_to_yumark` と `fuzukue-v3-server` を用意する。
+検査には Python 3.11 以降、PyMuPDF、TeX Live の日本語・欧文環境、原ノ味フォント、
+XeLaTeX、LuaLaTeX、upLaTeX、dvipdfmx を使う。
+
+    python3 -B scripts/test-tex-roundtrip.py target/debug/examples/tex_to_yumark \
+        target/debug/fuzukue-v3-server --all --out target/tex-roundtrip
+
+出力先には新しいディレクトリを指定する。`--out` を省くと一時ディレクトリに出力し、終了時に削除する。
+`--all` を省くと代表例に絞り、`--only grid picture` なら表と図の編集だけを試せる。
+TeX エンジンに渡すファイルはスクリプト内の固定例とその変換結果に限る。外部の原稿を渡す機能はない。
+
+1. 元の TeX を組版し、参照 PDF なしで生成した Yumark の PDF と比較する。`positions.csv` に和文の文字数、位置、サイズの最大差を記録する。
+2. 実際の編集サーバーで原稿を開く。表の地名と図の説明を変更する例では、保存後に読み直した版から TeX を書き出す。
+3. 出力を再コンパイルし、用紙寸法、ページごとの和文、内部リンクの移動元と移動先、式番号、保存した変更を照合する。
+   `roundtrip.csv` にページ数、リンク数、余白の警告数を記録する。表と可換図式では長い罫線と矢の軸の位置、
+   一段組と二段組の連続した段落では文字順、座標とサイズも比較する。距離の単位は PDF ポイント。
+
+### Beamer
+
 自作 Beamer テーマの段落には `slide-v1` の `flow` で本文領域と整列方法を渡す。
 `s` に続く値は段落間隔、リストの深さ、前・中・後の空きと各空きの縮み量、周囲の文字サイズ。
 距離は 1/1000 PDF pt、文字サイズは TeX のサイズ指定に従う。
