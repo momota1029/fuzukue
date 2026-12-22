@@ -154,6 +154,29 @@ fn definition<'a>(s: &'a str, name: &str) -> Option<&'a str> {
         .map(|(body, _)| body)
 }
 
+// s follows a display delimiter. A single end of line continues
+// the preceding paragraph. Comments consume their own end of line.
+pub(super) fn new_paragraph(mut s: &str) -> bool {
+    let mut newline = false;
+    loop {
+        s = s.trim_start_matches([' ', '\t', '\r']);
+        if let Some(t) = s.strip_prefix('\n') {
+            if newline {
+                return true;
+            }
+            newline = true;
+            s = t;
+        } else if s.starts_with('%') {
+            let Some((_, t)) = s.split_once('\n') else {
+                return false;
+            };
+            s = t;
+        } else {
+            return super::command(s).is_some_and(|(name, _)| name == "par");
+        }
+    }
+}
+
 /// pTeX ignores the endline after a full-width Japanese character.
 /// An empty line, on the other hand, ends the paragraph.
 pub(super) fn after_control_word(s: &str) -> &str {
@@ -898,7 +921,7 @@ my tex_config(value: rows) =
 my tex_role(tag: str, value: rows) =
     my parts = value.items.map: \p ->
         if tag == "center" and p.target.family == "layout": p
-        else if p.kind == "paragraph" or (p.kind == "drawing" and tag == "rule"): tex_label tag p
+        else if p.kind == "paragraph" or (p.kind == "drawing" and (tag == "rule" or tag == "hrule")): tex_label tag p
         else: p
     rows {{items:parts,}}"#, settings).unwrap();
         if markers.iter().any(|m| m.starts_with(r"\tex_hrule(")) {

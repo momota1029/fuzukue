@@ -959,6 +959,7 @@ impl Document {
     }
     fn render(&mut self, mut s: &str, depth: usize) -> Result<()> {
         ensure!(depth < 48, "TeX の入れ子が深すぎます");
+        let input = s;
         while !s.is_empty() {
             self.steps += 1;
             ensure!(
@@ -1011,6 +1012,23 @@ impl Document {
                     s = t;
                     continue;
                 }
+                let js_display = self.layout.js.as_ref().is_some_and(|js| !js.xe)
+                    && !matches!(l, "$" | r"\(" | r"\begin{math}");
+                if js_display {
+                    let before = input[..input.len() - s.len()].trim_end_matches([' ', '\t', '\r']);
+                    let previous = before.trim_end_matches([' ', '\t', '\r', '\n']);
+                    if previous.ends_with(r"\par")
+                        || before[previous.len()..]
+                            .bytes()
+                            .filter(|c| *c == b'\n')
+                            .count()
+                            >= 2
+                    {
+                        self.paragraph();
+                        self.emit(r#"\tex_start("new-par")"#);
+                        self.paragraph();
+                    }
+                }
                 let display = self.layout.js.is_some()
                     && (l.contains("equation")
                         || l.starts_with(r"\begin{align")
@@ -1033,6 +1051,11 @@ impl Document {
                     self.js_qed_line();
                 } else {
                     self.formula(l, inner, r)?;
+                }
+                if js_display && jsclasses::new_paragraph(t) {
+                    self.paragraph();
+                    self.emit(r#"\tex_start("new-par")"#);
+                    self.paragraph();
                 }
                 if display
                     && !t.trim_start_matches([' ', '\t']).starts_with(['\n', '%'])
@@ -1239,6 +1262,16 @@ impl Document {
                         let previous = self.body_face;
                         self.set_body_face((n, previous.1));
                         self.render(content, depth + 1)?;
+                        // TeX selects the baseline skip when the paragraph
+                        // ends. If a group closes before \par, its final
+                        // lines use the restored leading and the local font.
+                        if !part.ends_with(r"\par")
+                            && !inside.trim_end_matches([' ', '\t', '\r']).ends_with("\n\n")
+                        {
+                            let outer = if previous.0 == 0 { 10 } else { previous.0 };
+                            self.paragraph();
+                            self.emit(format!(r#"\tex_start("end-size {outer}")"#));
+                        }
                         self.set_body_face(previous);
                     } else {
                         self.render(content, depth + 1)?;
@@ -2396,7 +2429,9 @@ impl Document {
                         s = tail;
                         continue;
                     }
-                    if self.layout.js.is_some() && !self.layout.custom_head
+                    let role = self.layout.js.is_some()
+                        && !(self.layout.custom_head && self.macros.contains_key(cmd));
+                    if role
                         || following_heading.is_some()
                         || name.contains(['$', '\\'])
                         || cmd != level
@@ -2410,7 +2445,6 @@ impl Document {
                             .and_then(|(_, t)| group(t))
                             .map_or(tail, |(_, t)| t);
                         let label = post.trim_start().strip_prefix(r"\label").and_then(group);
-                        let role = self.layout.js.is_some() && !self.layout.custom_head;
                         if role {
                             self.paragraph();
                             self.emit(format!(
@@ -3279,10 +3313,31 @@ impl Document {
                                 .iter()
                                 .any(|p| text.contains(p))
                         {
-                            self.emit(format!("\\tex_size({})[", font(cmd).unwrap()));
+                            let size = font(cmd).unwrap();
+                            let rest = &tail[end..];
+                            let following = rest.trim_start();
+                            let persist = depth == 0
+                                && self.layout.js.as_ref().is_some_and(|js| !js.xe)
+                                && (jsclasses::new_paragraph(rest)
+                                    || math(following).is_some_and(|(l, _, _, _)| {
+                                        !matches!(l, "$" | r"\(" | r"\begin{math}")
+                                    }));
+                            if persist
+                                && self
+                                    .text
+                                    .strip_suffix('\n')
+                                    .and_then(|t| t.chars().next_back())
+                                    .is_some_and(jsclasses::japanese)
+                            {
+                                self.text.pop();
+                            }
+                            self.emit(format!("\\tex_size({size})["));
                             self.render(text, depth + 1)?;
                             self.emit("]");
-                            next = &tail[end..];
+                            if persist {
+                                self.set_body_face((size, self.body_face.1));
+                            }
+                            next = rest;
                         } else {
                             self.notes.insert(format!("本文の文字サイズ: \\{cmd}"));
                         }

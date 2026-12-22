@@ -394,8 +394,9 @@ Python の PyMuPDF、IPAexGothic、原ノ味ゴシック、Liberation Sans と�
 対象の見出し罫線とブロックの背景領域の差が 0.05 PDF pt 以内か調べる。数式や図の全要素の一致は判定しない。
 
 和文クラスの検査には upLaTeX と dvipdfmx を使う。拡張検査には LuaLaTeX と XeLaTeX も必要。
-証明の固定原稿では行送りを 3 通りに変え、文字と証明記号の位置を検査する。背景色だけを設定した
-Beamer では、等号を含む行内数式を本文と一緒に出力できることも確かめる。
+証明の固定原稿では行送りを 3 通りに変え、文字と証明記号の位置を検査する。
+別の原稿では本文の途中で文字サイズを切り替え、数式番号の大きさ、独立数式の前後で段落を分けた
+ときの行位置、横罫線の位置を原本 PDF と比較する。背景色だけを設定した Beamer では、等号を含む行内数式を本文と一緒に出力できることも確かめる。
 
     python3 -B scripts/test-jsclasses.py target/debug/examples/tex_to_yumark --extended
     python3 -B scripts/test-beamer-layout.py target/debug/examples/tex_to_yumark

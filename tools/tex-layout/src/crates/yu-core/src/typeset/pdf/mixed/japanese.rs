@@ -76,6 +76,7 @@ pub struct BlockStyle {
     centered: bool,
     tied: bool,
     body_change: Option<(u8, u32)>,
+    end_size: Option<u8>,
     parskip: f32,
     size: u8,
     tabs: Option<[u16; 3]>,
@@ -85,10 +86,12 @@ pub struct BlockStyle {
     clear_page: bool,
     runin: bool,
     noindent: bool,
+    new_par: bool,
     ams_first: bool,
     ams_row: bool,
     starred: bool,
     short_rule: bool,
+    bare_rule: bool,
     first_unit: bool,
     gap: i32,
     page_style: Option<LocalStyle>,
@@ -187,6 +190,17 @@ impl Layout {
         }
         let (name, text) = data.split_once(' ').unwrap_or((data, ""));
         match name {
+            "end-size" => {
+                if let Some(prev) = index.checked_sub(1) {
+                    let size = text
+                        .parse()
+                        .ok()
+                        .filter(|&n| (5..=40).contains(&n))
+                        .ok_or("invalid restored font size")?;
+                    self.blocks.entry(prev).or_default().end_size = Some(size);
+                }
+                return Ok(());
+            }
             "qed-line" => {
                 let prev = index
                     .checked_sub(1)
@@ -310,6 +324,10 @@ impl Layout {
                 b.noindent = true;
                 return Ok(());
             }
+            "new-par" => {
+                b.new_par = true;
+                return Ok(());
+            }
             "noindent" => {
                 b.noindent = true;
                 return Ok(());
@@ -420,6 +438,10 @@ impl Layout {
             }
             "headline" => Role::Headline,
             "sub" => Role::Sub,
+            "hrule" => {
+                b.bare_rule = true;
+                Role::Rule
+            }
             "rule" => Role::Rule,
             "box" => Role::Box,
             "title" => Role::Title,
@@ -523,6 +545,24 @@ impl Layout {
                 if p.end_label.is_some() && roman {
                     b.tag = Some(if js.sans_label {
                         (if extra { 9 } else { 2 }, js.em * 0.9, js.link)
+                    } else if js.xe == 0 {
+                        let ratio = relative_size(b.size).0;
+                        let pt = js.em * ratio;
+                        let design = if js.fixed_design { 10. * ratio } else { pt };
+                        let face = if b.size < 8 {
+                            6
+                        } else if b.size == 8 {
+                            4
+                        } else if extra && b.size == 9 {
+                            13
+                        } else if extra && design >= 16. {
+                            16
+                        } else if extra && design >= 11.5 {
+                            12
+                        } else {
+                            2
+                        };
+                        (face, pt, [0; 3])
                     } else {
                         (2, js.em, [0; 3])
                     });
@@ -563,7 +603,8 @@ impl Layout {
                 cover = false;
             }
             if matches!(b.role, Role::Body | Role::SummaryColumn) && p.block.indent > 0 {
-                let flush = b.after_proof.is_none()
+                let flush = !b.new_par
+                    && b.after_proof.is_none()
                     && matches!(last, Some(Role::Display | Role::Entry | Role::Summary))
                     || (js.xe > 0 || js.english)
                         && matches!(
@@ -769,8 +810,14 @@ impl PageStyle {
                 | SummaryColumn
         );
         let n = if body { p.composition.size } else { 10 };
-        let (factor, baselines) = relative_size(n);
-        let body_pitch = if n == 10 || self.columns && n == 12 {
+        let (factor, _) = relative_size(n);
+        let baseline_size = if role == Body {
+            p.composition.end_size.unwrap_or(n)
+        } else {
+            n
+        };
+        let baselines = relative_size(baseline_size).1;
+        let body_pitch = if baseline_size == 10 || self.columns && baseline_size == 12 {
             self.leading
         } else {
             self.leading * baselines / 16.
@@ -818,7 +865,14 @@ impl PageStyle {
                 }
         } else {
             match role {
-                Display => body_pitch * 0.75,
+                // Only the three text sizes with distinct narrow
+                // baselines change pitch in jsclasses' everydisplay.
+                Display => match n {
+                    8 => self.leading * 9.5 / 16.,
+                    9 => self.leading * 11. / 16.,
+                    10 => self.leading * 12. / 16.,
+                    _ => body_pitch,
+                },
                 Center
                     if p.runs.first().is_some_and(|r| r.size == Some(12.))
                         && p.composition.gap > 0 =>

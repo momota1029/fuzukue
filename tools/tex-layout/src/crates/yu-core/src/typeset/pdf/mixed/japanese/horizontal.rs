@@ -500,7 +500,9 @@ pub(in super::super) fn layout(
                 shrink: w / 3.,
             }
         } else {
-            let zw = if prev.japanese() && !class.japanese() {
+            // The second half of a full stop or closing bracket
+            // belongs to its own font, even across a size declaration.
+            let zw = if prev.japanese() && (!class.japanese() || matches!(prev, Dot | Close)) {
                 em(i - 1)
             } else {
                 unit

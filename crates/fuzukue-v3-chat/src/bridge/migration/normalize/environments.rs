@@ -385,7 +385,7 @@ impl Document {
 
 pub(super) const RULE: &str = r#"my tex_hrule(w: int, h: int, r: int, g: int, b: int) =
     my bar = drawing(w,h,{fill(ink(r,g,b),rect(pt(0,0),pt(w,h)))})
-    tex_role "rule": with_size((paper {site:"",}).render_block bar,2)
+    tex_role "hrule": with_size((paper {site:"",}).render_block bar,2)
 "#;
 
 type Head<'a> = (&'a str, String, &'a str, &'a str, &'a str, &'a str, &'a str);

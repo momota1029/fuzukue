@@ -107,6 +107,15 @@ impl PageStyle {
                     r.down += mp(p.composition.side.unwrap_or(0.));
                 }
             }
+            if let Some((_, size, _)) = p.composition.tag
+                && self.xe == 0
+                && !self.sans_label
+            {
+                // The parentheses of the equation number can be taller
+                // than the formula itself.
+                r.up = r.up.max(mp(0.75 * size));
+                r.down = r.down.max(mp(0.25 * size));
+            }
             if p.composition.qed.is_some() && p.composition.tag.is_some() {
                 // The equation number occupies the right margin.
                 // amsthm lowers the box by one display baseline.
@@ -165,26 +174,56 @@ impl PageStyle {
                 let mut v = parskip;
                 if role == Rule {
                     step = extent;
-                    v = if ps[prev.paragraph].composition.short_rule || p.composition.gap != 0 {
+                    v = if p.composition.bare_rule {
+                        0.
+                    } else if ps[prev.paragraph].composition.short_rule || p.composition.gap != 0 {
                         self.rule_only
                     } else {
                         self.rule_before
                     };
-                } else if before == Rule {
+                } else if before == Rule && role != Display {
                     step = extent;
-                    v += self.rule_after;
+                    if !ps[prev.paragraph].composition.bare_rule {
+                        v += self.rule_after;
+                    }
                 } else if role == Display {
                     let g = &shaped[prev.paragraph].glyphs;
                     let end = prev.inset
                         + (g.position(prev.glyphs.end) - g.position(prev.glyphs.start)) as f32;
+                    // In vertical mode TeX first starts a paragraph,
+                    // then adds an empty line before the display. Its
+                    // depth is zero even for a very tall formula.
+                    let empty = self.xe == 0
+                        && !p.composition.ams_row
+                        && (p.composition.new_par
+                            || matches!(
+                                before,
+                                Rule | Sub | Claim | Section | Subsection | SmallSection
+                            ));
+                    // TeX adds two quads of the text font to the
+                    // preceding line before selecting short skips.
+                    let size = ps[prev.paragraph].composition.size;
+                    let quad = if self.xe == 0 && before == Body {
+                        em * super::relative_size(size).0
+                    } else {
+                        em
+                    };
                     let short = !p.composition.ams_first
                         && before != Display
-                        && end + 2000. * em / self.zw <= r.inset;
+                        && (empty || end + 2000. * quad / self.zw <= r.inset);
+                    let compact = match (self.xe, p.composition.size) {
+                        (0, 9) => Some(0.9 * em),
+                        (0, 8) => Some(0.6 * em),
+                        _ => None,
+                    };
                     if !p.composition.ams_row {
-                        after_display = if short { self.below_short } else { self.below };
+                        after_display =
+                            compact.unwrap_or(if short { self.below_short } else { self.below });
                     }
                     v = if p.composition.ams_row {
                         self.jot
+                    } else if let Some(skip) = compact {
+                        if short { 0. } else { skip }
                     } else if p.composition.ams_first {
                         self.above
                     } else if before == Display {
@@ -194,8 +233,26 @@ impl PageStyle {
                     } else {
                         self.above
                     };
+                    if empty {
+                        let line = mp(0.1 * em);
+                        let heading = if before == Rule {
+                            // A vertical rule sets TeX's prevdepth to
+                            // ignore_depth. The empty box has no height.
+                            if !ps[prev.paragraph].composition.bare_rule {
+                                v += self.rule_after;
+                            }
+                            0
+                        } else {
+                            mp(self.leading).max(prev.down + line)
+                        };
+                        step = heading + pitch.max(r.up + line);
+                        v += parskip;
+                    }
                 } else if before == Display {
                     v = after_display;
+                    if role == Body && p.composition.new_par {
+                        v += parskip;
+                    }
                 }
                 if matches!(role, Center | Quote | Headline) {
                     if matches!(before, Center | Headline) {

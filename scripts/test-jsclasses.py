@@ -160,6 +160,55 @@ NODES = r"""\section{構成の見取り図}
 \end{center}
 その後の文章。
 """
+VERTICAL_PREAMBLE = r"""\usepackage[dvipdfm,margin=20mm]{geometry}
+\newcommand{\breakline}{\par\vspace{.1ex}\hrule height .7pt\vspace{1.0ex}}
+\newcommand{\parthead}[2]{\clearpage\refstepcounter{section}\label{#1}#2\breakline}
+\newcommand{\sub}[1]{\par\addvspace{1.55ex plus .6ex}\noindent{\sffamily\bfseries\gtfamily#1}\par\nobreak\vspace{.2ex}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2pt}
+"""
+VERTICAL_FLOW = r"""\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\setlength{\abovedisplayshortskip}{5pt}
+\setlength{\belowdisplayshortskip}{6pt}
+最初の段落。
+\sub{小見出し}
+\begin{equation}x=y\end{equation}
+次の段落。
+
+\[x=y\]
+
+独立した段落。\par
+\begin{align}x&=y\end{align}
+ここで終わる。
+\section{新しい節}
+\[\frac{m}{k}=p\]
+本文に戻る。
+\hrule
+\begin{equation}x=y\end{equation}
+最後の段落。
+"""
+DISPLAY_SIZE = r"""最初の段落。
+\SIZE 続きの文である。
+\[x=y\]
+次の文である。
+\begin{equation}x=y\end{equation}
+次の文の続き。
+
+以降の本文。
+\newpage
+\normalsize
+標準に戻す。
+
+{\SIZE 変更した文字。
+\[x=y\]
+続きの文章。
+
+最後の行。
+}
+
+ここで終わり。
+"""
 PROOF_PREAMBLE = r"""\usepackage{amsmath,amsthm}
 \newtheorem{theorem}{定理}[section]
 \renewcommand{\proofname}{証明}
@@ -334,6 +383,11 @@ def cases(extended):
         yield Case(cls, BOOK, "11pt,nomag*", cls, tolerance=0.3)
         yield Case(cls + "-chapter", CHAPTER + HEADINGS, cls=cls)
         yield Case(cls + "-columns", CHAPTER + HEADINGS, "twocolumn", cls)
+    yield Case("vertical-display", VERTICAL_FLOW, "11pt,nomag*,a4paper",
+               preamble=VERTICAL_PREAMBLE)
+    for size in ("footnotesize", "small", "large", "Large", "LARGE", "Huge"):
+        yield Case("display-size-" + size, DISPLAY_SIZE.replace("SIZE", size),
+                   preamble="\\usepackage[dvipdfm,margin=20mm]{geometry}\n")
     for factor in ("0.93", "1", "1.06"):
         yield Case(f"proof-flow-{factor}", PROOF_FLOW, "10pt,a4paper", tolerance=0.1,
                    preamble=r"\usepackage[dvipdfm,margin=20mm]{geometry}" + "\n"
@@ -472,6 +526,33 @@ def compare(case, path):
                     if delta(nearest) > 0.025:
                         raise ValueError(f"page {i} misplaced proof rule {rect} → {nearest}")
                     dst.remove(nearest)
+            if case.name == "vertical-display":
+                src, dst = list(symbol_origins(a)), list(symbol_origins(b))
+                if (len(src) != 5 or len(dst) != len(src)
+                        or any(abs(p[1] - q[1]) > 0.06 for p, q in zip(src, dst))):
+                    raise ValueError(f"display baselines {src} → {dst}")
+                def rule(page):
+                    rects = [r for r in page.get_drawings() if r["rect"].width > 400]
+                    if len(rects) != 1:
+                        raise ValueError("expected one horizontal rule")
+                    rect = rects[0]["rect"]
+                    return (rect.x0, (rect.y0 + rect.y1) / 2, rect.width,
+                            rects[0]["width"] if rect.height == 0 else rect.height)
+
+                if any(abs(u - v) > 0.02 for u, v in zip(rule(a), rule(b))):
+                    raise ValueError(f"rule position or size {rule(a)} → {rule(b)}")
+            if case.name.startswith("display-size-"):
+                def math_runs(page, target):
+                    return [(char["origin"][1], span["size"])
+                            for block in page.get_text("rawdict")["blocks"]
+                            for line in block.get("lines", []) for span in line["spans"]
+                            for char in span["chars"] if char["c"] == target]
+
+                for symbol, expected in (("=", 2 if i == 1 else 1), ("(", 1 if i == 1 else 0)):
+                    src, dst = math_runs(a, symbol), math_runs(b, symbol)
+                    if (len(src) != expected or len(dst) != expected
+                            or any(abs(u-v) > 0.025 for p, q in zip(src, dst) for u, v in zip(p, q))):
+                        raise ValueError(f"page {i} math size or baseline {symbol} {src} → {dst}")
             if case.name == "xe-graph":
                 def boxes(p):
                     return [(*d["rect"], d["width"]) for d in p.get_drawings()
