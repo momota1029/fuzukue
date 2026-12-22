@@ -3,6 +3,7 @@
 //! normally before the final sub-point displacement is applied.
 use super::super::{Alignment, Content, Paragraph, Row, Run};
 use std::num::NonZeroU32;
+mod flow;
 mod stack;
 pub(super) mod stock;
 use stack::{Layer, Zone};
@@ -21,11 +22,14 @@ pub struct SlideFonts {
 pub(in super::super) struct Format {
     pub(in super::super) symbol: bool,
     pub(in super::super) hang: f32,
+    pub(in super::super) liberation: bool,
+    pub(in super::super) width_delta: i32,
     dx: i32,
     baseline: u32,
     zone: Zone,
     layer: Option<Layer>,
     stock: Option<stock::Setting>,
+    flow: Option<flow::Setting>,
 }
 
 impl Paragraph {
@@ -48,47 +52,92 @@ impl Paragraph {
         let dx = number()?;
         let baseline = number()?;
         let align = fields.next().unwrap_or("left");
-        let zone = Zone::read(fields.next().unwrap_or(""))?;
+        let name = fields.next().unwrap_or("");
+        let mut width_delta = 0;
+        let (zone, flow) = if name == "flow" {
+            (Zone::Fixed, Some(flow::Setting::read(&mut fields, em)?))
+        } else if name == "strip" {
+            width_delta = fields
+                .next()
+                .and_then(|s| s.parse::<i32>().ok())
+                .filter(|n| n.unsigned_abs() <= 1000)
+                .ok_or("invalid slide measure")?;
+            (Zone::Fixed, None)
+        } else {
+            (Zone::read(name)?, None)
+        };
         if fields.next().is_some()
             || !matches!(
                 font,
-                "heros" | "bold" | "ipa" | "sans" | "sans-bold" | "roman"
+                "heros"
+                    | "bold"
+                    | "ipa"
+                    | "ja-latin"
+                    | "ja-latin-bold"
+                    | "ja"
+                    | "ja-bold"
+                    | "sans"
+                    | "sans-bold"
+                    | "roman"
             )
             || !matches!(align, "left" | "right" | "center")
             || !(1000..=72000).contains(&em)
             || !(1000..=144000).contains(&pitch)
-            || dx.unsigned_abs() > 1000
+            || dx.unsigned_abs() > 1000 && !(name == "strip" && (0..=120000).contains(&dx))
             || !(0..=2_000_000).contains(&baseline)
         {
             return Err("invalid slide typography".into());
         }
-        let panel = self
-            .slide
-            .as_ref()
-            .and_then(|s| s.panel)
-            .ok_or("slide typography requires an absolute panel")?;
-        if panel.wrap
-            || (panel.x == 0 && dx < 0)
-            || baseline != 0
-                && ((baseline as u64) < 1000 * u64::from(panel.y)
-                    || (baseline as u64) > 1000 * (u64::from(panel.y) + u64::from(panel.height)))
-        {
-            return Err("invalid slide text baseline".into());
-        }
+        let (em, pitch) = if let Some(setting) = flow {
+            if self.slide.as_ref().is_none_or(|s| s.panel.is_some()) || baseline != 0 {
+                return Err("flow requires unplaced slide content".into());
+            }
+            setting.sizes(self)
+        } else {
+            let panel = self
+                .slide
+                .as_ref()
+                .and_then(|s| s.panel)
+                .ok_or("slide typography requires an absolute panel")?;
+            if panel.wrap
+                || (panel.x == 0 && dx < 0)
+                || baseline != 0
+                    && ((baseline as u64) < 1000 * u64::from(panel.y)
+                        || (baseline as u64)
+                            > 1000 * (u64::from(panel.y) + u64::from(panel.height)))
+            {
+                return Err("invalid slide text baseline".into());
+            }
+            (em, pitch)
+        };
         if !self.display_math {
+            let align = if let Some(flow) = flow {
+                match flow.side {
+                    'c' => "center",
+                    'r' => "right",
+                    _ => align,
+                }
+            } else {
+                align
+            };
             self.block.align = match align {
                 "right" => Alignment::Right,
                 "center" => Alignment::Center,
                 _ => Alignment::Left,
             };
         }
+        let dx = flow.map_or(dx, |v| v.place(self, dx));
         let style = Format {
             dx,
             baseline: baseline as u32,
             zone,
             layer: None,
             hang: 0.,
+            width_delta,
+            liberation: fonts.liberation.is_some()
+                && matches!(font, "ipa" | "ja-latin" | "ja-latin-bold"),
             stock: None,
+            flow,
             symbol: false,
         };
         self.typeset_slide(style, (font, em, pitch), fonts, first);
@@ -107,8 +156,12 @@ impl Paragraph {
         let zone = style.zone;
         const PT: f32 = 72.0 / 72.27;
         let marker = self.text.split_once('\u{fffc}').map_or("", |s| s.0);
-        let bullet = marker == "▶";
-        let numbered = marker
+        // Paragraph text may start with the newline separating a wrapper
+        // and its first item. Preserve byte offsets for the following glue.
+        let label = marker.trim_start();
+        let label_start = marker.len() - label.len();
+        let bullet = label == "▶";
+        let numbered = label
             .strip_suffix('.')
             .is_some_and(|s| s.parse::<u16>().is_ok());
         let item = bullet || numbered;
@@ -121,16 +174,19 @@ impl Paragraph {
         } else {
             em as f32 * 0.001 * PT
         };
-        let quad = style.stock.map_or(10.95, |st| st.quad) * PT;
+        let quad = style.flow.map_or_else(
+            || style.stock.map_or(10.95, |st| st.quad),
+            flow::Setting::quad,
+        ) * PT;
         let hang = if item {
-            self.composition.side = Some(2. * quad);
+            self.composition.side = Some(style.flow.map_or(2., flow::Setting::indent) * quad);
             self.composition.left_only = true;
             let width = if symbol.is_some() {
                 pt * (7. / 9.)
             } else if bullet {
                 5. * PT
             } else {
-                pt * (0.556 * (marker_len - 1) as f32 + 0.278)
+                pt * (0.556 * (label.len() - 1) as f32 + 0.278)
             };
             (width + 0.5 * quad).min(2. * quad)
         } else {
@@ -154,16 +210,23 @@ impl Paragraph {
         self.composition.enabled = true;
         self.composition.quad = pt;
         self.composition.ink_metrics = true;
-        let ja = pt
-            * if matches!(font, "heros" | "bold") {
-                0.962216
-            } else {
-                1.
-            };
+        self.composition.xe = font == "ipa";
+        let ja_scale = if matches!(
+            font,
+            "heros" | "bold" | "ja" | "ja-bold" | "ja-latin" | "ja-latin-bold"
+        ) {
+            0.962216
+        } else {
+            1.
+        };
         let old = std::mem::take(&mut self.runs);
         let mut index = Vec::with_capacity(old.len());
         for (i, r) in old.iter().enumerate() {
             index.push(self.runs.len());
+            // Preserve local TeX size changes within the paragraph, e.g.
+            // a scriptsize source note inside a normalsize item.
+            let pt = style.flow.map_or(pt, |f| f.run_size(r.size, pt));
+            let ja = pt * ja_scale;
             if !matches!(r.content, Content::Text) {
                 let size = if item && r.start == marker_len && matches!(r.content, Content::Glue(_))
                 {
@@ -178,15 +241,18 @@ impl Paragraph {
                 continue;
             }
             let end = old.get(i + 1).map_or(self.text.len(), |r| r.start);
-            let bold = matches!(font, "bold" | "sans-bold") || r.face == 1;
+            let bold =
+                matches!(font, "bold" | "sans-bold" | "ja-bold" | "ja-latin-bold") || r.face == 1;
             let mut last = None;
             for (offset, c) in self.text[r.start..end].char_indices() {
                 let western =
                     c.is_ascii_graphic() || c == ' ' || ('\u{a0}'..='\u{ff}').contains(&c);
-                let id = if let Some(face) = symbol.filter(|_| r.start + offset == 0) {
+                let id = if let Some(face) = symbol.filter(|_| r.start + offset == label_start) {
                     face
                 } else if western {
-                    if let Some(slot) = heros.filter(|_| matches!(font, "heros" | "bold")) {
+                    if let Some(slot) = fonts.liberation.filter(|_| style.liberation) {
+                        slot + usize::from(bold) + if r.face == 2 { 2 } else { 0 }
+                    } else if let Some(slot) = heros.filter(|_| matches!(font, "heros" | "bold")) {
                         slot + if r.face == 2 {
                             3
                         } else if bold {
@@ -222,11 +288,12 @@ impl Paragraph {
                 } else {
                     1
                 };
-                if last != Some((id, western)) {
+                let mark = bullet && r.start + offset == label_start && symbol.is_none();
+                if last != Some((id, western, mark)) {
                     self.runs.push(Run {
                         start: r.start + offset,
                         face: id,
-                        size: Some(if bullet && r.start + offset == 0 && symbol.is_none() {
+                        size: Some(if mark {
                             5. * PT
                         } else if western || symbol == Some(id) {
                             pt
@@ -235,7 +302,7 @@ impl Paragraph {
                         }),
                         ..*r
                     });
-                    last = Some((id, western));
+                    last = Some((id, western, mark));
                 }
             }
         }
@@ -249,6 +316,19 @@ pub(super) fn position(rows: &mut [Row], paragraphs: &[Paragraph]) {
     let mut start = 0;
     while start < rows.len() {
         let p = &paragraphs[rows[start].paragraph];
+        if let Some(style) = p.slide_format.filter(|s| s.flow.is_some()) {
+            let id = rows[start].paragraph;
+            let shift = i64::from(style.baseline) - rows[start].baseline as i64;
+            while start < rows.len() && rows[start].paragraph == id {
+                let row = &mut rows[start];
+                row.baseline = row.baseline.saturating_add_signed(shift).max(row.up);
+                if let Some((x, _)) = &mut row.area {
+                    *x += style.dx as f32 * 0.001;
+                }
+                start += 1;
+            }
+            continue;
+        }
         let Some(panel) = p.slide.as_ref().and_then(|s| s.panel) else {
             start += 1;
             continue;

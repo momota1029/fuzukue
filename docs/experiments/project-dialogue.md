@@ -347,6 +347,21 @@ talkstyle の定型フレームでは、1 列に最大 3 個の tbox と、右�
 囲みの背景と本文は別の要素なので、本文を増やしたときは背景の高さと本文領域を合わせて調整する。
 未対応の環境を含むフレームでは、通常の段落に戻す場合がある。
 
+16:9 の日本語 Beamer では、対応する自作テンプレートのヘッダーとフッターを除いた領域に本文を配置する。
+上下寄せ、段間の空き、箇条書きの入れ子と項目間隔、段落間隔、列ごとの幅、色付きの囲みに対応する。
+本文を書き換えた場合も改行後に残る高さに合わせて `\vfill` の空きと、詰められる行間を計算し直す。
+テンプレート内の任意の TeX や TikZ の命令を評価する機能はない。長い式、図と本文の混在、独自のオーバーレイでは
+改行や重なりを確認する。
+
+次の検査は、スクリプト内の固定原稿に限って TeX で元 PDF を作り、移行側では参照を無効にして比較する。
+標準の Beamer は pdfLaTeX、日本語の自作テーマは XeLaTeX と LuaLaTeX で組む。
+Python の PyMuPDF、IPAexGothic、原ノ味ゴシック、Liberation Sans と、対応する組版エンジンが必要。
+日本語の検査では各ページの文字の順序を照合し、位置と文字サイズの差が各 1 PDF pt 以内、
+対象の見出し罫線とブロックの背景領域の差が 0.05 PDF pt 以内か調べる。数式や図の全要素の一致は判定しない。
+
+    python3 -B scripts/test-beamer-layout.py target/debug/examples/tex_to_yumark
+    python3 -B scripts/test-beamer-themes.py target/debug/examples/tex_to_yumark
+
 Python の PyMuPDF がある環境では、PDF から紙面上の寸法を取り出せる。出力には未作成の CSV を指定する。
 
     python3 -B scripts/check-tex-layout.py dimensions.csv \

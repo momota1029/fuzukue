@@ -11,10 +11,10 @@ use std::fmt::Write;
 pub(super) struct Rules {
     rule: Color,
     thickness: usize,
-    progress: Option<(Color, usize)>,
-    legend: Option<String>,
-    appendix: Option<usize>,
-    tabs: Vec<(usize, String)>,
+    pub(super) progress: Option<(Color, usize)>,
+    pub(super) legend: Option<String>,
+    pub(super) appendix: Option<usize>,
+    pub(super) tabs: Vec<(usize, String)>,
     plain: Vec<usize>,
 }
 
@@ -51,6 +51,7 @@ impl Rules {
                 .1
                 .split_once('}')?
                 .0
+                .replace(r"\quad ", "　")
                 .replace(r"\quad", "　");
             plain_tag(&text).then_some(text)
         });
@@ -85,11 +86,15 @@ impl Rules {
             _ => {}
         }
     }
-    pub(super) fn code(&self, total: usize) -> String {
+    pub(super) fn code(
+        &self,
+        total: usize,
+        furniture: Option<&super::theme::furniture::Furniture>,
+    ) -> String {
         let [r, g, b] = self.rule;
         let mut code = format!(
-            r#"if titled: fill(ink({r},{g},{b}),rect(pt(2500,4550),pt(42800,{}))) else: ()"#,
-            4550 + self.thickness
+            r#"if titled: fill(ink({r},{g},{b}),rect(pt(rx,ry-{}),pt(rx2,ry))) else: ()"#,
+            self.thickness
         );
         let limit = self.appendix.unwrap_or(total).max(1);
         if let Some(([a, c, d], h)) = self.progress {
@@ -99,25 +104,31 @@ impl Rules {
         if progress > 0: fill(ink({r},{g},{b}),rect(pt(0,0),pt(45200,{h}))) else: ()
         if progress > 0: fill(ink({a},{c},{d}),rect(pt(0,0),pt(progress,{h}))) else: ()"#
             );
-            let tabs = self
-                .tabs
-                .iter()
-                .take_while(|(i, _)| *i <= limit)
-                .collect::<Vec<_>>();
-            let pitch = 40200 / tabs.len().max(1);
-            for (i, (_, title)) in tabs.into_iter().enumerate() {
-                if title.chars().count() * 720 > pitch {
-                    continue;
-                }
-                let x = 2500 + i * pitch + pitch / 2;
-                let _ = write!(
-                    code,
-                    r#"
+            if furniture.is_none_or(|f| !f.navigate()) {
+                let tabs = self
+                    .tabs
+                    .iter()
+                    .take_while(|(i, _)| *i <= limit)
+                    .collect::<Vec<_>>();
+                let pitch = 40200 / tabs.len().max(1);
+                for (i, (_, title)) in tabs.into_iter().enumerate() {
+                    if title.chars().count() * 720 > pitch {
+                        continue;
+                    }
+                    let x = 2500 + i * pitch + pitch / 2;
+                    let _ = write!(
+                        code,
+                        r#"
         if progress > 0: text_at(align="center",size=710,ink=(if tag == "{title}": ink({a},{c},{d}) else: ink(134,151,171)),pt({x},730),"{title}") else: ()"#
-                );
+                    );
+                }
             }
         }
-        if let Some(info) = &self.legend {
+        if let Some(info) = self
+            .legend
+            .as_ref()
+            .filter(|_| furniture.is_none_or(|f| !f.inline_footer()))
+        {
             let _ = write!(
                 code,
                 r#"

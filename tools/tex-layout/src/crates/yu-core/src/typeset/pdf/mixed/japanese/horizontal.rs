@@ -221,6 +221,7 @@ fn choose(
     first: u32,
     width: u32,
     justify: bool,
+    ragged: bool,
 ) -> Option<Vec<Choice>> {
     let n = points.len() - 1;
     let mut choices = vec![
@@ -266,6 +267,11 @@ fn choose(
             }
             let badness = if hard && slack >= 0. {
                 0.
+            } else if ragged {
+                // Beamer uses raggedright (rightskip has infinite stretch).
+                // Short lines have no badness. Squeezing punctuation into
+                // the margin still incurs TeX's ordinary shrink demerits.
+                (100. * (-ratio).max(0.).powi(3)).round().min(10_000.)
             } else if !justify {
                 1000. * (slack / available).max(0.)
             } else if slack > 0.001 && total.stretch <= 0.001 {
@@ -303,7 +309,7 @@ fn choose(
             {
                 cost += 1e8;
             }
-            if cost < choices[i].cost {
+            if cost < choices[i].cost || ragged && cost == choices[i].cost {
                 let columns = total.at(ratio).round().clamp(0., available) as u32;
                 choices[i] = Choice {
                     cost,
@@ -325,6 +331,7 @@ fn choose(
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn layout(
     p: &Paragraph,
+    shapers: &[Shaper<'_, '_>],
     g: &mut Glyphs,
     owners: &[usize],
     em: impl Fn(usize) -> f64,
@@ -347,6 +354,10 @@ pub(in super::super) fn layout(
     let mut sum = SpaceBox::default();
     let mut any = false;
     let mut fills = vec![];
+    let item_start = p
+        .slide_format
+        .filter(|s| s.hang > 0.)
+        .and_then(|_| p.text.find('\u{fffc}').map(|i| i + '\u{fffc}'.len_utf8()));
     for (i, item) in g.items.iter().enumerate() {
         let unit = em(i);
         let run = &p.runs[owners[i]];
@@ -406,7 +417,27 @@ pub(in super::super) fn layout(
             None
         };
         let mut penalty = 0.;
-        let before = if let Some(cut) = cut {
+        let after_label = class == Open && item_start == Some(item.text_range.start);
+        let before = if after_label && p.composition.xe {
+            // xeCJK removes the opening mark's actual left bearing at a
+            // paragraph boundary. IPAex's corner and round brackets have
+            // different bearings, even though both are full-width.
+            let face = &shapers.get(run.face)?.face;
+            let bearing = face
+                .glyph_bounding_box(rustybuzz::ttf_parser::GlyphId(item.glyph_id.to_u32() as u16))
+                .map(|b| f32::from(b.x_min) / face.units_per_em() as f32)
+                .unwrap_or(0.5)
+                .clamp(0., 1.);
+            after.width = unit * (1. - f64::from(bearing));
+            offset = -bearing;
+            SpaceBox::default()
+        } else if after_label {
+            // LuaTeX-ja treats the box containing the list label as the
+            // left boundary of a full-width opening punctuation mark.
+            after.width = unit;
+            offset = 0.;
+            SpaceBox::default()
+        } else if let Some(cut) = cut {
             use super::super::MathBreak::*;
             let w = f64::from(cut.space()) * unit / 1000.;
             let (stretch, shrink, cost) = match cut {
@@ -456,7 +487,9 @@ pub(in super::super) fn layout(
         {
             // xeCJK's CJKecglue is a normal space in the Latin font.
             let w = unit
-                * if unit * f64::from(scale) >= 11.5 {
+                * if p.slide_format.is_some_and(|s| s.liberation) {
+                    569. / 2048.
+                } else if unit * f64::from(scale) >= 11.5 {
                     0.326
                 } else {
                     0.333
@@ -539,6 +572,7 @@ pub(in super::super) fn layout(
         first,
         width,
         p.block.align == Alignment::Justify,
+        p.slide_format.is_some() && p.block.align != Alignment::Justify,
     )?;
     let mut lines = Vec::new();
     let mut pos = 0.;
@@ -556,7 +590,12 @@ pub(in super::super) fn layout(
         let first_fill = fills.partition_point(|&k| k < points[i].end);
         let after = fills.partition_point(|&k| k < points[next].visible);
         if first_fill < after {
-            let add = f64::from(room - columns) / (after - first_fill) as f64;
+            // Absolute panels have integer bounds, whereas TeX spreads
+            // fractionally measured inter-section and footer glue.
+            let delta = p
+                .slide_format
+                .map_or(0., |s| f64::from(s.width_delta) * 0.001 / f64::from(scale));
+            let add = (f64::from(room - columns) + delta).max(0.) / (after - first_fill) as f64;
             for &k in &fills[first_fill..after] {
                 metrics[k].after.width += add;
             }

@@ -44,10 +44,10 @@ impl Zone {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Layer {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) width: f32,
+    pub(super) height: f32,
 }
 
 fn measure(
@@ -240,7 +240,10 @@ pub(in super::super::super) fn fit(
     gap: f32,
     max: usize,
 ) -> Result<Option<Vec<Paragraph>>, Error> {
-    let dynamic = |p: &Paragraph| p.slide_format.is_some_and(|s| s.zone != Fixed);
+    let dynamic = |p: &Paragraph| {
+        p.slide_format
+            .is_some_and(|s| s.zone != Fixed || s.flow.is_some())
+    };
     if !paragraphs.iter().any(dynamic) {
         return Ok(None);
     }
@@ -269,6 +272,14 @@ pub(in super::super::super) fn fit(
         index = end;
         if anchors.is_empty() {
             continue;
+        }
+        // Do not apply two competing positioning schemes to the same frame.
+        let flow = paragraphs[anchors[0]].slide_format.unwrap().flow.is_some();
+        if anchors
+            .iter()
+            .any(|&i| paragraphs[i].slide_format.unwrap().flow.is_some() != flow)
+        {
+            return Err(super::super::error(sheet, "mixed slide positioning modes"));
         }
         let mut fitted = false;
         for percent in [100, 98, 96, 94, 92, 90, 87, 84, 80, 75, 70, 60] {
@@ -303,12 +314,20 @@ pub(in super::super::super) fn fit(
                 }
                 blocks.push(p);
             }
-            let rows = match measure(&blocks, data, book, gap, &mut budget) {
-                Ok(rows) => rows,
-                Err(Error::Furniture(_)) if percent > 60 => continue,
-                Err(error) => return Err(error),
+            let rows =
+                match measure(&blocks, data, book, gap, &mut budget) {
+                    Ok(rows) => rows,
+                    Err(
+                        Error::Furniture(_) | Error::Layout(crate::typeset::Error::TooWide { .. }),
+                    ) if percent > 60 => continue,
+                    Err(error) => return Err(error),
+                };
+            let ok = if flow {
+                super::flow::stack(&mut blocks, &rows, book.settings.height)
+            } else {
+                stack(&mut blocks, &rows, book, ratio)?
             };
-            if !stack(&mut blocks, &rows, book, ratio)? {
+            if !ok {
                 continue;
             }
             for (&i, mut p) in anchors.iter().zip(blocks) {
@@ -376,8 +395,13 @@ pub(in super::super::super) fn paint(
             .map_or([layer.x, layer.y, layer.width, layer.height], |v| {
                 v.map(|n| n as f32 * 0.001)
             });
-        if f.zone.boxed() {
-            let radius = 1.9925f32.min(h * 0.5).min(w * 0.5);
+        let rounded = f
+            .flow
+            .and_then(|s| s.rounded.map(|block| (s.side == 'h', block)));
+        if f.zone.boxed() || rounded.is_some() {
+            let radius = (if rounded.is_some() { 4.0f32 } else { 1.9925f32 })
+                .min(h * 0.5)
+                .min(w * 0.5);
             let mut points = vec![];
             for (j, (a, b)) in [
                 (w - radius, radius),
@@ -388,12 +412,38 @@ pub(in super::super::super) fn paint(
             .into_iter()
             .enumerate()
             {
+                if rounded.is_some_and(|(upper, _)| upper != matches!(j, 0 | 3)) {
+                    points.push([
+                        if j < 2 { w } else { 0. },
+                        if matches!(j, 0 | 3) { 0. } else { h },
+                    ]);
+                    continue;
+                }
                 for i in 0..=6 {
                     let theta = (j as f32 - 1. + i as f32 / 6.) * std::f32::consts::FRAC_PI_2;
                     points.push([a + radius * theta.cos(), b + radius * theta.sin()]);
                 }
             }
-            let fill = [35, 56, 77];
+            let fill = if let Some((upper, block)) = rounded {
+                if upper {
+                    // The Beamer transition is a short vertical shading.
+                    const STEPS: usize = 16;
+                    let dy = 2.491 / STEPS as f32;
+                    for i in 0..STEPS {
+                        let c = std::array::from_fn(|j| {
+                            let a = f32::from(block.upper[j]);
+                            let b = f32::from(block.lower[j]);
+                            (a + (b - a) * (i as f32 + 0.5) / STEPS as f32).round() as u8
+                        });
+                        canvas.rule(x, y + h + i as f32 * dy - 0.02, w, dy + 0.04, c)?;
+                    }
+                    block.upper
+                } else {
+                    block.lower
+                }
+            } else {
+                [35, 56, 77]
+            };
             canvas.diagram_path(
                 Point::from_xy(x, y),
                 &DiagramPath {

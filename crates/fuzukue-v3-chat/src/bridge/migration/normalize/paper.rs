@@ -8,10 +8,10 @@ pub(super) struct Screen {
     pub height: f64,
     pub size: usize,
     pub classic: bool,
-    align: char,
+    pub(super) align: char,
     left: f64,
     right: f64,
-    text_only: bool,
+    pub(super) text_only: bool,
 }
 
 const CM: f64 = 72.0 / 2.54;
@@ -182,6 +182,9 @@ impl Screen {
         });
     }
 
+    pub(super) fn precise_margins(&self) -> (f64, f64) {
+        (self.left, self.right)
+    }
     pub(super) fn margins(&self) -> (usize, usize) {
         (self.left as usize, self.right as usize)
     }
@@ -306,7 +309,7 @@ impl Screen {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Frame {
-    align: Option<char>,
+    pub(super) align: Option<char>,
     columns: Option<char>,
     text_only: bool,
 }

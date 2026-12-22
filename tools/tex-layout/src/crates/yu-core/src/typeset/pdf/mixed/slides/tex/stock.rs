@@ -134,6 +134,9 @@ impl Paragraph {
                 layer: None,
                 hang: 0.,
                 stock: Some(st),
+                flow: None,
+                liberation: false,
+                width_delta: 0,
                 symbol: false,
             };
             p.typeset_slide(

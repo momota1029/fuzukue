@@ -1,5 +1,8 @@
 //! Literal Beamer palettes. On dark slides the background panel precedes
 //! the title so that the compositor paints the title above the rectangle.
+mod bars;
+pub(super) mod furniture;
+mod typography;
 use super::{finish::Change, group};
 
 pub(super) type Color = [u8; 3];
@@ -85,9 +88,12 @@ pub(super) fn rgb([r, g, b]: Color) -> String {
 
 pub(super) struct Theme {
     pub fg: Color,
+    style: Option<typography::Style>,
     bg: Color,
     accent: Color,
     footer: Option<String>,
+    block_inks: [Color; 3],
+    rounded: [Option<(Color, Color)>; 3],
     pub(super) talk: bool,
     pub(super) appendix: Option<usize>,
     restart: bool,
@@ -137,7 +143,13 @@ impl Theme {
             .and_then(|p| {
                 p.0.split_once(r"\insertframenumber/\inserttotalframenumber")
             })
-            .map(|p| p.0.rsplit('}').next().unwrap_or("").replace(r"\quad", "　"))
+            .map(|p| {
+                p.0.rsplit('}')
+                    .next()
+                    .unwrap_or("")
+                    .replace(r"\quad ", "　")
+                    .replace(r"\quad", "　")
+            })
             .filter(|s| {
                 s.chars().count() <= 75
                     && !s.contains(['\\', '"', '{', '}', '$'])
@@ -167,6 +179,11 @@ impl Theme {
         }
         Some(Self {
             talk,
+            style: if talk {
+                None
+            } else {
+                typography::Style::read(source, fg, accent, rules.is_some())
+            },
             appendix: None,
             restart: source.contains("appendixnumberbeamer"),
             override_total: source
@@ -181,8 +198,71 @@ impl Theme {
             bg,
             accent,
             footer,
+            rounded: ["", " alerted", " example"].map(|suffix| {
+                if !source.contains(r"\setbeamertemplate{blocks}[rounded]") {
+                    return None;
+                }
+                let top = setting(&format!("block title{suffix}"), "bg")
+                    .or_else(|| setting("block title", "bg"))?;
+                let bottom = setting(&format!("block body{suffix}"), "bg")
+                    .or_else(|| setting("block body", "bg"))
+                    .unwrap_or(bg);
+                Some((top, bottom))
+            }),
+            block_inks: [
+                setting("block title", "fg").unwrap_or(accent),
+                setting("block title alerted", "fg")
+                    .or_else(|| setting("alerted text", "fg"))
+                    .unwrap_or([255, 0, 0]),
+                setting("block title example", "fg")
+                    .or_else(|| setting("example text", "fg"))
+                    .unwrap_or([0, 128, 0]),
+            ],
             tags: Default::default(),
         })
+    }
+    fn block_index(kind: &str) -> usize {
+        match kind {
+            "alertblock" => 1,
+            "exampleblock" => 2,
+            _ => 0,
+        }
+    }
+    pub(super) fn block_title(&self, kind: &str) -> Color {
+        self.block_inks[Self::block_index(kind)]
+    }
+    pub(super) fn block_marker(&self, kind: &str, side: char) -> String {
+        if let (Some(style), Some(([r, g, b], [x, y, z]))) =
+            (&self.style, self.rounded[Self::block_index(kind)])
+        {
+            let (left, width) = style.block_measure();
+            return format!(
+                r#"\tex_align("{} {r} {g} {b} {x} {y} {z} {left} {width}")"#,
+                side.to_ascii_uppercase()
+            );
+        }
+        format!(r#"\tex_align("{side}")"#)
+    }
+    pub(super) fn precise(&self) -> bool {
+        self.style.is_some()
+    }
+    pub(super) fn parskip(&self) -> i32 {
+        self.style.as_ref().map_or(0, |s| s.parskip)
+    }
+    pub(super) fn body(&self, n: usize, titled: bool, align: char) -> Option<String> {
+        Some(
+            self.style
+                .as_ref()?
+                .body(n, titled, self.plain.contains(&n), align),
+        )
+    }
+    pub(super) fn observe(&mut self, n: usize, cmd: &str, tail: &str) {
+        if let Some(rules) = &mut self.rules {
+            rules.observe(n, cmd, tail);
+        }
+        if let Some(style) = &mut self.style {
+            style.observe(n, cmd, tail);
+        }
     }
     pub fn tag(&mut self, number: usize, label: &str) -> bool {
         if !plain_tag(label) {
@@ -211,6 +291,12 @@ impl Theme {
             helper.push('\n');
             return;
         }
+        if let Some(style) = &self.style {
+            style.helpers(helper);
+        } else {
+            helper.push_str(&format!("my tex_banner(d: _ -> [typography] phrase) = color(with_size(d(paper {{site:\"\",}}),12), {})\n",rgb(self.accent)));
+        }
+        let regular = usize::from(self.style.is_none());
         let [r, g, b] = self.bg;
         let [a, c, d] = self.accent;
         let (argument, tag) = if let Some(rules) = &self.rules {
@@ -230,9 +316,11 @@ impl Theme {
 "#,
             );
             (
-                ", tag:str,progress:float,serial:str,titled:bool",
-                rules.code(total),
+                ", tag:str,progress:float,serial:str,titled:bool,rx:int,rx2:int,ry:int",
+                rules.code(total, self.style.as_ref().map(|s| &s.furniture)),
             )
+        } else if let Some(code) = self.style.as_ref().and_then(|s| s.bar_code()) {
+            (",phase:int", code)
         } else if self.tags.is_empty() {
             ("", String::new())
         } else {
@@ -243,17 +331,22 @@ impl Theme {
                 ),
             )
         };
-        let footer=self.footer.as_ref().map_or(String::new(),|text|format!(r#"text_at(align="end",size=475,ink=ink({a},{c},{d}),pt(43700,24750),"{text}" + n.show + "/{total}")"#));
-        helper.push_str(&format!(r#"my tex_body(d: _ -> [typography] rows) = color(with_family(fragment d, faces(heavy=1,1)), {})
-my tex_banner(d: _ -> [typography] phrase) = color(with_size(d(paper {{site:"",}}),12), {})
+        let footer=self.footer.as_ref().filter(|_|self.style.as_ref().is_none_or(|s|!s.furniture.inline_footer())).map_or(String::new(),|text|format!(r#"text_at(align="end",size=475,ink=ink({a},{c},{d}),pt(43700,24750),"{text}" + n.show + "/{total}")"#));
+        let body = if self.precise() {
+            "tex_clean(fragment d)"
+        } else {
+            "fragment d"
+        };
+        helper.push_str(&format!(r#"my tex_body(d: _ -> [typography] rows) = color(with_family({body}, faces(heavy=1,{regular})), {})
 my tex_background(n: int{argument}) =
     my wall = drawing(45200,25400,{{
-        fill(ink({r},{g},{b}),rect(pt(0,0),pt(45200,25400)))
+        fill(ink({r},{g},{b}),rect(pt(0,0),pt(1,1)))
         {tag}
         {footer}
     }})
-    with_size(place(x=0,y=0,width=453,height=255,wrap=false,'{{\wall;}}),10)
-"#,rgb(self.fg),rgb(self.accent)));
+    my elements = with_size(place(x=0,y=0,width=453,height=255,wrap=false,'{{\wall;}}),10)
+    rows {{items:[span {{font:standard,kind:"statement-end",content:"",target:cite "layout" "slide-fill {r} {g} {b}"}}] + elements.items,}}
+"#,rgb(self.fg)));
     }
     pub fn frame(
         &self,
@@ -263,6 +356,7 @@ my tex_background(n: int{argument}) =
         (number, total): (usize, usize),
         (left, right): (usize, usize),
         changes: &mut Vec<Change>,
+        trailers: &mut Vec<Change>,
     ) {
         let Some(title) = head.strip_prefix(r"\slide[") else {
             return;
@@ -310,7 +404,20 @@ my tex_background(n: int{argument}) =
             return;
         }
         let tag = if let Some(rules) = &self.rules {
-            rules.args(number, total, !title.is_empty())
+            let (x, x2, y) = self
+                .style
+                .as_ref()
+                .map_or((2500, 42800, 4620), |s| s.rule_position(number));
+            format!(
+                "{},{x},{x2},{y}",
+                rules.args(number, total, !title.is_empty())
+            )
+        } else if let Some(args) = self
+            .style
+            .as_ref()
+            .and_then(|s| s.bar_args(number, total, self.plain.contains(&number)))
+        {
+            args
         } else if self.tags.is_empty() {
             String::new()
         } else {
@@ -321,13 +428,43 @@ my tex_background(n: int{argument}) =
                 .map_or("", |(_, text)| text);
             format!(",\"{label}\"")
         };
-        let mut opening = format!("]{{\n\n\\tex_background({number}{tag})\n\n\\tex_body{{\n\n");
+        let mut opening = format!("]{{\n\n\\tex_background({number}{tag})\n\n");
+        let mut trailer = String::from("\n}\n\n");
+        if let Some(style) = self
+            .style
+            .as_ref()
+            .filter(|_| !self.plain.contains(&number))
+        {
+            style.furniture.place(
+                &mut opening,
+                &mut trailer,
+                style.face(false),
+                self.rules.as_ref(),
+                self.footer.as_deref(),
+                number,
+                total,
+            );
+        }
+        opening.push_str("\\tex_body{\n\n");
         let at = start - 3 - title.len();
         if title.is_empty() {
             changes.push(Change {
                 start: at,
                 end: start,
                 insert: opening,
+            });
+        } else if let Some(style) = &self.style {
+            let (heading, closing) = style.heading(number);
+            opening.push_str(&heading);
+            changes.push(Change {
+                start: at,
+                end: at,
+                insert: opening,
+            });
+            changes.push(Change {
+                start: start - 3,
+                end: start,
+                insert: closing.into(),
             });
         } else {
             let (left, width, y) = if self.rules.is_some() {
@@ -349,10 +486,10 @@ my tex_background(n: int{argument}) =
                 insert: "]\n\n}\n\n".into(),
             });
         }
-        changes.push(Change {
+        trailers.push(Change {
             start: end,
             end,
-            insert: "\n}\n".into(),
+            insert: trailer,
         });
     }
 }

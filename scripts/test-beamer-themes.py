@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Exercise editable Japanese Beamer themes without reference-PDF assistance.
+
+Build only these fixed fixtures with XeLaTeX and LuaLaTeX, never user input.
+The reference PDFs live outside the importer directory. Compare glyph order
+and positions in physical points, including navigation and footers.
+"""
+import argparse
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+import pymupdf
+
+positions = runpy.run_path(str(Path(__file__).with_name("check-tex-positions.py")))
+LIGHT = r"""\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{xeCJK}
+\setCJKmainfont{IPAexGothic}
+\setCJKsansfont{IPAexGothic}
+\setsansfont{Liberation Sans}
+\definecolor{paper}{RGB}{248,248,248}
+\definecolor{rich}{RGB}{14,40,64}
+\definecolor{faint}{RGB}{100,111,120}
+\definecolor{leaf}{RGB}{30,100,60}
+\definecolor{track}{RGB}{200,210,210}
+\setbeamercolor{normal text}{fg=rich,bg=paper}
+\setbeamercolor{structure}{fg=leaf}
+\setbeamercolor{frametitle}{fg=leaf}
+\setbeamercolor{section in head/foot}{fg=rich,bg=paper}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamersize{text margin left=.9cm,text margin right=.9cm}
+\setbeamertemplate{navigation symbols}{}
+\def\mainframetotal{\inserttotalframenumber}
+\setbeamertemplate{headline}{%
+\begin{tikzpicture}[baseline=0pt]\fill[track] (0,0) rectangle (\paperwidth,2pt);\fill[leaf] (0,0) rectangle ({\insertframenumber/\mainframetotal*\paperwidth},2pt);\end{tikzpicture}\par\vspace{-0.1ex}%
+\begin{beamercolorbox}[wd=\paperwidth,ht=2.6ex,dp=.8ex,leftskip=.9cm,rightskip=.9cm]{normal text}\scriptsize\insertsectionnavigationhorizontal{\textwidth}{}{}\end{beamercolorbox}}
+\setbeamertemplate{frametitle}{\vspace*{.18cm}\insertframetitle\par\vspace{.12cm}\textcolor{track}{\rule{\linewidth}{.7pt}}}
+\setbeamertemplate{footline}{\begin{beamercolorbox}[wd=\paperwidth,ht=3.2ex,dp=1.4ex,leftskip=.9cm,rightskip=.9cm]{normal text}\scriptsize\textcolor{faint}{\insertsectionhead\quad 月刊研究会}\hfill\textcolor{faint}{\insertframenumber/\inserttotalframenumber}\end{beamercolorbox}}
+\usepackage{tikz}
+\begin{document}
+\section{序章}
+"""
+
+DARK = r"""\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{luatexja-fontspec}
+\setmainjfont{HaranoAjiGothic-Medium.otf}
+\setsansjfont{HaranoAjiGothic-Medium.otf}
+\setsansfont{Liberation Sans}
+\definecolor{ink}{RGB}{248,252,252}
+\definecolor{night}{RGB}{14,26,32}
+\definecolor{leaf}{RGB}{40,202,206}
+\definecolor{fog}{RGB}{170,190,210}
+\setbeamercolor{normal text}{fg=ink,bg=night}
+\setbeamercolor{structure}{fg=leaf}
+\setbeamersize{text margin left=.7cm,text margin right=.7cm}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{frametitle}{\vspace*{.12cm}{\color{fog}\scriptsize\insertsectionhead}\par{\Large\bfseries\color{leaf}\insertframetitle}\par\vspace{.05cm}}
+\setbeamertemplate{footline}{\hfill{\tiny\color{fog}月刊研究会\quad\insertframenumber/\inserttotalframenumber}\hspace{.5cm}\vspace{.15cm}}
+\begin{document}
+\section{序章}
+"""
+
+
+ROUNDED = DARK.replace(r"\begin{document}", r"""\setbeamercolor{block title}{fg=night,bg=leaf}
+\setbeamercolor{block body}{fg=ink,bg=fog!40}
+\setbeamercolor{block title alerted}{fg=night,bg=leaf}
+\setbeamercolor{block body alerted}{fg=ink,bg=fog!40}
+\setbeamertemplate{blocks}[rounded][shadow=false]
+\begin{document}""")
+
+
+SPACED = LIGHT.replace(r"\begin{document}",
+                       "\\setlength{\\parskip}{.2em}\n" + r"\begin{document}")
+
+
+def pages():
+    yield "", r"第一段落の本文"
+    yield "", r"第一段落の本文\par 第二段落の本文\par 第三段落の本文"
+    yield "", r"\small 第一段落の本文\par 第二段落の本文\par 第三段落の本文"
+    yield "", r"\begin{itemize}\item 最初の項目\item 次の項目\item 最後の項目\end{itemize}"
+    yield "", r"\small 前の行\begin{itemize}\item 一つ目の項目\item ふたつ目の項目\end{itemize}次の行"
+    yield "", r"\small 前の行\begin{itemize}\item 一つ目の項目\item ふたつ目の項目\end{itemize}\vfill 次の行"
+    yield "", r"\small 前の行\par\vspace{.12cm}次の行\par\vfill 最終行"
+    yield "", r"\small \begin{columns}[T,onlytextwidth]\column{.48\textwidth}{\large 左の見出し}\par\vspace{.12cm}\begin{itemize}\item 一つ目\item 二つ目\end{itemize}\column{.48\textwidth}{\large 右の見出し}\par\vspace{.12cm}\begin{itemize}\item 別の一つ目\item 別の二つ目\item 別の三つ目\end{itemize}\end{columns}\vfill 結びの文章"
+    yield "", r"\small 前段です\par\begin{columns}[T,onlytextwidth]\begin{column}{.46\textwidth}左側。一行目\par 左側。二行目\end{column}\begin{column}{.52\textwidth}右側。一行目\par 右側。二行目\par 右側。三行目\end{column}\end{columns}\par 後段です"
+    yield "", r"対称性を利用する\[\sum_{i=1}^{n} x_i = \frac{n(n+1)}{2}\]帰納法を使う"
+    yield "", r"\begin{block}{主張すること}数式や文章による説明。\end{block}\begin{alertblock}{気を付けること}注意点を明記する。\end{alertblock}"
+    yield "", r"\begin{center}{\Large 大きな文字の行}\par 中央の文章\end{center}"
+    yield "[t]", r"上寄せの文\par 第二段落の本文"
+    yield "[b]", r"下寄せの文\par 第二段落の本文"
+    yield "[plain]", r"\begin{center}\Huge 区切りの文章\end{center}"
+    yield "", r"日本語とABCの境界。$u$ と $v$ の間を比べる（丸括弧）．次の句と、末尾について考える。"
+
+    yield "", r"先頭\par\begin{itemize}\item 第一項\begin{itemize}\item 第一の補足\item 第二の補足\end{itemize}\item 二番目の項目\end{itemize}\par 文末"
+    yield "", r"\begin{itemize}\item 第一項\item 第二項\begin{itemize}\item 第一の補足\item {\scriptsize 第二の補足}\end{itemize}\end{itemize}"
+    yield "", r"\small \begin{itemize}\item 第一項\begin{itemize}\item 第一の補足\item 第二の補足\end{itemize}\item 二番目の項目\end{itemize}"
+    yield "", r"\footnotesize \begin{itemize}\item 第一項\begin{itemize}\item 第一の補足\item 第二の補足\end{itemize}\item 二番目の項目\end{itemize}"
+    yield "", r"\begin{itemize}\Large\setlength{\itemsep}{.35em}\item 第一項\item 第二項\item 第三項\end{itemize}\vfill 最後の行"
+    yield "", r"\begin{enumerate}\item 第一項\item 第二項\item 第三項\end{enumerate}\vfill \begin{center}\footnotesize 最後の行\end{center}"
+    yield "", r"\begin{itemize}\item 「括弧を含む」段落。ひらがな、カタカナと漢字の混在。比較しながら次の行の先頭も判断する。\item 東西南北，国語。算数．文章中の「開き括弧」と閉じ括弧：これは文章の例である。テストを続ける。\end{itemize}"
+    yield "", r"\small {\large 統一的な説明。}\par 前半{\scriptsize 注意書き}後半\par 最後の段落"
+    # Normal and large lists are tall enough to need finite glue shrink.
+    for size, count in (("", 12), (r"\large ", 12), (r"\small ", 11)):
+        yield "", size + r"\begin{itemize}" + r"\item 文章の行と高さを比べる。" * count + r"\end{itemize}"
+
+
+def document(preamble):
+    parts = [preamble]
+    for n, (opts, body) in enumerate(pages(), 1):
+        if n in (6, 12):
+            parts.append(r"\section{構成}" if n == 6 else r"\section{確認}")
+        title = "" if opts == "[plain]" else "{季節の移ろいと数の名前}"
+        parts.extend([rf"\begin{{frame}}{opts}{title}", body, r"\end{frame}"])
+    return "\n".join([*parts, r"\end{document}", ""])
+
+
+def check_rule(a, b):
+    def measure(page):
+        for shape in page.get_drawings():
+            rect = shape["rect"]
+            if rect.width > 350 and 45 < rect.y0 < 60 and rect.height < 2:
+                width = shape["width"] if shape["type"] == "s" else rect.height
+                return rect.x0, rect.x1, (rect.y0 + rect.y1) / 2, width
+        raise ValueError(f"missing title rule on page {page.number + 1}")
+
+    expected = measure(a)
+    got = measure(b)
+    if max(abs(x - y) for x, y in zip(expected, got)) > 0.05:
+        raise ValueError(f"title rule {expected} changed to {got}")
+
+
+def check_blocks(a, b):
+    def panels(page):
+        for shape in page.get_drawings():
+            rect = shape["rect"]
+            if shape["fill"] and rect.width > 120 and rect.height > 6:
+                rgb = tuple(round(c * 255) for c in shape["fill"])
+                yield rgb, rect
+
+    expected, got = list(panels(a)), list(panels(b))
+    if len(expected) != 5 or len(got) != 5:
+        raise ValueError(f"missing background or block fills {len(expected)} -> {len(got)}")
+    for (a_color, a_box), (b_color, b_box) in zip(expected, got):
+        if a_color != b_color or max(abs(x - y) for x, y in zip(a_box, b_box)) > 0.05:
+            raise ValueError(f"block {a_color} {a_box} changed to {b_color} {b_box}")
+
+
+def verify(original, converted, header):
+    count, worst = 0, 0
+    with pymupdf.open(original) as src, pymupdf.open(converted) as dst:
+        if len(src) != len(dst) or len(src) != len(list(pages())):
+            raise ValueError(f"page count {len(src)} -> {len(dst)}")
+        for page, (a, b) in enumerate(zip(src, dst), 1):
+            if header == ROUNDED and page == 11:
+                check_blocks(a, b)
+            if header in (LIGHT, SPACED) and page != 15:
+                check_rule(a, b)
+            left, right = (positions["origins"](p)["slide"] for p in (a, b))
+            if not left or [c.char for c in left] != [c.char for c in right]:
+                raise ValueError(f"page {page} text order changed ({len(left)} -> {len(right)})")
+            for p, q in zip(left, right):
+                delta = max(abs(p.x - q.x), abs(p.y - q.y), abs(p.size - q.size))
+                if delta > 1:
+                    raise ValueError(f"page {page} moved by {delta:.3f}pt at {p} -> {q}")
+                worst = max(worst, delta)
+                count += 1
+    return count, worst
+
+
+def test(converter, engine, header, root):
+    original = root / "original"
+    source = root / "input"
+    original.mkdir(parents=True)
+    source.mkdir()
+    tex = document(header)
+    (original / "test.tex").write_text(tex, encoding="utf-8")
+    (source / "test.tex").write_text(tex, encoding="utf-8")
+    for _ in range(2):  # Resolve the section navigation and frame count.
+        proc = subprocess.run([engine, "-no-shell-escape", "-halt-on-error",
+                               "-interaction=nonstopmode", "test.tex"],
+                              cwd=original, stdout=subprocess.PIPE, timeout=120)
+        if proc.returncode:
+            raise RuntimeError(proc.stdout[-1300:].decode(errors="replace"))
+    subprocess.run([converter, "test.tex", "--out", "draft", "--no-reference", "--pdf"],
+                   cwd=source, check=True, stdout=subprocess.DEVNULL, timeout=180)
+    draft = source / "draft"
+    data = json.loads((draft / "main.yu.map.json").read_text(encoding="utf-8"))
+    text = (draft / "main.yu").read_text(encoding="utf-8")
+    if (data.get("reference_pdf") or "slide-guide " in text or r"\tex_literal(" in text
+            or data.get("project", {}).get("pending")
+            or any(f.get("reason") for f in data["math"]["formulas"])):
+        raise ValueError(f"{engine} unexpected reference, literal TeX or unresolved command")
+    count, worst = verify(original / "test.pdf", draft / "main.pdf", header)
+    print(f"{engine} {count} Japanese glyphs, max coordinate or size change {worst:.3f}pt")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("converter", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as scratch:
+        cases = [("xelatex", LIGHT), ("xelatex", SPACED), ("lualatex", DARK), ("lualatex", ROUNDED)]
+        for i, (engine, header) in enumerate(cases):
+            test(args.converter.resolve(), engine, header, Path(scratch) / f"{engine}-{i}")

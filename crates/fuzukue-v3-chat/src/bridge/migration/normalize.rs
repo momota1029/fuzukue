@@ -25,6 +25,8 @@ mod paper;
 mod plot;
 mod qr;
 mod scene;
+mod slide_columns;
+mod slide_spacing;
 mod statements;
 mod tables;
 mod talk;
@@ -68,6 +70,7 @@ pub(super) struct Document {
     switches: BTreeMap<String, bool>,
     lists: Vec<bool>,
     slide_lists: Vec<Option<u32>>,
+    slide_spacing: slide_spacing::Spacing,
     pub(super) slides: bool,
     images: BTreeMap<String, String>,
     attached: bool,
@@ -1079,7 +1082,21 @@ impl Document {
                                 }
                             }
                             _ if font(cmd).is_some() => {
-                                size = font(cmd);
+                                size = if self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
+                                    let normal = self.layout.screen.size as u8;
+                                    match cmd {
+                                        "tiny" => Some(normal - 5),
+                                        "scriptsize" => Some(normal - 3),
+                                        "footnotesize" => Some(normal - 2),
+                                        "small" => Some(normal - 1),
+                                        "normalsize" => Some(normal),
+                                        "huge" => Some(21),
+                                        "Huge" => Some(25),
+                                        _ => font(cmd),
+                                    }
+                                } else {
+                                    font(cmd)
+                                };
                                 part = t;
                             }
                             _ => break,
@@ -1346,8 +1363,8 @@ impl Document {
             };
             let (cmd, t) = following_heading.unwrap_or((cmd, t));
             let mut next = t;
-            if let Some(rules) = self.layout.theme.as_mut().and_then(|t| t.rules.as_mut()) {
-                rules.observe(self.frame_number, cmd, t);
+            if let Some(theme) = &mut self.layout.theme {
+                theme.observe(self.frame_number, cmd, t);
             }
             match cmd {
                 "vspace"
@@ -1371,13 +1388,26 @@ impl Document {
                 }
                 "vspace" if self.slides && group(t.trim_start_matches('*')).is_some() => {
                     let (v, tail) = group(t.trim_start_matches('*')).unwrap();
-                    if tail.trim_start().starts_with('{') {
+                    if self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
+                        if let Some(d) = layout::points(v).filter(|n| n.abs() <= 64.) {
+                            self.paragraph();
+                            self.emit(format!(r"\tex_gap({})", (d * 1000.).round() as i32));
+                            self.paragraph();
+                        }
+                    } else if tail.trim_start().starts_with('{') {
                         self.layout.space(v);
                         if self.talkstyle && self.frame_number == 1 {
                             self.layout.cover_space = layout::points(v);
                         }
                     }
                     next = tail;
+                }
+                "vfill"
+                    if self.slides && self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
+                {
+                    self.paragraph();
+                    self.emit(r"\tex_flex()");
+                    self.paragraph();
                 }
                 "vfill" if self.slides && t.trim_start().starts_with('{') => {
                     self.layout.slide_gap = Some(24);
@@ -1484,6 +1514,15 @@ impl Document {
                 "begin" | "end" if group(t).is_some() => {
                     let (kind, tail) = group(t).unwrap();
                     let open = cmd == "begin";
+                    if open
+                        && kind == "columns"
+                        && self.layout.theme.as_ref().is_some_and(|t| t.precise())
+                    {
+                        if let Some(after) = self.slide_columns(tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                    }
                     if open && self.layout.js.is_some() {
                         if let Some(after) = self.minipages(kind, tail, depth)? {
                             s = after;
@@ -1631,7 +1670,9 @@ impl Document {
                                 }
                             }
                             self.start_frame();
-                            if self.layout.screen.classic {
+                            if self.layout.screen.classic
+                                || self.layout.theme.as_ref().is_some_and(|t| t.precise())
+                            {
                                 self.layout
                                     .frames
                                     .insert(self.frame_number, paper::Frame::read(tail));
@@ -1744,6 +1785,20 @@ impl Document {
                             self.centered = old_center;
                             next = after;
                         }
+                        "center" | "flushleft" | "flushright"
+                            if self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
+                        {
+                            self.paragraph();
+                            let align = if !open || kind == "flushleft" {
+                                "l"
+                            } else if kind == "center" {
+                                "c"
+                            } else {
+                                "r"
+                            };
+                            self.emit(format!(r#"\tex_align("{align}")"#));
+                            self.paragraph();
+                        }
                         "center" | "flushleft" | "flushright" | "quote" | "quotation"
                         | "abstract" | "tbox" | "beamercolorbox" => {
                             self.paragraph();
@@ -1768,14 +1823,17 @@ impl Document {
                         }
                         "itemize" | "enumerate"
                             if self.layout.screen.classic
+                                || self.layout.theme.as_ref().is_some_and(|t| t.precise())
                                 || (self.talkstyle && self.layout.theme.is_some()) =>
                         {
                             self.paragraph();
                             if open {
                                 self.slide_lists.push((kind == "enumerate").then_some(0));
+                                self.slide_list(true);
                                 next = skip_option(tail);
                             } else {
                                 self.slide_lists.pop();
+                                self.slide_list(false);
                             }
                         }
                         "itemize" | "enumerate" | "description" if !self.slides => {
@@ -2094,6 +2152,46 @@ impl Document {
                             }
                             self.notes.insert("fact の見出しと採番を確認".into());
                         }
+                        "block" | "alertblock" | "exampleblock"
+                            if self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
+                        {
+                            self.paragraph();
+                            if open {
+                                next = skip_option(tail);
+                                if let Some((title, after)) = group(next) {
+                                    if !title.trim().is_empty() {
+                                        self.emit(
+                                            self.layout
+                                                .theme
+                                                .as_ref()
+                                                .unwrap()
+                                                .block_marker(kind, 'h'),
+                                        );
+                                        self.paragraph();
+                                        if let Some([r, g, b]) = self
+                                            .layout
+                                            .theme
+                                            .as_ref()
+                                            .map(|theme| theme.block_title(kind))
+                                        {
+                                            self.emit(format!(r"\tex_ink({r},{g},{b})["));
+                                            self.render_title(title, depth + 1)?;
+                                            self.emit("]");
+                                        } else {
+                                            self.render_title(title, depth + 1)?;
+                                        }
+                                        self.paragraph();
+                                    }
+                                    next = after;
+                                }
+                                self.emit(
+                                    self.layout.theme.as_ref().unwrap().block_marker(kind, 'p'),
+                                );
+                            } else {
+                                self.emit(r#"\tex_align("l")"#);
+                            }
+                            self.paragraph();
+                        }
                         "block" | "alertblock" | "exampleblock" | "column" | "columns"
                         | "itemize" | "enumerate" | "description"
                             if self.slides && open =>
@@ -2330,6 +2428,16 @@ impl Document {
                         }
                     } else {
                         next = tail;
+                    }
+                }
+                "setlength" | "addtolength"
+                    if self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
+                {
+                    if let Some(after) = self.slide_length(t, cmd == "addtolength") {
+                        next = after
+                    } else {
+                        let (_, tail) = arg(t).context("Missing layout argument")?;
+                        next = arg(tail).context("Missing layout length")?.1;
                     }
                 }
                 "setlength"
@@ -3117,6 +3225,7 @@ impl Document {
                 }
                 _ if font(cmd).is_some() => {
                     if self.slides {
+                        self.slide_spacing.select(cmd);
                         self.text.push_str(&s[..s.len() - t.len()]);
                         self.text.push(' ');
                     } else {
@@ -3179,6 +3288,8 @@ impl Document {
         self.text.rfind(r"\begin{frame}") > self.text.rfind(r"\end{frame}")
     }
     fn start_frame(&mut self) {
+        let skip = self.layout.theme.as_ref().map_or(0, theme::Theme::parskip);
+        self.slide_spacing = slide_spacing::Spacing::new(self.layout.screen.size, skip);
         self.frame_number += 1;
         self.attached = false;
         self.overlay_step = 1;

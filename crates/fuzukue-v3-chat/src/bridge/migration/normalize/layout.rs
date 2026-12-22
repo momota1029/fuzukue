@@ -608,7 +608,10 @@ impl Layout {
                         .all(|s| s.parse::<usize>().is_ok())
                     {
                         let base = prefix.len() + "write_configured ".len();
-                        if ruled && size == "11" {
+                        if ruled
+                            && size == "11"
+                            && !self.theme.as_ref().is_some_and(|t| t.precise())
+                        {
                             changes.push(Change {
                                 start: base,
                                 end: base + 2,
@@ -640,6 +643,7 @@ impl Layout {
         if let Some(theme) = &self.theme {
             theme.helpers(helper, total);
         }
+        let mut trailers = Vec::new();
         for (index, frame) in frames.enumerate() {
             let (Some(i), Some(j)) = (frame["yu_start"].as_u64(), frame["yu_end"].as_u64()) else {
                 continue;
@@ -681,7 +685,15 @@ impl Layout {
             }
             if let Some(theme) = &self.theme {
                 let (l, r) = self.margins.unwrap_or((28, 28));
-                theme.frame(head, start, end, (index + 1, total), (l, r), changes);
+                theme.frame(
+                    head,
+                    start,
+                    end,
+                    (index + 1, total),
+                    (l, r),
+                    changes,
+                    &mut trailers,
+                );
             }
             let placed = content
                 .split('\u{e000}')
@@ -689,10 +701,50 @@ impl Layout {
                 .filter_map(|s| s.split_once('\u{e001}'))
                 .filter_map(|(id, _)| markers.get(id.parse::<usize>().ok()?))
                 .any(|m| {
-                    m.starts_with(r"\place(")
+                    (m.starts_with(r"\place(") && !m.contains(r"\texqr"))
                         || m.starts_with(r"\tex_panel(")
                         || m.starts_with(r"\tex_stripe(")
                 });
+            let structured = content
+                .split('\u{e000}')
+                .skip(1)
+                .filter_map(|s| s.split_once('\u{e001}'))
+                .filter_map(|(id, _)| markers.get(id.parse::<usize>().ok()?))
+                .any(|s| {
+                    s.starts_with(r"\tex_pic{")
+                        || s.starts_with(r"\drawing(")
+                        || s.starts_with(r"\image(")
+                });
+            if !placed
+                && !structured
+                && !content.trim().is_empty()
+                && !content.contains(r"\place(")
+                && !content.contains(r"\image(")
+                && !content.contains(r"\drawing(")
+            {
+                if let Some(wrapper) = self.theme.as_ref().and_then(|t| {
+                    t.body(
+                        index + 1,
+                        !head.ends_with('['),
+                        self.frames
+                            .get(&(index + 1))
+                            .and_then(|frame| frame.align)
+                            .unwrap_or(self.screen.align),
+                    )
+                }) {
+                    changes.push(Change {
+                        start,
+                        end: start,
+                        insert: wrapper,
+                    });
+                    changes.push(Change {
+                        start: end,
+                        end,
+                        insert: "\n}\n".into(),
+                    });
+                    continue;
+                }
+            }
             if (!ruled && (placed || content.contains(r"\place("))) || content.trim().is_empty() {
                 continue;
             }
@@ -799,6 +851,9 @@ impl Layout {
                 });
             }
         }
+        // Keep the footline after the body in PDF reading order. The
+        // importer's last paragraph can have its own enclosing font scope.
+        changes.extend(trailers);
     }
 }
 
