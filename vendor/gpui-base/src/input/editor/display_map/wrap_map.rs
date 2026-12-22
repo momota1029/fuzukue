@@ -108,6 +108,13 @@ impl WrapMap {
         new_text: &Rope,
         cx: &mut App,
     ) {
+        if range.start == 0
+            && range.end == self.wrapper.text().len()
+            && new_text.len() == changed_text.len()
+            && self.wrapper.replace_document(changed_text, cx)
+        {
+            return;
+        }
         self.wrapper.adjust_inline_metrics(range, new_text.len());
         self.wrapper.adjust_font_decorations(range, new_text.len());
         // Before the first layout the font is still the window default; layout shapes it all.

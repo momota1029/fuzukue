@@ -119,6 +119,19 @@ fn measured_wrap(
     text: &str,
     width: Pixels,
     wrapping_indent: WrappingIndent,
+    measure: impl FnMut(Range<usize>) -> Pixels,
+) -> MeasuredWrap {
+    wrap_with_hint(text, width, wrapping_indent, |_, _| None, measure)
+}
+
+// A native shape of the complete line is a useful search hint. Kerning,
+// ligatures, bidi and fallback fonts can all change at a break, so verify
+// both adjacent candidates as separate substrings before accepting a hint.
+fn wrap_with_hint(
+    text: &str,
+    width: Pixels,
+    wrapping_indent: WrappingIndent,
+    hint: impl Fn(usize, Pixels) -> Option<usize>,
     mut measure: impl FnMut(Range<usize>) -> Pixels,
 ) -> MeasuredWrap {
     #[cfg(test)]
@@ -159,6 +172,7 @@ fn measured_wrap(
             .get(MAX_WORD_PROBE_GRAPHEMES - 1)
             .copied()
             .unwrap_or(text.len());
+        let near = hint(start, available);
         let mut fitting = |candidates: &[usize], limit: Option<usize>| {
             let mut fits = |end| {
                 if limit.is_some_and(|limit| end > limit) {
@@ -170,6 +184,14 @@ fn measured_wrap(
                     if start == 0 { px(0.) } else { indent_width },
                 ))
             };
+            if let Some(ix) = near {
+                let count = candidates.partition_point(|&end| end <= ix);
+                if (count == 0 || fits(candidates[count - 1]) == Some(true))
+                    && (count == candidates.len() || fits(candidates[count]) == Some(false))
+                {
+                    return Some(count);
+                }
+            }
             let mut low = 0;
             let mut high = 1;
             while high <= candidates.len() && fits(candidates[high - 1])? {
@@ -579,9 +601,48 @@ impl TextWrapper {
         true
     }
 
+    // Select-all paste, undo, and editor refreshes often replace a complete
+    // manuscript to update just one sentence. Splice only the changed lines.
+    // Never take this path for a font change, a resize, or decorated text.
+    pub(super) fn replace_document(&mut self, text: &Rope, cx: &mut App) -> bool {
+        if !self.is_prepared()
+            || self.wrap_width.is_none()
+            || self.text.len().min(text.len()) < 4096
+            || !self.inline_metrics.is_empty()
+            || !self.inline_code.is_empty()
+            || !self.font_decorations.is_empty()
+        {
+            return false;
+        }
+        let old = self.text.to_string();
+        let new = text.to_string();
+        let mut start = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if start == old.len() && start == new.len() {
+            return true;
+        }
+        start = old.floor_char_boundary(start);
+        let mut tail = old[start..]
+            .bytes()
+            .rev()
+            .zip(new[start..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(old.len() - tail) {
+            tail -= 1;
+        }
+        if start + tail < 4096 {
+            return false;
+        }
+        let inserted = Rope::from(&new[start..new.len() - tail]);
+        self.update(text, &(start..old.len() - tail), &inserted, cx);
+        true
+    }
+
     /// Update the text wrapper and recalculate the wrapped lines.
-    ///
-    /// If the `text` is the same as the current text, do nothing.
     ///
     /// - `changed_text`: The text [`Rope`] that has changed.
     /// - `range`: The `selected_range` before change.
@@ -734,6 +795,44 @@ impl TextWrapper {
                         width
                     };
                     if plain {
+                        // Bound the one-off shape and leave narrow views, long
+                        // pastes and divider drags on the local prefix search.
+                        let decorated = font_decorations
+                            .get(font_decorations.partition_point(|(r, _)| r.end <= line_start))
+                            .is_some_and(|(r, _)| r.start < line_start + line_str.len());
+                        if !reuse_widths
+                            && !has_code
+                            && !decorated
+                            && wrap_width >= font_size * 8.
+                            && (8..=4096).contains(&line_str.len())
+                            && !line_str.contains('\t')
+                        {
+                            let run = gpui::TextRun {
+                                len: line_str.len(),
+                                font: font.clone(),
+                                color: gpui::black(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let shape = text_system.layout_line(line_str, font_size, &[run], None);
+                            return wrap_with_hint(
+                                line_str,
+                                wrap_width,
+                                wrapping_indent,
+                                |start, available| {
+                                    let x = shape.x_for_index(start) + available;
+                                    Some(shape.index_for_x(x).unwrap_or(line_str.len()))
+                                },
+                                |r| {
+                                    if r.start == 0 && r.end == line_str.len() {
+                                        shape.width
+                                    } else {
+                                        measure(r, &[])
+                                    }
+                                },
+                            );
+                        }
                         return measured_wrap(line_str, wrap_width, wrapping_indent, |r| {
                             measure(r, &[])
                         });

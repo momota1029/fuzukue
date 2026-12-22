@@ -3675,7 +3675,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         let mut bounds = bounds;
         let wrap_width = if multi_line && state.soft_wrap {
-            Some(bounds.size.width - line_number_width - RIGHT_MARGIN)
+            // A mounted editor may be collapsed while another surface owns
+            // the view. A negative width would create one row per grapheme
+            // and prime a resize cache for a viewport that never existed.
+            let available = bounds.size.width - line_number_width - RIGHT_MARGIN;
+            (available > px(0.)).then_some(available)
         } else {
             None
         };

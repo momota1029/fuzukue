@@ -120,6 +120,46 @@ fn cached_resize_matches_cold_unicode_wrapping_at_fractional_thresholds() {
     }
 }
 
+/// Bad estimates, including a split inside a ligature, cannot decide a break.
+#[test]
+fn verified_hint_matches_grapheme_search_and_reduces_shaping() {
+    let text = "    Proof of the first lemma. 仮定と結論 fi e\u{301} 👩‍💻\n".repeat(8);
+    for indent in [WrappingIndent::Same, WrappingIndent::None] {
+        for width in [1., 25., 80., 176.5, 385., 800., 10000.] {
+            let expected = measured_wrap_boundaries(&text, px(width), indent, measure);
+            for offset in [0, 1, 9, 19, 63, 110, 250, 1000] {
+                let checked = super::super::wrap_with_hint(
+                    &text,
+                    px(width),
+                    indent,
+                    |start, _| Some(start + offset),
+                    |r| measure(&text[r]),
+                );
+                assert_eq!(checked.boundaries, expected);
+            }
+        }
+    }
+    let text = "a long math manuscript with compact references and definitions ".repeat(19);
+    let mut baseline = 0;
+    let mut probes = 0;
+    let original = measured_wrap(&text, px(630.), WrappingIndent::Same, |r| {
+        baseline += 1;
+        px(r.len() as f32 * 7.)
+    });
+    let guided = super::super::wrap_with_hint(
+        &text,
+        px(630.),
+        WrappingIndent::Same,
+        |start, _| Some(start + 90),
+        |r| {
+            probes += 1;
+            px(r.len() as f32 * 7.)
+        },
+    );
+    assert_eq!(guided.boundaries, original.boundaries);
+    assert!(probes * 2 < baseline, "{probes} probes vs {baseline}");
+}
+
 /// A short changed line invalidates only itself while distant rows retain their measured decisions.
 #[gpui::test]
 fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
@@ -163,6 +203,31 @@ fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
         assert_cold(&cached, cx);
         cached.set_wrap_width(Some(px(130.)), cx);
         assert_cold(&cached, cx);
+    });
+}
+
+#[gpui::test]
+fn whole_manuscript_edit_reuses_only_unchanged_plain_rows(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let prefix = "    abc 原稿の前半\n".repeat(180);
+        let suffix = "    abc 原稿の後半\n".repeat(180);
+        let mut previous = Rope::from(format!("{prefix}個別\n{suffix}").as_str());
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(120.)));
+        wrapper.prepare_if_need(&previous, cx);
+        for insert in ["他の例\n", "ほかの例\n仮定\n", "🙂\n", "🙊\n", "", "章\n"] {
+            let text = Rope::from(format!("{prefix}{insert}{suffix}").as_str());
+            MEASURED_LINES.with(|count| count.set(0));
+            assert!(wrapper.replace_document(&text, cx));
+            assert!(MEASURED_LINES.with(|count| count.get()) < 5);
+            assert_eq!(wrapper.text(), &text);
+            assert_cold(&wrapper, cx);
+            previous = text;
+        }
+        let changed = Rope::from(format!("{previous}終わり").as_str());
+        assert!(wrapper.replace_document(&changed, cx));
+        assert_cold(&wrapper, cx);
+        wrapper.set_inline_metrics(std::rc::Rc::from([(0..1, px(64.))]), cx);
+        assert!(!wrapper.replace_document(&previous, cx));
     });
 }
 
