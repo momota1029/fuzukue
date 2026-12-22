@@ -23,6 +23,7 @@ pub(super) enum Class {
 #[derive(Debug)]
 pub(super) struct Japanese {
     pub class: Class,
+    pub english: bool,
     pub xe: bool,
     pub columns: bool,
     pub secnumdepth: i8,
@@ -835,6 +836,7 @@ impl Japanese {
             .unwrap_or(if class == Class::Article { 3 } else { 2 });
         Some(Self {
             class,
+            english: flag("english"),
             xe,
             columns,
             secnumdepth,
@@ -1029,9 +1031,22 @@ my tex_paren name = tex_reference "tex-paren" name
     my star = tag == "chapter-star" or tag == "section-star" or tag == "subsection-star" or tag == "subsubsection-star" or tag == "sub-star"
     my parts = body.items.map: \h ->
         if star and h.kind == "division": span {font:h.font,kind:"section",content:h.content,target:h.target}
-        else: h
-    tex_role tag (rows {items:parts,})
 "#);
+            if self.class != Class::Article {
+                // The article template uses level one for both the first
+                // heading and its counter. A book needs a real chapter,
+                // then ordinary section counters below it.
+                out.push_str(r#"        else if h.kind == "division" and tag == "chapter": span {font:h.font,kind:h.kind,content:h.content,target:cite "chapter" h.target.name}
+        else if h.kind == "division" and tag == "section": span {font:h.font,kind:h.kind,content:h.content,target:cite "section" h.target.name}
+        else if h.kind == "division" and tag == "subsection": span {font:h.font,kind:h.kind,content:h.content,target:cite_at "section" h.target.name 2}
+        else if h.kind == "division" and tag == "subsubsection": span {font:h.font,kind:h.kind,content:h.content,target:cite_at "section" h.target.name 3}
+"#);
+            }
+            out.push_str(
+                r#"        else: h
+    tex_role tag (rows {items:parts,})
+"#,
+            );
         }
         if markers.iter().any(|m| m.starts_with(r"\tex_unlisted(")) {
             out.push_str(

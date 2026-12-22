@@ -144,6 +144,19 @@ impl PageStyle {
         Ok(line)
     }
 
+    fn chapter_title(&self, number: &str) -> String {
+        let appendix = number
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_uppercase);
+        match (self.english, appendix) {
+            (true, true) => format!("Appendix {number}"),
+            (true, false) => format!("Chapter {number}"),
+            (false, true) => format!("付録{number}"),
+            (false, false) => format!("第{number}章"),
+        }
+    }
+
     // A chapter title can contain a native inline equation. Keep its
     // object id and math advances; U+FFFC is an internal slot, not a
     // printable character in a running head.
@@ -158,7 +171,7 @@ impl PageStyle {
         use super::Content;
         let (left, end, y, even) = bounds;
         let prefix = if even && !p.composition.number.is_empty() {
-            format!("第{}章　", p.composition.number)
+            format!("{}　", self.chapter_title(&p.composition.number))
         } else {
             String::new()
         };
@@ -430,7 +443,7 @@ impl PageStyle {
                 && first.glyphs.start == 0
                 && !block.number.is_empty()
             {
-                let text = format!("第{}章", block.number);
+                let text = self.chapter_title(&block.number);
                 let label = self.label(
                     &text,
                     Face {

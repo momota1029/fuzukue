@@ -496,7 +496,7 @@
          };
 --- a/crates/yu-core/examples/math_pdf/scene/references.rs
 +++ b/crates/yu-core/examples/math_pdf/scene/references.rs
-@@ -136,9 +136,29 @@
+@@ -136,9 +136,39 @@
              }
              "citation" => self.work(value)?,
              "ref" => self.lookup(value)?,
@@ -512,8 +512,18 @@
 +                    .unwrap_or(text)
 +            } else {
 +                let brief = text.split_once('　').map_or(text, |(n, _)| n);
-+                let digits = brief.trim_start_matches(|ch: char| !ch.is_ascii_digit());
-+                if digits.is_empty() { brief } else { digits }
++                // Keep all of A.2 or 付録B.1. Dropping everything before
++                // the first digit makes distinct appendices indistinguishable.
++                let suffix = brief.split_ascii_whitespace().next_back().unwrap_or(brief);
++                let alpha = suffix.strip_prefix("付録").unwrap_or(suffix);
++                if alpha.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
++                    && alpha.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'.')
++                {
++                    suffix
++                } else {
++                    let digits = brief.trim_start_matches(|ch: char| !ch.is_ascii_digit());
++                    if digits.is_empty() { brief } else { digits }
++                }
 +            };
 +            return Ok((
 +                if op == "paren-ref" {
@@ -2911,7 +2921,53 @@
      (box {id:id,width:w,up:u,down:d,slot:slot},parts)
  }
  my typeset_math(f: metrics, level, m: math) = {
-@@ -1226,7 +1469,29 @@
+@@ -1126,7 +1369,8 @@
+     box {id:id,width:w,up:a.up,down:y+b.down,slot:(-1)}
+ }
+ struct citation {family:str, name:str, level:int}
+-pub cite family name = citation {family:family,name:name,level:1}
++pub cite_at family name level = citation {family:family,name:name,level:level}
++pub cite family name = cite_at family name 1
+ pub struct span {font:style,kind:str,content:str,target:citation}
+ my plain(s: style, kind, content) = span {font:s,kind:kind,content:content,target:cite "" ""}
+ // Mark the rendered fragment, not its evaluation. A value can be
+@@ -1210,14 +1454,30 @@
+     our nested: int -> str
+     our statement: str -> str
+ my number_all = false
+-my hierarchy chapter section = {
+-    my c = if chapter > 0: chapter.show + "." else: ""
+-    if section > 0: c + section.show + "." else: c
++// Bijective base 26, shared by appendix prefixes and subequations.
++my letter_of(letters: str, i: int): str = {
++    my q = std::int::div i 26
++    my k = i - q*26
++    my letter = std::text::str::index_range_raw letters k: k+1
++    if q == 0: letter else: letter_of(letters,q-1) + letter
++}
++my ordinal(n: int, alpha: bool) =
++    if alpha and n > 0: letter_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ",n-1)
++    else: n.show
++my appendix_section appendix =
++    appendix == "appendix-section" or appendix == "appendix-ja"
++my section_number ch sec appendix =
++    my c = if ch > 0: ordinal ch (appendix == "appendix-chapter") + "." else: ""
++    my prefix = if appendix == "appendix-ja": "付録" else: ""
++    c + prefix + ordinal sec (appendix_section appendix)
++my hierarchy chapter section appendix = {
++    if section > 0: section_number chapter section appendix + "."
++    else if chapter > 0: ordinal chapter (appendix == "appendix-chapter") + "." else: ""
+ }
+ // Components below the section belong only to headings. Keep missing
+ // levels at zero and forget descendants when a sibling starts.
+-my nested_number(ch, sec, path: list int, level: int) =
+-    my $label = hierarchy ch 0 + sec.show
++my nested_number(ch, sec, path: list int, level: int, appendix) =
++    my $label = hierarchy ch 0 appendix + ordinal sec (appendix_section appendix)
+     my $next = []
+     for depth in 2..level:
+         my old = if depth-2 < builtin::length path: path[depth-2] else: 0
+@@ -1226,24 +1486,53 @@
          &label = $label + "." + component.show
      ($label, $next)
  
@@ -2919,12 +2975,12 @@
 +// TeX theorem environments may share a counter or own one. Keep
 +// these counters in the composition pass, so editing a converted
 +// manuscript also updates labels and forward references.
-+my tex_statement_count(kind: str, ch, sec, th, names: list str, nums: list int) = {
++my tex_statement_count(kind: str, ch, sec, th, names: list str, nums: list int, appendix) = {
 +    my (tagged,scope,_) = builtin::str_partition kind "-"
 +    if tagged and scope == "texstar": ("", th, names, nums)
 +    else if tagged and (scope == "texdoc" or scope == "texsec" or scope == "texchap"):
-+        my prefix = if scope == "texsec": hierarchy ch sec
-+            else if scope == "texchap": hierarchy ch 0
++        my prefix = if scope == "texsec": hierarchy ch sec appendix
++            else if scope == "texchap": hierarchy ch 0 appendix
 +            else: ""
 +        my key = prefix + kind
 +        my $number = 1
@@ -2936,30 +2992,70 @@
 +                &next = $next + [nums[i]]
 +                &keys = $keys + [names[i]]
 +        (prefix + ($number).show, th, $keys + [key], $next + [$number])
-+    else: (hierarchy ch sec + th.show, th+1, names, nums)
++    else: (hierarchy ch sec appendix + th.show, th+1, names, nums)
 +}
-+my numbered(a: [numbering] _, ch, sec, eq, th, fig, tab, path: list int, names: list str, nums: list int) = catch a:
++my numbered(a: [numbering] _, ch, sec, eq, th, fig, tab, path: list int, names: list str, nums: list int, appendix: str) = catch a:
      numbering::step family, k ->
-         my p = hierarchy ch sec
+-        my p = hierarchy ch sec
++        my p = hierarchy ch sec appendix
          // Keep a single tail resume. No counter needs the suspended
-@@ -1239,11 +1504,13 @@
+         // article again once its label and next state have been chosen.
+         my (label,c,s,e,t,f,b) = case family:
+-            "chapter" -> ((ch+1).show,ch+1,0,1,1,1,1)
+-            "section" -> (hierarchy ch 0 + (sec+1).show,ch,sec+1,1,1,1,1)
++            "appendix-ja" -> ("",0,0,1,1,1,1)
++            "appendix-section" -> ("",0,0,1,1,1,1)
++            "appendix-chapter" -> ("",0,0,1,1,1,1)
++            "chapter" -> (ordinal (ch+1) (appendix == "appendix-chapter"),ch+1,0,1,1,1,1)
++            "section" -> (section_number ch (sec+1) appendix,ch,sec+1,1,1,1,1)
+             "equation" -> (p + eq.show,ch,sec,eq+1,th,fig,tab)
+             "figure" -> (p + fig.show,ch,sec,eq,th,fig+1,tab)
              "table" -> (p + tab.show,ch,sec,eq,th,fig,tab+1)
              _ -> builtin::abort "unknown numbering counter"
-         my next = if family == "section" or family == "chapter": [] else: path
+-        my next = if family == "section" or family == "chapter": [] else: path
 -        numbered k(label) c s e t f b next
-+        numbered k(label) c s e t f b next names nums
++        my reset = appendix_section family or family == "appendix-chapter"
++        my prefix = if reset: family else: appendix
++        my next = if reset or family == "section" or family == "chapter": [] else: path
++        numbered k(label) c s e t f b next names nums prefix
      numbering::nested level, k ->
-         my (label, next) = nested_number ch sec path level
+-        my (label, next) = nested_number ch sec path level
 -        numbered k(label) ch sec eq th fig tab next
 -    numbering::statement family, k -> numbered(k(hierarchy ch sec + th.show), ch, sec, eq, th+1, fig, tab, path)
-+        numbered k(label) ch sec eq th fig tab next names nums
++        my (label, next) = nested_number ch sec path level appendix
++        numbered k(label) ch sec eq th fig tab next names nums appendix
 +    numbering::statement family, k ->
-+        my (label,t,keys,next) = tex_statement_count family ch sec th names nums
-+        numbered k(label) ch sec eq t fig tab path keys next
++        my (label,t,keys,next) = tex_statement_count family ch sec th names nums appendix
++        numbered k(label) ch sec eq t fig tab path keys next appendix
      v -> v
  
  my field(s: str) = {
-@@ -1672,8 +1939,15 @@
+@@ -1380,7 +1669,7 @@
+ }
+ my division family level name title =
+     my s = current()
+-    my target = citation {family:family,name:name,level:level}
++    my target = cite_at family name level
+     rows {items:[plain s "paragraph" "",span {font:s,kind:"division",content:title,target:target},
+         plain s "whole" "",plain s "keep" ""],}
+ pub chapter name title = division "chapter" 1 name title
+@@ -1602,13 +1891,8 @@
+     if not (aside == "") and not (raw == b): builtin::abort "intertext must occupy its own row"
+     equation_row {plain:plain,name:name,custom:custom,hidden:not (hide == ""),aside:aside}
+ }
+-// Bijective base 26. The parent advances the ordinary counter once.
+-my suffix_of(i: int): str = {
+-    my q = std::int::div i 26
+-    my k = i - q*26
+-    my letter = std::text::str::index_range_raw "abcdefghijklmnopqrstuvwxyz" k: k+1
+-    if q == 0: letter else: suffix_of(q-1) + letter
+-}
++// The parent advances the ordinary counter once.
++my suffix_of(i: int): str = letter_of("abcdefghijklmnopqrstuvwxyz",i)
+ my begin_branches(name: str) = {
+     my n = numbering::step "equation"
+     if not (name == ""):
+@@ -1672,8 +1956,15 @@
      [a] -> aligned {left:cell_box f a,right:empty,gap:0}
      [a,b] ->
          my x = cell_box f a
@@ -2977,7 +3073,7 @@
      _ -> builtin::abort "invalid alignment pair"
  my measure_row(f: metrics, plain: str) =
      my (found,prefix,cells) = builtin::str_partition plain lhs
-@@ -1715,8 +1989,11 @@
+@@ -1715,8 +2006,11 @@
  // Reuse the same leaves in the intact box and in the break candidates.
  // Only the intact grouped version centers its number vertically.
  my single_display(f: metrics, plain, grouped, spacing: math_spacing) = {
@@ -2991,7 +3087,7 @@
      my whole = if grouped: group_center f b else: b
      if parts == "": "display " + dimensions whole
      else: "display wrap " + spacing.gap.show + " " + dimensions whole + " " + parts
-@@ -1770,7 +2047,7 @@
+@@ -1770,7 +2064,7 @@
  
  // Each cell is boxed once. The complete width includes trailing empty
  // pairs, so centering a shorter row cannot displace its occupied cells.
@@ -3000,7 +3096,7 @@
      my $measured: list (box, list aligned) = []
      for row in lines:
          my item = if row.aside == "": measure_row f row.plain else: (empty,[])
-@@ -1778,24 +2055,41 @@
+@@ -1778,24 +2072,41 @@
      my items = $measured
      my (columns,width) = equation_columns items
      my between_rows = para {align:spacing.align,indent:0,before:spacing.between}
@@ -3045,7 +3141,7 @@
          put_display centered
      ()
  my write_multline(f: metrics, lines: list equation_row, spacing: math_spacing) = {
-@@ -1815,7 +2109,15 @@
+@@ -1815,7 +2126,15 @@
              html_line "display " content
          else: html_line "intertext " row.aside
      print_job::line "endalign"
@@ -3062,7 +3158,7 @@
      my suffix = " columnspacing='0em' columnalign='right left'><mtr>"
      my (table,before,raw) = builtin::str_partition source suffix
      // A centered gather cell is an independent one-cell row in both backends.
-@@ -1834,7 +2136,7 @@
+@@ -1834,7 +2153,7 @@
          my lines = read_rows rest: grouped or branch
          my parent = if branch and not grouped: begin_branches:strip_last family "'" else: ""
          if multline:
@@ -3071,7 +3167,7 @@
              write_tag field(name) "" 0 ""
              print_job::line command
          else if web:
-@@ -1843,7 +2145,7 @@
+@@ -1843,7 +2162,7 @@
                  print_job::line: "display split " + field rest
              else: html_equations lines parent
          else:
@@ -3080,7 +3176,7 @@
              my one = if split and builtin::length lines == 1:
                  my (explicit,_,_) = builtin::str_partition raw rhs
                  my (single,leading,_) = builtin::str_partition raw lhs
-@@ -1854,13 +2156,17 @@
+@@ -1854,13 +2173,17 @@
                  my command = single_display(f, strip_last cell "</mtd>", true, spacing)
                  write_tag(field name, "", 0, "")
                  print_job::line command
@@ -3100,7 +3196,7 @@
          row_number row "" 0
          print_job::line command
  }
-@@ -1871,7 +2177,7 @@
+@@ -1871,7 +2194,7 @@
          if not (p.kind == "display"): builtin::abort "use --flow for text"
          my a = $out
          my source = p.content
@@ -3109,7 +3205,7 @@
          &out = if a.id < 0: b else: stack_boxes 1100 a b
      my b = $out
      if b.width > 11654 or b.up+b.down > 16535: builtin::abort "math exceeds the proof sheet"
-@@ -1894,9 +2200,12 @@
+@@ -1894,9 +2217,12 @@
      if space or t.family == "": builtin::abort "invalid reference family"
      field: t.family + " " + t.name
  }
@@ -3125,7 +3221,7 @@
  }
  my page_command(kind, part: span) = {
      my (tab,_,_) = builtin::str_partition part.content "\t"
-@@ -1919,8 +2228,19 @@
+@@ -1919,8 +2245,19 @@
      write_ink font
      print_job::line: "style " + xy(text_face font, font.size)
  
@@ -3146,7 +3242,7 @@
      write_ink font
      my formula = part.kind == "inline" or part.kind == "display"
      my slot = if formula:
-@@ -1945,7 +2265,11 @@
+@@ -1945,7 +2282,11 @@
              print_job::line "catalogue"
              if web or leading == 0: write_para font.paragraph else: ()
          "work" -> print_job::line: "work " + field part.content
@@ -3159,7 +3255,7 @@
          "defer" -> print_job::line: "defer " + part.target.name + " " + field part.content
          "prefix-ref" -> print_job::line: "prefix-ref " + page_text part.content + "\t" + key part.target
          "ref" -> print_job::line: "ref " + key part.target
-@@ -1986,8 +2310,11 @@
+@@ -1986,8 +2327,11 @@
              my n = numbering::statement part.target.family
              if not (part.target.name == ""): print_job::line: "anchor " + key part.target
              print_job::line: "heading " + field part.content + n
@@ -3173,7 +3269,7 @@
          _ -> builtin::abort "unknown span"
  }
  // Preserve an invalid opening space for the usual diagnostic.
-@@ -2080,6 +2407,7 @@
+@@ -2080,6 +2424,7 @@
      my $after = 0
      my $listing = false
      my $previous_front = ""
@@ -3181,7 +3277,7 @@
      // Negative indices visit the class defaults first. Keep document indices
      // unchanged for headings and first_item, and compile write_part only once.
      for i in (0-count)..<(builtin::length document.items):
-@@ -2099,6 +2427,11 @@
+@@ -2099,6 +2444,14 @@
          if $listing and (edge or block or kind == "list-start" or kind == "outline" or kind == "auto-outline" or kind == "work" or kind == "columns"):
              print_job::line "list-end"
              &listing = false
@@ -3190,10 +3286,13 @@
 +        if (block or item or kind == "paper" or kind == "statement-end") and part.target.family == "layout":
 +            print_command: "layout " + field part.target.name
 +            if kind == "paper" or beamer: &tex_metrics = design_scale part.target.name
++        if kind == "statement-end" and part.target.family == "tex-appendix":
++            my family = "appendix-" + part.target.name
++            if not (numbering::step family == ""): builtin::abort "invalid appendix prefix"
          if block or item:
              my first = if kind == "paragraph": first_item document.items i else: part
              my ams = english and print_article
-@@ -2146,7 +2479,7 @@
+@@ -2146,7 +2499,7 @@
          else if kind == "statement-end": ()
          else:
              my size = if initial: 0 else: body_em
@@ -3202,12 +3301,12 @@
      if $listing: print_job::line "list-end"
      else: ()
  }
-@@ -2195,7 +2528,7 @@
+@@ -2195,7 +2548,7 @@
          my english = kind == "english-article" and (flow or web)
          if english and flow: print_job::line "english-article"
          if english: print_job::line "language-start en"
 -        draw_boxes(compose_math(if flow or web: numbered(article english beamer doc format_block defaults leading base.size, 0, 0, 1, 1, 1, 1, []) else: sheet doc), 0)
-+        draw_boxes(compose_math(if flow or web: numbered(article english beamer doc format_block defaults leading base.size, 0, 0, 1, 1, 1, 1, [], [], []) else: sheet doc), 0)
++        draw_boxes(compose_math(if flow or web: numbered(article english beamer doc format_block defaults leading base.size, 0, 0, 1, 1, 1, 1, [], [], [], "") else: sheet doc), 0)
          if english: print_job::line "language-end" else: ()
  our article_output(path: str, manuscript, base: style, format_block, defaults, leading: int) =
      article_output_as "pdf" path manuscript base format_block defaults leading

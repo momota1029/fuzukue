@@ -62,6 +62,14 @@ impl Document {
             }
         }
         let mut helper = self.qr.helpers.clone();
+        if self
+            .markers
+            .iter()
+            .any(|m| m.starts_with(r"\tex_appendix("))
+        {
+            helper.push_str(r#"my tex_appendix(level: str) = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "tex-appendix" level}],}
+"#);
+        }
         if self.markers.iter().any(|m| m.starts_with(r"\tex_point(")) {
             helper.push_str(r#"my tex_point(key: str) = phrase {items:[span {font:standard,kind:"caption",content:"",target:cite "texpoint" ("point-" + key)}],}
 my tex_point_page(key: str) = page_slot "8" ("point-" + key)
@@ -391,6 +399,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             // spaces. Restore boundaries for structural layout commands.
             let standalone = [
                 r"\tex_start(",
+                r"\tex_appendix(",
                 r"\tex_space(",
                 r"\tex_body(",
                 r"\tex_hrule(",

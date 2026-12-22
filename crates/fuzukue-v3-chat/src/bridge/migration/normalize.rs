@@ -3318,6 +3318,18 @@ impl Document {
                         _ => "12pt",
                     });
                 }
+                "appendix" if !self.slides => {
+                    self.paragraph();
+                    let level = if self.chapters {
+                        "chapter"
+                    } else if self.layout.js.as_ref().is_some_and(|js| !js.english) {
+                        "ja"
+                    } else {
+                        "section"
+                    };
+                    self.emit(format!(r#"\tex_appendix("{level}")"#));
+                    self.paragraph();
+                }
                 "par" | "clearpage" | "newpage" | "cleardoublepage" | "linebreak" | "newline"
                 | "medskip" | "smallskip" | "bigskip" | "vfill" | "appendix" | "breakline" => {
                     self.paragraph()

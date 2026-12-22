@@ -492,8 +492,12 @@ impl Layout {
         if let Some(b) = self.blocks.get_mut(&index)
             && !b.starred
             && let Some((number, title)) = text.split_once('　')
-            && number.bytes().all(|c| c.is_ascii_digit() || c == b'.')
             && number.len() <= 32
+            && number
+                .strip_prefix("付録")
+                .unwrap_or(number)
+                .bytes()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase() || c == b'.')
         {
             b.number = number.into();
             if b.role == Role::Chapter {

@@ -489,6 +489,22 @@ PAGE_POINTS = r"""段落は\pageref{run:in}頁、補足は\pageref{extra}頁。
 """
 
 
+APPENDIX = r"""\LEVEL{本文}
+\begin{theorem}\label{t}最初の主張。\end{theorem}
+\begin{lemma}\label{l}次の主張。\end{lemma}
+参照は \ref{t} と \ref{a} と \ref{b} と \ref{x} である。
+\appendix
+\LEVEL{証明}\label{a}
+\begin{theorem}\label{x}付録の主張。\end{theorem}
+\begin{lemma}\label{y}次の主張。\end{lemma}
+\LOWER{補足}
+\LEVEL{詳細}\label{b}
+\begin{lemma}\label{z}最後の主張。\end{lemma}
+"""
+APPENDIX_PREAMBLE = r"""\usepackage{amsthm,hyperref}
+\newtheorem{theorem}{定理}[LEVEL]
+\newtheorem{lemma}[theorem]{補題}
+"""
 MATTER = r"""\frontmatter
 \chapter{序文}\label{pref}
 序文の一頁。
@@ -547,6 +563,9 @@ SLOPED = r"""\begin{figure}[ht]
 def cases(extended):
     yield Case("empty-arg", EMPTY_ARG, preamble=r"\newcommand{\Family}[1]{\mathcal F_{#1}}"+"\n")
     yield Case("page-points", PAGE_POINTS, preamble=r"\usepackage{hyperref}"+"\n")
+    for cls, level, lower in [("jsarticle", "section", "subsection"), ("jsbook", "chapter", "section")]:
+        yield Case("appendix-" + cls, APPENDIX.replace("LEVEL", level).replace("LOWER", lower),
+                   cls=cls, preamble=APPENDIX_PREAMBLE.replace("LEVEL", level))
     yield Case("matter", MATTER, cls="jsbook")
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
@@ -699,6 +718,12 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name.startswith("appendix-"):
+                if "".join(a.get_text(sort=True).split()) != "".join(b.get_text(sort=True).split()):
+                    raise ValueError(f"page {i} number or heading differs")
+                expected = ([0, 0, 0, 0] if case.cls == "jsarticle" else [0, 2, 2, 4]) if i == 1 else []
+                if sorted(link["page"] for link in b.get_links()) != expected:
+                    raise ValueError(f"page {i} appendix references differ")
             if case.name == "empty-arg":
                 source_text = (path / "out/main.yu").read_text(encoding="utf-8")
                 if (source_text.count('texmFamily( "" )') != 2 or "texmFamily(y)=Z" not in source_text
@@ -858,7 +883,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points") or case.name.startswith("matter") else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points") or case.name.startswith(("matter", "appendix-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":
