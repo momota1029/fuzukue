@@ -26,3 +26,8 @@ FuzukueSymbols-Regular.otf
 FuzukueSymbols-OFL.txt
 STIXTwoMath-Regular.otf
 STIX-LICENSE.txt
+lmroman7-italic.otf
+lmroman8-italic.otf
+lmroman9-italic.otf
+lmroman10-italic.otf
+lmroman12-italic.otf

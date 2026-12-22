@@ -465,7 +465,8 @@ def manuscript(server):
             assert r'\tex_point_page("app:point")' in blocks[1] and "定義" in blocks[1]
             assert r'\tex_statement("texsec-theorem","補題 ' in blocks[2]
             assert r'\tag("A.1")' in blocks[3]
-            assert "Step 2." in blocks[3] and "Step 1 と" in blocks[3] and "$ f(1) $" in blocks[3]
+            assert all(r"\tex_italic[Step " + str(i) + ".]" in blocks[3] for i in (1, 2))
+            assert "Step 1 と" in blocks[3] and "$ f(1) $" in blocks[3]
             api("save_migration", "saved", source=text, map=mapped, folder="", **save)
             assert (other / "structure.yu").read_text() == text
             assert (other / PROSE).read_text() == note

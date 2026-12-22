@@ -3212,12 +3212,17 @@ impl Document {
                             && !body.contains(r"\pause")
                             && !body.contains(r"\only")
                             && !body.contains(r"\uncover");
-                        let italic = self.talkstyle
-                            && self.layout.theme.is_some()
-                            && (bold && cmd == "emph"
-                                || cmd == "textit" && !body.contains(['\n', '\r']));
+                        let emphasis = bold && cmd == "emph"
+                            || cmd == "textit" && !body.contains(['\n', '\r']);
+                        let italic = emphasis
+                            && (self.layout.js.is_some()
+                                || self.talkstyle && self.layout.theme.is_some());
                         if italic {
-                            self.emit(r"\tex_emph[");
+                            self.emit(if self.layout.js.is_some() {
+                                r"\tex_italic["
+                            } else {
+                                r"\tex_emph["
+                            });
                         }
                         let sans =
                             cmd == "textsf" && self.layout.js.is_some() && !body.contains("\n\n");

@@ -396,9 +396,15 @@ pub(in super::super) fn layout(
                 if k == Space {
                     if i == 0 {
                         after.width = 0.;
+                    } else if let Some([stretch, shrink, _]) =
+                        super::super::latin::space(p, run.face, &p.text[..item.text_range.start])
+                    {
+                        after.stretch = unit * stretch;
+                        after.shrink = unit * shrink;
+                    } else {
+                        after.stretch = after.width * 0.5;
+                        after.shrink = after.width / 3.;
                     }
-                    after.stretch = after.width * 0.5;
-                    after.shrink = after.width / 3.;
                 }
                 k
             }

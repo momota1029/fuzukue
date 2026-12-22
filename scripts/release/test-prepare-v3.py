@@ -199,15 +199,32 @@ class Preview(unittest.TestCase):
             self.assertEqual((new / name).read_bytes(), name.encode())
 
         with zipfile.ZipFile(self.input / ARCHIVES["WINDOWS"], "a") as bundle:
-            for name in BUILD["TEX_FONTS"]:
+            for name in BUILD["BASE_TEX_FONTS"]:
                 bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
         self.out = self.out.parent / "with-tex"
         BUILD["prepare"](self.input, self.out, TAG)
         self.install("WSL")
         tex = command.resolve().parent.parent
         self.assertNotEqual(tex, new)
-        for name in BUILD["TEX_FONTS"]:
+        for name in BUILD["BASE_TEX_FONTS"]:
             self.assertEqual((tex / name).read_bytes(), name.encode())
+
+        windows = self.input / ARCHIVES["WINDOWS"]
+        first, *rest = BUILD["ITALIC"]
+        with zipfile.ZipFile(windows, "a") as bundle:
+            bundle.writestr("Fuzukue-v3/data/" + first, first.encode())
+        with self.assertRaisesRegex(ValueError, "Incomplete TeX"):
+            BUILD["package_linux"](windows, self.home / "partial-italic.tar.gz")
+        with zipfile.ZipFile(windows, "a") as bundle:
+            for name in rest:
+                bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
+        self.out = self.out.parent / "with-italic"
+        BUILD["prepare"](self.input, self.out, TAG)
+        self.install("WSL")
+        italic = command.resolve().parent.parent
+        self.assertNotEqual(italic, tex)
+        for name in BUILD["TEX_FONTS"]:
+            self.assertEqual((italic / name).read_bytes(), name.encode())
 
         # The installer's digest must use the installed manifest even
         # when the next bundle no longer includes the optional fonts.

@@ -181,6 +181,11 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
         if self.markers.iter().any(|m| m.starts_with(r"\tex_strong")) {
             helper.push_str("my tex_strong(d: _ -> [typography] phrase) = with_family(d(paper {site:\"\",}), faces(heavy=1,1))\n");
         }
+        if self.markers.iter().any(|m| m == r"\tex_italic[") {
+            helper.push_str(
+                "my tex_italic(d: _ -> [typography] phrase) = with_body(d(paper {site:\"\",}), 2)\n",
+            );
+        }
         if self.markers.iter().any(|m| m == r"\tex_sans[") {
             helper.push_str(
                 "my tex_sans(d: _ -> [typography] phrase) = with_body(d(paper {site:\"\",}), 10)\n",

@@ -170,18 +170,49 @@ def exercise_project(api, directory):
                 click(x_tab, 153)
             wait(lambda: selected(x_tab), f"review tab {section}", timeout=35)
             shot("cards-yu-" + section)
+
+        def page_number():
+            return sp.check_output([
+                "import", "-window", "root", "-crop", "30x19+965+146",
+                "-depth", "8", "rgb:-",
+            ])
+
+        first = page_number()
+        click(1018, 155)
+        wait(lambda: page_number() != first, "second map page")
+        shot("cards-yu-map-next")
+        second = page_number()
+        click(402, 153)
+        wait(lambda: selected(402), "return to manuscript source")
+        click(485, 153)
+        wait(lambda: selected(485) and page_number() == second, "retain map page across tabs")
         assert not target.exists()
         click(893, 116)
         wait(target.is_file, "reviewed card manuscript was not saved")
-        assert (folder / "structure.yu.map.json").is_file()
+        proposal, = latest()["suggestions"]
+        assert json.loads((folder / "structure.yu.map.json").read_bytes()) == proposal["map"]
         draft = target.read_text()
+        assert draft == proposal["source"]
         assert draft.index("各項") < draft.index("最初に") < draft.index("仮定")
         assert "境界の場合" not in draft
         assert all(p.read_bytes() == data for p, data in originals.items())
-        time.sleep(3.5)
-        shot("cards-yu-saved")
-        click(403, 516)
-        paste("具体")
+
+        def edit_prose(name):
+            # Wait for ink on the example line below the title and statements.
+            # The empty author and date still leave a tabular in jsarticle.
+            def line_ready():
+                line = sp.check_output([
+                    "import", "-window", "root", "-crop", "96x16+361+556",
+                    "-depth", "8", "gray:-",
+                ])
+                return sum(v < 130 for v in line) > 30
+
+            wait(line_ready, "example line in the composed manuscript", timeout=35)
+            shot(name)
+            click(403, 564)
+            paste("具体")
+
+        edit_prose("cards-yu-saved")
         wait(lambda: "最初に具体例" in target.read_text(), "editing a saved card manuscript in Writing")
         assert target.read_text() == draft.replace("最初に例", "最初に具体例")
         assert all(p.read_bytes() == data for p, data in originals.items())
@@ -197,10 +228,7 @@ def exercise_project(api, directory):
         time.sleep(.9)
         shot("cards-yu-versions")
         click(902, 63)
-        time.sleep(2.6)
-        shot("cards-yu-reopened")
-        click(403, 516)
-        paste("具体")
+        edit_prose("cards-yu-reopened")
         wait(lambda: "最初に具体例" in target.read_text(), "reopen latest manuscript from Cards")
         assert target.read_text() == draft.replace("最初に例", "最初に具体例")
         assert not (folder / "structure-2.yu").exists()

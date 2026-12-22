@@ -576,6 +576,46 @@ SLOPED = r"""\begin{figure}[ht]
 
 
 def cases(extended):
+    short = TITLE + "\\section{章節}\n記述の位置。\n"
+    for label, option in (("10pt", "10pt"), ("11pt", "11pt"), ("12pt", "12pt"),
+                          ("columns", "twocolumn"), ("titlepage", "titlepage")):
+        yield Case("undated-" + label + "-both", short, option)
+    yield Case("undated-book-both", short, cls="jsbook")
+    book_numbers = r"""\section{前置}\label{early}
+\subsection{注記}\label{note}
+節\ref{early}と項\ref{note}と式\eqref{one}の参照。
+\begin{equation}1+1=2\label{one}\end{equation}
+\chapter{本章}
+\section{準備}
+\begin{equation}2+2=4\label{first}\end{equation}
+\section{議論}
+\begin{equation}3+3=6\label{second}\end{equation}
+式\eqref{first}と式\eqref{second}を参照。
+"""
+    for cls in ("jsbook", "jsreport"):
+        for scope in ("chapter", "section"):
+            pre = "\\usepackage{amsmath,hyperref}\n"
+            if scope == "section":
+                pre += "\\numberwithin{equation}{section}\n"
+            yield Case(f"book-number-{cls}-{scope}", book_numbers, "openany", cls, preamble=pre)
+    yield Case("undated-date", short)
+    yield Case("undated-summary-both", TITLE + "\\begin{abstract}\n概要の説明。\n\\end{abstract}\n" + BODY)
+    yield Case("italic-steps", r"""\begin{proof}[{補題1.2の証明}]
+\emph{Step 1.} 仮定を使う。
+
+\emph{Step 2.} Step 1 と同様である。
+\end{proof}
+""", "11pt", preamble=r"\usepackage{amsthm}" + "\n")
+    yield Case("italic-body", r"""\textit{Leaf} の先にある。\emph{leaf}, 枝。\emph{A.} 文字。End. 続き。
+
+{\small \textit{Small} 例。}
+
+{\footnotesize \emph{Note.} 註。}
+
+{\large \emph{Large.} 本文。}
+
+{\scriptsize \textit{Note.} 記号。}
+""")
     yield Case("xspcode", "和(文)の[括弧]の内側。和+欧,文.文:文;文 \\%文。和A文。\n")
     yield Case("custom-tags", CUSTOM_TAGS, preamble="\\usepackage{amsmath,hyperref}\n")
     yield Case("empty-arg", EMPTY_ARG, preamble=r"\newcommand{\Family}[1]{\mathcal F_{#1}}"+"\n")
@@ -675,6 +715,10 @@ def source(case):
         driver = "\\usepackage[haranoaji,noalphabet]{pxchfon}\n"
     text = (f"\\documentclass[{prefix}{case.options}]{{{case.cls}}}\n"
             + driver + case.preamble + HEADER + "\\begin{document}\n" + case.body + "\\end{document}\n")
+    if case.name.startswith("undated-"):
+        text = text.replace("春の研究会", "")
+        if case.name.endswith("-both"):
+            text = text.replace("山田太郎", "")
     if case.name.endswith("-empty-author"):
         text = text.replace("山田太郎", "").replace("解析と確率論", r"解析と確率論\\[2pt]{\large 副題について}")
         text = text.replace(r"\section{", r"\section*{")
@@ -737,6 +781,22 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name.startswith("italic-"):
+                def designs(page, prefix, suffix):
+                    return {name[len(prefix):len(name)-len(suffix)]
+                            for block in page.get_text("dict")["blocks"]
+                            for line in block.get("lines", ()) for span in line["spans"]
+                            for name in [span["font"].split("+")[-1]]
+                            if name.startswith(prefix) and name.endswith(suffix)}
+                source_faces = designs(a, "CMTI", "")
+                converted = designs(b, "LMRoman", "-Italic")
+                if not source_faces or source_faces != converted:
+                    raise ValueError(f"page {i} italic designs {source_faces} → {converted}")
+            if case.name.startswith("book-number-"):
+                if "".join(a.get_text(sort=True).split()) != "".join(b.get_text(sort=True).split()):
+                    raise ValueError(f"page {i} book section or equation number differs")
+                if sorted(link["page"] for link in b.get_links()) != ([0, 0, 0] if i == 1 else [1, 1]):
+                    raise ValueError(f"page {i} book reference targets differ")
             if case.name.startswith("appendix-") or case.name == "custom-tags":
                 if "".join(a.get_text(sort=True).split()) != "".join(b.get_text(sort=True).split()):
                     raise ValueError(f"page {i} number or heading differs")
@@ -904,7 +964,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags") or case.name.startswith(("matter", "appendix-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags") or case.name.startswith(("matter", "appendix-", "book-number-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

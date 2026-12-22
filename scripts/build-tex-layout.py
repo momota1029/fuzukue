@@ -20,6 +20,7 @@ FAMILY = (
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",
     "lmsans12-regular", "lmsans17-regular",
 )
+ITALIC = tuple(f"lmroman{n}-italic" for n in (7, 8, 9, 10, 12))
 
 
 def extract(repo, dest):
@@ -52,7 +53,7 @@ def copy_fonts(src, dest):
     for item in src.iterdir():
         if item.is_file() and (item.suffix in (".otf", ".ttf") or item.name.endswith(("LICENSE.txt", "-OFL.txt"))):
             shutil.copyfile(item, dest / item.name)
-    for stem in FAMILY:
+    for stem in (*FAMILY, *ITALIC):
         filename = stem + ".otf"
         path = dest / filename
         if path.is_file():
@@ -60,6 +61,9 @@ def copy_fonts(src, dest):
         lookup = shutil.which("kpsewhich")
         found = subprocess.run([lookup, filename], capture_output=True, text=True) if lookup else None
         if not found or found.returncode or not Path(found.stdout.strip()).is_file():
+            if stem in ITALIC:
+                # Locally installed older previews only ship upright Roman faces.
+                continue
             raise SystemExit(f"Missing Latin Modern font {filename} in {src} and TeX Live")
         shutil.copyfile(found.stdout.strip(), path)
     for name in ("HaranoAjiMincho-Regular", "HaranoAjiGothic-Medium", "latinmodern-math",

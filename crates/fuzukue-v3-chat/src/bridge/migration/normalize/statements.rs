@@ -226,23 +226,24 @@ impl Document {
         let heading = heading.trim().to_owned();
         let body = body.trim();
         let top = js.space("6pt").unwrap_or(5978);
-        // amsthm uses \labelsep. Allow for the difference between
-        // the italic heading's period and the upright text period.
+        // amsthm sets the heading and its final period in italics,
+        // then inserts \labelsep in the normal body font.
         let dot = !heading.ends_with(['.', '!', '?']);
         let gap = js
             .space(if js.xe { "5pt" } else { "0.5zw" })
             .zip(js.space("1em"))
-            .map_or(500, |(space, em)| (1000 * space + em / 2) / em.max(1))
-            + if dot { 29 } else { 0 };
+            .map_or(500, |(space, em)| (1000 * space + em / 2) / em.max(1));
         self.paragraph();
         self.emit(format!(r#"\tex_start("proof {top}")"#));
         self.paragraph();
+        self.emit(r"\tex_italic[");
         if !heading.is_empty() {
             self.render_title(&heading, depth + 1)?;
         }
         if dot {
             self.emit(r#"\tex_char(".")"#);
         }
+        self.emit("]");
         self.emit(format!(r"\glue({gap})"));
         let leading = body
             .strip_prefix(r"\begin")

@@ -754,6 +754,9 @@ impl Japanese {
             "article"
         };
         let mut settings=format!("js-v1 class={kind} unit=10 em={em:.6} zw={zw:.6} cv={cv:.6} leading={leading:.6} top_skip={topskip:.6} left={left:.6} even={side:.6} top={top:.6} width={measure:.6} height={depth:.6} indent={indent:.6} parskip={parskip:.6} title={title:.6} rule_before={before:.6} rule_only={rule_only:.6} rule_after={after:.6} sub_before={sub_before:.6} sub_after={sub_after:.6} above={above:.6} below={below:.6} above_short={above_short:.6} below_short={below_short:.6} headsep={sep:.6} footskip={foot:.6} open={opening} cover={cover} custom={custom}");
+        if class != Class::Article && super::numbering::by_section(&clean) {
+            settings.push_str(" equations=section");
+        }
         // TeX points (including mag) per notional ten-point em.
         // Physical point dimensions like \\jot and \\scriptspace remain
         // unscaled when the class uses nomag or real font sizes.

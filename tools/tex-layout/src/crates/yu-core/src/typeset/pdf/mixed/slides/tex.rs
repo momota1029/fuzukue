@@ -17,6 +17,7 @@ pub struct SlideFonts {
     pub heros: Option<usize>,
     pub liberation: Option<usize>,
     pub symbols: Option<usize>,
+    pub italic: Option<usize>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(in super::super) struct Format {

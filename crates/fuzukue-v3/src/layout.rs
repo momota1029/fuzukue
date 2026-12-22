@@ -34,10 +34,31 @@ fn read_reply(reader: &mut impl BufRead, pdf: bool) -> Result<(Value, Vec<u8>)> 
     Ok((reply, payload))
 }
 
+enum Workload {
+    Interactive,
+    Batch,
+    LargeBatch,
+}
+
+impl Workload {
+    fn timeout(&mut self, request_bytes: usize) -> Duration {
+        // A book is sent in the build command. The following PDF command is
+        // only a few bytes but can still need the whole book's layout time.
+        if matches!(self, Self::Batch) && request_bytes >= 1024 * 1024 {
+            *self = Self::LargeBatch;
+        }
+        Duration::from_secs(match self {
+            Self::Interactive => 30,
+            Self::Batch => 180,
+            Self::LargeBatch => 600,
+        })
+    }
+}
+
 /// One owner per stdio session. Never inherit the transport's input or stdout.
 pub struct Host {
     child: Child,
-    deadline: Duration,
+    workload: Workload,
     commands: mpsc::SyncSender<(Vec<u8>, bool)>,
     replies: mpsc::Receiver<Result<(Value, Vec<u8>)>>,
 }
@@ -77,25 +98,29 @@ impl Host {
         });
         Ok(Self {
             child,
-            deadline: Duration::from_secs(30),
+            workload: Workload::Interactive,
             commands,
             replies,
         })
     }
     fn exchange(&mut self, req: Value, pdf: bool) -> Result<(Value, Vec<u8>)> {
         let mut bytes = serde_json::to_vec(&req)?;
+        let timeout = self.workload.timeout(bytes.len());
         bytes.push(b'\n');
         self.commands
             .send((bytes, pdf))
             .map_err(|_| anyhow::anyhow!("host is closed"))?;
-        self.replies
-            .recv_timeout(self.deadline)
-            .context("host did not respond")?
+        self.replies.recv_timeout(timeout).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => {
+                anyhow::anyhow!("host did not respond within {} seconds", timeout.as_secs())
+            }
+            mpsc::RecvTimeoutError::Disconnected => anyhow::anyhow!("host closed before replying"),
+        })?
     }
     /// A batch import can lay out an entire book in a single request.
     /// Keep the short deadline for previews, edits and interactive requests.
     pub fn for_batch(mut self) -> Self {
-        self.deadline = Duration::from_secs(180);
+        self.workload = Workload::Batch;
         self
     }
 
@@ -346,6 +371,19 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_batch_deadline_follows_the_book_into_export_only() {
+        let mut live = Workload::Interactive;
+        let mut batch = Workload::Batch;
+        let size = 1024 * 1024;
+        assert_eq!(live.timeout(size * 2).as_secs(), 30);
+        assert_eq!(batch.timeout(size - 1).as_secs(), 180);
+        assert_eq!(batch.timeout(size).as_secs(), 600);
+        assert_eq!(batch.timeout(32).as_secs(), 600);
+        assert_eq!(live.timeout(32).as_secs(), 30);
+        assert_eq!(Workload::Batch.timeout(32).as_secs(), 180);
+    }
 
     #[test]
     fn pdf_payload_allows_newlines_and_preserves_next_json() -> Result<()> {

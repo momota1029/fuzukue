@@ -67,6 +67,14 @@ tex_files=(
     fonts/STIXTwoMath-Regular.otf
     fonts/STIX-LICENSE.txt
 )
+italic_files=(fonts/lmroman{7,8,9,10,12}-italic.otf)
+includes_italic() {
+    local file
+    for file in "${italic_files[@]}"; do
+        if exists "$1/$file"; then return 0; fi
+    done
+    return 1
+}
 # Determine the manifest separately for the incoming bundle and each
 # installed version. Keep the digest order of the three-font releases.
 has_roman() {
@@ -80,6 +88,10 @@ if has_roman "$data"; then files+=("${roman_files[@]}"); fi
 if exists "$data/fonts/FuzukueSymbols-Regular.otf"; then
     has_roman "$data" || fail 'Latin Modern の書体一式がありません。'
     files+=("${tex_files[@]}")
+fi
+if includes_italic "$data"; then
+    exists "$data/fonts/FuzukueSymbols-Regular.otf" || fail 'TeX 用の書体一式がありません。'
+    files+=("${italic_files[@]}")
 fi
 if exists "$data/skills"; then files+=("${skill_files[@]}"); fi
 for file in "${files[@]}"; do
@@ -102,6 +114,10 @@ managed() {
     if exists "$dir/fonts/FuzukueSymbols-Regular.otf"; then
         has_roman "$dir" || return 1
         files+=("${tex_files[@]}")
+    fi
+    if includes_italic "$dir"; then
+        exists "$dir/fonts/FuzukueSymbols-Regular.otf" || return 1
+        files+=("${italic_files[@]}")
     fi
     if exists "$dir/skills"; then files+=("${skill_files[@]}"); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&

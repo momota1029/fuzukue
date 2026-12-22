@@ -76,6 +76,8 @@ pub struct BlockStyle {
     after_proof: Option<u32>,
     pub(super) enabled: bool,
     pub(super) ink_metrics: bool,
+    pub(super) italic: Option<usize>,
+    pub(super) italic_ends: Vec<usize>,
     pub(super) xe: bool,
     pub(super) tag: Option<(usize, f32, [u8; 3])>,
     tag_zw: f32,
@@ -520,8 +522,7 @@ impl Layout {
         book: Option<&mut Book>,
         paragraphs: &mut [Paragraph],
         roman: bool,
-        extra: bool,
-        ipa: bool,
+        fonts: super::SlideFonts,
         lookup: impl Fn(&str) -> Option<usize>,
     ) -> Result<(), String> {
         let Some(mut js) = self.style.take() else {
@@ -531,8 +532,9 @@ impl Layout {
             return Err("unclosed layout span".into());
         }
         js.roman = roman;
+        let extra = fonts.extra;
         js.extra = extra;
-        js.ipa &= ipa;
+        js.ipa &= fonts.ipa;
         js.links = js.names.iter().map(|name| lookup(name)).collect();
         let book = book.ok_or("missing paper settings")?;
         js.validate(book)
@@ -570,6 +572,7 @@ impl Layout {
             b.size = current_size;
             b.parskip = parskip;
             b.enabled = true;
+            b.italic = fonts.italic;
             b.ink_metrics = js.bx_xe || js.xe > 0;
             b.xe = js.xe > 0;
             if p.display_math && b.cell.is_none() {
@@ -644,10 +647,18 @@ impl Layout {
                             last,
                             Some(Role::Section | Role::Subsection | Role::SmallSection)
                         );
+                // jsclasses resets parindent to 1zw at a font-size change.
+                // The opening group can close before the paragraph ends.
+                let initial = p
+                    .runs
+                    .first()
+                    .and_then(|r| r.size)
+                    .filter(|&n| n != js.unit)
+                    .map_or(b.size, |n| n as u8);
                 b.indent = Some(if b.noindent || flush {
                     0.
-                } else if js.xe == 0 && b.size != 10 {
-                    js.zw * relative_size(b.size).0
+                } else if js.xe == 0 && initial != 10 {
+                    js.zw * relative_size(initial).0
                 } else {
                     js.indent
                 });
@@ -1030,7 +1041,13 @@ impl PageStyle {
                 });
                 continue;
             }
-            let end = old.get(i + 1).map_or(p.text.len(), |next| next.start);
+            let next = old.get(i + 1);
+            let end = next.map_or(p.text.len(), |next| next.start);
+            if r.face == 2 && next.is_none_or(|n| n.face != 2) {
+                // Japanese and Western letters may alternate within a single
+                // emphasis. A change of script does not end the italic group.
+                p.composition.italic_ends.push(end);
+            }
             let mut last = None;
             for (offset, c) in p.text[r.start..end].char_indices() {
                 let byte = r.start + offset;
@@ -1082,6 +1099,12 @@ impl PageStyle {
                             Subsection if self.columns => 10,
                             Section | Subsection => 8,
                             SmallSection => 10,
+                            _ if r.face == 2 && p.composition.italic.is_some() => {
+                                // cmti7..12 use the optical size before magnification.
+                                let offset =
+                                    [7.5, 8.5, 9.5, 11.5].partition_point(|x| design >= *x);
+                                p.composition.italic.unwrap() + offset
+                            }
                             _ if r.face == 10 || r.face == 9 && self.sans_label => {
                                 if pt < 9.5 {
                                     9

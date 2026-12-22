@@ -21,14 +21,66 @@ fn code(text: &str) -> Option<u8> {
         _ => None,
     }
 }
+fn column(n: u8) -> usize {
+    usize::from(if n < 16 { n - 11 } else { n - 32 + 5 })
+}
+
 fn metric(face: usize, n: u8) -> Option<[i32; 3]> {
     let row = widths::LATIN.get(face.checked_sub(2)?)?;
-    let index = if n < 16 { n - 11 } else { n - 32 + 5 };
-    let entry = row[usize::from(index)];
+    let entry = row[column(n)];
     (entry[0] > 0).then_some(entry)
 }
 
-pub(super) fn dimensions(face: usize, size: f32, text: &str) -> Option<(u64, u64)> {
+// Optional font families may be omitted independently. Translate only known
+// slots so IPA, Beamer and symbol fonts never pick up a cmti metric.
+fn metric_face(p: &Paragraph, slot: usize) -> Option<usize> {
+    if (2..=16).contains(&slot) {
+        return Some(slot);
+    }
+    let index = slot.checked_sub(p.composition.italic?)?;
+    (index < 5).then_some(17 + index)
+}
+
+// LaTeX's nonfrenchspacing sfcode values. Closing punctuation retains
+// the previous factor and an initial capital suppresses a sentence space.
+fn space_factor(before: &str) -> f64 {
+    let mut chars = before.trim_end_matches([')', ']', '\'']).chars().rev();
+    match chars.next() {
+        Some('A'..='Z') => 0.999,
+        Some(c @ ('.' | '?' | '!' | ':' | ';' | ',')) => {
+            if matches!(
+                chars.find(|ch| !matches!(ch, ')' | ']' | '\'')),
+                Some('A'..='Z')
+            ) {
+                return 1.;
+            }
+            match c {
+                ',' => 1.25,
+                ';' => 1.5,
+                ':' => 2.,
+                _ => 3.,
+            }
+        }
+        _ => 1.,
+    }
+}
+
+pub(super) fn space(p: &Paragraph, slot: usize, before: &str) -> Option<[f64; 3]> {
+    if p.composition.xe || p.slide_format.is_some() {
+        return None;
+    }
+    let face = metric_face(p, slot)?;
+    let [stretch, shrink, extra] = widths::SPACE[face - 2].map(|n| f64::from(n) / EM);
+    let factor = space_factor(before);
+    Some([
+        stretch * factor,
+        shrink / factor,
+        if factor >= 2. { extra } else { 0. },
+    ])
+}
+
+pub(super) fn dimensions(p: &Paragraph, slot: usize, size: f32, text: &str) -> Option<(u64, u64)> {
+    let face = metric_face(p, slot)?;
     let [_, up, down] = metric(face, code(text)?)?;
     let scale = |n: i32| (f64::from(n) * f64::from(size) * 1000. / EM).round() as u64;
     Some((scale(up), scale(down)))
@@ -38,12 +90,12 @@ pub(super) fn advances(
     p: &Paragraph,
     g: &mut Glyphs,
     first: usize,
-    face: usize,
+    slot: usize,
     em: f64,
 ) -> Result<(), Error> {
-    let latin = (2..=16).contains(&face);
+    let face = metric_face(p, slot);
     let bullet = first == 0 && p.slide_format.is_some_and(|f| f.symbol);
-    if !latin && !bullet {
+    if face.is_none() && !bullet {
         return Ok(());
     }
     let origin = g.position(first);
@@ -61,6 +113,7 @@ pub(super) fn advances(
             }
             advance = 7. / 9.;
         } else if !adjacent
+            && let Some(face) = face
             && let Some(c) = code(text)
             && let Some([width, ..]) = metric(face, c)
         {
@@ -69,7 +122,22 @@ pub(super) fn advances(
                 .get(i + 1)
                 .and_then(|next| code(&p.text[next.text_range.clone()]))
                 .map_or(0, |right| widths::kern(face, c, right));
-            advance = f64::from(width + kern) / EM;
+            // LaTeX inserts \/ at the end of an italic span unless
+            // immediately followed by a period or a comma.
+            let italic = if face >= 17
+                && p.composition.italic_ends.binary_search(&range.end).is_ok()
+                && !p.text[range.end..].starts_with(['.', ','])
+            {
+                widths::CORRECTION[face - 17][column(c)]
+            } else {
+                0
+            };
+            advance = f64::from(width + kern + italic) / EM;
+            if text == " "
+                && let Some([_, _, extra]) = space(p, slot, &p.text[..range.start])
+            {
+                advance += extra;
+            }
         }
         g.items[i].x_advance = advance as f32;
         total += advance * em;

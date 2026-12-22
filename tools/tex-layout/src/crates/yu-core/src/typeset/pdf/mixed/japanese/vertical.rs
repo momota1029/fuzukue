@@ -23,7 +23,30 @@ impl PageStyle {
             && (b.role == Chapter || b.matter.is_some())
     }
 
-    pub(super) fn top_line(&self, r: &Row, p: &Paragraph, end: &Row) -> u64 {
+    // jsclasses always builds the [t] author tabular, even for an empty
+    // author. Without a date there is no date baseline and the skip before
+    // it wins over the closing center's half-Cvs glue. Keep the actual
+    // tabular depth for the next line or the enclosing two-column vbox.
+    pub(super) fn undated_title(&self, last: Role) -> Option<(f32, f32)> {
+        if self.xe > 0 || !matches!(last, Title | Subtitle | Author) {
+            return None;
+        }
+        let pitch = if self.columns {
+            self.cv
+        } else {
+            self.cv * 17. / 16.
+        };
+        let (author, date) = if self.cover { (3., 1.5) } else { (1.5, 1.) };
+        let gap = (date * self.em - 0.5 * self.cv).max(0.);
+        Some(if last == Author {
+            (gap, 0.3 * pitch)
+        } else {
+            (gap + author * self.em + pitch, 0.)
+        })
+    }
+
+    pub(super) fn top_line(&self, r: &Row, ps: &[Paragraph], end: &Row) -> u64 {
+        let p = &ps[r.paragraph];
         let em = self.em;
         if r.table.as_ref().is_some_and(|t| t.label.is_some()) {
             // PGF uses the bottom of the whole picture as its baseline.
@@ -60,7 +83,11 @@ impl PageStyle {
             // between vfil, the two stretches at the foot and raggedbottom.
             Title if self.cover => {
                 let title = self.top_skip + 8.5 * em;
-                let occupied = title + (end.baseline - r.baseline) as f32 / 1000. + 1.5 * self.cv;
+                let tail = self
+                    .undated_title(ps[end.paragraph].composition.role)
+                    .map_or(0., |(gap, _)| gap);
+                let occupied =
+                    title + (end.baseline - r.baseline) as f32 / 1000. + 1.5 * self.cv + tail;
                 title + (self.height - occupied).max(0.) / 3.0001
             }
             Section if self.columns => self.top_skip + 0.6 * self.cv,
@@ -354,7 +381,7 @@ impl PageStyle {
                             v += skip as f32 / 1000.;
                         }
                     }
-                    if matches!(before, Title | Author | Date) && !self.columns {
+                    if matches!(before, Title | Subtitle | Author | Date) && !self.columns {
                         v = 2.3 * em + self.cv;
                     }
                 }
@@ -421,8 +448,23 @@ impl PageStyle {
                         + 0.88 * 1.2 * self.zw);
                     v = em;
                 }
-                if matches!(before, Author | Title | Date) && role == Body {
+                if matches!(before, Author | Title | Subtitle | Date) && role == Body {
                     v += 2.3 * em;
+                }
+                if !self.cover
+                    && !matches!(role, Title | Subtitle | Author | Date)
+                    && (!self.columns || role == SummaryTitle)
+                    && let Some((gap, depth)) = self.undated_title(before)
+                {
+                    v += gap;
+                    if role == SummaryTitle {
+                        let lineskip = mp(depth + 0.1 * em) + r.up;
+                        step = if self.columns {
+                            lineskip
+                        } else {
+                            pitch.max(lineskip)
+                        };
+                    }
                 }
                 if self.xe > 0 {
                     let ex = 0.431 * em;
@@ -619,7 +661,7 @@ impl PageStyle {
         for stop in breaks {
             while start < stop {
                 let a = &rows[start];
-                let first = self.top_line(a, &ps[a.paragraph], &rows[stop - 1]);
+                let first = self.top_line(a, ps, &rows[stop - 1]);
                 let used = |end: usize| {
                     let r = &rows[end - 1];
                     first

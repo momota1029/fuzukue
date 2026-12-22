@@ -40,14 +40,20 @@ impl PageStyle {
                 }
                 stop += 1;
             }
-            let up = self.top_line(first, p, &rows[stop - 1]);
+            let up = self.top_line(first, ps, &rows[stop - 1]);
             let mut end = start;
             let mut bottom = 0;
             for idx in start..stop {
                 let r = &rows[idx];
                 // A vbox includes the last depth. In the main vertical
                 // list TeX holds it over, up to the class's maxdepth.
-                let depth = if span {
+                let depth = if span
+                    && idx + 1 == stop
+                    && !self.cover
+                    && let Some((_, depth)) = self.undated_title(para(r).composition.role)
+                {
+                    (depth * 1000.).round() as u64
+                } else if span {
                     r.down
                 } else {
                     r.down.saturating_sub((self.top_skip * 500.) as u64)
@@ -92,7 +98,13 @@ impl PageStyle {
                     Role::Summary => 1.5 * self.em,
                     _ => 0.5 * self.cv + 1.5 * self.em,
                 };
-                top = bottom + (gap * 1000.).round() as u64;
+                let tail = if self.cover {
+                    0.
+                } else {
+                    self.undated_title(last.composition.role)
+                        .map_or(0., |(gap, _)| gap)
+                };
+                top = bottom + ((gap + tail) * 1000.).round() as u64;
                 new_page = false;
             } else {
                 if right {
