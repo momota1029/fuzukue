@@ -56,9 +56,15 @@ def upright(char):
     return char
 
 
-def check(tool, folder, cases):
+# jsclasses uses the original pair of pieces and -3mu overlap. In
+# standard Yumark each long arrow should remain a single PDF glyph.
+JOINED = {"⟶": "−→", "⟵": "←−", "⟷": "←→",
+          "⟹": "=⇒", "⟸": "⇐=", "⟺": "⇐⇒"}
+
+
+def check(tool, folder, cases, cls):
     src = folder / "symbols.tex"
-    chunks = [r"\documentclass{jsarticle}", r"\usepackage{amssymb,amsmath}",
+    chunks = [r"\documentclass{%s}" % cls, r"\usepackage{amssymb,amsmath}",
               r"\begin{document}"]
     chunks.extend(r"$A\%s B$" % cmd for cmd, _ in cases)
     chunks.append(r"\end{document}")
@@ -72,10 +78,12 @@ def check(tool, folder, cases):
         raise ValueError(f"unconverted formula in {article}")
     with pymupdf.open(out / "main.pdf") as pdf:
         text = "".join(page.get_text() for page in pdf)
-    glyphs = re.findall("𝐴(.*?)𝐵", "".join(text.split()))
+    glyphs = re.findall("[A𝐴](.*?)[B𝐵]", "".join(text.split()))
     if len(glyphs) != len(cases):
         raise ValueError(f"could not isolate glyphs in {text!r}")
     for (cmd, expected), found, name in zip(cases, glyphs, spellings):
+        if cls == "jsarticle":
+            expected = JOINED.get(expected, expected)
         if "".join(map(upright, found)) != expected:
             raise ValueError(f"\\{cmd} gave {found} instead of {expected}")
         if not re.fullmatch(r"[A-Za-z]+(?:\.[A-Za-z]+)*|\*", name.strip()):
@@ -87,9 +95,10 @@ def main():
     parser.add_argument("converter", type=Path)
     tool = parser.parse_args().converter.resolve()
     cases = [token.split("=") for token in SYMBOLS.split()]
-    for i in range(0, len(cases), 16):
-        with tempfile.TemporaryDirectory() as d:
-            check(tool, Path(d), cases[i:i + 16])
+    for cls in ("article", "jsarticle"):
+        for i in range(0, len(cases), 16):
+            with tempfile.TemporaryDirectory() as d:
+                check(tool, Path(d), cases[i:i + 16], cls)
     print(f"{len(cases)} commands, {len({c for _, c in cases})} distinct glyphs passed")
 
 

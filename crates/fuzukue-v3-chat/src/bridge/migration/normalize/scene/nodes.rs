@@ -6,14 +6,14 @@ use super::super::{
 };
 use super::{has, loops, num, styles, theme, value, BTreeMap};
 
-struct Label {
+pub(super) struct Label {
     spec: String,
     lines: Vec<String>,
 }
 
 pub(crate) struct Graph {
-    labels: Vec<Label>,
-    paths: Vec<String>,
+    pub(super) labels: Vec<Label>,
+    pub(super) paths: Vec<String>,
 }
 
 fn point(s: &str) -> Option<(&str, &str)> {
@@ -74,7 +74,13 @@ fn style(js: &Japanese, src: &str, opts: &str, draw: bool) -> Option<String> {
     Some(format!("{radius} {pen} {ink} {fill}"))
 }
 
-fn label(js: &Japanese, src: &str, where_: String, opts: &str, raw: &str) -> Option<Label> {
+pub(super) fn label(
+    js: &Japanese,
+    src: &str,
+    where_: String,
+    opts: &str,
+    raw: &str,
+) -> Option<Label> {
     if raw.is_empty() || raw.contains("\n\n") || raw.contains(r"\begin{") || raw.len() > 1536 {
         return None;
     }

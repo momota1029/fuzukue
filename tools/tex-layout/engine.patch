@@ -1119,17 +1119,26 @@
              counts.push(0);
          }
          let count = counts.last_mut().ok_or(Error::Geometry)?;
-@@ -111,6 +118,14 @@
+@@ -111,6 +118,23 @@
          let y = region.top + rows[a].up;
          for row in &mut rows[a..b] {
              row.baseline = y + (row.baseline - base);
-+            if let Some(t) = row.table.as_mut()
-+                && let Some(at) = &t.parallel
-+            {
-+                row.baseline = row.baseline.saturating_add_signed(at.dy);
-+                row.up = at.up.min(row.baseline);
-+                row.down = at.down;
-+                t.offset = at.relative;
++            // A node can sit above the first label on the page. Resolve
++            // signed offsets after the page origin, including its ascent,
++            // is known. Reserve the full diagram only during pagination.
++            if let Some(t) = row.table.as_mut() {
++                if let Some(at) = &t.parallel {
++                    row.baseline = row.baseline.saturating_add_signed(at.dy);
++                    row.up = at.up.min(row.baseline);
++                    row.down = at.down;
++                    t.offset = at.relative;
++                } else {
++                    row.baseline = row.baseline.saturating_add_signed(t.offset);
++                    if let Some((up, down)) = t.label {
++                        row.up = up.min(row.baseline);
++                        row.down = down;
++                    }
++                }
 +            }
              row.right = region.right;
          }
@@ -2138,19 +2147,35 @@
  my normalize_atom prev atom =
      if atom == "bin" and (prev == "" or prev == "open" or prev == "rel" or prev == "bin" or prev == "op" or prev == "punct"): "ord"
      else: atom
-@@ -592,13 +670,21 @@
+@@ -592,13 +670,37 @@
      else if left == "bin" or right == "bin": 222
      else if left == "punct" or right == "op" or (left == "op" and not (right == "open")): 167
      else: 0
 -my push(p: frame, child: box, kind) = {
++// mu equals one eighteenth of the symbol font's quad (cmsy5..10).
++my tex_quad(pt: int) =
++    my design = tex_design pt
++    if design == 0: 1472 else if design == 1: 1278 else if design == 2: 1171 else if design == 3: 1063 else if design == 4: 1028 else: 1000
 +my math_gap(f: metrics, level: int, left, right) =
 +    my gap = atom_gap level left right
-+    // mu equals one eighteenth of the symbol font's quad (cmsy5..10).
-+    if f.tex and gap > 0 and f.design < 9500:
-+        my design = tex_design f.design
-+        my quad = if design == 0: 1472 else if design == 1: 1278 else if design == 2: 1171 else if design == 3: 1063 else: 1028
-+        scaled quad gap
++    if f.tex and gap > 0 and f.design < 9500: scaled (tex_quad f.design) gap
 +    else: gap
++// fontmath.ltx builds these relations from two pieces with a -3mu join.
++// Retain one editable symbol and one relation for inter-atom spacing.
++my joined_arrow(f: metrics, level: int, a: str, b: str) =
++    my left = token f level "mo" a
++    my right = token f level "mo" b
++    my pt = tex_points f.design: maximum 0: level-1
++    my overlap = std::int::div(scaled (em_at f level) (tex_quad pt) + 3, 6)
++    beside left (0-overlap) right
++my tex_relation(f: metrics, level: int, tag: str, s: str) = case s:
++    "⟶" -> joined_arrow f level "−" "→"
++    "⟵" -> joined_arrow f level "←" "−"
++    "⟷" -> joined_arrow f level "←" "→"
++    "⟹" -> joined_arrow f level "=" "⇒"
++    "⟸" -> joined_arrow f level "⇐" "="
++    "⟺" -> joined_arrow f level "⇐" "⇒"
++    _ -> token f level tag s
 +my push(f: metrics, p: frame, child: box, kind) = {
      my a = p.a
      my atom = normalize_atom p.atom: if p.tag == "mrow" and kind == "limits": "op" else: kind
@@ -2162,7 +2187,7 @@
          frame {tag:p.tag,level:p.level,tight:p.tight,a:row,b:p.b,c:p.c,atom:atom,mark:p.mark,cols:0,rows:0}
      else if p.b.id < 0:
          frame {tag:p.tag,level:p.level,tight:p.tight,a:p.a,b:child,c:p.c,atom:p.atom,mark:p.mark,cols:0,rows:0}
-@@ -609,8 +695,12 @@
+@@ -609,8 +711,12 @@
  // Display sums and products carry their limits above and below the axis.
  // The slant displaces the two centers in opposite directions.
  my limits(f: metrics, size, italic, a: box, sub: box, sup: box) = {
@@ -2177,7 +2202,7 @@
      my left = half: maximum a.width maximum(sub.width+italic, sup.width-italic) + 1
      my x = left - half a.width
      my u = left + half italic - half sup.width
-@@ -618,16 +708,19 @@
+@@ -618,16 +724,19 @@
      my top = if sup.id < 0: pair a.id x 0 sub.id d drop else: pair a.id x 0 sup.id u: 0-rise
      my id = if sub.id < 0 or sup.id < 0: top else: pair top 0 0 sub.id d drop
      my w = maximum(x+a.width, maximum(u+sup.width, d+sub.width))
@@ -2201,7 +2226,7 @@
  }
  
  my matches(l: str, r: str) = case l:
-@@ -642,15 +735,48 @@
+@@ -642,15 +751,48 @@
  my fence_need(f: metrics, axis, a: box) =
      my radius = maximum(a.up-axis, a.down+axis)
      my proportional = std::int::div(901*radius, 500)
@@ -2252,7 +2277,7 @@
          else: stretch f size slot need
      recenter axis b
  my enclose(f: metrics, size, l, a: box, r, binomial, level) =
-@@ -659,7 +785,12 @@
+@@ -659,7 +801,12 @@
          else: fence_need f axis a
      my left = fence_box f size l need axis binomial
      my right = fence_box f size r need axis binomial
@@ -2266,7 +2291,7 @@
  
  // Cells are pushed in reading order. An inner matrix consumes its own
  // suffix before becoming one cell of the outer matrix.
-@@ -689,10 +820,17 @@
+@@ -689,10 +836,17 @@
              my up = maximum prior.up cells[k+2]
              my down = maximum prior.down cells[k+3]
              &line = box {id:id,width:w,up:up,down:down,slot:(-1)}
@@ -2287,7 +2312,7 @@
          &out = if i == 0: row else:
              my id = pair above.id 0 0 row.id 0 y
              box {id:id,width:row.width,up:above.up,down:y+row.down,slot:(-1)}
-@@ -716,7 +854,7 @@
+@@ -716,7 +870,7 @@
      case builtin::str_decimals(p.mark.split " "):
          [pad,r,g,b,x,y,z,weight] ->
              if pad < 0 or f.pt < 1 or weight < 0 or weight > 1: builtin::abort "invalid highlight"
@@ -2296,7 +2321,7 @@
              my w = a.width + 2*gap
              my u = a.up + gap
              my d = a.down + gap
-@@ -739,18 +877,38 @@
+@@ -739,18 +893,38 @@
          if is_arrow p: wide_arrow f size p.mark a b
          else: finish_annotation f p size a b
  }
@@ -2336,7 +2361,7 @@
              "msqrt" -> radical(f, size, p.level == 0, a)
              _ -> builtin::abort: "missing child in " + p.tag
      else if p.tag == "mfrac" and p.mark == "stack": stack_box(f, size, p.level == 0, a, b)
-@@ -764,22 +922,28 @@
+@@ -764,22 +938,29 @@
          my upper = if p.tag == "msup": b else: p.c
          attach f p lower upper
  }
@@ -2365,10 +2390,11 @@
              my slot = if level == 0: variant f size i large else: i
 -            recenter(metric f size 0, glyph f size slot)
 +            tex_op f size level text: recenter(metric f size 0, glyph f size slot)
++        else if f.tex and atom == "rel": tex_relation f level tag text
          else: token f level tag text
          frame {tag:tag,level:level,tight:tight,a:leaf,b:empty,c:empty,atom:atom,mark:text,cols:0,rows:0}
      else:
-@@ -791,6 +955,7 @@
+@@ -791,6 +972,7 @@
              "mrow" -> p
              "mover" -> p
              "munder" -> p
@@ -2376,7 +2402,7 @@
              "msqrt" -> p
              "msup" -> p
              "msub" -> p
-@@ -804,15 +969,19 @@
+@@ -804,15 +986,19 @@
      if parent.tag == "msub" and parent.a.id < 0 and p.tag == "msup" and p.b.id > (-1):
          frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:p.a,b:parent.b,c:p.b,atom:p.atom,mark:p.mark,cols:0,rows:0}
      else:
@@ -2399,7 +2425,7 @@
      my opening = p.atom == "open" or p.mark == "|" or p.mark == "‖"
      if fence and parent.a.id < 0 and parent.mark == "" and opening:
          frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:empty,b:empty,c:empty,atom:"",mark:p.mark,cols:0,rows:0}
-@@ -820,7 +989,7 @@
+@@ -820,7 +1006,7 @@
          my binomial = parent.mark == "binom"
          my left = if binomial: "(" else: parent.mark
          my body = enclose(f, em_at f parent.level, left, parent.a, p.mark, binomial, parent.level)
@@ -2408,7 +2434,7 @@
      else: add_script_or_atom f parent p
  my reduce_frame(f: metrics, parent: frame, p: frame, cells: list int) = {
      if parent.mark == "note" and parent.a.id < 0 and parent.tag == "mover" and p.tag == "mo" and p.a.id < 0:
-@@ -844,8 +1013,8 @@
+@@ -844,8 +1030,8 @@
              my size = em_at f p.level
              my axis = metric f size 0
              my left = fence_box(f, size, "{", fence_need(f, axis, body), axis, false)
@@ -2419,7 +2445,7 @@
      else: add_child f parent p
  }
  my closes(tag: str, word: str) =
-@@ -886,12 +1055,28 @@
+@@ -886,12 +1072,28 @@
          else: ch
          &out = $out + glyph
      $out
@@ -2448,7 +2474,7 @@
  my open_element(f: metrics, p: frame, word: str, heavy) = case word.split ">":
      [raw,text] -> {
          my tag = case raw:
-@@ -902,6 +1087,9 @@
+@@ -902,6 +1104,9 @@
              "mrow" -> raw
              "mrow displaystyle='true' scriptlevel='0'" -> "mrow"
              "mrow displaystyle='false' scriptlevel='0'" -> "mrow"
@@ -2458,7 +2484,7 @@
              "mfrac linethickness='0'" -> "mfrac"
              "mtable columnalign='left'" -> "mtable"
              "mover" -> "msup"
-@@ -913,7 +1101,7 @@
+@@ -913,7 +1118,7 @@
              "mo form='prefix' movablelimits='false'" -> "mo"
              "mover accent='true'" -> "mover"
              "munder accentunder='true'" -> "munder"
@@ -2467,7 +2493,7 @@
          if p.tag == "mtable" and not (tag == "mtr"): builtin::abort "expected matrix row"
          if p.tag == "mtr" and not (tag == "mtd"): builtin::abort "expected matrix cell"
          if tag == "mtd" and not (p.tag == "mtr"): builtin::abort "unexpected matrix cell"
-@@ -925,16 +1113,23 @@
+@@ -925,16 +1130,23 @@
          my level = case raw:
              "mrow displaystyle='true' scriptlevel='0'" -> 0
              "mrow displaystyle='false' scriptlevel='0'" -> 1
@@ -2494,7 +2520,7 @@
          else: open_tag f level cramped(p) tag value
          if raw == "mfrac linethickness='0'":
              frame {tag:tag,level:q.level,tight:q.tight,a:empty,b:empty,c:empty,atom:"",mark:"stack",cols:0,rows:0}
-@@ -957,7 +1152,7 @@
+@@ -957,7 +1169,7 @@
      if p.tag == "mrow":
          my row = if p.a.id < 0: b else: beside p.a 0 b
          frame {tag:p.tag,level:p.level,tight:p.tight,a:row,b:p.b,c:p.c,atom:p.atom,mark:p.mark,cols:0,rows:0}
@@ -2503,7 +2529,7 @@
  
  my expects_accent(p: frame) = is_annotation p and not (has_note p) and p.a.id > (-1)
  // A combining accent and the preceding '>' form one grapheme.
-@@ -1012,6 +1207,22 @@
+@@ -1012,6 +1224,22 @@
  // Keep the current frame in scalar slots. An element immediately followed
  // by its matching close reduces in place, without packing either frame
  // into a list of columns. Only nested elements need the ancestor stack.
@@ -2526,7 +2552,7 @@
  my math_parts(f: metrics, level, m: math, wrap, height) =
      my $parts = ""
      my $whole = empty
-@@ -1036,10 +1247,16 @@
+@@ -1036,10 +1264,16 @@
          if skip or word.len == 0: next
          my parent = $top
          my units = case word:
@@ -2543,7 +2569,7 @@
          if units > 0 and not (expects_accent parent):
              // A wide gap belongs to the following part. Leading, trailing
              // and nested spaces stay inside their original box.
-@@ -1051,7 +1268,7 @@
+@@ -1051,7 +1285,7 @@
              else: &top = add_space f parent units
              next
          my closing = closes parent.tag word
@@ -2552,7 +2578,7 @@
          if p.tag == "mpadded":
              // Only the mark survives reducing the child into its frame.
              case p.mark.split " ":
-@@ -1071,9 +1288,15 @@
+@@ -1071,9 +1305,15 @@
          else:
              &skip = true
              parent
@@ -2570,7 +2596,7 @@
              &whole = prefix_box $whole $space prev
              &space = gap
              my part = break_info height prev kind gap
-@@ -1099,15 +1322,15 @@
+@@ -1099,15 +1339,15 @@
  // Only the code is shared. Each request runs under the current drawing
  // handler and allocates its own nodes, including for identical formulas.
  act math_job:
@@ -2590,7 +2616,7 @@
      (box {id:id,width:w,up:u,down:d,slot:slot},parts)
  }
  my typeset_math(f: metrics, level, m: math) = {
-@@ -1226,7 +1449,29 @@
+@@ -1226,7 +1466,29 @@
          &label = $label + "." + component.show
      ($label, $next)
  
@@ -2621,7 +2647,7 @@
      numbering::step family, k ->
          my p = hierarchy ch sec
          // Keep a single tail resume. No counter needs the suspended
-@@ -1239,11 +1484,13 @@
+@@ -1239,11 +1501,13 @@
              "table" -> (p + tab.show,ch,sec,eq,th,fig,tab+1)
              _ -> builtin::abort "unknown numbering counter"
          my next = if family == "section" or family == "chapter": [] else: path
@@ -2638,7 +2664,7 @@
      v -> v
  
  my field(s: str) = {
-@@ -1672,8 +1919,15 @@
+@@ -1672,8 +1936,15 @@
      [a] -> aligned {left:cell_box f a,right:empty,gap:0}
      [a,b] ->
          my x = cell_box f a
@@ -2656,7 +2682,7 @@
      _ -> builtin::abort "invalid alignment pair"
  my measure_row(f: metrics, plain: str) =
      my (found,prefix,cells) = builtin::str_partition plain lhs
-@@ -1715,8 +1969,11 @@
+@@ -1715,8 +1986,11 @@
  // Reuse the same leaves in the intact box and in the break candidates.
  // Only the intact grouped version centers its number vertically.
  my single_display(f: metrics, plain, grouped, spacing: math_spacing) = {
@@ -2670,7 +2696,7 @@
      my whole = if grouped: group_center f b else: b
      if parts == "": "display " + dimensions whole
      else: "display wrap " + spacing.gap.show + " " + dimensions whole + " " + parts
-@@ -1770,7 +2027,7 @@
+@@ -1770,7 +2044,7 @@
  
  // Each cell is boxed once. The complete width includes trailing empty
  // pairs, so centering a shorter row cannot displace its occupied cells.
@@ -2679,7 +2705,7 @@
      my $measured: list (box, list aligned) = []
      for row in lines:
          my item = if row.aside == "": measure_row f row.plain else: (empty,[])
-@@ -1778,24 +2035,41 @@
+@@ -1778,24 +2052,41 @@
      my items = $measured
      my (columns,width) = equation_columns items
      my between_rows = para {align:spacing.align,indent:0,before:spacing.between}
@@ -2724,7 +2750,7 @@
          put_display centered
      ()
  my write_multline(f: metrics, lines: list equation_row, spacing: math_spacing) = {
-@@ -1815,7 +2089,15 @@
+@@ -1815,7 +2106,15 @@
              html_line "display " content
          else: html_line "intertext " row.aside
      print_job::line "endalign"
@@ -2741,7 +2767,7 @@
      my suffix = " columnspacing='0em' columnalign='right left'><mtr>"
      my (table,before,raw) = builtin::str_partition source suffix
      // A centered gather cell is an independent one-cell row in both backends.
-@@ -1834,7 +2116,7 @@
+@@ -1834,7 +2133,7 @@
          my lines = read_rows rest: grouped or branch
          my parent = if branch and not grouped: begin_branches:strip_last family "'" else: ""
          if multline:
@@ -2750,7 +2776,7 @@
              write_tag field(name) "" 0 ""
              print_job::line command
          else if web:
-@@ -1843,7 +2125,7 @@
+@@ -1843,7 +2142,7 @@
                  print_job::line: "display split " + field rest
              else: html_equations lines parent
          else:
@@ -2759,7 +2785,7 @@
              my one = if split and builtin::length lines == 1:
                  my (explicit,_,_) = builtin::str_partition raw rhs
                  my (single,leading,_) = builtin::str_partition raw lhs
-@@ -1854,13 +2136,17 @@
+@@ -1854,13 +2153,17 @@
                  my command = single_display(f, strip_last cell "</mtd>", true, spacing)
                  write_tag(field name, "", 0, "")
                  print_job::line command
@@ -2779,7 +2805,7 @@
          row_number row "" 0
          print_job::line command
  }
-@@ -1871,7 +2157,7 @@
+@@ -1871,7 +2174,7 @@
          if not (p.kind == "display"): builtin::abort "use --flow for text"
          my a = $out
          my source = p.content
@@ -2788,7 +2814,7 @@
          &out = if a.id < 0: b else: stack_boxes 1100 a b
      my b = $out
      if b.width > 11654 or b.up+b.down > 16535: builtin::abort "math exceeds the proof sheet"
-@@ -1894,9 +2180,12 @@
+@@ -1894,9 +2197,12 @@
      if space or t.family == "": builtin::abort "invalid reference family"
      field: t.family + " " + t.name
  }
@@ -2804,7 +2830,7 @@
  }
  my page_command(kind, part: span) = {
      my (tab,_,_) = builtin::str_partition part.content "\t"
-@@ -1919,8 +2208,19 @@
+@@ -1919,8 +2225,19 @@
      write_ink font
      print_job::line: "style " + xy(text_face font, font.size)
  
@@ -2825,7 +2851,7 @@
      write_ink font
      my formula = part.kind == "inline" or part.kind == "display"
      my slot = if formula:
-@@ -1945,7 +2245,11 @@
+@@ -1945,7 +2262,11 @@
              print_job::line "catalogue"
              if web or leading == 0: write_para font.paragraph else: ()
          "work" -> print_job::line: "work " + field part.content
@@ -2838,7 +2864,7 @@
          "defer" -> print_job::line: "defer " + part.target.name + " " + field part.content
          "prefix-ref" -> print_job::line: "prefix-ref " + page_text part.content + "\t" + key part.target
          "ref" -> print_job::line: "ref " + key part.target
-@@ -1986,8 +2290,11 @@
+@@ -1986,8 +2307,11 @@
              my n = numbering::statement part.target.family
              if not (part.target.name == ""): print_job::line: "anchor " + key part.target
              print_job::line: "heading " + field part.content + n
@@ -2852,7 +2878,7 @@
          _ -> builtin::abort "unknown span"
  }
  // Preserve an invalid opening space for the usual diagnostic.
-@@ -2080,6 +2387,7 @@
+@@ -2080,6 +2404,7 @@
      my $after = 0
      my $listing = false
      my $previous_front = ""
@@ -2860,7 +2886,7 @@
      // Negative indices visit the class defaults first. Keep document indices
      // unchanged for headings and first_item, and compile write_part only once.
      for i in (0-count)..<(builtin::length document.items):
-@@ -2099,6 +2407,11 @@
+@@ -2099,6 +2424,11 @@
          if $listing and (edge or block or kind == "list-start" or kind == "outline" or kind == "auto-outline" or kind == "work" or kind == "columns"):
              print_job::line "list-end"
              &listing = false
@@ -2872,7 +2898,7 @@
          if block or item:
              my first = if kind == "paragraph": first_item document.items i else: part
              my ams = english and print_article
-@@ -2146,7 +2459,7 @@
+@@ -2146,7 +2476,7 @@
          else if kind == "statement-end": ()
          else:
              my size = if initial: 0 else: body_em
@@ -2881,7 +2907,7 @@
      if $listing: print_job::line "list-end"
      else: ()
  }
-@@ -2195,7 +2508,7 @@
+@@ -2195,7 +2525,7 @@
          my english = kind == "english-article" and (flow or web)
          if english and flow: print_job::line "english-article"
          if english: print_job::line "language-start en"

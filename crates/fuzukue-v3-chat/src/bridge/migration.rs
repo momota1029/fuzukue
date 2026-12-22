@@ -917,6 +917,49 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
     }
 
     #[test]
+    fn a_picture_keeps_the_frame_and_live_formula_labels() -> Result<()> {
+        let s = r"\documentclass{jsarticle}
+\setlength{\unitlength}{1bp}
+\begin{document}
+\begin{picture}(150,90)(-10,0)
+\put(0,15){\vector(1,0){90}}
+\put(100,15){$x_i$}
+\put(12,70){$\mathcal A\longrightarrow B$}
+\qbezier(0,15)(44,60)(90,15)
+\put(90,15){\circle*{4}}
+\end{picture}
+\end{document}";
+        verify_layout_fixture(
+            s,
+            &[
+                "canvas 150000 90000",
+                "segment 10000 75000 100000 75000 1",
+                "circle 100000 75000 2000",
+                "quadratic 10000 75000 54000 30000 100000 75000",
+                "baseline 110000 75000",
+                "baseline 22000 20000",
+                "x_i",
+                "cal(A)",
+                "arrow.r.long",
+            ],
+        )
+    }
+
+    #[test]
+    fn a_picture_without_text_still_generates_vector_paths() -> Result<()> {
+        let s = r"\documentclass{article}
+\begin{document}
+\setlength{\unitlength}{1mm}
+\begin{picture}(40,30)
+\put(2,10){\vector(1,0){35}}
+\put(14,20){\circle*{2}}
+\qbezier(2,8)(20,29)(34,10)
+\end{picture}
+\end{document}";
+        verify_layout_fixture(s, &[r"\drawing(", "line(pt(", "circle(pt(", "polyline("])
+    }
+
+    #[test]
     fn unbraced_script_labels_and_ams_relations_are_editable() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsmath,amssymb,mathtools}

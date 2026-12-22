@@ -208,9 +208,13 @@ impl PageStyle {
                     } else {
                         em
                     };
+                    // Consecutive displays start with no preceding text.
+                    // TeX keeps the previous below skip and chooses a new
+                    // above skip. Rows in one AMS alignment share both.
+                    let consecutive = before == Display && !p.composition.ams_row;
+                    let below = if consecutive { after_display } else { 0. };
                     let short = !p.composition.ams_first
-                        && before != Display
-                        && (empty || end + 2000. * quad / self.zw <= r.inset);
+                        && (empty || consecutive || end + 2000. * quad / self.zw <= r.inset);
                     let compact = match (self.xe, p.composition.size) {
                         (0, 9) => Some(0.9 * em),
                         (0, 8) => Some(0.6 * em),
@@ -226,13 +230,12 @@ impl PageStyle {
                         if short { 0. } else { skip }
                     } else if p.composition.ams_first {
                         self.above
-                    } else if before == Display {
-                        0.3 * em
                     } else if short {
                         self.above_short
                     } else {
                         self.above
                     };
+                    v += below;
                     if empty {
                         let line = mp(0.1 * em);
                         let heading = if before == Rule {
@@ -502,7 +505,12 @@ impl PageStyle {
                     } else {
                         prev.down + pitch
                     };
-                    v = parskip + after_figure;
+                    v = parskip
+                        + if role == Caption {
+                            0.5 * self.em
+                        } else {
+                            after_figure
+                        };
                 } else if let Some(t) = r.table.as_deref() {
                     step = extent;
                     v = if !t.first {
@@ -794,11 +802,6 @@ impl PageStyle {
                     new_page: true,
                 });
                 start = last;
-            }
-        }
-        for row in rows {
-            if let Some(t) = row.table.as_deref() {
-                row.baseline = row.baseline.saturating_add_signed(t.offset);
             }
         }
         Ok(lines)

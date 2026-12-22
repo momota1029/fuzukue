@@ -78,6 +78,7 @@ pub(super) struct Document {
     overlay_step: usize,
     relative_step: usize,
     picture_height: Option<f64>,
+    picture: scene::picture::Settings,
     talkstyle: bool,
     ams_manual: bool,
     captions: floats::Captions,
@@ -380,6 +381,7 @@ impl Document {
             if let Some((cmd, t)) = command(rest) {
                 if let Some(after) = doc
                     .register(cmd, t)
+                    .or_else(|| doc.picture.set(cmd, t))
                     .or_else(|| doc.flags(cmd, t))
                     .or_else(|| doc.crossrefs.declaration(cmd, t))
                 {
@@ -664,6 +666,19 @@ impl Document {
     fn emit(&mut self, value: impl Into<String>) {
         let token = self.mark(value);
         self.text.push_str(&token);
+    }
+    fn display_paragraph(&mut self) {
+        const START: &str = r#"\tex_start("new-par")"#;
+        // A blank line between displays is both the trailing and
+        // leading paragraph boundary, but needs just one signal.
+        if self.text.trim_end().ends_with('\u{e001}')
+            && self.markers.last().is_some_and(|s| s == START)
+        {
+            return;
+        }
+        self.paragraph();
+        self.emit(START);
+        self.paragraph();
     }
     fn unresolved(&mut self, tex: &str) {
         self.pending.push(tex.to_owned());
@@ -960,6 +975,7 @@ impl Document {
     fn render(&mut self, mut s: &str, depth: usize) -> Result<()> {
         ensure!(depth < 48, "TeX の入れ子が深すぎます");
         let input = s;
+        let outer_picture = self.picture;
         while !s.is_empty() {
             self.steps += 1;
             ensure!(
@@ -1024,9 +1040,7 @@ impl Document {
                             .count()
                             >= 2
                     {
-                        self.paragraph();
-                        self.emit(r#"\tex_start("new-par")"#);
-                        self.paragraph();
+                        self.display_paragraph();
                     }
                 }
                 let display = self.layout.js.is_some()
@@ -1053,9 +1067,7 @@ impl Document {
                     self.formula(l, inner, r)?;
                 }
                 if js_display && jsclasses::new_paragraph(t) {
-                    self.paragraph();
-                    self.emit(r#"\tex_start("new-par")"#);
-                    self.paragraph();
+                    self.display_paragraph();
                 }
                 if display
                     && !t.trim_start_matches([' ', '\t']).starts_with(['\n', '%'])
@@ -1326,6 +1338,7 @@ impl Document {
             if let Some(after) = self
                 .external_list(cmd, t, false)
                 .or_else(|| self.clever(cmd, t))
+                .or_else(|| self.picture.set(cmd, t))
             {
                 s = after;
                 continue;
@@ -1577,6 +1590,15 @@ impl Document {
                             continue;
                         }
                         if let Some(after) = self.defined_environment(kind, tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open && kind == "picture" {
+                        if let Some((body, after)) = environments::parts(tail, kind) {
+                            if !self.latex_picture(body, depth)? {
+                                self.unresolved(&s[..s.len() - after.len()]);
+                            }
                             s = after;
                             continue;
                         }
@@ -3375,6 +3397,7 @@ impl Document {
             }
             s = next;
         }
+        self.picture = outer_picture;
         Ok(())
     }
     fn inside_frame(&self) -> bool {

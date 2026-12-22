@@ -103,11 +103,6 @@ impl PageStyle {
             }
             start = end;
         }
-        for row in rows {
-            if let Some(t) = row.table.as_deref() {
-                row.baseline = row.baseline.saturating_add_signed(t.offset);
-            }
-        }
         Ok(regions)
     }
 }

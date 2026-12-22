@@ -105,7 +105,7 @@ fn runs(mut s: &str, shift: i8, depth: u8, out: &mut Vec<Run>) -> Option<()> {
                 "le" | "leq" => c = '≤',
                 "ge" | "geq" => c = '≥',
                 "in" => c = '∈',
-                "to" | "rightarrow" => c = '→',
+                "to" | "rightarrow" | "longrightarrow" => c = '→',
                 "Rightarrow" => c = '⇒',
                 "pm" => c = '±',
                 "mid" | "|" => c = '|',

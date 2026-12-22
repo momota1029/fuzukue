@@ -374,7 +374,59 @@ XE = r"""\usepackage{fontspec}
 """
 
 
+PICTURE = r"""\begin{figure}[htbp]
+\centering
+\setlength{\unitlength}{0.8pt}
+\begin{picture}(360,157)(-5,4)
+\put(18,24){\vector(1,0){307}}
+\put(18,24){\vector(0,1){121}}
+\put(333,18){$x$}
+\put(4,138){$y$}
+\qbezier(25,36)(160,189)(318,50)
+\put(25,36){\circle*{5}}
+\put(318,50){\circle{6}}
+\multiput(88,24)(86,0){3}{\line(0,1){27}}
+\put(45,7){$(a_1,b_1)$}
+\put(127,7){$(a_1+a_2,b_2)$}
+\put(73,126){$f_0\longrightarrow f_1 \longrightarrow f_2$}
+\end{picture}
+\caption{座標と曲線}\label{fig:curve}
+\end{figure}
+図\ref{fig:curve}は曲線を表す。
+"""
+
+ARROWS = r"""長い矢印の幅を調べる。
+\[
+A\longrightarrow K\longleftarrow K\longleftrightarrow K
+\]
+\[
+B\Longrightarrow K\Longleftarrow K\Longleftrightarrow K
+\]
+本文で $A\longrightarrow K\Longrightarrow K$ と置く。
+
+添字 $x_{A\longrightarrow K\Longrightarrow K}$ の場合。
+"""
+
+DISPLAY_PAIRS = r"""\setlength{\abovedisplayshortskip}{2pt}
+\setlength{\belowdisplayshortskip}{6pt}
+\setlength{\abovedisplayskip}{13pt}
+\setlength{\belowdisplayskip}{11pt}
+行頭。
+\[ X=A \]
+\[ X=B \]
+\[ X=C \]
+
+\[ X=D \]
+\begin{equation}X=E\end{equation}
+\begin{align} X&=F\\ X&=G\end{align}
+\[ X=H \]
+本文。
+"""
+
 def cases(extended):
+    yield Case("picture", PICTURE)
+    yield Case("arrows", ARROWS)
+    yield Case("display-pairs", DISPLAY_PAIRS)
     for option in ("10pt", "11pt", "12pt", "11pt,nomag*", "12pt,nomag*", "10pt,b5paper"):
         suffix = option.replace(",", "-").replace("*", "s")
         yield Case("title-" + suffix, TITLE + BODY, option, tolerance=0.3)
@@ -473,12 +525,12 @@ def glyphs(page):
                         yield c, *ch["origin"], span["size"]
 
 
-def symbol_origins(page, value="="):
+def symbol_origins(page, value="=", min_size=9):
     for b in page.get_text("rawdict")["blocks"]:
         for line in b.get("lines", ()):
             for span in line["spans"]:
                 for ch in span["chars"]:
-                    if unicodedata.normalize("NFKC", ch["c"]) == value and span["size"] > 9:
+                    if unicodedata.normalize("NFKC", ch["c"]) == value and span["size"] > min_size:
                         yield ch["origin"]
 
 
@@ -526,6 +578,29 @@ def compare(case, path):
                     if delta(nearest) > 0.025:
                         raise ValueError(f"page {i} misplaced proof rule {rect} → {nearest}")
                     dst.remove(nearest)
+            checks = {
+                "picture": {"f": 3, "x": 1, "y": 1},
+                "arrows": {"K": 10},
+                "display-pairs": {"X": 8},
+            }
+            for symbol, count in checks.get(case.name, {}).items():
+                src = list(symbol_origins(a, symbol, 0))
+                dst = list(symbol_origins(b, symbol, 0))
+                if (len(src) != count or len(dst) != count
+                        or any(abs(x-y) > 0.03 for p, q in zip(src, dst) for x, y in zip(p, q))):
+                    raise ValueError(f"positions of {symbol} {src} → {dst}")
+            if case.name == "picture":
+                def axes(page):
+                    return [(*item["rect"], item["width"]) for item in page.get_drawings()
+                            if item["type"] == "s" and len(item["items"]) == 1
+                            and max(item["rect"].width, item["rect"].height) > 20]
+                src, dst = axes(a), axes(b)
+                if (len(src) != 5 or len(dst) != 5
+                        or any(abs(x-y) > 0.03 for p, q in zip(src, dst) for x, y in zip(p, q))):
+                    raise ValueError(f"line endpoints or widths {src} → {dst}")
+                source_text = (path / "out/main.yu").read_text(encoding="utf-8")
+                if "quadratic " not in source_text or source_text.count(r"\tex_node(") != 5:
+                    raise ValueError("expected editable curve and labels")
             if case.name == "vertical-display":
                 src, dst = list(symbol_origins(a)), list(symbol_origins(b))
                 if (len(src) != 5 or len(dst) != len(src)
@@ -590,7 +665,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name == "references" else 1):
+    for _ in range(2 if case.name in ("references", "picture") else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

@@ -237,11 +237,12 @@ impl PageStyle {
                         let dy = delta - top - rise as i64
                             + row.baseline as i64
                             + old.as_ref().map_or(place.offset, |v| v.dy);
+                        let (up, down) = place.label.unwrap_or((row.up, row.down));
                         let mut physical = old.unwrap_or(Position {
                             dy: 0,
                             relative: 0,
-                            up: row.up,
-                            down: row.down,
+                            up,
+                            down,
                             rules: Vec::new(),
                         });
                         physical.dy = dy;

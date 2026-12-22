@@ -16,6 +16,7 @@ struct Pen {
 #[derive(Clone, Copy, PartialEq)]
 enum Position {
     At(P, f32),
+    Baseline(P),
     Relative(usize, P, f32),
     OnEdge(usize, f32),
 }
@@ -32,6 +33,10 @@ struct Node {
 enum Path {
     Edge(usize, usize, u8, f32, Pen),
     Panel(P, P, Pen),
+    Canvas(P),
+    Segment(P, P, bool, Pen),
+    Quadratic(P, P, P, Pen),
+    Circle(P, f32, Pen),
 }
 #[derive(PartialEq)]
 struct Plan {
@@ -102,6 +107,15 @@ impl Builder {
                     s.pen()?,
                 ),
                 "box" => Path::Panel(s.point()?, s.point()?, s.pen()?),
+                "canvas" if paths.is_empty() => Path::Canvas([
+                    s.number(1, 2_000_000)? as f32 * 0.001,
+                    s.number(1, 2_000_000)? as f32 * 0.001,
+                ]),
+                "segment" => Path::Segment(s.point()?, s.point()?, s.number(0, 1)? != 0, s.pen()?),
+                "quadratic" => Path::Quadratic(s.point()?, s.point()?, s.point()?, s.pen()?),
+                "circle" => {
+                    Path::Circle(s.point()?, s.number(1, 1_000_000)? as f32 * 0.001, s.pen()?)
+                }
                 _ => return Err(INVALID),
             });
             if s.0.next().is_some() {
@@ -122,6 +136,7 @@ impl Builder {
         }
         let mode = s.word()?;
         let pos = match mode {
+            "baseline" => Position::Baseline(s.point()?),
             "at" | "west" | "east" => Position::At(
                 s.point()?,
                 match mode {
@@ -431,6 +446,9 @@ fn draw(
         let d = node.pen.width * 0.5;
         let c = match node.pos {
             Position::At(p, anchor) => add(p, [anchor * (half[0] + d), 0.]),
+            // A picture's put command anchors the first text baseline,
+            // independent of the current height of an edited expression.
+            Position::Baseline(p) => add(p, [0.5 * max_width, -baselines[0]]),
             Position::Relative(index, dir, gap) => {
                 let base = items
                     .get(index)?
@@ -452,14 +470,47 @@ fn draw(
         });
     }
     for path in &plan.paths {
-        if let &Path::Panel(a, b, pen) = path {
-            let d = mul(sub(a, b), 0.5);
-            let rect = Rect {
-                c: mean(a, b),
-                half: [d[0].abs(), d[1].abs()],
-            };
-            include(rect.outer(pen.width * 0.5));
-            pen.panel(rect, &mut paths);
+        match *path {
+            Path::Panel(a, b, pen) => {
+                let d = mul(sub(a, b), 0.5);
+                let rect = Rect {
+                    c: mean(a, b),
+                    half: [d[0].abs(), d[1].abs()],
+                };
+                include(rect.outer(pen.width * 0.5));
+                pen.panel(rect, &mut paths);
+            }
+            Path::Segment(a, b, arrow, pen) => {
+                paths.push(pen.path(vec![a, b], false));
+                if arrow {
+                    tip(&mut paths, b, a, pen);
+                }
+            }
+            Path::Circle(c, radius, pen) => {
+                let steps = ((radius * 100.).sqrt().ceil() as usize).clamp(24, 256);
+                let points = (0..steps)
+                    .map(|i| {
+                        let t = std::f32::consts::TAU * i as f32 / steps as f32;
+                        add(c, mul(angle(t), radius))
+                    })
+                    .collect();
+                paths.push(pen.path(points, true));
+            }
+            Path::Quadratic(a, control, b, pen) => {
+                let dd = add(sub(a, control), sub(b, control));
+                let steps = ((dd[0].hypot(dd[1]) * 10.).sqrt().ceil() as usize).clamp(4, 256);
+                let points = (0..=steps)
+                    .map(|i| {
+                        let t = i as f32 / steps as f32;
+                        add(
+                            add(mul(a, (1. - t).powi(2)), mul(control, 2. * t * (1. - t))),
+                            mul(b, t * t),
+                        )
+                    })
+                    .collect();
+                paths.push(pen.path(points, false));
+            }
+            Path::Edge(..) | Path::Canvas(_) => {}
         }
     }
     for (item, node) in items.iter().zip(&plan.nodes) {
@@ -482,15 +533,29 @@ fn draw(
             }
         }
     }
-    let bounds = bounds?;
-    if 2. * bounds.half[0] > width + 0.2 || 2. * bounds.half[1] > js.height {
+    // TeX reserves the declared picture rectangle. Labels may overhang,
+    // and changing one of them must not recenter all the coordinates.
+    let bounds = if let Some(Path::Canvas(size)) = plan.paths.first() {
+        let half = mul(*size, 0.5);
+        Rect { c: half, half }
+    } else {
+        bounds?
+    };
+    let declared = matches!(plan.paths.first(), Some(Path::Canvas(_)));
+    if (!declared && 2. * bounds.half[0] > width + 0.2) || 2. * bounds.half[1] > js.height {
         return None;
     }
     // All labels on the same diagram share a page and reserve a single
     // block in the vertical list. The first baseline is the reference.
     let first = items.first()?;
     let origin = first.rect.c[1] + first.baselines[0];
-    let dx = width * 0.5 - bounds.c[0];
+    // An overfull fixed frame can extend beyond a narrow column. Keep
+    // its paths and labels together instead of silently dropping the paths.
+    let dx = if declared {
+        (width * 0.5 - bounds.c[0]).max(0.)
+    } else {
+        width * 0.5 - bounds.c[0]
+    };
     let up = ((origin - bounds.low()[1]) * 1000.).round() as u64;
     let down = ((bounds.high()[1] - origin) * 1000.).round() as u64;
     for path in &mut paths {
@@ -504,9 +569,11 @@ fn draw(
             row.inset = (dx + item.rect.c[0] - 0.5 * length(row)) / scale;
             let offset = ((item.rect.c[1] + baseline - origin) * 1000.).round() as i64;
             let continuation = row.paragraph != plan.start;
+            let mut cell = Placement::graph(continuation, offset);
+            cell.label = Some((row.up, row.down));
             row.up = up;
             row.down = down;
-            row.table = Some(Box::new(Placement::graph(continuation, offset)));
+            row.table = Some(Box::new(cell));
             if continuation {
                 row.locked = true;
             }
