@@ -202,7 +202,31 @@
              .and_then(|_| out.write_all(&bytes))
 --- a/crates/yu-core/examples/math_pdf/flow.rs
 +++ b/crates/yu-core/examples/math_pdf/flow.rs
-@@ -35,10 +35,16 @@
+@@ -23,6 +23,23 @@
+     pub texts: Texts,
+ }
+ 
++// A formula can contain a styled literal even before the first flow
++// command is available. Load the same automatic faces as flow_pdf in that
++// case, retaining the original sequence for explicit body arguments.
++pub(super) fn for_formula_text(bodies: &mut Vec<Vec<u8>>, source: &str) {
++    if bodies.len() == 2
++        && source.contains("js-v1 class=")
++        && (source.contains(r"\tex_italic[")
++            || source.contains(r"\tex_sans[")
++            || super::texts::needs_roman(source))
++        && let Some(roman) = super::fonts::roman(None)
++        && let Some(family) = super::fonts::japanese(None)
++    {
++        bodies.extend(roman);
++        bodies.extend(family);
++    }
++}
++
+ pub(super) fn flow_pdf(
+     layout: &mut Layout,
+     fonts: &[Font],
+@@ -35,10 +52,16 @@
      // Keep all explicit body slots and the numbering of existing mtext
      // entries. Only a two-face set has the extension slots available.
      if bodies.len() == 2
@@ -482,7 +506,28 @@
      }
  
      /// Isolate the transient editing view from the compiled paper, its
-@@ -679,8 +687,10 @@
+@@ -426,14 +434,16 @@
+                 diagnostic(&message, path, file, e.range)
+             })?;
+         let compiled = now();
+-        // As in native publication, automatic Roman faces are for prose.
+-        // Formula text keeps its original slots and per-build prefix.
+-        let bodies = &self.fonts.bodies[..2];
++        let bodies = if source.contains("js-v1 class=") {
++            &self.fonts.bodies[..]
++        } else {
++            &self.fonts.bodies[..2]
++        };
+         let mut args = std::borrow::Cow::Borrowed(&self.arguments);
+         let texts = if literals.is_empty() {
+             texts::Texts::default()
+         } else {
+-            texts::Texts::prepare(bodies.iter().map(AsRef::as_ref), args.to_mut(), literals)
++            texts::Texts::prepare_flow(bodies, args.to_mut(), literals, source)
+         };
+         let mut out = Vec::new();
+         let mut location = None;
+@@ -679,8 +689,10 @@
          let tables = self.tables;
          let entry = self.entry;
          let lines = &mut *self.lines;
@@ -799,7 +844,152 @@
          Ok((scene, paragraphs, labels))
 --- a/crates/yu-core/examples/math_pdf/texts.rs
 +++ b/crates/yu-core/examples/math_pdf/texts.rs
-@@ -67,28 +67,113 @@
+@@ -15,12 +15,86 @@
+         args: &mut Vec<String>,
+         strings: BTreeSet<String>,
+     ) -> Self {
++        Self::measure(
++            bodies
++                .enumerate()
++                .map(|(i, bytes)| (i.to_string(), i, bytes)),
++            args,
++            strings,
++            1000,
++        )
++    }
++
++    // The prose slots of a jsclasses layout are assigned only after all
++    // optional families have been identified. Give the formula engine stable
++    // design names and store the actual PDF face with each measured run.
++    pub fn prepare_flow(
++        faces: &[impl AsRef<[u8]>],
++        args: &mut Vec<String>,
++        strings: BTreeSet<String>,
++        source: &str,
++    ) -> Self {
++        if strings.is_empty() || !source.contains("js-v1 class=") {
++            return Self::prepare(faces.iter().map(AsRef::as_ref), args, strings);
++        }
++        let scale = japanese_scale(source).unwrap_or(1000);
++        let Some(extended) = faces
++            .split_at_checked(7)
++            .filter(|(roman, _)| has_roman(roman))
++            .and_then(|(_, other)| extended_fonts(other))
++        else {
++            return Self::measure(
++                faces
++                    .iter()
++                    .enumerate()
++                    .map(|(i, bytes)| (i.to_string(), i, bytes.as_ref())),
++                args,
++                strings,
++                scale,
++            );
++        };
++        let mut slots = vec![("0".to_owned(), 0), ("1".to_owned(), 1)];
++        if needs_roman(source) {
++            slots.extend([
++                ("rm7".to_owned(), 6),
++                ("rm8".to_owned(), 4),
++                ("rm9".to_owned(), 13),
++                ("rm10".to_owned(), 2),
++                ("rm12".to_owned(), 12),
++            ]);
++        }
++        if source.contains(r"\tex_italic[")
++            && let Some(start) = extended.italic
++        {
++            for (i, size) in [7, 8, 9, 10, 12].into_iter().enumerate() {
++                slots.push((format!("ti{size}"), start + i));
++            }
++        }
++        if source.contains(r"\tex_sans[") {
++            slots.extend([("ss9".to_owned(), 9), ("ss10".to_owned(), 10)]);
++        }
++        Self::measure(
++            slots
++                .into_iter()
++                .map(|(name, i)| (name, i, faces[i].as_ref())),
++            args,
++            strings,
++            scale,
++        )
++    }
++
++    fn measure<'a>(
++        bodies: impl Iterator<Item = (String, usize, &'a [u8])>,
++        args: &mut Vec<String>,
++        strings: BTreeSet<String>,
++        scale: u16,
++    ) -> Self {
+         let mut result = Self::default();
+         if strings.is_empty() {
+             return result;
+         }
+         let mut entries = Vec::new();
+-        for (slot, bytes) in bodies.enumerate() {
++        for (name, slot, bytes) in bodies {
+             for text in &strings {
+                 let Ok(run) = FormulaText::measure(bytes, text) else {
+                     continue;
+@@ -30,13 +104,20 @@
+                     .replace('<', "&lt;")
+                     .replace('>', "&gt;");
+                 // A raw '<' and a line break cannot occur in the XML token.
+-                entries.push(format!(
+-                    "{slot}:{key}<{} {} {} {}",
++                let mut entry = format!(
++                    "{name}:{key}<{} {} {} {}",
+                     result.runs.len(),
+                     run.width,
+                     run.up,
+                     run.down
+-                ));
++                );
++                // A Japanese-only literal uses one zw per em. Keep mixed
++                // runs at natural size until they can use multiple faces.
++                if scale != 1000 && slot < 2 && text.chars().all(japanese) {
++                    entry.push(' ');
++                    entry.push_str(&scale.to_string());
++                }
++                entries.push(entry);
+                 result.runs.push((slot, text.clone(), run));
+             }
+         }
+@@ -53,6 +134,32 @@
+     }
+ }
+ 
++pub(super) fn needs_roman(source: &str) -> bool {
++    source.contains("op(\"") || source.contains("limits(\"")
++}
++
++fn japanese(c: char) -> bool {
++    matches!(c, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
++        | '\u{ff01}'..='\u{ff60}' | '\u{20000}'..='\u{323af}')
++}
++
++// The generated js-v1 header contains physical em and zw lengths.
++// bxjsclasses may override the usual 0.92469 Japanese scale.
++fn japanese_scale(source: &str) -> Option<u16> {
++    let (_, layout) = source.split_once("js-v1 class=")?;
++    let length = |prefix: &str| {
++        layout
++            .split_ascii_whitespace()
++            .take(4)
++            .find_map(|word| word.strip_prefix(prefix))?
++            .parse::<f64>()
++            .ok()
++            .filter(|v| v.is_finite() && *v > 0.)
++    };
++    let ratio = (1000. * length("zw=")? / length("em=")?).round();
++    (600.0..=1400.0).contains(&ratio).then_some(ratio as u16)
++}
++
+ pub(super) fn english_article(commands: &str) -> bool {
+     commands.lines().next() == Some("english-article")
+ }
+@@ -67,28 +174,113 @@
      ("lmroman7-regular.otf", "LMRoman7-Regular"),
  ];
  
@@ -929,6 +1119,33 @@
  }
  
  #[cfg(test)]
+@@ -103,6 +295,26 @@
+     }
+ 
+     #[test]
++    fn formula_text_uses_the_class_scale_for_japanese() {
++        use super::{japanese, japanese_scale};
++        assert_eq!(
++            japanese_scale("js-v1 class=article unit=10 em=9.96264 zw=9.212354 leading=15"),
++            Some(925)
++        );
++        assert_eq!(
++            japanese_scale("js-v1 class=book unit=10 em=10 zw=11"),
++            Some(1100)
++        );
++        assert_eq!(japanese_scale("js-v1 class=book unit=10 em=0 zw=9"), None);
++        assert_eq!(
++            japanese_scale("js-v1 class=book unit=10 em=10 zw=999"),
++            None
++        );
++        assert!("あの条件".chars().all(japanese));
++        assert!(!"Case二".chars().all(japanese));
++    }
++
++    #[test]
+     fn arbitrary_extra_faces_are_not_roman() {
+         assert!(!super::has_roman(&[b"font"; 2]));
+         assert!(!super::has_roman(&[b"font"; 7]));
 --- a/crates/yu-core/src/effect/nominal/syntax/yumark/math.rs
 +++ b/crates/yu-core/src/effect/nominal/syntax/yumark/math.rs
 @@ -452,6 +452,11 @@
@@ -2243,6 +2460,73 @@
  
  pub write_slides manuscript = publish "pdf" 11 28 28 4 manuscript
  pub write_pptx manuscript = publish "pptx" 11 28 28 4 manuscript
+--- a/crates/yu-core/examples/math_pdf/main.rs
++++ b/crates/yu-core/examples/math_pdf/main.rs
+@@ -107,7 +107,7 @@
+         (&*single.insert(compiled), None)
+     };
+     timing.end("compile");
+-    let texts = Texts::prepare(bodies.iter().map(Vec::as_slice), args, strings);
++    let texts = Texts::prepare_flow(bodies, args, strings, text);
+     let mut commands = Vec::new();
+     let (_, boxes) = script
+         .run_with_resources(&mut commands, 65_536, Host::Native, args, |name| {
+@@ -264,10 +264,13 @@
+         args.insert(0, "--flow".to_owned());
+     }
+     timing.end("input");
+-    let bodies = bodies
++    let mut bodies = bodies
+         .into_iter()
+         .map(|body| fs::read(body).map_err(|e| format!("{body:?}: {e}")))
+         .collect::<Result<Vec<_>, _>>()?;
++    if flow {
++        flow::for_formula_text(&mut bodies, &text);
++    }
+     let mut rendered = layout(
+         Path::new(source),
+         &text,
+--- a/crates/yu-core/examples/math_pdf/cli.rs
++++ b/crates/yu-core/examples/math_pdf/cli.rs
+@@ -35,7 +35,7 @@
+ }
+ 
+ impl Renderer {
+-    pub fn load(strings: BTreeSet<String>) -> Result<Self, String> {
++    pub fn load(strings: BTreeSet<String>, source: &str) -> Result<Self, String> {
+         let read = |name| {
+             let path = fonts::locate(name)?;
+             fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+@@ -46,13 +46,16 @@
+             table.install_script(bytes);
+         }
+         let font = Font::new(data.clone(), 0).ok_or("invalid math font")?;
+-        let bodies = fonts::BODY
++        let mut bodies = fonts::BODY
+             .into_iter()
+             .map(read)
+             .collect::<Result<Vec<_>, _>>()?;
+         let mut options = vec!["--flow".into(), fonts::SYMBOLS.into()];
+         options.extend(table.values().map(|n| n.to_string()));
+-        let texts = texts::Texts::prepare(bodies.iter().map(Vec::as_slice), &mut options, strings);
++        if !strings.is_empty() {
++            flow::for_formula_text(&mut bodies, source);
++        }
++        let texts = texts::Texts::prepare_flow(&bodies, &mut options, strings, source);
+         Ok(Self {
+             options,
+             math_data: data,
+--- a/crates/yu-core/src/bin/yulang.rs
++++ b/crates/yu-core/src/bin/yulang.rs
+@@ -385,7 +385,7 @@
+             };
+             let destination = output.clone().unwrap_or_else(|| source.with_extension("pdf").display().to_string());
+             #[cfg(feature = "pdf")]
+-            let renderer = pdf::Renderer::load(strings);
++            let renderer = pdf::Renderer::load(strings, &text);
+             #[cfg(feature = "pdf")]
+             let options = renderer.as_ref().map(|r| r.options.as_slice()).map_err(String::as_str);
+             #[cfg(not(feature = "pdf"))]
 --- a/lib/std/yumark/typeset.yu
 +++ b/lib/std/yumark/typeset.yu
 @@ -125,7 +125,7 @@
@@ -2281,10 +2565,45 @@
  my metric(f: metrics, size, i) = scaled size data[f.offset+i]
  my xy(x: int, y: int) = x.show + " " + y.show
  my at(id: int, x, y) = id.show + " " + xy x y
-@@ -169,8 +176,34 @@
-             box {id:id,width:scaled size number(w),up:scaled size number(h),down:scaled size number(d),slot:(-1)}
-         _ -> builtin::abort "invalid formula text"
+@@ -153,24 +160,57 @@
+ 
+ // Compare the escaped content, including leading and trailing spaces.
+ my locate_text(key: str, lo: int, hi: int): str = {
+-    if not (lo < hi): builtin::abort: "unmeasured formula text " + key
+-    my mid = half: lo+hi
+-    my (_,name,data) = builtin::str_partition text_pool[mid] "<"
+-    if name == key: data
+-    else if name < key: locate_text(key, mid+1, hi)
+-    else: locate_text key lo mid
++    if not (lo < hi): ""
++    else:
++        my mid = half: lo+hi
++        my (_,name,data) = builtin::str_partition text_pool[mid] "<"
++        if name == key: data
++        else if name < key: locate_text(key, mid+1, hi)
++        else: locate_text key lo mid
++}
++my measured_text(size: int, entry: str) = {
++    my place(slot: str, w: str, h: str, d: str, em: int) =
++        my id = drawing::store: "mtext " + slot + " " + em.show
++        box {id:id,width:scaled em number(w),up:scaled em number(h),down:scaled em number(d),slot:(-1)}
++    case entry.split " ":
++        [slot,w,h,d] -> place slot w h d size
++        [slot,w,h,d,ratio] -> place slot w h d: scaled size number(ratio)
++        _ -> builtin::abort "invalid formula text"
  }
+ my text_box(slot: int, size: int, text: str) = {
+     my key = slot.show + ":" + text
+     my entry = locate_text key 0: builtin::length text_pool
+-    case entry.split " ":
+-        [slot,w,h,d] ->
+-            my id = drawing::store: "mtext " + slot + " " + size.show
+-            box {id:id,width:scaled size number(w),up:scaled size number(h),down:scaled size number(d),slot:(-1)}
+-        _ -> builtin::abort "invalid formula text"
+-}
++    if entry == "": builtin::abort: "unmeasured formula text " + key
++    measured_text size entry
++}
 +// fontmath.ltx: script sizes are selected independently at each design.
 +// Level 0 is the text font, level 1 a script, level 2 a nested script.
 +my tex_points(pt: int, level: int) =
@@ -2317,7 +2636,7 @@
      my id = drawing::store: "sized " + f.slot.show + " " + xy slot size
      box {id:id,width:metric f size i,up:signed size data[f.offset+i+1],down:signed size data[f.offset+i+2],slot:slot}
  }
-@@ -189,12 +222,32 @@
+@@ -189,12 +229,32 @@
          std::text::str::index_range_raw "𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧" left.len: left.len+1
      else: s
  }
@@ -2352,7 +2671,7 @@
      my $out = empty
      for i in 0..<text.len:
          my ch = std::text::str::index_range_raw text i: i+1
-@@ -314,11 +367,26 @@
+@@ -314,11 +374,26 @@
  
  // Simultaneous scripts share a nucleus. Resolve both baselines before
  // sampling the four corners. Only the superscript gets italic correction.
@@ -2382,7 +2701,7 @@
      my extra = if both: maximum 0: metric f size 26 + sup.down + sub.up - rise - drop else: 0
      my lift = if both: maximum 0: metric f size 27 + sup.down - rise else: 0
      my add = if lift < extra: lift else: extra
-@@ -327,17 +395,21 @@
+@@ -327,17 +402,21 @@
      my base = edge_of f size a 0
      // Extended shapes already include the slant in their advance.
      my extended = a.slot > (-1) and data[f.offset+(decoration f)+12+2*a.slot] == 1
@@ -2408,7 +2727,7 @@
      my up = if sup.id < 0: a.up else: maximum a.up: sup.up + u
      my down = if sub.id < 0: a.down else: maximum a.down: sub.down + d
      box {id:id,width:width,up:up,down:down,slot:(-1)}
-@@ -480,7 +552,7 @@
+@@ -480,7 +559,7 @@
      my top = a.up + gap + weight + scaled(root.up+root.down-need, roots.share)
      my y = root.up - top
      my parts = pair root.id 0 y a.id root.width 0
@@ -2417,7 +2736,7 @@
      my bar = stroke length 0 weight
      my id = pair parts 0 0 bar root.width: half weight - top
      box {id:id,width:root.width+length,up:top+metric f size 14,down:y+root.down,slot:(-1)}
-@@ -491,8 +563,7 @@
+@@ -491,8 +570,7 @@
      my base = if display: 2 else: 20
      my axis = metric f size 0
      my weight = metric f size 1
@@ -2427,7 +2746,7 @@
      my w = maximum a.width b.width
      my above = maximum(metric f size base, axis + half weight + metric(f, size, base+2) + a.down)
      my below = maximum metric(f, size, base+1): b.up + metric(f, size, base+3) + half weight - axis
-@@ -517,10 +588,11 @@
+@@ -517,10 +595,11 @@
  struct frame {tag:str,level:int,tight:bool,a:box,b:box,c:box,atom:str,mark:str,cols:int,rows:int}
  my start tag level tight = frame {tag:tag,level:level,tight:tight,a:empty,b:empty,c:empty,atom:"",mark:"",cols:0,rows:0}
  my is_arrow(p: frame) = is_annotation p and (p.mark == "→" or p.mark == "←")
@@ -2441,7 +2760,7 @@
      else if p.tag == "mfrac" and p.level < 3: p.level + 1
      else: p.level
  }
-@@ -581,6 +653,15 @@
+@@ -581,6 +660,15 @@
      "∏" -> "limits"
      "∫" -> "op"
      _ -> "ord"
@@ -2457,7 +2776,7 @@
  my normalize_atom prev atom =
      if atom == "bin" and (prev == "" or prev == "open" or prev == "rel" or prev == "bin" or prev == "op" or prev == "punct"): "ord"
      else: atom
-@@ -592,13 +673,37 @@
+@@ -592,13 +680,39 @@
      else if left == "bin" or right == "bin": 222
      else if left == "punct" or right == "op" or (left == "op" and not (right == "open")): 167
      else: 0
@@ -2467,7 +2786,9 @@
 +    my design = tex_design pt
 +    if design == 0: 1472 else if design == 1: 1278 else if design == 2: 1171 else if design == 3: 1063 else if design == 4: 1028 else: 1000
 +my math_gap(f: metrics, level: int, left, right) =
-+    my gap = atom_gap level left right
++    // A matched (...) is reduced as one row. On its left it still
++    // behaves like an opening delimiter, notably after a named operator.
++    my gap = if f.tex and left == "op" and right == "paired": 0 else: atom_gap level left right
 +    if f.tex and gap > 0 and f.design < 9500: scaled (tex_quad f.design) gap
 +    else: gap
 +// fontmath.ltx builds these relations from two pieces with a -3mu join.
@@ -2497,7 +2818,7 @@
          frame {tag:p.tag,level:p.level,tight:p.tight,a:row,b:p.b,c:p.c,atom:atom,mark:p.mark,cols:0,rows:0}
      else if p.b.id < 0:
          frame {tag:p.tag,level:p.level,tight:p.tight,a:p.a,b:child,c:p.c,atom:p.atom,mark:p.mark,cols:0,rows:0}
-@@ -609,8 +714,12 @@
+@@ -609,8 +723,12 @@
  // Display sums and products carry their limits above and below the axis.
  // The slant displaces the two centers in opposite directions.
  my limits(f: metrics, size, italic, a: box, sub: box, sup: box) = {
@@ -2512,7 +2833,7 @@
      my left = half: maximum a.width maximum(sub.width+italic, sup.width-italic) + 1
      my x = left - half a.width
      my u = left + half italic - half sup.width
-@@ -618,16 +727,19 @@
+@@ -618,16 +736,19 @@
      my top = if sup.id < 0: pair a.id x 0 sub.id d drop else: pair a.id x 0 sup.id u: 0-rise
      my id = if sub.id < 0 or sup.id < 0: top else: pair top 0 0 sub.id d drop
      my w = maximum(x+a.width, maximum(u+sup.width, d+sub.width))
@@ -2536,7 +2857,7 @@
  }
  
  my matches(l: str, r: str) = case l:
-@@ -642,15 +754,48 @@
+@@ -642,15 +763,48 @@
  my fence_need(f: metrics, axis, a: box) =
      my radius = maximum(a.up-axis, a.down+axis)
      my proportional = std::int::div(901*radius, 500)
@@ -2587,7 +2908,7 @@
          else: stretch f size slot need
      recenter axis b
  my enclose(f: metrics, size, l, a: box, r, binomial, level) =
-@@ -659,7 +804,12 @@
+@@ -659,7 +813,12 @@
          else: fence_need f axis a
      my left = fence_box f size l need axis binomial
      my right = fence_box f size r need axis binomial
@@ -2601,7 +2922,7 @@
  
  // Cells are pushed in reading order. An inner matrix consumes its own
  // suffix before becoming one cell of the outer matrix.
-@@ -689,10 +839,17 @@
+@@ -689,10 +848,17 @@
              my up = maximum prior.up cells[k+2]
              my down = maximum prior.down cells[k+3]
              &line = box {id:id,width:w,up:up,down:down,slot:(-1)}
@@ -2622,7 +2943,7 @@
          &out = if i == 0: row else:
              my id = pair above.id 0 0 row.id 0 y
              box {id:id,width:row.width,up:above.up,down:y+row.down,slot:(-1)}
-@@ -716,7 +873,7 @@
+@@ -716,7 +882,7 @@
      case builtin::str_decimals(p.mark.split " "):
          [pad,r,g,b,x,y,z,weight] ->
              if pad < 0 or f.pt < 1 or weight < 0 or weight > 1: builtin::abort "invalid highlight"
@@ -2631,7 +2952,7 @@
              my w = a.width + 2*gap
              my u = a.up + gap
              my d = a.down + gap
-@@ -739,18 +896,38 @@
+@@ -739,18 +905,38 @@
          if is_arrow p: wide_arrow f size p.mark a b
          else: finish_annotation f p size a b
  }
@@ -2671,7 +2992,7 @@
              "msqrt" -> radical(f, size, p.level == 0, a)
              _ -> builtin::abort: "missing child in " + p.tag
      else if p.tag == "mfrac" and p.mark == "stack": stack_box(f, size, p.level == 0, a, b)
-@@ -764,22 +941,29 @@
+@@ -764,22 +950,62 @@
          my upper = if p.tag == "msup": b else: p.c
          attach f p lower upper
  }
@@ -2681,12 +3002,45 @@
 +    else if f.tex and level == 0 and text == "∫":
 +        box {id:op_box.id,width:scaled size 1000,up:scaled size 1361,down:scaled size 861,slot:op_box.slot}
 +    else: op_box
++// A prose family (italic or sans) can enclose a literal in a formula.
++// Only use an optical face when the host could shape this exact string.
++// Older bundles and Japanese text keep the original measured body face.
++my literal_box(f: metrics, level, text: str) =
++    my size = em_at f level
++    my extra = if f.tex and (f.body == 2 or f.body == 10):
++        my pt = tex_points f.design: maximum 0 (level-1)
++        my name = if f.body == 10: (if pt < 9500: "ss9" else: "ss10")
++            else if pt < 7500: "ti7"
++            else if pt < 8500: "ti8"
++            else if pt < 9500: "ti9"
++            else if pt < 11500: "ti10"
++            else: "ti12"
++        locate_text (name + ":" + text) 0: builtin::length text_pool
++    else: ""
++    if not (extra == ""): measured_text size extra
++    else if f.tex and tex_word text: token f level "mn" text
++    else: text_box (if f.tex and f.body > 1: 0 else: f.body) size text
++my operator_box(f: metrics, level, text: str) =
++    my size = em_at f level
++    if f.tex and tex_word text: token f level "mn" text
++    else:
++        my extra = if f.tex:
++            my pt = tex_points f.design: maximum 0 (level-1)
++            my name = if pt < 7500: "rm7"
++                else if pt < 8500: "rm8"
++                else if pt < 9500: "rm9"
++                else if pt < 11500: "rm10"
++                else: "rm12"
++            locate_text (name + ":" + text) 0: builtin::length text_pool
++        else: ""
++        if not (extra == ""): measured_text size extra
++        else: text_box (if f.tex and f.roman > 1: 0 else: f.roman) size text
  my open_tag(f: metrics, level, tight, tag: str, text: str) = {
      my size = em_at f level
      my p = start tag level tight
      if tag == "mtext":
 -        my b = text_box f.body size text
-+        my b = if f.tex and tex_word text: token f level "mn" text else: text_box f.body size text
++        my b = literal_box f level text
          frame {tag:tag,level:level,tight:tight,a:b,b:empty,c:empty,atom:"ord",mark:"",cols:0,rows:0}
      else if tag == "mi" or tag == "mn" or tag == "mo":
          if text.len == 0: builtin::abort: "empty " + tag
@@ -2704,7 +3058,7 @@
          else: token f level tag text
          frame {tag:tag,level:level,tight:tight,a:leaf,b:empty,c:empty,atom:atom,mark:text,cols:0,rows:0}
      else:
-@@ -791,6 +975,7 @@
+@@ -791,6 +1017,7 @@
              "mrow" -> p
              "mover" -> p
              "munder" -> p
@@ -2712,12 +3066,15 @@
              "msqrt" -> p
              "msup" -> p
              "msub" -> p
-@@ -804,15 +989,19 @@
+@@ -804,15 +1031,22 @@
      if parent.tag == "msub" and parent.a.id < 0 and p.tag == "msup" and p.b.id > (-1):
          frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:p.a,b:parent.b,c:p.b,atom:p.atom,mark:p.mark,cols:0,rows:0}
      else:
 -        my kind = if is_arrow p: "rel" else if p.tag == "mo" or p.tag == "msup" or p.tag == "msub" or p.tag == "msubsup": p.atom else: "ord"
-+        my kind = if is_arrow p or p.tag == "menclose": "rel" else if p.tag == "mo" or (f.tex and p.tag == "mi") or p.tag == "msup" or p.tag == "msub" or p.tag == "msubsup": p.atom else: "ord"
++        my kind = if is_arrow p or p.tag == "menclose": "rel"
++            else if f.tex and p.tag == "mrow" and p.atom == "paired": "paired"
++            else if p.tag == "mo" or (f.tex and p.tag == "mi") or p.tag == "msup" or p.tag == "msub" or p.tag == "msubsup": p.atom
++            else: "ord"
          // A binomial consumes the same finished fraction as an ordinary
          // atom. Keep its mark until the closing parenthesis arrives.
          my child = if p.tag == "mpadded": padded f p else: finish f p
@@ -2735,16 +3092,19 @@
      my opening = p.atom == "open" or p.mark == "|" or p.mark == "‖"
      if fence and parent.a.id < 0 and parent.mark == "" and opening:
          frame {tag:parent.tag,level:parent.level,tight:parent.tight,a:empty,b:empty,c:empty,atom:"",mark:p.mark,cols:0,rows:0}
-@@ -820,7 +1009,7 @@
+@@ -820,7 +1054,10 @@
          my binomial = parent.mark == "binom"
          my left = if binomial: "(" else: parent.mark
          my body = enclose(f, em_at f parent.level, left, parent.a, p.mark, binomial, parent.level)
 -        push(start parent.tag parent.level parent.tight, body, if binomial: "ord" else: "close")
-+        push(f, start parent.tag parent.level parent.tight, body, if binomial: "ord" else: "close")
++        my kind = if binomial: "ord"
++            else if f.tex and atom_class(left) == "open": "paired"
++            else: "close"
++        push(f, start parent.tag parent.level parent.tight, body, kind)
      else: add_script_or_atom f parent p
  my reduce_frame(f: metrics, parent: frame, p: frame, cells: list int) = {
      if parent.mark == "note" and parent.a.id < 0 and parent.tag == "mover" and p.tag == "mo" and p.a.id < 0:
-@@ -844,8 +1033,8 @@
+@@ -844,8 +1081,8 @@
              my size = em_at f p.level
              my axis = metric f size 0
              my left = fence_box(f, size, "{", fence_need(f, axis, body), axis, false)
@@ -2755,7 +3115,7 @@
      else: add_child f parent p
  }
  my closes(tag: str, word: str) =
-@@ -886,12 +1075,28 @@
+@@ -886,12 +1123,28 @@
          else: ch
          &out = $out + glyph
      $out
@@ -2784,7 +3144,7 @@
  my open_element(f: metrics, p: frame, word: str, heavy) = case word.split ">":
      [raw,text] -> {
          my tag = case raw:
-@@ -902,6 +1107,9 @@
+@@ -902,6 +1155,9 @@
              "mrow" -> raw
              "mrow displaystyle='true' scriptlevel='0'" -> "mrow"
              "mrow displaystyle='false' scriptlevel='0'" -> "mrow"
@@ -2794,7 +3154,7 @@
              "mfrac linethickness='0'" -> "mfrac"
              "mtable columnalign='left'" -> "mtable"
              "mover" -> "msup"
-@@ -913,7 +1121,7 @@
+@@ -913,7 +1169,7 @@
              "mo form='prefix' movablelimits='false'" -> "mo"
              "mover accent='true'" -> "mover"
              "munder accentunder='true'" -> "munder"
@@ -2803,7 +3163,7 @@
          if p.tag == "mtable" and not (tag == "mtr"): builtin::abort "expected matrix row"
          if p.tag == "mtr" and not (tag == "mtd"): builtin::abort "expected matrix cell"
          if tag == "mtd" and not (p.tag == "mtr"): builtin::abort "unexpected matrix cell"
-@@ -925,16 +1133,23 @@
+@@ -925,16 +1181,23 @@
          my level = case raw:
              "mrow displaystyle='true' scriptlevel='0'" -> 0
              "mrow displaystyle='false' scriptlevel='0'" -> 1
@@ -2822,7 +3182,7 @@
              frame {tag:tag,level:level,tight:cramped p,a:b,b:empty,c:empty,atom:"ord",mark:"",cols:0,rows:0}
          else if prefix:
 -            my b = text_box(f.roman, em_at f level, text)
-+            my b = if f.tex and tex_word text: token f level "mn" text else: text_box(f.roman, em_at f level, text)
++            my b = operator_box f level text
              my atom = if raw == "mo form='prefix' movablelimits='true'": "limits" else: "op"
              frame {tag:tag,level:level,tight:cramped p,a:b,b:empty,c:empty,atom:atom,mark:"",cols:0,rows:0}
 -        else if tag == "mpadded": highlight_frame p raw text
@@ -2830,7 +3190,7 @@
          else: open_tag f level cramped(p) tag value
          if raw == "mfrac linethickness='0'":
              frame {tag:tag,level:q.level,tight:q.tight,a:empty,b:empty,c:empty,atom:"",mark:"stack",cols:0,rows:0}
-@@ -957,7 +1172,7 @@
+@@ -957,7 +1220,7 @@
      if p.tag == "mrow":
          my row = if p.a.id < 0: b else: beside p.a 0 b
          frame {tag:p.tag,level:p.level,tight:p.tight,a:row,b:p.b,c:p.c,atom:p.atom,mark:p.mark,cols:0,rows:0}
@@ -2839,7 +3199,7 @@
  
  my expects_accent(p: frame) = is_annotation p and not (has_note p) and p.a.id > (-1)
  // A combining accent and the preceding '>' form one grapheme.
-@@ -1012,6 +1227,22 @@
+@@ -1012,6 +1275,22 @@
  // Keep the current frame in scalar slots. An element immediately followed
  // by its matching close reduces in place, without packing either frame
  // into a list of columns. Only nested elements need the ancestor stack.
@@ -2862,7 +3222,7 @@
  my math_parts(f: metrics, level, m: math, wrap, height) =
      my $parts = ""
      my $whole = empty
-@@ -1036,10 +1267,16 @@
+@@ -1036,10 +1315,16 @@
          if skip or word.len == 0: next
          my parent = $top
          my units = case word:
@@ -2879,7 +3239,7 @@
          if units > 0 and not (expects_accent parent):
              // A wide gap belongs to the following part. Leading, trailing
              // and nested spaces stay inside their original box.
-@@ -1051,7 +1288,7 @@
+@@ -1051,7 +1336,7 @@
              else: &top = add_space f parent units
              next
          my closing = closes parent.tag word
@@ -2888,7 +3248,7 @@
          if p.tag == "mpadded":
              // Only the mark survives reducing the child into its frame.
              case p.mark.split " ":
-@@ -1071,9 +1308,15 @@
+@@ -1071,9 +1356,15 @@
          else:
              &skip = true
              parent
@@ -2906,7 +3266,7 @@
              &whole = prefix_box $whole $space prev
              &space = gap
              my part = break_info height prev kind gap
-@@ -1099,15 +1342,15 @@
+@@ -1099,15 +1390,15 @@
  // Only the code is shared. Each request runs under the current drawing
  // handler and allocates its own nodes, including for identical formulas.
  act math_job:
@@ -2926,7 +3286,7 @@
      (box {id:id,width:w,up:u,down:d,slot:slot},parts)
  }
  my typeset_math(f: metrics, level, m: math) = {
-@@ -1126,7 +1369,8 @@
+@@ -1126,7 +1417,8 @@
      box {id:id,width:w,up:a.up,down:y+b.down,slot:(-1)}
  }
  struct citation {family:str, name:str, level:int}
@@ -2936,7 +3296,7 @@
  pub struct span {font:style,kind:str,content:str,target:citation}
  my plain(s: style, kind, content) = span {font:s,kind:kind,content:content,target:cite "" ""}
  // Mark the rendered fragment, not its evaluation. A value can be
-@@ -1209,15 +1453,33 @@
+@@ -1209,15 +1501,33 @@
      our step: str -> str
      our nested: int -> str
      our statement: str -> str
@@ -2975,7 +3335,7 @@
      my $next = []
      for depth in 2..level:
          my old = if depth-2 < builtin::length path: path[depth-2] else: 0
-@@ -1226,24 +1488,61 @@
+@@ -1226,24 +1536,61 @@
          &label = $label + "." + component.show
      ($label, $next)
  
@@ -3046,7 +3406,7 @@
      v -> v
  
  my field(s: str) = {
-@@ -1289,6 +1588,7 @@
+@@ -1289,6 +1636,7 @@
      math {mathml:"<" + kind + ">" + (text.join "&lt;") + "</" + kind + ">",}
  }
  pub tag s = directive "tag" s
@@ -3054,7 +3414,7 @@
  pub notag = directive "notag" "1"
  pub intertext s = directive "intertext" s
  // Distances are thousandths of the surrounding em. Keep the source
-@@ -1380,7 +1680,7 @@
+@@ -1380,7 +1728,7 @@
  }
  my division family level name title =
      my s = current()
@@ -3063,7 +3423,7 @@
      rows {items:[plain s "paragraph" "",span {font:s,kind:"division",content:title,target:target},
          plain s "whole" "",plain s "keep" ""],}
  pub chapter name title = division "chapter" 1 name title
-@@ -1591,24 +1891,22 @@
+@@ -1591,24 +1939,22 @@
          my value = (((raw.split "&lt;").join "<").split "&amp;").join "&"
          (left + right,field value)
  }
@@ -3097,7 +3457,7 @@
  my begin_branches(name: str) = {
      my n = numbering::step "equation"
      if not (name == ""):
-@@ -1618,16 +1916,17 @@
+@@ -1618,16 +1964,17 @@
      n
  }
  my html_line kind content = print_job::line: kind + content
@@ -3119,7 +3479,7 @@
  }
  my write_para(p: para) = print_job::line: "block " + p.align + " " + xy p.indent p.before
  // Only the standard article classes supply a leading. Box dimensions
-@@ -1672,8 +1971,15 @@
+@@ -1672,8 +2019,15 @@
      [a] -> aligned {left:cell_box f a,right:empty,gap:0}
      [a,b] ->
          my x = cell_box f a
@@ -3137,7 +3497,7 @@
      _ -> builtin::abort "invalid alignment pair"
  my measure_row(f: metrics, plain: str) =
      my (found,prefix,cells) = builtin::str_partition plain lhs
-@@ -1715,8 +2021,11 @@
+@@ -1715,8 +2069,11 @@
  // Reuse the same leaves in the intact box and in the break candidates.
  // Only the intact grouped version centers its number vertically.
  my single_display(f: metrics, plain, grouped, spacing: math_spacing) = {
@@ -3151,7 +3511,7 @@
      my whole = if grouped: group_center f b else: b
      if parts == "": "display " + dimensions whole
      else: "display wrap " + spacing.gap.show + " " + dimensions whole + " " + parts
-@@ -1770,7 +2079,7 @@
+@@ -1770,7 +2127,7 @@
  
  // Each cell is boxed once. The complete width includes trailing empty
  // pairs, so centering a shorter row cannot displace its occupied cells.
@@ -3160,7 +3520,7 @@
      my $measured: list (box, list aligned) = []
      for row in lines:
          my item = if row.aside == "": measure_row f row.plain else: (empty,[])
-@@ -1778,24 +2087,41 @@
+@@ -1778,24 +2135,41 @@
      my items = $measured
      my (columns,width) = equation_columns items
      my between_rows = para {align:spacing.align,indent:0,before:spacing.between}
@@ -3205,7 +3565,7 @@
          put_display centered
      ()
  my write_multline(f: metrics, lines: list equation_row, spacing: math_spacing) = {
-@@ -1815,7 +2141,15 @@
+@@ -1815,7 +2189,15 @@
              html_line "display " content
          else: html_line "intertext " row.aside
      print_job::line "endalign"
@@ -3222,7 +3582,7 @@
      my suffix = " columnspacing='0em' columnalign='right left'><mtr>"
      my (table,before,raw) = builtin::str_partition source suffix
      // A centered gather cell is an independent one-cell row in both backends.
-@@ -1834,16 +2168,16 @@
+@@ -1834,16 +2216,16 @@
          my lines = read_rows rest: grouped or branch
          my parent = if branch and not grouped: begin_branches:strip_last family "'" else: ""
          if multline:
@@ -3243,7 +3603,7 @@
              my one = if split and builtin::length lines == 1:
                  my (explicit,_,_) = builtin::str_partition raw rhs
                  my (single,leading,_) = builtin::str_partition raw lhs
-@@ -1852,15 +2186,19 @@
+@@ -1852,15 +2234,19 @@
              if one:
                  my (_,_,cell) = builtin::str_partition lines[0].plain lhs
                  my command = single_display(f, strip_last cell "</mtd>", true, spacing)
@@ -3266,7 +3626,7 @@
          row_number row "" 0
          print_job::line command
  }
-@@ -1871,7 +2209,7 @@
+@@ -1871,7 +2257,7 @@
          if not (p.kind == "display"): builtin::abort "use --flow for text"
          my a = $out
          my source = p.content
@@ -3275,7 +3635,7 @@
          &out = if a.id < 0: b else: stack_boxes 1100 a b
      my b = $out
      if b.width > 11654 or b.up+b.down > 16535: builtin::abort "math exceeds the proof sheet"
-@@ -1894,9 +2232,12 @@
+@@ -1894,9 +2280,12 @@
      if space or t.family == "": builtin::abort "invalid reference family"
      field: t.family + " " + t.name
  }
@@ -3291,7 +3651,7 @@
  }
  my page_command(kind, part: span) = {
      my (tab,_,_) = builtin::str_partition part.content "\t"
-@@ -1919,8 +2260,19 @@
+@@ -1919,8 +2308,19 @@
      write_ink font
      print_job::line: "style " + xy(text_face font, font.size)
  
@@ -3312,7 +3672,7 @@
      write_ink font
      my formula = part.kind == "inline" or part.kind == "display"
      my slot = if formula:
-@@ -1945,7 +2297,11 @@
+@@ -1945,7 +2345,11 @@
              print_job::line "catalogue"
              if web or leading == 0: write_para font.paragraph else: ()
          "work" -> print_job::line: "work " + field part.content
@@ -3325,7 +3685,7 @@
          "defer" -> print_job::line: "defer " + part.target.name + " " + field part.content
          "prefix-ref" -> print_job::line: "prefix-ref " + page_text part.content + "\t" + key part.target
          "ref" -> print_job::line: "ref " + key part.target
-@@ -1986,8 +2342,11 @@
+@@ -1986,8 +2390,11 @@
              my n = numbering::statement part.target.family
              if not (part.target.name == ""): print_job::line: "anchor " + key part.target
              print_job::line: "heading " + field part.content + n
@@ -3339,7 +3699,7 @@
          _ -> builtin::abort "unknown span"
  }
  // Preserve an invalid opening space for the usual diagnostic.
-@@ -2080,6 +2439,7 @@
+@@ -2080,6 +2487,7 @@
      my $after = 0
      my $listing = false
      my $previous_front = ""
@@ -3347,7 +3707,7 @@
      // Negative indices visit the class defaults first. Keep document indices
      // unchanged for headings and first_item, and compile write_part only once.
      for i in (0-count)..<(builtin::length document.items):
-@@ -2099,6 +2459,20 @@
+@@ -2099,6 +2507,20 @@
          if $listing and (edge or block or kind == "list-start" or kind == "outline" or kind == "auto-outline" or kind == "work" or kind == "columns"):
              print_job::line "list-end"
              &listing = false
@@ -3368,7 +3728,7 @@
          if block or item:
              my first = if kind == "paragraph": first_item document.items i else: part
              my ams = english and print_article
-@@ -2146,7 +2520,7 @@
+@@ -2146,7 +2568,7 @@
          else if kind == "statement-end": ()
          else:
              my size = if initial: 0 else: body_em
@@ -3377,7 +3737,7 @@
      if $listing: print_job::line "list-end"
      else: ()
  }
-@@ -2195,7 +2569,7 @@
+@@ -2195,7 +2617,7 @@
          my english = kind == "english-article" and (flow or web)
          if english and flow: print_job::line "english-article"
          if english: print_job::line "language-start en"

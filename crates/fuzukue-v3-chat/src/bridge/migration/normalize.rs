@@ -1413,7 +1413,30 @@ impl Document {
                 if c == '\n' && self.layout.js.is_some() && self.text.ends_with(jsclasses::japanese)
                 {
                     let rest = jsclasses::after_control_word(s);
-                    if rest.len() != s.len() && rest.starts_with(jsclasses::japanese) {
+                    // pTeX drops this endline before inline material.
+                    // Keep the boundary for the block and label parser.
+                    let inline = rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        || rest.starts_with(r"\(")
+                        || rest.starts_with('$') && !rest.starts_with("$$")
+                        || command(rest).is_some_and(|(name, _)| {
+                            matches!(
+                                name,
+                                "textup"
+                                    | "textbf"
+                                    | "textit"
+                                    | "textsf"
+                                    | "texttt"
+                                    | "textrm"
+                                    | "textnormal"
+                                    | "emph"
+                                    | "underline"
+                                    | "mbox"
+                            )
+                        });
+                    if rest.len() != s.len()
+                        && (rest.starts_with(jsclasses::japanese)
+                            || inline && self.layout.js.as_ref().is_some_and(|js| !js.xe))
+                    {
                         s = rest;
                         continue;
                     }

@@ -1532,6 +1532,7 @@ See \pageref{a}.
 \title{Theory of $\mathcal F$}
 \author{Tester}
 \DeclareMathOperator*{\argmax}{arg\,max}
+\DeclareMathOperator{\weaklim}{w-lim}
 \newcommand{\Family}{\mathcal{F}}
 \begin{document}
 \maketitle
@@ -1541,6 +1542,7 @@ A&=\begin{pmatrix}1&2\\3&4\end{pmatrix} & a&=b\label{eq:A}
 \end{alignat}
 \[\begin{cases} a, & x<0 \\ b, & x\geq 0\end{cases}\]
 \[\operatorname*{arg\,min}_{x\in \mathbb R} f(x)\]
+\[\operatorname{X-1}(x)=\weaklim_n f_n(x)\]
 \[\argmax_x f(x)\implies \nexists y\in A\subsetneq B\]
 \[\begin{smallmatrix}1&2\\3&4\end{smallmatrix}\quad\dotsb\]
 \[\sum_{\substack{i\in I\\j\in J}} x_{ij}+\dfrac{a}{b}+\tbinom{n}{k}\]
@@ -1571,6 +1573,8 @@ c &=& d
             "cases(",
             r#"limits("arg min")"#,
             r#"limits("arg max")"#,
+            r#"op("X-1")"#,
+            r#"op("w-lim")"#,
             "subset.neq",
             "matrix(1, 2; 3, 4)",
             "stack(",

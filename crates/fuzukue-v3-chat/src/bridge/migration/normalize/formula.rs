@@ -183,7 +183,7 @@ pub(super) fn operator(name: &str, limits: bool) -> Option<String> {
         .replace(r"\ ", " ")
         .replace('~', " ");
     if label.is_empty()
-        || !limits && !label.contains([',', ' '])
+        || !limits && !label.contains([',', ' ', '-'])
         || !label
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | ',' | '-'))

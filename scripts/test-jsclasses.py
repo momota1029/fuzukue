@@ -606,6 +606,32 @@ def cases(extended):
 \emph{Step 2.} Step 1 と同様である。
 \end{proof}
 """, "11pt", preamble=r"\usepackage{amsthm}" + "\n")
+    yield Case("italic-math", r"""\begin{proof}[{Step 1. $\text{(2)}\Rightarrow\text{(1)}$ の証明}]
+\emph{Step 2. $\text{A}$} を確認する。
+\end{proof}
+\textsf{Case $\text{B}$} の補足。
+\emph{日本語で $\text{条件}$} の判定。
+
+\textsf{深さ $\text{乙}$} 以上。
+
+\emph{補題 $\operatorname{X-1}(x)$} の場合。
+
+$\operatorname{X-1}x$ の値。
+
+$\sin(x)+\cos x$ の値。
+
+時
+aの値。
+
+時
+$x$の値。
+""", preamble=r"\usepackage{amsthm}" + "\n")
+    yield Case("ja-line-end", r"""以下を考える。
+\begin{equation}\label{eq:line}
+  x+y=z.
+\end{equation}
+式\ref{eq:line}から従う。
+""")
     yield Case("italic-body", r"""\textit{Leaf} の先にある。\emph{leaf}, 枝。\emph{A.} 文字。End. 続き。
 
 {\small \textit{Small} 例。}
@@ -792,6 +818,18 @@ def compare(case, path):
                 converted = designs(b, "LMRoman", "-Italic")
                 if not source_faces or source_faces != converted:
                     raise ValueError(f"page {i} italic designs {source_faces} → {converted}")
+            if case.name == "italic-math":
+                def formula_text(page):
+                    return "".join(unicodedata.normalize("NFKC", page.get_text(sort=True)).split())
+                if formula_text(a) != formula_text(b):
+                    raise ValueError(f"page {i} styled formula text differs")
+                draft = (path / "out/main.yu").read_text(encoding="utf-8")
+                if r"\tex_literal(" in draft or 'op("X-1")' not in draft:
+                    raise ValueError("styled operator was not converted to editable math")
+            if case.name == "ja-line-end":
+                draft = (path / "out/main.yu").read_text(encoding="utf-8")
+                if r"\tex_literal(" in draft or [link["page"] for link in b.get_links()] != [0]:
+                    raise ValueError("an endline before a display lost its equation reference")
             if case.name.startswith("book-number-"):
                 if "".join(a.get_text(sort=True).split()) != "".join(b.get_text(sort=True).split()):
                     raise ValueError(f"page {i} book section or equation number differs")
@@ -964,7 +1002,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags") or case.name.startswith(("matter", "appendix-", "book-number-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":
