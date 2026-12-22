@@ -185,7 +185,7 @@ impl Scene<'_> {
         self.y1 = self.y1.max(y);
     }
     fn add(&mut self, shape: Shape, stroke: Option<Color>, fill: Option<Color>, opts: &str) {
-        // tex_pic fixes the drawing em at 10 PDF points. Pen widths
+        // fit(10) fixes the drawing em at 10 PDF points. Pen widths
         // stay physical lengths when the coordinate system is resized.
         let width = value(opts, "line width")
             .and_then(super::layout::points)
@@ -803,7 +803,7 @@ impl Scene<'_> {
             return None;
         }
         let mut code = format!(
-            "\\tex_pic{{\n\n\\drawing({:.0},{:.0},{{\n",
+            "\\fit(10){{\n\n\\drawing({:.0},{:.0},{{\n",
             420. + sx * self.scale,
             420. + sy * self.scale
         );

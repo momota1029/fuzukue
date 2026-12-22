@@ -166,7 +166,7 @@ def exercise_project(api, directory):
     if scenario == "auto-batch":
         exercise_tex_batch(directory / "papers/study", automatic=True)
         return
-    if scenario == "auto-chat":
+    if scenario in ("auto-chat", "frames"):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
         root = directory / "papers/study"
         (root / "talk.tex").write_text(sample["SLIDES"])
@@ -195,6 +195,41 @@ def exercise_project(api, directory):
         wait(lambda: "重み付き積の説明" in target.read_text(), "MCP edited file")
         time.sleep(1)
         shot("chat-edited")
+        if scenario == "frames":
+            click(554, 426)
+            time.sleep(2)
+            shot("frames-opened")
+            original = target.read_text()
+            click(726, 64)
+            time.sleep(1.1)
+            click(779, 63)
+            shot("frames-menu")
+            click(534, 111)
+            time.sleep(1.8)
+            shot("frames-circle")
+            wait(lambda: r"\overlay(" in target.read_text(), "insert floating circle")
+            assert "draw(circle(" in target.read_text()
+            circle = target.read_text()
+            move(625, 390)
+            mouse(True)
+            move(751, 444)
+            move(816, 493)
+            mouse(False)
+            wait(lambda: target.read_text() != circle, "move inserted circle")
+            time.sleep(1)
+            shot("frames-moved")
+            key("Control_L", "z")
+            wait(lambda: target.read_text() == circle, "undo panel movement")
+            key("Control_L", "z")
+            wait(lambda: target.read_text() == original, "undo floating panel")
+            time.sleep(1.2)
+            click(779, 63)
+            click(274, 111)
+            time.sleep(1.8)
+            shot("frames-inserted")
+            wait(lambda: target.read_text().count(r"\frame[") == original.count(r"\frame[")+1,
+                 "insert frame after the last step")
+            assert target.read_text().rindex(r"\frame[") > target.read_text().rindex(r"\pause()")
         return
     # Keep exercising the opt-in proposal UI.
     click(883, 776)

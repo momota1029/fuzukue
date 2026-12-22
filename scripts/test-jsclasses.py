@@ -732,6 +732,9 @@ $x$の値。
     yield Case("commutative-wide", COMMUTATIVE.replace("B ", "X_1 + Y_2 + B "), preamble=r"\usepackage{tikz-cd}"+"\n")
     yield Case("grid", GRID)
     yield Case("grid-array", GRID, preamble=r"\usepackage{array}"+"\n")
+    yield Case("grid-gaps", GRID.replace(
+        r"行末\\", r"行末\\[2.5mm]").replace(
+        r"面積\\", r"面積\\[1pt]"), preamble=r"\usepackage{array}"+"\n")
     # Short off-centre tables exercise caption placement independently
     # of page breaking. The long example uses the default alignment.
     for pos, count in (("c", 85), ("l", 2), ("r", 2)):

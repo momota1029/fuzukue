@@ -392,7 +392,7 @@ fn alphabet(name: &str, rest: &str) -> Option<(usize, String)> {
     if !arg.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
-    Some((body.len() + 2, format!("{name}({arg})")))
+    Some((body.len() + 2, format!("{name}({body})")))
 }
 
 fn binding(line: &str) -> Option<&str> {
@@ -595,6 +595,12 @@ pub fn lower(source: &str) -> Notation {
                 roots.push(i + sep);
                 "\"\"^".to_owned()
             } else if let Some((len, text)) = alphabet(name, &s[n..]) {
+                // The function name can shrink independently of its
+                // argument. Record the boundary before the unchanged '('
+                // so a click on e.g. the F in mathcal(F) still selects F.
+                if let Some(open) = text.find('(').filter(|&open| open != n) {
+                    out.ends.push((out.text.len() + start - last + open, i));
+                }
                 i += len;
                 text
             } else if bindings.contains(name) && !s[n..].starts_with('(') {
@@ -639,6 +645,20 @@ pub fn lower(source: &str) -> Notation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn math_alphabet_arguments_survive_aliases_and_spaces() {
+        let source = "$mathcal( F ) + mathbb(R) + mathsf(AB) + mathtt(Var)$";
+        let out = lower(source);
+        assert_eq!(out.text, "$cal( F ) + bb(R) + sans(AB) + mono(Var)$");
+        for arg in ["( F )", "(R)", "(AB)", "(Var)"] {
+            let start = source.find(arg).unwrap();
+            let lowered = out.text.find(arg).unwrap();
+            for i in 0..=arg.len() {
+                assert_eq!(out.lowered(start + i), Some(lowered + i));
+                assert_eq!(out.original(lowered + i), Some(start + i));
+            }
+        }
+    }
     #[test]
     fn formula_boundaries_and_source_sites() {
         let s="my family = '$cal(F)$\n...\n# $cal(G)$\n*本文* \\$ $family subset.eq bb(R)^* * alpha_i$ 後\n$$:eq\nmathcal(A) \"* bb(Q)\" // *\n$$";

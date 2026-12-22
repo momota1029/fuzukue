@@ -2,7 +2,6 @@
 //! A subheading occupies the horizontal box between the two strips.
 use super::super::layout::points;
 use super::{color, group, plain_tag, Color};
-use std::fmt::Write;
 
 const PT: f64 = 72. / 72.27;
 pub(super) struct Bars {
@@ -94,44 +93,5 @@ impl Bars {
             thickness,
             foot,
         })
-    }
-    pub(super) fn stripe(&self) -> String {
-        if self.top == 0. {
-            return String::new();
-        }
-        let [r, g, b] = self.active;
-        let h = (self.top * 1000.).round().max(1.);
-        format!(r#" + (if phase < 0: "" else: " top {h} {r} {g} {b}")"#)
-    }
-    pub fn paint(&self, helper: &mut String, screen: f64, height: f64, left: f64, width: f64) {
-        let [r, g, b] = self.active;
-        let [u, v, w] = self.track;
-        let right = left + width;
-        let _ = writeln!(
-            helper,
-            r#"        if phase > 0: fill(ink({u},{v},{w}),rect(pt({:.0},{:.0}),pt({:.0},{:.0}))) else: ()"#,
-            100. * left,
-            100. * (self.total - self.thickness),
-            100. * right,
-            100. * self.total
-        );
-        let _ = writeln!(
-            helper,
-            r#"        if phase > 0: fill(ink({r},{g},{b}),rect(pt({:.0},{:.0}),pt(phase,{:.0}))) else: ()"#,
-            100. * left,
-            100. * (self.total - self.thickness),
-            100. * self.total
-        );
-        if let Some((indent, t, d)) = self.foot {
-            let y = height - d + 0.333 * d / 2.;
-            let _ = writeln!(
-                helper,
-                r#"        if phase < 0: () else: fill(ink({u},{v},{w}),rect(pt({:.0},{:.0}),pt({:.0},{:.0})))"#,
-                100. * left,
-                100. * (y - t),
-                100. * (left + screen - indent),
-                100. * y
-            );
-        }
     }
 }

@@ -115,8 +115,13 @@ fn command(
     } else {
         "\n"
     };
+    let command = if fuzukue_v3::layout::uses_frames(source) {
+        "overlay"
+    } else {
+        "place"
+    };
     format!(
-        r#"{nl}{nl}\place(x={x}, y={y}, width={width}, height={height}, wrap=false){{\image("{name}")}}{nl}{nl}"#
+        r#"{nl}{nl}\{command}(x={x}, y={y}, width={width}, height={height}, wrap=false){{\image("{name}")}}{nl}{nl}"#
     )
 }
 
@@ -163,6 +168,14 @@ mod tests {
             command("x.png", (1200, 600), (720., 405.), (720., 405.), ""),
             "\n\n\\place(x=480, y=285, width=240, height=120, wrap=false){\\image(\"x.png\")}\n\n"
         );
+        assert!(command(
+            "x.png",
+            (1200, 600),
+            (720., 405.),
+            (720., 405.),
+            "\\frame[題]{}"
+        )
+        .contains(r"\overlay(x=480, y=285,"));
         Ok(())
     }
 

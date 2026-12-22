@@ -840,7 +840,7 @@ def check_slides(api, root):
     print("Chat showed TeX read and conversion results before the answer; no files saved")
     source, mapping = offer["source"], offer["map"]
     assert "積の極限定理" in source and "研究会" in source and "第一段階" in source, source
-    assert all(command in source for command in (r"\slide", r"\large[", r"\pause()")), source
+    assert all(command in source for command in (r"\frame", r"\large[", r"\pause()")), source
     assert r"\literal(" not in source and "\ue000" not in source, source
     cmd = dict(file=THREAD, workspace=PROJECT, folder=offer["folder"], source=source, map=mapping)
     assert not offer["folder"] and mapping["draft"]["path"] == "talk.yu"

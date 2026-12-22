@@ -48,7 +48,10 @@ def verify(kit, base):
     (original / "unrelated").mkdir()
     (original / "unrelated/main.pdf").write_bytes(b"not a reference")
     (original / "independent/.git").mkdir(parents=True)
-    (original / "independent/skip.tex").write_text("skip")
+    (original / "independent/skip.tex").write_text(ARTICLE)
+    (original / ".hidden.tex").write_text(ARTICLE)
+    (folder / "preamble.tex").write_text(
+        "\\documentclass{article}\n% \\begin{document}\n\\\\begin{document}\n")
     (original / "link.tex").symlink_to(folder / "main.tex")
     (original / "link").symlink_to(folder, target_is_directory=True)
     (folder / "main.tex").write_text(ARTICLE, encoding="utf-8")
@@ -86,12 +89,18 @@ esac
         run(*runner, path, work, ok=False)
         assert not work.exists()
     run(*runner, "論文 1/main.tex", original / "nested", ok=False)
+    empty = base / "only preamble"
+    empty.mkdir()
+    (empty / "classes.tex").write_bytes((folder / "preamble.tex").read_bytes())
+    env["CHOICE"] = str(empty)
+    run(launcher, "--discover", "--check", ok=False)
+    assert not work.exists()
     env["CHOICE"] = str(alias)
     run(launcher, "--check")
     report = (work / "report.json").read_text()
     assert all(word not in report for word in ("original", "main", "PrivateProbe", "absent", "NotAvailable"))
     summary = json.loads(report)
-    assert summary["copied"]["files"] == 4, summary
+    assert summary["copied"]["files"] == 5, summary
     assert (work / "documents/study/output/論文 1.pdf").is_file()
     assert not (work / "documents/study/unrelated/main.pdf").exists()
     first, second = summary["entries"]
@@ -108,6 +117,11 @@ esac
     assert "bb(N)" in saved.with_name("slides.yu").read_text()
     assert (work / "preview/論文 1/main.pdf").read_bytes().startswith(b"%PDF-")
     run(*runner, "論文 1/main.tex", work, ok=False)
+    run(launcher, "--discover", "--check")
+    found, = home.glob("Fuzukue TeX [0-9]*")
+    discovered = json.loads((found / "report.json").read_text())
+    assert discovered["entries"] == summary["entries"], discovered
+    assert not (found / "documents/study/論文 1/preamble.yu").exists()
     assert before == {p: p.read_bytes() for p in original.rglob("*") if p.is_file()}
     assert not (original / "nested").exists()
     original.rename(base / "moved")

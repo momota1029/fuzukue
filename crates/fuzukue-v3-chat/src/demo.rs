@@ -52,22 +52,28 @@ fn task(input: &Input) -> Task<'_> {
 }
 
 pub(super) fn slides(source: &str) -> bool {
-    source
-        .lines()
-        .take_while(|line| line.trim() != "...")
-        .any(|line| {
-            let line = line.trim_start();
-            !line.starts_with("--")
-                && !line.starts_with("//")
-                && line
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .any(|token| {
-                        matches!(
-                            token,
-                            "write_presentation" | "write_slides" | "write_pptx" | "write_beamer"
-                        )
-                    })
-        })
+    fuzukue_v3::layout::uses_frames(source)
+        || source
+            .lines()
+            .take_while(|line| line.trim() != "...")
+            .any(|line| {
+                let line = line.trim_start();
+                !line.starts_with("--")
+                    && !line.starts_with("//")
+                    && line
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|token| {
+                            matches!(
+                                token,
+                                "write_presentation"
+                                    | "write_slides"
+                                    | "write_pptx"
+                                    | "write_beamer"
+                                    | "write_screen"
+                                    | "write_configured"
+                            )
+                        })
+            })
         || source
             .lines()
             .any(|line| line.trim_start().starts_with(r"\slide["))
@@ -561,6 +567,10 @@ mod tests {
 
     #[test]
     fn slides_skip_generation_but_still_allow_explicit_replacement() {
+        assert!(slides("beamer(\n    manuscript::get()\n)\n...\n"));
+        assert!(slides("talk(manuscript::get())\n...\n"));
+        assert!(slides("...\n  \\frame(section = \"章\")[題]{本文}"));
+        assert!(!slides("-- talk()\n...\n\\framesubtitle[注]\ntalk()"));
         let mut input = request("解説を生成", "reading");
         input.documents.insert(
             PAPER.into(),
@@ -571,6 +581,10 @@ mod tests {
         assert!(synthesize(&input, &[], false).edits.is_empty());
         input.message = "「旧」を「新」に置換".into();
         assert!(proposal(&input).text.contains(r"\slide[新]"));
+        input
+            .documents
+            .insert(PAPER.into(), "...\n\\frame[旧]{本文}".into());
+        assert!(proposal(&input).text.contains(r"\frame[新]"));
     }
 
     #[test]

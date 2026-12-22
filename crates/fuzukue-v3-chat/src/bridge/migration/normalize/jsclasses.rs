@@ -385,6 +385,10 @@ impl Japanese {
             .then_some((v * 1000.).round() as i32)
     }
     pub fn front_space(&self, length: &str, size: u8) -> Option<i32> {
+        self.front_length(length, size)
+            .map(|v| (v * 1000.).round() as i32)
+    }
+    pub(super) fn front_length(&self, length: &str, size: u8) -> Option<f64> {
         let (scale, quad) = match size {
             9 => (0.9, 1.027771),
             12 => (1.2, 0.9791565),
@@ -400,9 +404,7 @@ impl Japanese {
             zw: self.units.zw * scale,
         };
         let v = u.length(length)?;
-        (-72.0..=288.)
-            .contains(&v)
-            .then_some((v * 1000.).round() as i32)
+        (-72.0..=288.).contains(&v).then_some(v)
     }
     pub fn space(&self, length: &str) -> Option<i32> {
         let v = self.units.length(length)?;

@@ -73,6 +73,7 @@ pub(super) struct Document {
     pub(super) day: Option<chrono::NaiveDate>,
     pub markers: Vec<String>,
     stacks: BTreeMap<String, String>,
+    stack_macro: Option<String>,
     numbering: numbering::Numbers,
     manual: manual::Items,
     statements: statements::Statements,
@@ -84,11 +85,12 @@ pub(super) struct Document {
     claims: usize,
     claim_numbers: BTreeMap<String, usize>,
     breakable_gaps: BTreeSet<usize>,
+    table_ends: BTreeSet<usize>,
     pub highlight_used: bool,
     flatten_highlights: bool,
     switches: BTreeMap<String, bool>,
     lists: Vec<bool>,
-    slide_lists: Vec<Option<u32>>,
+    slide_lists: Vec<Option<SlideCounter>>,
     slide_spacing: slide_spacing::Spacing,
     pub(super) slides: bool,
     images: BTreeMap<String, String>,
@@ -893,6 +895,22 @@ impl Document {
         self.macros
             .insert(name.into(), (count, strip_comments(body)));
     }
+    // Preserve a mnemonic wrapper name without introducing arbitrary
+    // identifiers from TeX into the Yulang preamble.
+    fn enter_annotation(&mut self, cmd: &str, expanded: &str) -> Option<String> {
+        let next = (expanded.trim_start().starts_with(r"\stackon")
+            && cmd.len() <= 64
+            && cmd.bytes().all(|b| b.is_ascii_alphabetic())
+            && ["above", "note", "over", "label", "annot"]
+                .iter()
+                .any(|part| cmd.to_ascii_lowercase().contains(part))
+            && !matches!(
+                cmd,
+                "note" | "over" | "label" | "overset" | "overline" | "overbrace" | "overlap"
+            ))
+        .then(|| cmd.to_string());
+        std::mem::replace(&mut self.stack_macro, next)
+    }
     fn mark(&mut self, value: impl Into<String>) -> String {
         let id = self.markers.len();
         self.markers.push(value.into());
@@ -904,7 +922,7 @@ impl Document {
     }
     fn display_paragraph(&mut self) {
         let start = if self.slides {
-            r"\tex_new_par()"
+            r"\new_par()"
         } else {
             r#"\new_paragraph()"#
         };
@@ -969,7 +987,7 @@ impl Document {
 
     fn subheading(&mut self) {
         self.emit(if self.layout.custom_head {
-            "\\tex_sub{\n\n"
+            "\\subheading{\n\n"
         } else {
             r"\large["
         });
@@ -999,7 +1017,7 @@ impl Document {
         self.paragraph();
         self.emit(opening);
         self.render_title(title, depth + 1)?;
-        self.emit("]]");
+        self.emit("]");
         self.paragraph();
         Ok(true)
     }
@@ -1226,7 +1244,7 @@ impl Document {
                 {
                     r"\next_page{"
                 } else {
-                    r"\tex_break{"
+                    r"\parthead{"
                 },
             );
             self.paragraph();
@@ -1277,6 +1295,7 @@ impl Document {
         let input = s;
         let outer_picture = self.picture;
         let outer_table = self.table.clone();
+        let mut frame_table = None;
         let mut groups = Vec::new();
         let inherited_scopes = self.scopes.len();
         while !s.is_empty() {
@@ -1511,10 +1530,14 @@ impl Document {
                             if (f64::from(n)..=240.).contains(&baseline) {
                                 self.layout.cover_baseline = Some(baseline);
                                 self.layout.slide_gap = None;
-                                let face = if bold { "bold" } else { "heros" };
-                                let y = (baseline - f64::from(n)) as usize;
+                                let weight = if bold { "bold = true, " } else { "" };
+                                let lead = theme::native::number(lead);
+                                let y = theme::native::number(baseline);
                                 self.paragraph();
-                                self.emit(format!("\\place(x=25,y={y},width=448,height=40,wrap=false){{\n\n\\tex_face(\"{face} {} {} 512 {}\"){{\n\n",n as usize*1000,(lead*1000.).round()as usize,(baseline*1000.).round()as usize));
+                                self.emit(format!(
+                                    r"\cover_line(size = {n}.0, lead = {lead}, {weight}{y}){{"
+                                ));
+                                self.paragraph();
                                 if let Some([r, g, b]) = color {
                                     self.emit(format!("\\textcolor({r},{g},{b})["));
                                 }
@@ -1525,7 +1548,7 @@ impl Document {
                                     self.emit("]");
                                 }
                                 self.paragraph();
-                                self.emit("}\n\n}");
+                                self.emit("}");
                                 self.paragraph();
                                 s = tail;
                                 continue;
@@ -1606,7 +1629,7 @@ impl Document {
                         self.title = true;
                         if self.layout.custom_head {
                             self.paragraph();
-                            self.emit(r"\tex_head: ");
+                            self.emit(r"\headline: ");
                             self.render(content, depth + 1)?;
                             self.paragraph();
                         } else {
@@ -1632,7 +1655,7 @@ impl Document {
                         if let Some(gap) = gap {
                             self.layout.cover = true;
                             self.paragraph();
-                            self.emit(format!("\\tex_skip({gap}){{\n\n"));
+                            self.emit(format!("\\title_gap({gap}){{\n\n"));
                         }
                         self.emit(type_size(n));
                         self.render(content, depth + 1)?;
@@ -1797,7 +1820,7 @@ impl Document {
                     s = after;
                     continue;
                 }
-                if self.layout.js.is_some() {
+                if self.layout.js.is_some() || self.slides {
                     if let Some(after) = self.table.set(cmd, t) {
                         s = after;
                         continue;
@@ -1926,7 +1949,19 @@ impl Document {
                     if self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
                         if let Some(d) = layout::points(v).filter(|n| n.abs() <= 64.) {
                             self.paragraph();
-                            self.emit(format!(r"\tex_gap({})", (d * 1000.).round() as i32));
+                            let unit = |suffix: &str| {
+                                v.trim().strip_suffix(suffix)?.trim().parse::<f64>().ok()
+                            };
+                            let (name, value) = if let Some(mm) = unit("mm") {
+                                ("vspace", mm)
+                            } else if let Some(cm) = unit("cm") {
+                                ("vspace", cm * 10.)
+                            } else if let Some(pt) = unit("pt") {
+                                ("vskip", pt)
+                            } else {
+                                ("slide_gap", (d * 1000.).round() / 1000.)
+                            };
+                            self.emit(format!(r"\{name}({})", theme::native::number(value)));
                             self.paragraph();
                         }
                     } else if tail.trim_start().starts_with('{') {
@@ -1941,7 +1976,7 @@ impl Document {
                     if self.slides && self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
                 {
                     self.paragraph();
-                    self.emit(r"\tex_flex()");
+                    self.emit(r"\vfill()");
                     self.paragraph();
                 }
                 "vfill" if self.slides && t.trim_start().starts_with('{') => {
@@ -2070,9 +2105,17 @@ impl Document {
                             continue;
                         }
                     }
+                    if kind == "frame" {
+                        if open {
+                            frame_table = Some(self.table.clone());
+                        } else if let Some(previous) = frame_table.take() {
+                            self.table = previous;
+                        }
+                    }
                     if open
                         && kind == "columns"
-                        && self.layout.theme.as_ref().is_some_and(|t| t.precise())
+                        && (self.layout.screen.classic
+                            || self.layout.theme.as_ref().is_some_and(|t| t.precise()))
                     {
                         if let Some(after) = self.slide_columns(tail, depth)? {
                             s = after;
@@ -2123,8 +2166,12 @@ impl Document {
                         }
                     }
                     if open
-                        && self.layout.js.is_some()
-                        && matches!(kind, "center" | "tabular" | "longtable")
+                        && (self.layout.js.is_some()
+                            && matches!(kind, "center" | "tabular" | "longtable")
+                            || self.slides
+                                && (self.layout.screen.classic || self.layout.theme.is_some())
+                                && !self.layout.theme.as_ref().is_some_and(|t| t.talk)
+                                && matches!(kind, "center" | "tabular" | "tabularx"))
                     {
                         if let Some((table, after)) = tables::Table::read(self, tail, kind) {
                             table.write(self, depth)?;
@@ -2381,14 +2428,13 @@ impl Document {
                             if self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
                         {
                             self.paragraph();
-                            let align = if !open || kind == "flushleft" {
-                                "l"
+                            self.emit(if !open || kind == "flushleft" {
+                                r"\flush_left()"
                             } else if kind == "center" {
-                                "c"
+                                r"\centered()"
                             } else {
-                                "r"
-                            };
-                            self.emit(format!(r#"\tex_align("{align}")"#));
+                                r"\flush_right()"
+                            });
                             self.paragraph();
                         }
                         "center" | "flushleft" | "flushright" | "quote" | "quotation"
@@ -2420,7 +2466,8 @@ impl Document {
                         {
                             self.paragraph();
                             if open {
-                                self.slide_lists.push((kind == "enumerate").then_some(0));
+                                self.slide_lists
+                                    .push((kind == "enumerate").then(SlideCounter::default));
                                 self.slide_list(true);
                                 next = skip_option(tail);
                             } else {
@@ -2790,7 +2837,7 @@ impl Document {
                                     self.layout.theme.as_ref().unwrap().block_marker(kind, 'p'),
                                 );
                             } else {
-                                self.emit(r#"\tex_align("l")"#);
+                                self.emit(r"\flush_left()");
                             }
                             self.paragraph();
                         }
@@ -2820,13 +2867,18 @@ impl Document {
                         self.reveal(step);
                         self.paragraph();
                         if option(after).is_none() {
-                            let n = if let Some(Some(num)) = self.slide_lists.last_mut() {
-                                *num = num.saturating_add(1);
-                                *num
+                            let (n, restart) =
+                                if let Some(Some(counter)) = self.slide_lists.last_mut() {
+                                    counter.last = counter.last.saturating_add(1);
+                                    (counter.last, std::mem::take(&mut counter.restart))
+                                } else {
+                                    (0, false)
+                                };
+                            if restart {
+                                self.emit(format!(r"\item_at({n})"));
                             } else {
-                                0
-                            };
-                            self.emit(format!("\\tex_bullet({n})"));
+                                self.emit(r"\item()");
+                            }
                         }
                     } else if self.slides {
                         self.reveal(step);
@@ -3132,7 +3184,10 @@ impl Document {
                         .filter_map(Option::as_mut)
                         .nth(level);
                     if let (Some(slot), Ok(value)) = (slot, value.trim().parse::<u32>()) {
-                        *slot = value;
+                        *slot = SlideCounter {
+                            last: value,
+                            restart: true,
+                        };
                     } else {
                         self.notes.insert(format!("番号の設定を確認: {counter}"));
                     }
@@ -3540,12 +3595,12 @@ impl Document {
                 {
                     let (v, tail) = group(t).unwrap();
                     let tag = match cmd {
-                        "uuline" => "double",
-                        "uwave" => "wave",
+                        "uuline" => "double_underline",
+                        "uwave" => "wavy_underline",
                         "sout" => "strike",
-                        _ => "under",
+                        _ => "underline",
                     };
-                    self.emit(format!("\\tex_line(\"{tag}\")["));
+                    self.emit(format!("\\{tag}["));
                     self.render(v, depth + 1)?;
                     self.emit("]");
                     next = tail;
@@ -3627,11 +3682,7 @@ impl Document {
                             && (self.layout.js.is_some()
                                 || self.talkstyle && self.layout.theme.is_some());
                         if italic {
-                            self.emit(if self.layout.js.is_some() {
-                                r"\textit["
-                            } else {
-                                r"\tex_emph["
-                            });
+                            self.emit(r"\textit[");
                         }
                         let sans =
                             cmd == "textsf" && self.layout.js.is_some() && !body.contains("\n\n");
@@ -3728,7 +3779,7 @@ impl Document {
                 }
                 "breakline" if self.layout.has_line() => {
                     self.paragraph();
-                    self.emit(r"\tex_line()");
+                    self.emit(r"\breakline()");
                     self.paragraph();
                 }
                 "clearpage" | "cleardoublepage"
@@ -4370,7 +4421,7 @@ impl Document {
             if self.layout.js.is_some() {
                 self.emit("\\boxed_text{\n\n");
             }
-            self.emit(r"\tex_accent[");
+            self.emit(r"\box_label[");
             self.render(args[0], depth + 1)?;
             self.emit("]　");
             self.render(args[1], depth + 1)?;
@@ -4494,7 +4545,7 @@ impl Document {
         } else if n == 2 && body.contains(r"\hyperref[#1]{#2}") {
             let tinted = self.layout.custom_head && !args[1].contains('\n');
             if tinted {
-                self.emit(r"\tex_link[");
+                self.emit(r"\ref_text[");
             }
             self.render(args[1], depth + 1)?;
             let tiny = self.layout.js.is_some()
@@ -4561,7 +4612,7 @@ impl Document {
             self.text.push_str("$　");
             let linked = columns.is_some() && self.layout.custom_head && body.contains("]{#3}");
             if linked {
-                self.emit(r"\tex_link[");
+                self.emit(r"\ref_text[");
             }
             self.render(args[2], depth + 1)?;
             if linked {
@@ -4632,7 +4683,9 @@ impl Document {
             let Some(expanded) = environments::substitute(&body, &args) else {
                 return Ok(None);
             };
+            let label = self.enter_annotation(cmd, &expanded);
             self.render(&expanded, depth + 1)?;
+            self.stack_macro = label;
         } else {
             return Ok(None);
         }
@@ -4657,4 +4710,10 @@ fn type_size(n: u8) -> String {
         _ => return format!("\\size({n})["),
     };
     format!("\\{cmd}[")
+}
+
+#[derive(Default)]
+struct SlideCounter {
+    last: u32,
+    restart: bool,
 }

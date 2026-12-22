@@ -652,7 +652,7 @@ impl Document {
                             "displaystyle" => "display",
                             "textstyle" => "inline",
                             "scriptstyle" => "script",
-                            _ => "sscript",
+                            _ => "scriptscript",
                         };
                         self.atom(&format!(" {name}("));
                         self.formula_body(part, depth + 1, true)?;
@@ -807,7 +807,9 @@ impl Document {
                         if !self.inline_definitions.contains(cmd) || *n > 0 {
                             self.notes.insert(format!("数式命令を展開: \\{cmd}"));
                         }
+                        let label = self.enter_annotation(cmd, &expanded);
                         self.math_text(&expanded, depth + 1)?;
+                        self.stack_macro = label;
                         if expanded.trim_end().ends_with(char::is_alphabetic)
                             && after.starts_with(|c: char| c.is_ascii_alphabetic())
                         {
@@ -1874,30 +1876,54 @@ impl Document {
         if let Some(rest) = note.strip_prefix(r"\scriptsize") {
             note = rest.trim_start();
         }
-        let [r, g, b] = color.unwrap_or_default();
-        // Gap in thousandths of the surrounding em.
-        let gap = (f64::from(space) / js.body).round().clamp(0., 4000.) as i32;
-        let code = format!(
-            "{gap} {} {} {r} {g} {b}",
-            u8::from(lap),
-            u8::from(color.is_some())
-        );
-        let n = self.stacks.len();
-        ensure!(
-            n < 676 || self.stacks.contains_key(&code),
-            "Too many annotation styles"
-        );
-        let name = self
-            .stacks
-            .entry(code)
-            .or_insert_with(|| {
-                format!(
-                    "texstack{}{}",
-                    (b'a' + (n / 26) as u8) as char,
-                    (b'a' + (n % 26) as u8) as char
-                )
-            })
-            .clone();
+        // Convert the TeX length to em once; reuse each style for the
+        // whole manuscript. Only the arguments remain in the formula.
+        let gap = (f64::from(space) / js.body).round().clamp(0., 4000.) / 1000.;
+        let mut values = Vec::new();
+        if gap != 0.3 {
+            values.push(format!("gap = {}", theme::native::number(gap)));
+        }
+        if lap {
+            values.push("lap = true".to_owned());
+        }
+        if let Some(c) = color {
+            values.push(format!("color = {}", theme::native::ink(c)));
+        }
+        let command = if values.is_empty() {
+            "stackon {}".to_owned()
+        } else {
+            format!("stackon({})", values.join(", "))
+        };
+        let name = if let Some(name) = self.stacks.get(&command) {
+            name.clone()
+        } else {
+            let used = |s: &str| {
+                self.stacks.values().any(|name| name == s)
+                    || self
+                        .macros
+                        .get(s)
+                        .is_some_and(|(_, body)| !body.trim_start().starts_with(r"\stackon"))
+                    || self.aliases.contains_key(s)
+            };
+            let base = self
+                .stack_macro
+                .take()
+                .filter(|s| !used(s))
+                .unwrap_or_else(|| "noteabove".into());
+            let mut name = base.clone();
+            let mut i = 0_u16;
+            while used(&name) {
+                ensure!(i < 676, "Too many annotation styles");
+                name = format!(
+                    "{base}{}{}",
+                    char::from(b'A' + (i / 26) as u8),
+                    char::from(b'A' + (i % 26) as u8)
+                );
+                i += 1;
+            }
+            self.stacks.insert(command, name.clone());
+            name
+        };
         self.atom(&format!(" {name}("));
         self.math_label(base, depth + 1)?;
         self.atom(",");

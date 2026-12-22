@@ -1,15 +1,6 @@
-//! Encode literal QR payloads offline. The document contains vector runs,
-//! not a bitmap cache or an instruction to retrieve the URL.
+//! Import literal QR payloads as editable data. The renderer draws the
+//! matrix offline, including the white border on dark slides.
 use super::{command, group, option, skip_option, Document};
-use qrcodegen::{QrCode, QrCodeEcc};
-use std::fmt::Write;
-
-const HELPER: &str = r#"my tex_modules(x0:float,unit:float,runs:list (float,float,float)) =
-    for run in runs:
-        my (x,y,k) = run
-        fill(ink(0,0,0),rect(pt(x0+x*unit,y*unit),pt(x0+(x+k)*unit,(y+1)*unit)))
-"#;
-
 fn payload(raw: &str) -> Option<String> {
     let value = raw
         .trim()
@@ -48,59 +39,64 @@ fn points(t: &str) -> usize {
 
 #[derive(Default)]
 pub(super) struct Codes {
-    pub(super) helpers: String,
-    count: usize,
+    pub(super) count: usize,
 }
 
-impl Codes {
-    // A four-module white border is needed even on dark slides. Merge
-    // horizontal runs so that adjacent dark modules have no seams.
-    fn register(&mut self, urls: &[String], size: usize) -> Option<usize> {
-        if urls.is_empty() || urls.len() > 4 || self.count + urls.len() > 48 {
-            return None;
+// Interpret only a literal QR code plus the standard white background.
+// Other commands in the same cell must follow the regular import path.
+fn qr_arguments(cell: &str) -> Option<(&str, &str, Option<f64>)> {
+    let (mut before, t) = cell.split_once(r"\qrcode")?;
+    let mut padding = None;
+    loop {
+        before = before.trim_start_matches(|c: char| c.is_whitespace() || c == '{');
+        if before.is_empty() {
+            break;
         }
-        let width = (size + 4) * urls.len() - 4;
-        let mut decl = String::new();
-        let id = self.count;
-        let _ = writeln!(decl, "my texqr{id} = drawing({}00,{size}00,{{", width);
-        let _ = writeln!(
-            decl,
-            "    fill(ink(255,255,255),rect(pt(0,0),pt({width}00,{size}00)))"
-        );
-        for (index, url) in urls.iter().enumerate() {
-            let qr = QrCode::encode_text(url, QrCodeEcc::Medium).ok()?;
-            let n = qr.size();
-            let step = size as f64 * 100. / (n + 8) as f64;
-            let _ = writeln!(decl, "    tex_modules({}00,{step:.5},[", index * (size + 4));
-            for y in 0..n {
-                let mut x = 0;
-                decl.push_str("        ");
-                while x < n {
-                    if !qr.get_module(x, y) {
-                        x += 1;
-                        continue;
-                    }
-                    let start = x;
-                    while x < n && qr.get_module(x, y) {
-                        x += 1;
-                    }
-                    let _ = write!(decl, "({},{},{}),", start + 4, y + 4, x - start);
+        let (name, t) = command(before)?;
+        let (v, rest) = group(t)?;
+        before = match (name, v.trim()) {
+            ("colorbox", "white") | ("color", "black") => rest,
+            ("setlength", r"\fboxsep") => {
+                let (length, tail) = group(rest)?;
+                let pad = super::layout::points(length)? * 72.27 / 72.;
+                if !(0. ..=90.).contains(&pad) {
+                    return None;
                 }
-                decl.push('\n');
+                padding = Some(pad);
+                tail
             }
-            decl.push_str("    ])\n");
-        }
-        decl.push_str("})\n");
-        if self.helpers.len() + decl.len() > 360_000 {
+            _ => return None,
+        };
+    }
+    let (url, rest) = group(skip_option(t))?;
+    if !rest
+        .trim_matches(|c: char| c.is_whitespace() || c == '}')
+        .is_empty()
+    {
+        return None;
+    }
+    Some((url, t, padding))
+}
+
+pub(super) fn table_cell(cell: &str) -> Option<String> {
+    let (url, t, padding) = qr_arguments(cell)?;
+    let text = super::verbatim::quoted(&payload(url)?, false);
+    let height = option(t).and_then(|(opts, _)| {
+        opts.split(',')
+            .find_map(|s| s.trim().strip_prefix("height="))
+    });
+    let mut args = String::new();
+    if let Some(height) = height {
+        let mm = super::layout::points(height)? * 25.4 / 72.;
+        if !(3. ..=60.).contains(&mm) {
             return None;
         }
-        if id == 0 {
-            self.helpers.push_str(HELPER);
-        }
-        self.helpers.push_str(&decl);
-        self.count += urls.len();
-        Some(id)
+        args.push_str(&format!("mm={}, ", super::jsclasses::decimal(mm)));
     }
+    if let Some(pad) = padding.filter(|p| *p > 0.) {
+        args.push_str(&format!("padding={}, ", super::jsclasses::decimal(pad)));
+    }
+    Some(format!(r#"\qrcode({args}"{text}")"#))
 }
 
 impl Document {
@@ -109,15 +105,33 @@ impl Document {
             return None;
         }
         let values = raw.iter().map(|s| payload(s)).collect::<Option<Vec<_>>>()?;
-        let id = self.qr.register(&values, size)?;
-        for url in &values {
-            self.notes.insert(format!("QR コードの内容: {url}"));
+        if values.is_empty() || self.qr.count + values.len() > 48 {
+            return None;
         }
-        let mut code = format!("\\tex_pic{{\n\n\\texqr{id};\n\n}}");
+        self.qr.count += values.len();
+        let strings = values
+            .iter()
+            .map(|url| format!("\"{}\"", super::verbatim::quoted(url, false)))
+            .collect::<Vec<_>>();
+        let height = if size == 60 {
+            String::new()
+        } else {
+            format!("height = {size}, ")
+        };
+        let mut code = if let [text] = &strings[..] {
+            format!(r"\qrcode({height}{text})")
+        } else {
+            format!(r"\qr_row({height}([{}]))", strings.join(", "))
+        };
         if overlay {
             let width = (size + 4) * values.len() - 4;
+            let name = if self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
+                "overlay"
+            } else {
+                "place"
+            };
             code = format!(
-                "\\place(x={},y={},width={},height={},wrap=false){{\n\n{code}\n\n}}",
+                "\\{name}(x={},y={},width={},height={},wrap=false){{\n\n{code}\n\n}}",
                 428 - width,
                 234 - size,
                 width + 4,
@@ -139,28 +153,7 @@ impl Document {
         let mut urls = Vec::new();
         let mut size = 90;
         for cell in row.split('│') {
-            let (prefix, t) = cell.split_once(r"\qrcode")?;
-            let mut before = prefix;
-            loop {
-                before = before.trim_start_matches(|c: char| c.is_whitespace() || c == '{');
-                if before.is_empty() {
-                    break;
-                }
-                let (name, t) = command(before)?;
-                let (v, rest) = group(t)?;
-                before = match (name, v.trim()) {
-                    ("colorbox", "white") | ("color", "black") => rest,
-                    ("setlength", r"\fboxsep") => group(rest)?.1,
-                    _ => return None,
-                };
-            }
-            let (url, rest) = group(skip_option(t))?;
-            if !rest
-                .trim_matches(|c: char| c.is_whitespace() || c == '}')
-                .is_empty()
-            {
-                return None;
-            }
+            let (url, t, _) = qr_arguments(cell)?;
             urls.push(url);
             size = size.min(points(t));
         }
@@ -279,17 +272,35 @@ pub(super) fn is_corner_loop(body: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn table_padding_is_outside_the_printed_symbol() {
+        assert_eq!(
+            table_cell(
+                r"{\setlength{\fboxsep}{14pt}\colorbox{white}{\qrcode[height=2.2cm,nolink]{ABC}}}"
+            )
+            .as_deref(),
+            Some(r#"\qrcode(mm=22, padding=14, "ABC")"#)
+        );
+        assert!(table_cell(r"label \qrcode{ABC}").is_none());
+        assert!(table_cell(r"\qrcode{ABC} label").is_none());
+        assert!(table_cell(r"\qrcode[height=12cm]{ABC}").is_none());
+        assert!(table_cell(r"\qrcode{\macro}").is_none());
+    }
+
+    #[test]
     fn literal_only() {
         assert_eq!(payload(r"a\_b\%23\&k=\#").unwrap(), "a_b%23&k=#");
         assert_eq!(payload(r"\macro"), None);
         let mut d = Document::default();
         assert!(d.qr_row(r"caption \qrcode{ABC}").is_none());
         assert!(d.qr_row(r"\qrcode{ABC}│\qrcode{\unknown}").is_none());
-        assert!(d.qr.helpers.is_empty());
+        assert_eq!(d.qr.count, 0);
         assert!(d
             .qr_row(r"\colorbox{white}{\qrcode[height=2cm]{ABC}}│\qrcode{DEF}")
             .is_some());
         assert_eq!(d.qr.count, 2);
-        assert!(d.qr.helpers.contains("drawing(11800,5700"));
+        assert_eq!(
+            d.markers.last().unwrap(),
+            r#"\qr_row(height = 57, (["ABC", "DEF"]))"#
+        );
     }
 }

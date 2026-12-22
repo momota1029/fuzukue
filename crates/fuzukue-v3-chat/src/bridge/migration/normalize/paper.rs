@@ -237,74 +237,6 @@ impl Screen {
             height,
         )
     }
-    pub(super) fn frame(&self, opts: &Frame, original: &str, content: &str) -> String {
-        let align = opts.align.unwrap_or(self.align);
-        let mut columns = String::from("-");
-        if let Some((_, tail)) = original.split_once(r"\begin{columns}") {
-            let text_only = opts.text_only || self.text_only;
-            let width = self.width - self.left - self.right;
-            let widths = tail
-                .split(r"\end{columns}")
-                .next()
-                .unwrap_or("")
-                .split(r"\begin{column}")
-                .skip(1)
-                .map(|s| {
-                    let dim = group(s)?.0.trim();
-                    if let Some(f) = dim
-                        .strip_suffix(r"\textwidth")
-                        .or_else(|| dim.strip_suffix(r"\linewidth"))
-                    {
-                        let f = if f.trim().is_empty() {
-                            1.
-                        } else {
-                            f.trim().parse::<f64>().ok()?
-                        };
-                        Some((f * 65536.).round() / 65536. * width)
-                    } else {
-                        points(dim)
-                    }
-                })
-                .collect::<Option<Vec<_>>>();
-            if let Some(widths) = widths.filter(|v| {
-                v.len() >= 2
-                    && v.len() <= 16
-                    && v.len() == content.matches(r"\place(").count()
-                    && v.iter().all(|w| (1.0..=self.width).contains(w))
-            }) {
-                // beamerbaseframecomponents.sty uses n+1 \hfill glues across
-                // the full stock, and n-1 glues with onlytextwidth.
-                let available = if text_only { width } else { self.width };
-                let count = if text_only {
-                    widths.len() - 1
-                } else {
-                    widths.len() + 1
-                };
-                let gap = (available - widths.iter().sum::<f64>()) / count as f64;
-                if gap >= -0.01 {
-                    let mut x = if text_only { self.left } else { gap.max(0.) };
-                    columns = opts
-                        .columns
-                        .unwrap_or(if self.align == 't' { 't' } else { 'c' })
-                        .to_string();
-                    for w in widths {
-                        columns.push_str(&format!(" {}", (x * 1000.).round() as usize));
-                        x += w + gap;
-                    }
-                }
-            }
-        }
-        let margin = (1000. * self.left).round() as usize;
-        let separator = if content.chars().take_while(|c| *c == '\n').count() % 2 == 1 {
-            "\n"
-        } else {
-            "\n\n"
-        };
-        format!(
-            "\n\\tex_beamer(\"{} {align} {margin} {columns}\"){separator}",
-            self.size
-        )
-    }
     /// The generic importer has already placed its columns on the stock
     /// 16:9 grid. Translate both edges with one mapping so adjacent columns
     /// still meet, without rescaling any glyph or vertical line pitch.
@@ -359,43 +291,20 @@ impl Screen {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Frame {
     pub(super) align: Option<char>,
-    columns: Option<char>,
-    text_only: bool,
 }
 impl Frame {
-    // Capture these before the generic TeX parser strips bracket options.
+    // Capture the last alignment before the importer strips frame options.
     pub(super) fn read(tail: &str) -> Self {
-        let take = |s: &str, names: &[&str]| {
-            option(s)?
-                .0
-                .split(',')
+        let align = option(tail).and_then(|(args, _)| {
+            args.split(',')
+                .rev()
                 .map(str::trim)
-                .filter(|n| names.contains(n))
-                .last()?
-                .chars()
-                .next()
-        };
-        let mut f = Self {
-            align: take(tail, &["c", "t", "b", "s"]),
-            ..Self::default()
-        };
-        let body = tail.split(r"\end{frame}").next().unwrap_or("");
-        if let Some((_, t)) = body.split_once(r"\begin{columns}") {
-            f.columns = take(t, &["c", "T", "t", "b"]);
-            f.text_only = option(t)
-                .is_some_and(|(opts, _)| opts.split(',').any(|v| v.trim() == "onlytextwidth"));
-        }
-        f
+                .find(|key| matches!(*key, "c" | "b" | "t" | "s"))
+                .and_then(|word| word.chars().next())
+        });
+        Self { align }
     }
 }
-
-pub(super) const HELPERS: &str = r#"my tex_beamer(tag:str) =
-    rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("beamer-v1 " + tag)}],}
-my tex_bullet(n:int) =
-    my text = (paper {site:"",}).render_inline (if n == 0: "▶" else: n.show + ".")
-    my label = color(text,rgb {red:51,green:51,blue:179})
-    phrase {items:label.items + glue(500).items,}
-"#;
 
 #[cfg(test)]
 mod tests {

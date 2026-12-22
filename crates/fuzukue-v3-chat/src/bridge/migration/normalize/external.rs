@@ -353,7 +353,7 @@ impl Document {
             number
         };
         if valid_key(key) {
-            self.emit(format!("\\tex_external(\"{key}\",\"{value}\")"));
+            self.emit(format!("\\external_ref(\"{key}\",\"{value}\")"));
         } else {
             self.text.push_str("??");
         }

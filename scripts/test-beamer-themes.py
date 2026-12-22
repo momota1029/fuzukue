@@ -376,6 +376,8 @@ def test(converter, engine, header, root, overlay=False, displays=False):
     draft = source / "draft"
     data = json.loads((draft / "main.yu.map.json").read_text(encoding="utf-8"))
     text = (draft / "main.yu").read_text(encoding="utf-8")
+    if r"\frame" not in text or any(token in text for token in (r"\tex_", "slide-fill ", "slide-v1 ", "beamer-v1 ")):
+        raise ValueError("expected ordinary frame commands without generated layout programs")
     if (data.get("reference_pdf") or "slide-guide " in text or r"\literal(" in text
             or data.get("project", {}).get("pending")
             or any(f.get("reason") for f in data["math"]["formulas"])):
@@ -418,10 +420,13 @@ def test_plain_background(converter, root):
                    cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=120)
     draft = root / "draft"
     source = (draft / "main.yu").read_text(encoding="utf-8")
-    if ("slide-fill 14 27 39" not in source or "beamer-v1 " in source
-            or "slide-v1 " in source or r"\literal(" in source):
+    if ("background = ink(14, 27, 39)" not in source or "basic = true" not in source
+            or r"\frame[計算]" not in source or r"\tex_" in source or r"\literal(" in source):
         raise ValueError("expected an editable frame with only a background")
     with pymupdf.open(draft / "main.pdf") as pdf:
+        corner = pdf[0].get_pixmap().pixel(3, 3)
+        if any(abs(u - v) > 1 for u, v in zip(corner, (14, 27, 39))):
+            raise ValueError(f"wrong background at the page edge: {corner}")
         text = unicodedata.normalize("NFKC", "".join(pdf[0].get_text().split()))
         if len(pdf) != 1 or "和と等式x+y=zとa=b+cを確かめる。" not in text:
             raise ValueError("inline equations did not survive on the slide")

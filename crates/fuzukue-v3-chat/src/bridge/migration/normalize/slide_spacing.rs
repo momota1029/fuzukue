@@ -89,8 +89,11 @@ impl Spacing {
             outer: Vec::new(),
         }
     }
-    fn em(&self) -> f64 {
-        match self.active.font {
+    pub(super) fn em(&self) -> f64 {
+        self.em_for(self.active.font)
+    }
+    pub(super) fn em_for(&self, name: &str) -> f64 {
+        match name {
             "normalsize" if self.normal == 11 => 10.95,
             "normalsize" => 10.,
             "small" => self.normal as f64 - 1.,
@@ -168,33 +171,93 @@ impl Spacing {
         }
     }
 
-    fn marker(&self) -> String {
-        let parskip = self.active.parskip;
+    fn values(&self, get: fn(Context) -> List) -> [i32; 3] {
         let depth = self.outer.len();
-        let values = |get: fn(Context) -> List| {
-            let list = get(self.active);
-            let before = list.top
-                + if depth > 1 {
-                    get(self.outer[depth - 1]).parse
-                } else {
-                    0
-                };
-            let between = list.parse + list.item;
-            let after = if depth > 1 {
-                get(self.outer[1]).top
+        let list = get(self.active);
+        let before = list.top
+            + if depth > 1 {
+                get(self.outer[depth - 1]).parse
             } else {
-                list.top
+                0
             };
-            format!("{before} {between} {after}")
+        let between = list.parse + list.item;
+        let after = if depth > 1 {
+            get(self.outer[1]).top
+        } else {
+            list.top
         };
-        let natural = values(|c| c.list);
-        let shrink = values(|c| c.shrink);
-        format!(r#"\tex_spacing(" s {parskip} {depth} {natural} {shrink}")"#)
+        [before, between, after]
+    }
+    fn options(&self) -> String {
+        use super::theme::native::tex_points;
+        let mut options = Vec::new();
+        let depth = self.outer.len();
+        if depth != 1 {
+            options.push(format!("depth = {depth}"));
+        }
+        let [before, between, after] = self.values(|c| c.list);
+        let [tight_before, tight_between, tight_after] = self.values(|c| c.shrink);
+        for (name, n, default) in [
+            ("paragraph", self.active.parskip, 0),
+            ("before", before, 2989),
+            ("between", between, 2989),
+            ("after", after, 2989),
+            ("tight_before", tight_before, 2491),
+            ("tight_between", tight_between, 2989),
+            ("tight_after", tight_after, 2491),
+        ] {
+            if n != default {
+                options.push(format!("{name} = {}", tex_points(n)));
+            }
+        }
+        options.join(", ")
+    }
+    fn native(&self, numbered: bool) -> String {
+        let kind = if numbered { "enumerate" } else { "itemize" };
+        if self.outer.len() == 1 {
+            let spacing = match self.active.font {
+                "small" => "(spacing = small_list)",
+                "footnotesize" => "(spacing = footnote_list)",
+                _ => "",
+            };
+            return format!(r"\{kind}{spacing}{{");
+        }
+        let opts = self.options();
+        if opts.is_empty() {
+            format!(r"\{kind}{{")
+        } else {
+            format!(r"\{kind}(spacing = list_spacing({opts})){{")
+        }
+    }
+    fn apply(&self) -> String {
+        if self.outer.is_empty() {
+            return format!(
+                r"\parskip({})",
+                super::theme::native::tex_points(self.active.parskip)
+            );
+        }
+        let opts = self.options();
+        if opts.is_empty() {
+            r"\default_list_spacing()".into()
+        } else {
+            format!(r"\list_spacing({opts})")
+        }
     }
 }
 
 impl Document {
     pub(super) fn slide_list(&mut self, open: bool) {
+        if self.layout.screen.classic || self.talkstyle && self.layout.theme.is_some() {
+            if !open {
+                self.emit("}");
+            } else if self.slide_lists.last().is_some_and(Option::is_some) {
+                self.emit(r"\enumerate{");
+            } else {
+                self.emit(r"\itemize{");
+            }
+            self.paragraph();
+            return;
+        }
         if !self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
             return;
         }
@@ -214,7 +277,14 @@ impl Document {
         if old != new {
             self.text.push_str(&format!("\\{new} "));
         }
-        self.emit(self.slide_spacing.marker());
+        if open {
+            self.emit(
+                self.slide_spacing
+                    .native(self.slide_lists.last().is_some_and(Option::is_some)),
+            );
+        } else {
+            self.emit("}");
+        }
         self.paragraph();
     }
 
@@ -249,7 +319,7 @@ impl Document {
             *v = (if add { *v + amount } else { amount }).clamp(0, 64000);
         }
         self.paragraph();
-        self.emit(self.slide_spacing.marker());
+        self.emit(self.slide_spacing.apply());
         self.paragraph();
         Some(after)
     }

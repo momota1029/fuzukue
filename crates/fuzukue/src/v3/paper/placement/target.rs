@@ -58,7 +58,8 @@ impl Source {
         let offset = original_offset(text);
         let bytes = |r: &Range<usize>| Some(offset(r.start)?..offset(r.end)?);
         let command = bytes(&self.command)?;
-        if !text.get(command.clone())?.starts_with("\\place") {
+        let raw = text.get(command.clone())?;
+        if !raw.starts_with("\\place") && !raw.starts_with("\\overlay") {
             return None;
         }
         let (Some(x), Some(y)) = (&self.x, &self.y) else {

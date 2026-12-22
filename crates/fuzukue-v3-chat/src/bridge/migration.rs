@@ -594,7 +594,16 @@ A & B & C \\\hline
 \end{columns}
 \end{frame}
 \end{document}";
-        verify_layout_fixture(tex, &["A │ B │ C", "3 │ 2 │ 1", "1 │ 1 │ 0"])
+        verify_layout_fixture(
+            tex,
+            &[
+                r"\table[c,c,c]",
+                r"\row[A & B & C]",
+                r#"\row(above="line")[1 & 0 & 2]"#,
+                r"\row[3 & 2 & 1]",
+                r"\row[1 & 1 & 0]",
+            ],
+        )
     }
 
     #[test]
@@ -900,7 +909,12 @@ Text \verb|$\unknown$|
             tex.chars().map(|c| c as u8).collect::<Vec<_>>(),
         )?;
         let (folder, source, map) = project.document_draft("deck.tex")?;
-        for expected in ["Café", "ink(16,37,58)", r"\tex_background(1)", r"\drawing("] {
+        for expected in [
+            "Café",
+            "background = ink(16, 37, 58)",
+            r"\frame[Café]",
+            r"\drawing(",
+        ] {
             assert!(source.contains(expected), "{expected}: {source}");
         }
         let files = project.verify_migration(&folder, &source, &map)?;
@@ -1111,9 +1125,10 @@ $\noteabove{$x+y$}{$x,y$ の和}\le 1$
             &[
                 r"\pair(",
                 r"\other_column()",
-                r#"\tex_line("double")"#,
-                r#"\tex_line("wave")"#,
-                r#"texstackaa("#,
+                r"\double_underline[",
+                r"\wavy_underline[",
+                "my noteabove = stackon(gap = 0.108, lap = true, color = ink(20, 90, 200))",
+                "noteabove(",
                 "平均",
                 "の和",
             ],
@@ -1259,11 +1274,12 @@ One
         verify_layout_fixture(
             input,
             &[
-                "ink(214,222,229)",
-                "ink(0,123,120)",
-                "top 1993 214 222 229 progress ",
-                r#"progress.show + " 1 0 123 120""#,
-                r#"\tex_background(1,"Intro",1,"1/1",true,2835,42520,4620)"#,
+                "stroke = ink(214, 222, 229)",
+                "active = ink(0, 123, 120)",
+                "progress = 1.993",
+                "track = ink(214, 222, 229)",
+                "rule = 0.7",
+                r#"\frame(section = "Intro")[First]"#,
             ],
         )
     }
@@ -1283,8 +1299,15 @@ Text.
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         assert!(doc.text.contains(r"\section{First}\label{a}"));
-        assert!(doc.markers.iter().any(|m| m == r"\tex_line()"));
-        verify_layout_fixture(input, &[r"\center{", "rect(pt(0,0),pt(271594,382))"])
+        assert!(doc.markers.iter().any(|m| m == r"\breakline()"));
+        verify_layout_fixture(
+            input,
+            &[
+                r"\center{",
+                "\\breakline()",
+                "separator(color = ink(23, 46, 82), 543.188, 0.764)",
+            ],
+        )
     }
 
     #[test]
@@ -1304,8 +1327,8 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         for marker in [
-            r"\tex_break{",
-            "\\tex_sub{\n\n",
+            r"\parthead{",
+            "\\subheading{\n\n",
             r#"\note("A citation about ℓ¹.")"#,
         ] {
             assert!(doc.markers.iter().any(|m| m == marker), "{:?}", doc.markers);
@@ -1313,11 +1336,11 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
         verify_layout_fixture(
             input,
             &[
-                "ink(34,92,143)",
+                "ink(34, 92, 143)",
                 // platex + dvipdfmx: geometry receives the class's explicit
                 // a4paper option. 11pt usemag scales paper, margin and rule.
                 // 527.669bp between the margins, in a local 2bp em.
-                "drawing(263834,382,",
+                "separator(color = ink(34, 92, 143), 527.668, 0.764)",
                 "size=11",
                 "sheetscale=1.095",
                 "margin=21.9",
@@ -1716,21 +1739,25 @@ See $\eqref{eq:later}$.
         assert_eq!(
             doc.markers
                 .iter()
-                .filter(|s| s.starts_with(r"\tex_panel("))
+                .filter(|s| s.starts_with(r"\tbox["))
                 .count(),
             2
         );
         assert!(doc
             .markers
             .iter()
-            .any(|s| s.starts_with(r#"\tex_panel(277,190,"heros "#)));
+            .any(|s| s == r"\split_columns(0.5, 0.46){"));
         verify_layout_fixture(
             input,
             &[
-                r#"\tex_panel(30,208,"heros "#,
-                r#"\tex_stripe("heros "#,
-                "write_screen 498.897638 280.629921 498 280",
-                "slide-fill 14 27 42",
+                r"\split_columns(0.5, 0.46){",
+                r"\tbox[Left]{",
+                r"\tbox[Right]{",
+                r"\closing{",
+                "talk(",
+                r#"\frame(section = "1 Overview", short = "1")[Heading]{"#,
+                r"\framesubtitle[Subtitle]",
+                r"\srctag{",
                 "Results",
                 "Subtitle",
                 "Takeaway",
@@ -1757,7 +1784,7 @@ See \pageref{a}.
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         assert_eq!(
-            doc.markers.iter().filter(|m| *m == r"\tex_break{").count(),
+            doc.markers.iter().filter(|m| *m == r"\parthead{").count(),
             2
         );
         assert_eq!(doc.markers.iter().filter(|m| *m == r"\pageref").count(), 2);

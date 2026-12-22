@@ -26,7 +26,103 @@ class Case:
     overlay: bool = False
 
 
+TABLES = r"""\documentclass[aspectratio=169]{beamer}
+\usefonttheme[onlymath]{serif}
+\usepackage{booktabs,tabularx}
+\setbeamertemplate{navigation symbols}{}
+\begin{document}
+\begin{frame}{Comparison}
+Text before.
+
+\small
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{3.2cm}X@{}}
+\toprule
+Entry & Value\\
+\midrule
+Cloud & $a+b$\\
+Rain & Delta\\
+\bottomrule
+\end{tabularx}
+
+Done.
+\end{frame}
+
+\begin{frame}{Constants}
+\footnotesize
+\begin{tabular}{p{.22\textwidth}p{.68\textwidth}}
+Name & Value \\[.25cm]
+Sky & Delta \\
+Sun & $x=y$ \\
+\end{tabular}
+\end{frame}
+
+\begin{frame}{Alignment}
+\begin{center}
+\scriptsize
+\begin{tabular}{lcr}
+\hline
+A & Beta & Gamma \\
+Delta & E & Z \\
+\hline
+\end{tabular}
+\end{center}
+\end{frame}
+\begin{frame}{Levels}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{2cm}X>{\raggedleft\arraybackslash}p{3cm}@{}}
+One & \shortstack[l]{Day\\Night} & \shortstack[r]{North\\South}\\
+\addlinespace[2mm]
+\multicolumn{2}{@{}l}{Second row} & Down\\
+\addlinespace[2mm]
+Two & \shortstack[l]{Tea\\Coffee} & Earth\\
+\multicolumn{3}{@{}r@{}}{Last sentence}
+\end{tabularx}
+\end{frame}
+\begin{frame}{Figures}
+\footnotesize
+\begin{tabular}{|p{.3\linewidth}|p{.55\linewidth}|}
+\hline
+Title & Text\\
+\hline
+A & Up\newline Down \\
+\hline
+B & Test\\
+\hline
+\end{tabular}
+\end{frame}
+\end{document}
+"""
+
+
+def table_rules(page):
+    """Match TeX strokes to native filled rectangles by their centre lines."""
+    for shape in page.get_drawings():
+        box = shape["rect"]
+        if box.height > 6 and box.width <= 1.2:
+            yield box.y0, box.y1, (box.x0 + box.x1) / 2, box.width or shape["width"]
+        if box.width > 60 and box.height <= 1.2:
+            yield box.x0, box.x1, (box.y0 + box.y1) / 2, box.height or shape["width"]
+
+
+def check_tables(original, output):
+    with pymupdf.open(original) as tex, pymupdf.open(output) as native:
+        counts = (3, 0, 2, 0, 13)
+        if len(tex) != len(counts) or len(native) != len(counts):
+            raise ValueError("expected five table frames")
+        for page, expected, count in zip(tex, native, counts, strict=True):
+            # In a grid TeX emits rules by row. The renderer associates
+            # each stroke with its cell, which can change drawing order.
+            a, b = [sorted(table_rules(p), key=lambda rule: tuple(round(n, 1) for n in rule))
+                    for p in (page, expected)]
+            if len(a) != count or len(b) != count:
+                raise ValueError(f"expected {count} table rules: {a}, {b}")
+            for left, right in zip(a, b, strict=True):
+                if max(abs(x-y) for x,y in zip(left, right, strict=True)) > 0.02:
+                    raise ValueError(f"table rule moved: {left} -> {right}")
+
+
 def cases():
+    yield Case("tables")
     yield Case("default")
     for size in (8, 9, 10, 12):
         yield Case(f"size-{size}", f"{size}pt")
@@ -43,6 +139,8 @@ def cases():
 
 
 def source(case):
+    if case.name == "tables":
+        return TABLES
     options = "[" + case.options + "]" if case.options else ""
     step = r"\pause" if case.overlay else ""
     return rf"""\documentclass{options}{{beamer}}
@@ -93,10 +191,10 @@ def glyphs(page):
                 yield c, x, y, run["size"], color * 3 if len(color) == 1 else color
 
 
-def compare(original, output):
+def compare(original, output, *, min_pages=3):
     result = dict(pages=0, glyphs=0, media=0, dx=0, dy=0, size=0)
     with pymupdf.open(original) as tex, pymupdf.open(output) as native:
-        if len(tex) != len(native) or len(tex) < 3:
+        if len(tex) != len(native) or len(tex) < min_pages:
             raise ValueError(f"pages {len(tex)} → {len(native)}")
         result["pages"] = len(tex)
         for number, (p, q) in enumerate(zip(tex, native), 1):
@@ -132,6 +230,16 @@ def test(case, converter, base):
     run([converter, main, "--out", path / "out", "--pdf", "--no-reference"], path)
     if main.read_text(encoding="utf-8") != original:
         raise ValueError("modified TeX source")
+    if case.name == "tables":
+        draft = (path / "out/main.yu").read_text(encoding="utf-8")
+        if any(missing not in draft for missing in (
+            r"\table[22%,68%]", r"\row(gap=2.5)[Name & Value]", r"[32mm,X]",
+            r'\row(above="top")[\strong[Entry] & Value]', r"\table(size=8)[l,c,r]",
+            r'\multicolumn(2, "left")', r'\multicolumn(3, "right")',
+            r'\shortstack("right")', r'[20mm,X,r:30mm]', r'\cell()',
+        )) or "│" in draft or r"\literal(" in draft:
+            raise ValueError("table cells, widths or row styles were lost")
+        check_tables(path / "main.pdf", path / "out/main.pdf")
     return compare(path / "main.pdf", path / "out/main.pdf")
 
 

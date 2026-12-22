@@ -68,34 +68,61 @@ def reference_pdfs(entries):
             yield Path("output") / (folder.name + ".pdf")
 
 
-def copy_inputs(root, entries, work):
-    # Only visible types consumed by the static importer. Leave old drafts,
-    # history, app settings, VCS files and independent nested checkouts behind.
-    pdfs = set(reference_pdfs(entries))
-    count = size = skipped = 0
+def visible_files(root):
     for parent, dirs, names in os.walk(root, followlinks=False):
         parent = Path(parent)
         dirs[:] = sorted(d for d in dirs if allowed(d) and not (parent/d).is_symlink()
                          and not os.path.lexists(parent/d/".git"))
         for name in sorted(names):
-            if not allowed(name):
-                continue
-            src = parent / name
-            ext = src.suffix.lower()[1:]
-            if ext not in TYPES and not (ext == "pdf" and src.relative_to(root) in pdfs):
-                continue
-            info = src.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_size > (64 if ext == "pdf" else 16) << 20:
-                skipped += 1
-                continue
-            size += info.st_size
-            count += 1
-            require(count <= 30000 and size <= 2 << 30,
-                    "コピー上限（3万ファイル・2 GiB）を超えました。小さい原稿フォルダを選び直してください。")
-            dst = work / src.relative_to(root)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            with src.open("rb") as original, dst.open("xb") as out:
-                shutil.copyfileobj(original, out)
+            if allowed(name):
+                yield parent / name
+
+
+def discover(root):
+    # A shared preamble can contain the class declaration. Only select
+    # files that actually open a document. This check never executes TeX.
+    entries = []
+    size = count = 0
+    for src in visible_files(root):
+        if src.suffix.lower() != ".tex":
+            continue
+        info = src.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 16 << 20:
+            continue
+        size += info.st_size
+        count += 1
+        require(count <= 30000 and size <= 2 << 30, "検索上限を超えました。小さい原稿フォルダを選んでください。")
+        # Skip control symbols (including escaped percent signs), comments
+        # and doubled backslashes before inspecting the next command.
+        if any(token[1] for token in re.finditer(
+                rb"%[^\r\n]*|\\(begin\s*\{\s*document\s*\})|\\.", src.read_bytes())):
+            entries.append(entry_path(root, src))
+            require(len(entries) <= 100, "メイン原稿が100件を超えました。フォルダを絞るか --entry で指定してください。")
+    require(entries, r"\begin{document} のある原稿が見つかりません。--entry で指定してください。")
+    return entries
+
+
+def copy_inputs(root, entries, work):
+    # Only visible types consumed by the static importer. Leave old drafts,
+    # history, app settings, VCS files and independent nested checkouts behind.
+    pdfs = set(reference_pdfs(entries))
+    count = size = skipped = 0
+    for src in visible_files(root):
+        ext = src.suffix.lower()[1:]
+        if ext not in TYPES and not (ext == "pdf" and src.relative_to(root) in pdfs):
+            continue
+        info = src.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > (64 if ext == "pdf" else 16) << 20:
+            skipped += 1
+            continue
+        size += info.st_size
+        count += 1
+        require(count <= 30000 and size <= 2 << 30,
+                "コピー上限（3万ファイル・2 GiB）を超えました。小さい原稿フォルダを選び直してください。")
+        dst = work / src.relative_to(root)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with src.open("rb") as original, dst.open("xb") as out:
+            shutil.copyfileobj(original, out)
     require(all((work / p).is_file() for p in entries), "選択した原稿をコピーできません。原稿のあるフォルダを選択してください。")
     return dict(files=count, bytes=size, skipped=skipped)
 
@@ -217,7 +244,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--new", type=Path, metavar="PROJECT")
-    parser.add_argument("--entry", action="append", type=Path, default=[])
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--entry", action="append", type=Path, default=[])
+    selection.add_argument("--discover", action="store_true", help=r"\begin{document} を含む .tex を検索して移行")
     parser.add_argument("--check", action="store_true", help="画面を開かずに終了")
     parser.add_argument("work", type=Path)
     args = parser.parse_args()
@@ -227,9 +256,10 @@ def main():
     for binary in [server, client, client.with_name("yumark_canvas")]:
         require(binary.is_file() and os.access(binary, os.X_OK), "アプリの組版機能を確認してください。")
     source = args.new.expanduser().resolve(strict=True) if args.new else None
-    require(bool(source) == bool(args.entry), "初回に --new と --entry を一緒に指定してください。")
+    require(bool(source) == bool(args.entry or args.discover),
+            "初回に --new と --entry または --discover を指定してください。")
     if source:
-        entries = list(dict.fromkeys(entry_path(source, name) for name in args.entry))
+        entries = discover(source) if args.discover else list(dict.fromkeys(entry_path(source, name) for name in args.entry))
         require(0 < len(entries) <= 100, "一度に診断できる原稿は100件までです。")
     base = common["working_directory"](args.work, source)
     workspace = base / "documents/study"

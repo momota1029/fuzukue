@@ -53,12 +53,98 @@ pub(super) struct Table {
     spec: String,
     rows: Vec<Line>,
     caption: Option<String>,
+    in_center: bool,
 }
 
 struct Line {
     before: &'static str,
     after: &'static str,
-    cells: Vec<String>,
+    gap: Option<String>,
+    cells: Vec<TableCell>,
+}
+
+struct TableCell {
+    qr: Option<String>,
+    text: String,
+    marker: Option<String>,
+    size: Option<u8>,
+}
+
+fn side(spec: &str) -> Option<&'static str> {
+    Some(
+        match spec
+            .trim()
+            .trim_start_matches("@{}")
+            .trim_end_matches("@{}")
+        {
+            "c" => "center",
+            "l" => "left",
+            "r" => "right",
+            _ => return None,
+        },
+    )
+}
+
+impl TableCell {
+    fn parse(doc: &Document, text: &str, bold: bool) -> Option<(usize, Self)> {
+        let mut cell = Self {
+            qr: None,
+            text: text.to_owned(),
+            marker: None,
+            size: None,
+        };
+        if doc.slides && text.contains(r"\qrcode") {
+            cell.qr = Some(qr::table_cell(text)?);
+            return Some((1, cell));
+        }
+        if doc.slides && text.contains(r"\multicolumn") {
+            let (n, tail) = group(text.strip_prefix(r"\multicolumn")?)?;
+            let (spec, tail) = group(tail)?;
+            let (body, tail) = group(tail)?;
+            let count = n.trim().parse().ok().filter(|s| (1..=24).contains(s))?;
+            let align = side(spec)?;
+            if !tail.trim().is_empty() || body.trim().is_empty() || body.contains(r"\shortstack") {
+                return None;
+            }
+            cell.marker = Some(format!(r#"\multicolumn({count}, "{align}")"#));
+            cell.text = body.to_owned();
+            return Some((count, cell));
+        }
+        if doc.slides && text.contains(r"\shortstack") {
+            let mut s = text;
+            while let Some((body, _)) = group(s).filter(|(_, tail)| tail.trim().is_empty()) {
+                s = body.trim();
+            }
+            if let Some((name, tail)) = command(s).filter(|(name, _)| font(name).is_some()) {
+                cell.size = Some(doc.slide_spacing.em_for(name).round() as u8);
+                s = tail.trim_start();
+            }
+            let s = s.strip_prefix(r"\shortstack")?;
+            let (spec, s) = option(s).unwrap_or(("c", s));
+            let align = side(spec)?;
+            let (body, tail) = group(s)?;
+            if !tail.trim().is_empty() || body.trim().is_empty() {
+                return None;
+            }
+            cell.marker = Some(format!(r#"\shortstack("{align}")"#));
+            cell.text = body.into();
+        }
+        if bold && !cell.text.starts_with(r"\textbf{") {
+            cell.text = format!(r"\textbf{{{}}}", cell.text);
+        }
+        Some((1, cell))
+    }
+
+    fn explicit(&self) -> bool {
+        let s = &self.text;
+        self.marker.is_some()
+            || self.qr.is_some()
+            || s.contains(r"\newline")
+            || s.contains(r"\linebreak")
+            || s.contains(r"\par")
+            || s.contains(r"\&")
+            || s.contains('\n')
+    }
 }
 
 fn rule(s: &str) -> (&'static str, &str) {
@@ -288,28 +374,44 @@ impl Table {
         target: Option<i32>,
     ) -> Option<(Self, &'s str)> {
         let center = kind == "center";
-        let js = doc.layout.js.as_ref()?;
-        let mut size = doc.body_face.0;
+        let js = doc.layout.js.as_ref();
+        let mag = js.map_or(1., |js| js.mag());
+        let measure = if doc.slides {
+            let screen = doc.layout.screen;
+            let (left, right) = screen.precise_margins();
+            screen.width - left - right
+        } else {
+            js?.measure
+        };
+        let mut size = if doc.slides {
+            doc.slide_spacing.em().round() as u8
+        } else {
+            doc.body_face.0
+        };
         if size == 0 {
             size = 10;
         }
+        let ambient = size;
         let mut s = text.trim_start();
         if center {
-            if let Some((n, tail)) = command(s).and_then(|(c, t)| font(c).map(|n| (n, t))) {
-                size = n;
+            if let Some((name, tail)) = command(s).filter(|(c, _)| font(c).is_some()) {
+                size = if doc.slides {
+                    doc.slide_spacing.em_for(name).round() as u8
+                } else {
+                    font(name)?
+                };
                 s = tail.trim_start();
             }
             s = s.strip_prefix(r"\begin{tabular}")?;
+        } else if kind == "tabularx" {
+            let (width, rest) = group(s)?;
+            if !matches!(width.trim(), r"\linewidth" | r"\textwidth") {
+                return None;
+            }
+            s = rest;
         }
         let (cols, t) = group(skip_option(s))?;
-        let (body, t) = environments::parts(
-            t,
-            if kind == "longtable" {
-                "longtable"
-            } else {
-                "tabular"
-            },
-        )?;
+        let (body, t) = environments::parts(t, if center { "tabular" } else { kind })?;
         let Prepared {
             caption,
             text: body,
@@ -321,15 +423,15 @@ impl Table {
             t
         };
         if body.contains('│')
+            || (body.contains(r"\qrcode")
+                && (!doc.slides || doc.qr.count + body.matches(r"\qrcode").count() > 48))
+            || (!doc.slides && (body.contains(r"\multicolumn") || body.contains(r"\shortstack")))
             || [
-                r"\multicolumn",
                 r"\multirow",
                 r"\cline",
                 r"\cmidrule",
                 r"\begin",
-                r"\shortstack",
                 r"\includegraphics",
-                r"\qrcode",
                 r"\par ",
             ]
             .iter()
@@ -338,7 +440,14 @@ impl Table {
             return None;
         }
         let format = &doc.table;
-        let length = |s: &str| js.front_space(s, size).filter(|x| (0..=72000).contains(x));
+        let length = |s: &str| {
+            if let Some(js) = js {
+                js.front_space(s, size).filter(|x| (0..=72000).contains(x))
+            } else {
+                let v = layout::points(s)?;
+                (0.0..=72.).contains(&v).then(|| (v * 1000.).round() as i32)
+            }
+        };
         let pad = length(format.padding.as_deref().unwrap_or("6pt"))?;
         let stroke = length(format.rule.as_deref().unwrap_or("0.4pt"))?;
         let stretch = format.stretch.unwrap_or(1000);
@@ -350,6 +459,8 @@ impl Table {
             .strip_suffix("@{}")
             .map_or((pad, cols), |s| (0, s));
         let mut names = vec![];
+        let mut bold = 0u32;
+        let mut align = "";
         let mut bars = 0u32;
         let mut fixed = 0i64;
         while !cols.trim_start().is_empty() {
@@ -357,20 +468,52 @@ impl Table {
             cols = &cols.trim_start()[c.len_utf8()..];
             match c {
                 '>' | '<' => {
-                    let (_, t) = group(cols)?;
+                    let (style, t) = group(cols)?;
+                    if c == '>' && style.contains(r"\bfseries") {
+                        bold |= 1 << names.len();
+                    }
+                    if c == '>' && doc.slides {
+                        align = if style.contains(r"\raggedleft") {
+                            "r:"
+                        } else if style.contains(r"\centering") {
+                            "c:"
+                        } else if style.contains(r"\raggedright") {
+                            "l:"
+                        } else {
+                            align
+                        };
+                    }
                     cols = t;
                     continue;
                 }
                 '|' if bars & (1 << names.len()) == 0 => bars |= 1 << names.len(),
                 'l' | 'r' | 'c' if target.is_none() => names.push(c.to_string()),
+                'X' if kind == "tabularx" => names.push("X".into()),
                 'p' => {
                     let (arg, t) = group(cols)?;
-                    let width = js.column_width(arg)?;
-                    fixed += i64::from(width);
                     let width_arg = arg.trim();
                     let ratio = width_arg
                         .strip_suffix(r"\linewidth")
                         .or_else(|| width_arg.strip_suffix(r"\textwidth"));
+                    let width = if let Some(js) = js {
+                        js.column_width(arg)?
+                    } else {
+                        let w = if let Some(factor) = ratio {
+                            let scale = if factor.trim().is_empty() {
+                                1.
+                            } else {
+                                factor.trim().parse::<f64>().ok()?
+                            };
+                            measure * scale
+                        } else {
+                            layout::points(width_arg)?
+                        };
+                        if !(1.0..=measure).contains(&w) {
+                            return None;
+                        }
+                        (1000. * w).round() as i32
+                    };
+                    fixed += i64::from(width);
                     let column = if let Some(factor) = ratio {
                         let frac = if factor.trim().is_empty() {
                             1.
@@ -378,20 +521,28 @@ impl Table {
                             factor.trim().parse::<f64>().ok()?
                         };
                         format!("{}%", jsclasses::decimal(100. * frac))
+                    } else if doc.slides && width_arg.ends_with("cm") {
+                        format!(
+                            "{}mm",
+                            jsclasses::decimal(
+                                width_arg.strip_suffix("cm")?.trim().parse::<f64>().ok()? * 10.
+                            )
+                        )
                     } else if let Some(mm) = width_arg
                         .strip_suffix("mm")
                         .and_then(|s| s.trim().parse::<f64>().ok())
-                        .filter(|n| n.is_finite() && js.mag() == 1.)
+                        .filter(|n| n.is_finite() && mag == 1.)
                     {
                         format!("{}mm", jsclasses::decimal(mm))
                     } else {
                         format!("{}bp", jsclasses::decimal(width as f64 / 1000.))
                     };
-                    names.push(column);
+                    names.push(format!("{align}{column}"));
                     cols = t;
                 }
                 _ => return None,
             }
+            align = "";
             if names.len() > 24 {
                 return None;
             }
@@ -414,19 +565,30 @@ impl Table {
             }
             (factor * 1_000_000.).round() as u32
         } else {
-            if width as f64 > js.measure * 1000. + 1. {
+            // A fixed Beamer tabular is an unbreakable box. It can run
+            // into the right margin while still fitting on the sheet.
+            let available = if doc.slides && !center && !format.centered && kind == "tabular" {
+                doc.layout.screen.width - doc.layout.screen.precise_margins().0
+            } else {
+                measure
+            };
+            if width as f64 > available * 1000. + 1. {
                 return None;
             }
             1_000_000
         };
         let mut options = vec![];
-        if size != 10 {
+        if size != if doc.slides { ambient } else { 10 } {
             options.push(format!("size={size}"));
         }
-        if !(center || format.centered) {
+        if center || format.centered {
+            if doc.slides && !center {
+                options.push("centered=true".to_string());
+            }
+        } else if !doc.slides {
             options.push("centered=false".to_string());
         }
-        let length_arg = |n: i32| jsclasses::decimal(n as f64 / (js.mag() * 1000. * 72. / 72.27));
+        let length_arg = |n: i32| jsclasses::decimal(n as f64 / (mag * 1000. * 72. / 72.27));
         if pad != length("6pt")? {
             options.push(format!("padding={}", length_arg(pad)));
         }
@@ -474,8 +636,26 @@ impl Table {
             options.push(format!(r#"long="{align}""#));
         }
         let mut rows: Vec<Line> = vec![];
-        for raw in table_rows(&body) {
-            let (mut before, s) = rule(&raw);
+        for (raw, gap) in table_entries(&body) {
+            let mut s = raw.trim_start();
+            if let Some(("addlinespace", t)) = command(s).filter(|_| doc.slides) {
+                let (val, tail) = option(t).unwrap_or(("0.5em", t));
+                let em = if size == 11 { 10.95 } else { f64::from(size) };
+                let bp = if let Some(n) = val.trim().strip_suffix("ex") {
+                    n.parse::<f64>().ok()? * em * (4. / 9.) * 72. / 72.27
+                } else if let Some(n) = val.trim().strip_suffix("em") {
+                    n.parse::<f64>().ok()? * em * 72. / 72.27
+                } else {
+                    layout::points(val)?
+                };
+                let prev = rows.last_mut()?;
+                if prev.gap.is_some() || !(0. ..=144.).contains(&bp) {
+                    return None;
+                }
+                prev.gap = Some(jsclasses::decimal(bp * 25.4 / 72.));
+                s = tail;
+            }
+            let (mut before, s) = rule(s);
             if kind == "longtable" && head == Some((rows.len(), before)) && before != "none" {
                 rows.last_mut()?.after = before;
                 before = "none";
@@ -486,12 +666,33 @@ impl Table {
                 }
                 continue;
             }
-            let cells: Vec<_> = s.split("　│　").map(|v| v.trim().to_owned()).collect();
-            if cells.len() != count || cells.iter().any(|c| c.is_empty() || c.contains("\n\n")) {
+            let mut cells = Vec::new();
+            let mut column = 0usize;
+            for raw in s.split("　│　") {
+                let raw = raw.trim();
+                if column >= count || raw.is_empty() || raw.contains("\n\n") {
+                    return None;
+                }
+                let (span, cell) = TableCell::parse(doc, raw, bold & (1 << column) != 0)?;
+                cells.push(cell);
+                column += span;
+            }
+            if column != count {
                 return None;
             }
+            let gap = gap.and_then(|text| {
+                let bp = if let Some(js) = js {
+                    js.front_length(text, size)?
+                } else if let Some(factor) = text.trim().strip_suffix("em") {
+                    factor.trim().parse::<f64>().ok()? * f64::from(size) * 72. / 72.27
+                } else {
+                    layout::points(text)?
+                };
+                (bp.abs() <= 144.).then(|| jsclasses::decimal(bp * 25.4 / 72.))
+            });
             rows.push(Line {
                 before,
+                gap,
                 after: "none",
                 cells,
             });
@@ -512,6 +713,7 @@ impl Table {
                 rows,
                 spec,
                 caption,
+                in_center: doc.slides && center,
             },
             tail,
         ))
@@ -522,6 +724,10 @@ impl Table {
         }
         doc.paragraph();
         let prior = doc.body_face;
+        if self.in_center {
+            doc.emit(r"\centered()");
+            doc.paragraph();
+        }
         doc.emit(format!("\\table{}{{", self.spec));
         for line in self.rows {
             doc.paragraph();
@@ -532,18 +738,15 @@ impl Table {
             if line.after != "none" {
                 options.push(format!(r#"below="{}""#, line.after));
             }
+            if let Some(gap) = line.gap {
+                options.push(format!("gap={gap}"));
+            }
             let args = if options.is_empty() {
                 String::new()
             } else {
                 format!("({})", options.join(", "))
             };
-            let multiline = line.cells.iter().any(|s| {
-                s.contains(r"\newline")
-                    || s.contains(r"\linebreak")
-                    || s.contains(r"\par")
-                    || s.contains(r"\&")
-                    || s.contains('\n')
-            });
+            let multiline = line.cells.iter().any(TableCell::explicit);
             doc.emit(if multiline {
                 format!("\\cells{args}{{")
             } else {
@@ -552,22 +755,35 @@ impl Table {
             for (n, cell) in line.cells.into_iter().enumerate() {
                 if multiline {
                     doc.paragraph();
-                    doc.emit(r"\cell()");
+                    doc.emit(cell.marker.as_deref().unwrap_or(r"\cell()"));
                     doc.paragraph();
                 } else if n != 0 {
                     doc.emit(" & ");
                 }
+                if let Some(code) = cell.qr {
+                    doc.qr.count += 1;
+                    doc.emit(code);
+                    continue;
+                }
+                if let Some(n) = cell.size {
+                    doc.emit(format!("\\fit({n}){{\n\n"));
+                }
+                let body = &cell.text;
                 // A whole paragraph is a display even when its source was
                 // inline. The short row already supplies inline context.
                 let inline = multiline
-                    && math(&cell)
+                    && math(body)
                         .is_some_and(|(open, _, _, t)| matches!(open, "$" | r"\(") && t.is_empty());
                 if inline {
                     doc.emit(r"\in_text[");
                 }
-                doc.render(&cell, depth + 1)?;
+                doc.render(body, depth + 1)?;
                 if inline {
                     doc.emit("]");
+                }
+                if cell.size.is_some() {
+                    doc.paragraph();
+                    close(doc);
                 }
                 if doc.body_face != prior {
                     doc.set_body_face(prior);
@@ -575,14 +791,27 @@ impl Table {
             }
             if multiline {
                 doc.paragraph();
-                doc.emit("}");
+                close(doc);
             } else {
                 doc.emit("]");
             }
         }
         doc.paragraph();
-        doc.emit("}");
+        close(doc);
         doc.paragraph();
+        if self.in_center {
+            doc.emit(r"\flush_left()");
+            doc.paragraph();
+        }
         Ok(())
     }
+}
+
+// A table closing brace is part of the table's font scope. Treating it
+// as a list boundary would end the surrounding size before the next row.
+fn close(doc: &mut Document) {
+    if doc.slides {
+        doc.table_ends.insert(doc.markers.len());
+    }
+    doc.emit("}");
 }

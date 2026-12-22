@@ -17,8 +17,8 @@ SLIDES = r"""\documentclass[aspectratio=169]{beamer}
 \end{frame}
 \begin{frame}{Two links}
 \begin{tabular}{cc}
-\colorbox{white}{\qrcode[height=1.7cm]{https://example.org/a}}&
-\qrcode[height=1.7cm]{https://example.org/b}\\
+{\setlength{\fboxsep}{14pt}\colorbox{white}{\qrcode[height=2.2cm,nolink]{https://example.org/a}}}&
+\qrcode[height=1.7cm]{https://example.org/b}\\[2pt]
 Article&Slides
 \end{tabular}
 \end{frame}
@@ -46,6 +46,10 @@ def main():
         tex.write_text(SLIDES, encoding="utf-8")
         subprocess.run([args.converter.resolve(), tex, "--out", work / "out", "--pdf"],
                        check=True, timeout=90)
+        draft = (work / "out/main.yu").read_text(encoding="utf-8")
+        for value in (r"\table[c,c]", r"\qrcode(mm=22, padding=14,", r"\row[Article & Slides]"):
+            if value not in draft:
+                raise ValueError(f"Lost QR table structure: {value}")
         for page, expected in enumerate(EXPECTED, 1):
             actual = decode(work / "out/main.pdf", page, work)
             if Counter(actual) != Counter(expected):

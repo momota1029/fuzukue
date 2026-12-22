@@ -3,15 +3,19 @@
 use super::{command, group, layout::points, option, paper::Screen, Document, Result};
 
 struct Column<'a> {
-    x: f64,
+    ratio: Option<f64>,
     width: f64,
     body: &'a str,
 }
 
-fn read(screen: Screen, raw: &str) -> Option<(char, Vec<Column<'_>>)> {
+fn read(screen: Screen, raw: &str) -> Option<(char, bool, Vec<Column<'_>>)> {
     let (opts, mut rest) = option(raw).unwrap_or(("", raw));
     let mut only = screen.text_only;
-    let mut align = 'c';
+    let mut align = if screen.classic && screen.align == 't' {
+        't'
+    } else {
+        'c'
+    };
     for opt in opts.split(',').map(str::trim) {
         match opt {
             "onlytextwidth" | "onlytextwidth=true" => only = true,
@@ -37,14 +41,14 @@ fn read(screen: Screen, raw: &str) -> Option<(char, Vec<Column<'_>>)> {
         };
         let (dim, after) = group(args)?;
         let dim = dim.trim();
-        let width = if let Some(s) = dim
+        let (width, ratio) = if let Some(s) = dim
             .strip_suffix(r"\textwidth")
             .or_else(|| dim.strip_suffix(r"\linewidth"))
         {
             let ratio = s.trim().parse::<f64>().ok()?;
-            (ratio * 65536.).round() / 65536. * measure
+            ((ratio * 65536.).round() / 65536. * measure, Some(ratio))
         } else {
-            points(dim)?
+            (points(dim)?, None)
         };
         if !(24.0..=screen.width).contains(&width) || cols.len() == 16 {
             return None;
@@ -64,7 +68,6 @@ fn read(screen: Screen, raw: &str) -> Option<(char, Vec<Column<'_>>)> {
                 r"\begin{columns}",
                 r"\begin{tikzpicture}",
                 r"\includegraphics",
-                r"\begin{tabular",
                 r"\begin{beamercolorbox}",
                 r"\begin{frame}",
                 r"\end{frame}",
@@ -76,7 +79,7 @@ fn read(screen: Screen, raw: &str) -> Option<(char, Vec<Column<'_>>)> {
             return None;
         }
         cols.push(Column {
-            x: 0.,
+            ratio,
             width,
             body: body.trim(),
         });
@@ -90,13 +93,7 @@ fn read(screen: Screen, raw: &str) -> Option<(char, Vec<Column<'_>>)> {
     if free < -0.02 {
         return None;
     }
-    let gap = free.max(0.) / if only { cols.len() - 1 } else { cols.len() + 1 } as f64;
-    let mut x = if only { left } else { gap };
-    for col in &mut cols {
-        col.x = x;
-        x += col.width + gap;
-    }
-    Some((align, cols))
+    Some((align, only, cols))
 }
 
 impl Document {
@@ -108,10 +105,9 @@ impl Document {
         let Some((raw, after)) = tail.split_once(r"\end{columns}") else {
             return Ok(None);
         };
-        let Some((align, cols)) = read(self.layout.screen, raw) else {
+        let Some((align, only, cols)) = read(self.layout.screen, raw) else {
             return Ok(None);
         };
-        let id = self.markers.len() + 1;
         // A size declaration inside a minipage is local to that minipage.
         let prefix = self.text.rsplit_once(r"\begin{frame}").map_or("", |p| p.1);
         let size = prefix
@@ -130,19 +126,39 @@ impl Document {
             "normalsize" => normal,
             _ => super::font(&size).unwrap_or(normal as u8) as usize,
         };
+        let mut options = Vec::new();
+        if align != 'c' {
+            options.push(format!("align = \"{align}\""));
+        }
+        if em != normal {
+            options.push(format!("size = {em}"));
+        }
+        if only {
+            options.push("text_only = true".to_owned());
+        }
+        self.paragraph();
+        if options.is_empty() {
+            self.emit(r"\columns{");
+        } else {
+            self.emit(format!(r"\columns({}){{", options.join(", ")));
+        }
+        self.paragraph();
         for col in cols {
-            self.paragraph();
+            let (key, value) = col
+                .ratio
+                .map_or(("fixed_column", col.width), |v| ("column", v));
             self.emit(format!(
-                r#"\tex_column(" {id} {align} {em} {} {}")"#,
-                (col.x * 1000.).round() as u32,
-                (col.width * 1000.).round() as u32
+                r"\{key}({}){{",
+                super::theme::native::number(value)
             ));
             self.paragraph();
             self.text.push_str(&format!("\\{size} "));
             self.render(col.body, depth + 1)?;
+            self.paragraph();
+            self.emit("}");
+            self.paragraph();
         }
-        self.paragraph();
-        self.emit(r#"\tex_column("")"#);
+        self.emit("}");
         self.paragraph();
         self.text.push_str(&format!("\\{size} "));
         Ok(Some(after))

@@ -16,6 +16,22 @@ const MAX_LINE: u64 = 32 * 1024 * 1024;
 /// Virtual canvas input. Never create a sibling file with this name.
 pub const REFERENCE_INPUT: &str = ".yumark-reference";
 
+/// Keep new slides in the same composition pass as their neighbours so
+/// section labels, progress bars, and frame numbers follow edits. The
+/// compositor separately supplies the only valid insertion offsets.
+pub fn uses_frames(source: &str) -> bool {
+    let mut preamble = true;
+    source.trim_start_matches('\u{feff}').lines().any(|line| {
+        let line = line.trim();
+        if line == "..." {
+            preamble = false;
+        }
+        (preamble && (line.starts_with("beamer(") || line.starts_with("talk(")))
+            || line.starts_with(r"\frame[")
+            || line.starts_with(r"\frame(")
+    })
+}
+
 pub fn valid_reference(value: &str) -> bool {
     value.len() <= 768 * 1024
         && value

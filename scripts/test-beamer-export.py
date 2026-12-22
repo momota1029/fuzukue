@@ -71,7 +71,25 @@ MATH_FACES = r"""\begin{frame}{記号}
 """
 
 
+QR_TABLE = r"""\documentclass[aspectratio=169]{beamer}
+\usepackage{qrcode}
+\begin{document}
+\begin{frame}{Choose a link}
+\begin{center}
+\begin{tabular}{cc}
+{\setlength{\fboxsep}{14pt}\colorbox{white}{\color{black}\qrcode[height=2.2cm,nolink]{https://example.org/a}}} &
+{\setlength{\fboxsep}{14pt}\colorbox{white}{\color{black}\qrcode[height=2.2cm,nolink]{https://example.org/b}}}\\[2pt]
+Article & Slides
+\end{tabular}
+\end{center}
+\end{frame}
+\end{document}
+"""
+
+
 def fixtures():
+    yield "codes", QR_TABLE, "Slides", "Talk", "pdflatex"
+    yield "tables", stock["TABLES"], "Cloud", "Cloudy", "pdflatex"
     for case in stock["cases"]():
         if case.name in {"default", "size-8", "size-12", "bottom-columns", "overlay"}:
             yield case.name, stock["source"](case), "First line", "Fresh line", "pdflatex"
@@ -89,6 +107,26 @@ def fixtures():
             ("professional", r"\usefonttheme{professionalfonts}")]:
         header = themes["LIGHT"].replace(r"\begin{document}", setup + "\n" + r"\begin{document}")
         yield name, header + MATH_FACES, "確率変数", "確率過程", "xelatex"
+
+
+def compare_codes(original, output):
+    def boxes(pdf):
+        with pymupdf.open(pdf) as doc:
+            if len(doc) != 1 or doc[0].get_links():
+                raise ValueError("expected one frame with unlinked codes")
+            paths = [p for p in doc[0].get_drawings() if len(p["items"]) > 30]
+            if len(paths) != 2:
+                raise ValueError("expected two vector QR codes")
+            labels = [doc[0].search_for(label)[0] for label in ("Article", "Talk")]
+            for path, label in zip(paths, labels, strict=True):
+                rect = path["rect"]
+                if (abs(rect.width - 22 * 72 / 25.4) > .03 or
+                        abs(rect.x0 + rect.x1 - label.x0 - label.x1) > 1 or rect.y1 >= label.y0):
+                    raise ValueError(f"code and caption disagree: {rect}, {label}")
+            return [(p["rect"], len(p["items"])) for p in paths]
+    for (a, n), (b, m) in zip(boxes(original), boxes(output), strict=True):
+        if n != m or max(abs(x-y) for x, y in zip(a, b)) > .025:
+            raise ValueError(f"vector QR cell changed: {a} → {b}")
 
 
 def bands(page):
@@ -190,7 +228,11 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
     if original.read_text(encoding="utf-8") != source:
         raise ValueError(f"{name}: changed input")
     if engine == "pdflatex":
-        result = stock["compare"](native, dest / "main.pdf")
+        if name == "tables":
+            stock["check_tables"](native, dest / "main.pdf")
+        if name == "codes":
+            compare_codes(native, dest / "main.pdf")
+        result = stock["compare"](native, dest / "main.pdf", min_pages=1 if name == "codes" else 3)
         print(f"{name}: {result['glyphs']} glyphs, max horizontal change {result['dx']:.3f}pt")
     else:
         compare(name, native, dest / "main.pdf")

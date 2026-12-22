@@ -184,9 +184,21 @@ mod tests {
 
     #[test]
     fn input_aliases_keep_their_source_positions() {
-        let source = "\u{feff}前\r\n$cal(F) * alpha$\r\n次";
-        let rendered = "前\n$ℱ ∗ α$\n次";
-        for (key, mark) in [("cal(F)", "ℱ"), ("*", "∗"), ("alpha", "α"), ("次", "次")] {
+        // cal is a native math call. Its TeX spelling is shortened while
+        // its argument remains addressable, even next to symbol aliases.
+        let source = "\u{feff}前\r\n$mathcal(F) * alpha$\r\n次";
+        let rendered = "前\n$cal(F) ∗ α$\n次";
+        assert_eq!(
+            fuzukue_v3::math::lower(&fuzukue_v3::layout::normalize(source)).text,
+            rendered
+        );
+        for (key, mark) in [
+            ("mathcal", "cal"),
+            ("F", "F"),
+            ("*", "∗"),
+            ("alpha", "α"),
+            ("次", "次"),
+        ] {
             let i = source.find(key).unwrap();
             let j = rendered.find(mark).unwrap();
             assert_eq!(

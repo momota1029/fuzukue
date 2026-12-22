@@ -294,7 +294,7 @@ impl Layout {
         }
         let w = (pt.min(measure) * 100.).round() as usize;
         let h = (thickness * 100.).round() as usize;
-        Some(format!("\\tex_pic{{\n\n\\drawing({w},{h},{{fill(ink({r},{g},{b}),rect(pt(0,0),pt({w},{h})))}})\n\n}}"))
+        Some(format!("\\fit(10){{\n\n\\drawing({w},{h},{{fill(ink({r},{g},{b}),rect(pt(0,0),pt({w},{h})))}})\n\n}}"))
     }
 
     pub fn parse(preamble: &str, body: &str, slides: bool) -> Self {
@@ -418,6 +418,97 @@ impl Layout {
     pub fn space(&mut self, s: &str) {
         self.slide_gap = points(s).map(|n| n.round().clamp(0., 32.) as u8);
     }
+    // Declare the author-facing names once. Measurements are shared and
+    // stay out of the individual section, heading and reference commands.
+    fn lecture(&self, markers: &[String], changes: &mut Vec<Change>, helper: &mut String) {
+        use super::theme::native::{ink, number};
+        let used = |key: &str| markers.iter().any(|m| m.starts_with(key));
+        let names = [
+            (r"\parthead{", "parthead", "lesson"),
+            (r"\subheading{", "subheading", "topic"),
+            (r"\headline:", "headline", "lecture_title"),
+            (r"\ref_text[", "ref_text", "lecture_link"),
+            (r"\breakline()", "breakline()", "section_rule"),
+        ];
+        let active: Vec<_> = names.into_iter().filter(|(cmd, _, _)| used(cmd)).collect();
+        if active.is_empty() && !used(r"\box_label[") {
+            return;
+        }
+        changes.push(Change {
+            start: 0,
+            end: 0,
+            insert: "use std::mark::lecture::*\n".into(),
+        });
+        if active.is_empty() {
+            return;
+        }
+        let mut args = Vec::new();
+        if let Some(c) = self.ink.filter(|&c| c != [22, 54, 82]) {
+            args.push(format!("heading = {}", ink(c)));
+        }
+        if let Some(c) = self
+            .js
+            .as_ref()
+            .map(|s| s.link)
+            .filter(|&c| c != [34, 92, 143])
+        {
+            args.push(format!("link = {}", ink(c)));
+        }
+        let size = if self.custom_head {
+            self.js
+                .as_ref()
+                .map_or(if self.note_size == Some(10) { 17 } else { 16 }, |js| {
+                    js.title.round() as usize
+                })
+        } else {
+            0
+        };
+        if size != 16 {
+            args.push(format!("size = {size}"));
+        }
+        if self.js.is_none() {
+            args.push("js = false".into());
+        }
+        if !self.number_head && self.custom_head {
+            args.push("numbered = false".into());
+        }
+        if self.note_size == Some(10) {
+            args.push("compact = true".into());
+        }
+        if let (Some((c, height)), Some(grid)) = (self.rule, self.grid) {
+            let length = (grid.width_pt * 500.).floor() as usize;
+            let w = if self.js.is_some() {
+                length
+            } else {
+                grid.cols * 5000
+            };
+            let x = w.saturating_sub(length) / 2;
+            let points = |v: usize| number(v as f64 / 500.);
+            let pad = if x > 0 {
+                format!("pad = {}, ", points(x))
+            } else {
+                String::new()
+            };
+            args.push(format!(
+                "rule = separator({pad}color = {}, {}, {})",
+                ink(c),
+                points(w),
+                points(height.div_ceil(2))
+            ));
+        }
+        if args.is_empty() {
+            helper.push_str("my course = lecture_notes {}\n");
+        } else {
+            helper.push_str(&format!(
+                "my course = lecture_notes(\n    {}\n)\n",
+                args.join(",\n    ")
+            ));
+        }
+        for (_, name, command) in active {
+            helper.push_str(&format!("my {name} = {command} course\n"));
+        }
+    }
+
     pub fn style(
         &self,
         old: &str,
@@ -444,109 +535,7 @@ impl Layout {
             }
         }
         let [r, g, b] = self.ink.unwrap_or([22, 54, 82]);
-        let ink = format!("rgb {{red:{r},green:{g},blue:{b}}}");
-        // A normal heading sets its own paragraph style. Reapply the gap
-        // on its first rendered block, leaving the anchor and counters intact.
-        // The compositor drops the gap at the top of a new page.
-        let breaks = markers.iter().any(|s| s == r"\tex_break{");
-        if breaks || markers.iter().any(|m| m == r"\tex_line()") {
-            let line = if let (Some(([r, g, b], height)), Some(grid)) = (self.rule, self.grid) {
-                // Drawing units are 1/1000 em. Use a small local em so the
-                // drawing's paragraph adds very little vertical clearance.
-                let length = (grid.width_pt * 500.).floor() as usize;
-                let w = if self.js.is_some() {
-                    length
-                } else {
-                    grid.cols * 5000
-                };
-                let marked = if self.js.is_some() {
-                    "styled_block \"rule\": "
-                } else {
-                    ""
-                };
-                let x = w.saturating_sub(length) / 2;
-                let right = w - x;
-                let h = height.div_ceil(2);
-                helper.push_str(&format!(
-                    r#"my tex_line() =
-    my bar = drawing({w},{h},{{fill(ink({r},{g},{b}),rect(pt({x},0),pt({right},{h})))}})
-    {marked}with_size((paper {{site:"",}}).render_block bar,2)
-"#
-                ));
-                " + tex_line().items"
-            } else {
-                ""
-            };
-            helper.push_str(
-                r#"my tex_break(d: _ -> [typography] rows) = {
-    my body = fragment d
-    case body.items:
-        [p,..rest] ->
-            my font = change p.font {paragraph:para {align:"left",indent:0,before:842},}
-            my later = "#,
-            );
-            if self.custom_head {
-                let kind = if self.number_head {
-                    "h.kind"
-                } else {
-                    r#""section""#
-                };
-                let size = self
-                    .js
-                    .as_ref()
-                    .map_or(if self.note_size == Some(10) { 17 } else { 16 }, |js| {
-                        js.title.round() as usize
-                    });
-                helper.push_str(&format!(
-                    r#"rest.map: \h ->
-                if h.kind == "division":
-                    my face = change h.font {{size:{size},ink:{ink},}}
-                    span {{font:face,kind:{kind},content:h.content,target:h.target}}
-                else: h"#
-                ));
-            } else {
-                helper.push_str("rest");
-            }
-            helper.push_str(
-                "\n            rows {items:[span {font:font,kind:p.kind,content:p.content,target:",
-            );
-            helper.push_str(if self.js.is_some() && self.custom_head {
-                r#"cite "layout" "unit""#
-            } else {
-                "p.target"
-            });
-            helper.push_str("}] + later");
-            helper.push_str(line);
-            helper.push_str(
-                r#",}
-        _ -> body
-}
-"#,
-            );
-        }
-        if self.custom_head {
-            let head = if self.js.is_some() {
-                r#"styled_block "headline": "#
-            } else {
-                ""
-            };
-            let sub = if self.js.is_some() {
-                r#"styled_block "sub": "#
-            } else {
-                ""
-            };
-            helper.push_str(&format!("my tex_head(d: _ -> [typography] rows) = {head}color(with_body(with_size(fragment d, 17),1),{ink})\n"));
-            let [a, b, c] = self.js.as_ref().map_or([34, 92, 143], |j| j.link);
-            helper.push_str(r#"my tex_accent(d: _ -> [typography] phrase) = color(with_body(d(paper {site:"",}),1),rgb {red:0,green:97,blue:87})
-"#);
-            helper.push_str(&format!("my tex_link(d: _ -> [typography] phrase) = color(d(paper {{site:\"\",}}),rgb {{red:{a},green:{b},blue:{c}}})\n"));
-            let (size, gap) = if self.note_size == Some(10) {
-                (10, 5)
-            } else {
-                (11, 7)
-            };
-            helper.push_str(&format!("my tex_sub(d: _ -> [typography] rows) = {sub}paragraph(color(with_body(with_size(fragment d, {size}),1),{ink}),para {{align:\"left\",indent:0,before:{gap}}})\n"));
-        }
+        self.lecture(markers, changes, helper);
         if let Some(ArticleGrid {
             cols,
             leading,
@@ -590,59 +579,26 @@ impl Layout {
         if !old.contains(r"\slide[") {
             return;
         }
+        let deck = (self.screen.classic || self.theme.is_some())
+            && super::theme::native::writer(self.screen, self.theme.as_ref(), old, changes);
         let ruled = self.theme.as_ref().is_some_and(|t| t.rules.is_some());
-        if self.screen.classic {
-            helper.push_str(super::paper::HELPERS);
-        }
-        if !self.screen.standard() || self.screen.classic {
-            self.screen.writer(old, self.margins, changes);
-        } else if let Some((l, r)) = self.margins {
-            if let Some((prefix, args)) = old.split_once("write_configured ") {
-                let mut parts = args.split(' ');
-                if let (Some(size), Some(left), Some(right)) =
-                    (parts.next(), parts.next(), parts.next())
-                {
-                    if [size, left, right]
-                        .iter()
-                        .all(|s| s.parse::<usize>().is_ok())
-                    {
-                        let base = prefix.len() + "write_configured ".len();
-                        if ruled
-                            && size == "11"
-                            && !self.theme.as_ref().is_some_and(|t| t.precise())
-                        {
-                            changes.push(Change {
-                                start: base,
-                                end: base + 2,
-                                insert: "10".into(),
-                            });
-                        }
-                        let start = base + size.len() + 1;
-                        changes.push(Change {
-                            start,
-                            end: start + left.len() + right.len() + 1,
-                            insert: format!("{l} {r}"),
-                        });
-                    }
-                }
+        if !deck {
+            if !self.screen.standard() || self.margins.is_some() {
+                self.screen.writer(old, self.margins, changes);
             }
-        }
-        if self.cover {
-            helper.push_str("my tex_skip(n: int, d: _ -> [typography] rows) = paragraph(fragment d, para {align:\"left\",indent:0,before:n})\n");
-        }
-        if self.sans {
-            helper.push_str(&format!("my tex_deck(d: _ -> [typography] rows) = color(with_family(fragment d, faces(heavy=1,1)), {ink})\n"));
+            if self.cover || self.sans {
+                changes.push(Change {
+                    start: 0,
+                    end: 0,
+                    insert: "use std::mark::beamer::theme::*\n".into(),
+                });
+            }
         }
         let frames = map["items"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|i| i["kind"] == "frame");
-        let total = frames.clone().count();
-        if let Some(theme) = &self.theme {
-            theme.helpers(helper, total);
-        }
-        let mut trailers = Vec::new();
         for (index, frame) in frames.enumerate() {
             let (Some(i), Some(j)) = (frame["yu_start"].as_u64(), frame["yu_end"].as_u64()) else {
                 continue;
@@ -658,53 +614,45 @@ impl Layout {
             };
             let start = i as usize + head.len() + 3;
             let end = start + content.len();
-            if self.screen.classic {
-                let spec = self.frames.get(&(index + 1)).copied().unwrap_or_default();
-                let insert =
-                    self.screen
-                        .frame(&spec, frame["original"].as_str().unwrap_or(""), content);
-                changes.push(Change {
-                    start,
-                    end: start,
-                    insert,
-                });
-            }
             if !self.screen.standard() && !ruled {
                 self.screen
                     .columns(content, start, self.margins.unwrap_or((28, 28)), changes);
             }
-            if let Some(theme) = &self.theme {
-                let (l, r) = self.margins.unwrap_or((28, 28));
-                theme.frame(
-                    head,
-                    start,
-                    end,
-                    (index + 1, total),
-                    (l, r),
-                    changes,
-                    &mut trailers,
-                );
+            if deck && head.starts_with(r"\slide[") {
+                let align = self.frames.get(&(index + 1)).and_then(|spec| spec.align);
+                changes.push(Change {
+                    start: i as usize,
+                    end: i as usize + r"\slide".len(),
+                    insert: super::theme::native::frame_command(
+                        self.screen,
+                        self.theme.as_ref(),
+                        index + 1,
+                        align,
+                    ),
+                });
             }
-            let placed = content
+            let spans = content
                 .split('\u{e000}')
                 .skip(1)
                 .filter_map(|s| s.split_once('\u{e001}'))
-                .filter_map(|(id, _)| markers.get(id.parse::<usize>().ok()?))
-                .any(|m| {
-                    (m.starts_with(r"\place(") && !m.contains(r"\texqr"))
-                        || m.starts_with(r"\tex_panel(")
-                        || m.starts_with(r"\tex_stripe(")
-                });
-            let structured = content
-                .split('\u{e000}')
-                .skip(1)
-                .filter_map(|s| s.split_once('\u{e001}'))
-                .filter_map(|(id, _)| markers.get(id.parse::<usize>().ok()?))
-                .any(|s| {
-                    s.starts_with(r"\tex_pic{")
-                        || s.starts_with(r"\drawing(")
-                        || s.starts_with(r"\image(")
-                });
+                .filter_map(|(id, _)| markers.get(id.parse::<usize>().ok()?));
+            // A talkstyle region places its own contents. Wrapping the whole
+            // frame for a drawing inside one column would nest PDF panels.
+            if self.theme.as_ref().is_some_and(|t| t.talk)
+                && spans.clone().any(|m| m.starts_with(r"\illustration{"))
+            {
+                continue;
+            }
+            let placed = spans.clone().any(|m| {
+                m.starts_with(r"\place(") && !m.contains(r"\qrcode(") && !m.contains(r"\qr_row(")
+            });
+            let structured = spans.clone().any(|s| {
+                s.starts_with(r"\fit(10){")
+                    || s.starts_with(r"\qrcode(")
+                    || s.starts_with(r"\qr_row(")
+                    || s.starts_with(r"\drawing(")
+                    || s.starts_with(r"\image(")
+            });
             if !placed
                 && !structured
                 && !content.trim().is_empty()
@@ -712,26 +660,8 @@ impl Layout {
                 && !content.contains(r"\image(")
                 && !content.contains(r"\drawing(")
             {
-                if let Some(wrapper) = self.theme.as_ref().and_then(|t| {
-                    t.body(
-                        index + 1,
-                        !head.ends_with('['),
-                        self.frames
-                            .get(&(index + 1))
-                            .and_then(|frame| frame.align)
-                            .unwrap_or(self.screen.align),
-                    )
-                }) {
-                    changes.push(Change {
-                        start,
-                        end: start,
-                        insert: wrapper,
-                    });
-                    changes.push(Change {
-                        start: end,
-                        end,
-                        insert: "\n}\n".into(),
-                    });
+                if self.theme.as_ref().is_some_and(|t| t.precise() || t.talk) || self.screen.classic
+                {
                     continue;
                 }
             }
@@ -775,7 +705,7 @@ impl Layout {
                 .strip_prefix('\u{e000}')
                 .and_then(|s| s.split_once('\u{e001}'))
                 .and_then(|(id, _)| markers.get(id.parse::<usize>().ok()?));
-            if titled && first_marker.is_some_and(|m| m.starts_with(r"\tex_pic{")) && !placed {
+            if titled && first_marker.is_some_and(|m| m.starts_with(r"\fit(10){")) && !placed {
                 open.push_str("\n\\place(x=25,y=53,width=405,height=187,wrap=false){\n\n");
                 close.push_str("\n}\n");
             } else if titled {
@@ -784,15 +714,15 @@ impl Layout {
                 } else {
                     28
                 };
-                open.push_str(&format!("\n\\tex_push({gap}){{\n\n"));
+                open.push_str(&format!("\n\\below_title({gap}){{\n\n"));
                 close.push_str("\n}\n");
             }
             if self.theme.as_ref().is_some_and(|t| t.talk) && !head.ends_with('[') {
                 open.push_str("\n\\place(x=23,y=42,width=407,height=198,wrap=false){\n\n");
                 close.push_str("\n}\n");
             }
-            if self.sans && self.theme.is_none() {
-                open.push_str("\n\\tex_deck{\n\n");
+            if self.sans && !deck {
+                open.push_str(&format!("\n\\sans_body({r}, {g}, {b}){{\n\n"));
                 close.push_str("\n}\n");
             }
             let dense = titled
@@ -800,7 +730,7 @@ impl Layout {
                     || content.matches("\n\n").count() >= 13);
             if dense
                 || content.chars().count() > 340
-                    && !content.contains(r"\tex_skip(")
+                    && !content.contains(r"\title_gap(")
                     && (!content.contains(r"\fit(")
                         || content.chars().count() > 750
                         || content.matches('\n').count() > 23
@@ -841,9 +771,6 @@ impl Layout {
                 });
             }
         }
-        // Keep the footline after the body in PDF reading order. The
-        // importer's last paragraph can have its own enclosing font scope.
-        changes.extend(trailers);
     }
 }
 
@@ -875,7 +802,7 @@ fn place_picture(
         .ok()?;
     let pic = markers
         .get(id)?
-        .strip_prefix(r"\tex_pic{")?
+        .strip_prefix(r"\fit(10){")?
         .trim()
         .strip_prefix(r"\drawing(")?;
     let mut dimensions = pic.split(',');

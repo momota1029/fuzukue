@@ -35,16 +35,18 @@ fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, Strin
     };
     let mut start = at;
     let mut out = String::new();
+    let frames = fuzukue_v3::layout::uses_frames(source);
     let body = match item {
         Item::Slide => {
+            let command = if frames { "frame" } else { "slide" };
             return (
                 at,
                 format!(
-                    "{nl}{nl}\\slide[{}]{{{nl}{}{nl}}}{nl}",
+                    "{nl}{nl}\\{command}[{}]{{{nl}{}{nl}}}{nl}",
                     tr!("v3-slide-name"),
                     tr!("v3-slide-text")
                 ),
-            )
+            );
         }
         Item::Text => tr!("v3-text-box").into(),
         Item::Rect | Item::Circle | Item::Line => {
@@ -70,9 +72,10 @@ fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, Strin
         }
         _ => unreachable!(),
     };
-    let (x, y, width, height) = panel(sheet, source[..at].matches("\\place(").count());
+    let command = if frames { r"\overlay" } else { r"\place" };
+    let (x, y, width, height) = panel(sheet, source[..at].matches(command).count());
     out.push_str(&format!(
-        "{nl}{nl}\\place(x={x}, y={y}, width={width}, height={height}, wrap=false){{{body}}}{nl}{nl}"
+        "{nl}{nl}{command}(x={x}, y={y}, width={width}, height={height}, wrap=false){{{body}}}{nl}{nl}"
     ));
     (start, out)
 }
@@ -194,6 +197,17 @@ mod tests {
         }
         assert_eq!(panel(beamer, 0), (170, 94, 113, 66));
         assert_eq!(panel(beamer, 5), panel(beamer, 0));
+    }
+
+    #[test]
+    fn inserted_frame_and_floating_panel_keep_the_document_theme() {
+        let source = "...\r\n\\frame[題]{\r\n\\pause()\r\n}";
+        let at = source.find("\\pause").unwrap();
+        let sheet = (453.5433, 255.1181);
+        let (_, added) = code(Item::Text, source, at, sheet);
+        assert!(added.starts_with("\r\n\r\n\\overlay(x=170, y=94,"));
+        let (_, slide) = code(Item::Slide, source, source.len(), sheet);
+        assert!(slide.starts_with("\r\n\r\n\\frame["));
     }
 
     #[test]

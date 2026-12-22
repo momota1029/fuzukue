@@ -184,7 +184,11 @@ pub(super) fn branch<'a>(
 }
 
 /// Split top-level rows without cutting shortstack, braced labels or inline math.
-pub(super) fn table_rows(mut s: &str) -> Vec<String> {
+pub(super) fn table_rows(s: &str) -> Vec<String> {
+    table_entries(s).into_iter().map(|(text, _)| text).collect()
+}
+
+pub(super) fn table_entries(mut s: &str) -> Vec<(String, Option<&str>)> {
     let mut rows = Vec::new();
     let mut row = String::new();
     while !s.is_empty() {
@@ -196,8 +200,9 @@ pub(super) fn table_rows(mut s: &str) -> Vec<String> {
             s = tail;
         } else if let Some((name, t)) = command(s) {
             if name == "\\" {
-                rows.push(std::mem::take(&mut row));
-                s = option(t).map_or(t, |p| p.1);
+                let gap = option(t);
+                rows.push((std::mem::take(&mut row), gap.map(|p| p.0)));
+                s = gap.map_or(t, |p| p.1);
             } else {
                 row.push_str(&s[..s.len() - t.len()]);
                 s = t;
@@ -212,6 +217,6 @@ pub(super) fn table_rows(mut s: &str) -> Vec<String> {
             s = &s[c.len_utf8()..];
         }
     }
-    rows.push(row);
+    rows.push((row, None));
     rows
 }

@@ -161,83 +161,26 @@ impl<'a> Frame<'a> {
     }
 }
 
-// TeX points are used for the face and pitch. Origins and widths are
-// physical PDF points so a non-default stock never scales the type.
-const PT: f64 = 72. / 72.27;
-const MARGIN: f64 = 9. * 72. / 25.4;
-const MEASURE: f64 = 158. * 72. / 25.4;
-const PAD: f64 = 5. * PT + 72. / 25.4;
-
 impl Document {
-    fn talk_field(&mut self, zone: &str, x: f64, w: f64, top: f64, (em, leading): (u32, u32)) {
-        let dx = (1000. * x.fract()).round() as i32;
-        let align = if zone == "source" { "right" } else { "left" };
-        let tag = format!(
-            "heros {em} {leading} {dx} {} {align} {zone}",
-            (top * 1000.).round() as u32
-        );
-        self.paragraph();
-        if zone == "closing" || zone == "fill-closing" {
-            self.emit(format!("\\tex_stripe(\"{tag}\"){{"));
-        } else if matches!(zone, "panel" | "left" | "right") {
-            self.emit(format!(
-                "\\tex_panel({},{},\"{tag}\"){{",
-                x as usize,
-                w.round() as usize
-            ));
-        } else {
-            self.emit(format!(
-                "\\place(x={},y=0,width={},height=279,wrap=false){{\n\n\\tex_face(\"{tag}\"){{",
-                x as usize,
-                w.round() as usize
-            ));
-        }
-        self.paragraph();
-    }
-    fn end_talk(&mut self, one: bool) {
-        self.paragraph();
-        self.emit(if one { "}" } else { "}\n\n}" });
-        self.paragraph();
-    }
-    fn panel_stack(
-        &mut self,
-        panels: &[Panel<'_>],
-        zone: &str,
-        x: f64,
-        w: f64,
-        top: f64,
-        depth: usize,
-    ) -> Result<()> {
+    fn panel_stack(&mut self, panels: &[Panel<'_>], depth: usize) -> Result<()> {
         for p in panels {
-            self.talk_field(
-                zone,
-                x + PAD,
-                w - 2. * PAD,
-                top,
-                if p.small {
-                    (10000, 12000)
-                } else {
-                    (10950, 13600)
-                },
-            );
-            self.emit(r"\tex_panel_title[");
+            self.paragraph();
+            self.emit(if p.small {
+                r"\tbox(small = true)["
+            } else {
+                r"\tbox["
+            });
             self.render_title(p.heading, depth + 1)?;
-            self.emit("]");
+            self.emit("]{");
             self.paragraph();
             self.render(p.body, depth + 1)?;
-            self.end_talk(true);
+            self.paragraph();
+            self.emit("}");
+            self.paragraph();
         }
         Ok(())
     }
-    fn talk_prose(
-        &mut self,
-        text: &str,
-        zone: &str,
-        x: f64,
-        w: f64,
-        top: f64,
-        depth: usize,
-    ) -> Result<()> {
+    fn talk_prose(&mut self, text: &str, zone: &str, depth: usize) -> Result<()> {
         if text.is_empty() {
             return Ok(());
         }
@@ -271,51 +214,38 @@ impl Document {
             Some(("small", s)) => ((10000, 12000), s),
             _ => ((10950, 13600), text),
         };
-        self.talk_field(zone, x, w, top, size);
+        use theme::native::number;
+        let args = if size == (10950, 13600) {
+            String::new()
+        } else {
+            format!(
+                "(size = {}, lead = {})",
+                number(f64::from(size.0) / 1000.),
+                number(f64::from(size.1) / 1000.)
+            )
+        };
+        self.paragraph();
+        self.emit(format!(r"\{zone}{args}{{"));
+        self.paragraph();
         self.render(tail, depth + 1)?;
-        self.end_talk(false);
+        self.paragraph();
+        self.emit("}");
+        self.paragraph();
         Ok(())
     }
     pub(super) fn talk_panels(&mut self, text: &str, depth: usize) -> Result<bool> {
+        use theme::native::number;
         let text = strip_comments(text);
         let Some(f) = Frame::parse(&text) else {
             return Ok(false);
         };
-        let appendix = self
-            .layout
-            .theme
-            .as_ref()
-            .is_some_and(|t| t.appendix.is_some());
-        let shift = if appendix { 1.5 * PT } else { 0. };
-        let descender = f
-            .subtitle
-            .contains(['（', '）', '(', ')', 'g', 'j', 'q', 'p', 'y']);
-        let top = if f.subtitle.is_empty() {
-            62.348
-        } else if descender {
-            75.638
-        } else {
-            74.667
-        } - shift;
-        let (w, r, x, other) = if let Some((a, b)) = f.widths {
-            let left = a * MEASURE;
-            let right = b * MEASURE;
-            let gap = (MEASURE + 2. * MARGIN - left - right) / 3.;
-            (left, right, gap, left + 2. * gap)
-        } else {
-            (MEASURE, 0., MARGIN, 0.)
-        };
-        let column = top + 13.548;
-        let picture = if let Some(pic) = f.picture {
+        let picture = if let (Some(pic), Some((_, right))) = (f.picture, f.widths) {
             let source = &self.text[..self.preamble_end];
             let Some(drawing) = scene::drawing(
                 pic,
                 source,
                 self.layout.theme.as_ref().unwrap().fg,
-                &format!(
-                    r"\begin{{frame}}\begin{{columns}}\column{{{:.4}\textwidth}}",
-                    r / MEASURE
-                ),
+                &format!(r"\begin{{frame}}\begin{{columns}}\column{{{right:.4}\textwidth}}"),
                 true,
                 Some(13500.),
             ) else {
@@ -325,65 +255,65 @@ impl Document {
         } else {
             None
         };
+        self.paragraph();
         if !f.subtitle.is_empty() {
-            let baseline = ((57.207 - shift) * 1000.).round() as i32;
-            self.paragraph();
-            self.emit(format!("\\place(x=25,y=45,width=448,height=29,wrap=false){{\n\n\\tex_face(\"heros 9500 12000 512 {baseline}\"){{\n\n\\textcolor(154,168,182)["));
+            self.emit(r"\framesubtitle[");
             self.render_title(f.subtitle, depth + 1)?;
             self.emit("]");
-            self.end_talk(false);
+            self.paragraph();
         }
         if !f.recall.is_empty() {
-            let y = if f.subtitle.is_empty() { 60.90 } else { 72.92 } - shift;
-            self.talk_field("recall", MARGIN + PAD, MEASURE - 2. * PAD, y, (8500, 11000));
-            self.emit(r"\textcolor(154,168,182)[");
             self.emit(if self.text[..self.preamble_end].contains("[en]") {
-                r"\strong[Recall]\glue(1000) "
+                r#"\recall(label = "Recall")["#
             } else {
-                r"\strong[思い出す]\glue(1000) "
+                r"\recall["
             });
             self.render_title(f.recall, depth + 1)?;
             self.emit("]");
-            self.end_talk(false);
+            self.paragraph();
         }
-        if f.widths.is_some() {
-            self.panel_stack(&f.panels, "left", x, w, column, depth)?;
-            self.panel_stack(&f.right, "right", other, r, column, depth)?;
-            self.talk_prose(f.aside, "aside", other, r, column - 10., depth)?;
+        if let Some((a, b)) = f.widths {
+            self.emit(format!(r"\split_columns({}, {}){{", number(a), number(b)));
+            self.paragraph();
+            self.panel_stack(&f.panels, depth)?;
+            self.emit("}{");
+            self.paragraph();
+            self.panel_stack(&f.right, depth)?;
+            self.talk_prose(f.aside, "aside", depth)?;
+            if let Some(pic) = picture {
+                self.emit(r"\illustration{");
+                self.paragraph();
+                self.emit(pic);
+                self.paragraph();
+                self.emit("}");
+                self.paragraph();
+            }
+            self.emit("}");
+            self.paragraph();
         } else {
-            self.panel_stack(&f.panels, "panel", x, w, top, depth)?;
+            self.panel_stack(&f.panels, depth)?;
         }
-        if let Some(pic) = picture {
-            self.paragraph();
-            self.emit(format!(
-                "\\place(x={},y={},width={},height=153,wrap=false){{",
-                other as usize,
-                (column - 2.) as usize,
-                r.ceil() as usize
-            ));
-            self.paragraph();
-            self.emit(pic);
-            self.end_talk(true);
-        }
-        self.talk_prose(f.tail, "body", MARGIN, MEASURE, top + 3., depth)?;
-        self.panel_stack(&f.after, "panel", MARGIN, MEASURE, top, depth)?;
+        self.talk_prose(f.tail, "prose", depth)?;
+        self.panel_stack(&f.after, depth)?;
         if !f.source.is_empty() {
-            self.talk_field("source", MARGIN - 0.126, 448., top, (7000, 8500));
-            self.emit(r"\textcolor(154,168,182)[");
+            self.emit(r"\srctag{");
+            self.paragraph();
             self.render(f.source, depth + 1)?;
-            self.emit("]");
-            self.end_talk(false);
+            self.paragraph();
+            self.emit("}");
+            self.paragraph();
         }
         if !f.closing.is_empty() {
-            self.talk_field(
-                if f.fill { "fill-closing" } else { "closing" },
-                MARGIN + 6. * PT + 72. / 25.4,
-                425.,
-                top,
-                (10000, 13000),
-            );
+            self.emit(if f.fill {
+                r"\closing(fill = true){"
+            } else {
+                r"\closing{"
+            });
+            self.paragraph();
             self.render(f.closing, depth + 1)?;
-            self.end_talk(true);
+            self.paragraph();
+            self.emit("}");
+            self.paragraph();
         }
         Ok(true)
     }

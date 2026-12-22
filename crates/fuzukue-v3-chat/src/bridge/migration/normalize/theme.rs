@@ -2,8 +2,9 @@
 //! the title so that the compositor paints the title above the rectangle.
 mod bars;
 pub(super) mod furniture;
+pub(super) mod native;
 mod typography;
-use super::{finish::Change, group, paper::Screen};
+use super::{group, paper::Screen};
 
 pub(super) type Color = [u8; 3];
 
@@ -82,10 +83,6 @@ fn talk_color(name: &str) -> Option<Color> {
         _ => return None,
     })
 }
-pub(super) fn rgb([r, g, b]: Color) -> String {
-    format!("rgb {{red:{r},green:{g},blue:{b}}}")
-}
-
 pub(super) struct Theme {
     screen: Screen,
     pub fg: Color,
@@ -243,16 +240,22 @@ impl Theme {
         self.block_inks[Self::block_index(kind)]
     }
     pub(super) fn block_marker(&self, kind: &str, side: char) -> String {
-        if let (Some(style), Some(([r, g, b], [x, y, z]))) =
+        if let (Some(_), Some(([r, g, b], [x, y, z]))) =
             (&self.style, self.rounded[Self::block_index(kind)])
         {
-            let (left, width) = style.block_measure();
-            return format!(
-                r#"\tex_align("{} {r} {g} {b} {x} {y} {z} {left} {width}")"#,
-                side.to_ascii_uppercase()
-            );
+            let name = if side == 'h' {
+                "rounded_title"
+            } else {
+                "rounded_body"
+            };
+            return format!(r"\{name}(ink({r}, {g}, {b}), ink({x}, {y}, {z}))");
         }
-        format!(r#"\tex_align("{side}")"#)
+        if side == 'h' {
+            r"\block_title()"
+        } else {
+            r"\block_body()"
+        }
+        .into()
     }
     pub(super) fn precise(&self) -> bool {
         self.style.is_some()
@@ -261,17 +264,11 @@ impl Theme {
         if self.plain.contains(&n) {
             return None;
         }
-        self.style.as_mut()?.subtitle(n)
+        let subtitle = self.style.as_mut()?.subtitle.as_mut()?;
+        subtitle.frames.insert(n).then(|| r"\framesubtitle[".into())
     }
     pub(super) fn parskip(&self) -> i32 {
         self.style.as_ref().map_or(0, |s| s.parskip)
-    }
-    pub(super) fn body(&self, n: usize, titled: bool, align: char) -> Option<String> {
-        Some(
-            self.style
-                .as_ref()?
-                .body(n, titled, self.plain.contains(&n), align),
-        )
     }
     pub(super) fn observe(&mut self, n: usize, cmd: &str, tail: &str) {
         if let Some(rules) = &mut self.rules {
@@ -288,272 +285,32 @@ impl Theme {
         self.tags.insert(number, label.to_owned());
         true
     }
-    pub fn helpers(&self, helper: &mut String, total: usize) {
-        if self.talk {
-            use std::fmt::Write;
-            let tabs = self
-                .tabs
-                .iter()
-                .map(|(id, name)| format!(r#"("{id}","{name}")"#))
-                .collect::<Vec<_>>()
-                .join(",");
-            writeln!(helper, "my tex_tabs: list (str,str) = [{tabs}]").unwrap();
-            writeln!(
-                helper,
-                r#"my tex_footer = "{}""#,
-                self.footer.as_deref().unwrap_or("").trim_end()
-            )
-            .unwrap();
-            helper.push_str(include_str!("talk_header.yu"));
-            helper.push('\n');
-            return;
-        }
-        if let Some(style) = &self.style {
-            style.helpers(helper, self.labels);
-        } else {
-            helper.push_str(&format!("my tex_banner(d: _ -> [typography] phrase) = color(with_size(d(paper {{site:\"\",}}),12), {})\n",rgb(self.accent)));
-        }
-        let regular = usize::from(self.style.is_none());
-        let [r, g, b] = self.bg;
-        let [a, c, d] = self.accent;
-        // Ordinary panels use integral points. Only the page layer and
-        // progress stripe extend to the fractional outer edges.
-        let (w, h) = (self.screen.width as usize, self.screen.height as usize);
-        let (wall_w, wall_h) = ((w - 1) * 100, (h - 1) * 100);
-        let (foot_x, foot_y) = (w * 100 - 1600, h * 100 - 750);
-        let stripe = if let Some(rules) = &self.rules {
-            rules.stripe(total)
-        } else if let Some(bars) = self.style.as_ref().and_then(|s| s.bars.as_ref()) {
-            bars.stripe()
-        } else {
-            String::new()
-        };
-        let (argument, tag) = if let Some(rules) = &self.rules {
-            helper.push_str(
-                r#"my tex_push(gap:int,d: _ -> [typography] rows) = {
-    my content = fragment d
-    my $done = false
-    my $out: list span = []
-    for p in content.items:
-        if not $done and (p.kind == "paragraph" or p.kind == "display" or p.kind == "drawing"):
-            my font = change p.font {paragraph:para {align:"left",indent:0,before:gap},}
-            &out = $out + [span {font:font,kind:p.kind,content:p.content,target:p.target}]
-            &done = true
-        else: &out = $out + [p]
-    rows {items:$out,}
-}
-"#,
-            );
-            (
-                ", tag:str,progress:int,serial:str,titled:bool,rx:int,rx2:int,ry:int",
-                rules.code(
-                    total,
-                    self.screen,
-                    self.style.as_ref().map(|s| &s.furniture),
-                ),
-            )
-        } else if let Some(code) = self.style.as_ref().and_then(|s| s.bar_code()) {
-            (",phase:int", code)
-        } else if self.tags.is_empty() {
-            ("", String::new())
-        } else {
-            (
-                ", tag: str",
-                format!(
-                    r#"if tag == "": () else: text_at(align="start",size=520,ink=ink({a},{c},{d}),pt(1600,{foot_y}),tag)"#
-                ),
-            )
-        };
-        let footer=self.footer.as_ref().filter(|_|self.style.as_ref().is_none_or(|s|!s.furniture.inline_footer())).map_or(String::new(),|text|format!(r#"text_at(align="end",size=475,ink=ink({a},{c},{d}),pt({foot_x},{foot_y}),"{text}" + n.show + "/{total}")"#));
-        let body = if self.precise() {
-            "tex_clean(fragment d)"
-        } else {
-            "fragment d"
-        };
-        // The template indents the first statement. Keep subsequent drawing
-        // commands at the same depth in indentation-sensitive Yulang.
-        let tag = tag.trim();
-        helper.push_str(&format!(r#"my slide_body(d: _ -> [typography] rows) = color(with_family({body}, faces(heavy=1,{regular})), {})
-my tex_background(n: int{argument}) =
-    my wall = drawing({wall_w},{wall_h},{{
-        fill(ink({r},{g},{b}),rect(pt(0,{wall_h}-1),pt(1,{wall_h})))
-        {tag}
-        {footer}
-    }})
-    my elements = with_size(place(x=0,y=0,width={w},height={h},wrap=false,'{{\wall;}}),10)
-    rows {{items:[span {{font:standard,kind:"statement-end",content:"",target:cite "layout" ("slide-fill {r} {g} {b}"{stripe})}}] + elements.items,}}
-"#,rgb(self.fg)));
-    }
-    pub fn frame(
-        &self,
-        head: &str,
-        start: usize,
-        end: usize,
-        (number, total): (usize, usize),
-        (left, right): (usize, usize),
-        changes: &mut Vec<Change>,
-        trailers: &mut Vec<Change>,
-    ) {
-        let Some(title) = head.strip_prefix(r"\slide[") else {
-            return;
-        };
-        if self.talk {
-            let label = self
-                .tags
-                .range(..=number)
-                .next_back()
-                .map_or("", |(_, s)| s.as_str());
-            let section = label.split_whitespace().next().unwrap_or("");
-            let main = self.appendix.filter(|_| self.restart).unwrap_or(total);
-            let appendix = number > main;
-            let serial = if appendix { number - main } else { number };
-            let count = self.override_total.unwrap_or(main).max(1);
-            let progress = 2551.1811 + 44787.4016 * serial.min(count) as f64 / count as f64;
-            let plain = self.plain.contains(&number);
-            let mut opening=format!("]{{\n\n\\tex_background({serial},\"{label}\",\"{section}\",{progress:.3},{appendix},{plain})\n\n\\slide_body{{\n\n");
-            let at = start - 3 - title.len();
-            if title.is_empty() {
-                changes.push(Change {
-                    start: at,
-                    end: start,
-                    insert: opening,
-                });
-            } else {
-                let baseline = if appendix { 42761 } else { 44255 };
-                opening.push_str(&format!("\\place(x=25,y=27,width=448,height=37,wrap=false){{\n\n\\tex_face(\"bold 15000 18000 512 {baseline}\"){{\n\n\\tex_banner["));
-                changes.push(Change {
-                    start: at,
-                    end: at,
-                    insert: opening,
-                });
-                changes.push(Change {
-                    start: start - 3,
-                    end: start,
-                    insert: "]\n\n}\n\n}\n\n".into(),
-                });
-            }
-            changes.push(Change {
-                start: end,
-                end,
-                insert: "\n}\n".into(),
-            });
-            return;
-        }
-        let tag = if let Some(rules) = &self.rules {
-            let (x, x2, y) = self.style.as_ref().map_or_else(
-                || {
-                    let (l, r) = self.screen.precise_margins();
-                    (
-                        (l * 100.).round() as usize,
-                        ((self.screen.width - r) * 100.).round() as usize,
-                        4620,
-                    )
-                },
-                |s| s.rule_position(number),
-            );
-            format!(
-                "{},{x},{x2},{y}",
-                rules.args(number, total, !title.is_empty())
-            )
-        } else if let Some(args) = self
-            .style
-            .as_ref()
-            .and_then(|s| s.bar_args(number, total, self.plain.contains(&number)))
-        {
-            args
-        } else if self.tags.is_empty() {
-            String::new()
-        } else {
-            let label = self
-                .tags
-                .range(..=number)
-                .next_back()
-                .map_or("", |(_, text)| text);
-            format!(",\"{label}\"")
-        };
-        let mut opening = format!("]{{\n\n\\tex_background({number}{tag})\n\n");
-        let mut trailer = String::from("\n}\n\n");
-        if let Some(style) = self
-            .style
-            .as_ref()
-            .filter(|_| !self.plain.contains(&number))
-        {
-            style.furniture.place(
-                &mut opening,
-                &mut trailer,
-                style.face(false),
-                self.rules.as_ref(),
-                self.footer.as_deref(),
-                number,
-                total,
-            );
-        }
-        opening.push_str("\\slide_body{\n\n");
-        let at = start - 3 - title.len();
-        if title.is_empty() {
-            changes.push(Change {
-                start: at,
-                end: start,
-                insert: opening,
-            });
-        } else if let Some(style) = &self.style {
-            let (heading, closing) = style.heading(number);
-            opening.push_str(&heading);
-            changes.push(Change {
-                start: at,
-                end: at,
-                insert: opening,
-            });
-            changes.push(Change {
-                start: start - 3,
-                end: start,
-                insert: closing.into(),
-            });
-        } else {
-            let page = self.screen.width as usize;
-            let (left, right) = if left + right < page {
-                (left, right)
-            } else {
-                (28, 28)
-            };
-            let width = page - left - right;
-            let y = if self.rules.is_some() { 19 } else { 5 };
-            opening.push_str(&format!(
-                "\\place(x={left},y={y},width={width},height=30,wrap=false){{\n\n\\tex_banner["
-            ));
-            changes.push(Change {
-                start: at,
-                end: at,
-                insert: opening,
-            });
-            changes.push(Change {
-                start: start - 3,
-                end: start,
-                insert: "]\n\n}\n\n".into(),
-            });
-        }
-        trailers.push(Change {
-            start: end,
-            end,
-            insert: trailer,
-        });
-    }
 }
 
 #[test]
-fn phase_bar_commands_are_siblings_in_the_generated_drawing() {
+fn phases_are_declared_once_and_count_frames_after_edits() {
     let input = include_str!("../../../../tests/beamer-phases.tex");
-    let theme = Theme::read(input, Screen::read(input)).unwrap();
-    let mut source = String::new();
-    theme.helpers(&mut source, 3);
-    let (_, wall) = source.split_once("my wall = drawing").unwrap();
-    let (body, _) = wall.split_once("})").unwrap();
-    let mut lines = body.lines().skip(1).filter(|s| !s.trim().is_empty());
-    let base = lines.next().unwrap();
-    let indent = base.len() - base.trim_start().len();
-    for _ in 0..2 {
-        let line = lines.next().unwrap();
-        assert!(line.trim_start().starts_with("if phase > 0:"));
-        assert_eq!(line.len() - line.trim_start().len(), indent);
+    let page = Screen::read(input);
+    let mut theme = Theme::read(input, page).unwrap();
+    theme.observe(0, "section", "{春}");
+    theme.observe(2, "section", "{夏}");
+    let mut changes = Vec::new();
+    assert!(native::writer(
+        page,
+        Some(&theme),
+        "write_presentation manuscript::get()",
+        &mut changes
+    ));
+    let declaration = &changes.last().unwrap().insert;
+    assert!(declaration.contains("steps = phases("), "{declaration}");
+    for name in ["春", "夏"] {
+        assert_eq!(declaration.matches(name).count(), 1);
+    }
+    for (n, expected) in [
+        (1, r#"\frame(section = "春")"#),
+        (2, r"\frame"),
+        (3, r#"\frame(section = "夏")"#),
+    ] {
+        assert_eq!(native::frame_command(page, Some(&theme), n, None), expected);
     }
 }

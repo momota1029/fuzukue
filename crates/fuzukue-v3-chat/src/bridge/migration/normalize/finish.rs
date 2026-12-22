@@ -33,15 +33,28 @@ impl Document {
             .and_then(|(_, t)| t.split_once('}'))
             .map(|(s, _)| s);
         let extra = [
-            "align", "overset", "underset", "dfrac", "tfrac", "binom", "dbinom", "tbinom",
+            "align",
+            "overset",
+            "underset",
+            "dfrac",
+            "tfrac",
+            "binom",
+            "dbinom",
+            "tbinom",
+            "stackon",
+            "display",
+            "inline",
+            "script",
+            "scriptscript",
         ]
         .into_iter()
         .filter(|name| {
             !used.is_some_and(|s| s.split(',').any(|v| v.trim() == *name))
-                && self.markers.iter().any(|s| {
-                    s.trim_start().starts_with(&format!("{name}("))
-                        || *name == "align" && s.starts_with(r"\align{")
-                })
+                && (*name == "stackon" && !self.stacks.is_empty()
+                    || self.markers.iter().any(|s| {
+                        s.trim_start().starts_with(&format!("{name}("))
+                            || *name == "align" && s.starts_with(r"\align{")
+                    }))
         })
         .collect::<Vec<_>>();
         if !extra.is_empty() {
@@ -61,18 +74,10 @@ impl Document {
                 });
             }
         }
-        let mut helper = self.qr.helpers.clone();
+        let mut helper = String::new();
         let nocite = self.markers.iter().any(|m| m.starts_with(r"\nocite("));
-        if self.markers.iter().any(|s| s.starts_with(r"\tex_line(")) {
-            helper.push_str(r#"my tex_line(t: str, d: _ -> [typography] phrase) =
-    my body = d(paper {site:"",})
-    my mark name = span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("line " + name)}
-    phrase {items:[mark t] + body.items + [mark "end"],}
-"#);
-        }
-        for (spec, name) in &self.stacks {
-            helper.push_str(&format!(r#"my {name}(a: math,b: math) = math {{mathml:"<mover data-yu='{spec}'><mrow>" + a.mathml + "</mrow><mrow>" + b.mathml + "</mrow></mover>",}}
-"#));
+        for (command, name) in &self.stacks {
+            helper.push_str(&format!("my {name} = {command}\n"));
         }
         let automatic_date = if self.markers.iter().any(|s| s == r"\today()") {
             let day = self
@@ -92,24 +97,6 @@ impl Document {
         } else {
             None
         };
-        for (name, display, level) in [
-            ("display", true, 0),
-            ("inline", false, 0),
-            ("script", false, 1),
-            ("sscript", false, 2),
-        ] {
-            let start = format!(" {name}(");
-            if self.markers.iter().any(|s| s == &start) {
-                helper.push_str(&format!("my {name}(x: math) = math {{mathml:\"<mrow displaystyle='{display}' scriptlevel='{level}'>\" + x.mathml + \"</mrow>\",}}\n"));
-            }
-        }
-        if self
-            .markers
-            .iter()
-            .any(|s| s.starts_with(r"\tex_external("))
-        {
-            helper.push_str("my tex_external(key: str, value: str) = (paper {site:\"\",}).render_inline value\n");
-        }
         self.statements
             .apply(old, &reply["map"], &mut changes, &mut helper);
         let aligned = self.markers.iter().any(|m| m.starts_with(r"\align{"));
@@ -129,11 +116,11 @@ impl Document {
                 helper.push_str("my linked_page name = color(with_size(page_slot \"888\" name, 8), rgb {red:34,green:92,blue:143})\n");
             }
         }
-        let pictures = self.markers.iter().any(|s| s.starts_with(r"\tex_pic{"));
-        if pictures {
-            helper.push_str("my tex_pic(d: _ -> [typography] rows) = with_size(fragment d,10)\n");
-        }
+        let pictures = self.markers.iter().any(|s| s.starts_with(r"\fit(10){"));
+        let native = self.layout.screen.classic || self.layout.theme.is_some();
         if pictures
+            || !self.stacks.is_empty()
+            || self.qr.count > 0
             || self.layout.rule.is_some()
             || self.layout.theme.is_some()
             || self
@@ -383,6 +370,7 @@ impl Document {
             .iter()
             .any(|prefix| insert.starts_with(prefix));
             let insert = if !in_literal
+                && !native
                 && (standalone || insert.starts_with(r"\align{") || insert.starts_with(r"\items("))
             {
                 let before = if old[..at].trim_end_matches([' ', '\t']).ends_with("\n\n") {
@@ -415,6 +403,38 @@ impl Document {
             let quoted = old[..at].ends_with('"')
                 && rest.starts_with('"')
                 && !old[..at].ends_with("\\literal(\"");
+            // TeX font declarations apply to text. A paragraph consisting
+            // solely of a generated list boundary has no font of its own.
+            // Keeping a one-paragraph size wrapper here would close the list
+            // before its first item and leave an empty paragraph at the end.
+            if native
+                && !in_literal
+                && !quoted
+                && !self.table_ends.contains(&id)
+                && theme::native::structural(&insert)
+            {
+                if let Some((prefix, tail)) = old[..at].rsplit_once(r"\fit(") {
+                    if let Some((n, blank)) = tail.split_once("){") {
+                        let after = rest.trim_start();
+                        if n.parse::<usize>().is_ok()
+                            && blank.trim().is_empty()
+                            && after.starts_with('}')
+                            && (prefix.ends_with("\n\n") || prefix.ends_with("{\n"))
+                        {
+                            // A crowded frame may already have scheduled a
+                            // replacement of this very font size.
+                            let digit = prefix.len() + r"\fit(".len();
+                            changes.retain(|c| !(c.start == digit && c.end == digit + n.len()));
+                            changes.push(Change {
+                                start: prefix.len(),
+                                end: old.len() - after.len() + 1,
+                                insert,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
             changes.push(Change {
                 start: at - usize::from(quoted),
                 end: old.len() - rest.len() + usize::from(quoted),
@@ -458,6 +478,9 @@ impl Document {
                 }
             }
         }
+        if native {
+            theme::native::group_sizes(old, &mut changes);
+        }
         changes.sort_by_key(|c| (c.start, c.end));
         if changes.is_empty() {
             return Ok(());
@@ -466,10 +489,12 @@ impl Document {
         let mut last = 0;
         let mut delta = Vec::new();
         for c in changes {
-            source.push_str(
-                old.get(last..c.start)
-                    .context("Overlapping generated syntax")?,
-            );
+            source.push_str(old.get(last..c.start).with_context(|| {
+                format!(
+                    "Overlapping generated syntax at {}..{} after {last}",
+                    c.start, c.end
+                )
+            })?);
             source.push_str(&c.insert);
             last = c.end;
             delta.push((last, source.len() as isize - last as isize));
@@ -477,7 +502,11 @@ impl Document {
         source.push_str(&old[last..]);
         if let Some(path) = bib.filter(|_| nocite && !old.contains("my references = [\n")) {
             if self.slides {
-                source.push_str("\n\n\\slide[References]{");
+                source.push_str(if native {
+                    "\n\n\\frame[References]{"
+                } else {
+                    "\n\n\\slide[References]{"
+                });
             }
             source.push_str(&format!(
                 "\n\n\\bibliography({})\n",
