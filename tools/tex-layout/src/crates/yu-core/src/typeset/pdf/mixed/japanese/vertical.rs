@@ -19,6 +19,17 @@ impl PageStyle {
 
     pub(super) fn top_line(&self, r: &Row, p: &Paragraph, end: &Row) -> u64 {
         let em = self.em;
+        if r.table.as_ref().is_some_and(|t| t.label.is_some()) {
+            // PGF uses the bottom of the whole picture as its baseline.
+            // We place rows relative to the first label, which can be
+            // much closer to the upper edge than the normal topskip.
+            let skip = if p.composition.float_start {
+                0
+            } else {
+                mp(self.top_skip).saturating_sub(r.up + r.down)
+            };
+            return r.up + skip;
+        }
         if r.table.as_ref().is_some_and(|t| t.parallel.is_some()) {
             return r.up.max(mp(self.top_skip));
         }

@@ -32,9 +32,15 @@ struct Node {
     min: P,
     pen: Pen,
 }
+#[derive(PartialEq, Clone, Copy)]
+enum Tip {
+    Standard,
+    Stealth,
+    ComputerModern,
+}
 #[derive(PartialEq)]
 enum Path {
-    Edge(usize, usize, u8, f32, Pen),
+    Edge(usize, usize, u8, f32, Pen, Tip),
     Arrow(usize, usize, u8, f32, f32, P, Pen),
     Panel(P, P, Pen),
     Canvas(P),
@@ -105,12 +111,17 @@ impl Builder {
             }
             let mut s = Input(part.split_ascii_whitespace());
             paths.push(match s.word()? {
-                "line" => Path::Edge(
+                shape @ ("line" | "stealth") => Path::Edge(
                     s.index()?,
                     s.index()?,
                     s.number(0, 7)? as u8,
                     (s.number(-75000, 75000)? as f32 * 0.001).to_radians(),
                     s.pen()?,
+                    if shape == "stealth" {
+                        Tip::Stealth
+                    } else {
+                        Tip::Standard
+                    },
                 ),
                 "arrow" => Path::Arrow(
                     s.index()?,
@@ -548,6 +559,27 @@ fn cm_tip(out: &mut Vec<DiagramPath>, end: P, toward: P, pen: Pen) -> P {
     add(end, back)
 }
 
+// PGF's original lowercase stealth tip uses multiples of .28 pt
+// plus .3 times the pen width. Its notch is also the shaft endpoint.
+fn stealth_tip(out: &mut Vec<DiagramPath>, end: P, toward: P, pen: Pen) -> P {
+    let d = sub(toward, end);
+    let len = d[0].hypot(d[1]);
+    if len < 0.01 {
+        return end;
+    }
+    let unit = mul(d, (0.28 * PT + 0.3 * pen.width) / len);
+    let base = add(end, mul(unit, 8.));
+    let normal = mul([-unit[1], unit[0]], 4.);
+    let notch = add(end, mul(unit, 5.));
+    let fill = Pen {
+        width: 0.,
+        fill: Some(pen.ink),
+        ..pen
+    };
+    out.push(fill.path(vec![end, add(base, normal), notch, sub(base, normal)], true));
+    notch
+}
+
 fn edge(
     out: &mut Vec<DiagramPath>,
     from: Rect,
@@ -555,7 +587,7 @@ fn edge(
     flags: u8,
     bend: f32,
     pen: Pen,
-    cm: bool,
+    head: Tip,
 ) -> P {
     let diff = sub(to.c, from.c);
     let theta = diff[1].atan2(diff[0]);
@@ -581,21 +613,26 @@ fn edge(
     } else {
         (0..=40).map(|i| pos(i as f32 / 40.)).collect()
     };
-    if cm && flags & 1 != 0 {
-        *points.last_mut().unwrap() = cm_tip(out, b, v, pen);
+    let tip_end = |out: &mut Vec<DiagramPath>, p, q| match head {
+        Tip::ComputerModern => cm_tip(out, p, q, pen),
+        Tip::Stealth => stealth_tip(out, p, q, pen),
+        Tip::Standard => p,
+    };
+    if flags & 1 != 0 {
+        *points.last_mut().unwrap() = tip_end(out, b, v);
     }
-    if cm && flags & 2 != 0 {
-        points[0] = cm_tip(out, a, u, pen);
+    if flags & 2 != 0 {
+        points[0] = tip_end(out, a, u);
     }
     let mut path = pen.path(points, false);
     if flags & 4 != 0 {
         path.dash = Some([3. * PT, 3. * PT]);
     }
     out.push(path);
-    if !cm && flags & 1 != 0 {
+    if head == Tip::Standard && flags & 1 != 0 {
         tip(out, b, v, pen);
     }
-    if !cm && flags & 2 != 0 {
+    if head == Tip::Standard && flags & 2 != 0 {
         tip(out, a, u, pen);
     }
     pos(0.5)
@@ -828,7 +865,15 @@ fn draw(
                 .max(0.001);
                 rect.c = add(rect.c, translate);
             }
-            let mid = edge(&mut paths, start, end, flags, bend, pen, true);
+            let mid = edge(
+                &mut paths,
+                start,
+                end,
+                flags,
+                bend,
+                pen,
+                Tip::ComputerModern,
+            );
             for (item, spec) in items.iter_mut().zip(&plan.nodes) {
                 if let Position::Along(k, side) = spec.pos
                     && index == k
@@ -846,9 +891,9 @@ fn draw(
                 }
             }
         }
-        if let &Path::Edge(a, b, flags, angle, pen) = path {
+        if let &Path::Edge(a, b, flags, angle, pen, head) = path {
             let node = |i: usize| items.get(i).map(|v| v.rect.outer(v.pad));
-            let mid = edge(&mut paths, node(a)?, node(b)?, flags, angle, pen, false);
+            let mid = edge(&mut paths, node(a)?, node(b)?, flags, angle, pen, head);
             for (item, spec) in items.iter_mut().zip(&plan.nodes) {
                 if let Position::OnEdge(k, sign) = spec.pos
                     && index == k

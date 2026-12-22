@@ -144,6 +144,7 @@ impl Graph {
                 && !part.contains("/.style=")
                 && !part.starts_with("scale=")
                 && !part.starts_with("node distance=")
+                && part != ">=stealth"
             {
                 return None;
             }
@@ -242,6 +243,11 @@ impl Graph {
                 }
                 let (angle, t) = if let Some(t) = t.strip_prefix("--") {
                     (0, t)
+                } else if let Some(t) = t
+                    .strip_prefix("to")
+                    .filter(|s| s.trim_start().starts_with('('))
+                {
+                    (0, t)
                 } else {
                     let t = t.strip_prefix("to")?.trim();
                     let (opt, tail) = option(t)?;
@@ -284,7 +290,12 @@ impl Graph {
                     opts.contains("->") || opts.contains("-{Stealth}") || opts.contains("-stealth"),
                 ) + 2 * u8::from(opts.contains("<-"))
                     + 4 * u8::from(has(opts, "dashed"));
-                paths.push(format!("line {i} {j} {flags} {angle} {style}"));
+                let line = if has(spec, ">=stealth") || opts.contains("-stealth") {
+                    "stealth"
+                } else {
+                    "line"
+                };
+                paths.push(format!("{line} {i} {j} {flags} {angle} {style}"));
             } else {
                 return None;
             }

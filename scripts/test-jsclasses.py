@@ -472,6 +472,21 @@ C \arrow[u,xshift=-1.5ex,"r"] \arrow[r,"h"'] & D
 """
 
 
+STEALTH = r"""\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=stealth]
+\node[draw,rounded corners,align=center] (x) at (-3,2) {入力\\$\boldsymbol u$};
+\node[draw,rounded corners,align=center] (y) at (3,2) {変換\\$f$};
+\node[draw,rounded corners,align=center] (z) at (0,0) {結果\\$f(\boldsymbol u)$};
+\draw[->] (x) -- (z);
+\draw[->,line width=.8pt] (y) to (z);
+\node[align=center] at (0,-1.7) {$v$ を計算\\次の段階へ};
+\end{tikzpicture}
+\end{figure}
+計算図。
+"""
+
+
 SLOPED = r"""\begin{figure}[ht]
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm,>=Latex,
@@ -499,6 +514,7 @@ SLOPED = r"""\begin{figure}[ht]
 
 
 def cases(extended):
+    yield Case("stealth", STEALTH, preamble=r"\usepackage{tikz}"+"\n")
     yield Case("sloped", SLOPED,
                preamble="\\usepackage{tikz}\n\\usetikzlibrary{arrows.meta,decorations.pathreplacing}\n")
     yield Case("commutative", COMMUTATIVE, preamble=r"\usepackage{tikz-cd}"+"\n")
@@ -680,15 +696,21 @@ def compare(case, path):
                 if (len(src) != 2 or len(dst) != 2 or
                         any(abs(x-y) > 0.0005 for p, q in zip(src, dst) for x, y in zip(p, q))):
                     raise ValueError(f"label rotation {src} → {dst}")
-            if case.name.startswith("commutative"):
-                checks[case.name] = dict.fromkeys("ABCDfgpqhr⊥⊢", 1)
-                # Six arrows and their curved Computer Modern tips.
-                # The two phantom arrows have labels and no visible line.
+            if case.name.startswith("commutative") or case.name == "stealth":
+                if case.name == "stealth":
+                    checks[case.name] = {"u": 2, "f": 2, "v": 1}
+                    # Three frames, two arrows with a filled tip each.
+                    segments = 7
+                else:
+                    checks[case.name] = dict.fromkeys("ABCDfgpqhr⊥⊢", 1)
+                    # Six arrows with curved Computer Modern tips. The two
+                    # phantom arrows have labels and no visible line.
+                    segments = 12
                 def strokes(page):
                     return [(*d["rect"], d["width"] or 0) for d in page.get_drawings()]
 
                 expected, actual = strokes(a), strokes(b)
-                if len(expected) != 12 or len(actual) != 12:
+                if len(expected) != segments or len(actual) != segments:
                     raise ValueError("wrong number of arrow shafts or tips")
                 for segment in expected:
                     def distance(other):
