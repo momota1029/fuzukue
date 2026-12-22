@@ -734,4 +734,32 @@ impl Store {
             bytes: STANDARD.encode(fs::read(path)?),
         })
     }
+    pub fn export_images(&self, file: &str, names: &[String]) -> Result<Files> {
+        use fuzukue_v3::yumark_images::{matches_image, valid_name};
+        use std::io::Read;
+        let manuscript = self.folders.manuscript(file)?;
+        let mut images = Files::new();
+        let mut remaining = 32 * 1024 * 1024;
+        for name in names {
+            ensure!(
+                picture(name) && valid_name(name) && !images.contains_key(name),
+                "PDF に使う画像名が不正です"
+            );
+            let path = manuscript.with_file_name(name);
+            let limit = MAX_IMAGE.min(remaining);
+            regular(&path, limit)
+                .with_context(|| format!("PDF に使う画像を読み込めません: {name}"))?;
+            let mut data = Vec::new();
+            File::open(path)?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut data)?;
+            ensure!(
+                data.len() <= limit && matches_image(name, &data),
+                "画像の形式またはサイズを確認してください: {name}"
+            );
+            remaining -= data.len();
+            images.insert(name.clone(), STANDARD.encode(data));
+        }
+        Ok(images)
+    }
 }

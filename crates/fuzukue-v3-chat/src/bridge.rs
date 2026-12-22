@@ -710,6 +710,9 @@ impl Bridge {
                     });
                 }
                 outcome["draft"]["inputs"] = json!(info["inputs"].as_object().map(|o| o.len()));
+                if let Some(images) = info["media_outputs"].as_array() {
+                    outcome["draft"]["images"] = json!(images.len());
+                }
                 outcome["draft"]["pending_blocks"] =
                     json!(info["pending"].as_array().map(|p| p.len()));
             }

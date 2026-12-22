@@ -3,6 +3,7 @@
 #[path = "tex_to_yumark/reference.rs"]
 mod reference;
 use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{layout::Composer, math};
 use fuzukue_v3_chat::{Project, TexExport};
 use std::{fs, path::PathBuf};
@@ -34,20 +35,36 @@ fn alternate_fonts() -> Result<tempfile::TempDir> {
     Ok(dir)
 }
 
-fn export(source: &str, files: &fuzukue_v3::Files) -> Result<Vec<u8>> {
-    let result = Composer::default()
-        .for_batch()
-        .export("main.yu", source, files, "pdf");
+fn export(
+    source: &str,
+    files: &fuzukue_v3::Files,
+    attachments: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let render = |composer: Composer| {
+        composer
+            .for_batch()
+            .export_with_images("main.yu", source, files, "pdf", |names| {
+                names
+                    .iter()
+                    .map(|name| {
+                        let image = attachments
+                            .get(name)
+                            .with_context(|| format!("Missing slide image: {name}"))?;
+                        Ok((name.clone(), STANDARD.encode(image)))
+                    })
+                    .collect()
+            })
+    };
+    let result = render(Composer::default());
     #[cfg(target_os = "linux")]
     if result
         .as_ref()
         .is_err_and(|e| e.to_string().contains("MissingGlyph"))
     {
         if let Ok(dir) = alternate_fonts() {
-            if let Ok(pdf) = Composer::with_fonts(dir.path().to_string_lossy().into_owned())
-                .for_batch()
-                .export("main.yu", source, files, "pdf")
-            {
+            if let Ok(pdf) = render(Composer::with_fonts(
+                dir.path().to_string_lossy().into_owned(),
+            )) {
                 eprintln!(
                     "既定フォントにない文字のため、このPDFでは IPA P明朝・IPA Pゴシックを使用"
                 );
@@ -162,13 +179,10 @@ fn main() -> Result<()> {
         (_, source, map) =
             project.automatic_reference(entry, (folder.clone(), source, map), options);
     }
-    let (mut files, attachments) = project.verify_export(&folder, &source, &map, images)?;
+    let with_images = images || map["project"]["media_outputs"].is_array();
+    let (mut files, attachments) = project.verify_export(&folder, &source, &map, with_images)?;
     let mut report = map["reference_pdf"].get("layout").cloned();
     if let Some(path) = reference {
-        ensure!(
-            attachments.is_empty(),
-            "外部画像のある文書は --reference に未対応です"
-        );
         let mut stats = reference::fit(&path, &source, &files)?;
         let guide = stats["guides"].take();
         let coords = guide.as_str().context("Missing reference measurements")?;
@@ -182,8 +196,11 @@ fn main() -> Result<()> {
         )?;
         let (f, a) = project.verify_export(&folder, &s, &m, images)?;
         ensure!(
-            a.is_empty() && map["origin"] == m["origin"] && files == f,
-            "原稿または文献が更新されました。変換をやり直してください"
+            a == attachments
+                && map["origin"] == m["origin"]
+                && files == f
+                && map["project"] == m["project"],
+            "原稿、文献または画像が更新されました。変換をやり直してください"
         );
         let check = reference::measure(&s, &f)?;
         ensure!(
@@ -209,29 +226,8 @@ fn main() -> Result<()> {
     let native = math::lower(&source).text;
     let pdf = if !pdf {
         None
-    } else if attachments.is_empty() {
-        Some(export(&source, &files)?)
     } else {
-        // The interactive canvas has no filesystem image resolver. Export
-        // the verified native copy in a fresh directory containing only
-        // the associated inputs, never in the source project.
-        let scratch = private.path();
-        fs::write(scratch.join("native.yu"), &native)?;
-        if let Some(bib) = files.get("refs.bib") {
-            fs::write(scratch.join("refs.bib"), bib)?
-        }
-        for (name, data) in &attachments {
-            fs::write(scratch.join(name), data)?;
-        }
-        let status = std::process::Command::new("yulang")
-            .current_dir(scratch)
-            .args(["run", "native.yu", "-o", "native.pdf"])
-            .status()
-            .context("画像付きPDFには yulang が必要です")?;
-        ensure!(status.success(), "画像付きPDFを生成できません");
-        let bytes = fs::read(scratch.join("native.pdf"))?;
-        ensure!(bytes.starts_with(b"%PDF-"), "Invalid native PDF");
-        Some(bytes)
+        Some(export(&source, &files, &attachments)?)
     };
     if let Some(missing) = map["project"]["missing_inputs"].as_array() {
         for name in missing {

@@ -398,7 +398,22 @@ def check_session(address, root):
         assert [-4, 220, 160, 240, 180, "図.png"] in moved
         assert b("sync", "snapshot")["source"] == text
         known = a("sync", "snapshot")["known"]
-        assert "画像" in export(a, FILE, known, "pdf", "error")
+        # Only images used by the canonical pages are requested, not the
+        # trial placement, unused files or stale data from a previous PDF.
+        picture = root / "図.png"
+        image = picture.read_bytes()
+        (root / "図-2.png").write_bytes(b"unused")
+        try:
+            pdf = export(a, FILE, known, "pdf")
+            assert b"/Image" in pdf
+            picture.unlink()
+            assert "画像" in export(a, FILE, known, "pdf", "error")
+            picture.write_bytes(image[:20])
+            assert "画像" in export(a, FILE, known, "pdf", "error")
+        finally:
+            picture.write_bytes(image)
+            (root / "図-2.png").write_bytes(image)
+        assert b"/Image" in export(a, FILE, known, "pdf")
         slides = export(a, FILE, known, "tex")
         assert "{beamer}" in slides and "{図.png}" in slides and "旧 原稿" in slides
         # Export (including a rejected one) must preserve the canvas patch base.

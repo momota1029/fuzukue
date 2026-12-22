@@ -80,6 +80,7 @@ pub(super) struct Document {
     slide_spacing: slide_spacing::Spacing,
     pub(super) slides: bool,
     images: BTreeMap<String, String>,
+    pub(super) placed_images: BTreeSet<String>,
     attached: bool,
     frame_number: usize,
     overlay_step: usize,
@@ -3561,20 +3562,20 @@ impl Document {
                         .get(raw)
                         .filter(|_| self.slides && !self.attached)
                     {
+                        self.placed_images.insert(name.clone());
                         self.notes.insert(format!(
                             "スライド下部に画像を配置。本文との重なりを確認: {name}"
                         ));
-                        let top = if self
+                        let ruled = self
                             .layout
                             .theme
                             .as_ref()
-                            .is_some_and(|t| t.rules.is_some())
-                        {
-                            121
-                        } else {
-                            108
-                        };
-                        let image=format!("\\place(x=26,y={top},width=401,height={},wrap=false){{\n\n\\image(\"{name}\")\n\n}}",234-top);
+                            .is_some_and(|t| t.rules.is_some());
+                        let (x, y, width, height) = self
+                            .layout
+                            .screen
+                            .image_box(option(t).map_or("", |p| p.0), ruled);
+                        let image=format!("\\place(x={x},y={y},width={width},height={height},wrap=false){{\n\n\\image(\"{name}\")\n\n}}");
                         self.paragraph();
                         self.emit(image);
                         self.paragraph();
@@ -4184,11 +4185,13 @@ impl Document {
                 || body.contains("bfseries")
                 || body.contains("href")
                 || body.contains(r"\fbox")
+                || body.contains(r"\pageref{")
+                || body.contains(r"\eqref{")
+                || body.contains(r"\ref{")
                 || self.layout.js.is_some()
                     && (body.contains(r"\gdef")
                         || body.contains(r"\begin{minipage}")
                         || body.starts_with(r"\if")
-                        || body.contains(r"\ref{")
                         || body.contains(r"\Cref{")))
             && !body.contains("tikzpicture")
             && !body.contains("newcommand")

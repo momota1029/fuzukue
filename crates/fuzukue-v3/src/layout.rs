@@ -299,23 +299,53 @@ impl Composer {
         inputs: &Files,
         format: &str,
     ) -> Result<Vec<u8>> {
+        self.export_with_images(file, source, inputs, format, |_| {
+            bail!("PDF に使う画像が渡されていません。")
+        })
+    }
+
+    /// Resolve only image buffers actually used by the canonical slide
+    /// layout, including offscreen pages. No paths are opened by the host.
+    pub fn export_with_images(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        format: &str,
+        resolve: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>>,
+    ) -> Result<Vec<u8>> {
         let op = match format {
             "pdf" => "pdf",
             "tex" => "latex",
             _ => bail!("書き出せる形式は pdf と tex です"),
         };
         let mut s = self.prepare(file, source, inputs)?;
-        let (mut reply, bytes) = s
+        let (mut reply, mut bytes) = s
             .host
             .exchange(json!({"op":op,"revision":s.revision}), op == "pdf")?;
         self.0 = Some(s);
+        if op == "pdf" && reply.get("error").is_some() {
+            if let Some(names) = reply.get_mut("required_images") {
+                let names: Vec<String> = serde_json::from_value(names.take())?;
+                ensure!(!names.is_empty(), "画像名がありません");
+                // A missing file is recoverable. Keep the frame and patch
+                // baseline alive while the caller obtains the buffers.
+                let images = resolve(&names)?;
+                let mut s = self.0.take().unwrap();
+                (reply, bytes) = s.host.exchange(
+                    json!({"op":"pdf_with_images","revision":s.revision,"images":images}),
+                    true,
+                )?;
+                self.0 = Some(s);
+            }
+        }
         if let Some(error) = reply.get("error") {
             if op == "pdf"
                 && error
                     .as_str()
                     .is_some_and(|m| m.starts_with("slide image "))
             {
-                bail!("画像を含むスライドの PDF は yulang コマンドで書き出してください。");
+                bail!("スライド画像の PDF 出力に失敗しました。画像と組版エンジンの版を確認してください。");
             }
             if let Some(message) = error.as_str() {
                 bail!("{message}")

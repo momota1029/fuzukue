@@ -271,6 +271,9 @@ impl Book {
         }
         if !self.media.digests.is_empty() {
             m["media"] = json!(self.media.digests);
+            if self.media.siblings {
+                m["media_outputs"] = json!(self.media.files.keys().collect::<Vec<_>>());
+            }
         }
         if !self.missing.is_empty() {
             m["missing_bibliographies"] = json!(self.missing)

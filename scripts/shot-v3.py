@@ -133,30 +133,41 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
-    if os.environ.get("V3_SHOT_TEX") == "refs":
+    if os.environ.get("V3_SHOT_TEX") in ("refs", "images"):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
-        entry = directory / "papers/study/references.tex"
-        entry.write_bytes(sample["MISSING_REFS"].encode())
+        images = os.environ["V3_SHOT_TEX"] == "images"
+        stem = "plots" if images else "references"
+        entry = directory / f"papers/study/{stem}.tex"
+        source = sample["SLIDE_IMAGES" if images else "MISSING_REFS"].encode()
+        entry.write_bytes(source)
+        if images:
+            (entry.parent / "fig").mkdir()
+            (entry.parent / "fig/plot.png").write_bytes(base64.b64decode(helpers["PNG"]))
 
         def last_turn():
             turns = api("sync", "snapshot", file=":dialogue")["chat"]
             return turns[-1] if turns else {}
 
         click(452, 828)
-        paste("/tex references.tex")
+        paste("/tex " + entry.name)
         key("Control_L", "Return")
-        wait(lambda: bool(last_turn().get("suggestions")), "missing reference proposal")
-        assert last_turn()["progress"][-1]["unresolved"] == 2
+        wait(lambda: bool(last_turn().get("suggestions")), "missing migration proposal")
+        if images:
+            assert "画像を 1 点" in last_turn()["reply"]
+            assert last_turn()["suggestions"][0]["map"]["project"]["media_outputs"] == ["plots-figure-1.png"]
+        else:
+            assert last_turn()["progress"][-1]["unresolved"] == 2
         time.sleep(.7)
-        shot("references-chat")
+        shot(stem + "-chat")
         click(595, 338)
         wait(lambda: sp.check_output([
             "import", "-window", "root", "-crop", "1x1+254+141", "-depth", "8", "rgb:-",
         ]) == bytes([226, 241, 235]), "reference review overview")
-        shot("references-review")
-        assert entry.read_bytes() == sample["MISSING_REFS"].encode()
+        shot(stem + "-review")
+        assert entry.read_bytes() == source
+        assert not (entry.parent / "plots-figure-1.png").exists()
         assert not entry.with_suffix(".yu").exists()
-        print("v3 UI: listed unresolved reference keys before saving")
+        print("v3 UI: reviewed", stem, "before saving")
         return
     if os.environ.get("V3_SHOT_TEX") == "cards-yu":
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-cards.py"))

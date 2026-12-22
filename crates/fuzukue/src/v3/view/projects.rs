@@ -242,11 +242,18 @@ fn migration_review(source: &str, map: &Value, w: &mut Window, cx: &mut Cx) -> R
                 "refs.bib".to_owned()
             });
         }
+        if let Some(images) = map["project"]["media_outputs"].as_array() {
+            sidecars.extend(images.iter().filter_map(|s| s.as_str()).map(str::to_owned));
+        }
+        let mut inputs = files.keys().cloned().collect::<Vec<_>>();
+        if let Some(images) = map["project"]["media"].as_object() {
+            inputs.extend(images.keys().cloned());
+        }
         let _ = writeln!(
             preview,
             "{}\n{}",
             tr!("v3-tex-inputs", files = sidecars.join(", ")),
-            files.keys().cloned().collect::<Vec<_>>().join("\n")
+            inputs.join("\n")
         );
     }
     for (n, original) in map["project"]["pending"]

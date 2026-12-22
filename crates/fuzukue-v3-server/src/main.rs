@@ -233,7 +233,18 @@ impl Server {
                     store::key(&files)? == inputs,
                     "組版用ファイルが更新されました"
                 );
-                let bytes = composer.export(&file, &source, &files, &format)?;
+                let bytes =
+                    composer.export_with_images(&file, &source, &files, &format, |names| {
+                        // The request for images comes after compilation. Verify
+                        // the manuscript and companion files again under the lock.
+                        let store = self.store.lock().unwrap();
+                        let (_, current) = store.layout(&file, &base)?;
+                        ensure!(
+                            store::key(&current)? == inputs,
+                            "組版用ファイルが更新されました"
+                        );
+                        store.export_images(&file, names)
+                    })?;
                 Ok(Reply::Export {
                     bytes: STANDARD.encode(bytes),
                 })

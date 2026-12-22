@@ -156,7 +156,7 @@ impl Project {
         );
         // An empty folder selects a sibling of the entry. Non-empty folder
         // names retain the older, self-contained export and section layout.
-        let draft = self.document_draft_for(path, String::new())?;
+        let draft = self.document_export(path, String::new(), true)?;
         let names = Outputs::new(path, "")?;
         let parent = self.resolve(path.rsplit_once('/').map_or("", |p| p.0))?;
         let mut files = vec![names.draft.clone(), format!("{}.map.json", names.draft)];
@@ -164,6 +164,9 @@ impl Project {
             files.push(names.snapshot);
             if info["bibliography"] == true {
                 files.push(names.bibliography);
+            }
+            if let Some(images) = info["media_outputs"].as_array() {
+                files.extend(images.iter().filter_map(Value::as_str).map(str::to_owned));
             }
         }
         for file in files {
@@ -173,7 +176,14 @@ impl Project {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(self.automatic_reference(path, draft, TexExport::default()))
+        Ok(self.automatic_reference(
+            path,
+            draft,
+            TexExport {
+                images: true,
+                ..TexExport::default()
+            },
+        ))
     }
 
     /// Convert in memory. The caller chooses and exclusively creates the
@@ -248,7 +258,7 @@ impl Project {
             book::Book::read(self, path)?
         };
         if images {
-            book.load_media(self, path)?;
+            book.load_media(self, path, folder.is_empty())?;
         }
         self.convert_book(path, folder, outputs, book, guide, day)
     }
@@ -423,7 +433,7 @@ impl Project {
                 book::Book::read_with_options(self, entry, info["missing_inputs"].is_array())?
             };
             if images {
-                book.load_media(self, entry)?;
+                book.load_media(self, entry, folder.is_empty())?;
             }
             let mut manifest = book.manifest(entry);
             let flatten = info["flatten_highlights"] == true;
@@ -437,7 +447,7 @@ impl Project {
             manifest["tokens"] = json!(doc.markers);
             ensure!(
                 *info == manifest && path == outputs.snapshot,
-                "原稿または文献が更新されました。変換をやり直してください"
+                "原稿、文献または画像が更新されました。変換をやり直してください"
             );
             files.insert(fuzukue_v3::leaf(&outputs.snapshot).into(), doc.text.clone());
             if !book.bib.is_empty() {
@@ -687,7 +697,7 @@ A & B & C \\\hline
     }
 
     #[test]
-    fn attached_images_are_separate_from_the_normal_chat_draft() -> Result<()> {
+    fn attaching_images_updates_the_inputs_and_replaces_pending_blocks() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let p = Project {
             label: "slides".into(),
@@ -703,14 +713,85 @@ A & B & C \\\hline
         std::fs::write(&img, b"\x89PNG\r\n\x1a\nA")?;
         let mut book = book::Book::read(&p, "a.tex")?;
         assert_eq!(book.document(false)?.pending.len(), 1);
-        book.load_media(&p, "a.tex")?;
+        book.load_media(&p, "a.tex", false)?;
         assert!(book.document(false)?.pending.is_empty());
         assert!(book.media.files.contains_key("figure-1.png"));
         let before = book.manifest("a.tex");
         std::fs::write(&img, b"\x89PNG\r\n\x1a\nB")?;
         let mut updated = book::Book::read(&p, "a.tex")?;
-        updated.load_media(&p, "a.tex")?;
+        updated.load_media(&p, "a.tex", false)?;
         assert_ne!(before, updated.manifest("a.tex"));
+        Ok(())
+    }
+
+    #[test]
+    fn sibling_drafts_copy_only_placed_images_and_do_not_expose_a_tex_filename() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let p = Project {
+            label: "slides".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let entry = "講義.v2.tex";
+        std::fs::write(
+            p.root.join(entry),
+            r"\documentclass{beamer}\begin{document}
+\begin{frame}{A}\includegraphics{one.png}\includegraphics{unused.png}\end{frame}
+\begin{frame}{B}\includegraphics[width=.8\textwidth]{one.png}\end{frame}\end{document}",
+        )?;
+        for name in ["one.png", "unused.png"] {
+            std::fs::write(p.root.join(name), b"\x89PNG\r\n\x1a\nA")?;
+        }
+        let mut book = book::Book::read(&p, entry)?;
+        book.load_media(&p, entry, true)?;
+        let name = book.media.files.keys().next().unwrap();
+        assert!(name.starts_with("slide-") && name.ends_with("-figure-1.png") && name.is_ascii());
+        assert_eq!(book.media.files.len(), 1);
+        assert_eq!(book.media.digests.keys().collect::<Vec<_>>(), ["one.png"]);
+        let doc = book.document(false)?;
+        assert_eq!(doc.pending, [r"\includegraphics{unused.png}"]);
+        assert_eq!(doc.markers.iter().filter(|s| s.contains(name)).count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn nested_slides_prefer_local_images_then_explicit_paths_from_root() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let p = Project {
+            label: "slides".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let entry = "papers/talk/main.tex";
+        let file = |path: &str, bytes: &[u8]| -> Result<()> {
+            let path = p.root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, bytes)?;
+            Ok(())
+        };
+        let read = |name: &str| -> Result<_> {
+            let tex = format!(
+                r"\documentclass{{beamer}}\begin{{document}}\begin{{frame}}{{Talk}}\includegraphics{{{name}}}\end{{frame}}\end{{document}}"
+            );
+            file(entry, tex.as_bytes())?;
+            let mut book = book::Book::read(&p, entry)?;
+            book.load_media(&p, entry, false)?;
+            Ok(book)
+        };
+        let root = b"\x89PNG\r\n\x1a\nA";
+        let local = b"\x89PNG\r\n\x1a\nB";
+        file("papers/talk/fig/plot.png", root)?;
+        let project_path = "papers/talk/fig/plot.png";
+        let from_root = read(project_path)?;
+        assert!(from_root.document(false)?.pending.is_empty());
+        assert!(from_root.media.digests.contains_key(project_path));
+        file("fig/plot.png", local)?;
+        assert_eq!(read("fig/plot.png")?.media.files["figure-1.png"], root);
+        file("plot.png", local)?;
+        assert_eq!(read("plot.png")?.document(false)?.pending.len(), 1);
+        assert!(read("../plot.png")?.media.files.is_empty());
         Ok(())
     }
 

@@ -260,6 +260,12 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 比較画面ではその記法を ⟦ ⟧ で囲む。取り込んだ文献は `papers/talk.yu.bib` にまとめる。
 同じ場所にある元の `refs.bib` はそのまま残る。
 
+Beamer の `\includegraphics` に PNG・JPEG を拡張子付きで指定すると、対話と一括移行では
+画像も変更案に含める。たとえば `papers/talk.tex` の図は `papers/talk-figure-1.png` になる。
+対話には画像の点数、比較画面にはコピー先の名前を表示する。保存前に入力画像を照合し、
+提案後に内容が変わった場合や保存先に同名ファイルがある場合は、その原稿の保存を止める。
+本文と画像の重なりは保存後に執筆画面で確認し、必要に応じて画像を動かす。
+
 対話・一括移行で原稿全体を変換するときは、同名の組版済み PDF を自動で探す。
 たとえば `papers/talk.tex` なら `papers/talk.pdf`、`papers/output/talk.pdf`、`output/talk.pdf`、`papers/.temp/talk.pdf` の順に調べる。
 深いフォルダでは、原稿のある場所からプロジェクト直下までの各 `output/` を調べる。
@@ -417,15 +423,17 @@ python3 -B scripts/compare-tex-pdf.py target/debug/examples/tex_to_yumark compar
 
 `--reference` は単体変換で明示した元 PDF と、組版後のテキストの位置を照合するオプション。
 Python 3.11 以降と PyMuPDF、[対応する組版エンジン](../../tools/tex-layout/README.md) を使う。
-一致した部分を編集可能な文字や式のまま元の位置に寄せる。外部画像入りの原稿とは併用できない。
+一致した部分を編集可能な文字や式のまま元の位置に寄せる。画像付きスライドでも文字の位置を照合できる。
+画像自体の位置や切り抜きを元 PDF から読み取る機能はない。
 指定を省くと対話・一括移行と共通の自動照合を使い、Python は不要。残った差を調べる場合は `--no-reference` で参照を無効にする。
 `compare-tex-pdf.py` とクラスごとの配置検査では、変換器に元 PDF を読ませず、出力後に比較する。
 
 `--images` は単体変換用のオプション。Beamer の `\includegraphics` で参照した PNG・JPEG を `figure-1.png` などの名前で同梱する。
-原稿フォルダー内の固定パスと `\graphicspath` を使い、プロジェクトの外に画像を探しに行かない。
-1 ファイル 4 MiB、合計 32 MiB、32 点までを扱う。各フレームの下部に 1 点を置き、解決できない参照は対応表に残す。
-画像のある PDF は PATH 上の `yulang` で `native.yu` を組版する。再出力には `yulang run native.yu -o rendered.pdf` を使う。
-対話側の変換では外部画像は引き続き要確認となる。
+原稿のあるフォルダーと `\graphicspath` を優先し、ディレクトリ名付きの相対パスはプロジェクト直下からも探す。
+プロジェクトの外は参照しない。1 ファイル 4 MiB、合計 32 MiB、32 点までを扱う。
+各フレームの下部に 1 点を置き、同じ画像の再利用では 1 ファイルだけをコピーする。
+未配置の図や解決できない参照は対応表の `project.pending` に残す。
+PDF 出力では執筆画面と同じ組版エンジンに画像を渡す。`yulang` コマンドを別に用意する必要はない。
 Linux の単体変換では、既定フォントで字形が欠ける場合、インストール済みの IPA P明朝・IPA Pゴシックで PDF 出力を再試行する。
 フォントを切り替えた場合は標準エラーに記録する。本文と文献の綴りは変更しない。
 

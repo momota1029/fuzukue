@@ -82,7 +82,8 @@ impl Folders {
         // The verifier derives and checks draft.path from the original .tex
         // entry and re-reads every input before we use any name on disk.
         let project = self.project(workspace)?;
-        let extra = project.verify_migration("", source, map)?;
+        let images = map["project"]["media_outputs"].is_array();
+        let (extra, assets) = project.verify_export("", source, map, images)?;
         let path = map["draft"]["path"]
             .as_str()
             .context("移行先がありません")?;
@@ -102,6 +103,9 @@ impl Folders {
         };
         for (leaf, text) in &extra {
             prepare(leaf, text.as_bytes())?;
+        }
+        for (leaf, bytes) in &assets {
+            prepare(leaf, bytes)?;
         }
         prepare(&format!("{name}.map.json"), data)?;
         prepare(name, source.as_bytes())?;

@@ -399,9 +399,11 @@ impl Project {
                     draft.1.contains("js-v1 class=") || draft.1.contains("use std::mark::beamer::"),
                     "Unsupported class"
                 );
-                let (files, images) =
+                // Fixed slide panels have dimensions before their raster is
+                // decoded. Measure the surrounding text, keeping the original
+                // image names and digests in the verified project manifest.
+                let (files, _) =
                     self.verify_export(&draft.0, &draft.1, &draft.2, options.images)?;
-                ensure!(images.is_empty(), "Pictures cannot be measured");
                 let day = pdf
                     .day
                     .as_deref()

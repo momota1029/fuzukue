@@ -188,6 +188,55 @@ impl Screen {
     pub(super) fn margins(&self) -> (usize, usize) {
         (self.left as usize, self.right as usize)
     }
+    /// A literal graphic is placed in the lower part of the current
+    /// sheet. The PDF painter preserves its aspect ratio in this box.
+    pub(super) fn image_box(&self, options: &str, ruled: bool) -> (usize, usize, usize, usize) {
+        let page = self.width.floor() as usize;
+        let (mut left, mut right) = self.margins();
+        if left + right + 1 >= page {
+            (left, right) = (page / 16, page / 16);
+        }
+        let available = page - left - right;
+        let top = (self.height * if ruled { 121. } else { 108. } / 255.).round() as usize;
+        let bottom = (self.height * 234. / 255.).round() as usize;
+        let mut width = available;
+        let mut height = bottom - top;
+        let dimension = |value: &str| {
+            let value = value.trim().trim_matches(['{', '}']);
+            for (unit, base) in [
+                (r"\linewidth", available as f64),
+                (r"\textwidth", available as f64),
+                (r"\columnwidth", available as f64),
+                (r"\paperwidth", self.width),
+                (r"\paperheight", self.height),
+            ] {
+                if let Some(f) = value.strip_suffix(unit).map(str::trim) {
+                    return Some(if f.is_empty() {
+                        base
+                    } else {
+                        f.parse::<f64>().ok()? * base
+                    });
+                }
+            }
+            points(value)
+        };
+        for (key, value) in options.split(',').filter_map(|s| s.split_once('=')) {
+            let Some(size) = dimension(value).filter(|n| n.is_finite() && *n > 0.) else {
+                continue;
+            };
+            match key.trim() {
+                "width" => width = (size.round() as usize).clamp(1, available),
+                "height" | "totalheight" => height = (size.round() as usize).clamp(1, bottom - top),
+                _ => {}
+            }
+        }
+        (
+            left + (available - width) / 2,
+            top + (bottom - top - height) / 2,
+            width,
+            height,
+        )
+    }
     pub(super) fn frame(&self, opts: &Frame, original: &str, content: &str) -> String {
         let align = opts.align.unwrap_or(self.align);
         let mut columns = String::from("-");
@@ -351,6 +400,27 @@ my tex_bullet(n:int) =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_stay_inside_the_actual_media_box() {
+        let classic = Screen::read(r"\documentclass{beamer}");
+        let (x, y, w, h) = classic.image_box(r"width=.8\textwidth,height=1in", false);
+        assert_eq!((x, w, h), (58, 245, 72));
+        assert!(y + h < classic.height as usize);
+        for ratio in ["43", "169", "2013", "1610", "54", "141"] {
+            let screen = Screen::read(&format!(r"\documentclass[aspectratio={ratio}]{{beamer}}"));
+            for opts in [
+                "",
+                r"width=2\paperwidth,height=80cm",
+                r"width=.2\linewidth",
+                "width=NaN",
+            ] {
+                let (x, y, w, h) = screen.image_box(opts, true);
+                assert!(x + w <= screen.width as usize && w > 0);
+                assert!(y + h <= screen.height as usize && h > 0);
+            }
+        }
+    }
     #[test]
     fn literal_media_boxes() {
         for (opt, w, h) in [

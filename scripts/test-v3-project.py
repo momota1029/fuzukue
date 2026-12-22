@@ -1,5 +1,6 @@
 """Two clients and the real stdio MCP transport, using only a local test CLI."""
 
+import base64
 import json
 import os
 import runpy
@@ -32,6 +33,37 @@ $$
 """
 
 CHAT_MIGRATION = "talk.tex を分割ファイルごと Yumark に移して"
+
+SLIDE_IMAGES = r"""\documentclass{beamer}
+\graphicspath{{fig/}}
+\begin{document}
+\begin{frame}{収束の図}
+数列 $a_n = 1/n$ を図で見る。
+\includegraphics[width=.8\textwidth]{plot.png}
+\end{frame}
+\begin{frame}{もう一度}
+同じ図で確かめる。
+\includegraphics{plot.png}
+\end{frame}
+\end{document}
+"""
+
+NUMBERED_CLAIMS = r"""\documentclass{jsarticle}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\newcounter{claim}
+\newcommand{\Claim}[2]{\refstepcounter{claim}\label{#1}補題\theclaim　#2}
+\newcommand{\go}[2]{#1\pageref{#2}}
+\begin{document}
+\section{収束の判定}
+補題\ref{first}と補題\ref{next}を使う。
+\Claim{first}{ある数列の収束を考える。}\hfill\go{証明 p.}{proof}
+\Claim{next}{$x^2 \geq 0$ を使う。}
+\newpage
+\section{証明}\label{proof}
+補題\ref{first}の証明。
+\end{document}
+"""
 
 MISSING_REFS = r"""\documentclass{jsarticle}
 \usepackage{amsmath}
@@ -867,6 +899,71 @@ def check_frame_links(api, root):
     print("Beamer labels, pages after pauses, draft save and TeX re-export passed")
 
 
+def check_slide_images(api, root):
+    folder = root / "sub"
+    entry = folder / "plots.tex"
+    entry.write_bytes(SLIDE_IMAGES.encode())
+    (folder / "fig").mkdir()
+    image = folder / "fig/plot.png"
+    original = base64.b64decode(v3["PNG"])
+    image.write_bytes(original)
+    dest = folder / "plots-figure-1.png"
+    target = entry.with_suffix(".yu")
+    api("ask", "accepted", id="images", message="/tex sub/plots.tex", file=THREAD, project=PROJECT)
+    turn = v3["until_complete"](api, "images", THREAD)["chat"][-1]
+    assert turn["phase"] == "done" and "画像を 1 点" in turn["reply"], turn["reply"]
+    (draft,) = turn["suggestions"]
+    source, mapping = draft["source"], draft["map"]
+    assert source.count(r'\image("plots-figure-1.png")') == 2
+    assert mapping["project"]["media_outputs"] == [dest.name]
+    assert list(mapping["project"]["media"]) == ["sub/fig/plot.png"]
+    assert not mapping["project"]["pending"] and not dest.exists() and not target.exists()
+    save = dict(file=THREAD, workspace=PROJECT, folder="", source=source, map=mapping)
+    image.write_bytes(original + b"different")
+    api("save_migration", "error", **save)
+    assert not dest.exists() and not target.exists()
+    image.write_bytes(original)
+    changed = {**mapping["project"], "media_outputs": ["stray.png"]}
+    api("save_migration", "error", **{**save, "map": {**mapping, "project": changed}})
+    assert not (folder / "stray.png").exists() and not dest.exists()
+    dest.write_bytes(b"previous")
+    api("preview_migration", "error", file=THREAD, project=PROJECT, path="sub/plots.tex")
+    api("save_migration", "error", **save)
+    assert dest.read_bytes() == b"previous" and not list(folder.glob("plots.yu*"))
+    dest.unlink()
+    api("save_migration", "saved", **save)
+    assert image.read_bytes() == dest.read_bytes() == original
+    assert target.read_bytes() == source.encode() and entry.read_bytes() == SLIDE_IMAGES.encode()
+    file = PROJECT + "/sub/plots.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    assert b"/Image" in v3["export"](api, file, known, "pdf")
+    assert v3["export"](api, file, known, "tex").count(dest.name) == 2
+    print("Chat migration, shared image, stale input, conflict, PDF and TeX passed")
+
+
+def check_claims(api, root):
+    entry = root / "lemmas.tex"
+    entry.write_bytes(NUMBERED_CLAIMS.encode())
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path=entry.name)
+    source = draft["source"]
+    assert source.count(r"\tex_claim(") == 2 and r"\tex_literal(" not in source
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=draft["map"])
+    file = PROJECT + "/lemmas.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    tex = v3["export"](api, file, known, "tex")
+    for n in (1, 2):
+        assert rf"\begin{{yuClaim}}{{{n}}}\label{{" in tex
+    assert tex.count(r"\end{yuClaim}") == 2 and r"\pageref{" in tex and r"\hfill" in tex
+    assert r"\textbackslash{}go" not in tex
+    if shutil.which("pdftotext"):
+        text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,
+                              stdout=subprocess.PIPE, check=True).stdout.decode()
+        assert "証明p.2" in "".join(text.split()), text
+    print("Numbered lemmas, links and live TeX page references passed")
+
+
 def check_unresolved_references(api, root):
     entry = root / "references.tex"
     target = entry.with_suffix(".yu")
@@ -974,6 +1071,8 @@ def test_tex(server):
             check_pdf_reference(api, path.parent)
             check_unresolved_references(api, path.parent)
             check_frame_links(api, path.parent)
+            check_slide_images(api, path.parent)
+            check_claims(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
 

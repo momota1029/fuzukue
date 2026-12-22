@@ -1,4 +1,4 @@
-//! Opt-in slide attachments for standalone native export. Resolve literal
+//! Slide attachments for reviewed drafts and standalone exports. Resolve literal
 //! names from the current manuscript, never from the sidecar supplied by a caller.
 use super::{
     book::Book,
@@ -14,6 +14,26 @@ pub(super) struct Media {
     pub names: BTreeMap<String, String>,
     pub digests: BTreeMap<String, String>,
     pub files: BTreeMap<String, Vec<u8>>,
+    pub siblings: bool,
+}
+
+// TeX export must be able to use the new name as a literal filename.
+// Keep it distinct from other manuscripts sharing the same directory.
+fn prefix(entry: &str) -> String {
+    let leaf = fuzukue_v3::leaf(entry);
+    let stem = leaf.rsplit_once('.').map_or(leaf, |s| s.0);
+    if (1..=96).contains(&stem.len())
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        format!("{stem}-")
+    } else {
+        format!(
+            "slide-{:.16}-",
+            format!("{:x}", Sha256::digest(leaf.as_bytes()))
+        )
+    }
 }
 
 fn paths(mut tex: &str) -> Vec<String> {
@@ -68,7 +88,15 @@ fn candidates<'a>(root: &str, raw: &'a str) -> Vec<&'a str> {
 }
 
 impl Book {
-    pub(super) fn load_media(&mut self, project: &Project, entry: &str) -> Result<()> {
+    pub(super) fn load_media(
+        &mut self,
+        project: &Project,
+        entry: &str,
+        siblings: bool,
+    ) -> Result<()> {
+        if !self.tex.contains("includegraphics") {
+            return Ok(());
+        }
         let doc = self.document(false)?;
         if !doc.slides {
             return Ok(());
@@ -82,7 +110,14 @@ impl Book {
             .unwrap_or("");
         let mut total = 0;
         let mut attempts = 0;
-        for raw in doc.pending {
+        let prefix = if siblings {
+            prefix(entry)
+        } else {
+            String::new()
+        };
+        self.media.siblings = siblings;
+        let mut by_path = BTreeMap::<String, String>::new();
+        'images: for raw in doc.pending {
             let Some(t) = raw.strip_prefix(r"\includegraphics") else {
                 continue;
             };
@@ -100,10 +135,25 @@ impl Book {
                 continue;
             }
             'file: for path in candidates(root, name) {
-                for dir in &dirs {
+                // TeX projects compiled from their root can use the
+                // full relative path even inside a nested manuscript.
+                // Prefer the manuscript and its graphicspath directories.
+                // Never guess another directory for a bare filename.
+                let from_root = !base.is_empty() && path.contains('/');
+                let choices = dirs
+                    .iter()
+                    .map(|dir| format!("{base}{dir}{path}"))
+                    .chain(from_root.then(|| path.to_owned()));
+                for input in choices {
+                    if let Some(output) = by_path.get(&input) {
+                        self.media.names.insert(raw.clone(), output.clone());
+                        break 'file;
+                    }
                     attempts += 1;
+                    if siblings && attempts > 256 {
+                        break 'images;
+                    }
                     ensure!(attempts <= 256, "画像の探索回数が上限を超えました");
-                    let input = format!("{base}{dir}{path}");
                     let Ok(bytes) = project.read_bytes(&input, false) else {
                         continue;
                     };
@@ -112,13 +162,20 @@ impl Book {
                     {
                         continue;
                     }
+                    if siblings
+                        && (self.media.files.len() >= 32 || total + bytes.len() > 32 * 1024 * 1024)
+                    {
+                        // Leave omitted figures in the review's pending list.
+                        continue 'images;
+                    }
                     total += bytes.len();
                     ensure!(
                         self.media.files.len() < 32 && total <= 32 * 1024 * 1024,
                         "画像は32点、合計32 MiBまでです"
                     );
-                    let output = format!("figure-{}.{}", self.media.files.len() + 1, ext);
+                    let output = format!("{prefix}figure-{}.{}", self.media.files.len() + 1, ext);
                     self.media.names.insert(raw.clone(), output.clone());
+                    by_path.insert(input.clone(), output.clone());
                     self.media
                         .digests
                         .insert(input, format!("{:x}", Sha256::digest(&bytes)));
@@ -126,6 +183,16 @@ impl Book {
                     break 'file;
                 }
             }
+        }
+        if !self.media.files.is_empty() {
+            // A frame can currently place one image. A second, unresolved
+            // command must not copy a file the resulting draft never uses.
+            let placed = self.document(false)?.placed_images;
+            self.media.files.retain(|name, _| placed.contains(name));
+            self.media.names.retain(|_, name| placed.contains(name));
+            self.media
+                .digests
+                .retain(|path, _| placed.contains(&by_path[path]));
         }
         Ok(())
     }

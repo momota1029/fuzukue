@@ -179,6 +179,10 @@ pub(crate) async fn direct(
     if literal > 0 {
         reply.push_str(&format!("数式 {literal} 件は TeX のままです。"));
     }
+    let images = count(&draft["images"]);
+    if images > 0 {
+        reply.push_str(&format!("原稿の隣に画像を {images} 点コピーする案です。"));
+    }
     if pending > 0 {
         reply.push_str(&format!("未変換のブロックが {pending} 件あります。"));
     }

@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
 2026-12-22 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/ac5e178bee95da7bb154ed71c366f44a6a71c23a) の `yumark-app desk-v3` と
+開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/023b93e21636b13531c58c4f7f24196da7a1fdce) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -687,8 +687,10 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
   同じフォルダを複数のサーバーや外部エディタから同時に書く運用は検査対象外。
 - スライドへの PNG・JPEG のドロップは原稿と同じ場所に別名で保存し、`wrap=false` の
   `\place` を挿入する。取り消しは配置だけを消す。画像は1件 4 MiB、各辺8192ピクセル以内。
-  この版の組版エンジンは画像入りスライドの PDF を書き出せない。その場合は画像を原稿の隣に置いて
-  ネイティブの `yulang` で出力する。beamer の TeX には画像ファイル名が残る。
+  PDF を書き出すと、原稿と同じフォルダーにある PNG・JPEG のうち、全ページで使用中のものだけを読み込む。
+  画像は合計 32 MiB まで。1 点あたり 16,777,216 画素、合計 33,554,432 画素が上限。
+  画像がない場合や壊れている場合は、同じ名前で戻してからもう一度書き出す。
+  Beamer の TeX には画像ファイル名が残る。別の場所で組版するときは画像も一緒に移す。
   v3 の PDF・TeX 書き出し上限は各 20 MiB。
 
 ## Linux のデモと回帰検査
