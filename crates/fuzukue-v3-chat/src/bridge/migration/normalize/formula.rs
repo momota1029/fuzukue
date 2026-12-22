@@ -392,7 +392,17 @@ impl Document {
         {
             body = body.replace('\n', " ");
         }
+        let start = self.text.len();
         self.math_text(&body, 0)?;
+        // Removing a wrapper on its own line (e.g. \left. or \tag)
+        // can introduce a blank line after the first whitespace pass.
+        // The draft reader would split a display into unrelated paragraphs.
+        let expanded = &self.text[start..];
+        if expanded.lines().skip(1).any(|line| line.trim().is_empty()) {
+            let joined = expanded.replace(['\n', '\r'], " ");
+            self.text.truncate(start);
+            self.text.push_str(&joined);
+        }
         self.text.push_str(right);
         Ok(())
     }

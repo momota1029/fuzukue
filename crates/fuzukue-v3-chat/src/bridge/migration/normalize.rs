@@ -105,6 +105,65 @@ fn standalone_document(source: &str) -> Option<String> {
     Some(format!("{no}\n{after}"))
 }
 
+// Treat only whole control words as locator text. Keep unknown
+// commands and math delimiters for the regular citation reader.
+fn citation_locator(mut s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    while let Some(i) = s.find(['\\', '$']) {
+        out.push_str(&s[..i]);
+        s = &s[i..];
+        if let Some((_, _, _, tail)) = math(s) {
+            out.push_str(&s[..s.len() - tail.len()]);
+            s = tail;
+            continue;
+        }
+        let Some((cmd, t)) = command(s) else {
+            break;
+        };
+        // Citation notes are already set upright. Only flatten ordinary
+        // text, so a TeX group cannot create a new option delimiter.
+        if matches!(cmd, "textup" | "textnormal" | "textrm") {
+            if let Some((v, tail)) = group(t).filter(|(v, _)| {
+                !v.contains(['\\', '$', '[', ']', '{', '}', '%', '#', '*', '/', '\x60'])
+            }) {
+                out.push_str(v);
+                s = tail;
+                continue;
+            }
+        }
+        let c = match cmd {
+            "S" => '§',
+            "P" => '¶',
+            "textonehalf" => '½',
+            "textonequarter" => '¼',
+            "textthreequarters" => '¾',
+            "textendash" => '–',
+            "textemdash" => '—',
+            _ => {
+                out.push_str(&s[..s.len() - t.len()]);
+                s = t;
+                continue;
+            }
+        };
+        out.push(c);
+        s = t
+            .strip_prefix("{}")
+            .unwrap_or_else(|| t.trim_start_matches([' ', '\t']));
+    }
+    out.push_str(s);
+    out
+}
+
+#[test]
+fn citation_controls_stop_at_word_boundaries_and_leave_math_alone() {
+    assert_eq!(
+        citation_locator(r"\S{}2, \P 3, Thm.~5.1\textup{(i)}\textendash\textonehalf"),
+        "§2, ¶3, Thm.~5.1(i)–½"
+    );
+    let unknown = r"\Section{X} $\S$ \(\P\) \textup{[x]}";
+    assert_eq!(citation_locator(unknown), unknown);
+}
+
 fn declaration(s: &str) -> Option<(&str, usize, &str, &str)> {
     let (cmd, t) = command(s)?;
     if !matches!(cmd, "newcommand" | "providecommand" | "renewcommand") {
@@ -1043,10 +1102,12 @@ impl Document {
                         self.display_paragraph();
                     }
                 }
-                let display = self.layout.js.is_some()
-                    && (l.contains("equation")
-                        || l.starts_with(r"\begin{align")
-                        || l.starts_with(r"\begin{gather"));
+                let tagged_display = l == r"\[" && !self.slides && inner.contains(r"\tag{");
+                let display = tagged_display
+                    || self.layout.js.is_some()
+                        && (l.contains("equation")
+                            || l.starts_with(r"\begin{align")
+                            || l.starts_with(r"\begin{gather"));
                 if display && !self.text.trim_end_matches([' ', '\t']).ends_with('\n') {
                     self.text.push('\n');
                 }
@@ -1320,7 +1381,16 @@ impl Document {
                         continue;
                     }
                 }
-                if c == '(' || matches!(c, '/' | '[' | ']' | '*' | '#' | '\x60') {
+                // TeX has no Markdown list prefix. Keep an ordinary dot
+                // or hyphen from turning the entire following text run
+                // (including our generated markers) into a literal block.
+                let prefix = c == '.'
+                    && s.starts_with(". ")
+                    && self.text.ends_with(|v: char| v.is_ascii_digit())
+                    || c == '-'
+                        && s.starts_with("- ")
+                        && (self.text.is_empty() || self.text.ends_with(char::is_whitespace));
+                if prefix || matches!(c, '(' | '/' | '[' | ']' | '*' | '#' | '\x60') {
                     self.emit(format!("\\tex_char(\"\\u{{{:x}}}\")", c as u32));
                 } else {
                     self.text.push(c);
@@ -2792,8 +2862,7 @@ impl Document {
                     }
                     self.text.push_str(r"\cite");
                     if let Some((loc, _)) = option(t) {
-                        self.text
-                            .push_str(&format!("[{}]", loc.replace(r"\S", "§")));
+                        self.text.push_str(&format!("[{}]", citation_locator(loc)));
                     }
                     let keys = key
                         .split(',')

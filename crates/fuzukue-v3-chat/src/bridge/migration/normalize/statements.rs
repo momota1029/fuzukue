@@ -280,6 +280,7 @@ impl Document {
             .strip_prefix(r"\label")
             .and_then(group)
             .unwrap_or(("", body));
+        let body = self.crossrefs.after_aliases(key, body);
         self.paragraph();
         self.statements
             .blocks

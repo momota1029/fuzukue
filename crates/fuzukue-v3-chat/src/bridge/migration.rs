@@ -1057,6 +1057,32 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
     }
 
     #[test]
+    fn display_wrappers_and_theorem_aliases_preserve_their_boundaries() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath,amsthm}
+\newtheorem{claim}{主張}
+\begin{document}
+3. \textbf{説明} $x*y$.
+
+\begin{claim}\label{c:a}\csname ltx@label\endcsname{c:b}
+仮定を置く。
+\end{claim}
+主張\ref{c:b}による。
+\paragraph{確認}\[
+ \boxed{
+  \mathcal{X}^+ = A
+ }
+ \tag{2.3}
+\]続き。
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(!doc.text.contains(r"\csname"));
+        let (_, rest) = doc.text.split_once(r"\begin{equation}").unwrap();
+        let (eq, _) = rest.split_once(r"\end{equation}").unwrap();
+        assert!(!eq.lines().skip(1).any(|s| s.trim().is_empty()));
+        verify_layout_fixture(input, &[r#"\tag("2.3")"#, "説明", "続き", "cal(X)"])
+    }
+    #[test]
     fn tagged_display_and_forward_math_reference() -> Result<()> {
         let input = r"\documentclass{article}
 \usepackage{amsmath}
