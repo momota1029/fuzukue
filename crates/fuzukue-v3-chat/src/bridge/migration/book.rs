@@ -187,7 +187,7 @@ impl Book {
         };
         book.include(project, path, false)?;
         (book.bib, book.duplicate_keys) = unique_records(&book.bib);
-        if book.tex.contains(r"\input") {
+        if book.tex.contains(r"\input") || book.tex.contains(r"\lstinputlisting") {
             book.load_snippets(project, path)?;
         }
         if !book.missing.is_empty() {
@@ -548,10 +548,16 @@ impl Book {
     fn load_snippets(&mut self, project: &Project, entry: &str) -> Result<()> {
         self.stack.push(entry.to_owned());
         let mut visited = std::collections::BTreeSet::new();
+        let mut listings = std::collections::BTreeSet::new();
         for _ in 0..8 {
-            let requested = self.document(false)?.requested_inputs;
+            let doc = self.document(false)?;
+            for name in doc.requested_listings {
+                if listings.insert(name.clone()) {
+                    self.read_listing(project, &name)?;
+                }
+            }
             let mut added = false;
-            for name in requested {
+            for name in doc.requested_inputs {
                 if !visited.insert(name.clone()) {
                     continue;
                 }
@@ -607,8 +613,8 @@ impl Book {
             if let Some((cmd, tail)) = command(rest) {
                 if cmd == "lstinputlisting" {
                     let args = super::syntax::option(tail).map_or(tail, |(_, s)| s);
-                    if let Some((name, after)) = group(args) {
-                        self.read_listing(project, name.trim())?;
+                    if let Some((_, after)) = group(args) {
+                        // Resolve after conditionals and command arguments.
                         rest = after;
                         continue;
                     }

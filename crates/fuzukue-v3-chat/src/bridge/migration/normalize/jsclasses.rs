@@ -336,6 +336,88 @@ fn furniture(args: &mut Vec<String>, s: &str, custom: bool) {
     }
 }
 
+/// Recognize both a centered, wrapping title and a one-line title.
+/// All three arguments must be printed exactly once on either branch.
+/// The renderer, not the importer, chooses the branch after shaping.
+pub(super) fn formula_entry(body: &str) -> Option<String> {
+    fn fraction(s: &str) -> Option<f64> {
+        number(s.strip_suffix(r"\linewidth")?)
+    }
+    let compact: String = body.split_whitespace().collect();
+    let s = compact.strip_prefix(r"\par\noindent\begin{minipage}{\linewidth}\setbox")?;
+    let (reg, s) = s.split_once(r"=\hbox{")?;
+    if reg.is_empty() || !reg.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let s = s
+        .strip_prefix(r"$\textstyle#2$}")
+        .or_else(|| s.strip_prefix("$#2$}"))?;
+    let s = s.strip_prefix(&format!(r"\ifdim\wd{reg}>"))?;
+    let (limit, s) = s.split_once(r"#1\hfill#3\par\nobreak\noindent\hspace{1em}")?;
+    let limit = fraction(limit)?;
+    let s = s.strip_prefix(&format!(r"\box{reg}\else"))?;
+    let (label, column, s) = if let Some(s) = s.strip_prefix(r"\parbox[c]") {
+        let (w, s) = group(s)?;
+        let label = fraction(w)?;
+        let (gutter, s) = group(s.strip_prefix(r"{\raggedright#1}\hspace")?)?;
+        (label, label + fraction(gutter)?, s)
+    } else {
+        let (w, s) = option(s.strip_prefix(r"\makebox")?)?;
+        (0., fraction(w)?, s.strip_prefix("[l]{#1}")?)
+    };
+    let s = s.strip_prefix(&format!(r"\box{reg}\hfill#3\fi\end{{minipage}}\par"))?;
+    let spacing = if s.is_empty() {
+        0.
+    } else {
+        number(s.strip_prefix(r"\vspace{")?.strip_suffix("pt}")?)?
+    };
+    if !(0.05..=0.95).contains(&column)
+        || label < 0.
+        || label > column
+        || (label > 0. && label < 0.05)
+        || !(0.01..=0.95).contains(&limit)
+        || column + limit > 1.
+        || !(0.0..=60.).contains(&spacing)
+    {
+        return None;
+    }
+    let mut args = Vec::new();
+    for (key, value, default) in [
+        ("label", label, 0.345),
+        ("column", column, 0.365),
+        ("limit", limit, 0.568),
+        ("spacing", spacing, 6.),
+    ] {
+        if !close(value, default) {
+            args.push(format!("{key}={}", theme::native::number(value)));
+        }
+    }
+    Some(if args.is_empty() {
+        "formula_entry {}".into()
+    } else {
+        format!("formula_entry({})", args.join(", "))
+    })
+}
+
+pub(super) fn index_row(page: u16, symbol: u16, tail: u16) -> String {
+    let mut args = Vec::new();
+    for (key, value, default) in [
+        ("page", page, 0),
+        ("symbol", symbol, 300),
+        ("tail", tail, 0),
+    ] {
+        if value != default {
+            let fraction = theme::native::number(f64::from(value) / 1000.);
+            args.push(format!("{key}={fraction}"));
+        }
+    }
+    if args.is_empty() {
+        "index_row {}".into()
+    } else {
+        format!("index_row({})", args.join(", "))
+    }
+}
+
 /// Index macros use an optional page column, a formula, a description,
 /// and references aligned by \hfill. Read column widths from the macro
 /// itself so that the same layout survives changes to paper or margins.

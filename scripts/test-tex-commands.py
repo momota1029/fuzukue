@@ -65,7 +65,7 @@ def examples():
     return cases
 
 
-def convert(tool, tex):
+def convert(tool, tex, yulang):
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         entry, out = folder / "main.tex", folder / "import"
@@ -74,6 +74,16 @@ def convert(tool, tex):
                        capture_output=True, timeout=180, check=True)
         assert (out / "main.pdf").read_bytes().startswith(b"%PDF-")
         draft = (out / "main.yu").read_text(encoding="utf-8")
+        if yulang:
+            # The editable source must work alone. Do not let the CLI
+            # pick up the converter's symbol-expanded copy or prior PDF.
+            (out / "native.yu").unlink()
+            (out / "main.pdf").unlink()
+            pdf = out / "independent.pdf"
+            subprocess.run([yulang, out / "main.yu", "-o", pdf], cwd=out,
+                           timeout=180, check=True)
+            assert pdf.read_bytes().startswith(b"%PDF-")
+            assert (out / "main.yu").read_text(encoding="utf-8") == draft
         mapping = json.loads((out / "main.yu.map.json").read_bytes())
         unexpected = [row for row in draft.splitlines()
                       if any(word in row for word in (r"\tex_literal(", r"\literal(", "tex_role", "texmR"))]
@@ -81,16 +91,16 @@ def convert(tool, tex):
         return draft, mapping["math"]["formulas"]
 
 
-def check_examples(tool, cases):
+def check_examples(tool, cases, yulang):
     doc = r"\documentclass{jsarticle}\usepackage{amsmath,amssymb}\begin{document}" + "\n\n"
     doc += "\n\n".join("$" + expression + "$" for expression in cases.values())
-    _, formulas = convert(tool, doc + "\n" + r"\end{document}")
+    _, formulas = convert(tool, doc + "\n" + r"\end{document}", yulang)
     assert len(cases) == len(formulas), (len(cases), len(formulas))
     failed = [(key, row["reason"]) for key, row in zip(cases, formulas) if row.get("reason")]
     assert not failed, failed
 
 
-def check_author(tool):
+def check_author(tool, yulang):
     for lang, family, expected in [("true", "mathcal", "cal(N)"), ("false", "mathbb", "bb(N)")]:
         doc = r"""\documentclass{article}
 \newif\ifjp
@@ -102,21 +112,21 @@ def check_author(tool):
 \DeclareMathOperator{\rank}{rank}
 \begin{document}
 \T{First}{Second} $\N \subset \R$.
-$\rank(\bs{X}) \leq k$.
+$\rank(\bs{X}) \leq k$. $\mathbf{X}\in\R,\boldsymbol{x}\in\R,\boldsymbol{\vartheta}$.
 \begin{figure}\caption{First plot}\label{fig:graph}\end{figure}
 \begin{table}\caption{Small sample\label{tab:tiny}}\end{table}
 \end{document}""".replace("LANG", lang).replace("FAMILY", family)
-        draft, formulas = convert(tool, doc)
-        assert all(not row.get("reason") for row in formulas) and len(formulas) == 2
+        draft, formulas = convert(tool, doc, yulang)
+        assert all(not row.get("reason") for row in formulas) and len(formulas) == 3
         body = draft.split("\n...\n")[-1]
         word = "Second" if lang == "true" else "First"
         assert body.lstrip().startswith(word) and r"\else" not in body, body
-        assert all(s in body for s in (expected, "bb(R)", "bold(X)")), body
+        assert all(s in body for s in (expected, "bb(R)", "bold(X)", "bold(italic(X))", "bold(italic(x)) in", "bold(theta.alt)")), body
         assert re.search(r"Figure 1: First plot|\\figcaption.*First plot", body), body
         assert re.search(r"Table 1: Small sample|\\tablecaption.*Small sample", body), body
 
 
-def check_grouped_commands(tool):
+def check_grouped_commands(tool, yulang):
     text = r"""\documentclass{ltjsarticle}
 \usepackage{amsmath,amsthm,amssymb,hyperref}
 \newcommand{\setface}[3]{\expandafter\def\csname face@#1\endcsname{\fontsize{#2}{#3}\selectfont}}
@@ -133,6 +143,8 @@ def check_grouped_commands(tool):
 \newcounter{artifact}
 \renewcommand{\epsilon}{\varepsilon}
 \renewcommand{\phi}{\varphi}
+\newcommand{\setparam}{\epsilon}
+\newcommand{\bbold}[1]{\boldsymbol{#1}}
 \let\savedpreceq\preceq
 \let\savedsucceq\succeq
 \renewcommand{\preceq}{\mathrel{\BeginAccSupp{unicode,method=hex,ActualText=227C}\savedpreceq\EndAccSupp{}}}
@@ -141,6 +153,7 @@ def check_grouped_commands(tool):
 \division{start}{Overview}
 {\faceof{note} A note.} \pick{yes}, \pick{no}. \countword{1}, \countword{2}.
 \stage{p:test}{Baseline} Compare $a\preceq b \succeq c$ and $\epsilon=\phi$.
+$\boldsymbol{\epsilon}=\bbold{\setparam},\bm{\phi}$ and $\alpha\beta\in\mathbb{R}$.
 
 \settag{S.2}
 \begin{equation}\label{eq:two}x=y\end{equation}
@@ -152,10 +165,10 @@ Go to \hyperlink{first}{a note} and \href{https://example.org/p\_q?x=1\&y=2\#ref
 \hypertarget{first}{Here}. Read \url{https://example.org/link}.
 \href{file:///example.pdf}{Local file}. \href{run:example.exe}{Tool}.
 \end{document}"""
-    draft, formulas = convert(tool, text)
+    draft, formulas = convert(tool, text, yulang)
     assert all(not row.get("reason") for row in formulas)
     for expected in (r"\footnotesize[A note.]", "First, Second. One, Many.", 'newstep("Stage"',
-                     "prec.curly.eq", "succ.curly.eq", "epsilon=phi", r'\tag("S.2")',
+                     "prec.curly.eq", "succ.curly.eq", "epsilon=phi", "bold(epsilon)", "bold(phi)", "alpha beta in bb(R)", r'\tag("S.2")',
                      r'\anchor(number = "B.5", "cd:pair")', r'\anchor_ref("cd:pair")',
                      r'\anchor_page("cd:pair")', r'\jump("first")[a note]',
                      r'\link("https://example.org/p_q?x=1&y=2#ref")', r'\url("https://example.org/link")',
@@ -169,7 +182,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("converter", type=Path)
     parser.add_argument("--inventory", type=Path, help="Optional local JSON, commands[*].occurrences only")
+    parser.add_argument("--yulang", type=Path, help="Also compile each editable .yu with the Yulang CLI")
     args = parser.parse_args()
+    yulang = args.yulang.resolve(strict=True) if args.yulang else None
     tool = args.converter.resolve(strict=True)
     cases = examples()
     if args.inventory:
@@ -180,9 +195,9 @@ def main():
         if not cases:
             parser.error("No matching math examples in the inventory")
         print(f"{sum(counts.values())} static occurrences of selected names, not individual conversions")
-    check_examples(tool, cases)
-    check_author(tool)
-    check_grouped_commands(tool)
+    check_examples(tool, cases, yulang)
+    check_author(tool, yulang)
+    check_grouped_commands(tool, yulang)
     print(f"{len(cases)} synthetic math examples, local definitions, labels, links and PDF export passed")
 
 

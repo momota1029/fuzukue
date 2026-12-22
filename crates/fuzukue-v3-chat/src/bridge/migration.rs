@@ -4,7 +4,7 @@ mod book;
 mod media;
 mod normalize;
 mod reference;
-pub use reference::serve_tex_pdf;
+pub use reference::{pdf_figure_size, pdf_preview, serve_tex_pdf};
 mod syntax;
 use super::{collation, project_component, Project};
 use anyhow::{ensure, Context, Result};
@@ -1495,7 +1495,7 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
         verify_layout_fixture(
             input,
             &[
-                r#"Family( "" )+Family(x)"#,
+                r#"Family("")+Family(x)"#,
                 r#"\anchor("note:1")"#,
                 r#"\anchor_page("note:1")"#,
                 r#"\anchor("note:2")"#,

@@ -102,19 +102,52 @@ def discover(root):
     return entries
 
 
-def copy_inputs(root, entries, work):
+def figure_pdfs(server, root, entry, work):
+    # Query the static importer on the text copy. A row can contain both
+    # .pdf and bitmap alternatives for a command without an extension.
+    try:
+        data = subprocess.run([server, "--tex-figure-inputs", work, entry],
+                              capture_output=True, check=True, timeout=180)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # A broken manuscript still goes through the normal chat diagnosis.
+        print("  PDF 図の確認を完了できない原稿がありました。", flush=True)
+        return
+    for choices in json.loads(data.stdout):
+        for name in choices:
+            rel = Path(name)
+            if rel.is_absolute() or not all(allowed(p) and p.lower() != "reference"
+                                            and not any(c in p for c in "\n\r\t\\:")
+                                            for p in rel.parts):
+                continue
+            if (work / rel).is_file():
+                break
+            if rel.suffix.lower() != ".pdf":
+                continue
+            # Recheck every original component. The server knows only the
+            # copy, so a missing directory here can still be a symlink there.
+            current = root
+            for part in rel.parts:
+                current = current / part
+                if current.is_symlink() or os.path.lexists(current / ".git"):
+                    break
+            else:
+                if current.is_file():
+                    yield current
+                    break
+
+
+def copy_inputs(server, root, entries, work):
     # Only visible types consumed by the static importer. Leave old drafts,
     # history, app settings, VCS files and independent nested checkouts behind.
     pdfs = set(reference_pdfs(entries))
     count = size = skipped = 0
-    for src in visible_files(root):
+    def copy(src):
+        nonlocal size, count, skipped
         ext = src.suffix.lower()[1:]
-        if ext not in TYPES and not (ext == "pdf" and src.relative_to(root) in pdfs):
-            continue
         info = src.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > (64 if ext == "pdf" else 16) << 20:
             skipped += 1
-            continue
+            return
         size += info.st_size
         count += 1
         require(count <= 30000 and size <= 2 << 30,
@@ -123,7 +156,14 @@ def copy_inputs(root, entries, work):
         dst.parent.mkdir(parents=True, exist_ok=True)
         with src.open("rb") as original, dst.open("xb") as out:
             shutil.copyfileobj(original, out)
+
+    for src in visible_files(root):
+        if src.suffix.lower()[1:] in TYPES or src.relative_to(root) in pdfs:
+            copy(src)
     require(all((work / p).is_file() for p in entries), "選択した原稿をコピーできません。原稿のあるフォルダを選択してください。")
+    for entry in entries:
+        for src in figure_pdfs(server, root, entry, work):
+            copy(src)
     return dict(files=count, bytes=size, skipped=skipped)
 
 
@@ -269,7 +309,7 @@ def main():
         # initial copy must not block the next launch or remove a saved edit.
         workspace.mkdir()
         try:
-            copies = copy_inputs(source, entries, workspace)
+            copies = copy_inputs(server, source, entries, workspace)
             marker.write_text("v1\n", encoding="ascii")
         except (OSError, SystemExit, KeyboardInterrupt):
             shutil.rmtree(workspace, ignore_errors=True)

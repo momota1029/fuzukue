@@ -2,9 +2,11 @@
 //! Positions are in millipoints. Keep PDF text inside the host and hand
 //! only cluster ranges and distances to the typesetter.
 mod align;
+pub(super) mod figures;
 mod flow;
 mod read;
 use super::*;
+pub use figures::{preview as pdf_preview, size as pdf_figure_size};
 pub use read::serve_tex_pdf;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -172,7 +174,7 @@ pub(super) fn measure(source: &str, files: &fuzukue_v3::Files) -> Result<Value> 
         &["--measure-layout", "main.yu", &fonts, ""],
     )?
     .for_batch();
-    let mut changes = json!({"main.yu":fuzukue_v3::math::lower(source).text});
+    let mut changes = json!({"main.yu":fuzukue_v3::math::for_composer(source).text});
     for (name, bib) in files.iter().filter(|(n, _)| {
         n.ends_with(".bib")
             || matches!(
@@ -412,7 +414,12 @@ impl Project {
                 // image names and digests in the verified project manifest.
                 let (mut files, images) =
                     self.verify_export(&draft.0, &draft.1, &draft.2, options.images)?;
-                fuzukue_v3::yumark_images::measure_attachments(&draft.1, &mut files, &images);
+                fuzukue_v3::yumark_images::measure_attachments(
+                    &draft.1,
+                    &mut files,
+                    &images,
+                    pdf_figure_size,
+                );
                 let day = pdf
                     .day
                     .as_deref()

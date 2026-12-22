@@ -189,6 +189,13 @@ impl Document {
         options: &str,
         depth: usize,
     ) -> super::Result<()> {
+        if !self.listings.contains_key(path)
+            && path.len() <= 1024
+            && self.requested_listings.len() < 256
+            && !path.contains(['\\', '{', '}', '#', '%'])
+        {
+            self.requested_listings.insert(path.to_owned());
+        }
         let attrs = listing_options(options);
         if let Some(caption) = attrs.get("caption") {
             self.paragraph();

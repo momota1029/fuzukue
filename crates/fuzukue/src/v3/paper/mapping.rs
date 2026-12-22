@@ -135,7 +135,7 @@ impl Map {
 
 pub(super) fn original_offset(text: &str) -> impl Fn(usize) -> Option<usize> {
     let bom = bom_len(text);
-    let math = fuzukue_v3::math::lower(&fuzukue_v3::layout::normalize(text));
+    let math = fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text));
     let mut breaks = Vec::new();
     for (i, _) in text[bom..].match_indices("\r\n") {
         breaks.push(i + 1 - breaks.len());
@@ -156,7 +156,7 @@ fn bom_len(text: &str) -> usize {
 
 pub(super) fn normalized_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let bom = bom_len(text);
-    let math = fuzukue_v3::math::lower(&fuzukue_v3::layout::normalize(text));
+    let math = fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text));
     let offset = |n| {
         let before = text.get(bom..n)?;
         if before.ends_with('\r') && text[n..].starts_with('\n') {
@@ -184,29 +184,23 @@ mod tests {
 
     #[test]
     fn input_aliases_keep_their_source_positions() {
-        // cal is a native math call. Its TeX spelling is shortened while
-        // its argument remains addressable, even next to symbol aliases.
-        let source = "\u{feff}前\r\n$mathcal(F) * alpha$\r\n次";
-        let rendered = "前\n$cal(F) ∗ α$\n次";
+        // Only the BOM and line endings change. A byte in the middle of a
+        // native math symbol still selects that exact byte in the source.
+        let source = "\u{feff}前\r\n$mathcal(F) * alpha subset.eq ell$\r\n次";
+        let rendered = "前\n$mathcal(F) * alpha subset.eq ell$\n次";
         assert_eq!(
-            fuzukue_v3::math::lower(&fuzukue_v3::layout::normalize(source)).text,
+            fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(source)).text,
             rendered
         );
-        for (key, mark) in [
-            ("mathcal", "cal"),
-            ("F", "F"),
-            ("*", "∗"),
-            ("alpha", "α"),
-            ("次", "次"),
-        ] {
+        for key in ["mathcal", "F", "*", "alpha", "set.eq", "ell", "次"] {
             let i = source.find(key).unwrap();
-            let j = rendered.find(mark).unwrap();
+            let j = rendered.find(key).unwrap();
             assert_eq!(
                 normalized_range(source, i..i + key.len()),
-                Some(j..j + mark.len())
+                Some(j..j + key.len())
             );
             assert_eq!(original_offset(source)(j), Some(i));
-            assert_eq!(original_offset(source)(j + mark.len()), Some(i + key.len()));
+            assert_eq!(original_offset(source)(j + key.len()), Some(i + key.len()));
         }
     }
 

@@ -1,7 +1,7 @@
 //! Only bytes supplied by the window's worker are available. A new screen may
 //! reference the same filename with different contents, even on a map patch.
 use anyhow::{ensure, Context as _, Result};
-use fuzukue_v3::yumark_images::matches_image;
+use fuzukue_v3::yumark_images::{matches_image, pdf_figure};
 use image::{ImageFormat, ImageReader};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -20,7 +20,14 @@ impl Images {
         self.data.retain(|name, old| images.get(name) == Some(old));
         self.decoded.retain(|name, _| self.data.contains_key(name));
         for (name, bytes) in images {
-            if !self.data.contains_key(name) && matches_image(name, bytes) {
+            // The server renders PDF pages for the screen. The original
+            // page is passed only to the export process.
+            let preview = if pdf_figure(name) {
+                "preview.png"
+            } else {
+                name.as_str()
+            };
+            if !self.data.contains_key(name) && matches_image(preview, bytes) {
                 self.data.insert(name.clone(), bytes.clone());
             }
         }
@@ -37,7 +44,11 @@ impl Images {
                 .data
                 .get(name)
                 .with_context(|| format!("Missing or invalid image {name}"))?;
-            let format = ImageFormat::from_path(name)?;
+            let format = if pdf_figure(name) {
+                ImageFormat::Png
+            } else {
+                ImageFormat::from_path(name)?
+            };
             ensure!(
                 matches!(format, ImageFormat::Png | ImageFormat::Jpeg),
                 "Unsupported image"

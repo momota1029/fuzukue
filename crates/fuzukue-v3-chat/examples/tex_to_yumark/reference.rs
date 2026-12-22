@@ -16,7 +16,7 @@ pub(super) fn measure(source: &str, files: &Files) -> Result<Value> {
         &["--measure-layout", "main.yu", &fonts, ""],
     )?
     .for_batch();
-    let mut changes = json!({"main.yu":math::lower(source).text});
+    let mut changes = json!({"main.yu":math::for_composer(source).text});
     for (name, value) in files {
         if name.ends_with(".bib")
             || matches!(

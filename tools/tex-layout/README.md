@@ -1,12 +1,12 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/85bd2fa93fd19997c36169e6d1e0cc561bc51f35) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/3fdaf99817038409417a83baa06f5b497e3bb0e6) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
 ```
 
-指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/85bd2fa93fd19997c36169e6d1e0cc561bc51f35/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
+指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/3fdaf99817038409417a83baa06f5b497e3bb0e6/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
 
 jsclasses で使う欧文斜体は Latin Modern Roman Italic の 7・8・9・10・12 ポイント用の書体をまとめて読み込む。
 拡大率を適用する前の文字サイズで書体を選ぶ。旧版のフォント一式でも読み込めるように、
@@ -36,6 +36,8 @@ XeLaTeX、LuaLaTeX、upLaTeX、dvipdfmx を使う。パッケージには
 
 出力先には新しいディレクトリを指定する。`--out` を省くと一時ディレクトリに出力し、終了時に削除する。
 `--all` を省くと代表例に絞り、`--only grid picture` なら表と図の編集だけを試せる。
+`--only formula-index` は、式の幅に応じて同じ行と次の行を使い分ける索引を検査する。
+短い式と長い式を含む 6 項目で、見出し、式の先頭と右端の項目の位置を比較する。
 `--only longtable-c longtable-l longtable-r` は複数ページの表と、左右に寄せた短い表を検査する。
 85 行の表では、各ページの罫線の位置を元の PDF と照合し、見出しの「列名」を「項目」に一度書き換える。
 再出力した PDF の全 3 ページで見出しが変わり、表題が最初のページだけにあることも検査する。

@@ -166,6 +166,35 @@ def exercise_project(api, directory):
     if scenario == "auto-batch":
         exercise_tex_batch(directory / "papers/study", automatic=True)
         return
+    if scenario == "vector":
+        sample = runpy.run_path(str(ROOT / "scripts/test-v3-diagnostics.py"))
+        root = directory / "papers/study"
+        (root / "plot.pdf").write_bytes(sample["plot_pdf"]())
+        (root / "curves.tex").write_text(r"""\documentclass{ltjsarticle}
+\usepackage{graphicx}
+\begin{document}
+\section{二つの曲線}
+時刻 $t$ に対する観測値の変化を比較する。
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=.86\linewidth]{plot.pdf}
+\caption{観測値の推移}
+\end{figure}
+\end{document}
+""")
+        click(452, 828)
+        paste("/tex curves.tex")
+        key("Control_L", "Return")
+        target = root / "curves.yu"
+        wait(target.is_file, "save vector figure")
+        assert "curves-figure-1.pdf" in target.read_text()
+        assert (root / "curves-figure-1.pdf").read_bytes().startswith(b"%PDF-")
+        time.sleep(1)
+        shot("vector-chat")
+        click(554, 229)
+        time.sleep(2)
+        shot("vector-opened")
+        return
     if scenario in ("auto-chat", "frames"):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
         root = directory / "papers/study"

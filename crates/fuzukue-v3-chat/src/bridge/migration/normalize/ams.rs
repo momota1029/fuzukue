@@ -95,17 +95,50 @@ impl Document {
         self.notes.insert("sideset の左右の添字位置を確認".into());
         Ok(())
     }
+
+    pub(super) fn bold_atom(&self, s: &str, italic: bool) -> Option<String> {
+        let mut arg = s.trim();
+        // Follow the active definition, including a local choice of
+        // epsilon/phi. Do not reduce macros with parameters or cycles.
+        for _ in 0..16 {
+            if let Some((cmd, "")) = command(arg) {
+                if let Some((arity, value)) = self.macros.get(cmd) {
+                    if *arity != 0 {
+                        return None;
+                    }
+                    arg = value.trim();
+                    continue;
+                }
+            }
+            return bold_glyph(arg, italic);
+        }
+        None
+    }
 }
 
-pub(super) fn bold(s: &str) -> Option<String> {
-    let s = s.trim();
+fn bold_glyph(s: &str, italic: bool) -> Option<String> {
     if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() {
+        if italic && s.as_bytes()[0].is_ascii_alphabetic() {
+            return Some(format!(" bold(italic({s})) "));
+        }
         return Some(format!(" bold({s}) "));
     }
     let (name, rest) = command(s)?;
     if !rest.is_empty() {
         return None;
     }
+    let name = match name {
+        "epsilon" => "epsilon.alt",
+        "varepsilon" => "epsilon",
+        "phi" => "phi.alt",
+        "varphi" => "phi",
+        "vartheta" => "theta.alt",
+        "varkappa" => "kappa.alt",
+        "varrho" => "rho.alt",
+        "varpi" => "pi.alt",
+        "varsigma" => "sigma.alt",
+        name => name,
+    };
     fuzukue_v3::math::bold_greek(name)?;
     Some(format!(" bold({name}) "))
 }

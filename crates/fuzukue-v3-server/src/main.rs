@@ -585,6 +585,21 @@ fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--measure-tex-pdf")) {
         return fuzukue_v3_chat::serve_tex_pdf();
     }
+    if std::env::args().nth(1).as_deref() == Some("--tex-figure-inputs") {
+        let args = std::env::args().skip(2).collect::<Vec<_>>();
+        let [folder, entry] = args.as_slice() else {
+            bail!("Usage: fuzukue-v3-server --tex-figure-inputs COPY ENTRY")
+        };
+        let root = std::fs::canonicalize(folder)?;
+        let project = fuzukue_v3_chat::Project {
+            label: String::new(),
+            private: root.join(".state"),
+            root,
+            library: None,
+        };
+        serde_json::to_writer(std::io::stdout(), &project.tex_figure_inputs(entry)?)?;
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--copy-cards")) {
         let args = std::env::args_os().skip(2).collect::<Vec<_>>();
         let [source, destination] = args.as_slice() else {

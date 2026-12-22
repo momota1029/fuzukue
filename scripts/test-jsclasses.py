@@ -615,6 +615,31 @@ SLOPED = r"""\begin{figure}[ht]
 """
 
 
+# The two definitions differ in register, title box, widths and spacing.
+# No command name or threshold is fixed by the importer.
+INDEX_MACROS = r"""
+\newcommand{\shortrow}[3]{%
+  \par\noindent\begin{minipage}{\linewidth}%
+  \setbox2=\hbox{$#2$}\ifdim\wd2>.48\linewidth
+  #1\hfill#3\par\nobreak\noindent\hspace{1em}\box2%
+  \else\makebox[.4\linewidth][l]{#1}\box2\hfill#3%
+  \fi\end{minipage}\par\vspace{5pt}}
+\newcommand{\symbolrow}[3]{%
+  \par\noindent\begin{minipage}{\linewidth}%
+  \setbox0=\hbox{$\textstyle #2$}\ifdim\wd0>.5\linewidth
+  #1\hfill#3\par\nobreak\noindent\hspace{1em}\box0%
+  \else\parbox[c]{.25\linewidth}{\raggedright #1}%
+  \hspace{.05\linewidth}\box0\hfill#3%
+  \fi\end{minipage}\par\vspace{4pt}}
+"""
+FORMULAS = r"""\shortrow{加法}{x+y=2}{第一}
+\symbolrow{差の公式}{a-b=1}{第二}
+\shortrow{長い式}{a_1+a_2+a_3+a_4+a_5+a_6+a_7+a_8+a_9+a_{10}+a_{11}+a_{12}=0}{第三}
+\symbolrow{長い項目名は二行に折り返す}{u=v}{第四}
+\shortrow{面積}{\mathcal A(r)=\pi r^2}{第五}
+\symbolrow{検算}{t=z}{第六}
+"""
+
 def cases(extended):
     short = TITLE + "\\section{章節}\n記述の位置。\n"
     for label, option in (("10pt", "10pt"), ("11pt", "11pt"), ("12pt", "12pt"),
@@ -787,6 +812,7 @@ $x$の値。
             yield Case(name + "-breaks", TITLE + COLUMNS, option)
     if not extended:
         return
+    yield Case("formula-index", FORMULAS, "10pt", "ltjsarticle", "lualatex", 0.1, INDEX_MACROS)
     for engine, tag in (("lualatex", "ltjs"), ("uplatex", "bxjs"),
                         ("lualatex", "bxjs"), ("xelatex", "bxjs")):
         for kind in ("article", "book", "report"):
@@ -939,7 +965,7 @@ def compare(case, path):
                     raise ValueError(f"page {i} reference targets differ")
             if case.name == "empty-arg":
                 source_text = (path / "out/main.yu").read_text(encoding="utf-8")
-                if (source_text.count('Family( "" )') != 2 or "Family(y)=Z" not in source_text
+                if (source_text.count('Family("")') != 2 or "Family(y)=Z" not in source_text
                         or r"\literal(" in source_text):
                     raise ValueError("empty macro arguments were lost or swallowed the next token")
             if case.name == "page-points":
@@ -1078,6 +1104,15 @@ def compare(case, path):
                     if not src or len(src) != len(dst) or any(abs(u-v) > 0.06
                             for x, y in zip(src, dst) for u, v in zip(x, y)):
                         raise ValueError(f"aligned row lost its position at {ch}")
+            if case.name == "formula-index":
+                draft = (path / "out/main.yu").read_text(encoding="utf-8")
+                if (draft.count(" = formula_entry(") != 2 or draft.count(r"\shortrow[") != 3
+                        or draft.count(r"\symbolrow[") != 3 or r"\literal(" in draft):
+                    raise ValueError("a formula index entry was flattened or duplicated")
+                src, dst = (list(symbol_origins(p)) for p in (a, b))
+                if len(src) != 6 or len(dst) != len(src) or any(
+                        abs(x-y) > 0.25 for p, q in zip(src, dst) for x, y in zip(p, q)):
+                    raise ValueError(f"formula locations {src} → {dst}")
             if case.name == "references":
                 coords = list(symbol_origins(b))
                 if len(coords) != 4 or any(abs(x-y) > 0.035 for p, q in

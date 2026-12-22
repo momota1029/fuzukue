@@ -73,6 +73,7 @@ pub(super) struct Document {
     pub(super) day: Option<chrono::NaiveDate>,
     pub markers: Vec<String>,
     stacks: BTreeMap<String, String>,
+    index_styles: BTreeMap<String, String>,
     stack_macro: Option<String>,
     numbering: numbering::Numbers,
     manual: manual::Items,
@@ -97,6 +98,7 @@ pub(super) struct Document {
     listings: BTreeMap<String, String>,
     snippets: BTreeMap<String, String>,
     pub(super) requested_inputs: BTreeSet<String>,
+    pub(super) requested_listings: BTreeSet<String>,
     snippet_bytes: usize,
     listing_bytes: usize,
     pub(super) placed_images: BTreeSet<String>,
@@ -1791,7 +1793,8 @@ impl Document {
             if cmd == "lstinputlisting" {
                 let (options, rest) = option(t).unwrap_or(("", t));
                 if let Some((path, after)) = group(rest) {
-                    self.input_listing(path.trim(), options, depth)?;
+                    let name = self.resource_path(path);
+                    self.input_listing(name.as_deref().unwrap_or(path.trim()), options, depth)?;
                     s = after;
                     continue;
                 }
@@ -3937,8 +3940,19 @@ impl Document {
                     next = group(skip_option(t)).unwrap().1
                 }
                 "includegraphics" if group(skip_option(t)).is_some() => {
-                    next = group(skip_option(t)).unwrap().1;
-                    let raw = &s[..s.len() - next.len()];
+                    let (path, after) = group(skip_option(t)).unwrap();
+                    next = after;
+                    let original = &s[..s.len() - next.len()];
+                    let resolved =
+                        self.resource_path(path)
+                            .filter(|name| name != path)
+                            .map(|name| {
+                                format!(
+                                    "{}{{{name}}}",
+                                    &original[..original.len() - path.len() - 2]
+                                )
+                            });
+                    let raw = resolved.as_deref().unwrap_or(original);
                     if let Some(name) = self.images.get(raw).filter(|_| !self.slides).cloned() {
                         self.placed_images.insert(name.clone());
                         let options = option(t).map_or("", |p| p.0);
@@ -3952,6 +3966,10 @@ impl Document {
                                 let key = key.trim();
                                 let value =
                                     value.trim().trim_start_matches('{').trim_end_matches('}');
+                                if key == "page" && name.ends_with(".pdf") {
+                                    // The exported sibling already holds the selected page.
+                                    continue;
+                                }
                                 if key == "width" {
                                     let fraction = [r"\linewidth", r"\columnwidth", r"\textwidth"]
                                         .iter()
@@ -4308,6 +4326,48 @@ fn is_page_break(cmd: &str) -> bool {
 // Match the definition, not a manuscript name. The arguments of a heading,
 // navigation link or coloured box can themselves contain formulae.
 impl Document {
+    /// Keep the author's index command when possible. A locally redefined
+    /// layout keeps a separate alias instead of changing earlier entries.
+    fn index_style(&mut self, cmd: &str, style: String) -> String {
+        let familiar = cmd.len() <= 64
+            && cmd.starts_with(|c: char| c.is_ascii_lowercase())
+            && cmd.bytes().all(|b| b.is_ascii_alphabetic())
+            && !matches!(
+                cmd,
+                "entry" | "row" | "item" | "index" | "formula" | "symbol"
+            )
+            && ["idx", "entry", "item", "row", "index", "formula", "symbol"]
+                .iter()
+                .any(|s| cmd.to_ascii_lowercase().contains(s));
+        let base = if familiar {
+            cmd
+        } else if style.starts_with("formula_entry") {
+            "formulaitem"
+        } else {
+            "indexitem"
+        };
+        let mut name = base.to_string();
+        let mut count = 1;
+        while self.index_styles.get(&name).is_some_and(|s| *s != style)
+            || self.stacks.values().any(|old| old == &name)
+            || self.aliases.contains_key(&name)
+            || name != cmd && self.macros.contains_key(&name)
+        {
+            count += 1;
+            name = format!("{base}{count}");
+        }
+        self.index_styles.insert(name.clone(), style);
+        format!("\\{name}")
+    }
+
+    fn index_separator(&mut self, fields: bool) {
+        if fields {
+            self.emit("][");
+        } else {
+            self.text.push('　');
+        }
+    }
+
     fn wrapper<'a>(&mut self, cmd: &str, tail: &'a str, depth: usize) -> Result<Option<&'a str>> {
         let (n, body) = self.macros[cmd].clone();
         if n == 0 && body.trim() == r"\end{document}" {
@@ -4394,7 +4454,7 @@ impl Document {
             args.push(a);
             rest = t;
         }
-        if self.reading_wrapper(&body, &args, depth)? {
+        if self.reading_wrapper(cmd, &body, &args, depth)? {
             return Ok(Some(rest));
         }
         if self.layout.js.is_some()
@@ -4595,21 +4655,39 @@ impl Document {
                 .js
                 .as_ref()
                 .and_then(|_| jsclasses::index_columns(&body));
-            if let Some((left, math, right)) = columns {
-                self.emit(format!("\\index_line({left},{math},{right}){{\n\n"));
-                self.paragraph();
-            }
             let tail_page = columns.is_some_and(|c| c.2 > 0);
-            if let Some(prefix) = page_column.filter(|_| !equation && !tail_page) {
+            let first_page = page_column.filter(|_| !equation && !tail_page);
+            let width = 2
+                + usize::from(first_page.is_some())
+                + usize::from(n == 4)
+                + if tail_page {
+                    1
+                } else if equation || page_column.is_none() {
+                    1 + usize::from(page_column.is_some())
+                } else {
+                    0
+                };
+            let fields = width == 4 && columns.is_some();
+            if let Some((left, math, right)) = columns {
+                if fields {
+                    let command = self.index_style(cmd, jsclasses::index_row(left, math, right));
+                    self.emit(format!("{command}["));
+                } else {
+                    self.emit(format!("\\index_line({left},{math},{right}){{\n\n"));
+                    self.paragraph();
+                }
+            }
+            if let Some(prefix) = first_page {
                 if prefix {
                     self.text.push_str("p.");
                 }
                 self.reference(args[0], true);
-                self.text.push('　');
+                self.index_separator(fields);
             }
             self.text.push('$');
             self.math_text(args[1], 0)?;
-            self.text.push_str("$　");
+            self.text.push('$');
+            self.index_separator(fields);
             let linked = columns.is_some() && self.layout.custom_head && body.contains("]{#3}");
             if linked {
                 self.emit(r"\ref_text[");
@@ -4619,33 +4697,37 @@ impl Document {
                 self.emit("]");
             }
             if n == 4 {
-                self.text.push('　');
+                self.index_separator(fields);
                 self.render(args[3], depth + 1)?;
             }
             if tail_page {
-                self.text.push_str(if page_column == Some(true) {
-                    "　p."
-                } else {
-                    "　"
-                });
+                self.index_separator(fields);
+                if page_column == Some(true) {
+                    self.text.push_str("p.");
+                }
                 self.reference(args[0], true);
             } else if equation || page_column.is_none() {
                 let key = format!("{}{}", if equation { "eq:" } else { "" }, args[0]);
-                self.text.push('　');
+                self.index_separator(fields);
                 if self.layout.js.is_some() {
                     self.emit(r"\paren_ref");
                 }
                 self.reference(&key, false);
                 if let Some(prefix) = page_column {
-                    self.text.push_str(if prefix { "　p." } else { "　" });
+                    self.index_separator(fields);
+                    if prefix {
+                        self.text.push_str("p.");
+                    }
                     self.reference(&key, true);
                 }
             }
-            self.paragraph();
-            if columns.is_some() {
-                self.emit("}");
+            if fields {
+                self.emit("]");
+            } else if columns.is_some() {
                 self.paragraph();
+                self.emit("}");
             }
+            self.paragraph();
         } else if n == 0 && body.contains(r"$\square$") {
             self.text.push_str(r"　$\square$");
         } else if n > 0

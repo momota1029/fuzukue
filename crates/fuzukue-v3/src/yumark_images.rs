@@ -24,6 +24,13 @@ impl Dimensions {
             self.0.insert(name.into(), size);
         }
     }
+    pub fn pdf(&mut self, name: &str, size: Option<(u32, u32)>) {
+        if self.0.len() < 256 && pdf_figure(name) {
+            if let Some(v @ (1..=8192, 1..=8192)) = size {
+                self.0.insert(name.into(), v);
+            }
+        }
+    }
     pub fn apply(self, files: &mut crate::Files) {
         if !self.0.is_empty() {
             files.insert(MEDIA_INPUT.into(), serde_json::to_string(&self.0).unwrap());
@@ -35,13 +42,38 @@ pub fn measure_attachments(
     source: &str,
     files: &mut crate::Files,
     assets: &std::collections::BTreeMap<String, Vec<u8>>,
+    pdf_size: impl Fn(&[u8]) -> Option<(u32, u32)>,
 ) {
     if source.contains(r"\graphic(") {
         let mut sizes = Dimensions::default();
         for (name, data) in assets {
-            sizes.read(name, std::io::Cursor::new(data));
+            if pdf_figure(name) {
+                sizes.pdf(name, pdf_size(data));
+            } else {
+                sizes.read(name, std::io::Cursor::new(data));
+            }
         }
         sizes.apply(files);
+    }
+}
+
+/// A PDF figure is a single page, with separate transport for its PNG
+/// preview. Dropped raster images continue to use valid_name/matches_image.
+pub fn pdf_figure(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        ext.eq_ignore_ascii_case("pdf") && valid_name(&format!("{stem}.png"))
+    })
+}
+
+pub fn valid_figure(name: &str) -> bool {
+    valid_name(name) || pdf_figure(name)
+}
+
+pub fn matches_figure(name: &str, bytes: &[u8]) -> bool {
+    if pdf_figure(name) {
+        bytes.len() <= MAX_YUMARK_IMAGE_BYTES && bytes.starts_with(b"%PDF-")
+    } else {
+        matches_image(name, bytes)
     }
 }
 

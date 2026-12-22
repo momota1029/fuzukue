@@ -343,7 +343,7 @@ impl Composer {
             for (key, text) in &next {
                 if s.sent.get(key) != Some(text) {
                     let body = if key.ends_with(".yu") {
-                        crate::math::lower(text).text
+                        crate::math::for_composer(text).text
                     } else {
                         text.clone()
                     };

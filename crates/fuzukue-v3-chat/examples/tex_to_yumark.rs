@@ -181,7 +181,12 @@ fn main() -> Result<()> {
     }
     let with_images = images || map["project"]["media_outputs"].is_array();
     let (mut files, attachments) = project.verify_export(&folder, &source, &map, with_images)?;
-    fuzukue_v3::yumark_images::measure_attachments(&source, &mut files, &attachments);
+    fuzukue_v3::yumark_images::measure_attachments(
+        &source,
+        &mut files,
+        &attachments,
+        fuzukue_v3_chat::pdf_figure_size,
+    );
     let mut report = map["reference_pdf"].get("layout").cloned();
     if let Some(path) = reference {
         let mut stats = reference::fit(&path, &source, &files)?;
@@ -196,7 +201,12 @@ fn main() -> Result<()> {
             },
         )?;
         let (mut f, a) = project.verify_export(&folder, &s, &m, images)?;
-        fuzukue_v3::yumark_images::measure_attachments(&s, &mut f, &a);
+        fuzukue_v3::yumark_images::measure_attachments(
+            &s,
+            &mut f,
+            &a,
+            fuzukue_v3_chat::pdf_figure_size,
+        );
         ensure!(
             a == attachments
                 && map["origin"] == m["origin"]

@@ -129,7 +129,9 @@ pub fn serve_tex_pdf() -> Result<()> {
         "Invalid reference"
     );
     let pdf = Pdf::new(bytes).map_err(|_| anyhow::anyhow!("Cannot open reference"))?;
-    ensure!((1..=512).contains(&pdf.pages().len()), "Too many pages");
+    let mode = std::env::args().nth(2);
+    let limit = if mode.is_some() { 4096 } else { 512 };
+    ensure!((1..=limit).contains(&pdf.pages().len()), "Too many pages");
     let cache = InterpreterCache::new();
     // Unembedded Ryumin/GothicBBB still carry Adobe-Japan1 character codes.
     // Only consult our own face. Never resolve a font by an input filename.
@@ -146,6 +148,9 @@ pub fn serve_tex_pdf() -> Result<()> {
         render_content: RenderContent::PAGE,
         ..Default::default()
     };
+    if let Some(mode) = mode {
+        return super::figures::serve(&pdf, &mode, &settings);
+    }
     let mut pages = Vec::new();
     let mut count = 0;
     for page in pdf.pages().iter() {
@@ -195,6 +200,10 @@ pub fn serve_tex_pdf() -> Result<()> {
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Document> {
+    serde_json::from_slice(&worker(bytes, None)?).context("Invalid PDF measurements")
+}
+
+pub(super) fn worker(bytes: &[u8], mode: Option<&str>) -> Result<Vec<u8>> {
     ensure!(
         bytes.starts_with(b"%PDF-") && bytes.len() as u64 <= LIMIT,
         "Invalid PDF"
@@ -211,6 +220,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Document> {
     }
     let mut worker = cmd
         .arg("--measure-tex-pdf")
+        .args(mode)
         .stdin(input)
         .stdout(output.try_clone()?)
         .stderr(Stdio::null())
@@ -231,7 +241,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Document> {
         std::thread::sleep(Duration::from_millis(20));
     }
     output.rewind()?;
-    let mut json = Vec::new();
-    output.take(LIMIT).read_to_end(&mut json)?;
-    serde_json::from_slice(&json).context("Invalid PDF measurements")
+    let mut result = Vec::new();
+    output.take(LIMIT).read_to_end(&mut result)?;
+    Ok(result)
 }

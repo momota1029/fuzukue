@@ -999,6 +999,119 @@ After. See \ref{fig:one}.
     print("Article figures, proportions, repeated images, missing PDF and TeX export passed")
 
 
+def check_pdf_figures(api, root):
+    slides = root / "drawing-pages.tex"
+    slides.write_text(r"""\documentclass{ltjsarticle}
+\begin{document}FirstDrawing\newpage SecondDrawing\end{document}""", encoding="utf8")
+    original = make_reference(api, slides.name)
+    folder = root / "figures"
+    folder.mkdir(exist_ok=True)
+    pdf = folder / "drawing.pdf"
+    pdf.write_bytes(original)
+    bitmap = folder / "photo.png"
+    bitmap.write_bytes(base64.b64decode(v3["PNG"]))
+    entry = root / "sub/vector.tex"
+    entry.write_text(r"""\documentclass{ltjsarticle}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\begin{document}Before.
+\includegraphics[page=2,width=.4\linewidth]{drawing.pdf}
+\includegraphics[page=1,width=.3\linewidth]{drawing}
+\includegraphics[page=2,width=.25\linewidth]{drawing.pdf}
+\includegraphics[width=.2\linewidth]{photo.png}
+\includegraphics[page=9]{drawing.pdf}
+After.\end{document}""", encoding="utf8")
+    preview = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                  path="sub/vector.tex")
+    pdf.write_bytes(original + b"%change\n")
+    api("save_migration", "error", file=THREAD, workspace=PROJECT, folder="",
+        source=preview["source"], map=preview["map"])
+    target = entry.with_suffix(".yu")
+    assert not target.exists()
+    pdf.write_bytes(original)
+    api("ask", "accepted", id="vector", message="/tex sub/vector.tex",
+        permission="accept_edits", file=THREAD, project=PROJECT)
+    turn = v3["until_complete"](api, "vector", THREAD)["chat"][-1]
+    assert turn["phase"] == "done" and not turn.get("suggestions"), turn["reply"]
+    source = target.read_text(encoding="utf-8")
+    mapping = json.loads(entry.with_suffix(".yu.map.json").read_bytes())["project"]
+    assert sorted(mapping["media"]) == ["figures/drawing.pdf", "figures/photo.png"], mapping
+    assert len(mapping["pending"]) == 1 and "page=9" in mapping["pending"][0]
+    assert source.count("vector-figure-1.pdf") == 2 and source.count("vector-figure-2.pdf") == 1
+    assert "vector-figure-3.png" in source and pdf.read_bytes() == original
+    file = PROJECT + "/sub/vector.yu"
+    for i, word in [(1, "SecondDrawing"), (2, "FirstDrawing")]:
+        name = f"vector-figure-{i}.pdf"
+        image = base64.b64decode(api("image", "image", file=file, name=name)["bytes"])
+        assert image.startswith(b"\x89PNG\r\n\x1a\n")
+        data = target.with_name(name).read_bytes()
+        assert data.startswith(b"%PDF-") and data != original
+        if shutil.which("pdftotext"):
+            text = subprocess.check_output(["pdftotext", "-", "-"], input=data).decode()
+            assert word in "".join(text.split()) and text.count("Drawing") == 1, text
+    known = api("sync", "snapshot", file=file)["known"]
+    out = v3["export"](api, file, known, "pdf")
+    assert b"/Form" in out and b"/Image" in out
+    tex = v3["export"](api, file, known, "tex")
+    assert tex.count("vector-figure-1.pdf") == 2 and tex.count("vector-figure-2.pdf") == 1
+    print("Selected vector pages, root graphicspath, image preview and PDF/TeX re-export passed")
+
+
+def check_author_resources(api, root):
+    # Even an unused command with a literal path should not add a dependency.
+    folder = root / "sub"
+    entry = folder / "notes.tex"
+    original = r"""\documentclass{ltjsarticle}
+\usepackage{listings,graphicx}
+\newcommand{\assets}{fig}
+\newcommand{\photo}[2][.5]{\includegraphics[width=#1\linewidth,keepaspectratio]{\assets/#2}}
+\newcommand{\sample}[4]{\lstinputlisting[language=Python,firstline=#2,lastline=#3,caption={#4}]{\assets/#1}}
+\newcommand{\unused}{\lstinputlisting{unused.py}}
+\newcommand{\symbolrow}[3]{\par\noindent\begin{minipage}{\linewidth}
+\setbox2=\hbox{$#2$}\ifdim\wd2>.45\linewidth
+#1\hfill#3\par\nobreak\noindent\hspace{1em}\box2
+\else\makebox[.4\linewidth][l]{#1}\box2\hfill#3\fi\end{minipage}\par\vspace{5pt}}
+\begin{document}
+\photo{plot.png}
+\sample{code.py}{2}{3}{One, two}
+\symbolrow{面積}{\mathcal{A}=\pi r^2}{第一}
+\end{document}"""
+    entry.write_text(original, encoding="utf-8")
+    (folder / "unused.py").write_text("unreachable\n")
+    snippet = "raise Exception()\nx = 42\nprint(x)\nraise Exception()\n"
+    code = folder / "fig/code.py"
+    code.write_text(snippet)
+    preview = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                  path="sub/notes.tex")
+    inputs = preview["map"]["project"]["inputs"]
+    assert set(inputs) == {"sub/notes.tex", "sub/fig/code.py"}, inputs
+    code.write_text(snippet + "# changed\n")
+    api("save_migration", "error", file=THREAD, workspace=PROJECT, folder="",
+        source=preview["source"], map=preview["map"])
+    target = entry.with_suffix(".yu")
+    assert not target.exists()
+    code.write_text(snippet)
+    api("ask", "accepted", id="wrapped", message="/tex sub/notes.tex",
+        permission="accept_edits", file=THREAD, project=PROJECT)
+    turn = v3["until_complete"](api, "wrapped", THREAD)["chat"][-1]
+    assert turn["phase"] == "done" and not turn.get("suggestions"), turn["reply"]
+    source = target.read_text(encoding="utf-8")
+    head, body = source.split("\n...\n", 1)
+    assert "my symbolrow = formula_entry(" in head
+    assert r"\symbolrow[面積][$ cal(A)=" in body
+    assert r'\graphic(width=50, "notes-figure-1.png")' in body
+    assert "One, two" in body and "x = 42\nprint(x)" in body and "raise" not in body
+    assert r"\literal(" not in body and entry.read_text(encoding="utf-8") == original
+    assert code.read_text() == snippet
+    assert not json.loads(entry.with_suffix(".yu.map.json").read_bytes())["project"]["pending"]
+    file = PROJECT + "/sub/notes.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    assert b"/Image" in v3["export"](api, file, known, "pdf")
+    tex = v3["export"](api, file, known, "tex")
+    assert "notes-figure-1.png" in tex and "print(x)" in tex and r"\ifdim" in tex
+    print("Author file arguments, formula index, line range, stale source and chat save passed")
+
+
 def check_claims(api, root):
     entry = root / "lemmas.tex"
     entry.write_bytes(NUMBERED_CLAIMS.encode())
@@ -1132,6 +1245,8 @@ def test_tex(server):
             check_slide_images(api, path.parent)
             check_article_images(api, path.parent)
             check_claims(api, path.parent)
+            check_author_resources(api, path.parent)
+            check_pdf_figures(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
 

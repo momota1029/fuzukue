@@ -9,6 +9,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 ARTICLE = r"""\documentclass{ltjsarticle}
+\usepackage{graphicx}
+\graphicspath{{plots/}}
 \input{defs}
 \title{PrivateProbe}
 \begin{document}
@@ -16,6 +18,8 @@ ARTICLE = r"""\documentclass{ltjsarticle}
 \T{EnglishOnly}{日本語}
 $\N \subset \R, \bs{x} \in \R^n$
 \includegraphics{absent.png}
+\plot{chart}
+% \includegraphics{unrelated/main.pdf}
 \end{document}
 """
 SLIDES = r"""\documentclass{beamer}
@@ -34,7 +38,27 @@ DEFS = r"""\newif\ifjp
 \newcommand{\N}{\mathcal N}
 \newcommand{\R}{\mathbb R}
 \newcommand{\bs}[1]{\boldsymbol{#1}}
+\newcommand{\plot}[1]{\includegraphics[width=.6\linewidth]{#1}}
 """
+
+
+def plot_pdf():
+    """A small vector chart, independent of the host's fonts and TeX install."""
+    drawing = b"""0.94 0.97 0.97 rg 0 0 300 120 re f
+0.68 0.76 0.76 RG 1 w 15 105 m 15 15 l 285 15 l S
+0.09 0.49 0.48 RG 3 w 15 25 m 55 30 85 98 140 75 c 195 52 249 102 285 102 c S
+0.90 0.45 0.18 RG 15 78 m 55 94 85 51 140 50 c 195 49 249 17 285 29 c S
+"""
+    parts = [b"<< /Type /Catalog /Pages 2 0 R >>",
+             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Resources << >> /Contents 4 0 R >>",
+             b"<< /Length %d >>\nstream\n" % len(drawing) + drawing + b"endstream"]
+    pdf = b"%PDF-1.4\n"
+    refs = b"xref\n0 5\n0000000000 65535 f \n"
+    for number, obj in enumerate(parts, 1):
+        refs += b"%010d 00000 n \n" % len(pdf)
+        pdf += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
+    return pdf + refs + b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n" % len(pdf) + b"%%EOF\n"
 
 
 def verify(kit, base):
@@ -47,6 +71,11 @@ def verify(kit, base):
     (original / "output/論文 1.pdf").write_bytes(b"invalid, skip guide")
     (original / "unrelated").mkdir()
     (original / "unrelated/main.pdf").write_bytes(b"not a reference")
+    (original / "plots").mkdir()
+    (original / "plots/chart.pdf").write_bytes(plot_pdf())
+    (original / "plots/extra.pdf").write_bytes(b"unused")
+    (folder / "plots").symlink_to(original / "unrelated", target_is_directory=True)
+    (original / "unrelated/chart.pdf").write_bytes(b"not a figure")
     (original / "independent/.git").mkdir(parents=True)
     (original / "independent/skip.tex").write_text(ARTICLE)
     (original / ".hidden.tex").write_text(ARTICLE)
@@ -100,7 +129,10 @@ esac
     report = (work / "report.json").read_text()
     assert all(word not in report for word in ("original", "main", "PrivateProbe", "absent", "NotAvailable"))
     summary = json.loads(report)
-    assert summary["copied"]["files"] == 5, summary
+    assert summary["copied"]["files"] == 6, summary
+    assert (work / "documents/study/plots/chart.pdf").read_bytes() == plot_pdf()
+    assert not (work / "documents/study/論文 1/plots").exists()
+    assert not (work / "documents/study/plots/extra.pdf").exists()
     assert (work / "documents/study/output/論文 1.pdf").is_file()
     assert not (work / "documents/study/unrelated/main.pdf").exists()
     first, second = summary["entries"]
@@ -113,6 +145,7 @@ esac
     assert all(r["saved"] and r["reopened"] and r["pdf"] for r in (first, second))
     saved = work / "documents/study/論文 1/main.yu"
     source = saved.read_text()
+    assert "main-figure-1.pdf" in source, source
     assert "日本語" in source and "EnglishOnly" not in source and "cal(N)" in source, source
     assert "bb(N)" in saved.with_name("slides.yu").read_text()
     assert (work / "preview/論文 1/main.pdf").read_bytes().startswith(b"%PDF-")

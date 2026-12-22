@@ -19,6 +19,9 @@ unicode-normalization = "0.1"
 tokio.workspace = true
 url = "2"
 hayro-interpret = { version = "0.10.0", default-features = false, features = ["embed-cmaps"] }
+hayro = { version = "0.10.0", default-features = false }
+hayro-write = { version = "0.11.0", default-features = false }
+pdf-writer = "0.16"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

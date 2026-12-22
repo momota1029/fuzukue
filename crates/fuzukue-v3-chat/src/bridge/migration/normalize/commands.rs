@@ -175,6 +175,50 @@ impl Document {
         None
     }
 
+    /// Only expand explicit filename components whose values are already
+    /// known at this point in the document. The resulting name goes through
+    /// the same project lookup as a direct invocation.
+    pub(super) fn resource_path(&self, raw: &str) -> Option<String> {
+        let mut buf = String::new();
+        let mut rest = raw.trim();
+        for _ in 0..16 {
+            if buf.len() + rest.len() > 1024 {
+                return None;
+            }
+            let Some(at) = rest.find('\\') else {
+                buf.push_str(rest);
+                return (!buf.contains(['{', '}', '#', '%', '\n', '\r', '\0'])).then_some(buf);
+            };
+            buf.push_str(&rest[..at]);
+            let token = &rest[at..];
+            let (cmd, mut tail) = command(token)?;
+            if cmd == "detokenize" {
+                let (name, after) = group(tail)?;
+                if name.contains('\\') {
+                    return None;
+                }
+                buf.push_str(name);
+                rest = after;
+                continue;
+            }
+            if cmd == "csname" {
+                tail = lookup(tail)?.1;
+            } else {
+                let (count, _) = self.macros.get(cmd)?;
+                for _ in 0..*count {
+                    tail = group(tail)?.1;
+                }
+            }
+            let value = self.literal_value(&token[..token.len() - tail.len()])?;
+            if value.contains('\\') {
+                return None;
+            }
+            buf.push_str(value.trim());
+            rest = tail.strip_prefix("{}").unwrap_or(tail);
+        }
+        None
+    }
+
     pub(super) fn reading_command<'s>(
         &mut self,
         cmd: &str,
@@ -325,6 +369,7 @@ impl Document {
 
     pub(super) fn reading_wrapper(
         &mut self,
+        cmd: &str,
         body: &str,
         args: &[&str],
         depth: usize,
@@ -333,6 +378,42 @@ impl Document {
         if body.starts_with(r"\begingroup") && body.contains(r"\refstepcounter{") {
             if let Some(expanded) = environments::substitute(body, args) {
                 if self.fixed_anchor(&expanded) {
+                    return Ok(true);
+                }
+            }
+        }
+        if let [title, expression, locator] = args {
+            if let Some(command) = self
+                .layout
+                .js
+                .as_ref()
+                .and_then(|_| jsclasses::formula_entry(body))
+            {
+                self.paragraph();
+                let name = self.index_style(cmd, command);
+                self.emit(name);
+                self.emit("[");
+                self.render_title(title, depth + 1)?;
+                self.emit("][");
+                self.text.push('$');
+                self.math_text(expression, 0)?;
+                self.text.push('$');
+                self.emit("][");
+                self.render_title(locator, depth + 1)?;
+                self.emit("]");
+                self.paragraph();
+                return Ok(true);
+            }
+        }
+        if command(body)
+            .is_some_and(|(name, _)| matches!(name, "includegraphics" | "lstinputlisting"))
+        {
+            if let Some(expanded) = environments::substitute(body, args) {
+                if command(&expanded)
+                    .and_then(|(_, t)| group(skip_option(t)))
+                    .is_some_and(|(_, tail)| tail.trim().is_empty())
+                {
+                    self.render(&expanded, depth + 1)?;
                     return Ok(true);
                 }
             }

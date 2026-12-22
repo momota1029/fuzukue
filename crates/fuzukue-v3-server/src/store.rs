@@ -163,6 +163,9 @@ pub(crate) fn legal(name: &str) -> bool {
                 .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
         })
 }
+fn figure(name: &str) -> bool {
+    legal(name) && fuzukue_v3::yumark_images::valid_figure(name)
+}
 fn picture(name: &str) -> bool {
     legal(name)
         && matches!(
@@ -584,11 +587,7 @@ impl Store {
         let mut out = Files::new();
         let mut sizes = fuzukue_v3::yumark_images::Dimensions::default();
         let figures: std::collections::HashSet<_> = if source.contains(r"\graphic(") {
-            source
-                .split('"')
-                .filter(|s| fuzukue_v3::yumark_images::valid_name(s))
-                .take(256)
-                .collect()
+            source.split('"').filter(|s| figure(s)).take(256).collect()
         } else {
             Default::default()
         };
@@ -602,11 +601,15 @@ impl Store {
             let Some(name) = e.file_name().into_string().ok() else {
                 continue;
             };
-            if figures.contains(name.as_str()) && picture(&name) {
+            if figures.contains(name.as_str()) && figure(&name) {
                 if e.file_type().is_ok_and(|kind| kind.is_file())
                     && e.metadata().is_ok_and(|m| m.len() <= MAX_IMAGE as u64)
                 {
-                    if let Ok(image) = File::open(e.path()) {
+                    if fuzukue_v3::yumark_images::pdf_figure(&name) {
+                        if let Ok(data) = fs::read(e.path()) {
+                            sizes.pdf(&name, fuzukue_v3_chat::pdf_figure_size(&data));
+                        }
+                    } else if let Ok(image) = File::open(e.path()) {
                         sizes.read(&name, std::io::BufReader::new(image));
                     }
                 }
@@ -911,22 +914,28 @@ impl Store {
     }
     pub fn image(&self, file: &str, name: &str) -> Result<Reply> {
         self.source(file)?;
-        ensure!(picture(name), "不正な画像名");
+        ensure!(figure(name), "不正な画像名");
         let path = self.folders.manuscript(file)?.with_file_name(name);
         regular(&path, MAX_IMAGE)?;
+        let data = fs::read(path)?;
+        let preview = if fuzukue_v3::yumark_images::pdf_figure(name) {
+            fuzukue_v3_chat::pdf_preview(&data)?
+        } else {
+            data
+        };
         Ok(Reply::Image {
-            bytes: STANDARD.encode(fs::read(path)?),
+            bytes: STANDARD.encode(preview),
         })
     }
     pub fn export_images(&self, file: &str, names: &[String]) -> Result<Files> {
-        use fuzukue_v3::yumark_images::{matches_image, valid_name};
+        use fuzukue_v3::yumark_images::matches_figure;
         use std::io::Read;
         let manuscript = self.folders.manuscript(file)?;
         let mut images = Files::new();
         let mut remaining = 32 * 1024 * 1024;
         for name in names {
             ensure!(
-                picture(name) && valid_name(name) && !images.contains_key(name),
+                figure(name) && !images.contains_key(name),
                 "PDF に使う画像名が不正です"
             );
             let path = manuscript.with_file_name(name);
@@ -938,7 +947,7 @@ impl Store {
                 .take(limit as u64 + 1)
                 .read_to_end(&mut data)?;
             ensure!(
-                data.len() <= limit && matches_image(name, &data),
+                data.len() <= limit && matches_figure(name, &data),
                 "画像の形式またはサイズを確認してください: {name}"
             );
             remaining -= data.len();

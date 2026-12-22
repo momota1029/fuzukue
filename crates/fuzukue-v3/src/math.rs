@@ -1,5 +1,5 @@
-//! ASCII spelling for Yumark mathematics. The compositor sees expanded
-//! symbols. The editor and migration maps keep the author's spelling.
+//! Keyboard spellings used by TeX migration. Native Yumark reads these
+//! symbols unchanged. Earlier engines can use the converter's native.yu.
 use std::collections::BTreeSet;
 
 const CAL: &str = "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵";
@@ -7,6 +7,15 @@ const BB: &str = "𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙ�
 const GREEK: &str = "αβγδεζηθικλμνξοπρστυφχψω";
 const BOLD_CAPITALS: &str = "𝜜𝜝𝜞𝜟𝜠𝜡𝜢𝜣𝜤𝜥𝜦𝜧𝜨𝜩𝜪𝜫𝜬𝜮𝜯𝜰𝜱𝜲𝜳𝜴";
 const BOLD_GREEK: &str = "𝜶𝜷𝜸𝜹𝜺𝜻𝜼𝜽𝜾𝜿𝝀𝝁𝝂𝝃𝝄𝝅𝝆𝝈𝝉𝝊𝝋𝝌𝝍𝝎";
+const BOLD_ALTERNATES: [(&str, char); 7] = [
+    ("epsilon.alt", '𝝐'),
+    ("theta.alt", '𝝑'),
+    ("kappa.alt", '𝝒'),
+    ("phi.alt", '𝝓'),
+    ("rho.alt", '𝝔'),
+    ("pi.alt", '𝝕'),
+    ("sigma.alt", '𝝇'),
+];
 const NAMES: [&str; 24] = [
     "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
     "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi",
@@ -270,6 +279,9 @@ fn symbol(name: &str) -> Option<char> {
 
 /// A single bold Greek symbol supported by the Yumark font.
 pub fn bold_greek(name: &str) -> Option<char> {
+    if let Some((_, glyph)) = BOLD_ALTERNATES.iter().find(|(key, _)| *key == name) {
+        return Some(*glyph);
+    }
     let i = NAMES.iter().position(|s| s.eq_ignore_ascii_case(name))?;
     if name == NAMES[i] {
         BOLD_GREEK.chars().nth(i)
@@ -283,6 +295,9 @@ pub fn bold_greek(name: &str) -> Option<char> {
 // Contiguous Unicode alphabets. The capital script and double-struck
 // letters above have gaps, so use an explicit lookup for those.
 const RANGES: &[(&str, u8, u8, char)] = &[
+    ("bold", b'A', b'Z', '𝐀'),
+    ("bold", b'a', b'z', '𝐚'),
+    ("bold", b'0', b'9', '𝟎'),
     ("mono", b'A', b'Z', '𝙰'),
     ("mono", b'a', b'z', '𝚊'),
     ("mono", b'0', b'9', '𝟶'),
@@ -307,6 +322,19 @@ pub fn spelling(c: char) -> Option<String> {
         '≥' => return Some(">=".into()),
         '≠' => return Some("!=".into()),
         _ => (),
+    }
+    if let Some((name, _)) = BOLD_ALTERNATES.iter().find(|(_, glyph)| *glyph == c) {
+        return Some(format!("bold({name})"));
+    }
+    if let Some((first, base)) = match c {
+        '𝑨'..='𝒁' => Some(('𝑨', b'A')),
+        '𝒂'..='𝒛' => Some(('𝒂', b'a')),
+        _ => None,
+    } {
+        return Some(format!(
+            "bold(italic({}))",
+            char::from(base + (c as u32 - first as u32) as u8)
+        ));
     }
     for (name, alphabet) in [("cal", CAL), ("bb", BB)] {
         if let Some(i) = alphabet.chars().position(|v| v == c) {
@@ -371,6 +399,22 @@ impl Notation {
 
 fn alphabet(name: &str, rest: &str) -> Option<(usize, String)> {
     if name == "bold" {
+        if let Some((letter, _)) = rest
+            .strip_prefix("(italic(")
+            .and_then(|s| s.split_once("))"))
+        {
+            if let [b] = letter.as_bytes() {
+                let (first, base) = match b {
+                    b'A'..=b'Z' => ('𝑨', b'A'),
+                    b'a'..=b'z' => ('𝒂', b'a'),
+                    _ => return None,
+                };
+                return Some((
+                    11,
+                    char::from_u32(first as u32 + u32::from(b - base))?.to_string(),
+                ));
+            }
+        }
         let (body, _) = rest.strip_prefix('(')?.split_once(')')?;
         return Some((body.len() + 2, bold_greek(body.trim())?.to_string()));
     }
@@ -437,6 +481,22 @@ fn root_separator(args: &str) -> Option<usize> {
 /// Lower complete tokens, including quoted formulas in Yulang definitions.
 /// Headings, comments, text atoms, escaped dollars and prose are opaque.
 pub fn lower(source: &str) -> Notation {
+    prepare(source, true)
+}
+
+/// Keep source spans intact for native math. Older manuscripts may refer
+/// to a locally bound quoted formula by its bare name instead of \name;.
+pub fn for_composer(source: &str) -> Notation {
+    if !source.contains("'$") {
+        return Notation {
+            text: source.into(),
+            ends: vec![],
+        };
+    }
+    prepare(source, false)
+}
+
+fn prepare(source: &str, expand_symbols: bool) -> Notation {
     let mut out = Notation::default();
     let mut last = 0;
     let mut i = 0;
@@ -563,7 +623,24 @@ pub fn lower(source: &str) -> Notation {
             continue;
         }
         let start = i;
-        let replacement = if roots.last() == Some(&i) {
+        let replacement = if !expand_symbols {
+            if !c.is_ascii_alphabetic() {
+                i += c.len_utf8();
+                continue;
+            }
+            let n = s.bytes().take_while(u8::is_ascii_alphabetic).count();
+            i += n;
+            let name = &s[..n];
+            if !bindings.contains(name)
+                || s[n..].starts_with(['(', '.'])
+                || s[n..].starts_with(char::is_alphanumeric)
+                || source[..start].ends_with('.')
+                || source[..start].ends_with(char::is_alphanumeric)
+            {
+                continue;
+            }
+            format!("\\{name};")
+        } else if roots.last() == Some(&i) {
             roots.pop();
             i += 1;
             ")sqrt(".to_owned()
@@ -645,6 +722,32 @@ pub fn lower(source: &str) -> Notation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_symbols_preserve_source_spelling_even_inside_quoted_math() {
+        let source =
+            "my family = '$ell^1 subset.eq bb(R)$\n...\n$family * root(3,alpha) \\family; $\n";
+        let out = for_composer(source);
+        assert_eq!(out.text, source.replace("$family ", "$\\family; "));
+        for word in ["ell", "set.eq", "root", "alpha", "*"] {
+            let i = source.find(word).unwrap();
+            let j = out.text.find(word).unwrap();
+            assert_eq!(out.lowered(i), Some(j));
+            assert_eq!(out.original(j), Some(i));
+        }
+        let alias = "my arrow = '$arrow.l$\n...\n$arrow.r arrow arrow(x) alpha$\n";
+        assert_eq!(
+            for_composer(alias).text,
+            alias.replace(" arrow arrow(", " \\arrow; arrow(")
+        );
+    }
+    #[test]
+    fn bold_italic_letters_and_variants_keep_their_keyboard_form() {
+        for glyph in "𝑨𝑿𝒁𝒂𝒛𝝐𝝑𝝒𝝓𝝔𝝕𝝇".chars() {
+            let typed = format!("$ {} in bb(R) $", spelling(glyph).unwrap());
+            assert_eq!(for_composer(&typed).text, typed);
+            assert_eq!(lower(&typed).text, format!("$ {glyph} ∈ bb(R) $"));
+        }
+    }
     #[test]
     fn math_alphabet_arguments_survive_aliases_and_spaces() {
         let source = "$mathcal( F ) + mathbb(R) + mathsf(AB) + mathtt(Var)$";

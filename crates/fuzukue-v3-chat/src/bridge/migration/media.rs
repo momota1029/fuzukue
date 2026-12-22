@@ -81,10 +81,127 @@ fn candidates<'a>(root: &str, raw: &'a str) -> Vec<&'a str> {
     let mut names = vec![clean];
     // A paper folder is sometimes selected as the root after the author
     // wrote a path relative to a parent folder.
-    if let Some((_, after)) = clean.split_once(&format!("/{root}/")) {
+    if let Some(after) = clean
+        .strip_prefix(&format!("{root}/"))
+        .or_else(|| clean.split_once(&format!("/{root}/")).map(|p| p.1))
+    {
         names.push(after)
     }
     names
+}
+
+fn page_number(options: &str) -> Option<usize> {
+    let mut page = 1;
+    for opt in options.split(',') {
+        let Some((key, value)) = opt.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "page" {
+            page = value.trim().trim_matches(['{', '}']).parse().ok()?;
+            if !(1..=4096).contains(&page) {
+                return None;
+            }
+        }
+    }
+    Some(page)
+}
+
+const MAX_SEARCH: usize = 512;
+
+struct Search<'a> {
+    root: &'a str,
+    base: &'a str,
+    dirs: Vec<String>,
+}
+
+impl<'a> Search<'a> {
+    fn new(project: &'a Project, entry: &'a str, tex: &str) -> Self {
+        let root = project
+            .root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let base = entry.rsplit_once('/').map_or("", |p| &entry[..=p.0.len()]);
+        Self {
+            root,
+            base,
+            dirs: paths(tex),
+        }
+    }
+
+    // Preserve TeX's explicit path and the existing entry-relative precedence.
+    // A bare name never searches sibling projects. Normalize each graphicspath
+    // directory together with the requested name, including moved projects.
+    fn choices(&self, raw: &str) -> Option<(usize, Vec<String>)> {
+        let t = raw.strip_prefix(r"\includegraphics")?;
+        let (options, t) = option(t).unwrap_or(("", t));
+        let (name, "") = group(t)? else { return None };
+        let page = page_number(options)?;
+        let leaf = name.rsplit('/').next()?;
+        let ext = leaf
+            .rsplit_once('.')
+            .map_or("", |p| p.1)
+            .to_ascii_lowercase();
+        let suffixes: &[&str] = match ext.as_str() {
+            "" => &[".pdf", ".png", ".jpg", ".jpeg"],
+            "png" | "jpeg" | "jpg" | "pdf" => &[""],
+            _ => return None,
+        };
+        let path = *candidates(self.root, name).first()?;
+        let mut choices = Vec::new();
+        for base in [self.base, ""] {
+            for dir in &self.dirs {
+                if base.is_empty() && !self.base.is_empty() && dir.is_empty() && !path.contains('/')
+                {
+                    continue;
+                }
+                for rel in candidates(self.root, &format!("{dir}{path}")) {
+                    for suffix in suffixes {
+                        let file = format!("{base}{rel}{suffix}");
+                        if !choices.contains(&file) {
+                            choices.push(file);
+                        }
+                    }
+                }
+            }
+            if base.is_empty() {
+                break;
+            }
+        }
+        Some((page, choices))
+    }
+}
+
+impl Project {
+    /// The local migration launcher runs this on its text copy, before any
+    /// PDF figures have been copied. Reuse the actual macro and input context.
+    /// Each row lists alternatives for one image, in resolution order.
+    pub fn tex_figure_inputs(&self, entry: &str) -> Result<Vec<Vec<String>>> {
+        let book = Book::read_with_options(self, entry, true)?;
+        if !book.tex.contains("includegraphics") {
+            return Ok(Vec::new());
+        }
+        let search = Search::new(self, entry, &book.tex);
+        let mut rows = std::collections::BTreeSet::new();
+        let mut budget = 8 * MAX_SEARCH;
+        for raw in book.document(false)?.pending {
+            let Some((_, choices)) = search.choices(&raw) else {
+                continue;
+            };
+            if choices
+                .first()
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".pdf"))
+                && !rows.contains(&choices)
+            {
+                if choices.len() > budget {
+                    break;
+                }
+                budget -= choices.len();
+                rows.insert(choices);
+            }
+        }
+        Ok(rows.into_iter().collect())
+    }
 }
 
 impl Book {
@@ -98,13 +215,7 @@ impl Book {
             return Ok(());
         }
         let doc = self.document(false)?;
-        let dirs = paths(&self.tex);
-        let base = entry.rsplit_once('/').map_or("", |p| &entry[..=p.0.len()]);
-        let root = project
-            .root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
+        let search = Search::new(project, entry, &self.tex);
         let mut total = 0;
         let mut attempts = 0;
         let prefix = if siblings {
@@ -113,70 +224,67 @@ impl Book {
             String::new()
         };
         self.media.siblings = siblings;
-        let mut by_path = BTreeMap::<String, String>::new();
+        let mut by_path = BTreeMap::<(String, usize), String>::new();
+        let mut missing = std::collections::BTreeSet::new();
         'images: for raw in doc.pending {
-            let Some(t) = raw.strip_prefix(r"\includegraphics") else {
-                continue;
-            };
             if self.media.names.contains_key(&raw) {
                 continue;
             }
-            let Some((name, "")) = group(option(t).map_or(t, |p| p.1)) else {
+            let Some((page, choices)) = search.choices(&raw) else {
                 continue;
             };
-            let ext = name
-                .rsplit_once('.')
-                .map_or("", |p| p.1)
-                .to_ascii_lowercase();
-            if !matches!(ext.as_str(), "png" | "jpeg" | "jpg") {
-                continue;
-            }
-            'file: for path in candidates(root, name) {
-                // TeX projects compiled from their root can use the
-                // full relative path even inside a nested manuscript.
-                // Prefer the manuscript and its graphicspath directories.
-                // Never guess another directory for a bare filename.
-                let from_root = !base.is_empty() && path.contains('/');
-                let choices = dirs
-                    .iter()
-                    .map(|dir| format!("{base}{dir}{path}"))
-                    .chain(from_root.then(|| path.to_owned()));
-                for input in choices {
-                    if let Some(output) = by_path.get(&input) {
-                        self.media.names.insert(raw.clone(), output.clone());
-                        break 'file;
-                    }
-                    attempts += 1;
-                    if siblings && attempts > 256 {
-                        break 'images;
-                    }
-                    ensure!(attempts <= 256, "画像の探索回数が上限を超えました");
-                    let Ok(bytes) = project.read_bytes(&input, false) else {
-                        continue;
-                    };
-                    if !fuzukue_v3::yumark_images::matches_image(&format!("image.{ext}"), &bytes) {
-                        continue;
-                    }
-                    if siblings
-                        && (self.media.files.len() >= 32 || total + bytes.len() > 32 * 1024 * 1024)
-                    {
-                        // Leave omitted figures in the review's pending list.
-                        continue 'images;
-                    }
-                    total += bytes.len();
-                    ensure!(
-                        self.media.files.len() < 32 && total <= 32 * 1024 * 1024,
-                        "画像は32点、合計32 MiBまでです"
-                    );
-                    let output = format!("{prefix}figure-{}.{}", self.media.files.len() + 1, ext);
-                    self.media.names.insert(raw.clone(), output.clone());
-                    by_path.insert(input.clone(), output.clone());
-                    self.media
-                        .digests
-                        .insert(input, format!("{:x}", Sha256::digest(&bytes)));
-                    self.media.files.insert(output, bytes);
-                    break 'file;
+            for input in choices {
+                let kind = input.rsplit_once('.').unwrap().1.to_ascii_lowercase();
+                if missing.contains(&input) {
+                    continue;
                 }
+                let key = (input.clone(), page);
+                if let Some(output) = by_path.get(&key) {
+                    self.media.names.insert(raw.clone(), output.clone());
+                    break;
+                }
+                attempts += 1;
+                if siblings && attempts > MAX_SEARCH {
+                    break 'images;
+                }
+                ensure!(attempts <= MAX_SEARCH, "画像の探索回数が上限を超えました");
+                let Ok(data) = project.read_bytes(&input, kind == "pdf") else {
+                    missing.insert(input);
+                    continue;
+                };
+                let revision = format!("{:x}", Sha256::digest(&data));
+                let bytes = if kind == "pdf" {
+                    let Ok(figure) = super::reference::figures::page(&data, page) else {
+                        // A missing page must not silently select the
+                        // first page or an unrelated bitmap instead.
+                        continue 'images;
+                    };
+                    figure
+                } else if page == 1
+                    && fuzukue_v3::yumark_images::matches_image(&format!("image.{kind}"), &data)
+                {
+                    data
+                } else {
+                    continue;
+                };
+                if siblings
+                    && (self.media.files.len() >= 128 || total + bytes.len() > 32 * 1024 * 1024)
+                {
+                    continue 'images;
+                }
+                total += bytes.len();
+                ensure!(
+                    self.media.files.len() < 128 && total <= 32 * 1024 * 1024,
+                    "画像は128点、合計32 MiBまでです"
+                );
+                let output = format!("{prefix}figure-{}.{}", self.media.files.len() + 1, kind);
+                self.media.names.insert(raw.clone(), output.clone());
+                by_path.insert(key, output.clone());
+                if let Some(previous) = self.media.digests.insert(input.clone(), revision.clone()) {
+                    ensure!(previous == revision, "{input} が更新されました");
+                }
+                self.media.files.insert(output, bytes);
+                break;
             }
         }
         if !self.media.files.is_empty() {
@@ -185,9 +293,11 @@ impl Book {
             let placed = self.document(false)?.placed_images;
             self.media.files.retain(|name, _| placed.contains(name));
             self.media.names.retain(|_, name| placed.contains(name));
-            self.media
-                .digests
-                .retain(|path, _| placed.contains(&by_path[path]));
+            self.media.digests.retain(|path, _| {
+                by_path
+                    .iter()
+                    .any(|((p, _), file)| p == path && placed.contains(file))
+            });
         }
         Ok(())
     }

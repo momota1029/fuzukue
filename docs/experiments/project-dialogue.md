@@ -113,8 +113,8 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/51128727520/artifacts/17579821022)
-   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/51128727520/artifacts/17581980362)
+1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/51160456002/artifacts/17593336660)
+   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/51160456002/artifacts/17595560889)
    を取得する。保存期限を過ぎたら、[開発ビルド](https://github.com/momota1029/fuzukue/actions/workflows/v3-demo.yml) の
    Artifacts から同じ形式の `cards-macos-26` または `cards-macos-26-intel` を選ぶ。
    ZIP の中の `.tar.gz` も展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
@@ -133,7 +133,7 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/51128727520) は GitHub にログインし、
+[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/51160456002) は GitHub にログインし、
 Artifacts から Apple Silicon 用の `preview-macos-26`、Intel 用の `preview-macos-26-intel`、
 WSL 用の `preview-linux` のうち対象の環境だけを取得する。保存期間を過ぎた場合は同じ機能を含む新しいビルドを選ぶ。
 ダウンロードした ZIP の中にある `.tar.gz` を展開する。
@@ -280,8 +280,13 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 比較画面ではその記法を ⟦ ⟧ で囲む。取り込んだ文献は `papers/talk.yu.bib` にまとめる。
 同じ場所にある元の `refs.bib` はそのまま残る。
 
-記事や Beamer の `\includegraphics` に PNG・JPEG を指定すると、対話と一括移行では
+記事や Beamer の `\includegraphics` に PNG、JPEG、PDF を指定すると、対話と一括移行では
 画像も変更案に含める。たとえば `papers/talk.tex` の図は `papers/talk-figure-1.png` になる。
+`\includegraphics[page=2]{plot.pdf}` なら、2 ページ目だけを `talk-figure-1.pdf` として保存する。
+ページの指定を省くと先頭のページを使う。同じ図の同じページは複数箇所で共有する。
+執筆画面では表示用の PNG を生成し、PDF 出力には元の線や文字を含むページを埋め込む。
+存在しないページを先頭のページに置き換えることはない。
+
 対話には画像の点数、比較画面にはコピー先の名前を表示する。保存前に入力画像を照合し、
 提案後に内容が変わった場合や保存先に同名ファイルがある場合は、その原稿の保存を止める。
 本文と画像の重なりは保存後に執筆画面で確認し、必要に応じて画像を動かす。
@@ -381,6 +386,8 @@ TeX 変換は、カードの依存関係、アプリ設定、会話や復旧の�
 コピー内の `.tex` の隣に `.yu` と `.yu.map.json` を保存し、再読み込みと PDF 出力を検査する。
 コピー元の `.yu`、設定、履歴、リンク、隠しフォルダ、別管理のリポジトリは含めない。
 対象となる画像やコードと上記の PDF 候補のうち可視フォルダのものを複製する。
+図として必要な PDF は、コピー内の `\input` と自作命令を移行時と同じ規則で展開してから探す。
+元の PDF が複数ページなら、作業コピーにはその PDF を置き、`.yu` 用には使うページだけを取り出す。
 コピーは合計 3 万ファイル・2 GiB まで。PDF は各 64 MiB、それ以外は各 16 MiB まで。
 
 メイン原稿をまとめて探すときは配布フォルダで `./TeXを移行.command --discover` を実行し、
@@ -492,7 +499,7 @@ LaTeX の `picture` は枠の寸法、原点、`\unitlength`、`\put`、`\multip
 複雑な表は段落に、対応できない図などは【要確認 n】に変換し、対応表の `project.pending` に該当部分を残す。
 変換器が解釈できない式やコマンドは `\literal` で残ることがある。件数がゼロでも組版や数学的な同値性は保証しない。
 
-fuzukue の Yumark では、数式内で `cal(F)`、`bb(R)`、`alpha`、`subset.eq`、`*`、`x^*` と入力できる。
+Yumark の数式内では、 `cal(F)`、`bb(R)`、`alpha`、`subset.eq`、`*`、`x^*` と入力できる。
 `root(n, x_i)`、`frac(1,2)_3`、`mat(1, 2; 3, 4)`、`cases(x & x > 0, 0 & x <= 0)`、
 `->`、`=>`、`!=` も使用できる。根指数は根号の左肩に置いた上付き文字で近似する。
 `cal` と `bb` はラテン大文字に対応し、`mathcal` と `mathbb` も使える。本文の強調記法や式中の引用文字列は保つ。
@@ -500,7 +507,8 @@ fuzukue の Yumark では、数式内で `cal(F)`、`bb(R)`、`alpha`、`subset.
 | 元の式 | Yumark での編集例 |
 |---|---|
 | `\mathit{AB}` | `italic(AB)` |
-| `\boldsymbol{x}` | `bold(x)` |
+| `\mathbf{x}` | `bold(x)` |
+| `\boldsymbol{x}` | `bold(italic(x))` |
 | `x\xmapsto[i]{n} y` | `x xmapsto(n,i) y` |
 | `\mathcal S_\rhd` | `cal(S)_gt.closed` |
 | `d_\text{距離}` | `d_("距離")` |
@@ -525,8 +533,9 @@ my square arg = '$\arg;^2$
 #### コマンドラインでの変換と PDF 比較
 
 サーバーと同じ版の `FUZUKUE_YUMARK_CANVAS` と `YUMARK_FONTS` を指定して実行する。
-変換先には未作成のディレクトリを指定する。`main.yu` が編集用で、`native.yu` は fuzukue の
-数式記法を展開した外部組版用のコピー。`--pdf` を付けると `main.pdf` も生成する。
+変換先には未作成のディレクトリを指定する。編集用の `main.yu` は同じ版の Yulang でも
+`yulang main.yu -o paper.pdf` で組版できる。図があれば、そのファイルも同じ場所に置く。
+`native.yu` は一部の数式記号を展開した互換用のコピー。`--pdf` を付けると `main.pdf` も生成する。
 
 ```sh
 cargo build --locked -p fuzukue-v3-chat --example tex_to_yumark
@@ -547,9 +556,10 @@ Python 3.11 以降と PyMuPDF、[対応する組版エンジン](../../tools/tex
 指定を省くと対話・一括移行と共通の自動照合を使い、Python は不要。残った差を調べる場合は `--no-reference` で参照を無効にする。
 `compare-tex-pdf.py` とクラスごとの配置検査では、変換器に元 PDF を読ませず、出力後に比較する。
 
-`--images` は単体変換用のオプション。Beamer の `\includegraphics` で参照した PNG・JPEG を `figure-1.png` などの名前で同梱する。
+`--images` は単体変換用のオプション。記事や Beamer の `\includegraphics` で参照した PNG、JPEG、PDF の選択ページを `figure-1.png` などの名前で同梱する。
 原稿のあるフォルダーと `\graphicspath` を優先し、ディレクトリ名付きの相対パスはプロジェクト直下からも探す。
-プロジェクトの外は参照しない。1 ファイル 4 MiB、合計 32 MiB、32 点までを扱う。
+プロジェクトの外は参照しない。元の PDF は 64 MiB、4,096 ページまでを読み込む。
+切り出した図やビットマップは 1 ファイル 4 MiB、合計 32 MiB、128 点までを扱う。
 各フレームの下部に 1 点を置き、同じ画像の再利用では 1 ファイルだけをコピーする。
 未配置の図や解決できない参照は対応表の `project.pending` に残す。
 PDF 出力では執筆画面と同じ組版エンジンに画像を渡す。`yulang` コマンドを別に用意する必要はない。
@@ -651,7 +661,9 @@ Python の PyMuPDF がある環境では、PDF から紙面上の寸法を取り
 #### 命令単位の検査
 
 `python3 scripts/test-tex-commands.py <変換器>` で数式の合成例、原稿ごとに意味が異なる
-略記、二言語の切替、図表の参照を検査する。任意で `--inventory <JSON>` を付けると
+略記、二言語の切替、図表の参照を検査する。`--yulang <実行ファイル>` を付けると、
+変換器が出力した PDF と `native.yu` を検査用の一時フォルダから取り除き、`main.yu` を
+直接組版する。任意で `--inventory <JSON>` を付けると
 `commands` 内の各命令の `occurrences` のうち `workspace`、`lecture`、`style` で
 出現した例に絞る。出現数は静的な集計であり、文章中の全出現位置での変換件数とは異なる。
 この検査で JSON 内の原稿やマクロ定義を実行したり、外部へ送信したりすることはない。

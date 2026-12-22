@@ -849,7 +849,7 @@ impl Document {
                     )
                 {
                     if let Some((value, tail)) = arg(t) {
-                        if let Some(code) = ams::bold(value) {
+                        if let Some(code) = self.bold_atom(value, short != r"\mathbf{#1}") {
                             self.atom(&code);
                             s = tail;
                             continue;
@@ -1004,11 +1004,12 @@ impl Document {
                 }
                 "bm" | "mathbf" | "boldsymbol"
                     if arg(t).is_some_and(|p| {
-                        (cmd == "bm" || p.0.contains('\\')) && ams::bold(p.0).is_some()
+                        (cmd == "bm" || p.0.contains('\\'))
+                            && self.bold_atom(p.0, cmd != "mathbf").is_some()
                     }) =>
                 {
                     let (v, tail) = arg(t).unwrap();
-                    self.atom(&ams::bold(v).unwrap());
+                    self.atom(&self.bold_atom(v, cmd != "mathbf").unwrap());
                     s = tail;
                 }
                 "mathbf" if group(t).is_some_and(|(v, _)| matches!(v, "+" | "-" | "=")) => {
@@ -1061,7 +1062,7 @@ impl Document {
                     .is_some_and(|(v, _)| v.len() == 1) =>
                 {
                     let (v, tail) = t.trim_start().split_once('}').unwrap();
-                    if let Some(code) = ams::bold(v) {
+                    if let Some(code) = self.bold_atom(v, false) {
                         self.atom(&code)
                     } else if matches!(v, "[" | "]") {
                         self.atom(&format!(" \"{v}\" "))

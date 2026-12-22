@@ -79,6 +79,9 @@ impl Document {
         for (command, name) in &self.stacks {
             helper.push_str(&format!("my {name} = {command}\n"));
         }
+        for (name, command) in &self.index_styles {
+            helper.push_str(&format!("my {name} = {command}\n"));
+        }
         let automatic_date = if self.markers.iter().any(|s| s == r"\today()") {
             let day = self
                 .day
@@ -216,7 +219,11 @@ impl Document {
                             || !ch.is_ascii() && fuzukue_v3::math::spelling(ch).is_some()
                     };
                     if old[..at].ends_with(|c: char| {
-                        c.is_ascii_alphanumeric() || matches!(c, ')' | ']' | '"' | '\'')
+                        // A preceding named atom already adds its trailing
+                        // separator, including alphanumeric Greek or bold text.
+                        (c.is_alphanumeric()
+                            && (c.is_ascii() || fuzukue_v3::math::spelling(c).is_none()))
+                            || matches!(c, ')' | ']' | '"' | '\'')
                     }) || old[..at].ends_with('/') && c == '∗'
                         || old[..at].ends_with(['<', '>', '!', '=', ':', '-'])
                             && insert.starts_with(['<', '>', '!', '=', '-'])
@@ -403,6 +410,24 @@ impl Document {
             let quoted = old[..at].ends_with('"')
                 && rest.starts_with('"')
                 && !old[..at].ends_with("\\literal(\"");
+            // A temporary quoted math atom supplies separators for identifiers.
+            // Omit them next to a delimiter or a space, including the separator
+            // already supplied when a following Unicode atom gains a name.
+            let mut insert = insert;
+            if quoted && !in_literal && !insert.trim().is_empty() {
+                if insert.starts_with(' ') && old[..at - 1].ends_with(['(', '[', ' ', '\n']) {
+                    insert.remove(0);
+                }
+                let next = &rest[1..];
+                if insert.ends_with(' ')
+                    && (next.starts_with([')', ']', ',', ' ', '\n', '^', '_'])
+                        || next.chars().next().is_some_and(|c| {
+                            !c.is_ascii() && fuzukue_v3::math::spelling(c).is_some()
+                        }))
+                {
+                    insert.pop();
+                }
+            }
             // TeX font declarations apply to text. A paragraph consisting
             // solely of a generated list boundary has no font of its own.
             // Keeping a one-paragraph size wrapper here would close the list
