@@ -114,6 +114,58 @@ fn standalone_document(source: &str) -> Option<String> {
     Some(format!("{no}\n{after}"))
 }
 
+// An inline size span cannot enclose a display. TeX permits a whole
+// display (and the text around it) to fit on one source line.
+fn display_edges(content: &str) -> Option<(bool, bool)> {
+    let mut s = content;
+    let mut first = false;
+    let mut last = None;
+    while let Some(i) = s.find(['\\', '$', '%']) {
+        s = &s[i..];
+        if let Some(tail) = opaque(s) {
+            s = tail;
+        } else if let Some((left, _, _, tail)) = math(s) {
+            if !matches!(left, "$" | r"\(" | r"\begin{math}") {
+                first |= s.len() == content.len();
+                last = Some(tail.is_empty());
+            }
+            s = tail;
+        } else {
+            s = command(s).map_or(&s[1..], |(_, tail)| tail);
+        }
+    }
+    last.map(|ends| (first, ends))
+}
+
+fn after_paragraph(before: &str) -> bool {
+    let previous = before.trim_end_matches([' ', '\t', '\r', '\n']);
+    previous.ends_with(r"\par")
+        || before[previous.len()..]
+            .bytes()
+            .filter(|c| *c == b'\n')
+            .count()
+            >= 2
+}
+
+#[test]
+fn size_groups_distinguish_displays_from_inline_or_quoted_math() {
+    for display in [
+        r"\[a=b\]",
+        "式 $$a=b$$ 以降",
+        r"\begin{align*}x&=y\\y&=z\end{align*}",
+    ] {
+        assert!(display_edges(display).is_some(), "{display}");
+    }
+    for inline in [
+        r"\(a=b\) と $a*b$",
+        r"\begin{math}x\end{math}",
+        r"\verb|\[x\]| % $$a$$",
+        r"\\[1ex]a\$b",
+    ] {
+        assert!(display_edges(inline).is_none(), "{inline}");
+    }
+}
+
 // Treat only whole control words as locator text. Keep unknown
 // commands and math delimiters for the regular citation reader.
 fn citation_locator(mut s: &str) -> String {
@@ -1202,18 +1254,8 @@ impl Document {
                 }
                 let js_display = self.layout.js.as_ref().is_some_and(|js| !js.xe)
                     && !matches!(l, "$" | r"\(" | r"\begin{math}");
-                if js_display {
-                    let before = input[..input.len() - s.len()].trim_end_matches([' ', '\t', '\r']);
-                    let previous = before.trim_end_matches([' ', '\t', '\r', '\n']);
-                    if previous.ends_with(r"\par")
-                        || before[previous.len()..]
-                            .bytes()
-                            .filter(|c| *c == b'\n')
-                            .count()
-                            >= 2
-                    {
-                        self.display_paragraph();
-                    }
+                if js_display && after_paragraph(&input[..input.len() - s.len()]) {
+                    self.display_paragraph();
                 }
                 let tagged_display = l == r"\[" && !self.slides && numbering::tag(inner).is_some();
                 let display = tagged_display
@@ -1328,6 +1370,14 @@ impl Document {
                         part = part.trim_start();
                     }
                     let content = part.trim_end_matches(r"\par").trim();
+                    let js_size = size.is_some() && self.layout.js.is_some();
+                    let displays = if js_size {
+                        display_edges(content)
+                    } else {
+                        None
+                    };
+                    let block_size =
+                        js_size && (content.contains(['\n', '\r']) || displays.is_some());
                     if self.talkstyle
                         && self.frame_number == 1
                         && self
@@ -1378,6 +1428,7 @@ impl Document {
                         && !self.title
                         && size.is_some_and(|n| n >= 14);
                     let decorated = bold
+                        && !block_size
                         && !custom_title
                         && !content.is_empty()
                         && !content.contains(['\n', '\r'])
@@ -1389,7 +1440,8 @@ impl Document {
                         self.emit(r"\tex_strong[");
                     }
                     let accent = color.filter(|_| !custom_title).filter(|_| {
-                        !content.contains(['\n', '\r'])
+                        !block_size
+                            && !content.contains(['\n', '\r'])
                             && !content.contains(r"\begin")
                             && !content.contains(r"\\")
                             && self.layout.slide_gap.is_none()
@@ -1413,7 +1465,8 @@ impl Document {
                             self.front("title", content, depth)?;
                         }
                     } else if let Some(n) = size.filter(|_| {
-                        !content.is_empty()
+                        !block_size
+                            && !content.is_empty()
                             && !content.contains(r"\par")
                             && !content.contains('\n')
                             && !content.contains(r"\\")
@@ -1440,18 +1493,25 @@ impl Document {
                             self.emit("\n\n}");
                             self.paragraph();
                         }
-                    } else if let Some(n) = size.filter(|_| {
-                        self.layout.js.is_some()
-                            && !content.is_empty()
-                            && content.contains(['\n', '\r'])
-                    }) {
+                    } else if let Some(n) = size.filter(|_| block_size) {
                         let previous = self.body_face;
                         self.set_body_face((n, previous.1));
+                        // A size group hides the surrounding paragraph boundaries
+                        // from the recursive scanner. Restore both display skips.
+                        let js = self.layout.js.as_ref().is_some_and(|js| !js.xe);
+                        if js
+                            && matches!(displays, Some((true, _)))
+                            && after_paragraph(&input[..input.len() - s.len()])
+                        {
+                            self.display_paragraph();
+                        }
                         self.render(content, depth + 1)?;
                         // TeX selects the baseline skip when the paragraph
                         // ends. If a group closes before \par, its final
                         // lines use the restored leading and the local font.
-                        if !part.ends_with(r"\par")
+                        let ends_display = matches!(displays, Some((_, true)));
+                        if !ends_display
+                            && !part.ends_with(r"\par")
                             && !inside.trim_end_matches([' ', '\t', '\r']).ends_with("\n\n")
                         {
                             let outer = if previous.0 == 0 { 10 } else { previous.0 };
@@ -1459,6 +1519,12 @@ impl Document {
                             self.emit(format!(r#"\tex_start("end-size {outer}")"#));
                         }
                         self.set_body_face(previous);
+                        if js
+                            && ends_display
+                            && (part.ends_with(r"\par") || jsclasses::new_paragraph(tail))
+                        {
+                            self.display_paragraph();
+                        }
                     } else {
                         self.render(content, depth + 1)?;
                     }

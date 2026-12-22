@@ -1549,6 +1549,44 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
     }
 
     #[test]
+    fn one_line_display_groups_restore_the_surrounding_font() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+{\small \[a=b\]}
+
+本文。
+
+{\large \begin{equation*}\mathcal{A}=B\end{equation*}}
+
+{\footnotesize $$c=d$$}
+
+終わり。
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let faces: Vec<_> = doc
+            .markers
+            .iter()
+            .map(String::as_str)
+            .filter(|m| m.starts_with(r"\tex_body("))
+            .collect();
+        assert_eq!(
+            faces,
+            [9, 10, 12, 10, 8, 10].map(|n| format!(r"\tex_body({n},0)"))
+        );
+        verify_layout_fixture(
+            input,
+            &[
+                r"\tex_body(9,0)",
+                "本文",
+                "cal(A)",
+                r"\tex_body(8,0)",
+                "終わり",
+            ],
+        )
+    }
+
+    #[test]
     fn display_wrappers_and_theorem_aliases_preserve_their_boundaries() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsmath,amsthm}

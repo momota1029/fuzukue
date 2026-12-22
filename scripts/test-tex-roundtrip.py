@@ -27,6 +27,7 @@ FIGURES = MATRICES | {"picture", "xe-graph", "sloped", "stealth"}
 FLOWS = {
     "standard-flow", "double-flow", "double11-flow", "nomag-flow",
     "standard-sections", "double-sections", "standard-summary", "report-inline-title",
+    "opening-alignment", "grouped-displays", "justified-inline",
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
     "custom-tags", "math-styles", "page-points", "matter", "jsreport",
@@ -230,6 +231,13 @@ def compile_and_check(name, directory, tex, env):
         else:
             delta = check_marks(original[0], exported[0]) if name in TABLES | MATRICES else ""
             flow = check_flow(original, exported) if name in FLOWS else ""
+        if name in ("opening-alignment", "grouped-displays"):
+            for p, q in zip(original, exported, strict=True):
+                src, dst = (list(JS["symbol_origins"](page, "=", 0)) for page in (p, q))
+                if len(src) != 3 or len(dst) != 3 or any(
+                    abs(x - y) > 0.025 for a, b in zip(src, dst) for x, y in zip(a, b)
+                ):
+                    raise ValueError(f"exported equation positions {src} → {dst}")
         return [name, len(original), len(targets), delta, flow, log.count("Underfull ")]
 
 

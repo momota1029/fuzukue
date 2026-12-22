@@ -188,6 +188,36 @@ VERTICAL_FLOW = r"""\setlength{\abovedisplayskip}{7pt}
 \begin{equation}x=y\end{equation}
 最後の段落。
 """
+OPENING_ALIGNMENT = r"""\begin{align*}
+x&=1\\
+y&=2
+\end{align*}
+
+最初の段落。
+\[ z=x+y \]
+続きの文章。
+"""
+GROUPED_DISPLAYS = r"""{\small \[a=b\]}
+
+本文。
+
+{\large \begin{equation*}\mathcal{A}=B\end{equation*}}
+
+{\footnotesize $$c=d$$}
+
+終わり。
+"""
+# The line endings depend on TeX's integer badness and on the stretch
+# on both sides of '='. Leave the spaces at the math boundaries intact.
+JUSTIFIED_INLINE = (
+    r"候補となるすべての点を集めた平面上の集合$\mathcal{A}$ のなかで以下の方程式$x=y$ "
+    r"を満たす点の個数がある正の整数の二倍$2n$ であると仮定したとき各点（要素） "
+    r"に対応する第一座標を取り出して$a_i$を昇順に並べて得る列を考える．" "\n\n"
+    r"有限列の各項に順番に番号をつけるとき， 与えられた列の長さを$2n$ "
+    r"としてもとの列の最初の項に割り当てる番号を$1$ と定めることにして数列の各項をすべて足し合わせた値を$x$ "
+    r"と書く場合にこの総和に最も近い値をとるようなある一つの項$a_i$ についての添字（番号） "
+    r"の値が最も小さいものを代表元として選べば$a_i$の値はただ一つに定まる．" "\n"
+)
 DISPLAY_SIZE = r"""最初の段落。
 \SIZE 続きの文である。
 \[x=y\]
@@ -722,6 +752,10 @@ $x$の値。
         yield Case(cls + "-columns", CHAPTER + HEADINGS, "twocolumn", cls)
     yield Case("vertical-display", VERTICAL_FLOW, "11pt,nomag*,a4paper",
                preamble=VERTICAL_PREAMBLE)
+    yield Case("opening-alignment", OPENING_ALIGNMENT)
+    yield Case("grouped-displays", GROUPED_DISPLAYS)
+    yield Case("justified-inline", JUSTIFIED_INLINE, "10pt,a4paper",
+               preamble="\\usepackage[dvipdfm,margin=22mm]{geometry}\n")
     for size in ("footnotesize", "small", "large", "Large", "LARGE", "Huge"):
         yield Case("display-size-" + size, DISPLAY_SIZE.replace("SIZE", size),
                    preamble="\\usepackage[dvipdfm,margin=20mm]{geometry}\n")
@@ -1010,14 +1044,17 @@ def compare(case, path):
 
                 if any(abs(u - v) > 0.02 for u, v in zip(rule(a), rule(b))):
                     raise ValueError(f"rule position or size {rule(a)} → {rule(b)}")
-            if case.name.startswith("display-size-"):
+            if case.name.startswith("display-size-") or case.name in ("opening-alignment", "grouped-displays"):
                 def math_runs(page, target):
                     return [(char["origin"][1], span["size"])
                             for block in page.get_text("rawdict")["blocks"]
                             for line in block.get("lines", []) for span in line["spans"]
                             for char in span["chars"] if char["c"] == target]
 
-                for symbol, expected in (("=", 2 if i == 1 else 1), ("(", 1 if i == 1 else 0)):
+                counts = (("=", 2 if i == 1 else 1), ("(", 1 if i == 1 else 0))
+                if case.name in ("opening-alignment", "grouped-displays"):
+                    counts = (("=", 3),)
+                for symbol, expected in counts:
                     src, dst = math_runs(a, symbol), math_runs(b, symbol)
                     if (len(src) != expected or len(dst) != expected
                             or any(abs(u-v) > 0.025 for p, q in zip(src, dst) for u, v in zip(p, q))):
