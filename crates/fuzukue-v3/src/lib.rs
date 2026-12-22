@@ -688,6 +688,8 @@ pub enum ChatUpdate {
         formulas: u32,
         literal: u32,
         pending: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unresolved: Option<u32>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         reference: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -701,6 +703,8 @@ pub enum ChatUpdate {
         formulas: u32,
         literal: u32,
         pending: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unresolved: Option<u32>,
     },
     CardsFailed,
     EditReady {

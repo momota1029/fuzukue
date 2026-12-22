@@ -20,6 +20,13 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pr
 `tex-saved.png` で新規保存の結果を確認できます。保存前にファイルができていないこと、
 原本が変わらず、未確認の下書きと対応表が二組できたことも検査します。
 
+参照先が未確定の原稿を対話から取り込む例では、`references-chat.png` に変換結果と件数、
+`references-review.png` に保存前のキー一覧が残ります。
+
+```sh
+V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-references
+```
+
 出力先を省略すると `$(bash scripts/worker-cargo.sh --target-path)/v3-shots` に保存します。
 ビルド先は [worker-cargo.sh](../scripts/worker-cargo.sh) で共有します。
 ビルド済みの同じ版を繰り返し撮る場合は、`V3_SKIP_BUILD=1` を設定できます。

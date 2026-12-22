@@ -379,6 +379,23 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                 insert.as_str(),
                 r"\pageref" | r"\tex_number" | r"\tex_paren"
             ) {
+                // The normalized link is a plain \ref while its original
+                // display convention travels in the preceding marker. Keep
+                // the convention even if no live destination was found.
+                const MISSING: &str = r#"\tex_unresolved("ref","#;
+                if !in_literal && rest.starts_with(MISSING) && insert != r"\tex_number" {
+                    let kind = if insert == r"\tex_paren" {
+                        "eqref"
+                    } else {
+                        "pageref"
+                    };
+                    changes.push(Change {
+                        start: at,
+                        end: old.len() - rest.len() + MISSING.len(),
+                        insert: format!(r#"\tex_unresolved("{kind}","#),
+                    });
+                    continue;
+                }
                 let resolved = !in_literal && rest.starts_with(r"\ref:");
                 changes.push(Change {
                     start: at,

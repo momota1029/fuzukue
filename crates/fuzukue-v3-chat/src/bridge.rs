@@ -686,6 +686,14 @@ impl Bridge {
             }
             outcome["draft"] = json!({"path":map["draft"]["path"], "items":items.len(),
                 "flagged":flagged, "warnings":warnings, "review":"pending"});
+            // Keep label names in the local review, outside the tool result
+            // and the progress journal. The count is per distinct key.
+            if let Some(keys) = map["unresolved_references"]
+                .as_array()
+                .filter(|keys| !keys.is_empty())
+            {
+                outcome["draft"]["unresolved_references"] = json!(keys.len());
+            }
             if let Some(r) = map.get("reference_pdf") {
                 outcome["draft"]["reference_pdf"] =
                     json!({"status":r["status"],"pages":r["pages"]});

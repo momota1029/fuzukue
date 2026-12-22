@@ -22,6 +22,7 @@ fn manuscript(bridge: &Bridge, queue: &Path, workspace: &str, deck: &str) -> Res
         "読順に沿って {} 枚中 {} 枚を収録した Yumark 原稿「{path}」の案を作りました。作業メモと読順にないカードは元のファイルに残ります。",
         count(&cards["total"]), count(&cards["printed"]),
     );
+    reply.push_str(&super::reference_warning(draft));
     let dependencies = count(&cards["dependency_warnings"]);
     if dependencies > 0 {
         reply.push_str(&format!(

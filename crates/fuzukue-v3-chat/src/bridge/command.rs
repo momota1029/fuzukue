@@ -9,6 +9,15 @@ use serde_json::{json, Value};
 use std::path::Path;
 use tokio::sync::mpsc;
 
+fn reference_warning(draft: &Value) -> String {
+    match draft["unresolved_references"].as_u64() {
+        Some(n) if n > 0 => {
+            format!("\n参照先が未確定のキーが {n} 件あり、原稿では「??」と表示されます。")
+        }
+        _ => String::new(),
+    }
+}
+
 fn response(reply: String) -> Output {
     Output {
         reply,
@@ -153,7 +162,7 @@ pub(crate) async fn direct(
     let draft = &report["draft"];
     let path = draft["path"].as_str().context("Missing draft path")?;
     let count = |v: &Value| v.as_u64().unwrap_or(0);
-    let files = count(&draft["inputs"]);
+    let files = count(&draft["inputs"]).max(1);
     let flagged = count(&draft["flagged"]);
     let pending = count(&draft["pending_blocks"]);
     let formulas = count(&draft["math"]["formulas"]);
@@ -162,7 +171,27 @@ pub(crate) async fn direct(
         Some("applied") => "元 PDF に合わせて配置を補正しました。",
         _ => "元 PDF による配置補正は使っていません。",
     };
-    Ok(Some(response(format!("{path} と対応表の変更案を作りました。{info}\n入力 {files} ファイル、数式 {formulas} 件（TeX のまま {literal} 件）、未変換ブロック {pending} 件、対応表の要確認 {flagged} 件。\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］を選んでください。"))))
+    let warning = reference_warning(draft);
+    let mut reply = format!(
+        "{files} ファイルから {path} と対応表の案を作りました。{info}\n数式 {formulas} 件のうち {} 件を変換しました。",
+        formulas.saturating_sub(literal)
+    );
+    if literal > 0 {
+        reply.push_str(&format!("数式 {literal} 件は TeX のままです。"));
+    }
+    if pending > 0 {
+        reply.push_str(&format!("未変換のブロックが {pending} 件あります。"));
+    }
+    if flagged > 0 {
+        reply.push_str(&format!(
+            "対応表に注意点のある項目が {flagged} 件あります。"
+        ));
+    }
+    reply.push_str(&warning);
+    reply.push_str(
+        "\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］を選んでください。",
+    );
+    Ok(Some(response(reply)))
 }
 
 #[cfg(test)]

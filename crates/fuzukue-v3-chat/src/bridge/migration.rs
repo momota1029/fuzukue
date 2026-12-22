@@ -1028,6 +1028,58 @@ Second
     }
 
     #[test]
+    fn author_notes_and_accents_keep_balanced_metadata_and_a_single_heading() -> Result<()> {
+        let tex = r#"\documentclass{jsarticle}
+\title{Erd\H{o}s と \'Swiat}
+\author{M{\"u}ller\thanks{First\\\texttt{author@example.invalid}} \and Smith\thanks{Second\\Note}}
+\date{}
+\begin{document}
+\maketitle
+\section{Garc\'{\i}a と \L{}ukasz}\label{sec:a}
+\Cref{sec:a,% comment
+sec:b}.
+\section{Second}\label{sec:b}
+\end{document}"#;
+        let doc = normalize::Document::parse(tex, false)?;
+        let text = doc.text.split_once(r"\begin{document}").unwrap().1;
+        assert!(text.contains("Erdős と Świat"), "{text}");
+        assert!(
+            text.contains("Müller（First　author@example.invalid）　Smith（Second　Note）"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r"\section{García と Łukasz}\label{sec:a}"),
+            "{text}"
+        );
+        for key in ["sec:a", "sec:b"] {
+            assert!(text.contains(&format!(r"\ref{{{key}}}")), "{text}");
+        }
+        assert!(!text.contains(r"\Cref"));
+        Ok(())
+    }
+
+    #[test]
+    fn slide_labels_and_page_links_survive_frame_normalization() -> Result<()> {
+        let tex = r"\documentclass{beamer}
+\begin{document}
+\begin{frame}[plain,label=one]{Intro}
+See \ref{two} on \pageref{two}.
+\end{frame}
+\frame[label=two]{\frametitle{Next}See \ref{one}.}
+\end{document}";
+        let doc = normalize::Document::parse(tex, false)?;
+        for expected in [
+            r"\begin{frame}[label=one]",
+            r"\begin{frame}[label=two]",
+            r"\pageref{two}",
+            r"\ref{one}",
+        ] {
+            assert!(doc.text.contains(expected), "{}", doc.text);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn beamer_title_rule_and_section_bar_use_the_template() -> Result<()> {
         let input = r"\documentclass[aspectratio=169]{beamer}
 \definecolor{track}{HTML}{D6DEE5}
@@ -1262,6 +1314,31 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
                 r#"\tex_point_page("note:2")"#,
             ],
         )
+    }
+
+    #[test]
+    fn standalone_prose_labels_keep_page_links_without_numbering_a_paragraph() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\begin{document}
+\section{(a) and (b)}\label{sec:first}
+節\ref{sec:first}、続きは\pageref{point}ページ。
+段落の途中\label{point}は番号を持たない。$x$;\
+次の行。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "(a) and (b)",
+                r#"\tex_point("point")"#,
+                r#"\tex_point_page("point")"#,
+                r"\tex_number:texref",
+                "次の行",
+            ],
+        )?;
+        let duplicate =
+            normalize::Document::parse(&input.replace("次の行", r"別\label{point}"), false)?;
+        assert_eq!(duplicate.text.matches(r"\label{point}").count(), 2);
+        Ok(())
     }
 
     #[test]

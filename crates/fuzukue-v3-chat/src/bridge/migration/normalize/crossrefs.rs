@@ -11,6 +11,7 @@ pub(super) struct CrossRefs {
     pub(super) aliases: BTreeMap<String, String>,
     urls: BTreeSet<String>,
     page_anchors: BTreeSet<String>,
+    pub(super) prose_labels: BTreeSet<String>,
 }
 
 // amsmath saves the original \label as \ltx@label. A document may
@@ -104,6 +105,7 @@ impl CrossRefs {
         declarations: Option<&statements::Statements>,
     ) {
         let mut current = "";
+        let mut seen = BTreeSet::new();
         let mut statement = None;
         let mut stack = vec![];
         while !body.is_empty() {
@@ -159,6 +161,14 @@ impl CrossRefs {
                 }
                 "label" => {
                     if let Some((key, t)) = group(skip_option(t)) {
+                        // Only free-standing, unique keys can become page
+                        // targets. Numbered constructs consume their own
+                        // labels first. Never steal a nested equation label.
+                        if !seen.insert(key.trim()) {
+                            self.prose_labels.remove(key.trim());
+                        } else if stack.is_empty() && !key.trim().is_empty() {
+                            self.prose_labels.insert(key.trim().to_owned());
+                        }
                         if !current.is_empty() && current.len() <= 80 {
                             self.labels.insert(key.trim().to_owned(), current.into());
                         }
@@ -171,6 +181,8 @@ impl CrossRefs {
                         }
                         body = t;
                         while let Some((other, after)) = adjacent_label(body) {
+                            seen.insert(other.trim());
+                            self.prose_labels.remove(other.trim());
                             if !key.is_empty()
                                 && !other.is_empty()
                                 && other.trim() != primary
@@ -300,11 +312,14 @@ impl Document {
             return None;
         }
         let (list, mut tail) = group(t.trim_start_matches('*'))?;
+        let list = strip_comments(list);
         let mut keys: Vec<_> = list.split(',').map(str::trim).collect();
+        let last_key;
         let range = cmd.ends_with("range");
         if range {
             let (last, t) = group(tail)?;
-            keys.push(last.trim());
+            last_key = strip_comments(last);
+            keys.push(last_key.trim());
             tail = t;
         }
         if keys.len() > 256

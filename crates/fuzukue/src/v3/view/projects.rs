@@ -141,12 +141,20 @@ impl Library {
 }
 
 fn conversion_counts(source: &str, map: &Value) -> String {
-    tr!(
+    let mut counts = tr!(
         "v3-tex-counts",
         literal = source.matches(r"\tex_literal(").count(),
         pending = map["project"]["pending"].as_array().map_or(0, Vec::len)
     )
-    .to_string()
+    .to_string();
+    if let Some(keys) = map["unresolved_references"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+    {
+        counts.push_str("  ·  ");
+        counts.push_str(&tr!("v3-tex-unresolved", count = keys.len()));
+    }
+    counts
 }
 
 // Display the generated notation at a placeholder in the normalized snapshot.
@@ -195,6 +203,15 @@ fn migration_review(source: &str, map: &Value, w: &mut Window, cx: &mut Cx) -> R
         tr!("v3-tex-pending", count = items.len(), flagged = flagged),
     );
     let _ = writeln!(preview, "{}", conversion_counts(source, map));
+    if let Some(keys) = map["unresolved_references"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+    {
+        let _ = writeln!(preview, "{}", tr!("v3-tex-unresolved-help"));
+        for key in keys.iter().filter_map(Value::as_str) {
+            let _ = writeln!(preview, "  · {key}");
+        }
+    }
     let reference = &map["reference_pdf"];
     if let Some(note) = conversation::reference_text(
         reference["status"].as_str().unwrap_or_default(),

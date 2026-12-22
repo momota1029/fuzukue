@@ -15,6 +15,7 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+unicode-normalization = "0.1"
 tokio.workspace = true
 qrcodegen = "1.8"
 hayro-interpret = { version = "0.10.0", default-features = false, features = ["embed-cmaps"] }

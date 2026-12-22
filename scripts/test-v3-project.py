@@ -33,6 +33,21 @@ $$
 
 CHAT_MIGRATION = "talk.tex を分割ファイルごと Yumark に移して"
 
+MISSING_REFS = r"""\documentclass{jsarticle}
+\usepackage{amsmath}
+\title{Erd\H{o}s と \'{S}wiat}
+\author{Th\'eodore M{\"u}ller}
+\date{}
+\begin{document}
+\maketitle
+\section{Garc\'{\i}a と \L{}ukasz}\label{sec:intro}
+最初の節の参照は \ref{sec:intro} と \pageref{sec:intro}。
+\pagebreak
+確認する参照は \ref{thm:limit}、\eqref{eq:bound}、\pageref{thm:limit}。
+ここで $\mathcal{F} * x$ を考える。
+\end{document}
+"""
+
 SLIDES = r"""\documentclass{beamer}
 \title[略題]{\Large 積の極限定理}
 \author{研究会}
@@ -810,6 +825,89 @@ def check_slides(api, root):
     print("Beamer, nested inputs, edit review, revision checks and PDF passed")
 
 
+def check_frame_links(api, root):
+    original = r"""\documentclass{beamer}
+\title{Erd\H{o}s (1920)}
+\author{A. M{\"u}ller}
+\date{}
+\begin{document}
+\maketitle
+\begin{frame}{Garc\'{\i}a と \L{}ukasz}
+\label{one}
+次のフレームは \ref{two}、ページは \pageref{two}。
+\pause
+再表示 $x * y$。
+\end{frame}
+\begin{frame}[label=two]{次}
+前は \ref{one}、そのページは \pageref{one}。
+\end{frame}
+\end{document}
+"""
+    entry = root / "frames.tex"
+    entry.write_bytes(original.encode())
+    proposal = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path=entry.name)
+    source = proposal["source"]
+    assert source.count(r"\slide_label(") == 2 and r"\tex_literal(" not in source
+    assert not proposal["map"].get("unresolved_references")
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=proposal["map"])
+    file = PROJECT + "/frames.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    latex = v3["export"](api, file, known, "tex")
+    for ref in (r"\label{texframe", r"\pageref{texframe", r"\ref{texframe"):
+        assert latex.count(ref) == 2, ref
+    assert entry.read_bytes() == original.encode()
+    if shutil.which("pdftotext"):
+        text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,
+            stdout=subprocess.PIPE, check=True).stdout.decode()
+        compact = "".join(text.split())
+        assert compact.count("フレームは3、ページは4。") == 2, compact
+        assert "前は2、そのページは2。" in compact
+    print("Beamer labels, pages after pauses, draft save and TeX re-export passed")
+
+
+def check_unresolved_references(api, root):
+    entry = root / "references.tex"
+    target = entry.with_suffix(".yu")
+    entry.write_bytes(MISSING_REFS.encode())
+    api("ask", "accepted", id="refs", message="/tex references.tex", file=THREAD, project=PROJECT)
+    turn = v3["until_complete"](api, "refs", THREAD)["chat"][-1]
+    assert turn["phase"] == "done" and not target.exists(), turn
+    (draft,) = turn["suggestions"]
+    ready = turn["progress"][-1]
+    assert ready["kind"] == "tex_ready" and ready["unresolved"] == 2
+    assert "キーが 2 件" in turn["reply"] and "thm:limit" not in json.dumps(turn["progress"])
+    source, mapping = draft["source"], draft["map"]
+    assert mapping["unresolved_references"] == ["eq:bound", "thm:limit"]
+    assert any("unresolved label" in (item.get("review") or []) for item in mapping["items"])
+    assert r"\tex_literal(" not in source
+    for text in ("Erdős", "Świat", "Théodore Müller", "García と Łukasz", r"\tex_newpage()"):
+        assert text in source, text
+    assert source.count(r"\tex_unresolved(") == 3 and " §" not in source
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=mapping)
+    assert target.read_bytes() == source.encode() and entry.read_bytes() == MISSING_REFS.encode()
+    file = PROJECT + "/references.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    v3["export"](api, file, known, "pdf")
+    latex = v3["export"](api, file, known, "tex")
+    for ref in (r"\ref{thm:limit}", r"\eqref{eq:bound}", r"\pageref{thm:limit}",
+                r"\ref{texref", r"\pageref{texref"):
+        assert ref in latex, ref
+    assert r"\fontfamily{\sfdefault}" in latex and "García と Łukasz" in latex
+    # The generic article path uses only two Japanese fonts by default.
+    article = root / "names.tex"
+    article.write_text(MISSING_REFS.replace("jsarticle", "article"))
+    pdf = make_reference(api, article.name)
+    if shutil.which("pdftotext"):
+        text = subprocess.run(["pdftotext", "-", "-"], input=pdf,
+            stdout=subprocess.PIPE, check=True).stdout.decode()
+        for name in ("Erdős", "Świat", "Théodore", "Müller", "García", "Łukasz"):
+            assert name in text, text
+    print("Accented names, live references, review of distinct missing keys and re-export passed")
+
+
 def test_tex(server):
     """Real local canvas, project MCP, server commit, and stale revisions."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -874,6 +972,8 @@ def test_tex(server):
             check_folder(api, path.parent, text)
             check_bibliography(api, path.parent)
             check_pdf_reference(api, path.parent)
+            check_unresolved_references(api, path.parent)
+            check_frame_links(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
 

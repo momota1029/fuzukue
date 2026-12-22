@@ -603,6 +603,10 @@ v3-progress-tex-ready = I prepared a draft from { $files } input { $files ->
     }
 v3-progress-tex-formulas = I converted { $converted } of { $formulas } formulas.
 v3-progress-tex-blocks = Figures, code and other blocks to review total { $pending }.
+v3-progress-tex-unresolved = The proposal lists { $count } unresolved reference { $count ->
+    [one] key.
+   *[other] keys.
+    }
 v3-tex-reference-applied = I adjusted the layout using the original PDF ({ $pages } pages).
 v3-tex-reference-missing = I found no matching PDF and used the TeX layout settings.
 v3-tex-reference-mismatch = The PDF didn’t match the draft. I used the TeX layout settings.
@@ -697,6 +701,8 @@ v3-tex-literal = Some TeX is still literal text
 v3-tex-bib = Replace placeholder references with the original bibliography
 v3-tex-style = Check the font style
 v3-tex-label = Unresolved label
+v3-tex-unresolved = Unresolved reference keys · { $count }
+v3-tex-unresolved-help = The draft shows “??” for these keys. Check for missing files, spelling errors and duplicate labels.
 v3-tex-comment = See the original text in the map for comments
 v3-tex-unnumbered = An unnumbered heading was retained as plain text
 v3-tex-math-total = Formulas { $total } · Converted { $converted } · Literal TeX { $literal }

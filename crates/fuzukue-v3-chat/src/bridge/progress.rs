@@ -49,6 +49,10 @@ pub(super) fn record(
     }
     let output = call();
     let count = |n: &Value| n.as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32;
+    let unresolved = |draft: &Value| {
+        let n = count(&draft["unresolved_references"]);
+        (n > 0).then_some(n)
+    };
     if cards {
         if let Ok(v) = &output {
             let d = &v["draft"];
@@ -58,6 +62,7 @@ pub(super) fn record(
                 formulas: count(&d["math"]["formulas"]),
                 literal: count(&d["math"]["literal"]),
                 pending: count(&d["pending_blocks"]),
+                unresolved: unresolved(d),
             });
         } else {
             publish(ChatUpdate::CardsFailed);
@@ -70,6 +75,7 @@ pub(super) fn record(
                 formulas: count(&d["math"]["formulas"]),
                 literal: count(&d["math"]["literal"]),
                 pending: count(&d["pending_blocks"]),
+                unresolved: unresolved(d),
                 reference: d["reference_pdf"]["status"]
                     .as_str()
                     .unwrap_or_default()

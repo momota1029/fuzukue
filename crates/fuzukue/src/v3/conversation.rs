@@ -332,7 +332,13 @@ pub(super) fn reference_text(status: &str, pages: u32) -> Option<String> {
     })
 }
 
-fn add_formula_counts(report: &mut String, formulas: u32, literal: u32, pending: u32) {
+fn add_migration_counts(
+    report: &mut String,
+    formulas: u32,
+    literal: u32,
+    pending: u32,
+    unresolved: Option<u32>,
+) {
     if formulas > 0 {
         report.push(' ');
         report.push_str(&tr!(
@@ -344,6 +350,10 @@ fn add_formula_counts(report: &mut String, formulas: u32, literal: u32, pending:
     if pending > 0 {
         report.push(' ');
         report.push_str(&tr!("v3-progress-tex-blocks", pending = pending));
+    }
+    if let Some(count) = unresolved.filter(|n| *n > 0) {
+        report.push(' ');
+        report.push_str(&tr!("v3-progress-tex-unresolved", count = count));
     }
 }
 
@@ -359,13 +369,14 @@ fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<Strin
             formulas,
             literal,
             pending,
+            unresolved,
         } => {
             let mut report = tr!(
                 "v3-progress-cards-ready",
                 cards = *cards,
                 printed = *printed
             );
-            add_formula_counts(&mut report, *formulas, *literal, *pending);
+            add_migration_counts(&mut report, *formulas, *literal, *pending, *unresolved);
             report
         }
         TexRead => tr!("v3-progress-tex-read").into(),
@@ -375,11 +386,12 @@ fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<Strin
             formulas,
             literal,
             pending,
+            unresolved,
             reference,
             reference_pages,
         } => {
             let mut report = tr!("v3-progress-tex-ready", files = *files);
-            add_formula_counts(&mut report, *formulas, *literal, *pending);
+            add_migration_counts(&mut report, *formulas, *literal, *pending, *unresolved);
             if let Some(note) = reference_text(reference, reference_pages.unwrap_or(0)) {
                 report.push(' ');
                 report.push_str(&note);

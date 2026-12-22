@@ -193,40 +193,55 @@ fn overlay(s: &str) -> (&str, &str) {
         .unwrap_or(("", s))
 }
 fn accent<'s>(cmd: &str, s: &'s str) -> Option<(char, &'s str)> {
-    let (v, t) = arg(s)?;
-    let letter = match (cmd, v) {
-        ("~", "n") => 'ñ',
-        ("~", "N") => 'Ñ',
-        ("'", "c") => 'ć',
-        ("'", "C") => 'Ć',
-        ("'", "s") => 'ś',
-        ("'", "z") => 'ź',
-        ("v", "c") => 'č',
-        ("v", "s") => 'š',
-        ("v", "z") => 'ž',
-        ("v", "r") => 'ř',
-        ("v", "S") => 'Š',
-        ("c", "c") => 'ç',
-        ("c", "C") => 'Ç',
-        ("r", "a") => 'å',
-        ("r", "A") => 'Å',
-        _ => {
-            let chars = match cmd {
-                "'" => "áéíóúýÁÉÍÓÚÝ",
-                "\x60" => "àèìòùỳÀÈÌÒÙỲ",
-                "\"" => "äëïöüÿÄËÏÖÜŸ",
-                "^" => "âêîôûŷÂÊÎÔÛŶ",
-                "~" => "ãẽĩõũỹÃẼĨÕŨỸ",
-                _ => return None,
-            };
-            let v = if v == r"\i" { "i" } else { v };
-            if v.len() != 1 {
-                return None;
-            }
-            chars.chars().nth("aeiouyAEIOUY".find(v)?)?
-        }
+    let combining = match cmd {
+        "\x60" => '\u{300}',
+        "'" => '\u{301}',
+        "^" => '\u{302}',
+        "~" => '\u{303}',
+        "=" => '\u{304}',
+        "u" => '\u{306}',
+        "." => '\u{307}',
+        "\"" => '\u{308}',
+        "r" => '\u{30a}',
+        "H" => '\u{30b}',
+        "v" => '\u{30c}',
+        "d" => '\u{323}',
+        "c" => '\u{327}',
+        "k" => '\u{328}',
+        "b" => '\u{331}',
+        _ => return None,
     };
-    Some((letter, t))
+    let (v, tail) = arg(s)?;
+    let base = match v {
+        r"\i" => 'i',
+        r"\j" => 'j',
+        _ if v.len() == 1 && v.as_bytes()[0].is_ascii_alphabetic() => v.as_bytes()[0] as char,
+        _ => return None,
+    };
+    Some((unicode_normalization::char::compose(base, combining)?, tail))
+}
+
+fn latin(cmd: &str) -> Option<char> {
+    Some(match cmd {
+        "ss" => 'ß',
+        "ae" => 'æ',
+        "AE" => 'Æ',
+        "oe" => 'œ',
+        "OE" => 'Œ',
+        "aa" => 'å',
+        "AA" => 'Å',
+        "o" => 'ø',
+        "O" => 'Ø',
+        "l" => 'ł',
+        "L" => 'Ł',
+        "th" => 'þ',
+        "TH" => 'Þ',
+        "dh" => 'ð',
+        "DH" => 'Ð',
+        "i" => 'ı',
+        "j" => 'ȷ',
+        _ => return None,
+    })
 }
 
 fn font(cmd: &str) -> Option<u8> {
@@ -319,6 +334,30 @@ fn author_separators(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+// A line break in a nested note belongs to that note, so splitting an
+// author row there would leave two malformed commands in the draft.
+fn metadata_row(s: &str) -> (&str, Option<&str>) {
+    let mut rest = s;
+    let mut depth = 0usize;
+    while !rest.is_empty() {
+        if let Some((cmd, tail)) = command(rest) {
+            if cmd == "\\" && depth == 0 {
+                return (&s[..s.len() - rest.len()], Some(tail));
+            }
+            rest = tail;
+        } else {
+            let c = rest.chars().next().unwrap();
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => (),
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    (s, None)
 }
 
 fn metadata_lines(s: &str) -> String {
@@ -896,9 +935,7 @@ impl Document {
                 let mut lines = value.as_str();
                 let mut first = true;
                 loop {
-                    let (line, tail) = lines
-                        .split_once(r"\\")
-                        .map_or((lines, None), |(s, t)| (s, Some(t)));
+                    let (line, tail) = metadata_row(lines);
                     let subtitle = self.layout.js.is_some()
                         && !first
                         && field == "title"
@@ -983,12 +1020,48 @@ impl Document {
         // Mark page links until the target has been resolved.
         if page && !self.slides {
             self.emit(r"\pageref");
-        } else if page {
-            self.notes
-                .insert("スライドのページ参照を項目参照に変換".into());
         }
         let key = self.crossrefs.aliases.get(key).map_or(key, String::as_str);
-        self.text.push_str(&format!("\\ref{{{key}}}"));
+        let command = if page && self.slides {
+            "pageref"
+        } else {
+            "ref"
+        };
+        self.text.push_str(&format!("\\{command}{{{key}}}"));
+    }
+    // A Latin name with accent commands can stay in the heading itself.
+    // Delegate every other command to render_title, including user macros.
+    fn heading_letters(&self, mut s: &str) -> Option<String> {
+        if !s.contains('\\') {
+            return None;
+        }
+        let mut out = String::new();
+        while let Some(pos) = s.find(['\\', '{']) {
+            out.push_str(&s[..pos]);
+            let rest = &s[pos..];
+            let protected = rest.starts_with('{');
+            let (cmd, t) = command(rest.strip_prefix('{').unwrap_or(rest))?;
+            if self.macros.contains_key(cmd) {
+                return None;
+            }
+            let (ch, tail) = if let Some(c) = latin(cmd) {
+                (
+                    c,
+                    t.strip_prefix("{}")
+                        .unwrap_or_else(|| jsclasses::after_control_word(t)),
+                )
+            } else {
+                accent(cmd, t)?
+            };
+            out.push(ch);
+            s = if protected {
+                tail.strip_prefix('}')?
+            } else {
+                tail
+            };
+        }
+        out.push_str(s);
+        Some(out)
     }
     fn heading(
         &mut self,
@@ -1009,6 +1082,8 @@ impl Document {
             self.emit(r"\tex_break{");
             self.paragraph();
         }
+        let letters = self.heading_letters(title);
+        let title = letters.as_deref().unwrap_or(title);
         // A Yumark # heading accepts plain text only. Keep inline mathematics
         // in a separate sized block instead of printing dollar signs.
         if title.contains(['$', '\\', '{', '}', '[', ']', '%', '*', '/', '\n']) {
@@ -1699,6 +1774,7 @@ impl Document {
                     let (body, tail) = group(skip_option(t)).unwrap();
                     self.start_frame();
                     self.text.push_str("\n\\begin{frame}");
+                    self.frame_label(t);
                     if !body.trim_start().starts_with(r"\frametitle") {
                         self.text.push_str("{}");
                     }
@@ -1925,6 +2001,7 @@ impl Document {
                                 }
                             }
                             self.text.push_str(r"\begin{frame}");
+                            self.frame_label(tail);
                             let tail = skip_option(tail);
                             if let Some((title, after)) = tail
                                 .trim_start_matches([' ', '\t'])
@@ -2928,9 +3005,7 @@ impl Document {
                         self.notes.insert("罫線または支柱の寸法を確認".into());
                     }
                 }
-                "'" | "\x60" | "\"" | "^" | "~" | "v" | "c" | "r"
-                    if !self.macros.contains_key(cmd) && accent(cmd, t).is_some() =>
-                {
+                _ if !self.macros.contains_key(cmd) && accent(cmd, t).is_some() => {
                     let (c, tail) = accent(cmd, t).unwrap();
                     self.text.push(c);
                     next = tail;
@@ -3114,23 +3189,11 @@ impl Document {
                 "textonehalf" => self.text.push('½'),
                 "textonequarter" => self.text.push('¼'),
                 "textthreequarters" => self.text.push('¾'),
-                "ss" | "ae" | "AE" | "oe" | "OE" | "aa" | "AA" | "o" | "O" | "l" | "L"
-                    if !self.macros.contains_key(cmd) =>
-                {
-                    self.text.push(match cmd {
-                        "ss" => 'ß',
-                        "ae" => 'æ',
-                        "AE" => 'Æ',
-                        "oe" => 'œ',
-                        "OE" => 'Œ',
-                        "aa" => 'å',
-                        "AA" => 'Å',
-                        "o" => 'ø',
-                        "O" => 'Ø',
-                        "l" => 'ł',
-                        _ => 'Ł',
-                    });
-                    next = jsclasses::after_control_word(t);
+                _ if !self.macros.contains_key(cmd) && latin(cmd).is_some() => {
+                    self.text.push(latin(cmd).unwrap());
+                    next = t
+                        .strip_prefix("{}")
+                        .unwrap_or_else(|| jsclasses::after_control_word(t));
                 }
                 "caption"
                     if self.caption_env.is_some()
@@ -3255,16 +3318,18 @@ impl Document {
                         if bold && !italic {
                             self.emit(r"\tex_strong[");
                         }
-                        if cmd == "footnote" {
+                        if matches!(cmd, "footnote" | "thanks") {
                             self.text.push('（');
                         }
-                        if cmd == "shortstack" {
+                        if matches!(cmd, "shortstack" | "thanks") {
                             self.render(&body.replace(r"\\", "　"), depth + 1)?;
-                            self.notes.insert("shortstack の改行を空きに変換".into());
+                            if cmd == "shortstack" || body.contains(r"\\") {
+                                self.notes.insert(format!("{cmd} の改行を空きに変換"));
+                            }
                         } else {
                             self.render(body, depth + 1)?;
                         }
-                        if cmd == "footnote" {
+                        if matches!(cmd, "footnote" | "thanks") {
                             self.text.push('）');
                         }
                         if bold || sans || italic {
@@ -3344,6 +3409,28 @@ impl Document {
                     self.paragraph();
                     self.emit(r"\tex_newpage()");
                     self.paragraph();
+                }
+                "pagebreak" if !self.macros.contains_key(cmd) && !self.slides => {
+                    let (priority, tail) = option(t).unwrap_or(("4", t));
+                    match priority.trim() {
+                        "4" if self.layout.js.is_some() => {
+                            self.paragraph();
+                            self.emit(r"\tex_newpage()");
+                            self.paragraph();
+                        }
+                        "4" => {
+                            self.paragraph();
+                            self.notes.insert("改ページ位置を確認".into());
+                        }
+                        "0" | "1" | "2" | "3" => {
+                            self.notes
+                                .insert("任意の改ページ位置は組版時に再計算".into());
+                        }
+                        _ => {
+                            self.unresolved(&s[..s.len() - tail.len()]);
+                        }
+                    }
+                    next = jsclasses::after_control_word(tail);
                 }
                 "noindent"
                     if self.layout.js.is_some()
@@ -3500,6 +3587,12 @@ impl Document {
                     self.emit(r"\hfill()");
                     next = jsclasses::after_control_word(t);
                 }
+                "\r" | "\n" | "\t" => {
+                    self.text.push('\u{a0}');
+                    if cmd == "\r" {
+                        next = t.strip_prefix('\n').unwrap_or(t);
+                    }
+                }
                 "hfill" | " " | "," | ";" | "and" => self.text.push('　'),
                 "_" | "&" | "#" | "%" | "$" | "{" | "}" => self.emit(format!(
                     "\\tex_char(\"{}\")",
@@ -3535,6 +3628,15 @@ impl Document {
                     );
                     next = tail;
                 }
+                "label"
+                    if self.layout.js.is_some()
+                        && group(t).is_some_and(|(key, _)| {
+                            self.crossrefs.prose_labels.contains(key) && self.page_anchor(key)
+                        }) =>
+                {
+                    next = group(t).unwrap().1;
+                    self.notes.insert("本文中の独立したラベルをページ参照の位置として保持。番号参照は対応先を確認".into());
+                }
                 "ref" | "eqref" | "autoref" | "pageref"
                     if group(t.trim_start_matches('*')).is_some() =>
                 {
@@ -3550,7 +3652,12 @@ impl Document {
                             r"\tex_number"
                         });
                     }
-                    self.reference(key, cmd == "pageref");
+                    if cmd == "autoref" || (cmd == "eqref" && self.layout.js.is_none()) {
+                        let key = self.crossrefs.aliases.get(key).map_or(key, String::as_str);
+                        self.text.push_str(&format!("\\{cmd}{{{key}}}"));
+                    } else {
+                        self.reference(key, cmd == "pageref");
+                    }
                     next = tail;
                 }
                 _ if self.layout.js.is_some()
@@ -3648,6 +3755,28 @@ impl Document {
         self.table = outer_table;
         Ok(())
     }
+    // Forward only a plain label. The other Beamer frame options are
+    // translated separately into layout, overlays, and the title.
+    fn frame_label(&mut self, input: &str) {
+        if let Some((options, _)) = option(input) {
+            for option in options.split(',') {
+                if let Some((name, value)) = option.split_once('=') {
+                    let key = value.trim();
+                    if name.trim() == "label"
+                        && !key.is_empty()
+                        && key.len() <= 180
+                        && key
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || ":._-+".contains(c))
+                    {
+                        self.text.push_str(&format!("[label={key}]"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     fn inside_frame(&self) -> bool {
         self.text.rfind(r"\begin{frame}") > self.text.rfind(r"\end{frame}")
     }

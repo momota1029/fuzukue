@@ -133,6 +133,31 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
+    if os.environ.get("V3_SHOT_TEX") == "refs":
+        sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
+        entry = directory / "papers/study/references.tex"
+        entry.write_bytes(sample["MISSING_REFS"].encode())
+
+        def last_turn():
+            turns = api("sync", "snapshot", file=":dialogue")["chat"]
+            return turns[-1] if turns else {}
+
+        click(452, 828)
+        paste("/tex references.tex")
+        key("Control_L", "Return")
+        wait(lambda: bool(last_turn().get("suggestions")), "missing reference proposal")
+        assert last_turn()["progress"][-1]["unresolved"] == 2
+        time.sleep(.7)
+        shot("references-chat")
+        click(595, 338)
+        wait(lambda: sp.check_output([
+            "import", "-window", "root", "-crop", "1x1+254+141", "-depth", "8", "rgb:-",
+        ]) == bytes([226, 241, 235]), "reference review overview")
+        shot("references-review")
+        assert entry.read_bytes() == sample["MISSING_REFS"].encode()
+        assert not entry.with_suffix(".yu").exists()
+        print("v3 UI: listed unresolved reference keys before saving")
+        return
     if os.environ.get("V3_SHOT_TEX") == "cards-yu":
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-cards.py"))
         folder = sample["fixture"](directory / "papers/study")
