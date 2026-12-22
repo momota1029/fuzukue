@@ -836,16 +836,20 @@ impl Document {
         self.text.push_str(&token);
     }
     fn display_paragraph(&mut self) {
-        const START: &str = r#"\tex_start("new-par")"#;
+        let start = if self.slides {
+            r"\tex_new_par()"
+        } else {
+            r#"\tex_start("new-par")"#
+        };
         // A blank line between displays is both the trailing and
         // leading paragraph boundary, but needs just one signal.
         if self.text.trim_end().ends_with('\u{e001}')
-            && self.markers.last().is_some_and(|s| s == START)
+            && self.markers.last().is_some_and(|s| s == start)
         {
             return;
         }
         self.paragraph();
-        self.emit(START);
+        self.emit(start);
         self.paragraph();
     }
     fn unresolved(&mut self, tex: &str) {
@@ -1252,9 +1256,15 @@ impl Document {
                     s = t;
                     continue;
                 }
-                let js_display = self.layout.js.as_ref().is_some_and(|js| !js.xe)
-                    && !matches!(l, "$" | r"\(" | r"\begin{math}");
-                if js_display && after_paragraph(&input[..input.len() - s.len()]) {
+                let track_paragraph = !matches!(l, "$" | r"\(" | r"\begin{math}")
+                    && (self.layout.js.as_ref().is_some_and(|js| !js.xe)
+                        || self.slides
+                            && self
+                                .layout
+                                .theme
+                                .as_ref()
+                                .is_some_and(theme::Theme::precise));
+                if track_paragraph && after_paragraph(&input[..input.len() - s.len()]) {
                     self.display_paragraph();
                 }
                 let tagged_display = l == r"\[" && !self.slides && numbering::tag(inner).is_some();
@@ -1282,7 +1292,7 @@ impl Document {
                 } else {
                     self.formula(l, inner, r)?;
                 }
-                if js_display && jsclasses::new_paragraph(t) {
+                if track_paragraph && jsclasses::new_paragraph(t) {
                     self.display_paragraph();
                 }
                 if display

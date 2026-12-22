@@ -111,6 +111,35 @@ def pages():
         yield "", size + r"\begin{itemize}" + r"\item 文章の行と高さを比べる。" * count + r"\end{itemize}"
 
 
+def display_pages():
+    # Keep the text on both sides editable. A display's vertical skips
+    # depend on the measured end of the preceding line and its own width.
+    for before, formula in (
+        (r'準備する。', r'x=1'),
+        (r'ある数列の和について考える。', r'x=y+1'),
+        (r'ある数列の和がどこに収束するのかを考える。', r'x=y+1'),
+        (r'考える。', r'a+b+c+d+e+f+g+h+i=j+k+l+m+n+o+p+q+r'),
+        (r'ある数列の和について考える。', r'a+b+c+d+e+f+g+h+i=j+k+l+m+n+o+p+q+r'),
+        (r'各項を求める。', r'x=\frac{a+b}{c+d}'),
+        (r'観測値を $X_1,\ldots,X_n$ とおく。', r'\overline{X}_n=\frac{1}{n}\sum_{k=1}^n X_k,\qquad \mathrm{Var}(\overline{X}_n)=\frac{\sigma^2}{n}.'),
+        (r'観測値を足し合わせて数式に代入する。', r'x=\frac{a+b}{c+d}'),
+        (r'長い文の末尾を折り返す。ここでは文の途中で数式を使わずに改行の位置を確認する。', r'x=1'),
+        (r'各点で $x+y=z$ が成り立つとする。', r'\sum_{i=1}^n a_i=b'),
+        ('', r'\sum_{i=1}^n a_i=b'),
+        (r'例を示す。\[x=1\]', r'y=2'),
+        (r'\small 各項を求める。', r'x=\frac{a+b}{c+d}'),
+        (r'\small ある数列の和がどこに収束するのかを考える。', r'x=y+1'),
+        (r'\large 各項を求める。', r'x=1'),
+        (r'\large 数列の和について考える。', r'\sum_{i=1}^n a_i=b'),
+        (r'数の和を考える。', r'\frac{1}{x}+\frac{1}{y}=\frac{x+y}{xy}'),
+        (r'次の式について標本平均の値を計算する。', r'a^2+b^2=c^2'),
+    ):
+        yield before + r"\[" + formula + r"\]" + "\n従って結論を得る。"
+    for before, after in ((r"\par ", ""), ("", r"\par "), (r"\par ", r"\par "),
+                          ("", "\n\n"), ("", r"\par \[y=2\]"), ("", r"\[y=2\]\par ")):
+        yield "準備する。" + before + r"\[x=1\]" + after + "従って結論を得る。"
+
+
 def document(preamble):
     parts = [preamble]
     for n, (opts, body) in enumerate(pages(), 1):
@@ -217,7 +246,27 @@ def check_blocks(a, b):
             raise ValueError(f"block {a_color} {a_box} changed to {b_color} {b_box}")
 
 
-def verify(original, converted, header, plain):
+def check_markers(a, b, numbered):
+    """The triangle is raised and colored independently of the paragraph."""
+    def markers(page):
+        for block in page.get_text("rawdict", flags=0)["blocks"]:
+            for line in block.get("lines", []):
+                for span in line["spans"]:
+                    for char in span["chars"]:
+                        c = char["c"]
+                        x, y = char["origin"]
+                        if c == "▶" or (numbered and c in "123." and 54 < y < page.rect.height - 19):
+                            yield c, span["color"], x, y, span["size"]
+
+    source, result = list(markers(a)), list(markers(b))
+    if len(source) != len(result) or (numbered and not source):
+        raise ValueError(f"page {a.number + 1} changed marker count")
+    for p, q in zip(source, result):
+        if p[:2] != q[:2] or max(abs(x - y) for x, y in zip(p[2:], q[2:])) > .35:
+            raise ValueError(f"page {a.number + 1} changed a list marker {p} -> {q}")
+
+
+def verify(original, converted, header, plain, lists=None):
     count, worst = 0, 0
     with pymupdf.open(original) as src, pymupdf.open(converted) as dst:
         if len(src) != len(dst) or len(src) != len(plain):
@@ -231,6 +280,8 @@ def verify(original, converted, header, plain):
                 check_number(a, b, plain[page - 1])
             if r"\setbeamertemplate{blocks}[rounded]" in header and page == 11:
                 check_blocks(a, b)
+            if lists and page in lists:
+                check_markers(a, b, lists[page])
             if r"\mainframetotal" in header:
                 check_progress(a, b, plain[page - 1])
                 if not plain[page - 1]:
@@ -247,14 +298,21 @@ def verify(original, converted, header, plain):
     return count, worst
 
 
-def test(converter, engine, header, root, overlay=False):
+def test(converter, engine, header, root, overlay=False, displays=False):
     original = root / "original"
     source = root / "input"
     original.mkdir(parents=True)
     source.mkdir()
+    lists = {}
     if header == PHASES:
         tex = PHASES
         plain = [True, False, False, False]
+    elif displays:
+        bodies = list(display_pages())
+        plain = [False] * len(bodies)
+        frames = [r"\begin{frame}{数列の和}" + "\n" + body + "\n" + r"\end{frame}"
+                  for body in bodies]
+        tex = "\n".join([header, *frames, r"\end{document}", ""])
     elif overlay:
         plain = [False, False, True, False]
         tex = header + r"""\begin{frame}{春}花\par\pause 雨\end{frame}
@@ -264,6 +322,8 @@ def test(converter, engine, header, root, overlay=False):
 """
     else:
         plain = [opts == "[plain]" for opts, _ in pages()]
+        lists = {i: r"\begin{enumerate}" in body for i, (_, body) in enumerate(pages(), 1)
+                 if r"\begin{itemize}" in body or r"\begin{enumerate}" in body}
         tex = document(header)
     (original / "test.tex").write_text(tex, encoding="utf-8")
     (source / "test.tex").write_text(tex, encoding="utf-8")
@@ -282,7 +342,23 @@ def test(converter, engine, header, root, overlay=False):
             or data.get("project", {}).get("pending")
             or any(f.get("reason") for f in data["math"]["formulas"])):
         raise ValueError(f"{engine} unexpected reference, literal TeX or unresolved command")
-    count, worst = verify(original / "test.pdf", draft / "main.pdf", header, plain)
+    count, worst = verify(original / "test.pdf", draft / "main.pdf", header, plain, lists)
+    if displays:
+        newtx = r"\usepackage{newtxmath}" in header
+        professional = r"\usefonttheme{professionalfonts}" in header
+        serif = r"\usefonttheme[onlymath]{serif}" in header
+        expected = ("STIXTwoMath-Regular" if newtx else
+                    "LatinModernMath-Regular" if professional else
+                    "LMRoman italic" if serif else "LiberationSans-Italic")
+        with pymupdf.open(draft / "main.pdf") as pdf:
+            for page in pdf:
+                spans = (s for block in page.get_text("dict", flags=0)["blocks"]
+                         for line in block.get("lines", []) for s in line["spans"])
+                names = {s["font"] for s in spans}
+                italic = any(name.startswith("LMRoman") and name.endswith("-Italic") for name in names)
+                if ((not italic if serif else expected not in names)
+                        or (professional and "LiberationSans-Italic" in names)):
+                    raise ValueError(f"page {page.number + 1}: expected {expected}, found {names}")
     print(f"{root.name}: {len(plain)} pages, {count} Japanese glyphs, max coordinate or size change {worst:.3f}pt")
 
 
@@ -330,3 +406,19 @@ if __name__ == "__main__":
                  ("lualatex", ROUNDED.replace("aspectratio=169", "aspectratio=43"))]
         for i, (engine, header) in enumerate(cases):
             test(args.converter.resolve(), engine, header, Path(scratch) / f"{engine}-{i}")
+        for engine, header in (("xelatex", LIGHT), ("lualatex", DARK)):
+            for aspect in ("169", "43"):
+                text = header.replace("aspectratio=169", f"aspectratio={aspect}")
+                test(args.converter.resolve(), engine, text, Path(scratch) / f"math-{engine}-{aspect}",
+                     displays=True)
+            for theme in (r"\usefonttheme[onlymath]{serif}", r"\usefonttheme{professionalfonts}"):
+                text = header.replace(r"\begin{document}", theme + "\n" + r"\begin{document}")
+                name = "serif" if "onlymath" in theme else "professional"
+                test(args.converter.resolve(), engine, text, Path(scratch) / f"math-{engine}-{name}",
+                     displays=True)
+            text = header.replace(r"\begin{document}", r"""\usepackage{newtxmath}
+\usefonttheme{professionalfonts}
+\begin{document}""")
+            test(args.converter.resolve(), engine, text, Path(scratch) / f"math-{engine}-newtx",
+                 displays=True)
+        test(args.converter.resolve(), "xelatex", SPACED, Path(scratch) / "math-parskip", displays=True)

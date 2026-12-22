@@ -92,6 +92,7 @@ pub(super) struct Theme {
     style: Option<typography::Style>,
     bg: Color,
     accent: Color,
+    labels: [Color; 2],
     footer: Option<String>,
     block_inks: [Color; 3],
     rounded: [Option<(Color, Color)>; 3],
@@ -178,9 +179,17 @@ impl Theme {
                 list = rest;
             }
         }
+        let item = setting("item", "fg")
+            .or_else(|| setting("local structure", "fg"))
+            .or_else(|| setting("structure", "fg"))
+            .unwrap_or([51, 51, 179]);
         Some(Self {
             screen,
             talk,
+            labels: [
+                setting("itemize item", "fg").unwrap_or(item),
+                setting("enumerate item", "fg").unwrap_or(item),
+            ],
             style: if talk {
                 None
             } else {
@@ -294,7 +303,7 @@ impl Theme {
             return;
         }
         if let Some(style) = &self.style {
-            style.helpers(helper);
+            style.helpers(helper, self.labels);
         } else {
             helper.push_str(&format!("my tex_banner(d: _ -> [typography] phrase) = color(with_size(d(paper {{site:\"\",}}),12), {})\n",rgb(self.accent)));
         }

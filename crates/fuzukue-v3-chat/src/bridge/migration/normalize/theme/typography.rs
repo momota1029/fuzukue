@@ -13,6 +13,7 @@ pub(super) struct Style {
     measure: f64,
     ipa: bool,
     liberation: bool,
+    alphabet: Alphabet,
     pub(super) furniture: super::furniture::Furniture,
     size: f64,
     lead: f64,
@@ -26,6 +27,103 @@ pub(super) struct Style {
     pub(super) bars: Option<super::bars::Bars>,
     appendix: Option<usize>,
     sections: BTreeMap<usize, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Alphabet {
+    Math,
+    NewTx,
+    Sans,
+    Serif,
+}
+
+// Beamer normally takes Latin variables from its sans face. In particular
+// professionalfonts leaves the math font alone even with \setsansfont.
+fn alphabet(mut source: &str) -> Alphabet {
+    use super::super::{command, opaque, option};
+    let mut serif = false;
+    let mut main = false;
+    let mut professional = false;
+    let mut newtx = false;
+    while let Some(i) = source.find(['\\', '%']) {
+        let part = &source[i..];
+        if let Some(rest) = opaque(part) {
+            source = rest;
+            continue;
+        }
+        let Some((cmd, tail)) = command(part) else {
+            break;
+        };
+        source = tail;
+        match cmd {
+            "setmathfont" => return Alphabet::Math,
+            "beamer@suppressreplacementstrue" => {
+                professional = true;
+                continue;
+            }
+            "setmainfont" => {
+                main = true;
+                continue;
+            }
+            "begin" if group(tail).is_some_and(|(s, _)| s == "document") => break,
+            "documentclass" | "usefonttheme" | "usepackage" | "RequirePackage" => (),
+            _ => continue,
+        }
+        let (opts, tail) = option(tail).unwrap_or(("", tail));
+        let has = |key| opts.split(',').any(|s| s.trim() == key);
+        let names = group(tail.trim_start()).map_or("", |p| p.0);
+        for name in names.split(',').map(str::trim) {
+            match (cmd, name) {
+                ("documentclass", "beamer") if has("professionalfont") => professional = true,
+                ("documentclass", "beamer") => serif = has("mathserif") || has("serif"),
+                ("usefonttheme", "serif") => serif = !has("stillsansserifmath"),
+                ("usefonttheme", "professionalfonts") => professional = true,
+                ("usepackage" | "RequirePackage", "newtxmath") if opts.trim().is_empty() => {
+                    newtx = true
+                }
+                (
+                    "usepackage" | "RequirePackage",
+                    "newtxmath" | "newpxmath" | "mathptmx" | "unicode-math" | "mathpazo",
+                ) => return Alphabet::Math,
+                _ => (),
+            }
+        }
+    }
+    if professional && newtx {
+        return Alphabet::NewTx;
+    }
+    if professional || newtx {
+        return Alphabet::Math;
+    }
+    match (serif, main) {
+        (false, _) => Alphabet::Sans,
+        (true, false) => Alphabet::Serif,
+        (true, true) => Alphabet::Math,
+    }
+}
+
+#[test]
+fn slide_math_follows_beamers_font_replacement() {
+    use Alphabet::*;
+    assert_eq!(
+        alphabet("\\setsansfont{Liberation Sans}%\\usefonttheme{professionalfonts}\n"),
+        Sans
+    );
+    assert_eq!(alphabet(r"\usefonttheme[stillsansserifmath]{serif}"), Sans);
+    assert_eq!(alphabet(r"\usefonttheme [onlymath] {serif}"), Serif);
+    assert_eq!(alphabet(r"\usefonttheme{professionalfonts}"), Math);
+    assert_eq!(alphabet(r"\documentclass[10pt,mathserif]{beamer}"), Serif);
+    assert_eq!(alphabet(r"\usepackage{amsmath,newtxmath}"), Math);
+    let pro = r"\usefonttheme{professionalfonts}";
+    let tx = r"\usepackage{amsmath,newtxmath}";
+    assert_eq!(alphabet(&format!("{pro}{tx}")), NewTx);
+    assert_eq!(alphabet(&format!("{tx}{pro}")), NewTx);
+    assert_eq!(
+        alphabet(&format!(r"{pro}\usepackage[scaled=.9]{{newtxmath}}")),
+        Math
+    );
+    assert_eq!(alphabet(r"\usefonttheme{serif}\setmainfont{Another}"), Math);
+    assert_eq!(alphabet(r"\begin{document}\verb|\setmathfont|"), Sans);
 }
 
 pub(super) fn template<'a>(source: &'a str, name: &str) -> Option<&'a str> {
@@ -172,6 +270,7 @@ impl Style {
             measure,
             ipa,
             liberation,
+            alphabet: alphabet(source),
             furniture,
             size,
             lead,
@@ -387,8 +486,14 @@ impl Style {
             self.furniture.text_bottom().unwrap_or(h - 4. * PT)
         };
         format!(
-            "\n\\tex_flow(\"{} {}000 12000 {:.0} 0 left flow width {:.0} {:.0} {:.0} {align}\"){{\n\n",
+            "\n\\tex_flow(\"{}{} {}000 12000 {:.0} 0 left flow width {:.0} {:.0} {:.0} {align}\"){{\n\n",
             self.face(false),
+            match self.alphabet {
+                Alphabet::NewTx => "-newtx",
+                Alphabet::Sans if self.liberation => "-sansmath",
+                Alphabet::Serif if self.liberation || self.ipa => "-serifmath",
+                _ => "",
+            },
             self.screen.size,
             self.margin.fract() * 1000.,
             self.measure * 1000.,
@@ -396,7 +501,13 @@ impl Style {
             bottom * 1000.
         )
     }
-    pub(super) fn helpers(&self, helper: &mut String) {
+    pub(super) fn helpers(&self, helper: &mut String, labels: [Color; 2]) {
+        let _ = writeln!(
+            helper,
+            "my tex_item_ink = {}\nmy tex_number_ink = {}",
+            rgb(labels[0]),
+            rgb(labels[1])
+        );
         let _ = writeln!(
             helper,
             r#"my tex_default_spacing = " s {} 0 0 0 0 0 0 0""#,
@@ -404,13 +515,14 @@ impl Style {
         );
         helper.push_str(r#"my tex_spacing(info:str) = rows {items:[span {font:standard,kind:"tex-spacing",content:info,target:cite "" ""}],}
 my tex_flex() = rows {items:[span {font:standard,kind:"tex-flex",content:"",target:cite "" ""}],}
+my tex_new_par() = rows {items:[span {font:standard,kind:"tex-par",content:"",target:cite "" ""}],}
 my tex_align(side:str) = rows {items:[span {font:standard,kind:"tex-align",content:side,target:cite "" ""}],}
 my tex_gap(n:int) = rows {items:[span {font:standard,kind:"tex-gap",content:n.show,target:cite "" ""}],}
 my tex_column(info:str) = rows {items:[span {font:standard,kind:"tex-column",content:info,target:cite "" ""}],}
 my tex_clean(body:rows) = {
     my $out:list span = []
     for p in body.items:
-        if p.kind == "tex-spacing" or p.kind == "tex-column" or p.kind == "tex-flex" or p.kind == "tex-gap" or p.kind == "tex-align": ()
+        if p.kind == "tex-spacing" or p.kind == "tex-column" or p.kind == "tex-flex" or p.kind == "tex-gap" or p.kind == "tex-align" or p.kind == "tex-par": ()
         else: &out = $out + [p]
     rows {items:$out,}
 }
@@ -419,6 +531,7 @@ my tex_flow(tag:str,d: _ -> [typography] rows) = {
     my $stretch = 0
     my $spacing = tex_default_spacing
     my $column = ""
+    my $paragraph = ""
     my $gap = "0"
     my $side = "l"
     my $placed = 0
@@ -436,19 +549,22 @@ my tex_flow(tag:str,d: _ -> [typography] rows) = {
             &out = $out + [p]
         else if $placed > 0: &out = $out + [p]
         else if p.kind == "tex-column": &column = p.content
+        else if p.kind == "tex-par": &paragraph = " new-par"
         else if p.kind == "tex-spacing": &spacing = p.content
         else if p.kind == "tex-gap": &gap = p.content
         else if p.kind == "tex-align": &side = p.content
         else if p.kind == "tex-flex":
             &stretch = $stretch + 1
         else if p.kind == "paragraph" or p.kind == "display":
-            &out = $out + [span {font:p.font,kind:p.kind,content:p.content,target:cite "layout" ("slide-v1 " + tag + " " + $stretch.show + " " + $total.show + " " + $gap + " " + $side + $spacing + " " + p.font.size.show + $column)}]
+            &out = $out + [span {font:p.font,kind:p.kind,content:p.content,target:cite "layout" ("slide-v1 " + tag + " " + $stretch.show + " " + $total.show + " " + $gap + " " + $side + $spacing + " " + p.font.size.show + $paragraph + $column)}]
             &gap = "0"
+            &paragraph = ""
         else: &out = $out + [p]
     rows {items:$out,}
 }
 my tex_bullet(n:int) =
-    my text = (paper {site:"",}).render_inline (if n == 0: "▶" else: n.show + ".")
+    my ink = if n == 0: tex_item_ink else: tex_number_ink
+    my text = color((paper {site:"",}).render_inline (if n == 0: "▶" else: n.show + "."),ink)
     phrase {items:text.items + glue(500).items,}
 "#);
         let _ = writeln!(helper, "my tex_page_width = {}", self.screen.width as usize);

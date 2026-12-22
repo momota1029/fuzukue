@@ -1,12 +1,12 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/b23fc653613e74d2a64d59268704e4b6e5db86d4) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/d89827ab752e7a1d7f91941c157fc8cdb20f2412) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
 ```
 
-指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/b23fc653613e74d2a64d59268704e4b6e5db86d4/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
+指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/d89827ab752e7a1d7f91941c157fc8cdb20f2412/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
 
 jsclasses で使う欧文斜体は Latin Modern Roman Italic の 7・8・9・10・12 ポイント用の書体をまとめて読み込む。
 拡大率を適用する前の文字サイズで書体を選ぶ。旧版のフォント一式でも読み込めるように、
@@ -48,6 +48,10 @@ TeX エンジンに渡すファイルはスクリプト内の固定例とその�
    `roundtrip.csv` にページ数、リンク数、余白の警告数を記録する。表と可換図式では長い罫線と矢の軸の位置、
    一段組・二段組の段落、見出し、概要の代表例では和文の文字順、座標とサイズも比較する。距離の単位は PDF ポイント。
 
+和文の jsclasses 原稿を XeLaTeX に書き戻すときは、行内数式の前後で通常の改行候補を選べるよう
+`\tolerance=1000` を使う。数式の縮小や強制改行は行わない。長い式の前後では空きの大きい行が
+残ることがあるため、ログの Underfull と Overfull は分けて記録する。
+
 ### Beamer
 
 自作 Beamer テーマの段落には `slide-v1` の `flow` で本文領域と整列方法を渡す。
@@ -59,6 +63,20 @@ TeX エンジンに渡すファイルはスクリプト内の固定例とその�
 旧形式ではこの列を省略し、段組みの指定または末尾へ進む。行折り返しと段の高さが決まった後に
 `slides/tex/flow.rs` が残りの高さを配分する。元 PDF の文字座標は必要ない。
 
+別行立ての式の直前は、折り返した最終行の右端から 2 クワッド先と、数式の左端を比較し、
+通常の空きと短い行用の空きを選ぶ。空行や `\par` を明示した場合だけ、式と本文の境界に
+`new-par` を加える。段組みの場合は段の指定の直前に置く。本文から連続する式の後で
+段落間の空きを二重に足さない。文字や式を編集すると、行の長さと上下の空きは再計算される。
+
+Beamer が本文の書体を数式にも使うときは、欧文変数の指定を本文の書体名に加える。
+`-sansmath` は Liberation Sans Italic、`-serifmath` はサイズに応じた Latin Modern Roman Italic を使う。
+LuaLaTeX では字形の右側の張り出しと下付き添字の位置も考慮する。
+`\usefonttheme{professionalfonts}` では通常の数式用フォントを使う。
+オプションなしの `\usepackage{newtxmath}` もある場合は `-newtx` を選び、
+欧文・ギリシャ文字と一部の記号の計 87 字に newtxmath の寸法を使う。
+字形は STIX Two Math なので、細部の輪郭には差が残る。
+対応する書体を持たない環境や以前の原稿では通常の数式用フォントを使う。
+
 背景色を指定する `slide-fill R G B` に `top H R G B` を加えると、上辺の帯が用紙の端まで届く。
 続く `progress N M R G B` は全 M フレーム中の N 番目を示す。帯の高さ H は 1/1000 PDF pt。
 同じフレーム内の `\pause` で進捗を進めず、ヘッダーとフッターの `strip` は最初から表示する。
@@ -69,6 +87,10 @@ TeX エンジンに渡すファイルはスクリプト内の固定例とその�
 後者は固定した TeX 原稿を XeLaTeX と LuaLaTeX で組み、参照 PDF を渡さずに移行する。
 和文の順序と各文字の位置・サイズに加え、上辺の帯の色と長さ、見出しの罫線、
 フッターのフレーム番号、段階表示の途中の本文と背景を検査する。
+16:9 と 4:3 の数式例では、本文の折り返し、別行立ての式の連続、段落を切った場合の上下の空き、
+`onlymath` と `professionalfonts` を指定したときの欧文変数の書体も調べる。
+箇条書きは段ごとに三角印や番号の位置と色を照合する。
+検査には TeX Live の newtx と配布用の補助書体 `FuzukueSymbols-Regular.otf` も必要になる。
 2 区間の進捗表示は [beamer-phases.tex](../../crates/fuzukue-v3-chat/tests/beamer-phases.tex)
 を Rust の生成コード検査と PDF 比較の両方で使う。LuaTeX が線で引く部分を矩形に直し、
 上書き後に見える帯の長さと色を各ページで比べる。
