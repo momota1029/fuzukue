@@ -113,8 +113,8 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/51045568714/artifacts/17542602802)
-   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/51045568714/artifacts/17544527355)
+1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/51128727520/artifacts/17579821022)
+   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/51128727520/artifacts/17581980362)
    を取得する。保存期限を過ぎたら、[開発ビルド](https://github.com/momota1029/fuzukue/actions/workflows/v3-demo.yml) の
    Artifacts から同じ形式の `cards-macos-26` または `cards-macos-26-intel` を選ぶ。
    ZIP の中の `.tar.gz` も展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
@@ -133,7 +133,7 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/51045568714) は GitHub にログインし、
+[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/51128727520) は GitHub にログインし、
 Artifacts から Apple Silicon 用の `preview-macos-26`、Intel 用の `preview-macos-26-intel`、
 WSL 用の `preview-linux` のうち対象の環境だけを取得する。保存期間を過ぎた場合は同じ機能を含む新しいビルドを選ぶ。
 ダウンロードした ZIP の中にある `.tar.gz` を展開する。
