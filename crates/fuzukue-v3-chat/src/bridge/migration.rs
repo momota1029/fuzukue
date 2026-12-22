@@ -1104,6 +1104,7 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
 \[ A \rightharpoonup B \twoheadrightarrow C \rightsquigarrow D \Downarrow E \]
 \[ a\star b \ast c \sqcup d \rhd e \triangleright f \ni g \Diamond h \]
 \[ \mu\mathbin{\llcorner}A\quad \varsigma \mathrel{\to}T \]
+\[ \coprod_{i=1}^n X_i \]
 \[ \bigvee_{i} X_i \bigotimes Y \bigoplus Z \iiint_A f \iiiint_B g \]
 \[ \blacktriangle \blacktriangledown \xrightleftharpoons[s]{t} \blacktriangleright \]
 \end{document}";
@@ -1123,6 +1124,7 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
                 "triangle.stroked.r",
                 "in.rev",
                 "diamond.stroked",
+                "product.co",
                 "or.big",
                 "times.o.big",
                 "plus.o.big",

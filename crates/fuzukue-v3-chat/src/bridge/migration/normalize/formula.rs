@@ -965,10 +965,6 @@ impl Document {
                     self.atom(" bold(1) ");
                     self.notes.insert("二重線の 1 を太字で表記".into());
                 }
-                "coprod" => {
-                    self.atom(r#" limits("coprod") "#);
-                    self.notes.insert("余積記号を coprod と表記".into());
-                }
                 "bf" if t
                     .trim_start()
                     .split_once('}')

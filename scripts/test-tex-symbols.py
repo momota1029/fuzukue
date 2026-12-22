@@ -24,7 +24,7 @@ trianglerighteq=⊵ unlhd=⊴ trianglelefteq=⊴ rightharpoonup=⇀ rightharpoon
 leftharpoonup=↼ leftharpoondown=↽ rightleftharpoons=⇌ leftrightarrows=⇆
 rightleftarrows=⇄ hookrightarrow=↪ hookleftarrow=↩ twoheadrightarrow=↠
 twoheadleftarrow=↞ nearrow=↗ searrow=↘ nwarrow=↖ swarrow=↙ bigoplus=⨁ bigotimes=⨂
-bigodot=⨀ bigvee=⋁ bigwedge=⋀ biguplus=⨄ uplus=⊎ ominus=⊖ oslash=⊘ bullet=• wr=≀
+coprod=∐ bigodot=⨀ bigvee=⋁ bigwedge=⋀ biguplus=⨄ uplus=⊎ ominus=⊖ oslash=⊘ bullet=• wr=≀
 ltimes=⋉ triangleleft=◁ triangleright=▷ nmid=∤ nparallel=∦ models=⊨ vdash=⊢ Vdash=⊩
 nvdash=⊬ nexists=∄ aleph=ℵ hbar=ℏ imath=ı jmath=ȷ Re=ℜ Im=ℑ wp=℘ angle=∠
 measuredangle=∡ because=∵ therefore=∴ checkmark=✓ blacktriangle=▲ blacktriangleleft=◀

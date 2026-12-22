@@ -425,8 +425,8 @@ Python の PyMuPDF、IPAexGothic、原ノ味ゴシック、Liberation Sans と�
 別の原稿では本文の途中で文字サイズを切り替え、数式番号の大きさ、独立数式の前後で段落を分けた
 ときの行位置、横罫線の位置を原本 PDF と比較する。背景色だけを設定した Beamer では、等号を含む行内数式を本文と一緒に出力できることも確かめる。
 
-記号の検査では 257 コマンドを校正用の原稿に並べ、編集可能な半角の綴りに変換できたことと、
-出力した PDF の文字が 237 種類の期待値に一致することを確かめる。PyMuPDF が必要。
+記号の検査では 258 コマンドを校正用の原稿に並べ、編集可能な半角の綴りに変換できたことと、
+出力した PDF の文字が 238 種類の期待値に一致することを確かめる。PyMuPDF が必要。
 
     python3 -B scripts/test-tex-symbols.py target/debug/examples/tex_to_yumark
     python3 -B scripts/test-jsclasses.py target/debug/examples/tex_to_yumark --extended

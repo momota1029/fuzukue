@@ -202,6 +202,7 @@ const SYMBOLS: &[(&str, char)] = &[
     ("plus.o.big", '⨁'),
     ("prec.curly.eq", '≼'),
     ("rho.alt", 'ϱ'),
+    ("product.co", '∐'),
     ("section", '§'),
     ("slash.o", '⊘'),
     ("square.filled.tiny", '▪'),

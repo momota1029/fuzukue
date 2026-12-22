@@ -29,7 +29,8 @@ def extract(repo, dest):
             ["git", "-C", repo, "archive", "--format=tar", REVISION, "--",
              "Cargo.toml", "Cargo.lock", ".cargo", "rustfmt.toml", "LICENSE-APACHE",
              "LICENSE-MIT", "crates", "apps", "lib", "examples", "web/playground/fonts", "tools/xtask",
-             "notes/verification/2026-12-16-type-sharing/quotation.yu", "tools/script-time/filtered.yu"],
+             "notes/verification/2026-12-16-type-sharing/quotation.yu", "tools/script-time/filtered.yu",
+             "notes/verification/yumark-amsmath-fractions.yu", "notes/verification/yumark-fences.yu"],
             stdout=tar, check=True,
         )
         tar.seek(0)
