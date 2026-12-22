@@ -2,9 +2,23 @@
 //! protocol uses integer PDF points and the text origin uses millipoints.
 use super::super::{layout::points, paper::Screen};
 use super::{color, group, plain_tag, rgb, Color};
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 const PT: f64 = 72. / 72.27;
+// In a beamercolorbox the local \fontsize groups end before \par.
+// The lines inherit the outer frametitle font's baseline skip.
+const BOX_BASELINE: f64 = 18. * PT;
+
+struct Subtitle {
+    size: f64,
+    lead: f64,
+    ink: Color,
+    gap: f64,
+    frames: BTreeSet<usize>,
+}
 
 pub(super) struct Style {
     screen: Screen,
@@ -20,6 +34,7 @@ pub(super) struct Style {
     before: f64,
     below: f64,
     section: Option<(f64, f64, Color)>,
+    subtitle: Option<Subtitle>,
     boxed: bool,
     title: Color,
     top: f64,
@@ -229,6 +244,19 @@ impl Style {
             .unwrap_or(if rule { accent } else { fg });
         let before = space(prefix.split_once(r"\insertsection").map_or(prefix, |p| p.0));
         let below = space(suffix);
+        let subtitle = suffix
+            .split_once(r"\insertframesubtitle")
+            .filter(|_| boxed && !rule && !ipa)
+            .and_then(|(row, _)| {
+                let (size, lead) = explicit(source, row)?;
+                Some(Subtitle {
+                    size,
+                    lead,
+                    ink: specified_color(source, row).unwrap_or(title),
+                    gap: space(row),
+                    frames: BTreeSet::new(),
+                })
+            });
         let top = if rule {
             // A horizontal section navigator consists of a filled progress
             // strip and a head/foot box. ex belongs to the small head font.
@@ -277,6 +305,7 @@ impl Style {
             before,
             below,
             section,
+            subtitle,
             boxed,
             title,
             top,
@@ -290,7 +319,11 @@ impl Style {
             sections: Default::default(),
         };
         if let Some((_, v, _)) = &mut style.section {
-            *v = *v * PT + gap;
+            *v = if style.subtitle.is_some() {
+                BOX_BASELINE + gap
+            } else {
+                (*v + 8.) * PT + gap
+            };
         }
         Some(style)
     }
@@ -375,6 +408,17 @@ impl Style {
         let mut y = self.head(n) + self.before;
         let mut section_y = None;
         if let Some((em, skip, _)) = self.section {
+            if self.subtitle.is_some() {
+                // Beamer packs the colour box after a 1pt lineskip. The
+                // section group produces a line even with an empty label.
+                let present = self.sections.range(..=n).next_back().is_some();
+                y += PT;
+                if present {
+                    y += em * 0.962216 * 0.88 * PT;
+                    section_y = Some(y);
+                }
+                return (y + skip, section_y);
+            }
             if self.sections.range(..=n).next_back().is_some() {
                 y += if self.boxed {
                     em * 0.962216 * PT
@@ -382,11 +426,7 @@ impl Style {
                     self.lead * PT
                 };
                 section_y = Some(y);
-                y += if self.boxed {
-                    skip + 18. * PT - 10. * PT
-                } else {
-                    self.lead * PT
-                };
+                y += if self.boxed { skip } else { self.lead * PT };
                 return (y, section_y);
             }
         }
@@ -401,6 +441,21 @@ impl Style {
             },
             section_y,
         )
+    }
+    pub(super) fn subtitle(&mut self, n: usize) -> Option<String> {
+        let baseline = self.heights(n).0;
+        let subtitle = self.subtitle.as_mut()?;
+        if !subtitle.frames.insert(n) {
+            return None;
+        }
+        let (size, lead, gap) = (subtitle.size, subtitle.lead, subtitle.gap);
+        let [r, g, b] = subtitle.ink;
+        let x = self.margin as usize;
+        let w = (self.measure.ceil() as usize).min(self.screen.width as usize - x);
+        let tag = self.tag(size, lead, baseline + BOX_BASELINE + gap, false);
+        Some(format!(
+            r#"\tex_strip({x},{w},110,"{tag}")[\tex_ink({r},{g},{b})["#
+        ))
     }
     pub(super) fn heading(&self, n: usize) -> (String, &'static str) {
         let mut s = String::new();
@@ -472,6 +527,13 @@ impl Style {
             }
         } else if self.rule {
             self.heights(n).0 + self.below + 13.6 * PT + 0.25 * em * PT
+        } else if let Some(row) = self.subtitle.as_ref().filter(|s| s.frames.contains(&n)) {
+            // The subtitle replaces the title as the last (deepest) line.
+            // Both explicit vertical skips are already in self.below.
+            self.heights(n).0
+                + self.below
+                + BOX_BASELINE
+                + (0.25 * em + 0.12 * 0.962216 * row.size) * PT
         } else {
             self.heights(n).0 + self.below + (0.25 * em + 0.12 * 0.962216 * self.size) * PT
         };

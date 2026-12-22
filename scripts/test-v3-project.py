@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -887,8 +888,11 @@ def check_frame_links(api, root):
     known = api("sync", "snapshot", file=file)["known"]
     pdf = v3["export"](api, file, known, "pdf")
     latex = v3["export"](api, file, known, "tex")
-    for ref in (r"\label{texframe", r"\pageref{texframe", r"\ref{texframe"):
-        assert latex.count(ref) == 2, ref
+    labels = re.findall(r"\\label\{(texframe\d+)\}", latex)
+    assert len(labels) == len(set(labels)) == 2, labels
+    assert re.findall(r"\\ref\{(texframe\d+)\}", latex) == labels[::-1]
+    # One link around the page number, targeting the same frame as the number.
+    assert re.findall(r"\\hyperref\[(texframe\d+)\]\{\\pageref\*\{\1\}\}", latex) == labels[::-1]
     assert entry.read_bytes() == original.encode()
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,

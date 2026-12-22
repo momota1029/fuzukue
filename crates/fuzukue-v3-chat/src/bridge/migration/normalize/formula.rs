@@ -327,7 +327,8 @@ impl Document {
             body
         };
         if multi
-            && self.layout.js.is_some()
+            && (self.layout.js.is_some()
+                || self.slides && (!l.contains('*') || numbering::tag(body).is_some()))
             && !l.contains("multline")
             && self.alignment(l, body)?
         {
@@ -354,12 +355,12 @@ impl Document {
                 .insert("複数の式番号を持つ行を個別の数式に分割".into());
             return Ok(());
         }
-        let unnumbered = l.contains("equation*") || multi && l.contains('*');
-        let tag = if self.slides {
-            None
-        } else {
-            numbering::tag(body)
-        };
+        let unnumbered = l.contains("equation*")
+            || multi && l.contains('*')
+            || self.slides
+                && l.contains("equation")
+                && (body.contains(r"\notag") || body.contains(r"\nonumber"));
+        let tag = numbering::tag(body);
         let explicit = tag.is_some() && (unnumbered || l == r"\[");
         let (left, right) = if explicit {
             (r"\begin{equation}", r"\end{equation}")

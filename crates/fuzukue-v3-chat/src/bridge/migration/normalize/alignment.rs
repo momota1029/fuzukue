@@ -59,7 +59,10 @@ impl Document {
             return Ok(false);
         }
         self.paragraph();
-        self.emit("\\tex_align{\n\n");
+        let lines_count = lines.len();
+        if !self.slides {
+            self.emit("\\tex_align{\n\n");
+        }
         for line in lines {
             self.paragraph();
             let hidden =
@@ -72,7 +75,16 @@ impl Document {
             }
             self.paragraph();
         }
-        self.emit("}\n\n");
+        if self.slides {
+            // Every numbered row needs its own editable display and target
+            // in a frame, even when only one row has an explicit label.
+            if lines_count > 1 {
+                self.notes
+                    .insert("スライドの番号付き数式を行ごとに分割。列の位置を確認".into());
+            }
+        } else {
+            self.emit("}\n\n");
+        }
         self.paragraph();
         Ok(true)
     }

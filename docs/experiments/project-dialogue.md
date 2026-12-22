@@ -319,6 +319,15 @@ preview.8 より後のソース版は、独立した［対話］で次の 1 行�
 
 Beamer のフレームに付けた `[label=導入]` やタイトルの直後の `\label{導入}` も参照できる。
 途中に `\pause` が入ると、`\ref` はフレーム番号、`\pageref` はフレームの先頭ページを示す。
+フレーム内の番号付き数式にも、前後のスライドから `\ref`・`\eqref`・`\pageref` で移動できる。
+`align` などの番号付きの行は、各行に参照先を持たせるため個別の数式に分ける。
+`\notag`・`\nonumber` を付けた行は番号を省く。変換後には等号の位置や行間を確認する。
+文字列の `\tag` と `\tag*` は指定した番号と括弧の有無を保持する。
+
+表題欄を `beamercolorbox` で定義する定型のテーマでは、`\framesubtitle` の位置、文字サイズ、色も取り込む。
+執筆画面から TeX に戻すとき、組版済みの行と原稿を照合できれば、本文と数式を編集可能なまま
+`\yuAt` で行ごとに配置する。書き出した TeX の本文を伸ばしても次の行には流れない。
+折り返しが変わる編集には `.yu` を使い、組版後に再度書き出す。書体や画像の配置には差が出ることがある。
 
 Codex の調査担当には読み取りと節抽出だけを渡す。取りまとめ担当は
 project_roots の role と proposal_tools で自分の権限を確認し、読み込み時の版から
@@ -511,6 +520,10 @@ Python の PyMuPDF、IPAexGothic、原ノ味ゴシック、Liberation Sans と�
     python3 -B scripts/test-jsclasses.py target/debug/examples/tex_to_yumark --extended
     python3 -B scripts/test-beamer-layout.py target/debug/examples/tex_to_yumark
     python3 -B scripts/test-beamer-themes.py target/debug/examples/tex_to_yumark
+    python3 -B scripts/test-beamer-export.py target/debug/examples/tex_to_yumark target/debug/fuzukue-v3-server
+
+最後の検査では固定原稿を元 PDF なしで変換し、サーバー経由で編集・保存・再読込する。
+編集後の PDF と、同じ版から出力した TeX を 2 回組版した PDF の文字位置や罫線、参照先を比べる。
 
 Python の PyMuPDF がある環境では、PDF から紙面上の寸法を取り出せる。出力には未作成の CSV を指定する。
 
@@ -520,6 +533,8 @@ Python の PyMuPDF がある環境では、PDF から紙面上の寸法を取り
 
 各ページの原点は左上で、単位は PDF ポイント。本文サイズは、中央部分で日本語の文字数が最も多いサイズを採用する。
 見出しは上部にある本文の 1.15 倍を超える文字、罫線はページ幅の 60% 以上で太さ 3 pt 以下の横線を候補とする。
+文字の配置を比べるときは、見出しの `title_baseline` と本文の `body_baseline` で文字の基準線を読む。
+`title_y` と `body_y` は同じ文字列の外枠の上端で、PDF に埋め込まれた書体の情報によっては基準線が一致していても差が出る。
 罫線の位置・幅・太さは、縦長のページでは上端から 8〜16%、横長では 0〜12% の範囲で最も上にある候補を測る。
 該当候補がない項目は空欄となる。図中の文字や装飾線を拾う場合もあるので左右の PDF と併せて使う。
 

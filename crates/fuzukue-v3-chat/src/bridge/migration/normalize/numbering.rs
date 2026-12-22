@@ -170,40 +170,97 @@ impl Numbers {
                     if !numbered && custom.is_none() {
                         continue;
                     }
-                    let mut suffix = String::new();
-                    if let Some(header) = block.strip_prefix("$$:") {
-                        let Some((id, _)) = header.split_once('\n') else {
-                            continue;
-                        };
-                        if !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                            continue;
-                        }
-                        // The short $$:name form is a numbered group. A
-                        // custom tag instead needs a label on the final row.
-                        changes.push(Change {
-                            start: start + 2,
-                            end: start + 3 + id.len(),
-                            insert: String::new(),
-                        });
-                        suffix.push_str(&format!(r#" \label("{id}")"#));
-                    }
-                    let stop = start + block.len() - 2;
-                    let pos = old[..stop].trim_end().len();
-                    let name = if custom.is_some_and(|tag| !tag.parens) {
-                        "tag_plain"
-                    } else {
-                        "tag"
-                    };
-                    suffix.push_str(&format!(r#" \{name}("{n}")"#));
-                    changes.push(Change {
-                        start: pos,
-                        end: pos,
-                        insert: suffix,
-                    });
+                    display_tag(old, start, block, custom, &n, changes);
                 }
                 _ => {}
             }
         }
+        // A frame can own several equation labels. Match each successful
+        // translation by its stable target, not by the order of raw labels.
+        let anchors: BTreeMap<_, _> = map["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["kind"] == "frame")
+            .flat_map(|item| item["equations"].as_array().into_iter().flatten())
+            .filter_map(|eq| Some((eq["target"].as_str()?, eq["label"].as_str())))
+            .collect();
+        if !anchors.is_empty() {
+            let mut n = 0usize;
+            for f in map["math"]["formulas"].as_array().into_iter().flatten() {
+                if f["kind"] != "equation" || !f["reason"].is_null() {
+                    continue;
+                }
+                let (Some(at), Some(start), Some(end)) = (
+                    f["start"].as_u64(),
+                    f["yu_start"].as_u64(),
+                    f["yu_end"].as_u64(),
+                ) else {
+                    continue;
+                };
+                let start = start as usize;
+                let Some(block) = old.get(start..end as usize).filter(|s| s.ends_with("$$")) else {
+                    continue;
+                };
+                let Some((id, _)) = block.strip_prefix("$$:").and_then(|s| s.split_once('\n'))
+                else {
+                    continue;
+                };
+                let Some(key) = anchors.get(id) else {
+                    continue;
+                };
+                let value = if let Some(tag) = self.tags.get(&(at as usize)) {
+                    display_tag(old, start, block, Some(tag), &tag.value, changes);
+                    tag.value.clone()
+                } else {
+                    n += 1;
+                    n.to_string()
+                };
+                if let Some(key) = key {
+                    references.insert((*key).to_owned(), format!("({value})"));
+                }
+            }
+        }
         references
     }
+}
+
+fn display_tag(
+    old: &str,
+    start: usize,
+    block: &str,
+    custom: Option<&Tag>,
+    n: &str,
+    changes: &mut Vec<Change>,
+) {
+    let mut suffix = String::new();
+    if let Some(header) = block.strip_prefix("$$:") {
+        let Some((id, _)) = header.split_once('\n') else {
+            return;
+        };
+        if !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return;
+        }
+        // The short $$:name form is a numbered group. A
+        // custom tag instead needs a label on the final row.
+        changes.push(Change {
+            start: start + 2,
+            end: start + 3 + id.len(),
+            insert: String::new(),
+        });
+        suffix.push_str(&format!(r#" \label("{id}")"#));
+    }
+    let stop = start + block.len() - 2;
+    let pos = old[..stop].trim_end().len();
+    let name = if custom.is_some_and(|tag| !tag.parens) {
+        "tag_plain"
+    } else {
+        "tag"
+    };
+    suffix.push_str(&format!(r#" \{name}("{n}")"#));
+    changes.push(Change {
+        start: pos,
+        end: pos,
+        insert: suffix,
+    });
 }

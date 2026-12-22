@@ -16,6 +16,7 @@ import unicodedata
 import pymupdf
 
 positions = runpy.run_path(str(Path(__file__).with_name("check-tex-positions.py")))
+geometry = runpy.run_path(str(Path(__file__).with_name("check-tex-layout.py")))
 LIGHT = r"""\documentclass[aspectratio=169,11pt]{beamer}
 \usepackage{xeCJK}
 \setCJKmainfont{IPAexGothic}
@@ -74,6 +75,31 @@ ROUNDED = DARK.replace(r"\begin{document}", r"""\setbeamercolor{block title}{fg=
 
 SPACED = LIGHT.replace(r"\begin{document}",
                        "\\setlength{\\parskip}{.2em}\n" + r"\begin{document}")
+
+
+BOXED = DARK.split(r"\setbeamertemplate{frametitle}")[0] + r"""
+\setbeamercolor{frametitle}{fg=leaf}
+\setbeamertemplate{frametitle}{%
+  \vspace*{.15cm}\begin{beamercolorbox}[wd=\paperwidth,leftskip=.7cm,rightskip=.7cm]{frametitle}
+  {\fontsize{8.3}{10}\selectfont\bfseries\color{fog}\insertsectionhead}\par\vspace{.105cm}
+  {\fontsize{20}{24}\selectfont\bfseries\insertframetitle}\par\vspace{.07cm}
+  {\fontsize{10}{12.5}\selectfont\color{fog}\insertframesubtitle}
+  \end{beamercolorbox}\vspace{.13cm}}
+\setbeamertemplate{footline}{\hfill{\tiny\color{fog}月刊研究会\quad\insertframenumber/\inserttotalframenumber}\hspace{.5cm}\vspace{.15cm}}
+\setlength{\parskip}{4pt}
+\begin{document}
+"""
+
+
+def subtitle_document(header):
+    parts = [header]
+    for section in ("", r"\section{季節}"):
+        parts.append(section)
+        for subtitle in ("", r"\framesubtitle{気温と日照時間}", "{気温と日照時間}"):
+            for options in ("[t]", ""):
+                parts += [r"\begin{frame}" + options + "{春夏秋冬}" + subtitle,
+                          r"最初に気温を示す。\par 次に日照時間を示す。", r"\end{frame}"]
+    return "\n".join([*parts, r"\end{document}", ""])
 
 
 PHASES = (Path(__file__).resolve().parents[1] /
@@ -274,6 +300,12 @@ def verify(original, converted, header, plain, lists=None):
         for page, (a, b) in enumerate(zip(src, dst), 1):
             if max(abs(x - y) for x, y in zip(a.rect, b.rect)) > .05:
                 raise ValueError(f"page {page} sheet {a.rect} → {b.rect}")
+            if page == 1 and header == DARK and len(src) == len(list(pages())):
+                # Harano Aji's bounding box may differ by several points
+                # between the two PDFs even with identical text origins.
+                for key in ("title_baseline", "body_baseline"):
+                    if abs(geometry["metrics"](a)[key] - geometry["metrics"](b)[key]) > .05:
+                        raise ValueError(f"page {page} changed {key}")
             if header == PHASES:
                 check_phases(a, b, plain[page - 1])
             else:
@@ -291,6 +323,9 @@ def verify(original, converted, header, plain, lists=None):
                 raise ValueError(f"page {page} text order changed ({len(left)} -> {len(right)})")
             for p, q in zip(left, right):
                 delta = max(abs(p.x - q.x), abs(p.y - q.y), abs(p.size - q.size))
+                if r"\insertframesubtitle" in header and (
+                        p.color != q.color or (p.y < 100 and delta > .05)):
+                    raise ValueError(f"page {page} subtitle or text style changed at {p} -> {q}")
                 if delta > 1:
                     raise ValueError(f"page {page} moved by {delta:.3f}pt at {p} -> {q}")
                 worst = max(worst, delta)
@@ -307,6 +342,9 @@ def test(converter, engine, header, root, overlay=False, displays=False):
     if header == PHASES:
         tex = PHASES
         plain = [True, False, False, False]
+    elif r"\insertframesubtitle" in header:
+        tex = subtitle_document(header)
+        plain = [False] * tex.count(r"\begin{frame}")
     elif displays:
         bodies = list(display_pages())
         plain = [False] * len(bodies)
@@ -403,9 +441,16 @@ if __name__ == "__main__":
              classic.replace(r"\fill[track]", r"\fill[faint]"), Path(scratch) / "reveal", overlay=True)
         cases = [("xelatex", LIGHT), ("xelatex", SPACED), ("lualatex", DARK), ("lualatex", ROUNDED),
                  ("xelatex", classic), ("xelatex", LIGHT.replace("aspectratio=169", "aspectratio=1610")),
-                 ("lualatex", ROUNDED.replace("aspectratio=169", "aspectratio=43"))]
+                 ("lualatex", ROUNDED.replace("aspectratio=169", "aspectratio=43")),
+                 # A centred full-width colon must not supply enough shrink
+                 # to pull the next character onto the first line of a list.
+                 ("xelatex", LIGHT.replace("aspectratio=169", "aspectratio=32"))]
         for i, (engine, header) in enumerate(cases):
             test(args.converter.resolve(), engine, header, Path(scratch) / f"{engine}-{i}")
+        smaller = BOXED.replace("10pt]", "11pt]").replace("{20}{24}", "{16}{19}")
+        smaller = smaller.replace("{10}{12.5}", "{9}{11}").replace(r"\setlength{\parskip}{4pt}", "")
+        for i, header in enumerate((BOXED, smaller)):
+            test(args.converter.resolve(), "lualatex", header, Path(scratch) / f"subtitles-{i}")
         for engine, header in (("xelatex", LIGHT), ("lualatex", DARK)):
             for aspect in ("169", "43"):
                 text = header.replace("aspectratio=169", f"aspectratio={aspect}")

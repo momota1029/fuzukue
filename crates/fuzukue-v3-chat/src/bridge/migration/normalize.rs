@@ -929,6 +929,25 @@ impl Document {
             self.render(title, depth)
         }
     }
+    fn frame_subtitle(&mut self, title: &str, depth: usize) -> Result<bool> {
+        if title.trim().is_empty() || !self.inside_frame() {
+            return Ok(false);
+        }
+        let Some(opening) = self
+            .layout
+            .theme
+            .as_mut()
+            .and_then(|theme| theme.subtitle(self.frame_number))
+        else {
+            return Ok(false);
+        };
+        self.paragraph();
+        self.emit(opening);
+        self.render_title(title, depth + 1)?;
+        self.emit("]]");
+        self.paragraph();
+        Ok(true)
+    }
     fn front(&mut self, field: &str, body: &str, depth: usize) -> Result<()> {
         if body.trim().is_empty() {
             return Ok(());
@@ -1863,6 +1882,10 @@ impl Document {
                 "frametitle" | "framesubtitle" if self.slides => {
                     let (title, tail) = group(skip_option(overlay(t.trim_start()).1))
                         .context("Missing frame title")?;
+                    if cmd == "framesubtitle" && self.frame_subtitle(title, depth)? {
+                        s = tail;
+                        continue;
+                    }
                     if cmd == "frametitle" {
                         self.text.push_str("\\frametitle{");
                     } else {
@@ -2090,6 +2113,11 @@ impl Document {
                                 self.render_title(title, depth + 1)?;
                                 self.text.push('}');
                                 next = after;
+                                if let Some((subtitle, tail)) = group(after) {
+                                    if self.frame_subtitle(subtitle, depth)? {
+                                        next = tail;
+                                    }
+                                }
                             } else {
                                 next = tail;
                                 if !tail.trim_start().starts_with(r"\frametitle") {

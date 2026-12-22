@@ -9,7 +9,8 @@ import pymupdf
 
 
 FIELDS = ("width", "height", "title_size", "title_x", "title_y", "body_size",
-          "body_y", "rule_y", "rule_width", "rule_thickness", "long_rules")
+          "body_y", "rule_y", "rule_width", "rule_thickness", "long_rules",
+          "title_baseline", "body_baseline")
 
 
 def metrics(page):
@@ -30,7 +31,10 @@ def metrics(page):
                 count = sum("ぁ" <= c <= "ヿ" or "一" <= c <= "鿿" for c in run["text"])
                 if not count:
                     continue
-                spans.append((size, x, y))
+                # Font descriptors can give different bounding boxes for
+                # identical placement. Keep the original CSV fields and
+                # report the actual text origin of the same run separately.
+                spans.append((size, x, y, run["origin"][1]))
                 if y > height * (0.21 if slide else 0.09):
                     sizes[size] += count
 
@@ -38,11 +42,12 @@ def metrics(page):
     if sizes:
         body = sizes.most_common(1)[0][0]
         result["body_size"] = body
-        result["body_y"] = min(y for size, _, y in spans if size == body)
+        result["body_y"], result["body_baseline"] = min(
+            (y, baseline) for size, _, y, baseline in spans if size == body)
         titles = [s for s in spans if s[2] < height * (0.2 if slide else 0.11) and s[0] > 1.15 * body]
         if titles:
-            size, x, y = min(titles, key=lambda t: (-t[0], t[2], t[1]))
-            result.update(title_size=size, title_x=x, title_y=y)
+            size, x, y, baseline = min(titles, key=lambda t: (-t[0], t[2], t[1]))
+            result.update(title_size=size, title_x=x, title_y=y, title_baseline=baseline)
 
     # Stroke-only paths store the centre line. A filled rectangle has
     # finite height and no stroke. Compare both using the top edge.

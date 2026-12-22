@@ -257,6 +257,12 @@ impl Theme {
     pub(super) fn precise(&self) -> bool {
         self.style.is_some()
     }
+    pub(super) fn subtitle(&mut self, n: usize) -> Option<String> {
+        if self.plain.contains(&n) {
+            return None;
+        }
+        self.style.as_mut()?.subtitle(n)
+    }
     pub(super) fn parskip(&self) -> i32 {
         self.style.as_ref().map_or(0, |s| s.parskip)
     }
