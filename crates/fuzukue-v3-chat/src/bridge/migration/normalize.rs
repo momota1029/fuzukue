@@ -1085,6 +1085,17 @@ impl Document {
                 continue;
             }
             if let Some((l, inner, r, t)) = math(s) {
+                if inner.trim().starts_with(r"\begin{tikzcd}")
+                    && inner.trim().ends_with(r"\end{tikzcd}")
+                    && matches!(
+                        l,
+                        r"\[" | "$$" | r"\begin{equation*}" | r"\begin{displaymath}"
+                    )
+                {
+                    self.tikz_cd(inner, depth)?;
+                    s = t;
+                    continue;
+                }
                 if self.layout.js.is_some()
                     && matches!(l, "$" | r"\(")
                     && command(inner.trim()).is_some_and(|(name, rest)| {
@@ -1697,6 +1708,13 @@ impl Document {
                             continue;
                         }
                         if let Some(after) = self.defined_environment(kind, tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open && kind == "tikzcd" {
+                        if let Some((_, after)) = environments::parts(tail, kind) {
+                            self.tikz_cd(&s[..s.len() - after.len()], depth)?;
                             s = after;
                             continue;
                         }

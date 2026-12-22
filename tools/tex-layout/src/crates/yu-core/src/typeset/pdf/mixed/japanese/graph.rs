@@ -19,6 +19,8 @@ enum Position {
     Baseline(P),
     Relative(usize, P, f32),
     OnEdge(usize, f32),
+    Matrix(usize, usize, P, f32),
+    Along(usize, f32),
 }
 #[derive(PartialEq)]
 struct Node {
@@ -32,6 +34,7 @@ struct Node {
 #[derive(PartialEq)]
 enum Path {
     Edge(usize, usize, u8, f32, Pen),
+    Arrow(usize, usize, u8, f32, f32, P, Pen),
     Panel(P, P, Pen),
     Canvas(P),
     Segment(P, P, bool, Pen),
@@ -106,6 +109,15 @@ impl Builder {
                     (s.number(-75000, 75000)? as f32 * 0.001).to_radians(),
                     s.pen()?,
                 ),
+                "arrow" => Path::Arrow(
+                    s.index()?,
+                    s.index()?,
+                    s.number(0, 15)? as u8,
+                    (s.number(-75000, 75000)? as f32 * 0.001).to_radians(),
+                    s.dim()?,
+                    s.point()?,
+                    s.pen()?,
+                ),
                 "box" => Path::Panel(s.point()?, s.point()?, s.pen()?),
                 "canvas" if paths.is_empty() => Path::Canvas([
                     s.number(1, 2_000_000)? as f32 * 0.001,
@@ -136,6 +148,22 @@ impl Builder {
         }
         let mode = s.word()?;
         let pos = match mode {
+            "matrix" => Position::Matrix(
+                s.number(0, 23)? as usize,
+                s.number(0, 23)? as usize,
+                [
+                    s.number(0, 288000)? as f32 * 0.001,
+                    s.number(0, 288000)? as f32 * 0.001,
+                ],
+                s.number(0, 144000)? as f32 * 0.001,
+            ),
+            "along" => {
+                let index = s.index()?;
+                if !matches!(plan.paths.get(index), Some(Path::Arrow(..))) {
+                    return Err(INVALID);
+                }
+                Position::Along(index, s.number(-1, 1)? as f32)
+            }
             "baseline" => Position::Baseline(s.point()?),
             "at" | "west" | "east" => Position::At(
                 s.point()?,
@@ -354,7 +382,42 @@ fn tip(out: &mut Vec<DiagramPath>, end: P, toward: P, pen: Pen) {
     );
 }
 
-fn edge(out: &mut Vec<DiagramPath>, from: Rect, to: Rect, flags: u8, bend: f32, pen: Pen) -> P {
+// tikz-cd's "cm to" selects PGF's Computer Modern Rightarrow.
+// The two halves are cubic curves. Their physical dimensions are
+// multiples of the line width, also for shifted and reversed arrows.
+fn cm_tip(out: &mut Vec<DiagramPath>, end: P, toward: P, pen: Pen) -> P {
+    let d = sub(toward, end);
+    let len = d[0].hypot(d[1]);
+    if len < 0.01 || pen.width == 0. {
+        return end;
+    }
+    let back = mul(d, pen.width / len);
+    let normal = [-back[1], back[0]];
+    let apex = add(end, mul(back, 0.5));
+    let points = (-10i32..=10)
+        .map(|k| {
+            let t = k.abs() as f32 / 10.;
+            let s = 1. - t;
+            let cubic =
+                |a: f32, b: f32, c: f32| 3. * s * s * t * a + 3. * s * t * t * b + t * t * t * c;
+            let x = 5.2 * cubic(0.41019, 0.81731, 1.);
+            let y = k.signum() as f32 * 12. * cubic(0.05833333, 0.2, 0.5);
+            add(add(apex, mul(back, x)), mul(normal, y))
+        })
+        .collect();
+    out.push(pen.path(points, false));
+    add(end, back)
+}
+
+fn edge(
+    out: &mut Vec<DiagramPath>,
+    from: Rect,
+    to: Rect,
+    flags: u8,
+    bend: f32,
+    pen: Pen,
+    cm: bool,
+) -> P {
     let diff = sub(to.c, from.c);
     let theta = diff[1].atan2(diff[0]);
     let a = from.border(theta + bend);
@@ -371,20 +434,29 @@ fn edge(out: &mut Vec<DiagramPath>, from: Rect, to: Rect, flags: u8, bend: f32, 
             add(mul(v, 3. * s * t * t), mul(b, t * t * t)),
         )
     };
-    let points = if bend == 0. {
+    if flags & 8 != 0 {
+        return pos(0.5);
+    }
+    let mut points = if bend == 0. {
         vec![a, b]
     } else {
         (0..=40).map(|i| pos(i as f32 / 40.)).collect()
     };
+    if cm && flags & 1 != 0 {
+        *points.last_mut().unwrap() = cm_tip(out, b, v, pen);
+    }
+    if cm && flags & 2 != 0 {
+        points[0] = cm_tip(out, a, u, pen);
+    }
     let mut path = pen.path(points, false);
     if flags & 4 != 0 {
         path.dash = Some([3. * PT, 3. * PT]);
     }
     out.push(path);
-    if flags & 1 != 0 {
+    if !cm && flags & 1 != 0 {
         tip(out, b, v, pen);
     }
-    if flags & 2 != 0 {
+    if !cm && flags & 2 != 0 {
         tip(out, a, u, pen);
     }
     pos(0.5)
@@ -436,9 +508,13 @@ fn draw(
         }
         let height = y + depth;
         let pad = node.pad.unwrap_or(js.em / 3.);
+        let pad_y = match node.pos {
+            Position::Matrix(_, _, _, h) => h,
+            _ => pad,
+        };
         let half = [
             (0.5 * max_width + pad).max(node.min[0] * 0.5),
-            (height * 0.5 + pad).max(node.min[1] * 0.5),
+            (height * 0.5 + pad_y).max(node.min[1] * 0.5),
         ];
         for v in &mut baselines {
             *v -= height * 0.5;
@@ -457,10 +533,13 @@ fn draw(
                 let delta = add(add(base.half, half), [gap + d, gap + d]);
                 add(base.c, [dir[0] * delta[0], dir[1] * delta[1]])
             }
-            Position::OnEdge(..) => [0.; 2],
+            Position::OnEdge(..) | Position::Along(..) | Position::Matrix(..) => [0.; 2],
         };
         let rect = Rect { c, half };
-        if !matches!(node.pos, Position::OnEdge(..)) {
+        if !matches!(
+            node.pos,
+            Position::OnEdge(..) | Position::Along(..) | Position::Matrix(..)
+        ) {
             include(rect.outer(d));
         }
         items.push(Item {
@@ -468,6 +547,29 @@ fn draw(
             pad: d,
             baselines,
         });
+    }
+    // The matrix aligns cell baselines, using the widest entry in
+    // each column and maximum height and depth in each row.
+    let mut cols = [0f32; 24];
+    let mut above = [0f32; 24];
+    let mut below = [0f32; 24];
+    for (item, node) in items.iter().zip(&plan.nodes) {
+        if let Position::Matrix(r, c, _, _) = node.pos {
+            let h = item.rect.half[1];
+            cols[c] = cols[c].max(2. * item.rect.half[0]);
+            above[r] = above[r].max(h + item.baselines[0]);
+            below[r] = below[r].max(h - item.baselines[0]);
+        }
+    }
+    for (item, node) in items.iter_mut().zip(&plan.nodes) {
+        if let Position::Matrix(r, c, gap, _) = node.pos {
+            let x = cols[..c].iter().sum::<f32>() + c as f32 * gap[0] + cols[c] * 0.5;
+            let baseline = above[..=r].iter().sum::<f32>()
+                + below[..r].iter().sum::<f32>()
+                + r as f32 * gap[1];
+            item.rect.c = [x, baseline - item.baselines[0]];
+            include(item.rect);
+        }
     }
     for path in &plan.paths {
         match *path {
@@ -510,18 +612,64 @@ fn draw(
                     .collect();
                 paths.push(pen.path(points, false));
             }
-            Path::Edge(..) | Path::Canvas(_) => {}
+            Path::Edge(..) | Path::Arrow(..) | Path::Canvas(_) => {}
         }
     }
     for (item, node) in items.iter().zip(&plan.nodes) {
-        if !matches!(node.pos, Position::OnEdge(..)) {
+        if !matches!(node.pos, Position::OnEdge(..) | Position::Along(..)) {
             node.pen.panel(item.rect, &mut paths);
         }
     }
     for (index, path) in plan.paths.iter().enumerate() {
+        if let &Path::Arrow(a, b, flags, bend, shift, delta, pen) = path {
+            let centered = |i: usize| {
+                let it = items.get(i)?;
+                let mut r = it.rect.outer(pen.width * 0.5);
+                // tikz-cd uses an asymmetrical rectangle. East and west
+                // are on the math axis even for cells with deep scripts.
+                r.c[1] += it.baselines[0] - js.em * 0.25;
+                Some(r)
+            };
+            let mut start = centered(a)?;
+            let mut end = centered(b)?;
+            let diff = sub(end.c, start.c);
+            let theta = diff[1].atan2(diff[0]);
+            let normal = [theta.sin(), -theta.cos()];
+            let translate = add(delta, mul(normal, shift));
+            for (i, rect, phi) in [
+                (a, &mut start, theta + bend),
+                (b, &mut end, theta - bend + std::f32::consts::PI),
+            ] {
+                let original = items[i].rect.outer(pen.width * 0.5);
+                rect.half[1] = (if phi.sin() >= 0. {
+                    original.high()[1] - rect.c[1]
+                } else {
+                    rect.c[1] - original.low()[1]
+                })
+                .max(0.001);
+                rect.c = add(rect.c, translate);
+            }
+            let mid = edge(&mut paths, start, end, flags, bend, pen, true);
+            for (item, spec) in items.iter_mut().zip(&plan.nodes) {
+                if let Position::Along(k, side) = spec.pos
+                    && index == k
+                {
+                    let mut pos = mid;
+                    for i in 0..2 {
+                        if normal[i].abs() > 0.01 {
+                            pos[i] +=
+                                side * normal[i].signum() * (item.rect.half[i] + pen.width * 0.5);
+                        }
+                    }
+                    item.rect.c = pos;
+                    include(item.rect.outer(item.pad));
+                    spec.pen.panel(item.rect, &mut paths);
+                }
+            }
+        }
         if let &Path::Edge(a, b, flags, angle, pen) = path {
             let node = |i: usize| items.get(i).map(|v| v.rect.outer(v.pad));
-            let mid = edge(&mut paths, node(a)?, node(b)?, flags, angle, pen);
+            let mid = edge(&mut paths, node(a)?, node(b)?, flags, angle, pen, false);
             for (item, spec) in items.iter_mut().zip(&plan.nodes) {
                 if let Position::OnEdge(k, sign) = spec.pos
                     && index == k

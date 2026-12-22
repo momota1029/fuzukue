@@ -708,6 +708,41 @@ Text \verb|$\unknown$|
     }
 
     #[test]
+    fn commutative_diagrams_keep_math_cells_edges_and_phantom_labels() -> Result<()> {
+        let input = r#"\documentclass{jsarticle}
+\usepackage{tikz-cd}
+\newcommand{\ST}{\mathcal{S}}
+\begin{document}
+\[
+\begin{tikzcd}[row sep=large,column sep=5em]
+\ST \arrow[r,shift left=1.2ex,"{f,g}"] \arrow[r,phantom,"\bot"{description,fill=none,inner sep=0pt}]
+    \ar[d]_{z} & T \arrow[l,shift left=1.2ex,"g"] \arrow[d,"q"']\\
+U \arrow[r,dashed,bend left=15,"p"] & V_1
+\end{tikzcd}
+\]
+\end{document}"#;
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        assert_eq!(
+            doc.markers
+                .iter()
+                .filter(|m| m.starts_with(r"\tex_node("))
+                .count(),
+            10
+        );
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\tex_graph("arrow 0 1"#,
+                "matrix 1 1",
+                "along 1 0",
+                "along 4 -1",
+                "arrow 2 3 5 -15000",
+                r"\tex_size(7)[",
+            ],
+        )
+    }
+    #[test]
     fn table_lengths_are_local_and_continuation_headers_do_not_duplicate() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{graphicx,array,url,longtable,booktabs}

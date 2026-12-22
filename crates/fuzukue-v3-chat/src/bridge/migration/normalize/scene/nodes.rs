@@ -8,7 +8,7 @@ use super::{has, loops, num, styles, theme, value, BTreeMap};
 
 pub(super) struct Label {
     spec: String,
-    lines: Vec<String>,
+    lines: Vec<(u8, String)>,
 }
 
 pub(crate) struct Graph {
@@ -124,7 +124,7 @@ pub(super) fn label(
             return None;
         }
         spec.push_str(&format!(" {size} {gap}"));
-        lines.push(txt.to_owned());
+        lines.push((size, txt.to_owned()));
     }
     Some(Label { spec, lines })
 }
@@ -302,12 +302,19 @@ impl Graph {
         for node in self.labels {
             doc.paragraph();
             doc.emit(format!("\\tex_node(\"{}\"){{", node.spec));
-            for src in node.lines {
+            for (size, src) in node.lines {
                 doc.paragraph();
                 let inline = math(&src)
                     .is_some_and(|(open, _, _, t)| matches!(open, "$" | r"\(") && t.is_empty());
                 if inline {
-                    doc.emit(r"\tex_inline[");
+                    // Set the design size before typesetting the formula.
+                    // Scaling only the finished box would retain cmmi10's
+                    // advances on a script-sized edge label.
+                    if size == 10 {
+                        doc.emit(r"\tex_inline[");
+                    } else {
+                        doc.emit(format!("\\tex_size({size})["));
+                    }
                 }
                 doc.render(&src, depth + 1)?;
                 if inline {

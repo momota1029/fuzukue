@@ -2,6 +2,7 @@
 //! until fitting into a column. Unsupported input keeps the entire figure
 //! available for review, including commands after the last recognised path.
 mod calc;
+mod cd;
 mod labels;
 mod loops;
 pub(super) mod nodes;

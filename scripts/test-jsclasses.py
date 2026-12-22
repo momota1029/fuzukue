@@ -457,7 +457,24 @@ RESIZED = r"""\begin{table}[ht]
 """
 
 
+COMMUTATIVE = r"""\begin{figure}[ht]
+\centering
+\begin{tikzcd}[column sep=6em,row sep=4em,cells={nodes={inner xsep=.5ex,inner ysep=.5ex}}]
+A \arrow[r,shift left=1.1ex,"f"]
+  \arrow[r,phantom,"\bot"{description,fill=none,inner sep=0pt}]
+  \arrow[d,xshift=1.5ex,"p"]
+  \arrow[d,phantom,"\vdash"{description,fill=none,inner sep=0pt}]
+  & B \arrow[l,shift left=1.1ex,"g"] \arrow[d,"q"] \\
+C \arrow[u,xshift=-1.5ex,"r"] \arrow[r,"h"'] & D
+\end{tikzcd}
+\end{figure}
+図式。
+"""
+
+
 def cases(extended):
+    yield Case("commutative", COMMUTATIVE, preamble=r"\usepackage{tikz-cd}"+"\n")
+    yield Case("commutative-wide", COMMUTATIVE.replace("B ", "X_1 + Y_2 + B "), preamble=r"\usepackage{tikz-cd}"+"\n")
     yield Case("grid", GRID)
     yield Case("grid-array", GRID, preamble=r"\usepackage{array}"+"\n")
     yield Case("grid-resized", RESIZED, "11pt", preamble=r"\usepackage{graphicx}"+"\n")
@@ -623,6 +640,24 @@ def compare(case, path):
                 "arrows": {"K": 10},
                 "display-pairs": {"X": 8},
             }
+            if case.name.startswith("commutative"):
+                checks[case.name] = dict.fromkeys("ABCDfgpqhr⊥⊢", 1)
+                # Six arrows and their curved Computer Modern tips.
+                # The two phantom arrows have labels and no visible line.
+                def strokes(page):
+                    return [(*d["rect"], d["width"] or 0) for d in page.get_drawings()]
+
+                expected, actual = strokes(a), strokes(b)
+                if len(expected) != 12 or len(actual) != 12:
+                    raise ValueError("wrong number of arrow shafts or tips")
+                for segment in expected:
+                    def distance(other):
+                        return max(abs(x-y) for x, y in zip(segment, other))
+
+                    near = min(actual, key=distance)
+                    if distance(near) > 0.025:
+                        raise ValueError(f"arrow position or width {segment} → {near}")
+                    actual.remove(near)
             for symbol, count in checks.get(case.name, {}).items():
                 src = list(symbol_origins(a, symbol, 0))
                 dst = list(symbol_origins(b, symbol, 0))
