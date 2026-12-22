@@ -16,6 +16,12 @@ impl Document {
         if let Some(value) = self.external_number(key, false) {
             return value;
         }
+        let key = self
+            .crossrefs
+            .aliases
+            .get(key)
+            .map_or(key, String::as_str)
+            .to_owned();
         if key.len() > 150
             || !key
                 .chars()

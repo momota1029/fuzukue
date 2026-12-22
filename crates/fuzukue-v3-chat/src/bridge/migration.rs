@@ -1102,6 +1102,26 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
     }
 
     #[test]
+    fn a_reference_after_a_nested_display_keeps_the_outer_statement_number() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsthm,cleveref}
+\newtheorem{defn}{定義}
+\begin{document}
+\Cref{same}と式\eqref{inner}を使う。
+\begin{defn}[例]\label{first}
+冒頭。
+\begin{equation}\label{inner}a=b\end{equation}
+途中。\label{same}末尾。
+\end{defn}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.text.contains(r"\ref{first}"));
+        assert!(doc.text.contains(r"\ref{inner}"));
+        assert!(!doc.text.contains("{same}"));
+        verify_layout_fixture(input, &[r"\tex_statement(", r"\tex_number", "冒頭", "末尾"])
+    }
+
+    #[test]
     fn display_wrappers_and_theorem_aliases_preserve_their_boundaries() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsmath,amsthm}

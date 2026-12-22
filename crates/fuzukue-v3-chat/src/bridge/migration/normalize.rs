@@ -595,8 +595,10 @@ impl Document {
                     floats::Captions::read(body, kind.starts_with("revtex") || kind == "IEEEtran");
             }
         }
+        doc.layout = layout::Layout::parse(preamble, body, doc.slides);
         if body.contains("cref") || body.contains("Cref") || body.contains(r"\label{") {
-            doc.crossrefs.collect(body);
+            doc.crossrefs
+                .collect(body, doc.layout.js.as_ref().map(|_| &doc.statements));
         }
         if body.contains(r"\label") && !doc.external.is_empty() {
             doc.local_labels.extend(
@@ -609,7 +611,6 @@ impl Document {
         doc.crossrefs.add_external(&doc.external);
         doc.ams_manual = preamble.contains("{amsldoc}") || preamble.contains("{amsdtx}");
         doc.talkstyle = preamble.contains("talkstyle}");
-        doc.layout = layout::Layout::parse(preamble, body, doc.slides);
         if doc.layout.js.is_some() && bib.trim().is_empty() && body.contains(r"\bibitem") {
             doc.manual = manual::Items::read(body);
         }
@@ -2571,15 +2572,7 @@ impl Document {
                         || name.contains(['$', '\\'])
                         || cmd != level
                     {
-                        let post = tail
-                            .trim_start()
-                            .strip_prefix(r"\addcontentsline")
-                            .and_then(group)
-                            .and_then(|(file, t)| (file == "toc").then_some(t))
-                            .and_then(group)
-                            .and_then(|(_, t)| group(t))
-                            .map_or(tail, |(_, t)| t);
-                        let label = post.trim_start().strip_prefix(r"\label").and_then(group);
+                        let label = crossrefs::heading_label(tail);
                         if role {
                             self.paragraph();
                             self.emit(format!(

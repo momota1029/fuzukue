@@ -22,6 +22,34 @@ fn adjacent_label(s: &str) -> Option<(&str, &str)> {
         .and_then(group)
 }
 
+// Only metadata that neither creates a new counter nor prints text
+// may stand between a chapter heading and its label.
+pub(super) fn heading_label(mut tail: &str) -> Option<(&str, &str)> {
+    for _ in 0..12 {
+        tail = tail.trim_start();
+        if let Some(comment) = tail.strip_prefix('%') {
+            tail = comment.split_once('\n')?.1;
+            continue;
+        }
+        let (cmd, t) = command(tail)?;
+        tail = match cmd {
+            "label" => return group(t),
+            "phantomsection" => t,
+            "markboth" => group(group(t)?.1)?.1,
+            "markright" => group(t)?.1,
+            "addcontentsline" => {
+                let (file, t) = group(t)?;
+                if file != "toc" {
+                    return None;
+                }
+                group(group(t)?.1)?.1
+            }
+            _ => return None,
+        };
+    }
+    None
+}
+
 impl CrossRefs {
     pub(super) fn after_aliases<'s>(&self, key: &str, mut tail: &'s str) -> &'s str {
         while let Some((other, rest)) = adjacent_label(tail) {
@@ -69,8 +97,13 @@ impl CrossRefs {
         cmd == "nolinkurl" || self.urls.contains(cmd)
     }
 
-    pub(super) fn collect(&mut self, mut body: &str) {
+    pub(super) fn collect(
+        &mut self,
+        mut body: &str,
+        declarations: Option<&statements::Statements>,
+    ) {
         let mut current = "";
+        let mut statement = None;
         let mut stack = vec![];
         while !body.is_empty() {
             if let Some(t) = opaque(body) {
@@ -87,7 +120,16 @@ impl CrossRefs {
                     let Some((kind, t)) = group(t) else {
                         continue;
                     };
-                    stack.push(current);
+                    stack.push((current, statement));
+                    // The current theorem's counter survives a display
+                    // or another nested group. A label *inside* that
+                    // group, however, may identify a different object.
+                    statement = declarations
+                        .filter(|decl| decl.has(kind))
+                        .and_then(|_| skip_option(t).trim_start().strip_prefix(r"\label"))
+                        .and_then(group)
+                        .map(|(key, _)| key.trim())
+                        .filter(|key| !key.is_empty() && !key.contains('\\'));
                     current =
                         match kind.trim_end_matches('*') {
                             "equation" | "align" | "alignat" | "gather" | "eqnarray"
@@ -99,17 +141,19 @@ impl CrossRefs {
                     body = t;
                 }
                 "[" => {
-                    stack.push(current);
+                    stack.push((current, statement.take()));
                     current = "equation";
                 }
                 "end" => {
-                    current = stack.pop().unwrap_or("");
+                    (current, statement) = stack.pop().unwrap_or(("", None));
                     if let Some((_, t)) = group(t) {
                         body = t;
                     }
                 }
-                "]" => current = stack.pop().unwrap_or(""),
+                "]" => (current, statement) = stack.pop().unwrap_or(("", None)),
+                "refstepcounter" | "caption" | "item" | "phantomsection" => statement = None,
                 "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph" => {
+                    statement = None;
                     current = cmd
                 }
                 "label" => {
@@ -117,16 +161,23 @@ impl CrossRefs {
                         if !current.is_empty() && current.len() <= 80 {
                             self.labels.insert(key.trim().to_owned(), current.into());
                         }
+                        let mut primary = key.trim();
+                        if let Some(first) = statement {
+                            if !primary.is_empty() && !primary.contains('\\') && primary != first {
+                                self.aliases.insert(primary.into(), first.into());
+                                primary = first;
+                            }
+                        }
                         body = t;
                         while let Some((other, after)) = adjacent_label(body) {
                             if !key.is_empty()
                                 && !other.is_empty()
-                                && other.trim() != key.trim()
+                                && other.trim() != primary
                                 && !key.contains('\\')
                                 && !other.contains('\\')
                             {
                                 self.labels.insert(other.trim().into(), current.into());
-                                self.aliases.insert(other.trim().into(), key.trim().into());
+                                self.aliases.insert(other.trim().into(), primary.into());
                             }
                             body = after;
                         }
@@ -242,5 +293,40 @@ impl Document {
             i = end;
         }
         Some(tail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_scope_ends_when_another_counter_is_stepped() {
+        let mut defs = statements::Statements::default();
+        defs.declare("defn", "定義", None, None, false);
+        let mut refs = CrossRefs::default();
+        refs.collect(
+            r"\begin{defn}\label{a}
+              \begin{enumerate}\item\label{item}text\end{enumerate}
+              \[\label{eq}x=y\]
+              more \label{b}\label{c}
+              \refstepcounter{other}\label{other}
+              \end{defn}\label{after}",
+            Some(&defs),
+        );
+        assert_eq!(refs.aliases.len(), 2);
+        assert_eq!(refs.aliases["b"], "a");
+        assert_eq!(refs.aliases["c"], "a");
+    }
+
+    #[test]
+    fn heading_labels_can_follow_invisible_navigation_metadata() {
+        let tail = "\\phantomsection% note\n\\addcontentsline{toc}{chapter}{Title}\\markboth{X}{Y}\\label{part}body";
+        assert_eq!(heading_label(tail), Some(("part", "body")));
+        assert_eq!(heading_label(r"\markright{X}text\label{later}"), None);
+        assert_eq!(
+            heading_label(r"\addcontentsline{lof}{figure}{X}\label{later}"),
+            None
+        );
     }
 }
