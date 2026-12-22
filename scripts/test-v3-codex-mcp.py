@@ -20,6 +20,7 @@ from threading import Event, Thread, Timer
 MARKER = "sampleOnlyForSecondRequest"
 PROMPT = "原稿の冒頭を確認して。"
 REPLY = "原稿を確認しました。"
+UPDATE = "root.tex から本文を読み込む箇所が見つかったよ。次に式を変換するね。"
 
 
 class Model(BaseHTTPRequestHandler):
@@ -63,19 +64,28 @@ class Model(BaseHTTPRequestHandler):
                     args.update(revision=revision[0], replacements=[{"before": "各項", "after": "すべての項"}])
             item = {"type": "function_call", "namespace": "mcp__fuzukue", "name": tool,
                     "arguments": json.dumps(args), "call_id": f"call_{turn}", "id": f"fc_{turn}"}
-        elif self.server.card_start is None and turn in (7, 8, 10, 11):
+        elif self.server.card_start is None and turn == 8:
+            assert b"workspace_progress" in body
+            item = {"type": "function_call", "namespace": "mcp__fuzukue", "name": "workspace_progress",
+                    "arguments": json.dumps({"text": UPDATE}), "call_id": f"call_{turn}", "id": f"fc_{turn}"}
+        elif self.server.card_start is None and turn in (7, 9, 11, 12):
             # The model may use only the revision actually returned through
             # MCP. A synthetic desktop project checks the registered-root path.
-            path = "root.tex" if turn < 10 else self.server.entry
+            path = "root.tex" if turn < 11 else self.server.entry
             args = {"workspace": "lab", "path": path}
             tool = "project_read"
-            if turn in (8, 11):
+            if turn in (9, 12):
                 data = json.loads(body)
                 replies = [v["output"] for v in data["input"] if v.get("type") == "function_call_output"]
+                if turn == 9:
+                    # Hold the next call until the coordinator's own words
+                    # have reached the client, independently of the final JSON.
+                    assert "sent" in str(replies.pop()), replies
+                    assert self.server.heard.wait(15)
                 stamp = re.search(r'[0-9a-f]{64}', str(replies[-1]))
                 assert stamp, replies[-1]
                 args["revision"] = stamp[0]
-                if turn == 8:
+                if turn == 9:
                     tool = "project_tex_document"
                 else:
                     tool = "project_edit"
@@ -129,7 +139,7 @@ class Model(BaseHTTPRequestHandler):
                     }
                 ],
             }
-        if turn == 9 and self.server.card_start is None:
+        if turn == 10 and self.server.card_start is None:
             # A second thread verifies that the real client/server dialog
             # sees the results before the model sends the final response.
             self.server.migration.wait(15)
@@ -236,6 +246,8 @@ g(y)&=\frac{1}{1+y}
         while True:
             turn = call("sync", "snapshot", file=thread)["chat"][-1]
             assert turn["id"] == "tex-cli" and turn["phase"] == "planning", turn
+            if {"kind": "message", "text": UPDATE} in turn.get("progress", []):
+                api.heard.set()
             if any(p["kind"] == "tex_ready" for p in turn.get("progress", [])):
                 break
             assert time.monotonic() < deadline, turn
@@ -246,8 +258,10 @@ g(y)&=\frac{1}{1+y}
         assert not turn["reply"] and not turn.get("suggestions")
         assert not (root / "root.yu").exists()
     finally:
+        api.heard.set()
         api.migration.set()
     turn = v3["until_complete"](call, "tex-cli", thread)["chat"][-1]
+    assert [p["text"] for p in turn["progress"] if p["kind"] == "message"] == [UPDATE]
     (offer,) = turn["suggestions"]
     assert not offer["folder"] and offer["map"]["draft"]["path"] == "root.yu"
     assert offer["map"]["reference_pdf"]["path"] == "output/root.pdf"
@@ -391,6 +405,7 @@ def main():
         api.card_start = None
         api.resume = Event()
         api.migration = Event()
+        api.heard = Event()
         thread = Thread(target=api.serve_forever, daemon=True)
         thread.start()
         try:

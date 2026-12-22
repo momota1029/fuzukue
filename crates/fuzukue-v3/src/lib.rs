@@ -450,6 +450,13 @@ pub enum Request {
         #[serde(default)]
         known: Known,
     },
+    /// Fetch an earlier page from the same application conversation.
+    ChatHistory {
+        file: String,
+        app_id: String,
+        before: usize,
+        revision: String,
+    },
     Save {
         file: String,
         base: String,
@@ -619,6 +626,9 @@ pub enum Reply {
         thread: Thread,
     },
     Snapshot(Box<Snapshot>),
+    ChatHistory {
+        turns: Vec<Turn>,
+    },
     Saved {
         revision: String,
     },
@@ -651,10 +661,16 @@ pub struct Known {
     pub source: String,
     pub app: String,
     pub chat: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub history: String,
     pub inputs: String,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Number of older turns to prepend to this page. Never delete them
+    /// when a single response would exceed the transport limit.
+    #[serde(default)]
+    pub earlier: usize,
     /// None on servers that still share one conversation between all apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<bool>,

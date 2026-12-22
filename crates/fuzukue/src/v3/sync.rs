@@ -267,11 +267,7 @@ fn exchange(
                 journal,
             ));
         }
-    } else if let Reply::Snapshot(s) = remote.call(Request::Sync {
-        file: file.into(),
-        app_id: app.into(),
-        known,
-    })? {
+    } else if let Reply::Snapshot(s) = remote.poll_chat(file.into(), app.into(), known)? {
         return Ok(Response::Update(*s));
     }
     bail!("unexpected reply")
@@ -492,7 +488,7 @@ impl Desk {
                 let active = this.chat.last().is_some_and(|t| t.phase.active());
                 this.next_sync = Instant::now()
                     + Duration::from_millis(if active {
-                        230
+                        120
                     } else if file.is_empty() {
                         1300
                     } else {
@@ -874,8 +870,17 @@ impl Desk {
             self.uploads.items = s.inbox.unwrap_or_default();
         }
         if let Some(chat) = s.chat {
-            self.chat = chat;
+            if s.earlier > self.chat.len() {
+                // A tab changed while the response was in flight. Refetch
+                // with a cold cursor instead of dropping any older text.
+                self.known.chat.clear();
+                self.known.history.clear();
+                return;
+            }
+            self.chat.truncate(s.earlier);
+            self.chat.extend(chat);
             self.known.chat = s.known.chat;
+            self.known.history = s.known.history;
         }
         if let Some(app) = s.app {
             if self.vm.is_some()

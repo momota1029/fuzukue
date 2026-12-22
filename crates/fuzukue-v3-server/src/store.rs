@@ -16,7 +16,8 @@ use tempfile::NamedTempFile;
 
 const MAX_TEXT: usize = 1024 * 1024;
 const MAX_INPUTS: usize = 4 * 1024 * 1024;
-const MAX_CHAT: usize = 2 * 1024 * 1024;
+const MAX_THREAD_INDEX: usize = 2 * 1024 * 1024;
+const CHAT_PAGE: usize = 4 * 1024 * 1024;
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Document {
@@ -67,18 +68,61 @@ pub struct Conversation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<fuzukue_v3::InboxItem>,
     pub turns: Vec<Turn>,
+    #[serde(skip)]
+    index: std::sync::OnceLock<ChatIndex>,
 }
+
+// Only the last turn can receive streaming text. Larger histories stay
+// intact on disk and clients can reuse the settled prefix across updates.
+#[derive(Clone)]
+struct ChatIndex {
+    stamp: String,
+    history: String,
+    earlier: usize,
+}
+
 impl Conversation {
     pub fn active(&self) -> bool {
         self.turns.last().is_some_and(|t| t.phase.active())
     }
-    pub fn trim(&mut self) -> Result<()> {
-        while self.turns.len() > 1
-            && (self.turns.len() > 100 || serde_json::to_vec(&self.turns)?.len() > MAX_CHAT)
-        {
-            self.turns.remove(0);
+    fn index(&self) -> Result<&ChatIndex> {
+        if self.index.get().is_none() {
+            let bytes = serde_json::to_vec(&(&self.turns, &self.inbox))?;
+            let earlier = if bytes.len() > CHAT_PAGE {
+                self.turns.len().saturating_sub(1)
+            } else {
+                0
+            };
+            let history = if earlier != 0 {
+                key(&&self.turns[..earlier])?
+            } else {
+                String::new()
+            };
+            let _ = self.index.set(ChatIndex {
+                stamp: stamp(bytes),
+                history,
+                earlier,
+            });
         }
-        Ok(())
+        Ok(self.index.get().unwrap())
+    }
+
+    fn page(&self, before: usize, revision: &str) -> Result<Vec<Turn>> {
+        let index = self.index()?;
+        ensure!(
+            before != 0 && before <= index.earlier && index.history == revision,
+            "対話が更新されました。再読み込みしてください"
+        );
+        let mut start = before;
+        let mut size = 0;
+        for turn in self.turns[..before].iter().rev() {
+            size += serde_json::to_vec(turn)?.len() + 1;
+            if size > CHAT_PAGE && start < before {
+                break;
+            }
+            start -= 1;
+        }
+        Ok(self.turns[start..before].to_vec())
     }
 }
 pub struct Store {
@@ -342,7 +386,10 @@ impl Store {
             updated.insert(0, thread.clone());
         }
         let bytes = serde_json::to_vec(&updated)?;
-        ensure!(bytes.len() <= MAX_CHAT, "対話一覧が上限に達しました");
+        ensure!(
+            bytes.len() <= MAX_THREAD_INDEX,
+            "対話一覧が上限に達しました"
+        );
         replace(&self.home.join("threads.json"), &bytes)?;
         self.threads = updated;
         Ok(Reply::Thread { thread })
@@ -529,8 +576,11 @@ impl Store {
         self.home.join(format!("{}.json", stamp(file)))
     }
     pub fn doc(&mut self, file: &str) -> Result<Document> {
-        if let Some(c) = self.cache.get(file) {
-            return Ok(c.clone());
+        Ok(self.cached(file)?.clone())
+    }
+    fn cached(&mut self, file: &str) -> Result<&Document> {
+        if self.cache.contains_key(file) {
+            return Ok(&self.cache[file]);
         }
         let path = self.path(file);
         let mut doc: Document = if path.try_exists()? {
@@ -545,13 +595,41 @@ impl Store {
                 t.cancellable = false;
                 t.reply = "サーバーの終了で処理が中断されました。原稿を確認してください。".into();
             }
-            self.commit(file, doc.clone())?;
+            self.commit(file, doc)?;
+        } else {
+            self.cache.insert(file.to_owned(), doc);
         }
-        Ok(doc)
+        Ok(&self.cache[file])
+    }
+    pub fn active_turn(&mut self, file: &str, app: &str, id: &str) -> Result<()> {
+        ensure!(
+            self.cached(file)?
+                .room(file, app)
+                .and_then(|room| room.turns.last())
+                .is_some_and(|t| t.id == id && t.phase.active()),
+            "inactive turn"
+        );
+        Ok(())
+    }
+    pub fn history(
+        &mut self,
+        file: &str,
+        app: &str,
+        before: usize,
+        revision: &str,
+    ) -> Result<Reply> {
+        self.check_target(file)?;
+        let room = self
+            .cached(file)?
+            .room(file, app)
+            .context("対話が見つかりません")?;
+        Ok(Reply::ChatHistory {
+            turns: room.page(before, revision)?,
+        })
     }
     pub fn commit(&mut self, file: &str, mut doc: Document) -> Result<()> {
         for room in doc.rooms_mut() {
-            room.trim()?;
+            room.index.take();
         }
         replace(&self.path(file), &serde_json::to_vec(&doc)?)?;
         // The transcript is authoritative. Retry a failed title update on the
@@ -589,38 +667,51 @@ impl Store {
         } else {
             (self.source(file)?, self.inputs(file)?)
         };
-        let mut document = self.doc(file)?;
-        let app = document.apps.remove(app_id).unwrap_or_default();
+        self.cached(file)?;
+        let document = &self.cache[file];
+        let empty = Vec::new();
+        let app = document.apps.get(app_id).unwrap_or(&empty);
         let previous = !is_dialogue(file)
             && (!document.previous.turns.is_empty() || !document.previous.inbox.is_empty());
-        let mut doc = if app_id.is_empty() || is_dialogue(file) {
-            document.previous
-        } else {
-            document.rooms.remove(app_id).unwrap_or_default()
-        };
-        // Overlay previews only on the outbound snapshot, never on persisted history.
-        if let Some(turn) = doc.turns.last_mut().filter(|t| t.phase.active()) {
-            let room = if is_dialogue(file) { "" } else { app_id };
-            if let Some(reply) = self
-                .drafts
-                .get(&(file.into(), room.into(), turn.id.clone()))
-            {
-                turn.reply.clone_from(reply);
-            }
-        }
+        let empty = Conversation::default();
+        let doc = document.room(file, app_id).unwrap_or(&empty);
+        let index = doc.index()?;
+        let draft = doc
+            .turns
+            .last()
+            .filter(|t| t.phase.active())
+            .and_then(|turn| {
+                let room = if is_dialogue(file) { "" } else { app_id };
+                self.drafts
+                    .get(&(file.into(), room.into(), turn.id.clone()))
+            });
         let known = Known {
             source: stamp(&text),
-            app: key(&app)?,
-            chat: key(&(&doc.turns, &doc.inbox))?,
+            app: key(app)?,
+            history: index.history.clone(),
+            chat: match draft {
+                Some(text) => key(&(&index.stamp, text))?,
+                None => index.stamp.clone(),
+            },
             inputs: key(&inputs)?,
         };
+        let changed = known.chat != k.chat;
+        let chat = changed.then(|| {
+            // Stream only a preview. Never persist an incomplete answer.
+            let mut turns = doc.turns[index.earlier..].to_vec();
+            if let (Some(turn), Some(reply)) = (turns.last_mut(), draft) {
+                turn.reply.clone_from(reply);
+            }
+            turns
+        });
         Ok(Reply::Snapshot(Box::new(Snapshot {
             previous: Some(previous),
+            earlier: if changed { index.earlier } else { 0 },
             source: (known.source != k.source).then_some(text),
             inputs: (known.inputs != k.inputs).then_some(inputs),
-            inbox: (known.chat != k.chat).then_some(doc.inbox),
-            chat: (known.chat != k.chat).then_some(doc.turns),
-            app: (known.app != k.app).then_some(app),
+            inbox: changed.then(|| doc.inbox.clone()),
+            chat,
+            app: (known.app != k.app).then(|| app.clone()),
             known,
         })))
     }

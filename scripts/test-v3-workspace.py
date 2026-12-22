@@ -140,7 +140,17 @@ def read_snapshot(binary, snapshot, expected, allow_legacy_notes=False, inbox=Fa
             send("initialize", 1, protocolVersion="2025-06-18", capabilities={})
             send("notifications/initialized")
             tools = send("tools/list", 2)["tools"]
-            assert {t["name"] for t in tools} == {"workspace_list", "workspace_read"}
+            coordinator = json.loads(Path(snapshot).read_text()).get("propose", False)
+            advertised = {"workspace_list", "workspace_read"}
+            if coordinator:
+                advertised.add("workspace_progress")
+            assert {t["name"] for t in tools} == advertised
+            call("workspace_progress", fail=True, text='{"edits":[]}')
+            call("workspace_progress", fail=True, text=" ")
+            call("workspace_progress", fail=True, text="長" * 4097)
+            call("workspace_progress", fail=True, text="進捗", private="no")
+            if not coordinator:
+                call("workspace_progress", fail=True, text="worker")
             assert all(t["annotations"]["readOnlyHint"] for t in tools)
             items = call("workspace_list")["items"]
             if (

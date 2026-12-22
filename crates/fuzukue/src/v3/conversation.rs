@@ -133,14 +133,32 @@ pub fn conversation<T: 'static>(
                     })),
                 ),
             );
+        let has_commentary = turn
+            .progress
+            .iter()
+            .any(|u| matches!(u, fuzukue_v3::ChatUpdate::Message { .. }));
         for (index, update) in turn.progress.iter().enumerate() {
+            if let fuzukue_v3::ChatUpdate::Message { text } = update {
+                entry = entry.child(div().min_w_0().child(markup::message(
+                    format!("v3-comment-{}-{index}", turn.id),
+                    text.clone(),
+                    false,
+                )));
+                continue;
+            }
             let latest = index + 1 == turn.progress.len();
+            // Keep mechanical milestones separate from the assistant's
+            // words. Once it speaks, show only the current operation.
+            if has_commentary && !(latest && turn.phase.active()) {
+                continue;
+            }
             if let Some(text) = progress_text(update, latest && turn.phase.active()) {
                 entry = entry.child(
                     div()
                         .id(format!("v3-update-{}-{index}", turn.id))
                         .w_full()
                         .min_w_0()
+                        .text_size(px(13.))
                         .text_color(rgb(MUTED))
                         .whitespace_normal()
                         .child(text),

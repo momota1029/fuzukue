@@ -81,6 +81,10 @@ if args[0] == "app-server":
             assert "reply" in req["params"]["outputSchema"]["required"]
             respond({"turn": {"id": "active"}})
             event("item/completed", turnId="active", item={"type":"reasoning","text":"private"})
+            event("item/started", turnId="active", item={"type":"agentMessage", "id":"secret"})
+            event("item/agentMessage/delta", turnId="active", itemId="secret", delta="not confirmed public")
+            event("item/started", turnId="active", item={"type":"agentMessage", "id":"a", "phase":"commentary"})
+            event("item/agentMessage/delta", turnId="active", itemId="a", delta="原稿を")
             event("item/completed", turnId="active", item={"type":"agentMessage", "id":"a",
                   "phase":"commentary", "text":"原稿を読んだよ。"})
             event("item/agentMessage/delta", turnId="other", itemId="a", delta='{"reply":"wrong')

@@ -369,6 +369,14 @@ impl Bridge {
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
             "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}}));
         };
+        if propose {
+            tool(
+                "workspace_progress",
+                "Speak directly to the user in the current chat while working. Send a short public update in the user's language before a slow tool or after a useful finding. No reasoning, source dumps, JSON or tool logs. Continue the task after sending.",
+                json!({"text":{"type":"string","minLength":1,"maxLength":1024}}),
+                json!(["text"]),
+            );
+        }
         if !self.tabs.is_empty() {
             tool(
                 "app_list",

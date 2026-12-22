@@ -140,6 +140,7 @@ pub(super) async fn answer(
     let mut last = None;
     let mut visible_len = 0;
     let mut completed_answer = false;
+    let mut commentary = None;
     loop {
         let frame = rpc.read().await?;
         let p = &frame["params"];
@@ -147,6 +148,14 @@ pub(super) async fn answer(
             continue;
         }
         match frame["method"].as_str() {
+            Some("item/started") if p["turnId"] == turn && p["item"]["type"] == "agentMessage" => {
+                // A phase can also be missing until item/completed. In that
+                // case wait for the final item before exposing commentary.
+                commentary = p["item"]["id"]
+                    .as_str()
+                    .filter(|_| !development && p["item"]["phase"] == "commentary")
+                    .map(str::to_owned);
+            }
             Some("item/agentMessage/delta") if p["turnId"] == turn => {
                 let id = p["itemId"].as_str().context("Missing message ID")?;
                 completed_answer = false;
@@ -169,6 +178,8 @@ pub(super) async fn answer(
                     }
                     let text = if development {
                         Some(draft.clone())
+                    } else if commentary.as_deref() == Some(id) {
+                        crate::bridge::progress::message(&draft).map(|_| draft.clone())
                     } else {
                         preview(&draft)
                     };
@@ -196,18 +207,18 @@ pub(super) async fn answer(
                     .into();
                 ensure!(draft.len() <= LIMIT, "Codex output exceeds 2 MiB");
                 completed_answer = p["item"]["phase"] != "commentary";
-                // Only a complete, explicitly public commentary item may
-                // accompany the structured answer. Never show tool arguments,
-                // reasoning, incomplete JSON, edits or worker output here.
+                // Commit the whole public message once. No reasoning,
+                // raw tool traffic, edits or worker output is forwarded.
                 if !development && !completed_answer {
-                    let text = draft.trim();
-                    if !text.is_empty() && text.len() <= 4096 && !text.starts_with(['{', '[']) {
-                        let update = fuzukue_v3::ChatUpdate::Message {
-                            text: text.to_owned(),
-                        };
+                    if visible_len != 0 {
+                        visible_len = 0;
+                        let _ = tx.send(Event::Draft(String::new())).await;
+                    }
+                    if let Some(update) = crate::bridge::progress::message(&draft) {
                         let _ = tx.send(Event::Progress(update)).await;
                     }
                 }
+                commentary = None;
                 if development && draft.len() <= 512 * 1024 {
                     let _ = tx.send(Event::Draft(draft.clone())).await;
                 }

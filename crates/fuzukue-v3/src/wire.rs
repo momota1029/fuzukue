@@ -170,10 +170,83 @@ pub struct Remote {
 }
 impl Remote {
     pub fn call(&mut self, req: Request) -> Result<Reply> {
+        self.call_with_history(req, false)
+    }
+
+    /// The chat view can retain a matching prefix while the last turn
+    /// streams. All other callers receive a fully assembled snapshot.
+    pub fn poll_chat(
+        &mut self,
+        file: String,
+        app_id: String,
+        known: crate::Known,
+    ) -> Result<Reply> {
+        self.call_with_history(
+            Request::Sync {
+                file,
+                app_id,
+                known,
+            },
+            true,
+        )
+    }
+
+    fn call_with_history(&mut self, req: Request, reuse: bool) -> Result<Reply> {
+        let mut reply = self.exchange(&req)?;
+        if let (
+            Request::Sync {
+                file,
+                app_id,
+                known,
+            },
+            Reply::Snapshot(s),
+        ) = (&req, &mut reply)
+        {
+            if s.earlier != 0
+                && !(reuse && !known.history.is_empty() && known.history == s.known.history)
+            {
+                let mut pages = Vec::new();
+                let mut before = s.earlier;
+                while before != 0 {
+                    let Reply::ChatHistory { turns } = self.exchange(&Request::ChatHistory {
+                        file: file.clone(),
+                        app_id: app_id.clone(),
+                        before,
+                        revision: s.known.history.clone(),
+                    })?
+                    else {
+                        bail!("Missing conversation page")
+                    };
+                    ensure!(
+                        !turns.is_empty() && turns.len() <= before,
+                        "Invalid conversation page"
+                    );
+                    before -= turns.len();
+                    pages.push(turns);
+                }
+                let mut history: Vec<_> = pages.into_iter().rev().flatten().collect();
+                ensure!(
+                    crate::stamp(serde_json::to_vec(&history)?) == s.known.history,
+                    "Conversation changed during sync"
+                );
+                history.extend(
+                    s.chat
+                        .take()
+                        .ok_or_else(|| anyhow::anyhow!("Missing latest turn"))?,
+                );
+                s.chat = Some(history);
+                s.earlier = 0;
+            }
+        }
+        Ok(reply)
+    }
+
+    fn exchange(&mut self, req: &Request) -> Result<Reply> {
         let retry = self.pipe.is_some()
             && matches!(
                 req,
                 Request::Sync { .. }
+                    | Request::ChatHistory { .. }
                     | Request::View { .. }
                     | Request::Image { .. }
                     | Request::Proposal { .. }
@@ -183,7 +256,7 @@ impl Remote {
                     | Request::MemoryExport { .. }
             );
         let operation = |p: &mut Pipe| -> Result<Reply> {
-            write(p, &req)?;
+            write(p, req)?;
             read(p)
         };
         let mut p = match self.pipe.take() {

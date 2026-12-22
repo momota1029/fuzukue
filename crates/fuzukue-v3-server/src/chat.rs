@@ -367,6 +367,18 @@ impl Server {
     }
 }
 fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) -> Result<()> {
+    if let Event::Draft(text) = event {
+        // A streamed fragment is transient. Avoid copying a whole book's
+        // worth of past migration proposals on every delta.
+        store.active_turn(file, app, id)?;
+        let key = (file.into(), app.into(), id.into());
+        if text.is_empty() {
+            store.drafts.remove(&key);
+        } else {
+            store.drafts.insert(key, text);
+        }
+        return Ok(());
+    }
     let mut doc = store.doc(file)?;
     let t = doc
         .room_mut(app)?
@@ -375,18 +387,19 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         .filter(|t| t.id == id && t.phase.active())
         .context("inactive turn")?;
     match event {
-        Event::Draft(text) => {
-            store
-                .drafts
-                .insert((file.into(), app.into(), id.into()), text);
-            return Ok(());
-        }
+        Event::Draft(_) => unreachable!(),
         Event::Progress(update) => {
             if t.progress.last() == Some(&update) {
                 return Ok(());
             }
             if t.progress.len() >= 12 {
-                t.progress.remove(0);
+                if let Some(i) = t
+                    .progress
+                    .iter()
+                    .position(|step| !matches!(step, fuzukue_v3::ChatUpdate::Message { .. }))
+                {
+                    t.progress.remove(i);
+                }
             }
             t.progress.push(update);
         }
@@ -673,6 +686,101 @@ mod tests {
             panic!()
         };
         assert!(reset.chat.unwrap()[0].reply.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn long_conversation_survives_streaming_completion_and_restart() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let history = d.path().join("history");
+        let mut store = Store::open(d.path(), &history)?;
+        let file = "long.yu";
+        store.save(file, None, "paper")?;
+        let mut doc = Document::default();
+        let room = doc.room_mut("studio")?;
+        for n in 0..121 {
+            room.turns.push(Turn {
+                id: format!("ask-{n}"),
+                message: format!("message {n}"),
+                reply: "記録".repeat(12000),
+                phase: Phase::Done,
+                ..Default::default()
+            });
+        }
+        room.turns.push(Turn {
+            id: "last".into(),
+            ..Default::default()
+        });
+        store.commit(file, doc)?;
+        let message = fuzukue_v3::ChatUpdate::Message {
+            text: "この式の左辺を確認したよ。".into(),
+        };
+        progress(
+            &mut store,
+            file,
+            "studio",
+            "last",
+            Event::Progress(message.clone()),
+        )?;
+        progress(
+            &mut store,
+            file,
+            "studio",
+            "last",
+            Event::Draft("書きかけ".into()),
+        )?;
+        let Reply::Snapshot(live) = store.sync(file, Default::default(), "studio")? else {
+            panic!()
+        };
+        assert_eq!(live.earlier, 121);
+        assert_eq!(live.chat.unwrap()[0].reply, "書きかけ");
+        assert!(store
+            .history(file, "research", 1, &live.known.history)
+            .is_err());
+        assert!(store
+            .history(file, "studio", 122, &live.known.history)
+            .is_err());
+        assert!(store.history(file, "studio", 1, "stale").is_err());
+        stopped(&mut store, file, "studio", "last")?;
+        assert!(progress(
+            &mut store,
+            file,
+            "studio",
+            "last",
+            Event::Draft("late".into())
+        )
+        .is_err());
+        drop(store);
+        let mut store = Store::open(d.path(), &history)?;
+        let Reply::Snapshot(after) = store.sync(file, live.known.clone(), "studio")? else {
+            panic!()
+        };
+        let last = after.chat.unwrap().pop().unwrap();
+        assert!(last.stopped && !last.reply.contains("書きかけ"));
+        assert_eq!(last.progress, [message]);
+        assert_eq!(live.known.history, after.known.history);
+        let mut before = after.earlier;
+        let mut pages = 0;
+        while before > 0 {
+            let Reply::ChatHistory { turns } =
+                store.history(file, "studio", before, &after.known.history)?
+            else {
+                panic!()
+            };
+            assert!(!turns.is_empty());
+            before -= turns.len();
+            for (i, turn) in turns.iter().enumerate() {
+                assert_eq!(turn.id, format!("ask-{}", before + i));
+                assert_eq!(turn.message, format!("message {}", before + i));
+                assert_eq!(turn.reply.len(), 72000);
+            }
+            pages += 1;
+        }
+        assert!(pages >= 3);
+        let Reply::Snapshot(unchanged) = store.sync(file, after.known, "studio")? else {
+            panic!()
+        };
+        assert!(unchanged.chat.is_none() && unchanged.earlier == 0);
         Ok(())
     }
 

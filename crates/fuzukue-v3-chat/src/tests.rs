@@ -156,6 +156,13 @@ mod cli {
         fs::write(dir.path().join("stream"), "").unwrap();
         let (tx, mut rx) = mpsc::channel(4);
         let task = tokio::spawn(run(config, input("stream"), tx));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap(),
+            Some(Event::Draft("原稿を".into()))
+        );
+        assert_eq!(rx.recv().await, Some(Event::Draft(String::new())));
         let update = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap();

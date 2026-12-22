@@ -445,6 +445,12 @@ impl Server {
                         known,
                         app_id,
                     } => s.sync(&file, known, &app_id),
+                    Request::ChatHistory {
+                        file,
+                        app_id,
+                        before,
+                        revision,
+                    } => s.history(&file, &app_id, before, &revision),
                     Request::Save { file, base, source } => s.save(&file, Some(&base), &source),
                     Request::State {
                         file,
