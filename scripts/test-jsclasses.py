@@ -472,6 +472,20 @@ C \arrow[u,xshift=-1.5ex,"r"] \arrow[r,"h"'] & D
 """
 
 
+MATTER = r"""\frontmatter
+\chapter{序文}\label{pref}
+序文の一頁。
+\newpage
+続きの頁。
+\mainmatter
+\chapter{基本}\label{base}
+前付は\pageref{pref}頁。本文は\pageref{base}頁。
+\backmatter
+\chapter{補遺}
+本文の第\ref{base}章を参照。
+"""
+
+
 STEALTH = r"""\begin{figure}[ht]
 \centering
 \begin{tikzpicture}[>=stealth]
@@ -514,6 +528,11 @@ SLOPED = r"""\begin{figure}[ht]
 
 
 def cases(extended):
+    yield Case("matter", MATTER, cls="jsbook")
+    short = MATTER.replace("\\newpage\n続きの頁。\n", "")
+    yield Case("matter-odd", short, cls="jsbook")
+    yield Case("matter-openany", short, "openany", "jsbook")
+    yield Case("matter-oneside", short, "oneside", "jsbook")
     yield Case("stealth", STEALTH, preamble=r"\usepackage{tikz}"+"\n")
     yield Case("sloped", SLOPED,
                preamble="\\usepackage{tikz}\n\\usetikzlibrary{arrows.meta,decorations.pathreplacing}\n")
@@ -661,6 +680,15 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name.startswith("matter"):
+                def compact(page):
+                    return "".join(page.get_text().split())
+                if compact(a) != compact(b):
+                    raise ValueError(f"page {i} folio, title or reference {compact(a)} → {compact(b)}")
+                if "前付は" in compact(a):
+                    targets = sorted(link.get("page", -1) for link in b.get_links())
+                    if targets != [0, i - 1]:
+                        raise ValueError(f"page {i} link destinations {targets}")
             proof = case.name.startswith("proof-flow-")
             if proof or case.name.startswith("grid"):
                 # Four ink rectangles per proof mark. Each grid has four
@@ -802,7 +830,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture") else 1):
+    for _ in range(2 if case.name in ("references", "picture") or case.name.startswith("matter") else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

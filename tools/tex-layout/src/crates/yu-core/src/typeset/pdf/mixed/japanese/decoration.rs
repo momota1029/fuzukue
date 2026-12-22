@@ -12,6 +12,7 @@ pub(in super::super) struct Marks {
 
 pub(in super::super) struct PageData<'a, 'b, 'c> {
     pub book: &'a Book,
+    pub folios: &'a super::Folios<'a>,
     pub rows: &'a [Row],
     pub paragraphs: &'a [Paragraph],
     pub destinations: &'a [Option<(usize, Point)>],
@@ -222,6 +223,7 @@ impl PageStyle {
     ) -> Result<(), Error> {
         let PageData {
             book,
+            folios,
             rows,
             paragraphs: ps,
             destinations,
@@ -282,7 +284,7 @@ impl PageStyle {
         };
         let last_x = origin + self.width;
         let mut room = self.width;
-        if !cover && let Some((label, align)) = book.folio(index) {
+        if !cover && let Some((label, align)) = folios.folio(index) {
             let align = if plain {
                 0.5
             } else if self.custom && !self.left_foot.is_empty() {

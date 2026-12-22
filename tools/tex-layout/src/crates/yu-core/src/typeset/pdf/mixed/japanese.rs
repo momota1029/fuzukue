@@ -5,6 +5,8 @@ use super::{Alignment, Content, Error, NonZeroU32, Paragraph, Row, Run, book::Bo
 use std::collections::BTreeMap;
 mod columns;
 pub(super) mod decoration;
+mod folios;
+pub(super) use folios::Folios;
 pub(super) mod graph;
 pub(super) mod guide;
 pub(super) mod horizontal;
@@ -50,6 +52,13 @@ enum Role {
     SmallSection,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Matter {
+    Front,
+    Main,
+    Back,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub struct BlockStyle {
     role: Role,
@@ -82,6 +91,7 @@ pub struct BlockStyle {
     tabs: Option<[u16; 3]>,
     number: String,
     mark: Option<String>,
+    matter: Option<Matter>,
     new_page: bool,
     clear_page: bool,
     runin: bool,
@@ -330,6 +340,16 @@ impl Layout {
                 b.noindent = true;
                 return Ok(());
             }
+            "frontmatter" | "mainmatter" | "backmatter" => {
+                b.matter = Some(match name {
+                    "frontmatter" => Matter::Front,
+                    "mainmatter" => Matter::Main,
+                    _ => Matter::Back,
+                });
+                b.clear_page = true;
+                b.new_page = true;
+                return Ok(());
+            }
             "new-par" => {
                 b.new_par = true;
                 return Ok(());
@@ -523,6 +543,7 @@ impl Layout {
                 before: 0,
             });
         }
+        folios::prepare(&self.blocks, paragraphs);
         let mut last = None;
         let mut cover = false;
         let mut current_size = 10;

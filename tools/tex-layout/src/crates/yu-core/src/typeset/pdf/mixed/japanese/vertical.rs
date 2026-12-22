@@ -14,7 +14,13 @@ fn mp(pt: f32) -> u64 {
 
 impl PageStyle {
     pub(in super::super) fn blank_before(&self, index: usize, p: &Paragraph) -> bool {
-        self.open != 0 && index % 2 + 1 != self.open as usize && p.composition.role == Chapter
+        let b = &p.composition;
+        if matches!(b.matter, Some(super::Matter::Front | super::Matter::Main)) {
+            return index % 2 != 0 && self.even != self.left;
+        }
+        self.open != 0
+            && index % 2 + 1 != self.open as usize
+            && (b.role == Chapter || b.matter.is_some())
     }
 
     pub(super) fn top_line(&self, r: &Row, p: &Paragraph, end: &Row) -> u64 {
@@ -88,7 +94,8 @@ impl PageStyle {
                 self.top_skip
                     + 2. * self.cv
                     + if p.composition.starred {
-                        3.6 * em
+                        // jsclasses sets the Huge baseline to 33 TeX points.
+                        3.3 * em
                     } else {
                         2. * self.cv + 4.5 * em
                     }

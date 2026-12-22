@@ -91,6 +91,7 @@ pub(super) struct Document {
     title_abstract: Option<String>,
     centered: bool,
     chapters: bool,
+    unnumbered_chapters: bool,
     steps: usize,
 }
 
@@ -2547,6 +2548,18 @@ impl Document {
                     self.notes.insert("部の見出しを独立見出しに変更".into());
                     next = tail;
                 }
+                "frontmatter" | "mainmatter" | "backmatter"
+                    if self
+                        .layout
+                        .js
+                        .as_ref()
+                        .is_some_and(|js| js.class == jsclasses::Class::Book) =>
+                {
+                    self.unnumbered_chapters = cmd != "mainmatter";
+                    self.paragraph();
+                    self.emit(format!(r#"\tex_start("{cmd}")"#));
+                    self.paragraph();
+                }
                 "chapter" | "section" | "subsection" | "subsubsection" if !self.slides => {
                     let rank = match cmd {
                         "chapter" => 0,
@@ -2555,6 +2568,7 @@ impl Document {
                         _ => 3,
                     };
                     let star = t.starts_with('*')
+                        || (cmd == "chapter" && self.unnumbered_chapters)
                         || self
                             .layout
                             .js
