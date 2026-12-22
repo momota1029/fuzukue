@@ -9,8 +9,8 @@ macOS 15 以降と Python 3.9 以降が必要です。開発版はアドホッ�
 
 | Mac の種類 | ダウンロード |
 | --- | --- |
-| Apple Silicon（M シリーズ） | [カード編集用の ZIP](https://github.com/momota1029/fuzukue/actions/runs/51009128506/artifacts/17528705315) |
-| Intel | [カード編集用の ZIP](https://github.com/momota1029/fuzukue/actions/runs/51009128506/artifacts/17527589664) |
+| Apple Silicon（M シリーズ） | [カード編集用の ZIP](https://github.com/momota1029/fuzukue/actions/runs/51027706537/artifacts/17535399260) |
+| Intel | [カード編集用の ZIP](https://github.com/momota1029/fuzukue/actions/runs/51027706537/artifacts/17537881749) |
 
 1. GitHub にログインして上のリンクを開きます。ZIP を展開し、中の `.tar.gz` も展開します。
 2. `Fuzukue Card Editor` を原稿や Git の管理外に置き、フォルダ内の **`カードを編集.command`** を開きます。同梱ファイルは一緒に置いてください。
