@@ -8,10 +8,16 @@ use super::{
 };
 use std::fmt::Write;
 
+pub(super) struct Progress {
+    pub(super) ink: Color,
+    track: Color,
+    height: usize,
+}
+
 pub(super) struct Rules {
     rule: Color,
     thickness: usize,
-    pub(super) progress: Option<(Color, usize)>,
+    pub(super) progress: Option<Progress>,
     pub(super) legend: Option<String>,
     pub(super) appendix: Option<usize>,
     pub(super) tabs: Vec<(usize, String)>,
@@ -38,12 +44,18 @@ impl Rules {
         }
         let progress = template("headline").and_then(|h| {
             let (before, _) = h.split_once(r"\insertframenumber/\mainframetotal*\paperwidth")?;
-            let name = before.rsplit_once(r"\fill[")?.1.split_once(']')?.0;
+            let (base, fill) = before.rsplit_once(r"\fill[")?;
+            let name = fill.split_once(']')?.0;
+            let track = base.rsplit_once(r"\fill[")?.1.split_once(']')?.0;
             let height = points(before.split_once(r"(\paperwidth,")?.1.split_once(')')?.0)?;
             if !(0.1..=5.).contains(&height) {
                 return None;
             }
-            Some((color(source, name)?, (height * 100.).round() as usize))
+            Some(Progress {
+                ink: color(source, name)?,
+                track: color(source, track).unwrap_or(rule),
+                height: (height * 1000.).round() as usize,
+            })
         });
         let legend = template("footline").and_then(|f| {
             let text = f
@@ -86,36 +98,51 @@ impl Rules {
             _ => {}
         }
     }
+    // Keep the ratio as frame counts. A full-width bar reaches the
+    // fractional edge of the PDF sheet, outside the integer text panel.
+    pub(super) fn stripe(&self, total: usize) -> String {
+        let Some(Progress {
+            ink: [a, b, c],
+            track: [r, g, d],
+            height,
+        }) = &self.progress
+        else {
+            return String::new();
+        };
+        let limit = self.appendix.unwrap_or(total).max(1);
+        format!(
+            r#" + (if progress > 0: " top {height} {r} {g} {d} progress " + progress.show + " {limit} {a} {b} {c}" else: "")"#
+        )
+    }
     pub(super) fn code(
         &self,
         total: usize,
+        screen: super::paper::Screen,
         furniture: Option<&super::theme::furniture::Furniture>,
     ) -> String {
+        let (margin, end) = screen.margins();
+        let left = 100 * margin;
+        let right = 100 * (screen.width as usize - end);
+        let baseline = 100 * (screen.height as usize - 8);
         let [r, g, b] = self.rule;
         let mut code = format!(
             r#"if titled: fill(ink({r},{g},{b}),rect(pt(rx,ry-{}),pt(rx2,ry))) else: ()"#,
             self.thickness
         );
         let limit = self.appendix.unwrap_or(total).max(1);
-        if let Some(([a, c, d], h)) = self.progress {
-            let _ = write!(
-                code,
-                r#"
-        if progress > 0: fill(ink({r},{g},{b}),rect(pt(0,0),pt(45200,{h}))) else: ()
-        if progress > 0: fill(ink({a},{c},{d}),rect(pt(0,0),pt(progress,{h}))) else: ()"#
-            );
+        if let Some(Progress { ink: [a, c, d], .. }) = &self.progress {
             if furniture.is_none_or(|f| !f.navigate()) {
                 let tabs = self
                     .tabs
                     .iter()
                     .take_while(|(i, _)| *i <= limit)
                     .collect::<Vec<_>>();
-                let pitch = 40200 / tabs.len().max(1);
+                let pitch = right.saturating_sub(left) / tabs.len().max(1);
                 for (i, (_, title)) in tabs.into_iter().enumerate() {
                     if title.chars().count() * 720 > pitch {
                         continue;
                     }
-                    let x = 2500 + i * pitch + pitch / 2;
+                    let x = left + i * pitch + pitch / 2;
                     let _ = write!(
                         code,
                         r#"
@@ -132,8 +159,8 @@ impl Rules {
             let _ = write!(
                 code,
                 r#"
-        if serial == "": () else: text_at(align="start",size=700,ink=ink(82,101,116),pt(2500,24700),tag + "{info}")
-        if serial == "": () else: text_at(align="end",size=700,ink=ink(82,101,116),pt(42800,24700),serial)"#
+        if serial == "": () else: text_at(align="start",size=700,ink=ink(82,101,116),pt({left},{baseline}),tag + "{info}")
+        if serial == "": () else: text_at(align="end",size=700,ink=ink(82,101,116),pt({right},{baseline}),serial)"#
             );
         }
         code
@@ -147,11 +174,7 @@ impl Rules {
             .map_or("", |p| p.1.as_str());
         let limit = self.appendix.unwrap_or(total).max(1);
         let plain = self.plain.binary_search(&n).is_ok();
-        let progress = if plain || n > limit {
-            0
-        } else {
-            45200 * n / limit
-        };
+        let progress = if plain || n > limit { 0 } else { n };
         let serial = if plain {
             String::new()
         } else if n > limit {

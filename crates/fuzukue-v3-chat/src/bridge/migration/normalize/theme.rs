@@ -3,7 +3,7 @@
 mod bars;
 pub(super) mod furniture;
 mod typography;
-use super::{finish::Change, group};
+use super::{finish::Change, group, paper::Screen};
 
 pub(super) type Color = [u8; 3];
 
@@ -87,6 +87,7 @@ pub(super) fn rgb([r, g, b]: Color) -> String {
 }
 
 pub(super) struct Theme {
+    screen: Screen,
     pub fg: Color,
     style: Option<typography::Style>,
     bg: Color,
@@ -110,7 +111,7 @@ pub(super) fn plain_tag(text: &str) -> bool {
 }
 
 impl Theme {
-    pub fn read(source: &str) -> Option<Self> {
+    pub fn read(source: &str, screen: Screen) -> Option<Self> {
         let setting = |name: &str, key: &str| {
             let (_, tail) = source.split_once(&format!("\\setbeamercolor{{{name}}}"))?;
             let (args, _) = group(tail)?;
@@ -178,11 +179,12 @@ impl Theme {
             }
         }
         Some(Self {
+            screen,
             talk,
             style: if talk {
                 None
             } else {
-                typography::Style::read(source, fg, accent, rules.is_some())
+                typography::Style::read(source, screen, fg, accent, rules.is_some())
             },
             appendix: None,
             restart: source.contains("appendixnumberbeamer"),
@@ -299,6 +301,18 @@ impl Theme {
         let regular = usize::from(self.style.is_none());
         let [r, g, b] = self.bg;
         let [a, c, d] = self.accent;
+        // Ordinary panels use integral points. Only the page layer and
+        // progress stripe extend to the fractional outer edges.
+        let (w, h) = (self.screen.width as usize, self.screen.height as usize);
+        let (wall_w, wall_h) = ((w - 1) * 100, (h - 1) * 100);
+        let (foot_x, foot_y) = (w * 100 - 1600, h * 100 - 750);
+        let stripe = if let Some(rules) = &self.rules {
+            rules.stripe(total)
+        } else if let Some(bars) = self.style.as_ref().and_then(|s| s.bars.as_ref()) {
+            bars.stripe()
+        } else {
+            String::new()
+        };
         let (argument, tag) = if let Some(rules) = &self.rules {
             helper.push_str(
                 r#"my tex_push(gap:int,d: _ -> [typography] rows) = {
@@ -316,8 +330,12 @@ impl Theme {
 "#,
             );
             (
-                ", tag:str,progress:float,serial:str,titled:bool,rx:int,rx2:int,ry:int",
-                rules.code(total, self.style.as_ref().map(|s| &s.furniture)),
+                ", tag:str,progress:int,serial:str,titled:bool,rx:int,rx2:int,ry:int",
+                rules.code(
+                    total,
+                    self.screen,
+                    self.style.as_ref().map(|s| &s.furniture),
+                ),
             )
         } else if let Some(code) = self.style.as_ref().and_then(|s| s.bar_code()) {
             (",phase:int", code)
@@ -327,11 +345,11 @@ impl Theme {
             (
                 ", tag: str",
                 format!(
-                    r#"if tag == "": () else: text_at(align="start",size=520,ink=ink({a},{c},{d}),pt(1600,24750),tag)"#
+                    r#"if tag == "": () else: text_at(align="start",size=520,ink=ink({a},{c},{d}),pt(1600,{foot_y}),tag)"#
                 ),
             )
         };
-        let footer=self.footer.as_ref().filter(|_|self.style.as_ref().is_none_or(|s|!s.furniture.inline_footer())).map_or(String::new(),|text|format!(r#"text_at(align="end",size=475,ink=ink({a},{c},{d}),pt(43700,24750),"{text}" + n.show + "/{total}")"#));
+        let footer=self.footer.as_ref().filter(|_|self.style.as_ref().is_none_or(|s|!s.furniture.inline_footer())).map_or(String::new(),|text|format!(r#"text_at(align="end",size=475,ink=ink({a},{c},{d}),pt({foot_x},{foot_y}),"{text}" + n.show + "/{total}")"#));
         let body = if self.precise() {
             "tex_clean(fragment d)"
         } else {
@@ -339,13 +357,13 @@ impl Theme {
         };
         helper.push_str(&format!(r#"my tex_body(d: _ -> [typography] rows) = color(with_family({body}, faces(heavy=1,{regular})), {})
 my tex_background(n: int{argument}) =
-    my wall = drawing(45200,25400,{{
-        fill(ink({r},{g},{b}),rect(pt(0,0),pt(1,1)))
+    my wall = drawing({wall_w},{wall_h},{{
+        fill(ink({r},{g},{b}),rect(pt(0,{wall_h}-1),pt(1,{wall_h})))
         {tag}
         {footer}
     }})
-    my elements = with_size(place(x=0,y=0,width=453,height=255,wrap=false,'{{\wall;}}),10)
-    rows {{items:[span {{font:standard,kind:"statement-end",content:"",target:cite "layout" "slide-fill {r} {g} {b}"}}] + elements.items,}}
+    my elements = with_size(place(x=0,y=0,width={w},height={h},wrap=false,'{{\wall;}}),10)
+    rows {{items:[span {{font:standard,kind:"statement-end",content:"",target:cite "layout" ("slide-fill {r} {g} {b}"{stripe})}}] + elements.items,}}
 "#,rgb(self.fg)));
     }
     pub fn frame(
@@ -404,10 +422,17 @@ my tex_background(n: int{argument}) =
             return;
         }
         let tag = if let Some(rules) = &self.rules {
-            let (x, x2, y) = self
-                .style
-                .as_ref()
-                .map_or((2500, 42800, 4620), |s| s.rule_position(number));
+            let (x, x2, y) = self.style.as_ref().map_or_else(
+                || {
+                    let (l, r) = self.screen.precise_margins();
+                    (
+                        (l * 100.).round() as usize,
+                        ((self.screen.width - r) * 100.).round() as usize,
+                        4620,
+                    )
+                },
+                |s| s.rule_position(number),
+            );
             format!(
                 "{},{x},{x2},{y}",
                 rules.args(number, total, !title.is_empty())
@@ -467,11 +492,14 @@ my tex_background(n: int{argument}) =
                 insert: closing.into(),
             });
         } else {
-            let (left, width, y) = if self.rules.is_some() {
-                (left, 453 - left - right, 19)
+            let page = self.screen.width as usize;
+            let (left, right) = if left + right < page {
+                (left, right)
             } else {
-                (left, 453 - left - right, 5)
+                (28, 28)
             };
+            let width = page - left - right;
+            let y = if self.rules.is_some() { 19 } else { 5 };
             opening.push_str(&format!(
                 "\\place(x={left},y={y},width={width},height=30,wrap=false){{\n\n\\tex_banner["
             ));

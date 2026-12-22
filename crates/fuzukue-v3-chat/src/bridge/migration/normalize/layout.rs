@@ -392,7 +392,7 @@ impl Layout {
                 .and_then(|(_, s)| group(super::skip_option(s)))
                 .is_some_and(|(d, _)| d.contains(r"\thesection")),
             theme: if slides {
-                super::theme::Theme::read(preamble)
+                super::theme::Theme::read(preamble, screen)
             } else {
                 None
             },

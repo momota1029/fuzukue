@@ -78,9 +78,14 @@ fn specified_color(source: &str, text: &str) -> Option<Color> {
 }
 
 impl Style {
-    pub(super) fn read(source: &str, fg: Color, accent: Color, rule: bool) -> Option<Self> {
-        let screen = Screen::read(source);
-        if !screen.standard() {
+    pub(super) fn read(
+        source: &str,
+        screen: Screen,
+        fg: Color,
+        accent: Color,
+        rule: bool,
+    ) -> Option<Self> {
+        if !matches!(screen.size, 10 | 11) {
             return None;
         }
         let (margin, right) = screen.precise_margins();
@@ -336,7 +341,7 @@ impl Style {
             s.push('\n');
         }
         let tag = self.tag(self.size, self.lead, y, true);
-        let _=write!(s,"\\place(x={},y=0,width={},height=110,wrap=false){{\n\n\\tex_face(\"{tag}\"){{\n\n\\tex_banner[",self.margin as usize,self.measure.ceil()as usize);
+        let _=write!(s,"\\place(x={},y=0,width={},height=110,wrap=false){{\n\n\\tex_face(\"{tag}\"){{\n\n\\tex_banner[",self.margin as usize,(self.measure.ceil() as usize).min(self.screen.width as usize - self.margin as usize));
         (s, "]\n\n}\n\n}\n\n")
     }
     fn tag(&self, size: f64, lead: f64, y: f64, bold: bool) -> String {
@@ -379,10 +384,11 @@ impl Style {
             self.furniture.text_bottom().unwrap_or(h - 4. * PT)
         };
         format!(
-            "\n\\tex_flow(\"{} {}000 12000 {:.0} 0 left flow {:.0} {:.0} {align}\"){{\n\n",
+            "\n\\tex_flow(\"{} {}000 12000 {:.0} 0 left flow width {:.0} {:.0} {:.0} {align}\"){{\n\n",
             self.face(false),
             self.screen.size,
             self.margin.fract() * 1000.,
+            self.measure * 1000.,
             top * 1000.,
             bottom * 1000.
         )
@@ -442,6 +448,7 @@ my tex_bullet(n:int) =
     my text = (paper {site:"",}).render_inline (if n == 0: "▶" else: n.show + ".")
     phrase {items:text.items + glue(500).items,}
 "#);
+        let _ = writeln!(helper, "my tex_page_width = {}", self.screen.width as usize);
         helper.push_str(r#"my tex_slide(tag: str, body: rows) =
     my parts = body.items.map: \p ->
         if p.kind == "paragraph" or p.kind == "display":
@@ -457,7 +464,7 @@ my tex_strip(x:int,w:int,h:int,tag:str,d: _ -> [typography] phrase) =
 my tex_label(x:int,tag:str,s:str,c:rgb) =
     my line = color((paper {site:"",}).render_inline s,c)
     my body = tex_slide tag: (paper {site:"",}).render_block line
-    place(x=x,y=0,width=(if x > 150: 453-x else: 300),height=110,wrap=false,'{\body;})
+    place(x=x,y=0,width=tex_page_width-x,height=110,wrap=false,'{\body;})
 "#);
         let _=writeln!(helper,"my tex_banner(d: _ -> [typography] phrase) = color(with_size(d(paper {{site:\"\",}}),{}), {})",self.size.round()as usize,rgb(self.title));
     }

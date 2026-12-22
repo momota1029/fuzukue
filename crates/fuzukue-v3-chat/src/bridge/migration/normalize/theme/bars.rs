@@ -95,16 +95,18 @@ impl Bars {
             foot,
         })
     }
+    pub(super) fn stripe(&self) -> String {
+        if self.top == 0. {
+            return String::new();
+        }
+        let [r, g, b] = self.active;
+        let h = (self.top * 1000.).round().max(1.);
+        format!(r#" + (if phase < 0: "" else: " top {h} {r} {g} {b}")"#)
+    }
     pub fn paint(&self, helper: &mut String, screen: f64, height: f64, left: f64, width: f64) {
         let [r, g, b] = self.active;
         let [u, v, w] = self.track;
         let right = left + width;
-        let _ = writeln!(
-            helper,
-            r#"if phase < 0: () else: fill(ink({r},{g},{b}),rect(pt(0,0),pt({:.0},{:.0})))"#,
-            (screen * 100.).floor().min(45200.),
-            100. * self.top
-        );
         let _ = writeln!(
             helper,
             r#"        if phase > 0: fill(ink({u},{v},{w}),rect(pt({:.0},{:.0}),pt({:.0},{:.0}))) else: ()"#,

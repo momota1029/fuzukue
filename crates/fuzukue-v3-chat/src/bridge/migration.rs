@@ -1243,7 +1243,9 @@ One
             &[
                 "ink(214,222,229)",
                 "ink(0,123,120)",
-                r#"\tex_background(1,"Intro",45200,"1/1",true,2500,42800,4620)"#,
+                "top 1993 214 222 229 progress ",
+                r#"progress.show + " 1 0 123 120""#,
+                r#"\tex_background(1,"Intro",1,"1/1",true,2835,42520,4620)"#,
             ],
         )
     }

@@ -111,6 +111,57 @@ fn widths(p: &Paragraph, a: usize, b: usize, mut x: i64, points: &[Anchor]) -> V
     w
 }
 
+// A relation or binary operator that used to end a line can carry
+// stretched glue from that line. At a different reference break only
+// reclaim spacing beyond the last measured letter, never formula ink.
+fn reclaim_math_glue(chars: &[Glyph], advances: &mut [i64], excess: i64) {
+    if excess <= 0 {
+        return;
+    }
+    let spare = |g: &Glyph, w: i64| {
+        if g.1 == "math" {
+            (w - g.3.max(0)).max(0)
+        } else {
+            0
+        }
+    };
+    let mut room = chars
+        .iter()
+        .zip(advances.iter())
+        .map(|(g, &w)| spare(g, w))
+        .sum::<i64>();
+    let mut remaining = excess.min(room);
+    for (g, w) in chars.iter().zip(advances) {
+        if remaining == 0 {
+            break;
+        }
+        let available = spare(g, *w);
+        let delta = (i128::from(available) * i128::from(remaining) / i128::from(room)) as i64;
+        *w -= delta;
+        remaining -= delta;
+        room -= available;
+    }
+}
+
+fn measured(p: &Paragraph, a: usize, b: usize, x: i64, pts: &[Anchor], right: i64) -> Vec<i64> {
+    let mut w = widths(p, a, b, x, pts);
+    if let Some(&(last, _)) = pts.last() {
+        let excess = x + w.iter().sum::<i64>() - right;
+        reclaim_math_glue(&p.chars[last + 1..b], &mut w[last + 1 - a..], excess);
+    }
+    w
+}
+
+fn trim(p: &Paragraph, mut a: usize, mut b: usize) -> (usize, usize) {
+    while a < b && p.chars[a].0 == " " {
+        a += 1
+    }
+    while a < b && p.chars[b - 1].0 == " " {
+        b -= 1
+    }
+    (a, b)
+}
+
 fn clusters(p: &Paragraph) -> Vec<Vec<Anchor>> {
     let mut groups: Vec<Vec<Anchor>> = vec![];
     for (&k, &pt) in &p.anchors {
@@ -234,9 +285,19 @@ fn lines<'a>(p: &'a Paragraph, pdf: &Reference, d: &Layout, movable: bool) -> Ve
         bounds.push(split(p, rows[0].last().unwrap().0, rows[1][0]))
     }
     bounds.push(p.chars.len());
-    let overflow = bounds
-        .windows(2)
-        .any(|w| p.widths[w[0]..w[1]].iter().sum::<i64>() > d.width);
+    // Native advances include justification from the old breaks.
+    // Before dropping an entire paragraph, check the fitted line with
+    // its discarded end spaces removed and its new anchors in place.
+    let overflow = bounds.windows(2).zip(&groups).any(|(span, pts)| {
+        let (a, b) = trim(p, span[0], span[1]);
+        if p.widths[a..b].iter().sum::<i64>() <= d.width {
+            return false;
+        }
+        let (j, q) = pts[0];
+        let x = (q.x - p.chars[j].7 - p.widths[a..j].iter().sum::<i64>()).max(0);
+        let end = x + measured(p, a, b, x, pts, right).iter().sum::<i64>();
+        end > d.width || end > right + d.em
+    });
     let original_pages = p
         .rows
         .iter()
@@ -270,18 +331,13 @@ fn lines<'a>(p: &'a Paragraph, pdf: &Reference, d: &Layout, movable: bool) -> Ve
         );
     }
     let mut result = Vec::new();
-    for (k, (mut a, mut b, pts)) in spans.into_iter().enumerate() {
+    for (k, (a, b, pts)) in spans.into_iter().enumerate() {
         let r = &p.rows[k.min(n - 1)];
         let Some(&(j, q)) = pts.first() else {
             result.push(Line::native(p, r));
             continue;
         };
-        while a < b && p.chars[a].0 == " " {
-            a += 1
-        }
-        while a < b && p.chars[b - 1].0 == " " {
-            b -= 1
-        }
+        let (a, b) = trim(p, a, b);
         if a == b {
             continue;
         }
@@ -290,7 +346,7 @@ fn lines<'a>(p: &'a Paragraph, pdf: &Reference, d: &Layout, movable: bool) -> Ve
             x = r.x
         }
         x = x.max(0);
-        let mut w = widths(p, a, b, x, pts);
+        let mut w = measured(p, a, b, x, pts, right);
         if x + w.iter().sum::<i64>() > right + d.em {
             w = p.widths[a..b].to_vec();
             x = x.min((right - w.iter().sum::<i64>()).max(left));
@@ -547,4 +603,34 @@ pub(super) fn plan(
         }
     }
     Some((out, fixed, count))
+}
+
+#[test]
+fn fitting_an_inline_tail_reclaims_only_stretched_math_advances() {
+    let glyph = |kind: &str, width| {
+        Glyph(
+            String::new(),
+            kind.into(),
+            0,
+            width,
+            10000,
+            0,
+            0,
+            0,
+            serde::de::IgnoredAny,
+        )
+    };
+    let glyphs = [
+        glyph("text", 5000),
+        glyph("math", 17000),
+        glyph("math", 8000),
+        glyph("math", 99000),
+    ];
+    let mut widths = [6100, 27000, 13000, 99000];
+    reclaim_math_glue(&glyphs, &mut widths, 9000);
+    assert_eq!(widths, [6100, 21000, 10000, 99000]);
+    reclaim_math_glue(&glyphs, &mut widths, i64::MAX);
+    assert_eq!(widths, [6100, 17000, 8000, 99000]);
+    reclaim_math_glue(&glyphs, &mut widths, 1);
+    assert_eq!(widths, [6100, 17000, 8000, 99000]);
 }

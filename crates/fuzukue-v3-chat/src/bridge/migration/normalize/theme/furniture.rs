@@ -157,7 +157,7 @@ impl Furniture {
                         text(
                             &v.1,
                             if Some(v) == active {
-                                r.progress.unwrap().0
+                                r.progress.as_ref().unwrap().ink
                             } else {
                                 h.muted
                             },
@@ -218,7 +218,15 @@ impl Furniture {
                 (tiny, *baseline, margin, width, "left", body)
             }
         };
-        let tail = measure - measure.round();
+        // A strip ending on the right starts at x=0. Rounding its width
+        // up can turn a fractional right edge into a negative left offset.
+        let panel = if align == "right" {
+            measure.floor()
+        } else {
+            measure.round()
+        };
+        let panel = (panel as usize).min(self.screen.width as usize - x as usize);
+        let tail = measure - panel as f64;
         let (dx, dw) = if align == "right" {
             (x.fract() + tail, 0.)
         } else {
@@ -226,9 +234,10 @@ impl Furniture {
         };
         let _ = writeln!(
             trailer,
-            r#"\tex_strip({},{},255,"{face} {size}000 9500 {:.0} {:.0} {align} strip {:.0}")[{body}]"#,
+            r#"\tex_strip({},{},{},"{face} {size}000 9500 {:.0} {:.0} {align} strip {:.0}")[{body}]"#,
             x as usize,
-            measure.round() as usize,
+            panel,
+            self.screen.height as usize,
             dx * 1000.,
             y * 1000.,
             dw * 1000.

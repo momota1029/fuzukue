@@ -121,7 +121,7 @@ def check_rule(a, b):
     def measure(page):
         for shape in page.get_drawings():
             rect = shape["rect"]
-            if rect.width > 350 and 45 < rect.y0 < 60 and rect.height < 2:
+            if rect.width > page.rect.width * .75 and 45 < rect.y0 < 60 and rect.height < 2:
                 width = shape["width"] if shape["type"] == "s" else rect.height
                 return rect.x0, rect.x1, (rect.y0 + rect.y1) / 2, width
         raise ValueError(f"missing title rule on page {page.number + 1}")
@@ -130,6 +130,38 @@ def check_rule(a, b):
     got = measure(b)
     if max(abs(x - y) for x, y in zip(expected, got)) > 0.05:
         raise ValueError(f"title rule {expected} changed to {got}")
+
+
+def check_progress(a, b, plain):
+    """Match both bars, including the track, and the absence on a plain frame."""
+    def bars(page):
+        for path in page.get_drawings():
+            rect = path["rect"]
+            if path["fill"] and rect.y0 < .05 and .1 < rect.height <= 5:
+                yield tuple(round(c * 255) for c in path["fill"]), rect
+
+    expected, actual = list(bars(a)), list(bars(b))
+    if len(expected) != (0 if plain else 2) or len(expected) != len(actual):
+        raise ValueError(f"page {a.number + 1} progress count {len(expected)} → {len(actual)}")
+    for (color, line), (ink, rect) in zip(expected, actual):
+        if color != ink or max(abs(x-y) for x, y in zip(line, rect)) > .05:
+            raise ValueError(f"page {a.number + 1} progress {color} {line} → {ink} {rect}")
+
+
+def check_number(a, b, plain):
+    """Keep a logical frame number on every visible step, including the first."""
+    def number(page):
+        return [(c["c"], *c["origin"])
+                for block in page.get_text("rawdict")["blocks"]
+                for line in block.get("lines", []) for span in line["spans"]
+                for c in span["chars"] if c["origin"][1] > page.rect.height - 16
+                and c["c"] in "0123456789/"]
+
+    src, dst = number(a), number(b)
+    if (bool(src) == plain or len(src) != len(dst) or any(
+            c != d or max(abs(x-u), abs(y-v)) > .05
+            for (c, x, y), (d, u, v) in zip(src, dst))):
+        raise ValueError(f"page {a.number + 1} frame number {src} → {dst}")
 
 
 def check_blocks(a, b):
@@ -148,16 +180,21 @@ def check_blocks(a, b):
             raise ValueError(f"block {a_color} {a_box} changed to {b_color} {b_box}")
 
 
-def verify(original, converted, header):
+def verify(original, converted, header, plain):
     count, worst = 0, 0
     with pymupdf.open(original) as src, pymupdf.open(converted) as dst:
-        if len(src) != len(dst) or len(src) != len(list(pages())):
+        if len(src) != len(dst) or len(src) != len(plain):
             raise ValueError(f"page count {len(src)} -> {len(dst)}")
         for page, (a, b) in enumerate(zip(src, dst), 1):
-            if header == ROUNDED and page == 11:
+            if max(abs(x - y) for x, y in zip(a.rect, b.rect)) > .05:
+                raise ValueError(f"page {page} sheet {a.rect} → {b.rect}")
+            check_number(a, b, plain[page - 1])
+            if r"\setbeamertemplate{blocks}[rounded]" in header and page == 11:
                 check_blocks(a, b)
-            if header in (LIGHT, SPACED) and page != 15:
-                check_rule(a, b)
+            if r"\mainframetotal" in header:
+                check_progress(a, b, plain[page - 1])
+                if not plain[page - 1]:
+                    check_rule(a, b)
             left, right = (positions["origins"](p)["slide"] for p in (a, b))
             if not left or [c.char for c in left] != [c.char for c in right]:
                 raise ValueError(f"page {page} text order changed ({len(left)} -> {len(right)})")
@@ -170,12 +207,19 @@ def verify(original, converted, header):
     return count, worst
 
 
-def test(converter, engine, header, root):
+def test(converter, engine, header, root, overlay=False):
     original = root / "original"
     source = root / "input"
     original.mkdir(parents=True)
     source.mkdir()
-    tex = document(header)
+    if overlay:
+        tex = header + r"""\begin{frame}{春}花\par\pause 雨\end{frame}
+\begin{frame}[plain]白\end{frame}
+\begin{frame}{夏}空\end{frame}
+\end{document}
+"""
+    else:
+        tex = document(header)
     (original / "test.tex").write_text(tex, encoding="utf-8")
     (source / "test.tex").write_text(tex, encoding="utf-8")
     for _ in range(2):  # Resolve the section navigation and frame count.
@@ -193,8 +237,9 @@ def test(converter, engine, header, root):
             or data.get("project", {}).get("pending")
             or any(f.get("reason") for f in data["math"]["formulas"])):
         raise ValueError(f"{engine} unexpected reference, literal TeX or unresolved command")
-    count, worst = verify(original / "test.pdf", draft / "main.pdf", header)
-    print(f"{engine} {count} Japanese glyphs, max coordinate or size change {worst:.3f}pt")
+    plain = [False, False, True, False] if overlay else [opts == "[plain]" for opts, _ in pages()]
+    count, worst = verify(original / "test.pdf", draft / "main.pdf", header, plain)
+    print(f"{root.name}: {len(plain)} pages, {count} Japanese glyphs, max coordinate or size change {worst:.3f}pt")
 
 
 def test_plain_background(converter, root):
@@ -231,6 +276,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         test_plain_background(args.converter.resolve(), Path(scratch))
-        cases = [("xelatex", LIGHT), ("xelatex", SPACED), ("lualatex", DARK), ("lualatex", ROUNDED)]
+        classic = LIGHT.replace("aspectratio=169", "aspectratio=43")
+        # A different ink on the headline track catches a reused title colour.
+        test(args.converter.resolve(), "xelatex",
+             classic.replace(r"\fill[track]", r"\fill[faint]"), Path(scratch) / "reveal", overlay=True)
+        cases = [("xelatex", LIGHT), ("xelatex", SPACED), ("lualatex", DARK), ("lualatex", ROUNDED),
+                 ("xelatex", classic), ("xelatex", LIGHT.replace("aspectratio=169", "aspectratio=1610")),
+                 ("lualatex", ROUNDED.replace("aspectratio=169", "aspectratio=43"))]
         for i, (engine, header) in enumerate(cases):
             test(args.converter.resolve(), engine, header, Path(scratch) / f"{engine}-{i}")
