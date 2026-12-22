@@ -7,7 +7,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
+mod manuscript;
 mod order;
+pub use manuscript::{manuscript, Manuscript};
 pub use order::{analyze, Entry};
 
 #[derive(Debug, Deserialize)]
@@ -16,6 +18,7 @@ pub struct Meta {
     pub kind: String,
     #[serde(default)]
     pub title: String,
+    pub label: Option<String>,
     pub status: Option<String>,
     pub role: Option<String>,
     #[serde(default, deserialize_with = "optional")]

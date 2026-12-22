@@ -30,6 +30,20 @@ struct Outputs {
 }
 
 impl Outputs {
+    fn cards(entry: &str, edition: u64) -> Result<Self> {
+        let prefix = entry
+            .strip_suffix("structure.yaml")
+            .filter(|p| p.is_empty() || p.ends_with('/'))
+            .context("読順ファイルが不正です")?;
+        ensure!((1..=999).contains(&edition), "原稿の版が不正です");
+        let suffix = if edition == 1 {
+            String::new()
+        } else {
+            format!("-{edition}")
+        };
+        Self::new(&format!("{prefix}structure{suffix}.tex"), "")
+    }
+
     fn new(entry: &str, folder: &str) -> Result<Self> {
         if folder.is_empty() {
             ensure!(
@@ -100,7 +114,46 @@ impl Project {
         Ok(paths)
     }
 
+    /// Compose the ordered, printable parts, never the working notes. Reserve
+    /// no names on disk until a person accepts the reviewed proposal.
+    pub fn card_document(&self, deck: &str) -> Result<(String, String, Value)> {
+        let folder = self.resolve(deck)?;
+        let path = if deck.is_empty() {
+            "structure.yaml".to_owned()
+        } else {
+            format!("{deck}/structure.yaml")
+        };
+        for edition in 1..=999 {
+            let outputs = Outputs::cards(&path, edition)?;
+            let mut occupied = false;
+            for name in [
+                &outputs.draft,
+                &format!("{}.map.json", outputs.draft),
+                &outputs.snapshot,
+            ] {
+                match folder.join(fuzukue_v3::leaf(name)).symlink_metadata() {
+                    Ok(_) => {
+                        occupied = true;
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if !occupied {
+                let book = book::Book::cards(self, &path, edition)?;
+                let draft = self.convert_book(&path, String::new(), outputs, book, None, None)?;
+                return reviewable(draft);
+            }
+        }
+        anyhow::bail!("新しい原稿の保存先がありません")
+    }
+
     pub fn document_draft(&self, path: &str) -> Result<(String, String, Value)> {
+        ensure!(
+            path.to_ascii_lowercase().ends_with(".tex"),
+            "Select a TeX source"
+        );
         // An empty folder selects a sibling of the entry. Non-empty folder
         // names retain the older, self-contained export and section layout.
         let draft = self.document_draft_for(path, String::new())?;
@@ -140,12 +193,7 @@ impl Project {
         images: bool,
     ) -> Result<(String, String, Value)> {
         let draft = self.document_export_with_guide(path, folder, images, None)?;
-        ensure!(
-            draft.1.len() <= 1024 * 1024
-                && serde_json::to_vec_pretty(&draft.2)?.len() <= 4 * 1024 * 1024,
-            "下書きまたは対応表のサイズが範囲外です"
-        );
-        Ok(draft)
+        reviewable(draft)
     }
 
     /// Use measurements made by the native layout engine. Insert these
@@ -180,6 +228,19 @@ impl Project {
             day,
             allow_missing,
         } = options;
+        if fuzukue_v3::leaf(path) == "structure.yaml" {
+            self.resolve(path)?;
+            ensure!(
+                !images && !allow_missing && guide.is_none() && day.is_none(),
+                "カード原稿は外部の入力ファイルを使いません"
+            );
+            if folder.is_empty() {
+                return self.card_document(path.rsplit_once('/').map_or("", |p| p.0));
+            }
+            let outputs = Outputs::new(path, &folder)?;
+            let book = book::Book::cards(self, path, 1)?;
+            return self.convert_book(path, folder, outputs, book, None, None);
+        }
         let outputs = Outputs::new(path, &folder)?;
         let mut book = if allow_missing {
             book::Book::read_with_options(self, path, true)?
@@ -189,6 +250,18 @@ impl Project {
         if images {
             book.load_media(self, path)?;
         }
+        self.convert_book(path, folder, outputs, book, guide, day)
+    }
+
+    fn convert_book(
+        &self,
+        path: &str,
+        folder: String,
+        outputs: Outputs,
+        book: book::Book,
+        guide: Option<&str>,
+        day: Option<chrono::NaiveDate>,
+    ) -> Result<(String, String, Value)> {
         let mut manifest = book.manifest(path);
         let attempt = |flatten| {
             let doc = book.document(flatten)?;
@@ -227,6 +300,7 @@ impl Project {
             (!book.bib.is_empty()).then_some(outputs.bibliography.as_str()),
         )?;
         if changed {
+            card_spans(&doc, &response["map"], &mut manifest)?;
             manifest["notes"] = json!(doc.notes);
             manifest["pending"] = json!(doc.pending);
             manifest["tokens"] = json!(doc.markers);
@@ -320,14 +394,34 @@ impl Project {
             .as_str()
             .context("Missing source path")?;
         let entry = map["project"]["entry"].as_str().unwrap_or(path);
-        let outputs = Outputs::new(entry, folder)?;
+        let cards = map.get("project").and_then(|p| p.get("card_manuscript"));
+        let edition = cards
+            .map(|v| v["edition"].as_u64().context("原稿の版がありません"))
+            .transpose()?;
+        let outputs = if let Some(n) = edition {
+            ensure!(
+                !images && map.get("reference_pdf").is_none(),
+                "カード原稿の保存指定が不正です"
+            );
+            if folder.is_empty() {
+                Outputs::cards(entry, n)?
+            } else {
+                ensure!(n == 1, "原稿の版が不正です");
+                Outputs::new(entry, folder)?
+            }
+        } else {
+            Outputs::new(entry, folder)?
+        };
         check_draft(&outputs.draft, source, map)?;
         self.check_reference(entry, map)?;
         let mut files = fuzukue_v3::Files::new();
         let tex = if let Some(info) = map.get("project") {
             let entry = info["entry"].as_str().context("Missing TeX entry")?;
-            let mut book =
-                book::Book::read_with_options(self, entry, info["missing_inputs"].is_array())?;
+            let mut book = if let Some(n) = edition {
+                book::Book::cards(self, entry, n)?
+            } else {
+                book::Book::read_with_options(self, entry, info["missing_inputs"].is_array())?
+            };
             if images {
                 book.load_media(self, entry)?;
             }
@@ -337,6 +431,7 @@ impl Project {
             if flatten {
                 manifest["flatten_highlights"] = json!(true);
             }
+            card_spans(&doc, map, &mut manifest)?;
             manifest["notes"] = json!(doc.notes);
             manifest["pending"] = json!(doc.pending);
             manifest["tokens"] = json!(doc.markers);
@@ -366,6 +461,57 @@ impl Project {
         );
         Ok((files, assets))
     }
+}
+
+/// The source and output block lists are in reading order. A card may
+/// own many paragraphs, an entire theorem environment or just a proof.
+/// Keep ranges in all three files so equal paragraphs need no text search.
+fn card_spans(doc: &normalize::Document, map: &Value, manifest: &mut Value) -> Result<()> {
+    let Some(offsets) = &doc.card_offsets else {
+        return Ok(());
+    };
+    let parts = manifest["card_manuscript"]["parts"]
+        .as_array_mut()
+        .context("カードの情報がありません")?;
+    let items = map["items"].as_array().context("Missing blocks")?;
+    ensure!(
+        parts.len() * 2 == offsets.len(),
+        "カードの区切りが変わりました"
+    );
+    for (part, range) in parts.iter_mut().zip(offsets.chunks_exact(2)) {
+        let original = doc
+            .text
+            .get(range[0]..range[1])
+            .context("カードの範囲が不正です")?;
+        if original.trim().is_empty() {
+            continue;
+        }
+        let start = range[1] - original.trim_start().len();
+        let end = range[0] + original.trim_end().len();
+        part["tex_start"] = json!(start);
+        part["tex_end"] = json!(end);
+        let first = items.partition_point(|v| v["end"].as_u64().is_some_and(|n| n <= start as u64));
+        let after = items.partition_point(|v| v["start"].as_u64().is_some_and(|n| n < end as u64));
+        if first < after {
+            part["item_start"] = json!(first);
+            part["item_end"] = json!(after);
+            part["yu_start"] = items[first]["yu_start"].clone();
+            part["yu_end"] = items[after - 1]["yu_end"].clone();
+        }
+    }
+    Ok(())
+}
+
+// Match the interactive save limits before offering a draft for review.
+// The standalone exporter writes larger maps directly to a new directory.
+fn reviewable(draft: (String, String, Value)) -> Result<(String, String, Value)> {
+    ensure!(
+        !draft.1.trim().is_empty()
+            && draft.1.len() <= 1024 * 1024
+            && serde_json::to_vec_pretty(&draft.2)?.len() <= 4 * 1024 * 1024,
+        "下書きまたは対応表のサイズが範囲外です"
+    );
+    Ok(draft)
 }
 
 fn check_draft(destination: &str, source: &str, map: &Value) -> Result<()> {

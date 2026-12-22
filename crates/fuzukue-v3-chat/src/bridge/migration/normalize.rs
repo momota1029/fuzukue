@@ -34,8 +34,13 @@ mod talk;
 mod theme;
 mod verbatim;
 
+// In-memory separators inserted by the card reader between complete
+// environments. They are consumed before line breaking and never printed.
+pub(super) const CARD_BOUNDARY: &str = "%\u{e002}\n";
+
 #[derive(Default)]
 pub(super) struct Document {
+    pub card_offsets: Option<Vec<usize>>,
     pub text: String,
     pub notes: BTreeSet<String>,
     pub pending: Vec<String>,
@@ -367,6 +372,7 @@ impl Document {
             BTreeMap::new(),
             Catalog::default(),
             &[],
+            false,
         )
     }
     pub fn with_bib(
@@ -376,6 +382,7 @@ impl Document {
         images: BTreeMap<String, String>,
         external: Catalog,
         missing: &[String],
+        cards: bool,
     ) -> Result<Self> {
         ensure!(
             !source.contains(['\u{e000}', '\u{e001}']),
@@ -387,6 +394,7 @@ impl Document {
         let standalone = standalone_document(source);
         let source = standalone.as_deref().unwrap_or(source);
         let mut doc = Self {
+            card_offsets: cards.then(Vec::new),
             images,
             external,
             missing_inputs: !missing.is_empty(),
@@ -1052,6 +1060,13 @@ impl Document {
                 self.steps <= 2_000_000 && self.text.len() < 8 * 1024 * 1024,
                 "TeX expansion limit"
             );
+            if let Some(t) = s.strip_prefix(CARD_BOUNDARY) {
+                if let Some(offsets) = &mut self.card_offsets {
+                    offsets.push(self.text.len());
+                    s = t;
+                    continue;
+                }
+            }
             if s.starts_with('|') && self.ams_manual {
                 if let Some((example, rest)) =
                     s[1..].split_once('|').filter(|(x, _)| !x.contains('\n'))
@@ -2630,6 +2645,13 @@ impl Document {
                             self.paragraph();
                         }
                         next = label.map_or(tail, |p| p.1);
+                        // The first line of an explanation can carry the
+                        // label of its heading. Preserve the boundary when
+                        // heading_label consumes the intervening comments.
+                        if let Some(offsets) = &mut self.card_offsets {
+                            let skipped = &tail[..tail.len() - next.len()];
+                            offsets.extend(skipped.matches(CARD_BOUNDARY).map(|_| self.text.len()));
+                        }
                     } else {
                         self.text.push_str(&s[..s.len() - tail.len()]);
                         next = tail;

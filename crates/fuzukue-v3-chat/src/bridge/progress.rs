@@ -41,14 +41,30 @@ pub(super) fn record(
     };
     let tool = params["name"].as_str().unwrap_or_default();
     let tex = matches!(tool, "project_tex_document" | "project_tex_draft");
-    if tex {
+    let cards = tool == "project_card_document";
+    if cards {
+        publish(ChatUpdate::CardsConverting);
+    } else if tex {
         publish(ChatUpdate::TexConverting);
     }
     let output = call();
-    if tex {
+    let count = |n: &Value| n.as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32;
+    if cards {
         if let Ok(v) = &output {
             let d = &v["draft"];
-            let count = |n: &Value| n.as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32;
+            publish(ChatUpdate::CardsReady {
+                cards: count(&d["cards"]["total"]),
+                printed: count(&d["cards"]["printed"]),
+                formulas: count(&d["math"]["formulas"]),
+                literal: count(&d["math"]["literal"]),
+                pending: count(&d["pending_blocks"]),
+            });
+        } else {
+            publish(ChatUpdate::CardsFailed);
+        }
+    } else if tex {
+        if let Ok(v) = &output {
+            let d = &v["draft"];
             publish(ChatUpdate::TexReady {
                 files: count(&d["inputs"]).max(1),
                 formulas: count(&d["math"]["formulas"]),

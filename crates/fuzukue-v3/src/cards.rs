@@ -33,6 +33,8 @@ pub enum CardPage {
         total: usize,
         next: Option<usize>,
         rows: Vec<CardRow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manuscript: Option<CardManuscript>,
     },
     Document {
         row: CardRow,
@@ -44,6 +46,15 @@ pub enum CardPage {
         edit: ProjectEdit,
         lines: Vec<usize>,
     },
+}
+
+/// Most recent numbered edition in the deck. The current revision may
+/// include edits made in Writing since the original conversion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardManuscript {
+    pub path: String,
+    pub revision: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

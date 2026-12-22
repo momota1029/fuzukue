@@ -7,14 +7,43 @@ use fuzukue_v3::{
     WorkspaceOp,
 };
 
-const HELP:&str="［プロジェクト］で原稿のフォルダを選び、/cards で一覧を確認してください。複数の登録先がある場合は /cards lab :: writing/notes/harness のように指定します。\n変更案を作るには、次のように本文中で一度だけ現れる箇所を指定してください。\n/card writing/notes/harness/cards/prop/step.md\n変更前\n=>\n変更後";
+const HELP:&str="［プロジェクト］で原稿のフォルダを選び、/cards で一覧を確認してください。複数の登録先がある場合は /cards lab :: writing/notes/harness のように指定します。\n読順に沿った Yumark 原稿の案を作るには /cards-yu を入力してください。\n変更案を作るには、次のように本文中で一度だけ現れる箇所を指定してください。\n/card writing/notes/harness/cards/prop/step.md\n変更前\n=>\n変更後";
+
+fn manuscript(bridge: &Bridge, queue: &Path, workspace: &str, deck: &str) -> Result<String> {
+    let result = bridge.call(
+        &json!({"name":"project_card_document","arguments":{"workspace":workspace,"deck":deck}}),
+        Some(queue),
+    )?;
+    let draft = &result["draft"];
+    let cards = &draft["cards"];
+    let path = draft["path"].as_str().context("No manuscript")?;
+    let count = |n: &Value| n.as_u64().unwrap_or(0);
+    let mut reply = format!(
+        "読順に沿って {} 枚中 {} 枚を収録した Yumark 原稿「{path}」の案を作りました。作業メモと読順にないカードは元のファイルに残ります。",
+        count(&cards["total"]), count(&cards["printed"]),
+    );
+    let dependencies = count(&cards["dependency_warnings"]);
+    if dependencies > 0 {
+        reply.push_str(&format!(
+            "\n依存順や説明の確認記録について注意が {dependencies} 件あります。"
+        ));
+    }
+    let notes = count(&cards["warnings"]);
+    if notes > 0 {
+        reply.push_str(&format!(
+            "\n証明の配置や入力について注意が {notes} 件あります。変更案で確認できます。"
+        ));
+    }
+    reply.push_str("\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］か［保存して執筆で開く］を選んでください。原稿の変更はカードに書き戻されません。");
+    Ok(reply)
+}
 
 fn run(
     bridge: &Bridge,
     queue: &Path,
     workspace: &str,
     path: &str,
-    index: bool,
+    cmd: &'static str,
     change: Option<&str>,
 ) -> Result<String> {
     let page = |query| -> Result<CardPage> {
@@ -22,7 +51,7 @@ fn run(
             bridge.query(workspace, WorkspaceOp::Cards { query })?,
         )?)
     };
-    if index {
+    if cmd != "/card" {
         let deck = if path.is_empty() {
             let CardPage::Decks { decks } = page(CardQuery::Decks)? else {
                 bail!("Invalid response")
@@ -35,7 +64,7 @@ fn run(
                     .iter()
                     .map(|deck| {
                         format!(
-                            "/cards {workspace} :: {}",
+                            "{cmd} {workspace} :: {}",
                             if deck.is_empty() { "." } else { deck }
                         )
                     })
@@ -52,6 +81,9 @@ fn run(
         } else {
             path.into()
         };
+        if cmd == "/cards-yu" {
+            return manuscript(bridge, queue, workspace, &deck);
+        }
         let mut offset = 0;
         let mut reply = String::new();
         loop {
@@ -65,7 +97,7 @@ fn run(
                 bail!("Invalid index")
             };
             if offset == 0 {
-                reply=format!("{workspace}  {deck}  ·  {total} 枚\n本文を指定して変更案を作るには、/card の行に続けて「変更前」「=>」「変更後」を改行して入力してください。［カード］でも編集できます。")
+                reply=format!("{workspace}  {deck}  ·  {total} 枚\n本文を指定して変更案を作るには、/card の行に続けて「変更前」「=>」「変更後」を改行して入力してください。［カード］でも編集できます。\n読順で原稿を作るには /cards-yu {workspace} :: {}",if deck.is_empty() { "." } else { &deck })
             }
             for r in rows {
                 if reply.len() + r.path.len() + workspace.len() > 12000 {
@@ -143,11 +175,13 @@ pub(super) async fn direct(
         .trim()
         .split_once(char::is_whitespace)
         .unwrap_or((line.trim(), ""));
-    let index = match cmd {
-        "/cards" => true,
-        "/card" => false,
+    let cmd = match cmd {
+        "/cards" => "/cards",
+        "/cards-yu" => "/cards-yu",
+        "/card" => "/card",
         _ => return Ok(None),
     };
+    let index = cmd != "/card";
     let arg = arg.trim();
     let bridge = &config.bridge;
     let names = bridge.project_names();
@@ -172,10 +206,16 @@ pub(super) async fn direct(
     let path = path.to_owned();
     let change = change.map(str::to_owned);
     let result = request(config, tx, move |bridge, queue| {
-        run(bridge, queue, &name, &path, index, change.as_deref())
+        run(bridge, queue, &name, &path, cmd, change.as_deref())
     })
     .await;
-    let mut reply=result.unwrap_or_else(|_|"カードの確認に失敗しました。［カード］でパスと本文、依存関係を確認してください。保存していません。".into());
+    let mut reply = result.unwrap_or_else(|_| {
+        if cmd == "/cards-yu" {
+            "原稿を作れませんでした。［カード］で対象の原稿とカードを確認し、structure.yaml の読順と証明の指定を確認してください。保存していません。".into()
+        } else {
+            "カードの確認に失敗しました。［カード］でパスと本文、依存関係を確認してください。保存していません。".into()
+        }
+    });
     if reply.len() > 15500 {
         reply.truncate(reply.floor_char_boundary(15400));
         reply.push_str("\n… ［カード］で続きを確認できます。");

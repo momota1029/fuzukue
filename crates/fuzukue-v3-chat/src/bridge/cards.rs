@@ -4,7 +4,7 @@ use super::Project;
 use anyhow::{ensure, Context, Result};
 use fuzukue_cards::writing::{self, Card};
 use fuzukue_v3::{
-    cards::{CardPage, CardQuery, CardReview, CardRow},
+    cards::{CardManuscript, CardPage, CardQuery, CardReview, CardRow},
     stamp, ProjectEdit, Replacement,
 };
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
@@ -18,6 +18,12 @@ fn under(base: &str, name: &str) -> String {
     } else {
         format!("{base}/{name}")
     }
+}
+
+struct CardFiles {
+    structure: Option<String>,
+    config: Option<String>,
+    texts: Map<String, String>,
 }
 
 struct Deck {
@@ -100,7 +106,7 @@ impl Project {
         Ok(self.is_deck(base)?.then_some(base))
     }
 
-    fn load_deck(&self, deck: &str, selected: Option<&str>) -> Result<Deck> {
+    fn card_files(&self, deck: &str) -> Result<CardFiles> {
         ensure!(
             self.is_deck(deck)?,
             "harness.toml または structure.yaml が必要です"
@@ -122,31 +128,88 @@ impl Project {
         };
         let structure = config("structure.yaml")?;
         let config = config("harness.toml")?;
-        let mut documents = Map::new();
-        let mut paths = Map::new();
-        let mut chosen = None;
+        let mut texts = Map::new();
         for (folder, is_dir) in self.entries(&under(deck, "cards"), false)? {
             if !is_dir {
                 continue;
             }
             for (path, folder) in self.entries(&folder, false)? {
-                if folder || !path.ends_with(".md") {
-                    continue;
+                if !folder && path.ends_with(".md") {
+                    ensure!(texts.len() < 4096, "カードは 4096 枚までです");
+                    let text = read(&path)?;
+                    texts.insert(path, text);
                 }
-                ensure!(documents.len() < 4096, "カードは 4096 枚までです");
-                let text = read(&path)?;
-                let card =
-                    Card::parse(&text).with_context(|| format!("カードを読めません ({path})"))?;
-                let id = card.meta.id.clone();
-                if selected == Some(path.as_str()) {
-                    chosen = Some(text);
-                }
-                paths.insert(id.clone(), path);
-                ensure!(
-                    documents.insert(id.clone(), card).is_none(),
-                    "カード ID が重複しています ({id})"
-                );
             }
+        }
+        Ok(CardFiles {
+            structure,
+            config,
+            texts,
+        })
+    }
+
+    // Only the fixed files copied by the writing workspace are readable.
+    // Do not follow paths or run the renderer specified by a harness.
+    pub(super) fn assemble_cards(
+        &self,
+        deck: &str,
+    ) -> Result<(writing::Manuscript, Map<String, String>)> {
+        let CardFiles {
+            structure,
+            config,
+            texts,
+        } = self.card_files(deck)?;
+        let mut revisions = texts
+            .iter()
+            .map(|(p, t)| (p.clone(), stamp(t)))
+            .collect::<Map<_, _>>();
+        let structure = structure.context("原稿の読順を示す structure.yaml がありません")?;
+        revisions.insert(under(deck, "structure.yaml"), stamp(&structure));
+        if let Some(cfg) = &config {
+            revisions.insert(under(deck, "harness.toml"), stamp(cfg));
+        }
+        let mut file = |name: &str| -> Result<Option<String>> {
+            if !self.marker(deck, name)? {
+                return Ok(None);
+            }
+            let path = under(deck, name);
+            let text = String::from_utf8(self.read_bytes(&path, false)?)?;
+            revisions.insert(path, stamp(&text));
+            Ok(Some(text))
+        };
+        let preamble = file("preamble.tex")?;
+        let macros = file("macros.tex")?;
+        let manuscript = writing::manuscript(
+            &texts,
+            &structure,
+            config.as_deref(),
+            preamble.as_deref(),
+            macros.as_deref(),
+        )?;
+        Ok((manuscript, revisions))
+    }
+
+    fn load_deck(&self, deck: &str, selected: Option<&str>) -> Result<Deck> {
+        let CardFiles {
+            structure,
+            config,
+            texts,
+        } = self.card_files(deck)?;
+        let mut documents = Map::new();
+        let mut paths = Map::new();
+        let mut chosen = None;
+        for (path, text) in texts {
+            let card =
+                Card::parse(&text).with_context(|| format!("カードを読めません ({path})"))?;
+            let id = card.meta.id.clone();
+            if selected == Some(path.as_str()) {
+                chosen = Some(text);
+            }
+            paths.insert(id.clone(), path);
+            ensure!(
+                documents.insert(id.clone(), card).is_none(),
+                "カード ID が重複しています ({id})"
+            );
         }
         let order = writing::analyze(&documents, structure.as_deref(), config.as_deref())?;
         let rows = order
@@ -178,6 +241,54 @@ impl Project {
         })
     }
 
+    // A previous proposal may still be in chat after the manuscript was
+    // edited. Derive the path locally and open the current on-disk version.
+    fn latest_manuscript(&self, deck: &str) -> Option<CardManuscript> {
+        let files = self
+            .entries(deck, false)
+            .ok()?
+            .into_iter()
+            .filter_map(|(path, dir)| (!dir).then_some(path))
+            .collect::<Set<_>>();
+        let (edition, path) = files
+            .iter()
+            .filter_map(|path| {
+                let name = fuzukue_v3::leaf(path);
+                let number = match name {
+                    "structure.yu" => 1,
+                    _ => {
+                        let n = name.strip_prefix("structure-")?.strip_suffix(".yu")?;
+                        let value: u16 = n.parse().ok()?;
+                        if !(2..=999).contains(&value) || value.to_string() != n {
+                            return None;
+                        }
+                        value
+                    }
+                };
+                files
+                    .contains(&format!("{path}.map.json"))
+                    .then_some((number, path))
+            })
+            .max()?;
+        let map: serde_json::Value =
+            serde_json::from_slice(&self.read_bytes(&format!("{path}.map.json"), false).ok()?)
+                .ok()?;
+        if map["format"] != "yumark-tex-map"
+            || map["version"] != 1
+            || map["project"]["entry"] != under(deck, "structure.yaml")
+            || map["project"]["card_manuscript"]["edition"] != edition
+            || map["draft"]["path"] != path.as_str()
+        {
+            return None;
+        }
+        let bytes = self.read_bytes(path, false).ok()?;
+        std::str::from_utf8(&bytes).ok()?;
+        Some(CardManuscript {
+            path: path.clone(),
+            revision: stamp(bytes),
+        })
+    }
+
     pub fn cards(&self, query: &CardQuery) -> Result<CardPage> {
         match query {
             CardQuery::Decks => Ok(CardPage::Decks {
@@ -193,6 +304,11 @@ impl Project {
                     rows,
                     total,
                     next: (next < total).then_some(next),
+                    manuscript: if *offset == 0 {
+                        self.latest_manuscript(deck)
+                    } else {
+                        None
+                    },
                 })
             }
             CardQuery::Read { path } => {

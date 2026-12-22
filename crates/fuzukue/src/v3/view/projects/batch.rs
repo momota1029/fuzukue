@@ -15,7 +15,7 @@ pub(crate) struct Migration {
     pub(crate) project: String,
     rows: Vec<Row>,
     filter: Entity<InputState>,
-    review: Option<Input>,
+    review: Option<Review>,
     prepared: bool,
     progress: Option<(usize, usize)>,
     stop: bool,
@@ -38,12 +38,7 @@ impl Migration {
                         }
                     },
                 ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(Editor::new(body).w_full().h(relative(1.)).readonly(true)),
-                )
+                .child(body.render(|s| s.migration.as_mut()?.review.as_mut(), cx))
                 .into_any_element();
         }
         if self.rows.is_empty() {
@@ -198,11 +193,8 @@ impl Migration {
                                             if let Some((source, map)) =
                                                 batch.rows.get(id).and_then(|r| r.draft.as_ref())
                                             {
-                                                batch.review = Some(input(
-                                                    w,
-                                                    cx,
-                                                    &migration_review(source, map),
-                                                ));
+                                                batch.review =
+                                                    Some(migration_review(source, map, w, cx));
                                                 cx.notify()
                                             }
                                         });

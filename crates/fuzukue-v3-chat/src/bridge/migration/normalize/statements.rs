@@ -12,6 +12,17 @@ pub(super) struct Statements {
 }
 
 impl Statements {
+    pub(super) fn reindex(&mut self, position: impl Fn(usize) -> usize) {
+        self.blocks = std::mem::take(&mut self.blocks)
+            .into_iter()
+            .map(|(at, v)| (position(at), v))
+            .collect();
+        self.variants = std::mem::take(&mut self.variants)
+            .into_iter()
+            .map(|(at, v)| (position(at), v))
+            .collect();
+    }
+
     pub(super) fn declare(
         &mut self,
         kind: &str,

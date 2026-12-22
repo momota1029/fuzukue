@@ -332,10 +332,42 @@ pub(super) fn reference_text(status: &str, pages: u32) -> Option<String> {
     })
 }
 
+fn add_formula_counts(report: &mut String, formulas: u32, literal: u32, pending: u32) {
+    if formulas > 0 {
+        report.push(' ');
+        report.push_str(&tr!(
+            "v3-progress-tex-formulas",
+            formulas = formulas,
+            converted = formulas.saturating_sub(literal)
+        ));
+    }
+    if pending > 0 {
+        report.push(' ');
+        report.push_str(&tr!("v3-progress-tex-blocks", pending = pending));
+    }
+}
+
 fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<String> {
     use fuzukue_v3::ChatUpdate::*;
     Some(match update {
         Message { text } => text.clone(),
+        CardsConverting if current => tr!("v3-progress-cards-converting").into(),
+        CardsFailed if current => tr!("v3-progress-cards-failed").into(),
+        CardsReady {
+            cards,
+            printed,
+            formulas,
+            literal,
+            pending,
+        } => {
+            let mut report = tr!(
+                "v3-progress-cards-ready",
+                cards = *cards,
+                printed = *printed
+            );
+            add_formula_counts(&mut report, *formulas, *literal, *pending);
+            report
+        }
         TexRead => tr!("v3-progress-tex-read").into(),
         TexConverting if current => tr!("v3-progress-tex-converting").into(),
         TexReady {
@@ -347,18 +379,7 @@ fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<Strin
             reference_pages,
         } => {
             let mut report = tr!("v3-progress-tex-ready", files = *files);
-            if *formulas > 0 {
-                report.push(' ');
-                report.push_str(&tr!(
-                    "v3-progress-tex-formulas",
-                    formulas = *formulas,
-                    converted = formulas.saturating_sub(*literal)
-                ));
-            }
-            if *pending > 0 {
-                report.push(' ');
-                report.push_str(&tr!("v3-progress-tex-blocks", pending = *pending));
-            }
+            add_formula_counts(&mut report, *formulas, *literal, *pending);
             if let Some(note) = reference_text(reference, reference_pages.unwrap_or(0)) {
                 report.push(' ');
                 report.push_str(&note);
@@ -375,7 +396,9 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
     let status = match turn.phase {
         Phase::Planning if !turn.progress.is_empty() => match turn.progress.last() {
             Some(
-                fuzukue_v3::ChatUpdate::TexReady { .. } | fuzukue_v3::ChatUpdate::EditReady { .. },
+                fuzukue_v3::ChatUpdate::TexReady { .. }
+                | fuzukue_v3::ChatUpdate::CardsReady { .. }
+                | fuzukue_v3::ChatUpdate::EditReady { .. },
             ) => tr!("v3-preparing").into(),
             _ => tr!("v3-working").into(),
         },

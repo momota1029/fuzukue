@@ -2,11 +2,67 @@
 //! The server owns paths, metadata, revision checks and status transitions.
 use super::*;
 use fuzukue_v3::{
-    cards::{CardPage, CardQuery, CardRow},
+    cards::{CardManuscript, CardPage, CardQuery, CardRow},
     ProjectEdit,
 };
 
 mod panel;
+
+/// Lead with the printable excerpts. The complete, verified ranges and
+/// conversion diagnostics follow in the same read-only review.
+pub(super) fn reading_review(preview: &mut String, map: &Value) {
+    use std::fmt::Write;
+    let index = &map["project"]["card_manuscript"];
+    let Some(parts) = index["parts"].as_array() else {
+        return;
+    };
+    let base = map["project"]["entry"]
+        .as_str()
+        .and_then(|s| s.strip_suffix("structure.yaml"))
+        .unwrap_or("");
+    let _ = writeln!(preview, "\n{}", tr!("v3-card-order"));
+    for (i, p) in parts.iter().enumerate() {
+        let part = match p["part"].as_str() {
+            Some("Statement") => tr!("v3-card-statement"),
+            Some("Proof") => tr!("v3-card-proof"),
+            Some("author") => tr!("v3-card-author-proof"),
+            Some("abstract") => tr!("v3-card-abstract"),
+            _ => tr!("v3-card-explanation"),
+        };
+        let id = p["id"].as_str().unwrap_or("");
+        let path = p["path"].as_str().unwrap_or("");
+        let line = p["line"].as_u64().unwrap_or(0) as usize;
+        let line = tr!("v3-edit-line", line = line);
+        let _ = write!(preview, "{}.  {part}  {id}", i + 1);
+        if let Some(of) = p["proof_of"].as_str().filter(|s| *s != id) {
+            let _ = write!(preview, " → {of}");
+        }
+        let _ = writeln!(
+            preview,
+            "   {}   {line}",
+            path.strip_prefix(base).unwrap_or(path)
+        );
+        if let Some(first) = p["excerpt"].as_str() {
+            let _ = writeln!(preview, "    {first}");
+        }
+    }
+    for card in index["cards"].as_array().into_iter().flatten() {
+        let id = card["id"].as_str().unwrap_or("");
+        if card["printed"] == false {
+            let _ = writeln!(preview, "  · {id}  {}", tr!("v3-card-unprinted"));
+        }
+        for warning in card["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let _ = writeln!(preview, "  ! {id}   {warning}");
+        }
+    }
+    preview.push('\n');
+}
+
 struct Document {
     row: CardRow,
     revision: String,
@@ -28,6 +84,7 @@ pub(crate) struct WritingCards {
     filter: Entity<InputState>,
     decks: Vec<String>,
     index: Option<(String, Vec<CardRow>)>,
+    manuscript: Option<CardManuscript>,
     doc: Option<Document>,
     note: String,
     error: bool,
@@ -64,6 +121,7 @@ fn load(
         rows,
         next,
         total,
+        ..
     } = &mut page
     {
         ensure!(*total <= 4096, "{}", tr!("v3-card-invalid"));
@@ -73,6 +131,7 @@ fn load(
                 total: n,
                 rows: extra,
                 next: more,
+                ..
             } = get(CardQuery::Index {
                 deck: deck.clone(),
                 offset,
@@ -116,6 +175,7 @@ impl Desk {
             filter,
             decks: vec![],
             index: None,
+            manuscript: None,
             doc: None,
             note: String::new(),
             error: false,
@@ -210,10 +270,17 @@ impl Desk {
                     Ok(CardPage::Decks { decks }) => {
                         cards.decks = decks;
                         cards.index = None;
+                        cards.manuscript = None;
                         cards.doc = None;
                     }
-                    Ok(CardPage::Index { deck, rows, .. }) => {
+                    Ok(CardPage::Index {
+                        deck,
+                        rows,
+                        manuscript,
+                        ..
+                    }) => {
                         cards.index = Some((deck, rows));
+                        cards.manuscript = manuscript;
                         cards.doc = None;
                     }
                     Ok(CardPage::Document {

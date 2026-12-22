@@ -138,7 +138,7 @@ def invoke(argv, prompt):
             assert all(own[name] == value for name, value in access.items())
             assert access["requires_user_review"] and not access["can_save_directly"]
             proposals = {"project_edit", "project_yumark", "project_tex_draft",
-                         "project_tex_document", "project_open"}
+                         "project_tex_document", "project_card_document", "project_open"}
             assert set(access["proposal_tools"]) == tools & proposals
             worker = packet["stage"]["phase"] == "worker"
             assert access["role"] == ("worker" if worker else "coordinator")
@@ -146,6 +146,12 @@ def invoke(argv, prompt):
             assert bool(access["proposal_tools"]) == (not worker)
         message = packet["input"]["message"]
         assert not message.startswith(("/tex", "/card")), "Direct commands do not need a model"
+        if message == "Assemble a card manuscript":
+            (deck,) = call("project_cards")["decks"]
+            result = call("project_card_document", deck=deck)
+            assert result["pending_user_review"] and not result["applied"]
+            assert result["draft"]["cards"] == dict(total=3, printed=3, parts=4, warnings=0, dependency_warnings=0)
+            return {"reply": "原稿案を作成。", "tasks": []}
         if message == "Check a writing card":
             assert "project_cards" in tools
             deck = call("project_cards")["decks"][0]
@@ -166,6 +172,7 @@ def invoke(argv, prompt):
                 assert not access["proposal_tools"]
                 page = call("project_read", path="talk.tex")
                 call("project_tex_document", True, path="talk.tex", revision=page["revision"])
+                call("project_card_document", True, deck="")
                 return {"report": f"Read only for task {stage['index']}: talk.tex"}
             assert stage["phase"] == "synthesize"
             assert stage["reports"] == ["Read only for task 0: talk.tex", "Read only for task 1: talk.tex"]

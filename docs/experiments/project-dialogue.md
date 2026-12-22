@@ -132,7 +132,7 @@ WSL では app に展開後の `Fuzukue-v3` フォルダを指定する。
 2 回目からは上のように `--new` とコピー元を外す。編集するファイルは
 `cards-work/documents/カード/` 以下にある。元のフォルダは接続先に登録されない。
 この起動方法ではデモを使用し、外部モデルを呼び出さずに本文の編集と
-`/cards`・`/card` を利用できる。設定と対話履歴も作業先に残る。
+`/cards`・`/card`・`/cards-yu` を利用できる。設定と対話履歴も作業先に残る。
 
 #### コピーだけを作る
 
@@ -149,7 +149,7 @@ WSL では app に展開後の `Fuzukue-v3` フォルダを指定する。
 `harness.toml` または `structure.yaml` と `cards/` がそろった原稿を、指定先の直下、
 `harness/`、`*/harness/`、`writing/*/harness/` から探す。別の配置では原稿の
 `harness` 自体を指定する。コピーの対象は上記の Markdown と、存在する
-`harness.toml`、`structure.yaml`、`story.md`、`vocab.toml`、`style.toml`、`preamble.tex`。
+`harness.toml`、`structure.yaml`、`story.md`、`vocab.toml`、`style.toml`、`preamble.tex`、`macros.tex`。
 各ファイルを複製して両側を再読込し、構成と SHA-256 が一致したときだけ
 `.fuzukue-card-copy.json` を作成する。既存の出力先には上書きしない。
 途中で止まったコピーは使用せず、原因を直して新しい場所へ作り直す。
@@ -179,7 +179,7 @@ ID・種別・依存関係・Lean の宣言・出典・読順と説明の確認�
 
 #### 対話で変更案を作る
 
-専用の起動ファイルでは、下記の `/cards` と `/card` を使える。自然文で変更を依頼する場合は、
+専用の起動ファイルでは、下記の `/cards`、`/card`、`/cards-yu` を使える。自然文で変更を依頼する場合は、
 Codex に接続した通常の［対話］で作業コピーを選ぶ。
 ［対話で相談］はファイルの相対パスを入力欄に入れる。内容を追記し、送信する。
 Codex が `project_cards` と `project_read` で対象を確認し、`project_edit` で本文の変更を提案する。
@@ -197,6 +197,41 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 コマンド自体は外部モデルを呼び出さない。投稿文・変更案は対話に残る。
 ［変更案を見る］で差分を確認し、［変更を反映］で保存する。一致しない場合や
 二か所以上に現れる場合は前後の文を含める。確認前の保存や全件の一括承認は行わない。
+
+#### カードから執筆用の原稿を作る
+
+1. 作業コピーの［カード］から原稿を選ぶ。［原稿案を対話で作る］で入力欄に入る
+   `/cards-yu` の行を送信する。対話を開いたまま変換の進み具合、収録枚数、数式の件数を確認できる。
+   依存順や証明の指定に関する注意も読む。送信だけではファイルは作られない。
+2. ［変更案を見る］の［概要］で主張・証明・説明の順、カード ID、元のファイルと行番号を照合する。
+   ［変換前後］で個別の変換、［Yumark 原稿］で全文、［対応表］で元の範囲や入力の版を確認する。
+   長い表示はページを切り替えて読む。保存の対象は全ページ分の原稿である。
+3. ［保存して執筆で開く］を選ぶと、作業コピーの `structure.yaml` の隣に `structure.yu`、
+   `structure.yu.map.json`、`structure.yu.tex.snapshot` ができ、［執筆］で編集できる。
+   ［新規保存］は保存だけを行う。別のサーバーを経由する場合は保存先の端末で開く。
+   確認中に入力が変わった場合は、変更案を作り直す。
+4. 編集の続きは［カード］一覧の［structure.yu を開く］から開く。複数の版がある場合は最新の版名が表示される。
+   作業コピーから原稿を作り直すと、既存のファイルを残して `structure-2.yu` などの空いている名前を使う。
+   執筆画面での修正は、その版の `.yu` にだけ保存される。次の版にも反映したい修正はカードで行う。
+   対応表は生成時の記録であり、編集後の文字位置を追跡しない。
+
+一つの原稿だけなら `/cards-yu`、複数なら `/cards-yu lab :: writing/notes/harness` のように指定する。
+登録フォルダ直下に `structure.yaml` があればパスに `.` を使う。原稿案の作成には読順が必要である。
+`harness.toml` とカードだけの原稿でもカード自体は編集できる。
+
+`proof: later` と `proof_of`、著者による証明、付録、ラベル付きの別行数式を読順に組み立てる。
+参照された証明の段階番号は本文中の参照と合わせて表示する。数式内の括弧や添字は置換しない。
+`## Notes`、`## Shortcuts` や未使用のカードは本文に出さない。マクロと前文には
+同じ場所の `macros.tex`、`preamble.tex` だけを使う。外部の文献ファイルや図版は取り込まない。
+数学的な内容、証明の省略、警告のあった参照先は人が確認する。
+
+コマンドラインから新しいフォルダに書き出す場合は、対応する `FUZUKUE_YUMARK_CANVAS` と
+`YUMARK_FONTS` を設定し、次のように実行する。出力例は `main.yu`、`main.yu.map.json`、
+`source.tex.snapshot`、`main.pdf` である。このモードでは参照 PDF による補正は行わない。
+
+    cargo run --locked -p fuzukue-v3-chat --example tex_to_yumark -- \
+      "$HOME/cards-work/documents/カード/writing/notes/harness/structure.yaml" \
+      --root "$HOME/cards-work/documents/カード" --out "$HOME/cards-reading" --pdf
 
 ### フォルダ内の TeX をまとめて下書きにする
 
@@ -542,6 +577,7 @@ kyogo yumark-diff papers/example.tex intro-draft/main.yu intro-draft/main.yu.map
 | --- | --- |
 | `project_roots` | この依頼から参照できるワークスペース名。現在のサーバーなら `lab`、同時に起動した別のサーバーなら `WSL:lab` など |
 | `project_cards` | 執筆用カードの原稿一覧、読順、依存関係、検証状態と注意点。1 ページ 50 枚 |
+| `project_card_document` | `project_cards` で選んだ原稿の読順から、Yumark 原稿とカード対応表の新規保存を提案 |
 | `project_list` / `project_read` | 登録先の Markdown、TeX、Lean、Yumark とその対応表、BibTeX、所定の TOML とカード。例として `harness/cards/*.md` |
 | `reference_list` / `reference_read` | 選択したキーの配下。上記に加えて `ref.toml`、Markdown、テキスト、文字を抽出できる PDF |
 | `app_list` / `app_call` | 投稿元の端末が通知したタブと、各タブが明示登録した操作の提案 |
@@ -566,6 +602,12 @@ kyogo yumark-diff papers/example.tex intro-draft/main.yu intro-draft/main.yu.map
 
 作業の経過時間だけで対話は打ち切られない。実行中の入力欄の［中断］で担当を含めて停止できる。
 起動元のサーバー自体を終了すると作業も終了する。終了後の自動再開はない。
+
+カードの確認には `scripts/test-v3-cards.py` と、テスト用の作業コピーを作る次のシナリオを使う。
+`cards` はカード編集と対話からの修正、`cards-yu` は読順からの生成、差分の確認、執筆での編集と再読込を検査する。
+
+    V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards bash scripts/shot.sh --fuzukue-v3
+    V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards-yu bash scripts/shot.sh --fuzukue-v3
 
 TeX の一対の保存は対応版の `FUZUKUE_YUMARK_CANVAS` を設定し、`scripts/test-v3-project.py` と
 `V3_SHOT_PROJECT=1 V3_SHOT_TEX=1 bash scripts/shot.sh --fuzukue-v3` で確認する。

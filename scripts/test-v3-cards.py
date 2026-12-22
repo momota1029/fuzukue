@@ -186,6 +186,55 @@ def launcher_kit(kit, base, original):
     print("First launch, retrying an empty choice and reopening with no dialog passed")
 
 
+def packaged_edits(kit, base, original):
+    """Use the actual bundled tools, the private demo and the copy the shortcut created."""
+    from unittest.mock import patch
+
+    launch = runpy.run_path(str(kit / "open-v3-card-copy.py"))
+    client, data = launch["locations"](kit / "Fuzukue v3.app")
+    server = client.with_name("fuzukue-v3-server")
+    work = base / "test home/Fuzukue Cards"
+    docs = work / "documents"
+    folder = docs / "カード" / DECK
+    env = launch["environment"](client.parent, data, work)
+    args = dict(file=THREAD, project=launch["PROJECT"])
+    save = dict(file=THREAD, workspace=args["project"])
+    before = {p: p.read_bytes() for p in original.rglob("*") if p.is_file()}
+    target = folder / "structure.yu"
+    with patch.dict(os.environ, env, clear=True):
+        with (v3["server"](server, docs, work / "state") as address, v3["client"](address) as api):
+            launch["prepare"](address)
+
+            def propose(name, message):
+                api("ask", "accepted", id=name, message=message, **args)
+                turn = v3["until_complete"](api, name, THREAD)["chat"][-1]
+                assert turn["phase"] == "done", turn
+                return turn["suggestions"][0], [p["kind"] for p in turn["progress"]]
+
+            card, progress = propose("card", f"/card {DECK}/{LEMMA}\n各項\n=>\nすべての項")
+            assert progress == ["edit_ready"]
+            current = (folder / LEMMA).read_bytes()
+            assert "各項" in current.decode()
+            api("apply_project_edit", "saved", edit=card["edit"], **save)
+            assert next((folder / ".history").glob("*/" + LEMMA)).read_bytes() == current
+            draft, progress = propose("book", f"/cards-yu {DECK}")
+            assert progress == ["cards_converting", "cards_ready"] and not target.exists()
+            assert "すべての項" in draft["source"]
+            saved = api("save_migration", "saved", folder="", map=draft["map"], source=draft["source"], **save)
+            assert target.read_text() == draft["source"]
+            edit = dict(path=DECK + "/structure.yu", revision=saved["revision"],
+                        replacements=[dict(before="最初に", after="はじめに")])
+            api("apply_project_edit", "saved", edit=edit, **save)
+        with (v3["server"](server, docs, work / "state") as address, v3["client"](address) as api):
+            launch["prepare"](address)
+            assert target.read_text() == draft["source"].replace("最初に", "はじめに")
+            assert "最初に" in (folder / PROSE).read_text()
+            assert "すべての項" in (folder / LEMMA).read_text()
+            assert api("sync", "snapshot", file=THREAD)["chat"][-1]["suggestions"] == [draft]
+    assert all(p.read_bytes() == data for p, data in before.items())
+    print("Bundled demo tools: card edit, backup, manuscript proposal, reviewed save, edit and restart passed")
+
+
 def many_cards(server):
     """Multiple manuscripts can reuse IDs. Include CRLF, BOM, Lean and pagination."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -219,6 +268,7 @@ def many_cards(server):
         docs.mkdir()
         subprocess.run([server, "--copy-cards", original, root], check=True)
         args = dict(file=THREAD, project=PROJECT)
+        editions = {}
         with (v3["server"](server, docs, base / "state", desktop={}) as addr, v3["client"](addr) as api):
             api("bind_project", "thread", previous="", **args)
 
@@ -243,7 +293,27 @@ def many_cards(server):
                     edit = query("preview", path=p, revision=original_doc["revision"], body=updated)["edit"]
                     assert edit["card"]["status"] == "drafted"
                     api("apply_project_edit", "saved", file=THREAD, workspace=PROJECT, edit=edit)
+                request = f"series{count}"
+                api("ask", "accepted", id=request, message=f"/cards-yu {deck}", **args)
+                turn = v3["until_complete"](api, request, THREAD)["chat"][-1]
+                assert turn["phase"] == "done" and turn["progress"][-1] == dict(
+                    kind="cards_ready", cards=count, printed=count, formulas=0, literal=0, pending=0)
+                draft, = turn["suggestions"]
+                record = draft["map"]["project"]["card_manuscript"]
+                assert record["printed"] == count and len(record["parts"]) == 2 * count
+                assert {r["id"]: (r["status"], r["lean"]) for r in record["cards"]} == {
+                    f"step-{i}": ("drafted", [f"Section.step{i}"]) for i in range(count)}
+                assert draft["source"].count("By iteration.") == count
+                api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+                    source=draft["source"], map=draft["map"])
+                editions[deck] = draft["source"].encode()
         with (v3["server"](server, docs, base / "state", desktop={}) as addr, v3["client"](addr) as api):
+            for deck, encoded in editions.items():
+                path = f"{deck}/structure.yu"
+                assert query("index", deck=deck)["manuscript"] == dict(
+                    path=path, revision=hashlib.sha256(encoded).hexdigest())
+                assert (root / path).read_bytes() == encoded
+                assert not (original / path).exists()
             for p, text in full.items():
                 result = query("read", path=p.as_posix())
                 expected = text.replace("status: lean", "status: drafted").replace("induction", "iteration")
@@ -251,6 +321,156 @@ def many_cards(server):
                 assert (root / p).read_bytes() == expected.encode()
                 assert result["header"] + result["body"] == expected
         print(f"Round trip of {len(full)} synthetic cards across {len(counts)} independent manuscripts passed")
+
+
+def manuscript(server):
+    """Both the coordinator and the local command require a reviewed new edition."""
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        docs = base / "documents"
+        fake = project["fixture"](base, docs)
+        root = docs / "study"
+        folder = fixture(root)
+        (folder / "macros.tex").write_text("\\newcommand{\\cardA}{a_n}\n")
+        (folder / "preamble.tex").write_text("\\documentclass{jsarticle}\n")
+        (folder / PROSE).write_text((folder / PROSE).read_text() + "例は $\\cardA = 1/n$。\n")
+        before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        args = dict(file=THREAD, project=PROJECT)
+        save = dict(file=THREAD, workspace=PROJECT)
+        target = folder / "structure.yu"
+
+        with (v3["server"](server, docs, base / "state", desktop={}, codex=fake) as addr,
+              v3["client"](addr) as api):
+            api("bind_project", "thread", previous="", **args)
+
+            def ask(name, message):
+                api("ask", "accepted", id=name, message=message, **args)
+                turn = v3["until_complete"](api, name, THREAD)["chat"][-1]
+                assert turn["phase"] == "done", turn["phase"]
+                return turn
+
+            for i, cmd in enumerate(("/cards-yu ..", "/cards-yu ../wrong", "/cards-yu .\nignored")):
+                assert not ask(f"baddeck{i}", cmd).get("suggestions")
+            direct = ask("localcards", "/cards-yu")
+            assert direct["progress"] == [dict(kind="cards_converting"), dict(
+                kind="cards_ready", cards=3, printed=3, formulas=1, literal=0, pending=0)]
+            assert "新規保存" in direct["reply"]
+            via_tool = ask("toolcards", "Assemble a card manuscript")
+            (proposal,) = via_tool["suggestions"]
+            assert proposal == direct["suggestions"][0]
+            assert not target.exists()
+            assert proposal["kind"] == "migration" and proposal["folder"] == ""
+            draft, mapping = proposal["source"], proposal["map"]
+            assert mapping["draft"]["path"] == DECK + "/structure.yu"
+            assert draft.index("各項") < draft.index("最初に") < draft.index("仮定")
+            assert "境界の場合" not in draft and "境界の場合" not in str(mapping)
+            info = mapping["project"]
+            assert info["entry"] == DECK + "/structure.yaml"
+            assert len(info["inputs"]) == 7
+            record = info["card_manuscript"]
+            assert record["printed"] == 3 and record["edition"] == 1
+            assert record["cards"][0]["proof_position"] == 4
+            assert [s["id"] for s in record["parts"]] == ["step", "base", "example", "step"]
+            for s in record["parts"]:
+                original = before[root / s["path"]]
+                raw = original[s["start"]:s["end"]].decode()
+                assert raw.strip() and s["excerpt"] == " ".join(raw.split())
+                assert s["item_start"] < s["item_end"] and s["tex_start"] < s["tex_end"]
+                block = draft.encode()[s["yu_start"]:s["yu_end"]].decode()
+                assert raw.split("。")[0] in block
+                assert s["line"] == original[:s["start"]].count(b"\n") + 1
+
+            def latest():
+                page = api("project_cards", "cards", **args, query=dict(kind="index", deck=DECK))["page"]
+                return page.get("manuscript")
+
+            assert latest() is None
+            first = dict(save, source=draft, map=mapping, folder="")
+            for rel in ("structure.yaml", "harness.toml", "macros.tex", "preamble.tex", PROSE, LEMMA):
+                p = folder / rel
+                p.write_bytes(before[p] + b"\n")
+                api("save_migration", "error", **first)
+                p.write_bytes(before[p])
+                assert not target.exists()
+            for tamper in (dict(printed=2), dict(edition=3), dict(parts=[])):
+                changed = {**mapping, "project": {**info, "card_manuscript": {**record, **tamper}}}
+                api("save_migration", "error", **{**first, "map": changed})
+            api("save_migration", "error", **{**first, "source": draft + "extra"})
+            assert not list(folder.glob("structure*.yu*"))
+            saved = api("save_migration", "saved", **first)
+            api("save_migration", "error", **first)
+            assert target.read_text() == draft
+            assert json.loads((folder / "structure.yu.map.json").read_bytes()) == mapping
+            assert "境界の場合" not in (folder / "structure.yu.tex.snapshot").read_text()
+            edit = dict(path=mapping["draft"]["path"], revision=saved["revision"],
+                        replacements=[dict(before="最初に", after="はじめに")])
+            api("apply_project_edit", "saved", edit=edit, **save)
+            api("apply_project_edit", "error", edit=edit, **save)
+            assert target.read_text() == draft.replace("最初に", "はじめに")
+            assert latest() == dict(path=DECK + "/structure.yu",
+                                    revision=hashlib.sha256(target.read_bytes()).hexdigest())
+            assert all(p.read_bytes() == data for p, data in before.items())
+
+        with (v3["server"](server, docs, base / "state", desktop={}, codex=fake) as addr,
+              v3["client"](addr) as api):
+            assert api("sync", "snapshot", file=THREAD)["chat"][-1]["suggestions"] == [proposal]
+            fresh = ask("fresh", f"/cards-yu {PROJECT} :: {DECK}")["suggestions"][0]
+            assert fresh["map"]["draft"]["path"] == DECK + "/structure-2.yu"
+            assert fresh["map"]["project"]["card_manuscript"]["edition"] == 2
+            api("save_migration", "saved", source=fresh["source"], map=fresh["map"], folder="", **save)
+            assert (folder / "structure-2.yu").read_text() == draft
+            assert latest()["path"] == DECK + "/structure-2.yu"
+            orphan = folder / "structure-10.yu"
+            orphan.write_text("no matching map")
+            assert latest()["path"] == DECK + "/structure-2.yu"
+            orphan_map = folder / "structure-10.yu.map.json"
+            orphan_map.write_text(json.dumps(fresh["map"]))
+            assert latest() is None
+            orphan_map.unlink()
+            orphan.unlink()
+            assert target.read_text() == draft.replace("最初に", "はじめに")
+            extra = "writing/other/harness"
+            other = fixture(root, extra)
+            choices = ask("choose", "/cards-yu")
+            assert not choices.get("suggestions") and f"/cards-yu {PROJECT} :: {DECK}" in choices["reply"]
+
+            # The first part supplies a heading label. A later pageref to an
+            # unnumbered point shortens the normalized TeX before a theorem
+            # and an appendix tag. Both the kinds and all ranges must survive.
+            (other / "structure.yaml").write_text(
+                "sections:\n- title: 出発点\n  items: [example, base, {card: step, proof: appendix}]\n")
+            note = (other / PROSE).read_text().replace("最初に例を挙げる。", r"""\label{sec:first}
+最初に例を挙げる。stepの証明 (2) と \eqref{eq:sum} を見る。
+\[x+y=z \label{eq:sum}\]
+\[z=2\tag{P}\label{eq:orig}\]
+\phantomsection\label{app:point}次の式。
+## Notes
+隠す注記。""")
+            (other / PROSE).write_text(note)
+            (other / LEMMA).write_text(PAPER.replace("仮定から従う。", r"""(1) 仮定 \ref{sec:first} から従う。$f(1)$。
+(2) (1) と \pageref{app:point} ページより。
+\[x=1 \label{eq:app}\]"""))
+            (other / BASE).write_text((other / BASE).read_text().replace(
+                "上界を持つ列。", r"上界を持つ列。\pageref{app:point} と \eqref{eq:orig} と \eqref{eq:app}。"))
+            labelled = ask("labels", f"/cards-yu {PROJECT} :: {extra}")["suggestions"][0]
+            text = labelled["source"]
+            mapped = labelled["map"]
+            assert "隠す注記" not in text and "隠す注記" not in str(mapped)
+            parts = mapped["project"]["card_manuscript"]["parts"]
+            assert [s["part"] for s in parts] == ["body", "Statement", "Statement", "Proof"]
+            blocks = [text.encode()[s["yu_start"]:s["yu_end"]].decode() for s in parts]
+            assert all(a["yu_end"] <= b["yu_start"] for a, b in zip(parts, parts[1:]))
+            assert "の証明のStep 2" in blocks[0]
+            assert all(r'\tag("' + tag + '")' in blocks[0] for tag in ["1.1", "P"])
+            assert r'\tex_point_page("app:point")' in blocks[1] and "定義" in blocks[1]
+            assert r'\tex_statement("texsec-theorem","補題 ' in blocks[2]
+            assert r'\tag("A.1")' in blocks[3]
+            assert "Step 2." in blocks[3] and "Step 1 と" in blocks[3] and "$ f(1) $" in blocks[3]
+            api("save_migration", "saved", source=text, map=mapped, folder="", **save)
+            assert (other / "structure.yu").read_text() == text
+            assert (other / PROSE).read_text() == note
+            assert all(p.read_bytes() == data for p, data in before.items())
+            print("Card manuscript via MCP and chat, progress, stale inputs, save, edit, restart and new edition passed")
 
 
 def exercise(server):
@@ -368,9 +588,12 @@ if __name__ == "__main__":
             fixture(root, "writing/other/harness")
             (root / ".git").mkdir()
             if sys.argv[1] == "--kit":
-                launcher_kit(Path(sys.argv[2]).resolve(), base, root)
+                kit = Path(sys.argv[2]).resolve()
+                launcher_kit(kit, base, root)
+                packaged_edits(kit, base, root)
             else:
                 launcher(None, base, root, Path(sys.argv[2]))
     else:
+        manuscript(sys.argv[1])
         exercise(sys.argv[1])
         many_cards(sys.argv[1])

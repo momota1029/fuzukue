@@ -17,26 +17,54 @@ impl Math<'_> {
 }
 
 pub(super) fn prose(input: &str, emphasis: impl FnMut(&str)) -> String {
-    scan(input, emphasis, false, true, |_, _| {})
+    scan(input, emphasis, false, true, |_, _| {}, |_| {})
 }
 
 pub(crate) fn style_prose(input: &str, source: impl FnMut(Range<usize>, usize)) -> String {
-    scan(input, |_| {}, true, true, source)
+    scan(input, |_| {}, true, true, source, |_| {})
 }
 
 /// Keep prose characters at their original byte offsets. Math, comments and
 /// TeX syntax are replaced with spaces so exact matches can address the file.
 pub(crate) fn prose_mask(input: &str, tex_comments: bool) -> String {
-    let mut masked: Vec<_> = input.bytes().map(|byte| if matches!(byte, b'\n' | b'\r') { byte } else { b' ' }).collect();
-    scan(input, |_| {}, true, tex_comments, |output, start| {
-        let c = input[start..].chars().next().unwrap();
-        if output.len() == c.len_utf8() && !matches!(c, '\0' | '\\' | '$' | '{' | '}')
-            && !(tex_comments && c == '%') && !input[start..].starts_with("<!--")
-        {
-            let end = start + c.len_utf8();
-            masked[start..end].copy_from_slice(&input.as_bytes()[start..end]);
-        }
-    });
+    prose_and_displays(input, tex_comments, |_| {})
+}
+
+/// Also report the first label in each otherwise unnumbered \[...\] display.
+/// Reuse the prose scanner so commented examples and verbatim text stay inert.
+pub(crate) fn prose_and_displays(
+    input: &str,
+    tex_comments: bool,
+    display: impl FnMut(usize),
+) -> String {
+    let mut masked: Vec<_> = input
+        .bytes()
+        .map(|byte| {
+            if matches!(byte, b'\n' | b'\r') {
+                byte
+            } else {
+                b' '
+            }
+        })
+        .collect();
+    scan(
+        input,
+        |_| {},
+        true,
+        tex_comments,
+        |output, start| {
+            let c = input[start..].chars().next().unwrap();
+            if output.len() == c.len_utf8()
+                && !matches!(c, '\0' | '\\' | '$' | '{' | '}')
+                && !(tex_comments && c == '%')
+                && !input[start..].starts_with("<!--")
+            {
+                let end = start + c.len_utf8();
+                masked[start..end].copy_from_slice(&input.as_bytes()[start..end]);
+            }
+        },
+        display,
+    );
     String::from_utf8(masked).unwrap()
 }
 
@@ -46,11 +74,14 @@ fn scan(
     style: bool,
     tex_comments: bool,
     mut source: impl FnMut(Range<usize>, usize),
+    mut display: impl FnMut(usize),
 ) -> String {
     let mut output = String::with_capacity(input.len());
     let input_len = input.len();
     let mut previous = (0, 0);
     let mut math = None;
+    let mut label = None;
+    let mut tagged = false;
     loop {
         // Attribute any output from the previous step to the source it consumed.
         if previous.1 < output.len() {
@@ -112,7 +143,18 @@ fn scan(
                 input = rest;
                 if let Some(mode) = math {
                     match mode {
-                        Math::Command(end) if name == end => math = None,
+                        Math::Command("]") if name == "label" && label.is_none() => {
+                            if input.trim_start().starts_with('{') {
+                                label = Some(previous.0);
+                            }
+                        }
+                        Math::Command("]") if name == "tag" => tagged = true,
+                        Math::Command(end) if name == end => {
+                            if let Some(at) = label.take().filter(|_| !tagged) {
+                                display(at);
+                            }
+                            math = None;
+                        }
                         Math::Environment(env) if name == "end" => {
                             if let Some((group, rest)) = argument(input, b'{', b'}') {
                                 if group == env {
@@ -127,6 +169,8 @@ fn scan(
                 }
                 match name {
                     "(" | "[" => {
+                        label = None;
+                        tagged = false;
                         math = Some(Math::Command(if name == "(" { ")" } else { "]" }));
                         output.push('\0');
                     }

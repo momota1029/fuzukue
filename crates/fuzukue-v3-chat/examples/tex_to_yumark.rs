@@ -63,7 +63,10 @@ fn main() -> Result<()> {
         return fuzukue_v3_chat::serve_tex_pdf();
     }
     let mut args = std::env::args_os().skip(1);
-    let path = std::path::absolute(args.next().context("Expected an entry .tex path")?)?;
+    let path = std::path::absolute(
+        args.next()
+            .context("Expected an entry .tex or structure.yaml path")?,
+    )?;
     let private = tempfile::tempdir()?;
     let mut root = None;
     let mut output = None;
@@ -94,7 +97,7 @@ fn main() -> Result<()> {
                 args.next().context("Expected a reference PDF path")?,
             ));
         } else {
-            anyhow::bail!("usage: tex_to_yumark ENTRY.tex [--root PROJECT] [--out NEW_DIRECTORY [--pdf] [--images] [--allow-missing] [--reference ORIGINAL.pdf | --no-reference]]")
+            anyhow::bail!("usage: tex_to_yumark ENTRY.tex|structure.yaml [--root PROJECT] [--out NEW_DIRECTORY [--pdf] [--images] [--allow-missing] [--reference ORIGINAL.pdf | --no-reference]]")
         }
     }
     ensure!(
@@ -124,6 +127,14 @@ fn main() -> Result<()> {
         private: private.path().to_owned(),
         library: None,
     };
+    let cards = fuzukue_v3::leaf(entry) == "structure.yaml";
+    if cards {
+        ensure!(
+            !images && !allow_missing && reference.is_none(),
+            "カード原稿は --images / --allow-missing / --reference に未対応です"
+        );
+        auto = false;
+    }
     let day = reference
         .as_deref()
         .map(reference::day)

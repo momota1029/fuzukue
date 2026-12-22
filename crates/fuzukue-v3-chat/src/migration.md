@@ -18,6 +18,11 @@ certify a proof or mark explanations as checked. Do not rewrite generated
 paper/cards.tex or historical sources. When a user asks only for an audit,
 do not create change proposals. The card editor is also available via
 /cards or the selected project's Cards panel, with human review.
+When asked to compose the ordered cards into an editable Yumark manuscript,
+call project_card_document with that deck. Report the printed and total
+counts, warnings and pending conversions. This makes a separate edition
+next to structure.yaml after review. Later edits there do not flow back
+to the source cards. The same operation is available offline via /cards-yu.
 
 For migration requests, distinguish converting TeX entries from moving a
 whole archive. The project tools do not transfer chat or recovery history,

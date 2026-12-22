@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Book {
     pub tex: String,
+    cards: Option<Value>,
     pub bib: String,
     files: BTreeMap<String, String>,
     missing: Vec<String>,
@@ -142,6 +143,37 @@ fn unique_records(text: &str) -> (String, Vec<String>) {
 }
 
 impl Book {
+    pub fn cards(project: &Project, entry: &str, edition: u64) -> Result<Self> {
+        ensure!(
+            fuzukue_v3::leaf(entry) == "structure.yaml",
+            "カードの読順を選択してください"
+        );
+        project.resolve(entry)?;
+        let deck = entry.rsplit_once('/').map_or("", |p| p.0);
+        let (mut manuscript, files) = project.assemble_cards(deck)?;
+        manuscript.index["edition"] = json!(edition);
+        let mark = super::normalize::CARD_BOUNDARY;
+        ensure!(
+            !manuscript.tex.contains(mark),
+            "カード本文に予約済みの文字があります"
+        );
+        let mut tex =
+            String::with_capacity(manuscript.tex.len() + mark.len() * manuscript.boundaries.len());
+        let mut from = 0;
+        for pos in manuscript.boundaries {
+            tex.push_str(&manuscript.tex[from..pos]);
+            tex.push_str(mark);
+            from = pos;
+        }
+        tex.push_str(&manuscript.tex[from..]);
+        Ok(Self {
+            tex,
+            files,
+            cards: Some(manuscript.index),
+            ..Self::default()
+        })
+    }
+
     pub fn read(project: &Project, path: &str) -> Result<Self> {
         Self::read_with_options(project, path, false)
     }
@@ -184,7 +216,39 @@ impl Book {
             self.media.names.clone(),
             self.external.clone(),
             &self.missing_inputs,
+            self.cards.is_some(),
         )?;
+        if let Some(cards) = &self.cards {
+            let expected = cards["parts"]
+                .as_array()
+                .context("カードの区間がありません")?
+                .len()
+                * 2;
+            if doc
+                .card_offsets
+                .as_ref()
+                .is_none_or(|v| v.len() != expected)
+            {
+                doc.notes
+                    .insert("展開後にカードの区切りを確認できず、原稿内の位置情報を省略".into());
+                doc.card_offsets = None;
+            }
+            ensure!(
+                !doc.text.contains(super::normalize::CARD_BOUNDARY),
+                "カードの区切りが未変換です"
+            );
+            let total = cards["cards"].as_array().map_or(0, Vec::len);
+            let printed = cards["printed"].as_u64().unwrap_or(0);
+            doc.notes.insert(format!("読順に沿って {total} 枚中 {printed} 枚を本文に使用。カードと執筆用メモは元の Markdown に保持"));
+            for note in cards["notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                doc.notes.insert(note.to_owned());
+            }
+        }
         for key in &self.duplicate_keys {
             doc.notes.insert(format!(
                 "重複した文献キー {key} は先の定義を採用し、残りを移行先の文献ファイルのコメントに保存"
@@ -199,6 +263,9 @@ impl Book {
 
     pub fn manifest(&self, entry: &str) -> Value {
         let mut m = json!({"relocated":self.relocated,"entry":entry,"inputs":self.files,"bibliography":!self.bib.is_empty()});
+        if let Some(cards) = &self.cards {
+            m["card_manuscript"] = cards.clone();
+        }
         if !self.missing_inputs.is_empty() {
             m["missing_inputs"] = json!(self.missing_inputs);
         }

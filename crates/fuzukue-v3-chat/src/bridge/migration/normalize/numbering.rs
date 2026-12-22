@@ -45,6 +45,13 @@ pub(super) fn by_section(source: &str) -> bool {
 }
 
 impl Numbers {
+    pub(super) fn reindex(&mut self, position: impl Fn(usize) -> usize) {
+        self.tags = std::mem::take(&mut self.tags)
+            .into_iter()
+            .map(|(at, v)| (position(at), v))
+            .collect();
+    }
+
     pub(super) fn record(&mut self, at: usize, body: &str) {
         if !body.contains(r"\tag") {
             return;

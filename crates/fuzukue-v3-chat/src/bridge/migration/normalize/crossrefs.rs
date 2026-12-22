@@ -246,6 +246,7 @@ impl Document {
         }
         let mut out = String::new();
         let mut from = 0;
+        let mut cuts = Vec::new();
         for (pos, _) in self.text.match_indices('\u{e000}') {
             let Some((id, rest)) = self.text[pos + '\u{e000}'.len_utf8()..].split_once('\u{e001}')
             else {
@@ -262,11 +263,30 @@ impl Document {
             };
             if self.crossrefs.page_anchors.contains(key) {
                 *marker = format!(r#"\tex_point_page("{key}")"#);
-                out.push_str(&self.text[from..self.text.len() - rest.len()]);
+                let cut = self.text.len() - rest.len();
+                out.push_str(&self.text[from..cut]);
                 from = self.text.len() - after.len();
+                cuts.push((cut, from, out.len()));
             }
         }
         if from != 0 {
+            // The reader uses byte offsets into the normalized TeX. Removing
+            // a reference must also move every later statement, figure and
+            // equation tag, even in an ordinary (non-card) TeX document.
+            let revised = |at: usize| {
+                let i = cuts.partition_point(|&(start, _, _)| start < at);
+                if i == 0 {
+                    at
+                } else {
+                    let (_, end, dest) = cuts[i - 1];
+                    dest + at.saturating_sub(end)
+                }
+            };
+            for at in self.card_offsets.iter_mut().flatten() {
+                *at = revised(*at);
+            }
+            self.statements.reindex(revised);
+            self.numbering.reindex(revised);
             out.push_str(&self.text[from..]);
             self.text = out;
         }

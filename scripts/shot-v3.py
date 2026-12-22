@@ -67,8 +67,8 @@ def shot(name):
     sp.run(["import", "-window", "root", str(OUT / (name + ".png"))], check=True)
 
 
-def wait(fn, why):
-    until = time.monotonic() + 10
+def wait(fn, why, timeout=10):
+    until = time.monotonic() + timeout
     while not fn():
         assert client.poll() is None
         assert time.monotonic() < until, why
@@ -133,6 +133,80 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
+    if os.environ.get("V3_SHOT_TEX") == "cards-yu":
+        sample = runpy.run_path(str(ROOT / "scripts/test-v3-cards.py"))
+        folder = sample["fixture"](directory / "papers/study")
+        prose = folder / sample["PROSE"]
+        prose.write_text(prose.read_text() + "例として $a_n = 1/n$ とする。\n")
+        originals = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        click(733, 63)
+        time.sleep(.65)
+        shot("cards-list")
+        click(898, 115)
+        time.sleep(.55)
+        shot("cards-yu-command")
+        key("Control_L", "Return")
+
+        def latest():
+            turns = api("sync", "snapshot", file=":dialogue")["chat"]
+            return turns[-1] if turns else {}
+
+        wait(lambda: latest().get("suggestions"), "missing card manuscript proposal")
+        assert [p["kind"] for p in latest()["progress"]] == ["cards_converting", "cards_ready"]
+        assert latest()["progress"][-1]["formulas"] == 1
+        target = folder / "structure.yu"
+        time.sleep(.65)
+        shot("cards-yu-ready")
+        click(595, 284)
+
+        def selected(x_tab):
+            return sp.check_output([
+                "import", "-window", "root", "-crop", f"1x1+{x_tab}+141",
+                "-depth", "8", "rgb:-",
+            ]) == bytes([226, 241, 235])
+
+        for x_tab, section in [(254, "review"), (317, "blocks"), (402, "source"), (485, "map")]:
+            if section != "review":
+                click(x_tab, 153)
+            wait(lambda: selected(x_tab), f"review tab {section}", timeout=35)
+            shot("cards-yu-" + section)
+        assert not target.exists()
+        click(893, 116)
+        wait(target.is_file, "reviewed card manuscript was not saved")
+        assert (folder / "structure.yu.map.json").is_file()
+        draft = target.read_text()
+        assert draft.index("各項") < draft.index("最初に") < draft.index("仮定")
+        assert "境界の場合" not in draft
+        assert all(p.read_bytes() == data for p, data in originals.items())
+        time.sleep(3.5)
+        shot("cards-yu-saved")
+        click(403, 516)
+        paste("具体")
+        wait(lambda: "最初に具体例" in target.read_text(), "editing a saved card manuscript in Writing")
+        assert target.read_text() == draft.replace("最初に例", "最初に具体例")
+        assert all(p.read_bytes() == data for p, data in originals.items())
+        time.sleep(.8)
+        shot("cards-yu-edited")
+        key("Control_L", "z")
+        wait(lambda: target.read_text() == draft, "undo paper edit")
+        time.sleep(.8)
+        click(27, 842)
+        time.sleep(.9)
+        shot("cards-yu-return")
+        click(844, 63)
+        time.sleep(.9)
+        shot("cards-yu-versions")
+        click(902, 63)
+        time.sleep(2.6)
+        shot("cards-yu-reopened")
+        click(403, 516)
+        paste("具体")
+        wait(lambda: "最初に具体例" in target.read_text(), "reopen latest manuscript from Cards")
+        assert target.read_text() == draft.replace("最初に例", "最初に具体例")
+        assert not (folder / "structure-2.yu").exists()
+        assert all(p.read_bytes() == data for p, data in originals.items())
+        print("v3 UI: review, save, edit in Writing, undo, reopen from Cards and edit again")
+        return
     if os.environ.get("V3_SHOT_TEX") == "cards":
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-cards.py"))
         folder = sample["fixture"](directory / "papers/study")

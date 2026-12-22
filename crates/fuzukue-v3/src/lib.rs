@@ -258,6 +258,9 @@ pub enum WorkspaceOp {
     CheckEdit {
         edit: ProjectEdit,
     },
+    CardDocument {
+        deck: String,
+    },
     TexDocument {
         path: String,
         revision: String,
@@ -691,6 +694,15 @@ pub enum ChatUpdate {
         reference_pages: Option<u32>,
     },
     TexFailed,
+    CardsConverting,
+    CardsReady {
+        cards: u32,
+        printed: u32,
+        formulas: u32,
+        literal: u32,
+        pending: u32,
+    },
+    CardsFailed,
     EditReady {
         changes: u32,
     },

@@ -130,6 +130,10 @@ impl Project {
                     Ok(json!(lines))
                 }
             }
+            WorkspaceOp::CardDocument { deck } => {
+                let (folder, source, map) = self.card_document(deck)?;
+                Ok(json!({"folder":folder,"source":source,"map":map}))
+            }
             WorkspaceOp::TexDocument { path, revision } => {
                 let (folder, source, map) = self.document_draft(path)?;
                 ensure!(
@@ -346,6 +350,7 @@ impl Bridge {
         let mut tools = vec![];
         if propose && self.has_project() {
             tools.extend([
+                "project_card_document",
                 "project_tex_document",
                 "project_tex_draft",
                 "project_yumark",
@@ -413,6 +418,8 @@ impl Bridge {
             tool("project_tex_sections", "List TeX section titles and UTF-8 byte starts without executing TeX. Return the file revision for project_tex_draft.",
                 json!({"workspace":target, "path":{"type":"string"}}), required(vec!["path"]));
             if propose {
+                tool("project_card_document", "Propose a new, editable Yumark manuscript in structure.yaml reading order, preserving card IDs and proof locations in its source map. Pass the exact deck from project_cards (empty string for root). Excludes working notes and unplaced cards. Never edits cards or existing manuscripts. Report draft.cards counts. Requires human review.",
+                    json!({"workspace":target,"deck":{"type":"string"}}),required(vec!["deck"]));
                 tool("project_tex_document", "Convert a complete TeX or Beamer entry, including literal project inputs. Pass its project_read revision. Automatically checks a matching compiled PDF, including output/. Report the reference_pdf status. Propose a sibling .yu file with the same stem and a .yu.map.json alongside the TeX entry. No overwrites. No TeX execution.",
                     json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"}}),required(vec!["path","revision"]));
                 tool("project_edit", "Propose changes to one existing .yu, .tex, .md, .markdown, .bib, .bibtex or .lean file. Use project_read revision. Give unique non-overlapping exact excerpts and replacements against that revision, all changes in one call. Human review required.",
@@ -594,16 +601,20 @@ impl Bridge {
                     lines,
                 }
             }
-            Some("project_tex_document") => {
+            Some(tool @ ("project_tex_document" | "project_card_document")) => {
                 ensure!(queue.is_some(), "Only the coordinator can propose imports");
                 let project = project()?;
-                let mut draft = self.query(
-                    &project,
+                let operation = if tool == "project_card_document" {
+                    WorkspaceOp::CardDocument {
+                        deck: field("deck")?.into(),
+                    }
+                } else {
                     WorkspaceOp::TexDocument {
                         path: field("path")?.into(),
                         revision: field("revision")?.into(),
-                    },
-                )?;
+                    }
+                };
+                let mut draft = self.query(&project, operation)?;
                 Suggestion::Migration {
                     project,
                     folder: draft["folder"].as_str().context("Missing folder")?.into(),
@@ -680,6 +691,16 @@ impl Bridge {
                     json!({"status":r["status"],"pages":r["pages"]});
             }
             if let Some(info) = map.get("project") {
+                if let Some(index) = info.get("card_manuscript") {
+                    outcome["draft"]["cards"] = json!({
+                        "total": index["cards"].as_array().map_or(0, Vec::len),
+                        "printed": index["printed"],
+                        "parts": index["parts"].as_array().map_or(0, Vec::len),
+                        "warnings": index["notes"].as_array().map_or(0, Vec::len),
+                        "dependency_warnings": index["cards"].as_array().into_iter().flatten()
+                            .map(|c| c["warnings"].as_array().map_or(0, Vec::len)).sum::<usize>()
+                    });
+                }
                 outcome["draft"]["inputs"] = json!(info["inputs"].as_object().map(|o| o.len()));
                 outcome["draft"]["pending_blocks"] =
                     json!(info["pending"].as_array().map(|p| p.len()));

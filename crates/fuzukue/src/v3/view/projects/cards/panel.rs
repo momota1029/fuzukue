@@ -33,6 +33,37 @@ impl WritingCards {
         bar()
             .child(tr!("v3-writing-cards"))
             .child(div().flex_1().min_w_0().truncate().child(title))
+            .when(!busy && self.doc.is_none(), |d| {
+                let Some(manuscript) = self.manuscript.clone() else {
+                    return d;
+                };
+                let project = self.project.clone();
+                let name = fuzukue_v3::leaf(&manuscript.path).to_string();
+                d.child(btn(
+                    "cards-reopen",
+                    tr!("v3-card-reopen", name = name),
+                    false,
+                    cx,
+                    move |s, w, cx| {
+                        if s.busy()
+                            || s.card_dirty(cx)
+                            || w.has_marked_text(cx)
+                            || s.project() != project
+                        {
+                            return;
+                        }
+                        s.writing_cards = None;
+                        s.open_project_document(
+                            project.clone(),
+                            manuscript.path.clone(),
+                            manuscript.revision.clone(),
+                            "studio".into(),
+                            w,
+                            cx,
+                        );
+                    },
+                ))
+            })
             .when(!busy, |d| {
                 if self
                     .doc
@@ -79,7 +110,7 @@ impl WritingCards {
         let filter = self.filter.read(cx).value().trim().to_lowercase();
         let mut top = h_flex().gap_2().h(px(32.));
         let mut items = vec![];
-        if let Some((_, rows)) = &self.index {
+        if let Some((deck, rows)) = &self.index {
             if !busy && self.decks.len() > 1 {
                 top = top.child(btn(
                     "choose-deck",
@@ -107,6 +138,31 @@ impl WritingCards {
             top = top
                 .child(div().flex_1().min_w_0().child(Search::new(&self.filter)))
                 .child(label(tr!("v3-card-count", count = items.len())));
+            if !busy && !rows.is_empty() {
+                let path = if deck.is_empty() { "." } else { deck.as_str() };
+                let command = format!("/cards-yu {} :: {path}", self.project);
+                top = top.child(btn(
+                    "cards-manuscript",
+                    tr!("v3-card-manuscript"),
+                    false,
+                    cx,
+                    move |s, w, cx| {
+                        if w.has_marked_text(cx) || s.card_dirty(cx) || s.busy() {
+                            return;
+                        }
+                        if s.prompt.read(cx).text().len() != 0 {
+                            if let Some(cards) = &mut s.writing_cards {
+                                cards.error = true;
+                                cards.note = tr!("v3-card-prompt-in-use").into();
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        s.writing_cards = None;
+                        s.compose_request(&command, w, cx);
+                    },
+                ));
+            }
         } else {
             top = top.child(div().font_semibold().flex_1().child(tr!("v3-card-decks")));
             for path in &self.decks {

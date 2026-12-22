@@ -4,6 +4,7 @@ mod batch;
 mod cards;
 pub(crate) use cards::WritingCards;
 mod math;
+mod review;
 use anyhow::ensure;
 pub(crate) use batch::Migration;
 use fuzukue_v3::{Suggestion, TabTools};
@@ -11,6 +12,7 @@ use gpui_kit::{
     component::input::{Input as Search, InputEvent as SearchEvent, InputState},
     uniform_list,
 };
+use review::Review;
 
 pub(crate) struct Library {
     path: String,
@@ -175,7 +177,7 @@ fn expanded_preview(value: &str, map: &Value) -> String {
 
 // Keep the serialized record for inspection, but lead with the text a person
 // can actually compare, in section order and with the original identifiers.
-fn migration_review(source: &str, map: &Value) -> String {
+fn migration_review(source: &str, map: &Value, w: &mut Window, cx: &mut Cx) -> Review {
     use std::fmt::Write;
     let items = map["items"].as_array().map_or(&[][..], Vec::as_slice);
     let flagged = items
@@ -204,6 +206,15 @@ fn migration_review(source: &str, map: &Value) -> String {
             reference["path"].as_str().unwrap_or_default()
         );
     }
+    for note in map["project"]["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let _ = writeln!(preview, "  · {note}");
+    }
+    cards::reading_review(&mut preview, map);
     if let Some(files) = map["project"]["inputs"].as_object() {
         let snapshot = map["origin"]["path"].as_str().unwrap_or("");
         let mut sidecars = vec![snapshot.to_owned()];
@@ -221,14 +232,6 @@ fn migration_review(source: &str, map: &Value) -> String {
             files.keys().cloned().collect::<Vec<_>>().join("\n")
         );
     }
-    for note in map["project"]["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        let _ = writeln!(preview, "  · {note}");
-    }
     for (n, original) in map["project"]["pending"]
         .as_array()
         .into_iter()
@@ -243,6 +246,7 @@ fn migration_review(source: &str, map: &Value) -> String {
         );
     }
     math::append(&mut preview, source, map, items);
+    let overview = std::mem::take(&mut preview);
     for (index, item) in items.iter().enumerate() {
         let offset = |key: &str| item[key].as_u64().and_then(|n| usize::try_from(n).ok());
         let converted = offset("yu_start")
@@ -291,12 +295,19 @@ fn migration_review(source: &str, map: &Value) -> String {
             converted.unwrap_or("—").trim_end()
         );
     }
-    let _ = write!(
-        preview,
-        "\n\n{path}\n\n{source}\n\n{path}.map.json\n\n{}",
-        serde_json::to_string_pretty(map).expect("JSON value")
-    );
-    preview
+    Review::new(
+        w,
+        cx,
+        [
+            (tr!("v3-review-overview").into(), overview),
+            (tr!("v3-review-blocks").into(), preview),
+            (tr!("v3-review-manuscript").into(), source.to_owned()),
+            (
+                tr!("v3-review-map").into(),
+                serde_json::to_string_pretty(map).expect("JSON value"),
+            ),
+        ],
+    )
 }
 
 fn edit_review(workspace: &str, edit: &fuzukue_v3::ProjectEdit, lines: &[usize]) -> String {
@@ -343,7 +354,7 @@ fn edit_review(workspace: &str, edit: &fuzukue_v3::ProjectEdit, lines: &[usize])
 }
 pub(crate) struct TaskReview {
     title: String,
-    body: Input,
+    body: Review,
     request: Request,
     ticket: Option<String>,
 }
@@ -368,6 +379,18 @@ impl TaskReview {
                     .child(btn("cancel-task", tr!("v3-back"), false, cx, |s, _, _| {
                         s.task = None
                     }))
+                    .when(
+                        matches!(&self.request, Request::SaveMigration { key: None, .. }),
+                        |d| {
+                            d.child(btn(
+                                "save-and-write",
+                                tr!("v3-save-open-studio"),
+                                false,
+                                cx,
+                                |s, w, cx| s.commit_task(true, w, cx),
+                            ))
+                        },
+                    )
                     .child(btn(
                         "apply-task",
                         if self.ticket.is_some()
@@ -379,17 +402,10 @@ impl TaskReview {
                         },
                         true,
                         cx,
-                        |s, _, cx| s.commit_task(cx),
+                        |s, w, cx| s.commit_task(false, w, cx),
                     )),
             )
-            .child(
-                div().flex_1().min_h_0().child(
-                    Editor::new(&self.body)
-                        .w_full()
-                        .h(relative(1.))
-                        .readonly(true),
-                ),
-            )
+            .child(self.body.render(|s| Some(&mut s.task.as_mut()?.body), cx))
             .into_any_element()
     }
 }
@@ -717,51 +733,12 @@ impl Desk {
                 app,
                 title,
             } => {
-                let Some((server, root)) = self.project_target(&project, cx) else {
-                    self.status = tr!("v3-tab-expired").into();
-                    cx.notify();
-                    return;
-                };
-                if !self.apps.iter().any(|a| a.key == app && a.name == title)
-                    || !path.ends_with(".yu")
-                    || !path
-                        .split('/')
-                        .all(|n| !n.is_empty() && n != "." && n != ".." && !n.contains(['\\', ':']))
-                {
+                if !self.apps.iter().any(|a| a.key == app && a.name == title) {
                     self.status = tr!("v3-tab-expired").into();
                     cx.notify();
                     return;
                 }
-                let endpoint = self.servers.items[server].1.clone();
-                let thread = self.file.clone();
-                let document = format!("{root}/{path}");
-                let key = fuzukue_v3::document_key(&document).to_owned();
-                self.exporting = true;
-                cx.spawn_in(w, async move |desk, cx| {
-                    let check = smol::unblock(move || {
-                        endpoint
-                            .connection()
-                            .call(Request::CheckDestination { path: document })
-                    })
-                    .await;
-                    let _ = desk.update_in(cx, |s, w, cx| {
-                        s.exporting = false;
-                        let unchanged = matches!(
-                            check,
-                            Ok(Reply::Destination { current: Some(digest) }) if digest == revision
-                        );
-                        if s.file == thread
-                            && s.project_target(&project, cx) == Some((server, root))
-                            && unchanged
-                        {
-                            s.open_as(server, app, key, w, cx);
-                        } else {
-                            s.status = tr!("v3-tab-expired").into();
-                        }
-                        cx.notify()
-                    });
-                })
-                .detach()
+                self.open_project_document(project, path, revision, app, w, cx);
             }
             Suggestion::Edit {
                 project,
@@ -790,7 +767,7 @@ impl Desk {
                         self.servers.name(server),
                         edit.path
                     ),
-                    body: input(w, cx, &preview),
+                    body: Review::plain(w, cx, preview),
                     request: Request::ApplyProjectEdit {
                         file: self.file.clone(),
                         key,
@@ -822,14 +799,14 @@ impl Desk {
                     };
                     Some(key)
                 };
-                let preview = migration_review(&source, &map);
+                let preview = migration_review(&source, &map, w, cx);
                 self.task = Some(TaskReview {
                     title: format!(
                         "{}  /  {workspace}/{}",
                         self.servers.name(server),
                         map["draft"]["path"].as_str().unwrap_or("main.yu")
                     ),
-                    body: input(w, cx, &preview),
+                    body: preview,
                     request: Request::SaveMigration {
                         file: self.file.clone(),
                         key,
@@ -872,7 +849,7 @@ impl Desk {
                 };
                 self.task = Some(TaskReview {
                     title: format!("{}  /  {root}/{name}", self.servers.name(server)),
-                    body: input(w, cx, &source),
+                    body: Review::plain(w, cx, source),
                     request,
                     ticket: None,
                 });
@@ -899,7 +876,7 @@ impl Desk {
                                 s.status.clear();
                                 s.task = Some(TaskReview {
                                     title,
-                                    body: input(w, cx, &detail),
+                                    body: Review::plain(w, cx, detail),
                                     request,
                                     ticket: Some(token),
                                 })
@@ -913,7 +890,62 @@ impl Desk {
             }
         }
     }
-    fn commit_task(&mut self, cx: &mut Cx) {
+    fn open_project_document(
+        &mut self,
+        project: String,
+        path: String,
+        revision: String,
+        app: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some((server, root)) = self.project_target(&project, cx) else {
+            self.status = tr!("v3-tab-expired").into();
+            cx.notify();
+            return;
+        };
+        if !path.ends_with(".yu")
+            || !path
+                .split('/')
+                .all(|n| !n.is_empty() && n != "." && n != ".." && !n.contains(['\\', ':']))
+        {
+            self.status = tr!("v3-tab-expired").into();
+            cx.notify();
+            return;
+        }
+        let endpoint = self.servers.items[server].1.clone();
+        let thread = self.file.clone();
+        let document = format!("{root}/{path}");
+        let key = fuzukue_v3::document_key(&document).to_owned();
+        self.exporting = true;
+        cx.spawn_in(w, async move |desk, cx| {
+            let check = smol::unblock(move || {
+                endpoint
+                    .connection()
+                    .call(Request::CheckDestination { path: document })
+            })
+            .await;
+            let _ = desk.update_in(cx, |s, w, cx| {
+                s.exporting = false;
+                let unchanged = matches!(
+                    check,
+                    Ok(Reply::Destination { current: Some(digest) }) if digest == revision
+                );
+                if s.file == thread
+                    && s.project_target(&project, cx) == Some((server, root))
+                    && unchanged
+                {
+                    s.open_as(server, app, key, w, cx);
+                } else {
+                    s.status = tr!("v3-tab-expired").into();
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+
+    fn commit_task(&mut self, open: bool, w: &mut Window, cx: &mut Cx) {
         if self.busy() {
             return;
         }
@@ -946,13 +978,42 @@ impl Desk {
                 _ => self.config.endpoint.clone(),
             },
         };
+        let manuscript = match &task.request {
+            Request::SaveMigration {
+                key: None,
+                file,
+                workspace,
+                map,
+                ..
+            } if open => map["draft"]["path"]
+                .as_str()
+                .map(|p| (file.clone(), workspace.clone(), p.to_owned())),
+            _ => None,
+        };
         self.exporting = true;
-        cx.spawn(async move |desk, cx| {
+        cx.spawn_in(w, async move |desk, cx| {
             let result = smol::unblock(move || endpoint.connection().call(task.request)).await;
-            let _ = desk.update(cx, |s, cx| {
+            let _ = desk.update_in(cx, |s, w, cx| {
                 s.exporting = false;
                 s.status = match result {
-                    Ok(Reply::Saved { .. }) => tr!("v3-task-saved").into(),
+                    Ok(Reply::Saved { revision }) => {
+                        if let Some((thread, project, path)) = manuscript {
+                            if s.foreground && s.file == thread && s.project() == project {
+                                s.status = tr!("v3-task-saved").into();
+                                s.open_project_document(
+                                    project,
+                                    path,
+                                    revision,
+                                    "studio".into(),
+                                    w,
+                                    cx,
+                                );
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        tr!("v3-task-saved").into()
+                    }
                     Ok(Reply::Conflict) => tr!("v3-changed-since-review").into(),
                     Err(e) => e.to_string(),
                     _ => tr!("v3-action-failed").into(),

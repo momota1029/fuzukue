@@ -87,6 +87,7 @@ mkdir "$test_dir/$kit" "$test_dir/unpack"
 mkdir -p dist/cards
 mv "$test_dir/Fuzukue v3.app" "$test_dir/$kit/"
 cp scripts/open-v3-card-copy.py "$test_dir/$kit/"
+cp scripts/release/cards-ja.txt "$test_dir/$kit/使い方.txt"
 cp scripts/release/cards.command "$test_dir/$kit/カードを編集.command"
 chmod 755 "$test_dir/$kit/カードを編集.command"
 card_archive="dist/cards/fuzukue-cards-macos-$arch.tar.gz"

@@ -1,18 +1,21 @@
 use super::*;
 
 #[derive(Deserialize, Default)]
-struct Structure {
-    sections: Vec<Section>,
+pub(super) struct Structure {
+    pub title: Option<String>,
+    pub sections: Vec<Section>,
     #[serde(default, deserialize_with = "optional")]
-    appendix: Vec<serde_yaml::Value>,
+    pub appendix: Vec<serde_yaml::Value>,
     #[serde(default, deserialize_with = "optional")]
     external: Set<String>,
 }
 #[derive(Deserialize)]
-struct Section {
-    title: String,
+pub(super) struct Section {
+    pub title: String,
+    pub label: Option<String>,
+    pub numbered: Option<bool>,
     #[serde(default, deserialize_with = "optional")]
-    items: Vec<serde_yaml::Value>,
+    pub items: Vec<serde_yaml::Value>,
 }
 
 #[derive(Default, Debug)]

@@ -64,6 +64,7 @@ impl Project {
                 "vocab.toml",
                 "style.toml",
                 "preamble.tex",
+                "macros.tex",
             ] {
                 if self.marker(deck, name)? {
                     paths.push(under(deck, name));
