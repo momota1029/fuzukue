@@ -1,6 +1,7 @@
 """Writing harnesses in v3. All documents and projects are disposable."""
 import hashlib
 import json
+import os
 import subprocess
 import runpy
 import sys
@@ -116,6 +117,15 @@ def launcher(server, base, original, app=None):
         if ok:
             assert "カード 6 枚" in run.stdout.decode(), run
 
+    if server:
+        kit = base / "Fuzukue Card Editor"
+        kit.mkdir()
+        (kit / "Fuzukue v3.app").symlink_to(app, target_is_directory=True)
+        (kit / "open-v3-card-copy.py").symlink_to(script.resolve())
+        command = script.parent / "release/cards.command"
+        (kit / "カードを編集.command").write_bytes(command.read_bytes())
+        (kit / "カードを編集.command").chmod(0o755)
+        launcher_kit(kit, base, original)
     alias = base / "alias"
     alias.symlink_to(original, target_is_directory=True)
     invoke("--new", alias, original / "must-not-exist")
@@ -139,6 +149,41 @@ def launcher(server, base, original, app=None):
         hidden.rename(original)
     assert all(p.read_bytes() == data for p, data in paths.items())
     print("Private desktop copy, resume without the input and link guards passed")
+
+
+def launcher_kit(kit, base, original):
+    """Run the packaged Finder shortcut with a stand-in for the folder dialog."""
+    home = base / "test home"
+    home.mkdir()
+    work = home / "Fuzukue Cards"
+    picker = home / "osascript"
+    picker.write_text('#!/bin/sh\nprintf "%s/\\n" "$CHOICE"\n', encoding="utf-8")
+    picker.chmod(0o700)
+    before = {p: p.read_bytes() for p in original.rglob("*") if p.is_file()}
+
+    def invoke(choice, ok):
+        env = dict(os.environ, HOME=str(home), CHOICE=str(choice),
+                   PATH=str(home) + os.pathsep + os.environ["PATH"])
+        result = subprocess.run([kit / "カードを編集.command", "--check"], cwd=home, env=env,
+                                capture_output=True, timeout=60)
+        assert (result.returncode == 0) == ok, result
+        if ok:
+            assert "カード 6 枚" in result.stdout.decode(), result
+
+    empty = base / "原稿のない フォルダ"
+    empty.mkdir()
+    invoke(empty, False)
+    assert not work.exists()
+    invoke(original, True)
+    saved = work / "documents/カード" / DECK / LEMMA
+    assert saved.read_text() == PAPER
+    revised = PAPER.replace("境界", "端点")
+    saved.write_text(revised)
+    picker.write_text("#!/bin/sh\nexit 21\n", encoding="utf-8")
+    invoke(empty, True)
+    assert saved.read_text() == revised
+    assert all(p.read_bytes() == data for p, data in before.items())
+    print("First launch, retrying an empty choice and reopening with no dialog passed")
 
 
 def many_cards(server):
@@ -315,14 +360,17 @@ def exercise(server):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--app"]:
+    if sys.argv[1:2] in (["--app"], ["--kit"]):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             root = base / "original"
             fixture(root)
             fixture(root, "writing/other/harness")
             (root / ".git").mkdir()
-            launcher(None, base, root, Path(sys.argv[2]))
+            if sys.argv[1] == "--kit":
+                launcher_kit(Path(sys.argv[2]).resolve(), base, root)
+            else:
+                launcher(None, base, root, Path(sys.argv[2]))
     else:
         exercise(sys.argv[1])
         many_cards(sys.argv[1])

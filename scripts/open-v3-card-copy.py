@@ -5,7 +5,7 @@ The source is passed only to --copy-cards, never registered with the server.
 The desktop runs without Codex. Reopen using the working directory alone.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -134,8 +134,16 @@ def main():
     copy = docs / "カード"
     manifest = copy / ".fuzukue-card-copy.json"
     if source:
-        subprocess.run([server, "--copy-cards", source, copy], cwd=base, check=True,
-                       env={k: v for k, v in os.environ.items() if not k.startswith("FUZUKUE_")})
+        try:
+            subprocess.run([server, "--copy-cards", source, copy], cwd=base, check=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("FUZUKUE_")})
+        finally:
+            # A wrong choice (for instance, the card folder itself) is
+            # retryable. Remove only empty directories we just created.
+            if not os.path.lexists(copy):
+                with suppress(OSError):
+                    docs.rmdir()
+                    base.rmdir()
     require(not copy.is_symlink() and not manifest.is_symlink() and manifest.is_file()
             and not os.path.lexists(copy / ".git"), "検証済みのカードの作業コピーを指定してください。")
     record = json.loads(manifest.read_bytes())

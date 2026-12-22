@@ -88,7 +88,21 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 #### 専用の対話を開く（Mac・WSL）
 
-普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
+**Mac で原稿の場所を選んで始める。** カード編集用の開発ビルドでは、クライアントと
+サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
+アプリはアドホック署名で Apple の公証はない。
+
+1. [開発ビルド](https://github.com/momota1029/fuzukue/actions/workflows/v3-demo.yml) の
+   Artifacts から Apple Silicon は `cards-macos-26`、Intel は `cards-macos-26-intel` を取得する。
+   ZIP の中の `.tar.gz` も展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
+2. `カードを編集.command` を開く。初回は原稿を含むフォルダを選ぶ。
+   複数の原稿を扱う場合は `writing` の親フォルダを選ぶ。コピー元に書き込みは行わない。
+3. 原稿とカードの件数を確認して、［対話］の［カード］を開く。
+   編集先は `~/Fuzukue Cards/documents/カード/`。同じ起動ファイルを再度開くと
+   作業コピーで再開する。コピー元の更新は自動同期しない。
+   同梱のアプリとスクリプトは同じフォルダに置いたまま使う。
+
+**WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
 [カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/50923313604) は GitHub にログインし、
 Artifacts から Apple Silicon 用の `preview-macos-26`、Intel 用の `preview-macos-26-intel`、

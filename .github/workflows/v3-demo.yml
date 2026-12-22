@@ -169,6 +169,13 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
           compression-level: 0
+      - if: runner.os == 'macOS' && !inputs['release-tag']
+        uses: actions/upload-artifact@v7
+        with:
+          name: cards-${{ matrix.os }}
+          path: dist/cards/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
 
   windows-wsl:
     if: ${{ !cancelled() && !inputs['intel-only'] }}

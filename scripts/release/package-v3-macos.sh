@@ -79,3 +79,18 @@ codesign --verify --deep --strict "$test_dir/Fuzukue v3.app"
 "$test_dir/Fuzukue v3.app/Contents/MacOS/fuzukue" --help
 python3 -B scripts/test-v3-cards.py --app "$test_dir/Fuzukue v3.app"
 python3 -B scripts/test-v3-models.py "$test_dir/Fuzukue v3.app/Contents/MacOS/fuzukue-v3-server"
+
+# Keep the regular desktop archive and updater unchanged. The card launcher
+# lives outside the signed .app and is always paired with the same server.
+kit="Fuzukue Card Editor"
+mkdir "$test_dir/$kit" "$test_dir/unpack"
+mkdir -p dist/cards
+mv "$test_dir/Fuzukue v3.app" "$test_dir/$kit/"
+cp scripts/open-v3-card-copy.py "$test_dir/$kit/"
+cp scripts/release/cards.command "$test_dir/$kit/カードを編集.command"
+chmod 755 "$test_dir/$kit/カードを編集.command"
+card_archive="dist/cards/fuzukue-cards-macos-$arch.tar.gz"
+tar -czf "$card_archive" -C "$test_dir" "$kit"
+tar -xzf "$card_archive" -C "$test_dir/unpack"
+codesign --verify --deep --strict "$test_dir/unpack/$kit/Fuzukue v3.app"
+python3 -B scripts/test-v3-cards.py --kit "$test_dir/unpack/$kit"
