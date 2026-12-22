@@ -1517,14 +1517,18 @@ impl Document {
                         });
                     }
                 }
-                "boxed" | "mathinner" | "mathord" | "mathbin" | "mathrel" | "mathop"
-                | "mathopen" | "mathclose" | "mathpunct"
+                "boxed" if arg(t).is_some() => {
+                    let (v, after) = arg(t).unwrap();
+                    self.text.push_str(r"\boxed{");
+                    self.formula_body(v, depth + 1, true)?;
+                    self.text.push('}');
+                    s = after;
+                }
+                "mathinner" | "mathord" | "mathbin" | "mathrel" | "mathop" | "mathopen"
+                | "mathclose" | "mathpunct"
                     if arg(t).is_some() =>
                 {
                     let (v, after) = arg(t).unwrap();
-                    if cmd == "boxed" {
-                        self.notes.insert("囲み罫を省略".into());
-                    }
                     self.math_text(v, depth + 1)?;
                     s = after;
                 }
@@ -1533,6 +1537,19 @@ impl Document {
                 {
                     let (below, rest) = option(t).unwrap_or(("", t));
                     let (above, tail) = group(rest).context("Missing arrow label")?;
+                    if matches!(cmd, "xrightarrow" | "xleftarrow") && !above.trim().is_empty() {
+                        self.text.push_str(raw);
+                        if !below.trim().is_empty() {
+                            self.text.push('[');
+                            self.formula_body(below, depth + 1, true)?;
+                            self.text.push(']');
+                        }
+                        self.text.push('{');
+                        self.formula_body(above, depth + 1, true)?;
+                        self.text.push('}');
+                        s = tail;
+                        continue;
+                    }
                     let mut layers = 0;
                     for (label, start) in [(below, r"\underset{"), (above, r"\overset{")] {
                         if !label.trim().is_empty() {
@@ -1553,24 +1570,21 @@ impl Document {
                 }
                 "underbrace" | "overbrace" if group(t).is_some() => {
                     let (v, after) = group(t).unwrap();
-                    if let Some((label, tail)) = after
-                        .trim_start()
-                        .strip_prefix(if cmd == "underbrace" { '_' } else { '^' })
-                        .and_then(arg)
+                    let sign = if cmd == "underbrace" { '_' } else { '^' };
+                    self.text.push_str(raw);
+                    self.text.push('{');
+                    self.formula_body(v, depth + 1, true)?;
+                    self.text.push('}');
+                    s = after;
+                    if let Some((label, tail)) = after.trim_start().strip_prefix(sign).and_then(arg)
                     {
-                        self.text.push_str(if cmd == "underbrace" {
-                            r"\underset{"
-                        } else {
-                            r"\overset{"
-                        });
-                        self.math_text(&label.replace(',', r"\text{,}"), depth + 1)?;
-                        self.text.push_str("}{");
-                        self.math_text(&v.replace(',', r"\text{,}"), depth + 1)?;
-                        self.text.push('}');
-                        self.notes.insert("上下の波括弧を注記に変換".into());
+                        if !label.trim().is_empty() {
+                            self.text.push(sign);
+                            self.text.push('{');
+                            self.formula_body(label, depth + 1, true)?;
+                            self.text.push('}');
+                        }
                         s = tail;
-                    } else {
-                        self.text.push_str(raw);
                     }
                 }
                 "substack" if group(t).is_some() => {

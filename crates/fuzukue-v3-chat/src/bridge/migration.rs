@@ -1612,7 +1612,30 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
         let (_, rest) = doc.text.split_once(r"\begin{equation}").unwrap();
         let (eq, _) = rest.split_once(r"\end{equation}").unwrap();
         assert!(!eq.lines().skip(1).any(|s| s.trim().is_empty()));
-        verify_layout_fixture(input, &[r#"\tag("2.3")"#, "説明", "続き", "cal(X)"])
+        verify_layout_fixture(input, &[r#"\tag("2.3")"#, "説明", "続き", "boxed(cal(X)"])
+    }
+    #[test]
+    fn ams_braces_and_arrow_labels_remain_editable() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\[\underbrace{x+y}_{a}+\overbrace{p+q}^n+\underbrace{x,y}_{i,j}\]
+\[\boxed{X \xrightarrow[j]{n} Y \xleftarrow{f} Z}\]
+\[\underbrace{x}_{}+\overbrace{y}\]
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(!doc.text.contains(r"\underset"));
+        verify_layout_fixture(
+            input,
+            &[
+                "underbrace(x+y,text=a)",
+                "overbrace(p+q,text=n)",
+                "boxed(",
+                "xrightarrow(n,j)",
+                "xleftarrow(f)",
+                "underbrace(x)+overbrace(y)",
+            ],
+        )
     }
     #[test]
     fn tagged_display_and_forward_math_reference() -> Result<()> {
