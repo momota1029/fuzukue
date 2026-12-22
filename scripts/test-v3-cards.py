@@ -231,6 +231,7 @@ def packaged_edits(kit, base, original):
             assert "最初に" in (folder / PROSE).read_text()
             assert "すべての項" in (folder / LEMMA).read_text()
             assert api("sync", "snapshot", file=THREAD)["chat"][-1]["suggestions"] == [draft]
+            exported_card(api, args["project"], DECK, "はじめに", "すべての項")
     assert all(p.read_bytes() == data for p, data in before.items())
     print("Bundled demo tools: card edit, backup, manuscript proposal, reviewed save, edit and restart passed")
 
@@ -321,6 +322,21 @@ def many_cards(server):
                 assert (root / p).read_bytes() == expected.encode()
                 assert result["header"] + result["body"] == expected
         print(f"Round trip of {len(full)} synthetic cards across {len(counts)} independent manuscripts passed")
+
+
+def exported_card(api, project, deck, *expected):
+    """Exercise the actual Writing export requests on the saved file."""
+    if not os.environ.get("FUZUKUE_YUMARK_CANVAS") or not os.environ.get("YUMARK_FONTS"):
+        return
+    path = f"{project}/{deck}/structure.yu"
+    state = api("sync", "snapshot", file=path)
+    v3["export"](api, path, state["known"], "pdf")
+    tex = v3["export"](api, path, state["known"], "tex")
+    assert tex.endswith("\\end{document}\n")
+    assert "境界の場合" not in tex and "隠す注記" not in tex
+    for part in expected:
+        assert part in tex, part
+    print("Reopened and exported the saved manuscript to PDF and TeX")
 
 
 def manuscript(server):
@@ -414,6 +430,7 @@ def manuscript(server):
         with (v3["server"](server, docs, base / "state", desktop={}, codex=fake) as addr,
               v3["client"](addr) as api):
             assert api("sync", "snapshot", file=THREAD)["chat"][-1]["suggestions"] == [proposal]
+            exported_card(api, PROJECT, DECK, "はじめに", "列と極限", "仮定から")
             fresh = ask("fresh", f"/cards-yu {PROJECT} :: {DECK}")["suggestions"][0]
             assert fresh["map"]["draft"]["path"] == DECK + "/structure-2.yu"
             assert fresh["map"]["project"]["card_manuscript"]["edition"] == 2
@@ -444,6 +461,11 @@ def manuscript(server):
 \[x+y=z \label{eq:sum}\]
 \[z=2\tag{P}\label{eq:orig}\]
 \phantomsection\label{app:point}次の式。
+\begin{align}
+ f(x)&=\bigl[x\bigr]\label{eq:lin}\\
+ g(x)&=x^2\label{eq:sq}
+\end{align}
+\eqref{eq:lin} と \eqref{eq:sq} を比較する。
 ## Notes
 隠す注記。""")
             (other / PROSE).write_text(note)
@@ -469,6 +491,10 @@ def manuscript(server):
             assert "Step 1 と" in blocks[3] and "$ f(1) $" in blocks[3]
             api("save_migration", "saved", source=text, map=mapped, folder="", **save)
             assert (other / "structure.yu").read_text() == text
+            assert r"\tex_align" in text
+            exported_card(api, PROJECT, extra, r"\begin{align}", r"\bigl[", r"\bigr]",
+                          r"\appendix", r"\tag{A.1}", r"\eqref{", r"\textit{Step 2.}",
+                          r"\pageref{point-app:point}", r"\label{point-app:point}")
             assert (other / PROSE).read_text() == note
             assert all(p.read_bytes() == data for p, data in before.items())
             print("Card manuscript via MCP and chat, progress, stale inputs, save, edit, restart and new edition passed")
