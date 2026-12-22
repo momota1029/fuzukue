@@ -49,7 +49,7 @@ def measure(converter, output, path):
         m = json.loads((dest / "main.yu.map.json").read_bytes())
         formulas = m.get("math", {}).get("formulas", [])
         return [path.name, status, len(formulas), sum(bool(f.get("reason")) for f in formulas),
-                m["draft"]["source"].count("\\tex_literal("),
+                m["draft"]["source"].count("\\literal("),
                 len(m.get("project", {}).get("pending", [])), detail]
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return [path.name, "error", "", "", "", "", str(exc)[:250]]

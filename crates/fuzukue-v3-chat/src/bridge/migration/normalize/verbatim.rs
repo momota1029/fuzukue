@@ -20,7 +20,35 @@ pub(super) fn quoted(line: &str, visible: bool) -> String {
     text
 }
 
+pub(super) fn code(text: &str) -> Option<String> {
+    if text.contains(['\r', '\n', '{', '}', '$', '~', '%']) {
+        return None;
+    }
+    let value = text
+        .replace(r"\_", "_")
+        .replace(r"\#", "#")
+        .replace(r"\&", "&");
+    (!value.contains('\\')).then(|| format!(r#"\code("{}")"#, quoted(&value, false)))
+}
+
 impl Document {
+    pub(super) fn plain_or_literal(&mut self, text: &str) {
+        if !text.is_empty()
+            && text.len() <= 512
+            && !text.starts_with('/')
+            && !text.contains("//")
+            && !text.contains("/*")
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.' | ':'))
+            && !text.ends_with('.')
+            && !matches!(text, "-" | "---")
+        {
+            self.emit(text);
+        } else {
+            self.emit(format!(r#"\chars("{}")"#, quoted(text, false)));
+        }
+    }
     pub(super) fn verbatim(&mut self, region: &str) -> Option<()> {
         let (cmd, t) = command(region)?;
         if cmd == "verb" {
@@ -30,29 +58,38 @@ impl Document {
             if c.is_whitespace() || text.contains(['\r', '\n']) {
                 return None;
             }
-            self.emit(format!("\\tex_char(\"{}\")", quoted(text, raw != t)));
+            self.emit(format!("\\chars(\"{}\")", quoted(text, raw != t)));
             return Some(());
         }
         if cmd != "begin" {
             return None;
         }
         let (name, t) = group(t)?;
-        if !matches!(name, "verbatim" | "verbatim*" | "comment") {
+        if !matches!(name, "verbatim" | "verbatim*" | "comment" | "lstlisting") {
             return None;
         }
         let text = t.strip_suffix(&format!("\\end{{{name}}}"))?;
         if name == "comment" {
             return Some(());
         }
+        let (options, text) = if name == "lstlisting" {
+            super::option(text).unwrap_or(("", text))
+        } else {
+            ("", text)
+        };
         let text = text
             .strip_prefix("\r\n")
             .or_else(|| text.strip_prefix('\n'))
             .unwrap_or(text);
+        if name != "verbatim*" && !self.slides && self.listing(text, options, None) {
+            return Some(());
+        }
         self.paragraph();
         for line in text.lines() {
             let line = quoted(line, name == "verbatim*");
             self.emit(format!(
-                "\\tex_code(\"{}\")",
+                "\\code({}\"{}\")",
+                if self.slides { "size=7," } else { "" },
                 if line.is_empty() { " " } else { &line }
             ));
             self.paragraph();
@@ -61,13 +98,132 @@ impl Document {
     }
 }
 
+/// Listing options may contain a caption with commas. Only decimal line
+/// numbers may become fence attributes. File names and captions never do.
+fn listing_options(mut options: &str) -> std::collections::BTreeMap<&str, &str> {
+    let mut out = std::collections::BTreeMap::new();
+    while !options.is_empty() {
+        let Some((name, rest)) = options.split_once('=') else {
+            break;
+        };
+        let (value, tail) =
+            group(rest).unwrap_or_else(|| rest.split_once(',').unwrap_or((rest, "")));
+        out.insert(name.trim(), value.trim());
+        options = tail.trim_start().trim_start_matches(',').trim_start();
+    }
+    out
+}
+impl Document {
+    fn listing(&mut self, source: &str, options: &str, path: Option<&str>) -> bool {
+        let opts = listing_options(options);
+        let integer = |key: &str| {
+            opts.get(key)?
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0 && *n <= 10_000_000)
+        };
+        let first = integer("firstline").unwrap_or(1);
+        let last = integer("lastline").unwrap_or(usize::MAX);
+        if last < first
+            || opts.contains_key("firstline") && integer("firstline").is_none()
+            || opts.contains_key("lastline") && integer("lastline").is_none()
+            || opts.contains_key("linerange")
+        {
+            return false;
+        }
+        let mut selected = source
+            .lines()
+            .skip(first - 1)
+            .take(last - first + 1)
+            .peekable();
+        if selected.peek().is_none() {
+            return false;
+        }
+        let language = opts
+            .get("language")
+            .copied()
+            .or_else(|| path?.rsplit_once('.').map(|p| p.1))
+            .filter(|s| {
+                s.len() <= 32
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b))
+            })
+            .unwrap_or("text");
+        let num = if opts.get("numbers") == Some(&"none") {
+            None
+        } else {
+            integer("firstnumber").or_else(|| opts.get("numbers").is_some().then_some(first))
+        };
+        let mut block = format!("```listing {language}");
+        if let Some(n) = num {
+            block.push_str(&format!(" first={n}"));
+        }
+        block.push('\n');
+        for (n, line) in selected.enumerate() {
+            // Respect quoted-block and manuscript boundaries even if the
+            // input code itself includes a Markdown example or a control.
+            if n >= 4096
+                || line.contains(['\r', '\0', '\u{e000}', '\u{e001}'])
+                || line.trim_start().starts_with("```")
+                || line.len() > 16 * 1024
+            {
+                return false;
+            }
+            block.push_str(line);
+            block.push('\n');
+            if self.listing_bytes + block.len() > 2 * 1024 * 1024 {
+                return false;
+            }
+        }
+        block.push_str("```");
+        self.listing_bytes += block.len();
+        self.paragraph();
+        self.emit(block);
+        self.paragraph();
+        true
+    }
+
+    pub(super) fn input_listing(
+        &mut self,
+        path: &str,
+        options: &str,
+        depth: usize,
+    ) -> super::Result<()> {
+        let attrs = listing_options(options);
+        if let Some(caption) = attrs.get("caption") {
+            self.paragraph();
+            self.render(caption, depth + 1)?;
+            self.paragraph();
+        }
+        let first = attrs.get("firstline").copied().unwrap_or("1");
+        let last = attrs.get("lastline").copied().unwrap_or("end");
+        let label = format!("{path} ({first}–{last})");
+        if let Some(data) = self.listings.remove(path) {
+            let copied = self.listing(&data, options, Some(path));
+            self.listings.insert(path.to_owned(), data);
+            if copied {
+                self.notes.insert(format!("コードの引用元: {label}"));
+                return Ok(());
+            }
+        }
+        self.paragraph();
+        self.pending
+            .push(format!("\\lstinputlisting[{options}]{{{path}}}"));
+        self.emit(format!("\\code(\"{}\")", quoted(&label, false)));
+        self.notes
+            .insert(format!("コードの参照先・引用範囲を確認: {label}"));
+        self.paragraph();
+        Ok(())
+    }
+}
+
 #[test]
 fn preserve_code_as_data() {
     let mut d = Document::default();
     d.verbatim(r#"\verb|"\evil;$%|"#).unwrap();
-    assert_eq!(d.markers[0], r#"\tex_char("\u{22}\\evil;\u{24}\u{25}")"#);
+    assert_eq!(d.markers[0], r#"\chars("\u{22}\\evil;\u{24}\u{25}")"#);
     d.verbatim("\\begin{verbatim}\n\\a\n  \\b\n\\end{verbatim}")
         .unwrap();
-    assert_eq!(d.markers[2], r#"\tex_code("  \\b")"#);
+    assert_eq!(d.markers[1], "```listing text\n\\a\n  \\b\n```");
     assert!(d.verbatim(r"\verb!broken").is_none());
 }

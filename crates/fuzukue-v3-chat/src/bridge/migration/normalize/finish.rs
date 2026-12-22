@@ -33,15 +33,15 @@ impl Document {
             .and_then(|(_, t)| t.split_once('}'))
             .map(|(s, _)| s);
         let extra = [
-            "overset", "underset", "dfrac", "tfrac", "binom", "dbinom", "tbinom",
+            "align", "overset", "underset", "dfrac", "tfrac", "binom", "dbinom", "tbinom",
         ]
         .into_iter()
         .filter(|name| {
             !used.is_some_and(|s| s.split(',').any(|v| v.trim() == *name))
-                && self
-                    .markers
-                    .iter()
-                    .any(|s| s.trim_start().starts_with(&format!("{name}(")))
+                && self.markers.iter().any(|s| {
+                    s.trim_start().starts_with(&format!("{name}("))
+                        || *name == "align" && s.starts_with(r"\align{")
+                })
         })
         .collect::<Vec<_>>();
         if !extra.is_empty() {
@@ -62,26 +62,7 @@ impl Document {
             }
         }
         let mut helper = self.qr.helpers.clone();
-        if self
-            .markers
-            .iter()
-            .any(|m| m.starts_with(r"\tex_appendix("))
-        {
-            helper.push_str(r#"my tex_appendix(level: str) = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "tex-appendix" level}],}
-"#);
-        }
-        if self.markers.iter().any(|m| m.starts_with(r"\tex_point(")) {
-            helper.push_str(r#"my tex_point(key: str) = phrase {items:[span {font:standard,kind:"caption",content:"",target:cite "texpoint" ("point-" + key)}],}
-my tex_point_page(key: str) = page_slot "8" ("point-" + key)
-"#);
-        }
-        let nocite = self.markers.iter().any(|m| m.starts_with(r"\tex_nocite("));
-        if nocite {
-            // A non-printing citation still affects first-mention order.
-            // Keep the requested keys in the editable document.
-            helper.push_str(r#"my tex_nocite(names: str) = phrase {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("nocite " + names)}],}
-"#);
-        }
+        let nocite = self.markers.iter().any(|m| m.starts_with(r"\nocite("));
         if self.markers.iter().any(|s| s.starts_with(r"\tex_line(")) {
             helper.push_str(r#"my tex_line(t: str, d: _ -> [typography] phrase) =
     my body = d(paper {site:"",})
@@ -93,7 +74,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             helper.push_str(&format!(r#"my {name}(a: math,b: math) = math {{mathml:"<mover data-yu='{spec}'><mrow>" + a.mathml + "</mrow><mrow>" + b.mathml + "</mrow></mover>",}}
 "#));
         }
-        if self.markers.iter().any(|s| s == r"\tex_today()") {
+        let automatic_date = if self.markers.iter().any(|s| s == r"\today()") {
             let day = self
                 .day
                 .or_else(|| {
@@ -101,20 +82,16 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                     chrono::DateTime::from_timestamp(t, 0).map(|d| d.date_naive())
                 })
                 .unwrap_or_else(|| chrono::Local::now().date_naive());
-            let japanese = self
-                .layout
-                .js
-                .as_ref()
-                .is_some_and(|j| !j.xe && !j.settings.contains(" english=true"));
+            let japanese = self.layout.js.as_ref().is_some_and(|j| !j.xe && !j.english);
             let date = day.format(if japanese {
                 "%Y年%-m月%-d日"
             } else {
                 "%B %-d, %Y"
             });
-            helper.push_str(&format!(
-                "my tex_today() = (paper {{site:\"\",}}).render_inline \"{date}\"\n"
-            ));
-        }
+            Some(date.to_string())
+        } else {
+            None
+        };
         for (name, display, level) in [
             ("display", true, 0),
             ("inline", false, 0),
@@ -133,30 +110,23 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
         {
             helper.push_str("my tex_external(key: str, value: str) = (paper {site:\"\",}).render_inline value\n");
         }
-        if self.manual.active() {
-            helper.push_str(manual::HELPERS);
-        }
         self.statements
             .apply(old, &reply["map"], &mut changes, &mut helper);
-        let mut scaled = self.markers.iter().any(|m| m.starts_with(r"\place("));
-        let aligned = self.markers.iter().any(|m| m.starts_with(r"\tex_align{"));
+        let aligned = self.markers.iter().any(|m| m.starts_with(r"\align{"));
         let mut inline_spaces = BTreeSet::new();
         // The standard two-digit placeholder can be narrower than the
         // actual digits (e.g. 29). Keep room for page numbers after edits.
-        if self.markers.iter().any(|m| m == r"\pageref") {
+        let page_command = if self.layout.custom_head {
+            r"\linked_page"
+        } else {
+            r"\page_ref"
+        };
+        if self.layout.custom_head && self.markers.iter().any(|m| m == r"\pageref") {
             if let Some(doc) = &self.layout.js {
-                let [r, g, b] = if self.layout.custom_head {
-                    doc.link
-                } else {
-                    [0; 3]
-                };
-                helper.push_str(&format!("my tex_page name = color(page_slot \"888\" name,rgb {{red:{r},green:{g},blue:{b}}})\n"));
+                let [r, g, b] = doc.link;
+                helper.push_str(&format!("my linked_page name = color(page_slot \"888\" name,rgb {{red:{r},green:{g},blue:{b}}})\n"));
             } else {
-                helper.push_str(if self.layout.custom_head {
-                "my tex_page name = color(with_size(page_slot \"888\" name, 8), rgb {red:34,green:92,blue:143})\n"
-            } else {
-                "my tex_page name = page_slot \"8888\" name\n"
-            });
+                helper.push_str("my linked_page name = color(with_size(page_slot \"888\" name, 8), rgb {red:34,green:92,blue:143})\n");
             }
         }
         let pictures = self.markers.iter().any(|s| s.starts_with(r"\tex_pic{"));
@@ -169,41 +139,16 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             || self
                 .markers
                 .iter()
-                .any(|s| s.starts_with(r"\drawing(") || s.starts_with(r"\tex_hrule("))
+                .any(|s| s.starts_with(r"\drawing(") || s.starts_with(r"\horizontal_rule("))
         {
             changes.push(Change{start:0,end:0,insert:"use std::mark::drawing::*\nuse std::mark::diagram::{*, box_node, connect, vector}\n".into()});
         }
         self.layout
             .style(old, &reply["map"], &self.markers, &mut changes, &mut helper);
-        if self.markers.iter().any(|m| m.starts_with(r"\tex_size")) {
-            helper.push_str("my tex_size(n: int, d: _ -> [typography] phrase) = with_size(d(paper {site:\"\",}), n)\n");
-        }
-        if self.markers.iter().any(|m| m.starts_with(r"\tex_strong")) {
-            helper.push_str("my tex_strong(d: _ -> [typography] phrase) = with_family(d(paper {site:\"\",}), faces(heavy=1,1))\n");
-        }
-        if self.markers.iter().any(|m| m == r"\tex_italic[") {
-            helper.push_str(
-                "my tex_italic(d: _ -> [typography] phrase) = with_body(d(paper {site:\"\",}), 2)\n",
-            );
-        }
-        if self.markers.iter().any(|m| m == r"\tex_sans[") {
-            helper.push_str(
-                "my tex_sans(d: _ -> [typography] phrase) = with_body(d(paper {site:\"\",}), 10)\n",
-            );
-        }
-        if self.markers.iter().any(|m| m.starts_with(r"\tex_char")) {
-            helper.push_str("my tex_char(s: str) = (paper {site:\"\",}).render_inline s\n");
-        }
-        if self.markers.iter().any(|m| m.starts_with(r"\tex_code")) {
-            helper.push_str(if self.slides {
-                "my tex_code(s: str) = with_size((paper {site:\"\",}).render_inline s,7)\n"
-            } else {
-                "my tex_code(s: str) = with_size((paper {site:\"\",}).render_inline s,9)\n"
-            });
-        }
         if !helper.is_empty() {
             let at = old
-                .find("my tex_literal")
+                .find("use std::mark::print::*\n\n")
+                .map(|at| at + "use std::mark::print::*\n\n".len())
                 .context("Missing Yumark declarations")?;
             changes.push(Change {
                 start: at,
@@ -212,12 +157,12 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             });
         }
         if let Some(name) = bib {
-            if let Some(at) = old.find("my tex_books = [\n") {
+            if let Some(at) = old.find("my references = [\n") {
                 let end = at + old[at..].find("\n]\n").context("Invalid bibliography")? + 3;
                 changes.push(Change {
                     start: at,
                     end,
-                    insert: format!("my tex_books = {}\n", serde_json::to_string(name)?),
+                    insert: format!("my references = {}\n", serde_json::to_string(name)?),
                 });
             }
         }
@@ -251,7 +196,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                         start,
                         end: start,
                         insert: format!(
-                            "\\tex_fit({}){{\n\n",
+                            "\\fit({}){{\n\n",
                             if self.layout.custom_head { 9 } else { 8 }
                         ),
                     });
@@ -260,7 +205,6 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                         end: end + 1,
                         insert: "\n}\n".into(),
                     });
-                    scaled = true;
                 }
                 let mut quoted = false;
                 for (pos, c) in old
@@ -284,13 +228,16 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                             || ch == '∗'
                             || !ch.is_ascii() && fuzukue_v3::math::spelling(ch).is_some()
                     };
-                    if old[..at].ends_with(|c: char| c.is_ascii_alphabetic())
-                        || old[..at].ends_with('/') && c == '∗'
+                    if old[..at].ends_with(|c: char| {
+                        c.is_ascii_alphanumeric() || matches!(c, ')' | ']' | '"' | '\'')
+                    }) || old[..at].ends_with('/') && c == '∗'
+                        || old[..at].ends_with(['<', '>', '!', '=', ':', '-'])
+                            && insert.starts_with(['<', '>', '!', '=', '-'])
                     {
                         insert.insert(0, ' ');
                     }
                     if old[end..].starts_with(adjacent)
-                        || old[end..].starts_with('(') && !insert.ends_with(')')
+                        || old[end..].starts_with(['(', '"']) && !insert.ends_with(')')
                     {
                         insert.push(' ');
                     }
@@ -301,18 +248,6 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                     });
                 }
             }
-        }
-        if scaled && !old.contains("my tex_fit(") {
-            let at = old
-                .find("my tex_literal")
-                .context("Missing article helpers")?;
-            changes.push(Change {
-                start: at,
-                end: at,
-                insert:
-                    "my tex_fit(n: int, d: _ -> [typography] rows) = with_size(fragment d, n)\n"
-                        .into(),
-            });
         }
         if self.claims > 0 {
             // In a fragment a colon label on a theorem is parsed as
@@ -327,7 +262,9 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                 if let Some((label, body)) = old[start..]
                     .strip_prefix(r"\lemma:")
                     .and_then(|s| s.split_once('{'))
-                    .filter(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+                    .filter(|(s, _)| {
+                        !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    })
                 {
                     changes.push(Change {
                         start: start + r"\lemma".len(),
@@ -339,7 +276,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
         }
         let mut seen = vec![false; self.markers.len()];
         let mut literals = old
-            .match_indices("\\tex_literal(\"")
+            .match_indices("\\literal(\"")
             .map(|(at, prefix)| {
                 let start = at + prefix.len();
                 start..start + old[start..].find("\")").unwrap_or(old.len() - start)
@@ -356,6 +293,11 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                 .get(id)
                 .context("Unexpected generated token")?
                 .clone();
+            let insert = if insert == r"\today()" {
+                automatic_date.clone().context("Missing date")?
+            } else {
+                insert
+            };
             ensure!(
                 !std::mem::replace(&mut seen[id], true),
                 "Repeated generated token"
@@ -377,14 +319,14 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             }
             if matches!(
                 insert.as_str(),
-                r"\pageref" | r"\tex_number" | r"\tex_paren"
+                r"\pageref" | r"\number_ref" | r"\paren_ref"
             ) {
                 // The normalized link is a plain \ref while its original
                 // display convention travels in the preceding marker. Keep
                 // the convention even if no live destination was found.
-                const MISSING: &str = r#"\tex_unresolved("ref","#;
-                if !in_literal && rest.starts_with(MISSING) && insert != r"\tex_number" {
-                    let kind = if insert == r"\tex_paren" {
+                const MISSING: &str = r#"\missing("ref","#;
+                if !in_literal && rest.starts_with(MISSING) && insert != r"\number_ref" {
+                    let kind = if insert == r"\paren_ref" {
                         "eqref"
                     } else {
                         "pageref"
@@ -392,7 +334,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                     changes.push(Change {
                         start: at,
                         end: old.len() - rest.len() + MISSING.len(),
-                        insert: format!(r#"\tex_unresolved("{kind}","#),
+                        insert: format!(r#"\missing("{kind}","#),
                     });
                     continue;
                 }
@@ -402,7 +344,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
                     end: old.len() - rest.len() + if resolved { r"\ref".len() } else { 0 },
                     insert: if resolved {
                         if insert == r"\pageref" {
-                            r"\tex_page".into()
+                            page_command.into()
                         } else {
                             insert
                         }
@@ -420,20 +362,28 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             // The generic proof parser folds paragraph separators into
             // spaces. Restore boundaries for structural layout commands.
             let standalone = [
-                r"\tex_start(",
-                r"\tex_appendix(",
-                r"\tex_space(",
-                r"\tex_body(",
-                r"\tex_hrule(",
-                r"\tex_other(",
-                r"\tex_newpage(",
+                r"\flow(",
+                r"\runin(",
+                r"\noindent(",
+                r"\end_size(",
+                r"\clearpage(",
+                r"\new_paragraph(",
+                r"\frontmatter(",
+                r"\mainmatter(",
+                r"\backmatter(",
+                r"\cell(",
+                r"\vspace(",
+                r"\vskip(",
+                r"\appendix(",
+                r"\body_size(",
+                r"\horizontal_rule(",
+                r"\other_column(",
+                r"\newpage(",
             ]
             .iter()
             .any(|prefix| insert.starts_with(prefix));
             let insert = if !in_literal
-                && (standalone
-                    || insert.starts_with(r"\tex_align{")
-                    || insert.starts_with(r"\tex_items("))
+                && (standalone || insert.starts_with(r"\align{") || insert.starts_with(r"\items("))
             {
                 let before = if old[..at].trim_end_matches([' ', '\t']).ends_with("\n\n") {
                     ""
@@ -464,7 +414,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             };
             let quoted = old[..at].ends_with('"')
                 && rest.starts_with('"')
-                && !old[..at].ends_with("\\tex_literal(\"");
+                && !old[..at].ends_with("\\literal(\"");
             changes.push(Change {
                 start: at - usize::from(quoted),
                 end: old.len() - rest.len() + usize::from(quoted),
@@ -477,8 +427,8 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
         );
         // A leading "(" or "1. " needs escaping only at a block boundary.
         // In a slide heading and after a bullet it is ordinary text.
-        for (at, _) in old.match_indices("\\tex_literal(\"") {
-            let body = &old[at + "\\tex_literal(\"".len()..];
+        for (at, _) in old.match_indices("\\literal(\"") {
+            let body = &old[at + "\\literal(\"".len()..];
             if let Some((text, _)) = body.split_once("\")") {
                 if text.is_empty()
                     || text.contains([
@@ -525,7 +475,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             delta.push((last, source.len() as isize - last as isize));
         }
         source.push_str(&old[last..]);
-        if let Some(path) = bib.filter(|_| nocite && !old.contains("my tex_books = [\n")) {
+        if let Some(path) = bib.filter(|_| nocite && !old.contains("my references = [\n")) {
             if self.slides {
                 source.push_str("\n\n\\slide[References]{");
             }
@@ -566,7 +516,7 @@ my tex_point_page(key: str) = page_slot "8" ("point-" + key)
             let i = block["yu_start"].as_u64().unwrap() as usize;
             let j = block["yu_end"].as_u64().unwrap() as usize;
             if let Some(reasons) = block["review"].as_array_mut() {
-                if !source[i..j].contains("\\tex_literal(") {
+                if !source[i..j].contains("\\literal(") {
                     reasons.retain(|v| v != "literal TeX");
                 }
             }

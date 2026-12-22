@@ -328,7 +328,7 @@ impl Document {
         if !f.subtitle.is_empty() {
             let baseline = ((57.207 - shift) * 1000.).round() as i32;
             self.paragraph();
-            self.emit(format!("\\place(x=25,y=45,width=448,height=29,wrap=false){{\n\n\\tex_face(\"heros 9500 12000 512 {baseline}\"){{\n\n\\tex_ink(154,168,182)["));
+            self.emit(format!("\\place(x=25,y=45,width=448,height=29,wrap=false){{\n\n\\tex_face(\"heros 9500 12000 512 {baseline}\"){{\n\n\\textcolor(154,168,182)["));
             self.render_title(f.subtitle, depth + 1)?;
             self.emit("]");
             self.end_talk(false);
@@ -336,11 +336,11 @@ impl Document {
         if !f.recall.is_empty() {
             let y = if f.subtitle.is_empty() { 60.90 } else { 72.92 } - shift;
             self.talk_field("recall", MARGIN + PAD, MEASURE - 2. * PAD, y, (8500, 11000));
-            self.emit(r"\tex_ink(154,168,182)[");
+            self.emit(r"\textcolor(154,168,182)[");
             self.emit(if self.text[..self.preamble_end].contains("[en]") {
-                r"\tex_strong[Recall]\glue(1000) "
+                r"\strong[Recall]\glue(1000) "
             } else {
-                r"\tex_strong[思い出す]\glue(1000) "
+                r"\strong[思い出す]\glue(1000) "
             });
             self.render_title(f.recall, depth + 1)?;
             self.emit("]");
@@ -369,7 +369,7 @@ impl Document {
         self.panel_stack(&f.after, "panel", MARGIN, MEASURE, top, depth)?;
         if !f.source.is_empty() {
             self.talk_field("source", MARGIN - 0.126, 448., top, (7000, 8500));
-            self.emit(r"\tex_ink(154,168,182)[");
+            self.emit(r"\textcolor(154,168,182)[");
             self.render(f.source, depth + 1)?;
             self.emit("]");
             self.end_talk(false);

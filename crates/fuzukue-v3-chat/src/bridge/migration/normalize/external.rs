@@ -84,7 +84,10 @@ impl Catalog {
                 s = t;
                 continue;
             }
-            if let Some((name, _, _, rest)) = declaration(s) {
+            if let Some(super::Declaration {
+                name, tail: rest, ..
+            }) = declaration(s)
+            {
                 if let Some(key) = name.strip_prefix("the") {
                     counters.unsupported.insert(key);
                 }

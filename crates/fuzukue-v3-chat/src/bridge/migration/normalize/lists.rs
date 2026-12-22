@@ -127,7 +127,7 @@ impl<'a> Items<'a> {
             let lead = ((self.left * 1000 + em / 2) / em - sep - width).max(0);
             doc.emit(format!(r"\glue({lead})"));
         }
-        doc.emit(format!("\\tex_char(\"{label}\")"));
+        doc.emit(format!("\\chars(\"{label}\")"));
         doc.emit(format!(r"\glue({sep})"));
         doc.render(self.values[0], depth + 1)
     }
@@ -138,7 +138,7 @@ impl<'a> Items<'a> {
         }
         doc.paragraph();
         doc.emit(format!(
-            "\\tex_items(\"{}\",{},{},{}){{",
+            "\\items(\"{}\",{},{},{}){{",
             self.style,
             self.left,
             self.sep,
@@ -155,13 +155,3 @@ impl<'a> Items<'a> {
         Ok(())
     }
 }
-
-pub(super) const HELPERS: &str = r#"my tex_items(style: str, left: int, sep: int, start: int, d: _ -> [typography] rows) =
-    my body = fragment d
-    my prefix = style + " " + left.show + " " + sep.show + " " + start.show
-    my parts = body.items.map: \p ->
-        if p.kind == "list-start" or p.kind == "list-item": tex_label ("list-next " + prefix) p
-        else: p
-    my start_group = span {font:standard,kind:"statement-end",content:"",target:cite "layout" "list-group"}
-    rows {items:[start_group] + parts,}
-"#;

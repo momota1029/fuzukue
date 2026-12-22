@@ -13,6 +13,47 @@ use std::{
 const MAX_EXPORT: usize = 20 * 1024 * 1024;
 const MAX_LINE: u64 = 32 * 1024 * 1024;
 
+/// Virtual canvas input. Never create a sibling file with this name.
+pub const REFERENCE_INPUT: &str = ".yumark-reference";
+
+pub fn valid_reference(value: &str) -> bool {
+    value.len() <= 768 * 1024
+        && value
+            .strip_prefix("g1.")
+            .and_then(|s| s.split_once('|'))
+            .is_some_and(|(signature, rows)| {
+                signature.len() == 32
+                    && signature.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !rows.is_empty()
+                    && rows
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',' | b'|' | b'~'))
+            })
+}
+
+/// The editable document stays independent of the reference PDF.
+/// Reusing an older map after even one edit must not pin the new text.
+pub fn reference_input(map: &[u8]) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Draft<'a> {
+        revision: &'a str,
+    }
+    #[derive(serde::Deserialize)]
+    struct Layout<'a> {
+        #[serde(borrow)]
+        draft: Draft<'a>,
+        layout_guide: &'a str,
+    }
+    if map.len() > crate::SOURCE_MAP_BYTES
+        || !std::str::from_utf8(map).ok()?.contains(r#""layout_guide""#)
+    {
+        return None;
+    }
+    let data: Layout<'_> = serde_json::from_slice(map).ok()?;
+    (valid_reference(data.layout_guide) && data.draft.revision.len() == 64)
+        .then(|| (data.draft.revision.to_owned(), data.layout_guide.to_owned()))
+}
+
 fn read_reply(reader: &mut impl BufRead, pdf: bool) -> Result<(Value, Vec<u8>)> {
     let mut line = Vec::new();
     reader.take(MAX_LINE).read_until(b'\n', &mut line)?;

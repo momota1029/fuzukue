@@ -30,36 +30,35 @@ pub(super) struct Japanese {
     pub abstract_name: String,
     pub paragraph_mark: String,
     pub proof_name: Option<String>,
-    pub width: f64,
-    pub height: f64,
-    pub left: f64,
-    pub top: f64,
     pub measure: f64,
     pub depth: f64,
     pub leading: f64,
-    pub indent: f64,
     pub body: f64,
     pub title: f64,
     pub link: [u8; 3],
-    pub settings: String,
-    pub guide: Option<String>,
+    writer: String,
+    args: Vec<String>,
     foot_keys: Vec<String>,
     units: Units,
 }
 
-#[test]
-fn footer_links_are_outside_the_reference_coordinates() {
-    let mut js = Japanese::read(
-        r"\documentclass{jsarticle}
-\fancyfoot[L]{\hyperref[proof]{Proof}}",
-        "",
-    )
-    .unwrap();
-    let guide = "g1.01010101010101010101010101010101|0.0.1.50.10.5";
-    js.guide = Some(guide.into());
-    let mut helpers = String::new();
-    js.helpers(&mut helpers, &[], &serde_json::json!({"items":[]}), "");
-    assert!(helpers.contains(&format!(" links=- guides={guide}\"")));
+// Round only the public unit, e.g. a 23 mm margin should remain 23.
+pub(super) fn decimal(v: f64) -> String {
+    let text = format!("{v:.6}");
+    let n = text.trim_end_matches('0').trim_end_matches('.');
+    if n == "-0" {
+        "0".into()
+    } else {
+        n.to_owned()
+    }
+}
+fn close(x: f64, y: f64) -> bool {
+    (x - y).abs() < 0.00001
+}
+fn param(args: &mut Vec<String>, key: &str, n: f64, default: f64) {
+    if !close(n, default) {
+        args.push(format!("{key}={}", decimal(n)));
+    }
 }
 
 fn scale(option: &str) -> Option<f64> {
@@ -307,7 +306,7 @@ fn text(mut s: &str) -> Option<String> {
     literal(&out)
 }
 
-fn furniture(settings: &mut String, s: &str) {
+fn furniture(args: &mut Vec<String>, s: &str, custom: bool) {
     for (token, key) in [
         (r"\fancyhead[L]", "left_head"),
         (r"\fancyhead[R]", "right_head"),
@@ -315,13 +314,24 @@ fn furniture(settings: &mut String, s: &str) {
     ] {
         if let Some((content, _)) = s.split_once(token).and_then(|(_, t)| group(t)) {
             if let Some(encoded) = text(content) {
-                write!(settings, " {key}={encoded}").unwrap();
+                args.push(format!(r#"{key}="{encoded}""#));
             }
         }
     }
+    if args.iter().any(|a| a.starts_with("left_head=")) {
+        if s.contains(r"\fancyfoot[R]") {
+            args.push("folio=\"right\"".into());
+        } else if s.contains(r"\fancyhf{}") && !s.contains(r"\fancyfoot") {
+            args.push("folio=\"none\"".into());
+        }
+    }
+    if !custom && !s.contains(r"\fancyfoot") {
+        return;
+    }
     for name in ["ink", "muted", "blueink", "mint", "teal"] {
         if let Some([r, g, b]) = theme::color(s, name) {
-            write!(settings, " {name}={r:02x}{g:02x}{b:02x}").unwrap();
+            let key = if name == "ink" { "text_ink" } else { name };
+            args.push(format!(r#"{key}="{r:02x}{g:02x}{b:02x}""#));
         }
     }
 }
@@ -733,11 +743,6 @@ impl Japanese {
                 0.9 * em
             },
         );
-        let side = if (book && !flag("oneside") && !flag("vartwoside")) || flag("twoside") {
-            width - measure - left
-        } else {
-            left
-        };
         let opening = if flag("openleft") {
             2
         } else if flag("openright") || (book && !flag("openany")) {
@@ -746,68 +751,215 @@ impl Japanese {
             0
         };
         let cover = flag("titlepage") || (class != Class::Article && !flag("notitlepage"));
-        let kind = if book_layout {
-            "book"
-        } else if report {
-            "report"
+        // Public class arguments follow the author's choices. The standard
+        // library derives the baseline grid and the default text frame.
+        let writer = if xe {
+            "xearticle".to_owned()
+        } else if report && book {
+            name.replace("book", "report")
         } else {
-            "article"
+            name.to_owned()
         };
-        let mut settings=format!("js-v1 class={kind} unit=10 em={em:.6} zw={zw:.6} cv={cv:.6} leading={leading:.6} top_skip={topskip:.6} left={left:.6} even={side:.6} top={top:.6} width={measure:.6} height={depth:.6} indent={indent:.6} parskip={parskip:.6} title={title:.6} rule_before={before:.6} rule_only={rule_only:.6} rule_after={after:.6} sub_before={sub_before:.6} sub_after={sub_after:.6} above={above:.6} below={below:.6} above_short={above_short:.6} below_short={below_short:.6} headsep={sep:.6} footskip={foot:.6} open={opening} cover={cover} custom={custom}");
-        if class != Class::Article && super::numbering::by_section(&clean) {
-            settings.push_str(" equations=section");
+        let mut args = Vec::new();
+        let stock = if xe { "letter" } else { "a4" };
+        let landscape = flag("landscape") || geom.contains(&"landscape");
+        let (short, long) = if landscape {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let paper_kind = ["a4", "a5", "a6", "a3", "b4", "b5", "b6", "letter", "legal"]
+            .into_iter()
+            .find_map(|name| {
+                let (w, h) = paper(&format!("{name}paper"))?;
+                [1., mag]
+                    .into_iter()
+                    .find(|m| close(short, w * m) && close(long, h * m))
+                    .map(|m| (name, m))
+            });
+        if let Some((name, factor)) = paper_kind {
+            if name != stock {
+                args.push(format!(r#"stock="{name}""#));
+            }
+            param(&mut args, "sheetscale", factor, 1.);
+        } else {
+            param(&mut args, "sheet_width", width / MM, -1.);
+            param(&mut args, "sheet_height", height / MM, -1.);
         }
-        // TeX points (including mag) per notional ten-point em.
-        // Physical point dimensions like \\jot and \\scriptspace remain
-        // unscaled when the class uses nomag or real font sizes.
-        let design_scale = (1000. * ratio / mag).round() as i32;
-        let jot = set(r"\jot", 3. * mag * PT);
-        write!(settings, " design_scale={design_scale} jot={jot:.6}").unwrap();
-        // The starred nomag and LuaTeX-ja classes scale the 10/7/5
-        // designs. The physical lengths in pt are still independent.
-        if (lua_engine || flag("nomag*") || matches!(value("magstyle"), Some("xreal" | "nomag*")))
-            && design_scale != 1000
+        if landscape {
+            args.push("landscape=true".into());
+        }
+        let base = [8, 9, 10, 11, 12, 14, 17, 20, 21, 25, 30, 36, 43]
+            .into_iter()
+            .find(|n| scale(&format!("{n}pt")) == Some(ratio));
+        if let Some(n) = base {
+            if n != 10 {
+                args.push(format!("size={n}"));
+            }
+        } else {
+            param(&mut args, "scale", ratio, 1.);
+        }
+        let pt = mag * PT;
+        if !geom.is_empty() {
+            let (l, r, t, b) = (
+                left / MM,
+                (width - measure - left) / MM,
+                top / MM,
+                (height - depth - top) / MM,
+            );
+            if close(l, r) && close(l, t) && close(l, b) {
+                param(&mut args, "margin", l, -1.);
+            } else {
+                if close(l, r) {
+                    param(&mut args, "horizontal", l, -1.)
+                } else {
+                    param(&mut args, "left", l, -1.);
+                    param(&mut args, "right", r, -1.);
+                }
+                if close(t, b) {
+                    param(&mut args, "vertical", t, -1.)
+                } else {
+                    param(&mut args, "top", t, -1.);
+                    param(&mut args, "bottom", b, -1.);
+                }
+            }
+        } else {
+            if textwidth.is_some()
+                || set_length(s, r"\textwidth", &units).is_some()
+                || bx && value("whole-zw-lines") == Some("false")
+            {
+                param(&mut args, "width", measure / MM, -1.);
+                if !book_layout {
+                    param(&mut args, "left", left / MM, -1.);
+                }
+            }
+            if set_length(s, r"\textheight", &units).is_some() {
+                param(&mut args, "height", depth / MM, -1.);
+            }
+        }
+        param(&mut args, "parskip", parskip / pt, 0.);
+        if setting(s, r"\setlength", r"\parindent").is_some() {
+            param(&mut args, "parindent", indent / pt, -1.);
+        }
+        param(&mut args, "stretch", stretch, 1.);
+        if !close(ratio, 1.) && (mag != 1.) != (!lua && !bx && !xe) {
+            args.push(format!("magnify={}", mag != 1.));
+        }
+        if !lua
+            && (lua_engine
+                || flag("nomag*")
+                || matches!(value("magstyle"), Some("xreal" | "nomag*")))
+            && !close(ratio, mag)
         {
-            settings.push_str(" optical=1000");
+            args.push("fixed=true".into());
         }
+        if bx && (lua_engine || flag("xelatex")) {
+            args.push("modern=true".into());
+        }
+        if bx && flag("xelatex") {
+            args.push("bx_xe=true".into());
+        }
+        if bx {
+            param(&mut args, "japanese_scale", ja, 0.924715);
+        }
+        if xe
+            && s.split_once(r"\setCJKmainfont")
+                .and_then(|(_, t)| group(skip_option(t)))
+                .is_some_and(|(name, _)| name.trim() == "IPAexMincho")
+        {
+            args.push("ipaex=true".into());
+        }
+        if flag("english") {
+            args.push("english=true".into());
+        }
+        let twoside = (book && !flag("oneside") && !flag("vartwoside")) || flag("twoside");
+        if twoside != book_layout {
+            args.push(format!("twoside={twoside}"));
+        }
+        if opening != i32::from(book_layout) {
+            args.push(format!("opening={opening}"));
+        }
+        if cover != (class != Class::Article) {
+            args.push(format!("cover={cover}"));
+        }
+        let default_foot = if xe {
+            30. * PT
+        } else if book_layout {
+            0.
+        } else {
+            (0.03367 * height).max(cv)
+        };
+        let default_sep = if xe {
+            25. * PT
+        } else if book_layout {
+            6. * ratio * MM + em - topskip
+        } else {
+            foot - topskip
+        };
+        param(&mut args, "headsep", sep / pt, default_sep / pt);
+        param(&mut args, "footskip", foot / pt, default_foot / pt);
         if columns {
             let gutter = set(r"\columnsep", 2. * zw);
             if measure - gutter < 12. * zw {
                 return None;
             }
-            let rule = set(r"\columnseprule", 0.).min(gutter);
-            write!(
-                settings,
-                " columns=2 gutter={gutter:.6} columnrule={rule:.6}"
-            )
-            .unwrap();
+            args.push("columns=2".into());
+            param(&mut args, "gutter", gutter / pt, 2. * zw / pt);
+            param(
+                &mut args,
+                "column_rule",
+                set(r"\columnseprule", 0.).min(gutter) / pt,
+                0.,
+            );
         }
-        if flag("english") {
-            settings.push_str(" english=true");
-        }
-        if lua_engine || bx && flag("xelatex") || xe {
-            settings.push_str(" modern=true");
-        }
-        if xe {
-            write!(settings, " xe={design}").unwrap();
-            if s.split_once(r"\setCJKmainfont")
-                .and_then(|(_, t)| group(skip_option(t)))
-                .is_some_and(|(name, _)| name.trim() == "IPAexMincho")
-            {
-                settings.push_str(" ipaex=true");
-            }
-        }
-        if bx && flag("xelatex") {
-            settings.push_str(" bx_xe=true");
+        if class != Class::Article && super::numbering::by_section(&clean) {
+            args.push("section_equations=true".into());
         }
         if s.split_once(r"\def\tagform@").is_some_and(|(_, t)| {
             t.lines()
                 .next()
                 .is_some_and(|line| line.contains(r"\small\sffamily"))
         }) {
-            settings.push_str(" tag=sans");
+            args.push("sans_tags=true".into());
         }
-        furniture(&mut settings, s);
+        param(&mut args, "jot", set(r"\jot", 3. * pt) / pt, 3.);
+        param(
+            &mut args,
+            "display_above",
+            above / pt,
+            (if xe { topskip } else { 1.1 * em }) / pt,
+        );
+        param(
+            &mut args,
+            "display_below",
+            below / pt,
+            (if xe { topskip } else { 0.9 * em }) / pt,
+        );
+        param(&mut args, "short_above", above_short / pt, 0.);
+        param(
+            &mut args,
+            "short_below",
+            below_short / pt,
+            if xe {
+                if design == 10 {
+                    6.
+                } else {
+                    6.5
+                }
+            } else {
+                0.9 * em / pt
+            },
+        );
+        if custom {
+            args.push("custom=true".into());
+            param(&mut args, "title_scale", title / zw, 1.44);
+            param(&mut args, "rule_before", before / pt, 0.);
+            param(&mut args, "rule_only", rule_only / pt, 0.);
+            param(&mut args, "rule_after", after / pt, 0.);
+            param(&mut args, "sub_before", sub_before / pt, 0.);
+            param(&mut args, "sub_after", sub_after / pt, 0.);
+        }
+        furniture(&mut args, s, custom);
         let foot_keys = s
             .split_once(r"\fancyfoot[L]")
             .and_then(|(_, v)| group(v))
@@ -846,19 +998,14 @@ impl Japanese {
             abstract_name,
             paragraph_mark,
             proof_name,
-            width,
-            height,
-            left,
-            top,
             measure,
             depth,
             leading,
-            indent,
             body: zw,
             title,
             link,
-            settings,
-            guide: None,
+            writer,
+            args,
             foot_keys,
             units,
         })
@@ -872,265 +1019,60 @@ fn set_length(s: &str, name: &str, u: &Units) -> Option<f64> {
 impl Japanese {
     /// Keep the public span representation. The old renderer ignores layout
     /// annotations, and still renders the ordinary page, headings and rule.
-    pub fn helpers(
-        &self,
-        out: &mut String,
-        markers: &[String],
-        map: &serde_json::Value,
-        old: &str,
-    ) {
-        let mut settings = self.settings.clone();
+    pub fn writer(&self, map: &serde_json::Value) -> String {
+        let mut args = self.args.clone();
         if !self.foot_keys.is_empty() {
             let mut labels = std::collections::BTreeMap::new();
             for item in map["items"].as_array().into_iter().flatten() {
-                let Some((name, _)) = item["original"]
-                    .as_str()
-                    .and_then(|s| s.split_once(r"\label"))
-                    .and_then(|(_, s)| group(s))
-                else {
-                    continue;
-                };
-                let (Some(start), Some(end)) = (item["yu_start"].as_u64(), item["yu_end"].as_u64())
-                else {
-                    continue;
-                };
-                if let Some((id, _)) = old
-                    .get(start as usize..end as usize)
-                    .and_then(|s| s.trim().split_once(":texref"))
-                    .and_then(|(_, n)| n.split_once(|c: char| !c.is_ascii_digit()))
-                {
-                    if !id.is_empty() && id.len() <= 10 {
-                        labels.insert(name, format!("texref{id}"));
+                if let (Some(name), Some(id)) = (item["label"].as_str(), item["target"].as_str()) {
+                    if !id.is_empty()
+                        && id.len() <= 96
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        labels.insert(name, id);
                     }
                 }
             }
             let links = self
                 .foot_keys
                 .iter()
-                .map(|key| labels.get(key.as_str()).map(String::as_str).unwrap_or("-"))
+                .map(|key| labels.get(key.as_str()).copied().unwrap_or("-"))
                 .collect::<Vec<_>>();
-            write!(settings, " links={}", links.join(",")).unwrap();
+            args.push(format!(r#"foot_links="{}""#, links.join(",")));
         }
-        // PageStyle reads the entire rest of this field as coordinates.
-        // Finish resolving footer links before writing the guide.
-        if let Some(guide) = &self.guide {
-            write!(settings, " guides={guide}").unwrap();
-        }
-        writeln!(out,r#"my tex_label(tag: str, p: span) = span {{font:p.font,kind:p.kind,content:p.content,target:cite "layout" tag}}
-my tex_config(value: rows) =
-    my parts = value.items.map: \p ->
-        if p.kind == "paper": tex_label "{}" p
-        else if p.kind == "paragraph" and p.content == "front" and not (p.target.family == "layout"): tex_label p.target.family p
-        else: p
-    rows {{items:parts,}}
-my tex_role(tag: str, value: rows) =
-    my parts = value.items.map: \p ->
-        if tag == "center" and p.target.family == "layout": p
-        else if p.kind == "paragraph" or (p.kind == "drawing" and (tag == "rule" or tag == "hrule")): tex_label tag p
-        else: p
-    rows {{items:parts,}}"#, settings).unwrap();
-        if markers.iter().any(|m| m.starts_with(r"\tex_hrule(")) {
-            out.push_str(super::environments::RULE);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_align{")) {
-            out.push_str(super::alignment::HELPER);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_start(")) {
-            out.push_str(r#"my tex_start(tag: str) = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" tag}],}
-"#);
-        }
-        if markers.iter().any(|m| m == r"\tex_qed()") {
-            let stroke = self.space("0.4pt").unwrap_or(399);
-            writeln!(out,r#"my tex_qed() =
-    my tag name = span {{font:standard,kind:"statement-end",content:"",target:cite "layout" ("line " + name)}}
-    my gap = span {{font:current(),kind:"glue",content:"1000 * 1 1 0 0 1 keep",target:cite "" ""}}
-    my mark = span {{font:current(),kind:"glue",content:"778 0 0 1 0 0 1 keep",target:cite "" ""}}
-    phrase {{items:[gap,tag "qed {stroke}",mark,tag "end"],}}"#).unwrap();
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_summary(")) {
-            out.push_str(
-                r#"my tex_summary(kind: str, d: _ -> [typography] rows) = tex_role kind: fragment d
-"#,
-            );
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_body(")) {
-            out.push_str(r#"my tex_body(n: int, gap: int) = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("body " + n.show + " " + gap.show)}],}
-"#);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_items(")) {
-            out.push_str(super::lists::HELPERS);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_pair(")) {
-            out.push_str(super::minipage::HELPERS);
-        }
-        let graph = markers.iter().any(|m| m.starts_with(r"\tex_graph("));
-        if graph || markers.iter().any(|m| m.starts_with(r"\tex_tabular(")) {
-            out.push_str(super::tables::HELPERS);
-        }
-        if graph {
-            out.push_str(super::scene::nodes::HELPERS);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_index(")) {
-            out.push_str(
-                r#"my tex_index(page: int, symbol: int, tail: int, d: _ -> [typography] rows) =
-    tex_role ("index " + page.show + " " + symbol.show + " " + tail.show): fragment d
-"#,
-            );
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_group(")) {
-            out.push_str(r#"my tex_group(tag: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    my begin = span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("group " + tag)}
-    my finish = span {font:standard,kind:"statement-end",content:"",target:cite "layout" "endgroup"}
-    rows {items:[begin] + body.items + [finish],}
-"#);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_front(")) {
-            out.push_str(
-                r#"my tex_front(tag: str, d: _ -> [typography] rows) = tex_role tag: fragment d
-"#,
-            );
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_subtitle{")) {
-            out.push_str(
-                r#"my tex_subtitle(d: _ -> [typography] rows) = tex_role "subtitle": fragment d
-"#,
-            );
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_claim(")) {
-            out.push_str(r#"my tex_claim(n: int, d: _ -> [typography] rows) =
-    my body = fragment d
-    my parts = body.items.map: \h ->
-        if h.kind == "heading": span {font:h.font,kind:"caption",content:h.content + n.show,target:h.target}
-        else: h
-    tex_role "claim" (rows {items:parts,})
-"#);
-        }
-        if markers
-            .iter()
-            .any(|m| m == r"\tex_number" || m == r"\tex_paren")
-        {
-            out.push_str(r#"my tex_reference(kind: str, key: str) = phrase {items:[span {font:current(),kind:"auto-ref",content:key,target:cite kind ""}],}
-my tex_number name = tex_reference "tex-number" name
-my tex_paren name = tex_reference "tex-paren" name
-"#);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_join_heading{")) {
-            // A markup heading provides the level, counter and label. Insert
-            // the editable inline runs before its keep-with-next markers.
-            out.push_str(r#"my tex_join_heading(d: _ -> [typography] rows) =
-    my body = fragment d
-    case body.items:
-        [p,a,h,w,k,b,q,..rest] ->
-            my title = span {font:h.font,kind:h.kind,content:"",target:h.target}
-            if h.kind == "division" and q.kind == "paragraph": rows {items:[p,a,title,b] + rest + [w,k],}
-            else: body
-        _ -> body
-"#);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_division(")) {
-            out.push_str(r#"my tex_division(tag: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    my star = tag == "chapter-star" or tag == "section-star" or tag == "subsection-star" or tag == "subsubsection-star" or tag == "sub-star"
-    my parts = body.items.map: \h ->
-        if star and h.kind == "division": span {font:h.font,kind:"section",content:h.content,target:h.target}
-"#);
-            if self.class != Class::Article {
-                // The article template uses level one for both the first
-                // heading and its counter. A book needs a real chapter,
-                // then ordinary section counters below it.
-                out.push_str(r#"        else if h.kind == "division" and tag == "chapter": span {font:h.font,kind:h.kind,content:h.content,target:cite "chapter" h.target.name}
-        else if h.kind == "division" and tag == "section": span {font:h.font,kind:h.kind,content:h.content,target:cite "section" h.target.name}
-        else if h.kind == "division" and tag == "subsection": span {font:h.font,kind:h.kind,content:h.content,target:cite_at "section" h.target.name 2}
-        else if h.kind == "division" and tag == "subsubsection": span {font:h.font,kind:h.kind,content:h.content,target:cite_at "section" h.target.name 3}
-"#);
-            }
-            out.push_str(
-                r#"        else: h
-    tex_role tag (rows {items:parts,})
-"#,
-            );
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_unlisted(")) {
-            out.push_str(
-                r#"my tex_unlisted(name: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    my parts = body.items.map: \h ->
-        if h.kind == "division": span {font:h.font,kind:"section",content:h.content,target:h.target}
-        else: h
-    tex_role ("unit-short " + name) (rows {items:parts,})
-"#,
-            );
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_marked(")) {
-            out.push_str(r#"my tex_marked(name: str, d: _ -> [typography] rows) = tex_role ("unit " + name): fragment d
-"#);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_box{")) {
-            out.push_str(
-                r#"my tex_box(d: _ -> [typography] rows) = tex_role "box": fragment d
-"#,
-            );
-        }
-        if markers.iter().any(|m| m == r"\tex_first{") {
-            out.push_str(
-                r#"my tex_first(d: _ -> [typography] rows) = tex_role "unit-first": fragment d
-"#,
-            );
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_quote(")) {
-            out.push_str(r#"my tex_quote(n: int, d: _ -> [typography] rows) = tex_role "quote": paragraph(with_size(fragment d,n),para {align:"auto",indent:0,before:6})
-"#);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_space(")) {
-            out.push_str(r#"my tex_space(n: int) = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("gap " + n.show)}],}
-"#);
-        }
-        if markers.iter().any(|m| m.starts_with(r"\tex_thispage(")) {
-            out.push_str(r#"my tex_thispage(s: str) = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("thispage " + s)}],}
-"#);
-        }
-        if markers.iter().any(|m| m == r"\tex_newpage()") {
-            out.push_str(r#"my tex_newpage() = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" "next"}],}
-"#);
+        args.push("manuscript::get()".into());
+        let options = args.join(", ");
+        if self.writer.len() + options.chars().count() <= 92 {
+            format!("{}({options})", self.writer)
+        } else {
+            format!("{}(\n    {}\n)", self.writer, args.join(",\n    "))
         }
     }
+}
 
-    pub fn apply(
-        &self,
-        old: &str,
-        changes: &mut Vec<super::finish::Change>,
-        fallback_leading: usize,
-    ) {
-        let mut replace = |pattern: &str, insert: String| {
-            if let Some(start) = old.find(pattern) {
-                changes.push(super::finish::Change {
-                    start,
-                    end: start + pattern.len(),
-                    insert,
-                });
-            }
-        };
-        let size = self.body.round() as usize;
-        let indent = self.indent.round() as usize;
-        let leading = fallback_leading.max(size + 2);
-        let w = self.measure.ceil().min(self.width.floor()) as usize;
-        let h = self.depth.round().min(self.height.floor()) as usize;
-        let left = self.left.min(self.width - w as f64);
-        let top = self.top.min(self.height - h as f64);
-        let right = self.width - w as f64 - left;
-        let bottom = self.height - h as f64 - top;
-        replace("my tex_grid = a4 {} 42 1",format!("my tex_grid = page_format {{width:{:.5},height:{:.5},inner:{left:.5},outer:{right:.5},top:{top:.5},bottom:{bottom:.5},leading:{leading}.0}}",self.width,self.height));
-        replace(
-            "area=measure_grid tex_grid",
-            format!("area=just ({size},880,{w},{h},true)"),
-        );
-        replace("stock tex_grid {}", "tex_grid".into());
-        replace(
-            "write_article manuscript::get()",
-            format!(
-                r#"write_article: language {{}} "en": \f -> tex_config: paragraph(with_size(f.render manuscript::get(), 10), para {{align:"auto", indent:{indent}, before:0}})"#
-            ),
-        );
+#[test]
+fn article_prints_just_the_authors_options() {
+    let doc = Japanese::read(
+        r"\documentclass[a4paper,11pt]{ltjsarticle}
+\usepackage[margin=23mm]{geometry}
+\setlength{\parskip}{6pt}",
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        doc.writer(&serde_json::Value::Null),
+        "ltjsarticle(size=11, margin=23, parskip=6, manuscript::get())"
+    );
+}
+
+/// Keep physical spaces short and editable, including the common 2mm,
+/// 3mm and 5mm skips. The compositor rounds at the device boundary.
+pub(super) fn space_call(mp: i32) -> String {
+    let mm = mp as f64 / (1000. * MM);
+    let neat = (mm * 100.).round() / 100.;
+    if (neat * MM * 1000.).round() as i32 == mp {
+        format!("\\vspace({})", decimal(neat))
+    } else {
+        format!("\\vskip({})", decimal(mp as f64 / 1000.))
     }
 }

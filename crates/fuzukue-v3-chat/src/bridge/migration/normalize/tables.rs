@@ -52,7 +52,6 @@ impl Format {
 pub(super) struct Table {
     spec: String,
     rows: Vec<Line>,
-    size: u8,
     caption: Option<String>,
 }
 
@@ -368,7 +367,27 @@ impl Table {
                     let (arg, t) = group(cols)?;
                     let width = js.column_width(arg)?;
                     fixed += i64::from(width);
-                    names.push(format!("p{width}"));
+                    let width_arg = arg.trim();
+                    let ratio = width_arg
+                        .strip_suffix(r"\linewidth")
+                        .or_else(|| width_arg.strip_suffix(r"\textwidth"));
+                    let column = if let Some(factor) = ratio {
+                        let frac = if factor.trim().is_empty() {
+                            1.
+                        } else {
+                            factor.trim().parse::<f64>().ok()?
+                        };
+                        format!("{}%", jsclasses::decimal(100. * frac))
+                    } else if let Some(mm) = width_arg
+                        .strip_suffix("mm")
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .filter(|n| n.is_finite() && js.mag() == 1.)
+                    {
+                        format!("{}mm", jsclasses::decimal(mm))
+                    } else {
+                        format!("{}bp", jsclasses::decimal(width as f64 / 1000.))
+                    };
+                    names.push(column);
                     cols = t;
                 }
                 _ => return None,
@@ -400,27 +419,59 @@ impl Table {
             }
             1_000_000
         };
-        let mut spec = format!(
-            "{} {start} {} {end} {}",
-            u8::from(center || format.centered),
-            pad * 2,
-            names.join(",")
-        );
-        if bars != 0 || format.rule.is_some() || stretch != 1000 || target.is_some() {
-            // The LaTeX kernel cancels half a rule on either side.
-            // array.sty includes the rule in the column advances.
-            let rules = if format.array { "grid" } else { "overlap" };
-            spec.push_str(&format!(" {rules} {bars} {stroke} {scale} {stretch}"));
+        let mut options = vec![];
+        if size != 10 {
+            options.push(format!("size={size}"));
+        }
+        if !(center || format.centered) {
+            options.push("centered=false".to_string());
+        }
+        let length_arg = |n: i32| jsclasses::decimal(n as f64 / (js.mag() * 1000. * 72. / 72.27));
+        if pad != length("6pt")? {
+            options.push(format!("padding={}", length_arg(pad)));
+        }
+        if start != pad {
+            options.push("left=0".to_owned());
+        }
+        if end != pad {
+            options.push("right=0".to_owned());
+        }
+        if stroke != length("0.4pt")? {
+            options.push(format!("stroke={}", length_arg(stroke)));
+        }
+        if scale != 1_000_000 {
+            options.push(format!(
+                "scale={}",
+                jsclasses::decimal(scale as f64 / 1_000_000.)
+            ));
+        }
+        if stretch != 1000 {
+            options.push(format!(
+                "stretch={}",
+                jsclasses::decimal(stretch as f64 / 1000.)
+            ));
+        }
+        if (bars != 0 || format.rule.is_some() || stretch != 1000 || target.is_some())
+            && format.array
+        {
+            options.push("grid=true".to_owned());
+        }
+        for (i, name) in names.iter_mut().enumerate() {
+            if bars & (1 << i) != 0 {
+                name.insert(0, '|');
+            }
+        }
+        if bars & (1 << count) != 0 {
+            names.last_mut()?.push('|');
         }
         if kind == "longtable" {
-            // LTleft and LTright both default to fill. The class's normal
-            // paragraph alignment does not determine this placement.
-            spec.push_str(match option(s).map(|p| p.0.trim()) {
-                None | Some("c") => " long-c",
-                Some("l") => " long-l",
-                Some("r") => " long-r",
+            let align = match option(s).map(|p| p.0.trim()) {
+                None | Some("c") => "c",
+                Some("l") => "l",
+                Some("r") => "r",
                 _ => return None,
-            });
+            };
+            options.push(format!(r#"long="{align}""#));
         }
         let mut rows: Vec<Line> = vec![];
         for raw in table_rows(&body) {
@@ -447,14 +498,19 @@ impl Table {
         }
         if kind == "longtable" {
             if let Some((n, _)) = head.filter(|(n, _)| *n < rows.len()) {
-                spec.push_str(&format!(":{n}"));
+                options.push(format!("repeat={n}"));
             }
         }
+        let args = if options.is_empty() {
+            String::new()
+        } else {
+            format!("({})", options.join(", "))
+        };
+        let spec = format!("{args}[{}]", names.join(","));
         (!rows.is_empty()).then_some((
             Self {
                 rows,
                 spec,
-                size,
                 caption,
             },
             tail,
@@ -466,29 +522,48 @@ impl Table {
         }
         doc.paragraph();
         let prior = doc.body_face;
-        doc.emit(format!("\\tex_tabular({},\"{}\"){{", self.size, self.spec));
+        doc.emit(format!("\\table{}{{", self.spec));
         for line in self.rows {
             doc.paragraph();
-            doc.emit(format!(
-                "\\tex_row(\"{}\",\"{}\"){{",
-                line.before, line.after
-            ));
-            let multiline = line
-                .cells
-                .iter()
-                .any(|s| s.contains(r"\newline") || s.contains(r"\linebreak"));
-            for cell in line.cells {
+            let mut options = vec![];
+            if line.before != "none" {
+                options.push(format!(r#"above="{}""#, line.before));
+            }
+            if line.after != "none" {
+                options.push(format!(r#"below="{}""#, line.after));
+            }
+            let args = if options.is_empty() {
+                String::new()
+            } else {
+                format!("({})", options.join(", "))
+            };
+            let multiline = line.cells.iter().any(|s| {
+                s.contains(r"\newline")
+                    || s.contains(r"\linebreak")
+                    || s.contains(r"\par")
+                    || s.contains(r"\&")
+                    || s.contains('\n')
+            });
+            doc.emit(if multiline {
+                format!("\\cells{args}{{")
+            } else {
+                format!("\\row{args}[")
+            });
+            for (n, cell) in line.cells.into_iter().enumerate() {
                 if multiline {
                     doc.paragraph();
-                    doc.emit(r#"\tex_start("cell")"#);
+                    doc.emit(r"\cell()");
+                    doc.paragraph();
+                } else if n != 0 {
+                    doc.emit(" & ");
                 }
-                doc.paragraph();
-                // An isolated inline formula must not become a display
-                // merely because it occupies the whole cell.
-                let inline = math(&cell)
-                    .is_some_and(|(open, _, _, t)| matches!(open, "$" | r"\(") && t.is_empty());
+                // A whole paragraph is a display even when its source was
+                // inline. The short row already supplies inline context.
+                let inline = multiline
+                    && math(&cell)
+                        .is_some_and(|(open, _, _, t)| matches!(open, "$" | r"\(") && t.is_empty());
                 if inline {
-                    doc.emit(r"\tex_inline[");
+                    doc.emit(r"\in_text[");
                 }
                 doc.render(&cell, depth + 1)?;
                 if inline {
@@ -498,8 +573,12 @@ impl Table {
                     doc.set_body_face(prior);
                 }
             }
-            doc.paragraph();
-            doc.emit("}");
+            if multiline {
+                doc.paragraph();
+                doc.emit("}");
+            } else {
+                doc.emit("]");
+            }
         }
         doc.paragraph();
         doc.emit("}");
@@ -507,13 +586,3 @@ impl Table {
         Ok(())
     }
 }
-
-pub(super) const HELPERS: &str = r#"my tex_signal(name: str) = span {font:standard,kind:"statement-end",content:"",target:cite "layout" name}
-my tex_inline(d: _ -> [typography] phrase) = d(paper {site:"",})
-my tex_tabular(size: int, spec: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    rows {items:[tex_signal ("table " + size.show + " " + spec)] + body.items + [tex_signal "endtable"],}
-my tex_row(before: str, after: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    rows {items:[tex_signal ("row " + before + " " + after)] + body.items,}
-"#;

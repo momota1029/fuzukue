@@ -54,10 +54,25 @@ impl Items {
     }
 }
 
+// Keep common citation keys recognizable and disjoint from generated
+// identifiers. All keys ultimately travel as string data.
+fn reference(key: &str, n: usize) -> String {
+    if !key.starts_with("entry-")
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-:._".contains(&c))
+    {
+        key.into()
+    } else {
+        format!("entry-{n}")
+    }
+}
+
 impl Document {
     pub(super) fn manual_work(&mut self, key: &str) -> bool {
         if let Some((i, name)) = self.manual.0.get(key) {
-            self.emit(format!("\\tex_work(\"texbib{i}\",\"{name}\")"));
+            let key = reference(key, *i);
+            self.emit(format!(r#"\bibitem("{key}", "{name}")"#));
             true
         } else {
             false
@@ -72,32 +87,34 @@ impl Document {
     ) -> Result<bool> {
         let Some(ids) = keys
             .split(',')
-            .map(|k| self.manual.0.get(k.trim()).map(|v| v.0))
+            .map(|k| {
+                self.manual
+                    .0
+                    .get(k.trim())
+                    .map(|v| reference(k.trim(), v.0))
+            })
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(false);
         };
-        self.emit(r#"\tex_char("[")"#);
+        if let [key] = ids.as_slice() {
+            if loc.is_none_or(str::is_empty) {
+                self.emit(format!(r#"\citation("{key}")"#));
+                return Ok(true);
+            }
+        }
+        self.emit(r"\citations[");
         for (j, i) in ids.iter().enumerate() {
             if j > 0 {
                 self.text.push_str(", ");
             }
-            self.emit(format!("\\tex_cite(\"texbib{i}\")"));
+            self.emit(format!(r#"\bibref("{i}")"#));
         }
         if let Some(page) = loc.filter(|s| !s.is_empty()) {
             self.text.push_str(", ");
             self.render(page, depth + 1)?;
         }
-        self.emit(r#"\tex_char("]")"#);
+        self.emit("]");
         Ok(true)
     }
 }
-
-pub(super) const HELPERS: &str = r#"my tex_work(key: str, label: str) =
-    my font = current()
-    my open = span {font:font,kind:"text",content:"[",target:cite "" ""}
-    my mark = span {font:font,kind:"caption",content:label,target:cite "tex-bib" key}
-    my close = span {font:font,kind:"text",content:"] ",target:cite "" ""}
-    phrase {items:[open,mark,close],}
-my tex_cite(key: str) = phrase {items:[span {font:current(),kind:"ref",content:"",target:cite "tex-bib" key}],}
-"#;

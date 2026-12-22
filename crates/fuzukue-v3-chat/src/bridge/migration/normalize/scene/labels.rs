@@ -159,7 +159,12 @@ fn expand_label(mut s: &str, preamble: &str) -> Option<String> {
     while !s.is_empty() {
         if let Some((cmd, tail)) = command(s) {
             let key = format!("\\newcommand{{\\{cmd}}}");
-            if let Some((_, 0, body, _)) = preamble
+            if let Some(super::super::Declaration {
+                count: 0,
+                default: None,
+                body,
+                ..
+            }) = preamble
                 .find(&key)
                 .and_then(|i| super::super::declaration(&preamble[i..]))
             {
@@ -171,7 +176,13 @@ fn expand_label(mut s: &str, preamble: &str) -> Option<String> {
             }
             if let Some((a, rest)) = group(tail) {
                 if let Some(i) = preamble.find(&key) {
-                    if let Some((_, 1, body, _)) = super::super::declaration(&preamble[i..]) {
+                    if let Some(super::super::Declaration {
+                        count: 1,
+                        default: None,
+                        body,
+                        ..
+                    }) = super::super::declaration(&preamble[i..])
+                    {
                         if body.len() <= 80 && body.matches('#').count() == 1 && body.contains("#1")
                         {
                             out.push_str(&body.replace("#1", a));

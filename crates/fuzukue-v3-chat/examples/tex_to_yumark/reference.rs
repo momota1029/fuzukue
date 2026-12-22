@@ -17,8 +17,15 @@ pub(super) fn measure(source: &str, files: &Files) -> Result<Value> {
     )?
     .for_batch();
     let mut changes = json!({"main.yu":math::lower(source).text});
-    if let Some(bib) = files.get("refs.bib") {
-        changes["refs.bib"] = json!(bib);
+    for (name, value) in files {
+        if name.ends_with(".bib")
+            || matches!(
+                name.as_str(),
+                fuzukue_v3::layout::REFERENCE_INPUT | fuzukue_v3::yumark_images::MEDIA_INPUT
+            )
+        {
+            changes[name] = json!(value);
+        }
     }
     let report =
         host.request(json!({"op":"build","changes":changes,"revision":1,"english":false}))?;
@@ -58,7 +65,9 @@ pub(super) fn day(path: &Path) -> Result<Option<chrono::NaiveDate>> {
 pub(super) fn fit(path: &Path, source: &str, files: &Files) -> Result<Value> {
     ensure!(path.is_file(), "参照 PDF が見つかりません");
     ensure!(
-        source.contains("js-v1 class=") || source.contains("use std::mark::beamer::"),
+        source.contains("js-v1 class=")
+            || source.contains("use std::mark::js::")
+            || source.contains("use std::mark::beamer::"),
         "この文書クラスでは参照 PDF による配置を利用できません"
     );
     // Keep the report out of the user's working directory and avoid

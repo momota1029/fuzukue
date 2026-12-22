@@ -11,6 +11,9 @@ pub(super) struct Book {
     cards: Option<Value>,
     pub bib: String,
     files: BTreeMap<String, String>,
+    listings: BTreeMap<String, String>,
+    snippets: BTreeMap<String, String>,
+    listing_bytes: usize,
     missing: Vec<String>,
     allow_missing: bool,
     missing_inputs: Vec<String>,
@@ -184,6 +187,9 @@ impl Book {
         };
         book.include(project, path, false)?;
         (book.bib, book.duplicate_keys) = unique_records(&book.bib);
+        if book.tex.contains(r"\input") {
+            book.load_snippets(project, path)?;
+        }
         if !book.missing.is_empty() {
             // Template bibliography slots may have no corresponding file.
             // Even one citation keeps the normal missing-input error.
@@ -213,7 +219,11 @@ impl Book {
             &self.tex,
             flatten,
             &self.bib,
-            self.media.names.clone(),
+            super::normalize::Resources {
+                images: self.media.names.clone(),
+                listings: self.listings.clone(),
+                snippets: self.snippets.clone(),
+            },
             self.external.clone(),
             &self.missing_inputs,
             self.cards.is_some(),
@@ -461,6 +471,114 @@ impl Book {
         self.external.add(prefix, &text);
         Ok(())
     }
+    /// Read only static source listings below the open project. Keep
+    /// their revisions in the same validation pass as the TeX inputs.
+    /// Ordinary chat reads and the project file filter remain unchanged.
+    fn read_listing(&mut self, project: &Project, name: &str) -> Result<()> {
+        if self.listings.contains_key(name)
+            || name.len() > 1024
+            || self.reads >= 512
+            || self.listings.len() >= 256
+            || self.listing_bytes >= 4 * 1024 * 1024
+        {
+            return Ok(());
+        }
+        let Some((_, ext)) = name.rsplit_once('.') else {
+            return Ok(());
+        };
+        if !matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "py" | "jl"
+                | "r"
+                | "m"
+                | "c"
+                | "h"
+                | "cc"
+                | "cpp"
+                | "hpp"
+                | "rs"
+                | "lean"
+                | "java"
+                | "js"
+                | "ts"
+                | "scala"
+                | "f"
+                | "f90"
+                | "hs"
+                | "go"
+                | "rb"
+                | "sh"
+                | "sql"
+                | "lua"
+        ) {
+            return Ok(());
+        }
+        let Ok(path) = self.relative(project, name, "") else {
+            return Ok(());
+        };
+        if !project.resolve(&path).is_ok_and(|p| p.is_file()) {
+            return Ok(());
+        }
+        self.reads += 1;
+        let Ok(bytes) = project.read_bytes(&path, false) else {
+            return Ok(());
+        };
+        if bytes.len() > 1024 * 1024 || self.listing_bytes + bytes.len() > 4 * 1024 * 1024 {
+            return Ok(());
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Ok(());
+        };
+        if text.contains(['\0', '\u{e000}', '\u{e001}']) {
+            return Ok(());
+        }
+        let hash = stamp(&text);
+        if let Some(previous) = self.files.insert(path.clone(), hash.clone()) {
+            ensure!(previous == hash, "{path} が更新されました");
+        }
+        self.listing_bytes += text.len();
+        self.listings.insert(name.to_owned(), text);
+        Ok(())
+    }
+
+    // A literal path in a command body is meaningful only after the
+    // command is called. Discover reachable inputs from the normalizer,
+    // then read each through exactly the same project and revision checks
+    // as a top-level \input. Don't follow unused definitions or branches.
+    fn load_snippets(&mut self, project: &Project, entry: &str) -> Result<()> {
+        self.stack.push(entry.to_owned());
+        let mut visited = std::collections::BTreeSet::new();
+        for _ in 0..8 {
+            let requested = self.document(false)?.requested_inputs;
+            let mut added = false;
+            for name in requested {
+                if !visited.insert(name.clone()) {
+                    continue;
+                }
+                ensure!(visited.len() <= 512, "入力ファイルの不足が多すぎます");
+                let path = self.relative(project, &name, ".tex")?;
+                if project.resolve(&path).is_err_and(|e| {
+                    e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                }) {
+                    continue;
+                }
+                let text = self.file(project, &path, false)?;
+                ensure!(
+                    !text.contains(['\u{e000}', '\u{e001}', '\u{e002}']),
+                    "Reserved TeX import character"
+                );
+                self.snippets.insert(name, text);
+                added = true;
+            }
+            if !added {
+                break;
+            }
+        }
+        self.stack.pop();
+        Ok(())
+    }
+
     fn include(&mut self, project: &Project, path: &str, subfile: bool) -> Result<()> {
         ensure!(
             self.stack.len() < 32 && !self.stack.iter().any(|p| p == path),
@@ -487,6 +605,14 @@ impl Book {
                 continue;
             }
             if let Some((cmd, tail)) = command(rest) {
+                if cmd == "lstinputlisting" {
+                    let args = super::syntax::option(tail).map_or(tail, |(_, s)| s);
+                    if let Some((name, after)) = group(args) {
+                        self.read_listing(project, name.trim())?;
+                        rest = after;
+                        continue;
+                    }
+                }
                 if depth == 0 && cmd == "externaldocument" {
                     let tail = tail.trim_start_matches('*');
                     let (prefix, t) = super::syntax::option(tail).unwrap_or(("", tail));
@@ -501,6 +627,7 @@ impl Book {
                         cmd,
                         "input" | "include" | "subfile" | "bibliography" | "addbibresource"
                     )
+                    && !(cmd == "input" && group(tail).is_some_and(|(name, _)| name.contains('\\')))
                 {
                     let (name, after) = group(tail).with_context(|| {
                         format!("{path}: \\{cmd} のファイル名を確認してください")

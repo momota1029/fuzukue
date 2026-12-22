@@ -484,14 +484,16 @@ def manuscript(server):
             assert all(a["yu_end"] <= b["yu_start"] for a, b in zip(parts, parts[1:]))
             assert "の証明のStep 2" in blocks[0]
             assert all(r'\tag("' + tag + '")' in blocks[0] for tag in ["1.1", "P"])
-            assert r'\tex_point_page("app:point")' in blocks[1] and "定義" in blocks[1]
-            assert r'\tex_statement("texsec-theorem","補題 ' in blocks[2]
+            assert 'my definition = newtheorem("定義", "theorem", "section")' in text
+            assert r'\anchor_page("app:point")' in blocks[1] and r"\definition(" in blocks[1]
+            assert 'newtheorem("補題", "theorem", "section")' in text
+            assert r"\lemma(" in blocks[2]
             assert r'\tag("A.1")' in blocks[3]
-            assert all(r"\tex_italic[Step " + str(i) + ".]" in blocks[3] for i in (1, 2))
+            assert all(r"\textit[Step " + str(i) + ".]" in blocks[3] for i in (1, 2))
             assert "Step 1 と" in blocks[3] and "$ f(1) $" in blocks[3]
             api("save_migration", "saved", source=text, map=mapped, folder="", **save)
             assert (other / "structure.yu").read_text() == text
-            assert r"\tex_align" in text
+            assert r"\align" in text
             exported_card(api, PROJECT, extra, r"\begin{align}", r"\bigl[", r"\bigr]",
                           r"\appendix", r"\tag{A.1}", r"\eqref{", r"\textit{Step 2.}",
                           r"\pageref{point-app:point}", r"\label{point-app:point}")
@@ -518,7 +520,7 @@ def manuscript(server):
             (draft,) = turn["suggestions"]
             mapping = draft["map"]
             assert mapping["unresolved_references"] == ["eq:later", "sec:later"]
-            assert draft["source"].count(r"\tex_unresolved(") == 3
+            assert draft["source"].count(r"\missing(") == 3
             assert not (incomplete / "structure.yu").exists()
             api("save_migration", "saved", source=draft["source"], map=mapping, folder="", **save)
             assert (incomplete / "structure.yu").read_text() == draft["source"]

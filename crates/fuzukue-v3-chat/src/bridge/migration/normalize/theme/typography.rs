@@ -454,7 +454,7 @@ impl Style {
         let w = (self.measure.ceil() as usize).min(self.screen.width as usize - x);
         let tag = self.tag(size, lead, baseline + BOX_BASELINE + gap, false);
         Some(format!(
-            r#"\tex_strip({x},{w},110,"{tag}")[\tex_ink({r},{g},{b})["#
+            r#"\tex_strip({x},{w},110,"{tag}")[\textcolor({r},{g},{b})["#
         ))
     }
     pub(super) fn heading(&self, n: usize) -> (String, &'static str) {

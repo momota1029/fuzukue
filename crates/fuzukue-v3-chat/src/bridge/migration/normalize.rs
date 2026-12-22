@@ -5,6 +5,7 @@ use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod alignment;
+mod commands;
 mod crossrefs;
 mod external;
 pub(super) use external::Catalog;
@@ -39,6 +40,13 @@ mod verbatim;
 pub(super) const CARD_BOUNDARY: &str = "%\u{e002}\n";
 
 #[derive(Default)]
+pub(super) struct Resources {
+    pub images: BTreeMap<String, String>,
+    pub listings: BTreeMap<String, String>,
+    pub snippets: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
 pub(super) struct Document {
     pub card_offsets: Option<Vec<usize>>,
     pub text: String,
@@ -51,6 +59,10 @@ pub(super) struct Document {
     qr: qr::Codes,
     bib_keys: BTreeMap<String, Option<String>>,
     macros: BTreeMap<String, (usize, String)>,
+    defaults: BTreeMap<String, String>,
+    named_values: BTreeMap<String, String>,
+    scopes: Vec<BTreeMap<String, commands::Binding>>,
+    expanding: BTreeSet<String>,
     inline_definitions: BTreeSet<String>,
     operators: BTreeMap<String, String>,
     outline: Vec<String>,
@@ -80,6 +92,11 @@ pub(super) struct Document {
     slide_spacing: slide_spacing::Spacing,
     pub(super) slides: bool,
     images: BTreeMap<String, String>,
+    listings: BTreeMap<String, String>,
+    snippets: BTreeMap<String, String>,
+    pub(super) requested_inputs: BTreeSet<String>,
+    snippet_bytes: usize,
+    listing_bytes: usize,
     pub(super) placed_images: BTreeSet<String>,
     attached: bool,
     frame_number: usize,
@@ -225,16 +242,40 @@ fn citation_controls_stop_at_word_boundaries_and_leave_math_alone() {
     assert_eq!(citation_locator(unknown), unknown);
 }
 
-fn declaration(s: &str) -> Option<(&str, usize, &str, &str)> {
+struct Declaration<'a> {
+    cmd: &'a str,
+    name: &'a str,
+    count: usize,
+    default: Option<&'a str>,
+    body: &'a str,
+    tail: &'a str,
+}
+fn declaration(s: &str) -> Option<Declaration<'_>> {
     let (cmd, t) = command(s)?;
-    if !matches!(cmd, "newcommand" | "providecommand" | "renewcommand") {
+    if !matches!(
+        cmd,
+        "newcommand" | "providecommand" | "renewcommand" | "DeclareRobustCommand"
+    ) {
         return None;
     }
     let (name, t) = arg(t.strip_prefix('*').unwrap_or(t))?;
     let name = name.strip_prefix('\\')?;
     let (n, t) = option(t).unwrap_or(("0", t));
-    let (body, t) = group(t)?;
-    Some((name, n.parse().ok()?, body, t))
+    let count = n.parse().ok()?;
+    let (default, t) = if count > 0 {
+        option(t).map_or((None, t), |(v, t)| (Some(v), t))
+    } else {
+        (None, t)
+    };
+    let (body, tail) = group(t)?;
+    Some(Declaration {
+        cmd,
+        name,
+        count,
+        default,
+        body,
+        tail,
+    })
 }
 
 fn skip_option(s: &str) -> &str {
@@ -461,7 +502,7 @@ impl Document {
             source,
             flatten_highlights,
             "",
-            BTreeMap::new(),
+            Resources::default(),
             Catalog::default(),
             &[],
             false,
@@ -471,7 +512,7 @@ impl Document {
         source: &str,
         flatten_highlights: bool,
         bib: &str,
-        images: BTreeMap<String, String>,
+        resources: Resources,
         external: Catalog,
         missing: &[String],
         cards: bool,
@@ -487,7 +528,9 @@ impl Document {
         let source = standalone.as_deref().unwrap_or(source);
         let mut doc = Self {
             card_offsets: cards.then(Vec::new),
-            images,
+            images: resources.images,
+            listings: resources.listings,
+            snippets: resources.snippets,
             external,
             missing_inputs: !missing.is_empty(),
             pending: missing
@@ -535,12 +578,19 @@ impl Document {
                 rest = t;
                 continue;
             }
-            if let Some((name, n, body, tail)) = declaration(rest) {
-                if name == "arraystretch" && n == 0 {
-                    doc.table.stretch(body);
+            if let Some(decl) = declaration(rest) {
+                if decl.name == "arraystretch" && decl.count == 0 {
+                    doc.table.stretch(decl.body);
                 }
-                doc.define(name, n, body);
-                rest = tail;
+                if decl.default == Some(r"\right")
+                    && decl.count == 2
+                    && decl.body.split_whitespace().collect::<String>()
+                        == r"\relax\ifx#1\right\relax\left.\fi#2#1\rvert"
+                {
+                    doc.evaluations.insert(decl.name.into());
+                }
+                doc.define(&decl);
+                rest = decl.tail;
                 continue;
             }
             if let Some((cmd, t)) = command(rest) {
@@ -553,19 +603,6 @@ impl Document {
                 {
                     rest = after;
                     continue;
-                }
-                if cmd == "newcommand" {
-                    // Optional delimiter size followed by an expression
-                    // and a right evaluation bar.
-                    if let Some((name, args)) = group(t) {
-                        if let Some(def) = args.strip_prefix(r"[2][\right]").and_then(group) {
-                            if def.0.split_whitespace().collect::<String>()
-                                == r"\relax\ifx#1\right\relax\left.\fi#2#1\rvert"
-                            {
-                                doc.evaluations.insert(name.trim_start_matches('\\').into());
-                            }
-                        }
-                    }
                 }
                 if cmd == "let" {
                     if let Some((name, next)) = command(t.trim_start()) {
@@ -632,6 +669,8 @@ impl Document {
         }
         if preamble.is_empty() {
             doc.macros.clear();
+            doc.defaults.clear();
+            doc.named_values.clear();
             doc.extensions = Default::default();
             doc.crossrefs = Default::default();
             doc.switches
@@ -818,13 +857,40 @@ impl Document {
         Ok(Some(out))
     }
 
-    fn define(&mut self, name: &str, n: usize, body: &str) {
-        if n <= 9 && !name.is_empty() {
-            self.macros
-                .entry(name.into())
-                .and_modify(|d| d.0 = 10)
-                .or_insert((n, body.into()));
+    fn define(&mut self, decl: &Declaration<'_>) {
+        let Declaration {
+            cmd,
+            name,
+            count,
+            default,
+            body,
+            ..
+        } = *decl;
+        if count > 9 || name.is_empty() || name.len() > 96 {
+            return;
         }
+        self.record_binding(name);
+        if let Some(prior) = self.macros.get_mut(name) {
+            if cmd == "providecommand" {
+                return;
+            }
+            if cmd != "renewcommand" && (prior.0 != count || prior.1 != body) {
+                // An ambiguous pair of definitions must not silently pick
+                // the branch encountered last by the static scanner.
+                prior.0 = 10;
+                return;
+            }
+        }
+        if let Some(value) = default {
+            self.defaults.insert(name.into(), value.into());
+        } else {
+            self.defaults.remove(name);
+        }
+        // TeX discards a comment and its newline as it scans the
+        // definition. Otherwise a trailing '%' can swallow the next
+        // argument, including the marker for its anchor.
+        self.macros
+            .insert(name.into(), (count, strip_comments(body)));
     }
     fn mark(&mut self, value: impl Into<String>) -> String {
         let id = self.markers.len();
@@ -839,7 +905,7 @@ impl Document {
         let start = if self.slides {
             r"\tex_new_par()"
         } else {
-            r#"\tex_start("new-par")"#
+            r#"\new_paragraph()"#
         };
         // A blank line between displays is both the trailing and
         // leading paragraph boundary, but needs just one signal.
@@ -862,35 +928,23 @@ impl Document {
             self.text.push_str("\n\n");
         }
     }
-    pub fn guide(&mut self, value: &str) -> Result<()> {
-        let (signature, rows) = value
-            .strip_prefix("g1.")
-            .and_then(|s| s.split_once('|'))
-            .context("Missing layout digest")?;
+    pub fn check_guide(&self, value: &str) -> Result<()> {
         ensure!(
-            value.len() <= 768 * 1024
-                && signature.len() == 32
-                && signature.bytes().all(|b| b.is_ascii_hexdigit())
-                && !rows.is_empty()
-                && rows
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',' | b'|' | b'~')),
+            fuzukue_v3::layout::valid_reference(value),
             "Invalid layout coordinates"
         );
         if self.slides {
-            self.layout.slide_guide = Some(value.to_owned());
             return Ok(());
         }
         let js = self
             .layout
             .js
-            .as_mut()
+            .as_ref()
             .context("この文書クラスでは参照 PDF による配置を利用できません")?;
         ensure!(
             !js.columns,
             "二段組の参照 PDF 調整には未対応です。--reference を外すと二段組のまま変換できます"
         );
-        js.guide = Some(value.to_owned());
         Ok(())
     }
 
@@ -899,13 +953,13 @@ impl Document {
         let size = if face.0 == 0 { 10 } else { face.0 };
         let gap = face.1.map_or(0, |n| n + 1);
         self.paragraph();
-        self.emit(format!("\\tex_body({size},{gap})"));
+        self.emit(format!("\\body_size({size},{gap})"));
         self.paragraph();
     }
     fn vertical_space(&mut self, value: &str) {
         if let Some(mp) = self.layout.js.as_ref().and_then(|j| j.space(value)) {
             self.paragraph();
-            self.emit(format!("\\tex_space({mp})"));
+            self.emit(jsclasses::space_call(mp));
             self.paragraph();
         } else if self.layout.js.is_some() {
             self.notes.insert(format!("縦の空きの長さを確認: {value}"));
@@ -916,7 +970,7 @@ impl Document {
         self.emit(if self.layout.custom_head {
             "\\tex_sub{\n\n"
         } else {
-            r"\tex_size(12)["
+            r"\large["
         });
     }
     // A leading size in a frame heading belongs to its argument. Sending it
@@ -979,13 +1033,13 @@ impl Document {
         let name = js.abstract_name.clone();
         self.paragraph();
         if !name.trim().is_empty() {
-            self.emit(format!("\\tex_summary(\"{heading}\"){{\n\n"));
+            self.emit(format!("\\summary_block(\"{heading}\"){{\n\n"));
             self.render_title(&name, depth + 1)?;
             self.paragraph();
             self.emit("}");
             self.paragraph();
         }
-        self.emit(format!("\\tex_summary(\"{body}\"){{\n\n"));
+        self.emit(format!("\\summary_block(\"{body}\"){{\n\n"));
         self.render(text.trim(), depth + 1)?;
         self.paragraph();
         self.emit("}");
@@ -1034,7 +1088,7 @@ impl Document {
                         }
                         if subtitle && (size, lead) == (12, 17) {
                             self.paragraph();
-                            self.emit("\\tex_subtitle{\n\n");
+                            self.emit("\\subtitle{\n\n");
                         } else if subtitle
                             || size != if field == "title" { 17 } else { 12 }
                             || split
@@ -1044,16 +1098,23 @@ impl Document {
                             let extra = if split { " and" } else { "" };
                             self.paragraph();
                             self.emit(format!(
-                                "\\tex_front(\"{role} {size} {lead}{extra}\"){{\n\n"
+                                "\\front_line(\"{role} {size} {lead}{extra}\"){{\n\n"
                             ));
                             wrap = true;
                         }
                         base = lead;
                     } else if subtitle {
                         self.paragraph();
-                        self.emit("\\tex_subtitle{\n\n");
+                        self.emit("\\subtitle{\n\n");
                     }
-                    self.front(if first { style } else { "author" }, &content, depth)?;
+                    let style = if !first {
+                        "author"
+                    } else if self.layout.js.is_some() && matches!(field, "date" | "institute") {
+                        field
+                    } else {
+                        style
+                    };
+                    self.front(style, &content, depth)?;
                     if wrap {
                         self.emit("}");
                         self.paragraph();
@@ -1070,7 +1131,7 @@ impl Document {
                             .and_then(|j| j.front_space(length, base))
                         {
                             self.paragraph();
-                            self.emit(format!("\\tex_space({mp})"));
+                            self.emit(jsclasses::space_call(mp));
                             self.paragraph();
                         } else {
                             self.vertical_space(length);
@@ -1089,6 +1150,8 @@ impl Document {
         Ok(())
     }
     fn reference(&mut self, key: &str, page: bool) {
+        let expanded = self.expanded_key(key);
+        let key = expanded.as_deref().unwrap_or(key);
         if self.external_ref(key, false, page) {
             return;
         }
@@ -1155,7 +1218,16 @@ impl Document {
             };
         self.paragraph();
         if new_page {
-            self.emit(r"\tex_break{");
+            self.emit(
+                if self.layout.js.is_some()
+                    && !self.layout.custom_head
+                    && self.layout.rule.is_none()
+                {
+                    r"\next_page{"
+                } else {
+                    r"\tex_break{"
+                },
+            );
             self.paragraph();
         }
         let letters = self.heading_letters(title);
@@ -1165,7 +1237,7 @@ impl Document {
         if title.contains(['$', '\\', '{', '}', '[', ']', '%', '*', '/', '\n']) {
             let rich = self.layout.js.is_some();
             if rich {
-                self.emit("\\tex_join_heading{\n\n");
+                self.emit("\\with_title{\n\n");
                 self.paragraph();
             }
             if rich || id.is_some() {
@@ -1175,7 +1247,7 @@ impl Document {
                 }
                 self.paragraph();
             }
-            self.emit(r"\tex_size(13)[");
+            self.emit(r"\size(13)[");
             let title = title.replace(r"\\", " ").replace('\n', " ");
             self.render_title(&title, depth + 1)?;
             self.emit("]");
@@ -1205,6 +1277,7 @@ impl Document {
         let outer_picture = self.picture;
         let outer_table = self.table.clone();
         let mut groups = Vec::new();
+        let inherited_scopes = self.scopes.len();
         while !s.is_empty() {
             self.steps += 1;
             ensure!(
@@ -1436,9 +1509,9 @@ impl Document {
                                 self.paragraph();
                                 self.emit(format!("\\place(x=25,y={y},width=448,height=40,wrap=false){{\n\n\\tex_face(\"{face} {} {} 512 {}\"){{\n\n",n as usize*1000,(lead*1000.).round()as usize,(baseline*1000.).round()as usize));
                                 if let Some([r, g, b]) = color {
-                                    self.emit(format!("\\tex_ink({r},{g},{b})["));
+                                    self.emit(format!("\\textcolor({r},{g},{b})["));
                                 }
-                                self.emit(format!("\\tex_size({n})["));
+                                self.emit(type_size(n));
                                 self.render(content, depth + 1)?;
                                 self.emit("]");
                                 if color.is_some() {
@@ -1456,6 +1529,44 @@ impl Document {
                         && self.centered
                         && !self.title
                         && size.is_some_and(|n| n >= 14);
+                    // A size and face declaration covers every line in the
+                    // group. Emit one editable phrase per explicit line.
+                    if let Some(n) = size.filter(|_| {
+                        js_size
+                            && !custom_title
+                            && !content.contains(r"\begin")
+                            && !content.replace(r"\\", "").contains(r"\[")
+                            && !content.contains(r"\par")
+                            && metadata_row(content).1.is_some()
+                    }) {
+                        let mut lines = content;
+                        loop {
+                            let (line, more) = metadata_row(lines);
+                            if !line.trim().is_empty() {
+                                if bold {
+                                    self.emit(r"\strong[");
+                                }
+                                self.emit(type_size(n));
+                                self.render(line.trim(), depth + 1)?;
+                                self.emit(if bold { "]]" } else { "]" });
+                            }
+                            let Some(rest) = more else {
+                                break;
+                            };
+                            self.paragraph();
+                            if let Some((value, rest)) = option(rest.trim_start_matches('*')) {
+                                self.vertical_space(value);
+                                lines = rest;
+                            } else {
+                                lines = rest;
+                            }
+                        }
+                        if part.ends_with(r"\par") {
+                            self.paragraph();
+                        }
+                        s = tail;
+                        continue;
+                    }
                     let decorated = bold
                         && !block_size
                         && !custom_title
@@ -1466,7 +1577,7 @@ impl Document {
                         && !content.contains(r"\[")
                         && !content.contains(r"\par");
                     if decorated {
-                        self.emit(r"\tex_strong[");
+                        self.emit(r"\strong[");
                     }
                     let accent = color.filter(|_| !custom_title).filter(|_| {
                         !block_size
@@ -1476,7 +1587,7 @@ impl Document {
                             && self.layout.slide_gap.is_none()
                     });
                     if let Some([r, g, b]) = accent {
-                        self.emit(format!("\\tex_ink({r},{g},{b})["));
+                        self.emit(format!("\\textcolor({r},{g},{b})["));
                     }
                     if custom_title
                         || (!self.slides
@@ -1515,7 +1626,7 @@ impl Document {
                             self.paragraph();
                             self.emit(format!("\\tex_skip({gap}){{\n\n"));
                         }
-                        self.emit(format!("\\tex_size({n})["));
+                        self.emit(type_size(n));
                         self.render(content, depth + 1)?;
                         self.emit("]");
                         if gap.is_some() {
@@ -1545,7 +1656,7 @@ impl Document {
                         {
                             let outer = if previous.0 == 0 { 10 } else { previous.0 };
                             self.paragraph();
-                            self.emit(format!(r#"\tex_start("end-size {outer}")"#));
+                            self.emit(format!(r#"\end_size({outer})"#));
                         }
                         self.set_body_face(previous);
                         if js
@@ -1621,23 +1732,40 @@ impl Document {
                     || c == '-'
                         && s.starts_with("- ")
                         && (self.text.is_empty() || self.text.ends_with(char::is_whitespace));
-                if prefix || matches!(c, '(' | '/' | '[' | ']' | '*' | '#' | '\x60') {
-                    self.emit(format!("\\tex_char(\"\\u{{{:x}}}\")", c as u32));
+                // A single slash is text. Preserve it through the TeX pass
+                // without constructing a comment in the Yumark source.
+                if c == '/' && !s.starts_with("//") && !s.starts_with("/*") {
+                    self.emit("/");
+                } else if c == '(' && !self.text.ends_with('\u{e001}') {
+                    self.emit("(");
+                } else if prefix || matches!(c, '(' | '/' | '[' | ']' | '*' | '#' | '\x60') {
+                    self.emit(format!(r#"\chars("{c}")"#));
                 } else {
                     self.text.push(c);
                 }
                 s = &s[c.len_utf8()..];
                 continue;
             };
-            if let Some((name, n, body, tail)) = declaration(s) {
-                if name == "arraystretch" && n == 0 && self.table.stretch(body) {
-                    s = tail;
+            if let Some(decl) = declaration(s) {
+                if decl.name == "arraystretch" && decl.count == 0 && self.table.stretch(decl.body) {
+                    s = decl.tail;
                     continue;
                 }
-                self.define(name, n, body);
-                self.inline_definitions.insert(name.into());
-                self.notes.insert("本文中の命令定義を確認".into());
-                s = tail;
+                self.define(&decl);
+                self.inline_definitions.insert(decl.name.into());
+                s = decl.tail;
+                continue;
+            }
+            if cmd == "lstinputlisting" {
+                let (options, rest) = option(t).unwrap_or(("", t));
+                if let Some((path, after)) = group(rest) {
+                    self.input_listing(path.trim(), options, depth)?;
+                    s = after;
+                    continue;
+                }
+            }
+            if let Some(after) = self.reading_command(cmd, t, depth)? {
+                s = after;
                 continue;
             }
             if !self.macros.contains_key(cmd) {
@@ -1674,14 +1802,14 @@ impl Document {
             }
             if self.crossrefs.url(cmd) {
                 if let Some((value, after)) = group(t) {
-                    let value = value
+                    let value = self
+                        .literal_value(value)
+                        .as_deref()
+                        .unwrap_or(value)
                         .replace(r"\_", "_")
                         .replace(r"\%", "%")
                         .replace(r"\#", "#");
-                    self.emit(format!(
-                        "\\tex_char(\"{}\")",
-                        verbatim::quoted(&value, false)
-                    ));
+                    self.plain_or_literal(&value);
                     s = after;
                     continue;
                 }
@@ -1724,7 +1852,10 @@ impl Document {
                 .copied()
             {
                 let (yes, no, tail) = branch(t, &self.switches).context("Missing matching \\fi")?;
-                self.render(if value { yes } else { no }, depth + 1)?;
+                self.render(
+                    jsclasses::after_control_word(if value { yes } else { no }),
+                    depth + 1,
+                )?;
                 s = tail;
                 continue;
             }
@@ -1777,7 +1908,7 @@ impl Document {
                 {
                     let (style, tail) = group(t).unwrap();
                     self.paragraph();
-                    self.emit(format!("\\tex_thispage(\"{style}\")"));
+                    self.emit(format!("\\thispagestyle(\"{style}\")"));
                     self.paragraph();
                     next = tail;
                 }
@@ -1814,7 +1945,7 @@ impl Document {
                     self.start_frame();
                     self.text.push_str(r"\begin{frame}{}");
                     self.paragraph();
-                    self.emit(r"\tex_size(22)[");
+                    self.emit(r"\Huge[");
                     self.render_title(title, depth + 1)?;
                     self.emit("]");
                     self.paragraph();
@@ -1893,7 +2024,7 @@ impl Document {
                     }
                     let talk = self.talkstyle && self.layout.theme.is_some();
                     if talk && cmd == "framesubtitle" {
-                        self.emit(r"\tex_ink(154,168,182)[");
+                        self.emit(r"\textcolor(154,168,182)[");
                     }
                     self.render_title(title, depth + 1)?;
                     if cmd == "frametitle" {
@@ -1914,6 +2045,22 @@ impl Document {
                 "begin" | "end" if group(t).is_some() => {
                     let (kind, tail) = group(t).unwrap();
                     let open = cmd == "begin";
+                    if open && kind == "titlepage" && self.layout.js.is_some() {
+                        if let Some((body, after)) = environments::parts(tail, kind) {
+                            self.paragraph();
+                            self.emit("\\titlepage{\n\n");
+                            let previous = self.body_face;
+                            self.render(body, depth + 1)?;
+                            if self.body_face != previous {
+                                self.set_body_face(previous);
+                            }
+                            self.paragraph();
+                            self.emit("}");
+                            self.paragraph();
+                            s = after;
+                            continue;
+                        }
+                    }
                     if open
                         && kind == "columns"
                         && self.layout.theme.as_ref().is_some_and(|t| t.precise())
@@ -2030,7 +2177,7 @@ impl Document {
                             if open {
                                 if let Some((msg, tail)) = group(tail) {
                                     self.emit(format!(
-                                        "\\tex_char(\"{}\")",
+                                        "\\chars(\"{}\")",
                                         verbatim::quoted(msg, false)
                                     ));
                                     self.paragraph();
@@ -2161,7 +2308,7 @@ impl Document {
                             let (body, after) = tail.split_once(r"\end{proof}").unwrap();
                             let (heading, body) = option(body).unwrap_or(("証明", body));
                             self.paragraph();
-                            self.emit(r"\tex_strong[");
+                            self.emit(r"\strong[");
                             self.render(heading, depth + 1)?;
                             self.emit("]");
                             self.text.push('　');
@@ -2202,7 +2349,7 @@ impl Document {
                             self.centered = kind == "center";
                             self.paragraph();
                             if self.centered {
-                                self.emit(r"\tex_center{");
+                                self.emit(r"\center{");
                             } else {
                                 let mut n = 10;
                                 if let Some((size, inner)) = command(body.trim_start())
@@ -2211,7 +2358,7 @@ impl Document {
                                     n = size;
                                     body = inner;
                                 }
-                                self.emit(format!("\\tex_quote({n}){{"));
+                                self.emit(format!("\\quote({n}){{"));
                             }
                             self.paragraph();
                             self.render(body.trim(), depth + 1)?;
@@ -2247,7 +2394,7 @@ impl Document {
                                     next = group(next).map_or(next, |(_, t)| t);
                                 } else if self.talkstyle && self.layout.theme.is_some() {
                                     if let Some((heading, rest)) = group(next) {
-                                        self.emit(r"\tex_ink(92,203,192)[");
+                                        self.emit(r"\textcolor(92,203,192)[");
                                         self.render_title(heading, depth + 1)?;
                                         self.emit("]");
                                         self.paragraph();
@@ -2340,7 +2487,7 @@ impl Document {
                             if open {
                                 next = group(tail).map_or(tail, |(_, a)| a);
                                 if self.slides {
-                                    self.emit(r"\tex_strong[参考文献]");
+                                    self.emit(r"\strong[参考文献]");
                                     self.paragraph();
                                 } else if self.manual.active() {
                                     let (title, key) = self
@@ -2353,9 +2500,9 @@ impl Document {
                                             .get("section")
                                             .is_some_and(|(_, s)| s.contains(r"\sub"));
                                     self.emit(if compact {
-                                        "\\tex_division(\"sub-star\"){\n\n"
+                                        "\\division(\"sub-star\"){\n\n"
                                     } else {
-                                        "\\tex_division(\"section-star\"){\n\n"
+                                        "\\division(\"section-star\"){\n\n"
                                     });
                                     self.heading(
                                         "section",
@@ -2411,7 +2558,7 @@ impl Document {
                             // An empty block aborts article composition when
                             // the theorem begins with a numbered display.
                             if title.is_empty() && body[..start].trim().is_empty() {
-                                self.emit(r#"\tex_char("\u{2003}")"#);
+                                self.emit(r#"\chars("\u{2003}")"#);
                             }
                             self.render(&body[..start], depth + 1)?;
                             self.text.push_str(&format!("\\end{{{name}}}"));
@@ -2485,7 +2632,7 @@ impl Document {
                                 let (label, rest) = option(tail).unwrap_or(("", tail));
                                 next = rest;
                                 if !caption.is_empty() || !label.is_empty() {
-                                    self.emit(r"\tex_strong[");
+                                    self.emit(r"\strong[");
                                     self.render_title(&caption, depth + 1)?;
                                     if !caption.is_empty() && !label.is_empty() {
                                         self.text.push(' ');
@@ -2548,7 +2695,7 @@ impl Document {
                                 self.notes.insert("図表の位置は本文中に固定".into());
                             }
                             self.paragraph();
-                            self.emit(format!("\\tex_group(\"{tag}\"){{\n\n"));
+                            self.emit(format!("\\group_block(\"{tag}\"){{\n\n"));
                             self.render(body.trim(), depth + 1)?;
                             self.paragraph();
                             self.emit("}");
@@ -2575,7 +2722,7 @@ impl Document {
                             if open {
                                 let (heading, rest) =
                                     option(overlay(tail).1).unwrap_or((kind, overlay(tail).1));
-                                self.emit(r"\tex_strong[");
+                                self.emit(r"\strong[");
                                 self.render_title(heading, depth + 1)?;
                                 self.emit("]");
                                 self.text.push('　');
@@ -2620,7 +2767,7 @@ impl Document {
                                             .as_ref()
                                             .map(|theme| theme.block_title(kind))
                                         {
-                                            self.emit(format!(r"\tex_ink({r},{g},{b})["));
+                                            self.emit(format!(r"\textcolor({r},{g},{b})["));
                                             self.render_title(title, depth + 1)?;
                                             self.emit("]");
                                         } else {
@@ -2732,7 +2879,7 @@ impl Document {
                         .as_ref()
                         .is_some_and(|js| js.proof_name.is_some()) =>
                 {
-                    self.emit(r"\tex_qed()");
+                    self.emit(r"\qed()");
                 }
                 "qedhere" => self.text.push('□'),
                 "producing" if self.ams_manual => self.paragraph(),
@@ -2753,7 +2900,7 @@ impl Document {
                 {
                     let (v, tail) = group(t).unwrap();
                     if matches!(cmd, "cn" | "ncn" | "cs") {
-                        self.emit(r#"\tex_char("\\")"#);
+                        self.emit(r#"\chars("\\")"#);
                     }
                     if cmd == "qq" {
                         self.text.push('“')
@@ -2770,7 +2917,7 @@ impl Document {
                 {
                     let (name, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
                     self.paragraph();
-                    self.emit("\\tex_division(\"section-star\"){\n\n");
+                    self.emit("\\division(\"section-star\"){\n\n");
                     self.heading("section", name, None, depth, false)?;
                     self.emit("}");
                     self.paragraph();
@@ -2786,7 +2933,7 @@ impl Document {
                 {
                     self.unnumbered_chapters = cmd != "mainmatter";
                     self.paragraph();
-                    self.emit(format!(r#"\tex_start("{cmd}")"#));
+                    self.emit(format!(r#"\{cmd}()"#));
                     self.paragraph();
                 }
                 "chapter" | "section" | "subsection" | "subsubsection" if !self.slides => {
@@ -2834,10 +2981,33 @@ impl Document {
                         || cmd != level
                     {
                         let label = crossrefs::heading_label(tail);
-                        if role {
+                        let rich =
+                            name.contains(['$', '\\', '{', '}', '[', ']', '%', '*', '/', '\n']);
+                        if role
+                            && (star || rich && level == cmd && !self.layout.custom_head)
+                            && label.is_none()
+                            && !name.trim_start().starts_with(r"\label")
+                        {
+                            self.paragraph();
+                            let page = match (star, following_heading.is_some()) {
+                                (true, false) => "",
+                                (true, true) => "(page=true)",
+                                (false, false) => "(numbered=true)",
+                                (false, true) => "(numbered=true,page=true)",
+                            };
+                            self.emit(format!("\\{cmd}_title{page}["));
+                            let title = name.replace(r"\\", " ").replace('\n', " ");
+                            self.render_title(&title, depth + 1)?;
+                            self.emit("]");
+                            self.paragraph();
+                            s = tail;
+                            continue;
+                        }
+                        let wrap = role && (star || level != cmd || rich);
+                        if wrap {
                             self.paragraph();
                             self.emit(format!(
-                                "\\tex_division(\"{cmd}{}\"){{\n\n",
+                                "\\division(\"{cmd}{}\"){{\n\n",
                                 if star { "-star" } else { "" }
                             ));
                         }
@@ -2848,7 +3018,7 @@ impl Document {
                             depth,
                             following_heading.is_some(),
                         )?;
-                        if role {
+                        if wrap {
                             self.emit("}");
                             self.paragraph();
                         }
@@ -2881,7 +3051,7 @@ impl Document {
                             let annotated = self.layout.js.is_some();
                             if annotated {
                                 self.paragraph();
-                                self.emit(r"\tex_first{");
+                                self.emit(r"\first_page{");
                                 self.paragraph();
                             }
                             self.heading("section", title, Some(label), depth, false)?;
@@ -3062,9 +3232,9 @@ impl Document {
                         && !body.contains(r"\begin");
                     if tinted {
                         self.emit(if cmd == "teal" {
-                            r"\tex_ink(92,203,192)["
+                            r"\textcolor(92,203,192)["
                         } else {
-                            r"\tex_ink(154,168,182)["
+                            r"\textcolor(154,168,182)["
                         });
                     }
                     self.render(body, depth + 1)?;
@@ -3078,7 +3248,7 @@ impl Document {
                         .insert(format!("スライドの装飾を簡略化: \\{cmd}"));
                     next = tail;
                 }
-                "*" => self.emit(r#"\tex_char("\u{2a}")"#),
+                "*" => self.emit(r#"\chars("\u{2a}")"#),
                 "let" if t.trim_start().starts_with(r"\emph\titleemph") => {
                     next = t.trim_start().strip_prefix(r"\emph\titleemph").unwrap();
                 }
@@ -3090,7 +3260,22 @@ impl Document {
                 "grey" | "muted" if self.slides => {
                     self.notes.insert("淡色の文字を本文色で表示".into());
                 }
-                "textbackslash" => self.emit(r#"\tex_char("\\")"#),
+                "texttt" if group(t).is_some_and(|p| verbatim::code(p.0).is_some()) => {
+                    let (body, tail) = group(t).unwrap();
+                    self.emit(verbatim::code(body).unwrap());
+                    next = tail;
+                }
+                "textbackslash" => self.emit(r#"\chars("\\")"#),
+                "textasciicircum" | "textasciitilde" | "textunderscore" => {
+                    self.emit(match cmd {
+                        "textasciicircum" => r#"\chars("^")"#,
+                        "textasciitilde" => r#"\chars("~")"#,
+                        _ => r#"\chars("_")"#,
+                    });
+                    next = t
+                        .strip_prefix("{}")
+                        .unwrap_or_else(|| jsclasses::after_control_word(t));
+                }
                 "textquotesingle" => self.text.push('\''),
                 "tabularnewline" => self.paragraph(),
                 "addlinespace" => next = skip_option(t),
@@ -3131,7 +3316,7 @@ impl Document {
                         }
                     }
                     if !selected.is_empty() {
-                        self.emit(format!("\\tex_nocite(\"{}\")", selected.join(",")));
+                        self.emit(format!("\\nocite(\"{}\")", selected.join(",")));
                     }
                     next = tail;
                 }
@@ -3268,13 +3453,9 @@ impl Document {
                     let top = cmd == "paragraph";
                     let article = self.layout.js.as_ref().unwrap().xe;
                     self.paragraph();
-                    self.emit(if top {
-                        r#"\tex_start("runin")"#
-                    } else {
-                        r#"\tex_start("noindent")"#
-                    });
+                    self.emit(if top { r#"\runin()"# } else { r#"\noindent()"# });
                     self.paragraph();
-                    self.emit(r"\tex_strong[");
+                    self.emit(r"\strong[");
                     if top && !article {
                         let mark = self.layout.js.as_ref().unwrap().paragraph_mark.clone();
                         self.render_title(&mark, depth + 1)?;
@@ -3288,7 +3469,7 @@ impl Document {
                         .and_then(|(key, rest)| self.page_anchor(key).then_some(rest))
                         .unwrap_or(tail);
                     if article {
-                        self.emit(r"\glue(1000)");
+                        self.emit(r"\quad()");
                     } else {
                         self.text.push('　');
                     }
@@ -3302,6 +3483,23 @@ impl Document {
                     next = t
                         .strip_prefix("{}")
                         .unwrap_or_else(|| jsclasses::after_control_word(t));
+                }
+                "caption" if self.caption_env.is_some() && self.layout.js.is_none() => {
+                    self.paragraph();
+                    next = skip_option(t);
+                    if let Some((key, caption, tail)) =
+                        group(next).and_then(|(inner, after)| floats::split(inner, after))
+                    {
+                        if let Some((kind, number)) = self.captions.get(key) {
+                            self.text.push_str(&format!("{kind} {number}: "));
+                            self.render(caption.trim(), depth + 1)?;
+                            self.paragraph();
+                            self.notes.insert(
+                                "図表の番号と参照は原稿順で固定。並べ替えた場合は番号を確認".into(),
+                            );
+                            next = tail;
+                        }
+                    }
                 }
                 "caption"
                     if self.caption_env.is_some()
@@ -3413,7 +3611,7 @@ impl Document {
                                 || self.talkstyle && self.layout.theme.is_some());
                         if italic {
                             self.emit(if self.layout.js.is_some() {
-                                r"\tex_italic["
+                                r"\textit["
                             } else {
                                 r"\tex_emph["
                             });
@@ -3421,10 +3619,10 @@ impl Document {
                         let sans =
                             cmd == "textsf" && self.layout.js.is_some() && !body.contains("\n\n");
                         if sans {
-                            self.emit(r"\tex_sans[");
+                            self.emit(r"\sans_serif[");
                         }
                         if bold && !italic {
-                            self.emit(r"\tex_strong[");
+                            self.emit(r"\strong[");
                         }
                         if matches!(cmd, "footnote" | "thanks") {
                             self.text.push('（');
@@ -3471,7 +3669,7 @@ impl Document {
                                 self.bib_heading = Some((title.to_owned(), key.to_owned()));
                                 if following_heading.is_some() {
                                     self.paragraph();
-                                    self.emit(r"\tex_newpage()");
+                                    self.emit(r"\newpage()");
                                     self.paragraph();
                                 }
                             } else if let Some((mark, rest)) =
@@ -3482,7 +3680,7 @@ impl Document {
                                 })
                             {
                                 self.paragraph();
-                                self.emit(format!("\\tex_unlisted(\"{mark}\"){{\n\n"));
+                                self.emit(format!("\\unlisted(\"{mark}\"){{\n\n"));
                                 self.heading("section", title, Some(key), depth, true)?;
                                 self.emit("}");
                                 self.paragraph();
@@ -3498,6 +3696,16 @@ impl Document {
                             }
                         } else if self.page_anchor(key) {
                             next = tail;
+                            // Several labels can deliberately share one
+                            // phantom section, including inside a macro.
+                            while let Some((alias, after)) =
+                                next.trim_start().strip_prefix(r"\label").and_then(group)
+                            {
+                                if !self.page_anchor(alias) {
+                                    break;
+                                }
+                                next = after;
+                            }
                         }
                     }
                 }
@@ -3510,12 +3718,12 @@ impl Document {
                     if self.layout.js.as_ref().is_some_and(|js| js.columns) =>
                 {
                     self.paragraph();
-                    self.emit(r#"\tex_start("clear")"#);
+                    self.emit(r#"\clearpage()"#);
                     self.paragraph();
                 }
                 "clearpage" | "newpage" | "cleardoublepage" if self.layout.js.is_some() => {
                     self.paragraph();
-                    self.emit(r"\tex_newpage()");
+                    self.emit(r"\newpage()");
                     self.paragraph();
                 }
                 "pagebreak" if !self.macros.contains_key(cmd) && !self.slides => {
@@ -3523,7 +3731,7 @@ impl Document {
                     match priority.trim() {
                         "4" if self.layout.js.is_some() => {
                             self.paragraph();
-                            self.emit(r"\tex_newpage()");
+                            self.emit(r"\newpage()");
                             self.paragraph();
                         }
                         "4" => {
@@ -3544,7 +3752,7 @@ impl Document {
                     if self.layout.js.is_some()
                         && self.text.trim_end_matches([' ', '\t']).ends_with("\n\n") =>
                 {
-                    self.emit(r#"\tex_start("noindent")"#);
+                    self.emit(r#"\noindent()"#);
                     self.paragraph();
                     next = jsclasses::after_control_word(t);
                 }
@@ -3572,7 +3780,7 @@ impl Document {
                     } else {
                         "section"
                     };
-                    self.emit(format!(r#"\tex_appendix("{level}")"#));
+                    self.emit(format!(r#"\appendix("{level}")"#));
                     self.paragraph();
                 }
                 "par" | "clearpage" | "newpage" | "cleardoublepage" | "linebreak" | "newline"
@@ -3592,9 +3800,11 @@ impl Document {
                 "begingroup" => {
                     ensure!(groups.len() < 256, "TeX のグループが深すぎます");
                     groups.push((self.table.clone(), self.body_face));
+                    self.scopes.push(BTreeMap::new());
                 }
                 "endgroup" => {
                     if let Some((table, face)) = groups.pop() {
+                        self.restore_bindings();
                         self.table = table;
                         if self.body_face != face {
                             self.set_body_face(face);
@@ -3612,7 +3822,7 @@ impl Document {
                 | "printbibliography" => {}
                 "quad" | "qquad" => {
                     self.emit(if cmd == "quad" {
-                        r"\glue(1000)"
+                        r"\quad()"
                     } else {
                         r"\glue(2000)"
                     });
@@ -3661,7 +3871,67 @@ impl Document {
                 "includegraphics" if group(skip_option(t)).is_some() => {
                     next = group(skip_option(t)).unwrap().1;
                     let raw = &s[..s.len() - next.len()];
-                    if let Some(name) = self
+                    if let Some(name) = self.images.get(raw).filter(|_| !self.slides).cloned() {
+                        self.placed_images.insert(name.clone());
+                        let options = option(t).map_or("", |p| p.0);
+                        let mut args = vec![];
+                        let mut unsupported = false;
+                        for field in options.split(',').map(str::trim) {
+                            if matches!(field, "" | "keepaspectratio" | "keepaspectratio=true") {
+                                continue;
+                            }
+                            if let Some((key, value)) = field.split_once('=') {
+                                let key = key.trim();
+                                let value =
+                                    value.trim().trim_start_matches('{').trim_end_matches('}');
+                                if key == "width" {
+                                    let fraction = [r"\linewidth", r"\columnwidth", r"\textwidth"]
+                                        .iter()
+                                        .find_map(|suffix| value.strip_suffix(suffix))
+                                        .and_then(|n| {
+                                            if n.trim().is_empty() {
+                                                Some(1.)
+                                            } else {
+                                                n.trim().parse::<f64>().ok()
+                                            }
+                                        });
+                                    if let Some(n) = fraction.filter(|v| (0.0001..=1.).contains(v))
+                                    {
+                                        if n != 1. {
+                                            args.push(format!(
+                                                "width={}",
+                                                jsclasses::decimal(100. * n)
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                }
+                                if matches!(key, "width" | "height" | "totalheight") {
+                                    let points = self
+                                        .layout
+                                        .js
+                                        .as_ref()
+                                        .and_then(|js| js.front_space(value, 10))
+                                        .map(|v| v as f64 / 1000.)
+                                        .or_else(|| layout::points(value));
+                                    if let Some(n) = points.filter(|v| (0.1..=10000.).contains(v)) {
+                                        let arg = if key == "width" { "points" } else { "height" };
+                                        args.push(format!("{arg}={}", jsclasses::decimal(n)));
+                                        continue;
+                                    }
+                                }
+                            }
+                            unsupported = true;
+                        }
+                        if unsupported {
+                            self.notes
+                                .insert(format!("図の倍率、切り抜き、回転を確認: {name}"));
+                        }
+                        args.push(format!("\"{name}\""));
+                        self.paragraph();
+                        self.emit(format!(r"\graphic({})", args.join(", ")));
+                        self.paragraph();
+                    } else if let Some(name) = self
                         .images
                         .get(raw)
                         .filter(|_| self.slides && !self.attached)
@@ -3702,14 +3972,12 @@ impl Document {
                     }
                 }
                 "hfill" | " " | "," | ";" | "and" => self.text.push('　'),
-                "_" | "&" | "#" | "%" | "$" | "{" | "}" => self.emit(format!(
-                    "\\tex_char(\"{}\")",
-                    if cmd == "%" { r"\u{25}" } else { cmd }
-                )),
+                "_" | "%" => self.emit(cmd),
+                "$" => self.emit(r"\$"),
+                "&" | "#" | "{" | "}" => self.emit(format!(r#"\chars("{cmd}")"#)),
                 "today" => {
-                    self.emit(r"\tex_today()");
-                    self.notes
-                        .insert("自動日付を tex_today の定義に保存".into());
+                    self.emit(r"\today()");
+                    self.notes.insert("日付は変換時点の表示に固定".into());
                     next = jsclasses::after_control_word(t);
                 }
                 "label"
@@ -3739,7 +4007,9 @@ impl Document {
                 "label"
                     if self.layout.js.is_some()
                         && group(t).is_some_and(|(key, _)| {
-                            self.crossrefs.prose_labels.contains(key) && self.page_anchor(key)
+                            (self.crossrefs.prose_labels.contains(key)
+                                || self.expanded_key(key).is_some())
+                                && self.page_anchor(key)
                         }) =>
                 {
                     next = group(t).unwrap().1;
@@ -3755,9 +4025,9 @@ impl Document {
                     }
                     if self.layout.js.is_some() && matches!(cmd, "ref" | "eqref") {
                         self.emit(if cmd == "eqref" {
-                            r"\tex_paren"
+                            r"\paren_ref"
                         } else {
-                            r"\tex_number"
+                            r"\number_ref"
                         });
                     }
                     if cmd == "autoref" || (cmd == "eqref" && self.layout.js.is_none()) {
@@ -3815,7 +4085,7 @@ impl Document {
                             {
                                 self.text.pop();
                             }
-                            self.emit(format!("\\tex_size({size})["));
+                            self.emit(type_size(size));
                             self.render(text, depth + 1)?;
                             self.emit("]");
                             if persist {
@@ -3827,11 +4097,30 @@ impl Document {
                         }
                     }
                 }
-                _ if self.macros.contains_key(cmd) => {
-                    if let Some(tail) = self.wrapper(cmd, t, depth)? {
+                _ if self.macros.contains_key(cmd) || self.aliases.contains_key(cmd) => {
+                    let alias = self.aliases.get(cmd).cloned();
+                    let name = alias
+                        .as_deref()
+                        .filter(|k| self.macros.contains_key(*k))
+                        .unwrap_or(cmd);
+                    let read = if self.macros.contains_key(name)
+                        && self.expanding.insert(name.to_owned())
+                    {
+                        let result = self.wrapper(name, t, depth);
+                        self.expanding.remove(name);
+                        result?
+                    } else {
+                        None
+                    };
+                    if let Some(tail) = read {
                         next = tail;
                     } else {
-                        for _ in 0..self.macros[cmd].0.min(9) {
+                        if self.defaults.contains_key(name) {
+                            next = skip_option(next);
+                        }
+                        for _ in usize::from(self.defaults.contains_key(name))
+                            ..self.macros.get(name).map_or(0, |v| v.0.min(9))
+                        {
                             if let Some((_, tail)) = group(next) {
                                 next = tail;
                             } else {
@@ -3861,6 +4150,9 @@ impl Document {
         }
         self.picture = outer_picture;
         self.table = outer_table;
+        while self.scopes.len() > inherited_scopes {
+            self.restore_bindings();
+        }
         Ok(())
     }
     // Forward only a plain label. The other Beamer frame options are
@@ -3957,7 +4249,7 @@ impl Document {
         }
         if n == 1 && body == r"{\protect\ntt\bslash#1}" {
             if let Some((a, t)) = group(tail) {
-                self.emit(r#"\tex_char("\\")"#);
+                self.emit(r#"\chars("\\")"#);
                 self.render(a, depth + 1)?;
                 return Ok(Some(t));
             }
@@ -4016,17 +4308,26 @@ impl Document {
             self.text.push_str("査読前　");
             return Ok(Some(tail));
         }
-        if n > 4 || body.len() > 4096 {
+        if n > 9 || body.len() > 16384 {
             return Ok(None);
         }
         let mut args = vec![];
         let mut rest = tail;
-        for _ in 0..n {
-            let Some((a, t)) = group(rest) else {
+        let default = self.defaults.get(cmd).cloned();
+        if let Some(value) = &default {
+            let (first, t) = option(rest).unwrap_or((value, rest));
+            args.push(first);
+            rest = t;
+        }
+        for _ in args.len()..n {
+            let Some((a, t)) = arg(rest) else {
                 return Ok(None);
             };
             args.push(a);
             rest = t;
+        }
+        if self.reading_wrapper(&body, &args, depth)? {
+            return Ok(Some(rest));
         }
         if self.layout.js.is_some()
             && n == 2
@@ -4050,7 +4351,7 @@ impl Document {
         {
             self.paragraph();
             if self.layout.js.is_some() {
-                self.emit("\\tex_box{\n\n");
+                self.emit("\\boxed_text{\n\n");
             }
             self.emit(r"\tex_accent[");
             self.render(args[0], depth + 1)?;
@@ -4070,7 +4371,7 @@ impl Document {
                     self.claims += 1;
                     self.claim_numbers.insert(args[0].into(), self.claims);
                     self.paragraph();
-                    self.emit(format!("\\tex_claim({}){{\n\n", self.claims));
+                    self.emit(format!("\\claim({}){{\n\n", self.claims));
                 }
                 self.text
                     .push_str(&format!("\n\\begin{{lemma}}\\label{{{}}}\n", args[0]));
@@ -4112,7 +4413,7 @@ impl Document {
                     .flatten();
                 if let Some(mark) = &mark {
                     self.paragraph();
-                    self.emit(format!("\\tex_marked(\"{mark}\"){{\n\n"));
+                    self.emit(format!("\\marked(\"{mark}\"){{\n\n"));
                 }
                 self.heading(
                     if body.contains(r"\refstepcounter{section}") {
@@ -4141,9 +4442,9 @@ impl Document {
             }
             if self.layout.js.is_some() && !body.contains(r"\pageref") {
                 self.emit(if body.contains(r"(\ref") {
-                    r"\tex_paren"
+                    r"\paren_ref"
                 } else {
-                    r"\tex_number"
+                    r"\number_ref"
                 });
             }
             self.reference(args[0], body.contains(r"\pageref"));
@@ -4184,7 +4485,7 @@ impl Document {
                 if body.contains(r"\,") {
                     self.emit(r"\glue(167)");
                 }
-                self.emit(r"\tex_size(7)[");
+                self.emit(r"\scriptsize[");
             }
             if tinted && !tiny {
                 self.emit("]");
@@ -4225,7 +4526,7 @@ impl Document {
                 .as_ref()
                 .and_then(|_| jsclasses::index_columns(&body));
             if let Some((left, math, right)) = columns {
-                self.emit(format!("\\tex_index({left},{math},{right}){{\n\n"));
+                self.emit(format!("\\index_line({left},{math},{right}){{\n\n"));
                 self.paragraph();
             }
             let tail_page = columns.is_some_and(|c| c.2 > 0);
@@ -4262,7 +4563,7 @@ impl Document {
                 let key = format!("{}{}", if equation { "eq:" } else { "" }, args[0]);
                 self.text.push('　');
                 if self.layout.js.is_some() {
-                    self.emit(r"\tex_paren");
+                    self.emit(r"\paren_ref");
                 }
                 self.reference(&key, false);
                 if let Some(prefix) = page_column {
@@ -4279,6 +4580,10 @@ impl Document {
             self.text.push_str(r"　$\square$");
         } else if n > 0
             && (body.contains("color")
+                || body
+                    .strip_prefix('{')
+                    .and_then(|s| command(s.trim_start()))
+                    .is_some_and(|(name, _)| font(name).is_some())
                 || body.contains("text")
                 || body.contains("scriptsize")
                 || body.starts_with(r"\stackon")
@@ -4292,6 +4597,10 @@ impl Document {
                 || body.contains(r"\pageref{")
                 || body.contains(r"\eqref{")
                 || body.contains(r"\ref{")
+                || command(body.trim_start()).is_some_and(|(name, _)| {
+                    name.strip_prefix("if")
+                        .is_some_and(|key| self.switches.contains_key(key))
+                })
                 || self.layout.js.is_some()
                     && (body.contains(r"\gdef")
                         || body.contains(r"\begin{minipage}")
@@ -4300,23 +4609,9 @@ impl Document {
             && !body.contains("tikzpicture")
             && !body.contains("newcommand")
         {
-            let mut expanded = String::new();
-            let mut chunks = body.split('#');
-            expanded.push_str(chunks.next().unwrap());
-            for part in chunks {
-                let Some(digit) = part.chars().next().and_then(|c| c.to_digit(10)) else {
-                    return Ok(None);
-                };
-                let Some(arg) = args.get((digit as usize).wrapping_sub(1)) else {
-                    return Ok(None);
-                };
-                ensure!(
-                    expanded.len() + arg.len() < 256 * 1024,
-                    "Macro expansion limit"
-                );
-                expanded.push_str(arg);
-                expanded.push_str(&part[1..]);
-            }
+            let Some(expanded) = environments::substitute(&body, &args) else {
+                return Ok(None);
+            };
             self.render(&expanded, depth + 1)?;
         } else {
             return Ok(None);
@@ -4324,4 +4619,22 @@ impl Document {
         self.notes.insert(format!("命令定義を展開: \\{cmd}"));
         Ok(Some(rest))
     }
+}
+
+fn type_size(n: u8) -> String {
+    let cmd = match n {
+        6 => "tiny",
+        7 => "scriptsize",
+        8 => "footnotesize",
+        9 => "small",
+        10 => "normalsize",
+        12 => "large",
+        14 => "Large",
+        17 => "LARGE",
+        20 => "huge",
+        22 => "Huge",
+        30 => "HUGE",
+        _ => return format!("\\size({n})["),
+    };
+    format!("\\{cmd}[")
 }

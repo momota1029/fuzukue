@@ -1,7 +1,7 @@
 my tex_grey = rgb {red:154,green:168,blue:182}
 my tex_teal = rgb {red:92,green:203,blue:192}
 my tex_white = rgb {red:236,green:241,blue:244}
-my tex_body(d: _ -> [typography] rows) = color(with_family(fragment d,faces(heavy=1,0)),tex_white)
+my slide_body(d: _ -> [typography] rows) = color(with_family(fragment d,faces(heavy=1,0)),tex_white)
 my tex_emph(d: _ -> [typography] phrase) = with_body(d(paper {site:"",}),2)
 my tex_banner(d: _ -> [typography] phrase) = color(with_size(d(paper {site:"",}),15),tex_white)
 my tex_slide(tag: str, body: rows) =

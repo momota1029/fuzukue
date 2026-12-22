@@ -137,18 +137,18 @@ impl Document {
             u8::from(fixed)
         );
         self.paragraph();
-        self.emit(format!("\\tex_pair(\"{code}\"){{\n\n"));
+        self.emit(format!("\\pair(\"{code}\"){{\n\n"));
         for (i, p) in [left, right].into_iter().enumerate() {
             let style = self.body_face;
             let prior = self.centered;
             self.pane = Some(width * f64::from(p.width) / 10_000.);
             if i == 1 {
-                self.emit("\\tex_other()\n\n");
+                self.emit("\\other_column()\n\n");
             }
             let body = next_token(p.body);
             if let Some(("centering", inner)) = command(body) {
                 self.centered = true;
-                self.emit("\\tex_center{");
+                self.emit("\\center{");
                 self.paragraph();
                 self.render(inner.trim(), depth + 1)?;
                 self.paragraph();
@@ -168,10 +168,3 @@ impl Document {
         Ok(Some(after))
     }
 }
-
-pub(super) const HELPERS: &str = r#"my tex_part(t: str) = span {font:standard,kind:"statement-end",content:"",target:cite "layout" t}
-my tex_other() = rows {items:[tex_part "other"],}
-my tex_pair(spec: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    rows {items:[tex_part ("pair " + spec)] + body.items + [tex_part "endpair"],}
-"#;

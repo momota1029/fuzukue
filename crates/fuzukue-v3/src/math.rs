@@ -29,6 +29,7 @@ const SYMBOLS: &[(&str, char)] = &[
     ("and", '∧'),
     ("or", '∨'),
     ("without", '∖'),
+    ("complement", '∁'),
     ("parallel", '∥'),
     ("perp", '⊥'),
     ("tilde.op", '∼'),
@@ -138,6 +139,12 @@ const SYMBOLS: &[(&str, char)] = &[
     ("Im", 'ℑ'),
     ("Re", 'ℜ'),
     ("aleph", 'ℵ'),
+    ("beth", 'ℶ'),
+    ("gimel", 'ℷ'),
+    ("daleth", 'ℸ'),
+    ("eq.dot", '≐'),
+    ("ast.op.o", '⊛'),
+    ("amalg", '⨿'),
     ("and.big", '⋀'),
     ("angle", '∠'),
     ("angle.arc", '∡'),
@@ -183,6 +190,10 @@ const SYMBOLS: &[(&str, char)] = &[
     ("harpoon.lt", '↼'),
     ("harpoon.rb", '⇁'),
     ("harpoon.rt", '⇀'),
+    ("harpoon.tr", '↾'),
+    ("harpoon.tl", '↿'),
+    ("harpoon.br", '⇂'),
+    ("harpoon.bl", '⇃'),
     ("harpoons.rtlb", '⇌'),
     ("in.rev", '∋'),
     ("integral.quad", '⨌'),
@@ -284,8 +295,18 @@ const RANGES: &[(&str, u8, u8, char)] = &[
 
 /// Return a typable spelling for symbols produced by the TeX reader.
 pub fn spelling(c: char) -> Option<String> {
-    if c == '∗' {
-        return Some("*".into());
+    // Prefer unambiguous keyboard forms. Keep the left arrow named
+    // since "x<-1" also occurs in ordinary inequalities.
+    match c {
+        '∗' => return Some("*".into()),
+        '→' => return Some("->".into()),
+        '⇒' => return Some("=>".into()),
+        '↔' => return Some("<->".into()),
+        '⇔' => return Some("<=>".into()),
+        '≤' => return Some("<=".into()),
+        '≥' => return Some(">=".into()),
+        '≠' => return Some("!=".into()),
+        _ => (),
     }
     for (name, alphabet) in [("cal", CAL), ("bb", BB)] {
         if let Some(i) = alphabet.chars().position(|v| v == c) {
@@ -366,21 +387,12 @@ fn alphabet(name: &str, rest: &str) -> Option<(usize, String)> {
     if arg.is_empty() {
         return None;
     }
-    let value = arg
-        .bytes()
-        .map(|c| {
-            if c.is_ascii_uppercase() && matches!(name, "cal" | "bb") {
-                return (if name == "cal" { CAL } else { BB })
-                    .chars()
-                    .nth((c - b'A') as usize);
-            }
-            let &(_, lo, _, first) = RANGES
-                .iter()
-                .find(|&&(key, lo, hi, _)| name == key && (lo..=hi).contains(&c))?;
-            char::from_u32(first as u32 + u32::from(c - lo))
-        })
-        .collect::<Option<String>>()?;
-    Some((body.len() + 2, value))
+    // Standard alphabet calls are native syntax. Do not collapse them to a
+    // Unicode identifier: bb(P)lr(...) would become a single name "ℙlr".
+    if !arg.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((body.len() + 2, format!("{name}({arg})")))
 }
 
 fn binding(line: &str) -> Option<&str> {
@@ -452,6 +464,23 @@ pub fn lower(source: &str) -> Notation {
         }
         if line && mode == 0 && !quoted {
             let row = s.split('\n').next().unwrap();
+            if row.trim_start().starts_with("```") {
+                let indent = &row[..row.len() - row.trim_start().len()];
+                i += row.len();
+                if i < source.len() {
+                    i += 1;
+                }
+                for body in source[i..].split_inclusive('\n') {
+                    i += body.len();
+                    if body
+                        .strip_prefix(indent)
+                        .is_some_and(|s| s.trim_end() == "```")
+                    {
+                        break;
+                    }
+                }
+                continue;
+            }
             if row.trim() == "..." {
                 preamble = false;
             }
@@ -590,6 +619,9 @@ pub fn lower(source: &str) -> Notation {
             i += c.len_utf8();
             continue;
         };
+        if replacement == source[start..i] {
+            continue;
+        }
         out.text.push_str(&source[last..start]);
         out.text.push_str(&replacement);
         out.ends.push((out.text.len(), i));
@@ -606,7 +638,7 @@ mod tests {
     fn formula_boundaries_and_source_sites() {
         let s="my family = '$cal(F)$\n...\n# $cal(G)$\n*本文* \\$ $family subset.eq bb(R)^* * alpha_i$ 後\n$$:eq\nmathcal(A) \"* bb(Q)\" // *\n$$";
         let out = lower(s);
-        assert_eq!(out.text,"my family = '$ℱ$\n...\n# $cal(G)$\n*本文* \\$ $\\family; ⊆ ℝ^∗ ∗ α_i$ 後\n$$:eq\n𝒜 \"* bb(Q)\" // *\n$$");
+        assert_eq!(out.text,"my family = '$cal(F)$\n...\n# $cal(G)$\n*本文* \\$ $\\family; ⊆ bb(R)^∗ ∗ α_i$ 後\n$$:eq\ncal(A) \"* bb(Q)\" // *\n$$");
         for word in ["本文", "$family", " 後", "$$:eq", "\"* bb(Q)\""] {
             let i = s.find(word).unwrap();
             let j = out.lowered(i).unwrap();
@@ -624,7 +656,7 @@ mod tests {
         let lowered = lower(src);
         assert_eq!(
             lowered.text,
-            r#"-> $x<-1, ""^(n)sqrt( frac(a,b)) ≥ α → ℝ, "!=" $ "#
+            r#"-> $x<-1, ""^(n)sqrt( frac(a,b)) ≥ α → bb(R), "!=" $ "#
         );
         for token in ["n,", "frac", "a,b", " $ "] {
             let i = src.find(token).unwrap();
@@ -647,7 +679,14 @@ mod tests {
         {
             assert_eq!(
                 lower(&format!("$ {} $", spelling(c).unwrap())).text,
-                if c == '◇' {
+                if CAL.contains(c)
+                    || BB.contains(c)
+                    || RANGES.iter().any(|&(_, lo, hi, first)| (first as u32
+                        ..=first as u32 + u32::from(hi - lo))
+                        .contains(&(c as u32)))
+                {
+                    format!("$ {} $", spelling(c).unwrap())
+                } else if c == '◇' {
                     r#"$ "◇" $"#.to_owned()
                 } else {
                     format!("$ {c} $")

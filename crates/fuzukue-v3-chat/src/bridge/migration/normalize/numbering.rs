@@ -149,7 +149,7 @@ impl Numbers {
                     };
                     if !block.starts_with("$$")
                         || !block.ends_with("$$")
-                        || block.contains(r"\tex_literal(")
+                        || block.contains(r"\literal(")
                     {
                         continue;
                     }
@@ -238,7 +238,7 @@ fn display_tag(
         let Some((id, _)) = header.split_once('\n') else {
             return;
         };
-        if !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return;
         }
         // The short $$:name form is a numbered group. A

@@ -143,7 +143,7 @@ impl Library {
 fn conversion_counts(source: &str, map: &Value) -> String {
     let mut counts = tr!(
         "v3-tex-counts",
-        literal = source.matches(r"\tex_literal(").count(),
+        literal = source.matches(r"\literal(").count() + source.matches(r"\tex_literal(").count(),
         pending = map["project"]["pending"].as_array().map_or(0, Vec::len)
     )
     .to_string();

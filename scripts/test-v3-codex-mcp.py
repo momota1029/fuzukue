@@ -279,8 +279,9 @@ g(y)&=\frac{1}{1+y}
     source_map = json.loads((root / "root.yu.map.json").read_bytes())
     assert source_map["draft"]["path"] == "root.yu"
     assert source_map["reference_pdf"]["path"] == "output/root.pdf"
-    assert "guides=" in draft and "標本の説明" in draft
-    assert r"\tex_literal(" not in draft
+    assert source_map["layout_guide"].startswith("g1.")
+    assert "guides=" not in draft and "標本の説明" in draft
+    assert r"\literal(" not in draft
     api.entry = entry.relative_to(root).as_posix()
     call("ask", "accepted", id="edit-cli", message="この " + api.entry + " の標本の説明を直して。", **scope)
     turn = v3["until_complete"](call, "edit-cli", thread)["chat"][-1]

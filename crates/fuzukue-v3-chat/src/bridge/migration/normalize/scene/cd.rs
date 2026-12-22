@@ -395,7 +395,7 @@ mod tests {
             let d = Document::parse(&src, false)?;
             assert_eq!(d.pending.len(), 1);
             assert!(d.pending[0].contains(raw));
-            assert!(!d.markers.iter().any(|s| s.contains("tex_graph")));
+            assert!(!d.markers.iter().any(|s| s.contains("diagram_paths")));
         }
         Ok(())
     }

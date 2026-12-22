@@ -407,8 +407,8 @@ mod tests {
         let doc = parse(pic)?;
         assert!(doc.pending.is_empty());
         let code = doc.markers.join("\n");
-        assert!(code.contains(r#"\tex_graph("trace "#));
-        assert!(code.contains("0 -1 -26565") && code.contains(r"\tex_inline["));
+        assert!(code.contains(r#"\diagram_paths("trace "#));
+        assert!(code.contains("0 -1 -26565") && code.contains(r"\in_text["));
         for path in [
             r"\draw (P) -- (missing);",
             r"\draw (P) -- ;",
@@ -417,7 +417,7 @@ mod tests {
             let bad = pic.replace(r"\end{tikzpicture}", &format!(r"{path}\end{{tikzpicture}}"));
             let doc = parse(&bad)?;
             assert!(doc.pending.iter().any(|s| s.contains(path)), "{path}");
-            assert!(!doc.markers.iter().any(|s| s.contains("tex_graph")));
+            assert!(!doc.markers.iter().any(|s| s.contains("diagram_paths")));
         }
         Ok(())
     }

@@ -308,11 +308,11 @@ impl Graph {
 
     pub(crate) fn write(self, doc: &mut Document, depth: usize) -> Result<()> {
         doc.paragraph();
-        doc.emit(format!("\\tex_graph(\"{}\"){{", self.paths.join("|")));
+        doc.emit(format!("\\diagram_paths(\"{}\"){{", self.paths.join("|")));
         let prior = doc.body_face;
         for node in self.labels {
             doc.paragraph();
-            doc.emit(format!("\\tex_node(\"{}\"){{", node.spec));
+            doc.emit(format!("\\diagram_node(\"{}\"){{", node.spec));
             for (size, src) in node.lines {
                 doc.paragraph();
                 let inline = math(&src)
@@ -322,9 +322,9 @@ impl Graph {
                     // Scaling only the finished box would retain cmmi10's
                     // advances on a script-sized edge label.
                     if size == 10 {
-                        doc.emit(r"\tex_inline[");
+                        doc.emit(r"\in_text[");
                     } else {
-                        doc.emit(format!("\\tex_size({size})["));
+                        doc.emit(format!("\\size({size})["));
                     }
                 }
                 doc.render(&src, depth + 1)?;
@@ -344,11 +344,3 @@ impl Graph {
         Ok(())
     }
 }
-
-pub(crate) const HELPERS: &str = r#"my tex_graph(paths: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    rows {items:[tex_signal ("graph " + paths)] + body.items + [tex_signal "endgraph"],}
-my tex_node(spec: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    rows {items:[tex_signal ("node " + spec)] + body.items,}
-"#;

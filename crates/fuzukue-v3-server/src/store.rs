@@ -125,7 +125,16 @@ impl Conversation {
         Ok(self.turns[start..before].to_vec())
     }
 }
+// A map can contain the complete TeX manuscript. Cache only the optional
+// revision and measured rows. Never send the map or a stale guide on sync.
+struct LayoutGuide {
+    modified: std::time::SystemTime,
+    bytes: u64,
+    entry: Option<(String, String)>,
+}
+
 pub struct Store {
+    guides: std::sync::Mutex<HashMap<PathBuf, LayoutGuide>>,
     pub folders: crate::folders::Folders,
     root: PathBuf,
     home: PathBuf,
@@ -360,6 +369,7 @@ impl Store {
             root,
             home,
             cache: HashMap::new(),
+            guides: Default::default(),
             drafts: HashMap::new(),
             _lock: lock,
         })
@@ -527,17 +537,87 @@ impl Store {
         );
         Ok(text)
     }
-    fn inputs(&self, file: &str) -> Result<Files> {
+    fn guide(&self, file: &fs::DirEntry, revision: &str) -> Option<String> {
+        if !file.file_type().ok()?.is_file() {
+            return None;
+        }
+        let meta = file.metadata().ok()?;
+        let bytes = meta.len();
+        if bytes > fuzukue_v3::SOURCE_MAP_BYTES as u64 {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        let path = file.path();
+        let mut guides = self.guides.lock().ok()?;
+        if !guides
+            .get(&path)
+            .is_some_and(|g| g.modified == modified && g.bytes == bytes)
+        {
+            use std::io::Read;
+            let mut data = Vec::with_capacity(bytes as usize);
+            File::open(&path)
+                .ok()?
+                .take(bytes + 1)
+                .read_to_end(&mut data)
+                .ok()?;
+            if data.len() as u64 != bytes {
+                return None;
+            }
+            let entry = fuzukue_v3::layout::reference_input(&data);
+            if guides.len() >= 8 {
+                guides.clear();
+            }
+            guides.insert(
+                path.clone(),
+                LayoutGuide {
+                    modified,
+                    bytes,
+                    entry,
+                },
+            );
+        }
+        let (original, guide) = guides.get(&path)?.entry.as_ref()?;
+        (revision == original).then(|| guide.clone())
+    }
+
+    fn inputs(&self, file: &str, source: &str, revision: &str) -> Result<Files> {
         let mut out = Files::new();
+        let mut sizes = fuzukue_v3::yumark_images::Dimensions::default();
+        let figures: std::collections::HashSet<_> = if source.contains(r"\graphic(") {
+            source
+                .split('"')
+                .filter(|s| fuzukue_v3::yumark_images::valid_name(s))
+                .take(256)
+                .collect()
+        } else {
+            Default::default()
+        };
         let mut total = 0;
         let path = self.folders.manuscript(file)?;
         let file = fuzukue_v3::leaf(file);
+        let map = format!("{file}.map.json");
         for entry in fs::read_dir(path.parent().context("原稿のフォルダがありません")?)?
         {
             let e = entry?;
             let Some(name) = e.file_name().into_string().ok() else {
                 continue;
             };
+            if figures.contains(name.as_str()) && picture(&name) {
+                if e.file_type().is_ok_and(|kind| kind.is_file())
+                    && e.metadata().is_ok_and(|m| m.len() <= MAX_IMAGE as u64)
+                {
+                    if let Ok(image) = File::open(e.path()) {
+                        sizes.read(&name, std::io::BufReader::new(image));
+                    }
+                }
+                continue;
+            }
+            if name == map {
+                if let Some(guide) = self.guide(&e, revision) {
+                    out.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide);
+                }
+                continue;
+            }
             if file == name
                 || !legal(&name)
                 || !matches!(
@@ -565,12 +645,14 @@ impl Store {
             );
             out.insert(name, text);
         }
+        sizes.apply(&mut out);
         Ok(out)
     }
     pub fn layout(&self, file: &str, base: &str) -> Result<(String, Files)> {
         let source = self.source(file)?;
         ensure!(base == stamp(&source), "原稿が更新されました");
-        Ok((source, self.inputs(file)?))
+        let files = self.inputs(file, &source, base)?;
+        Ok((source, files))
     }
     fn path(&self, file: &str) -> PathBuf {
         self.home.join(format!("{}.json", stamp(file)))
@@ -666,11 +748,14 @@ impl Store {
         Ok(())
     }
     pub fn sync(&mut self, file: &str, k: Known, app_id: &str) -> Result<Reply> {
-        let (text, inputs) = if is_dialogue(file) {
+        let (text, inputs, revision) = if is_dialogue(file) {
             self.check_target(file)?;
-            (String::new(), Files::new())
+            (String::new(), Files::new(), stamp(""))
         } else {
-            (self.source(file)?, self.inputs(file)?)
+            let source = self.source(file)?;
+            let revision = stamp(&source);
+            let inputs = self.inputs(file, &source, &revision)?;
+            (source, inputs, revision)
         };
         self.cached(file)?;
         let document = &self.cache[file];
@@ -691,7 +776,7 @@ impl Store {
                     .get(&(file.into(), room.into(), turn.id.clone()))
             });
         let known = Known {
-            source: stamp(&text),
+            source: revision,
             app: key(app)?,
             history: index.history.clone(),
             chat: match draft {

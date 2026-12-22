@@ -28,7 +28,6 @@ pub(super) struct Layout {
     number_head: bool,
     pub cover: bool,
     pub slide_gap: Option<u8>,
-    pub(super) slide_guide: Option<String>,
     pub cover_baseline: Option<f64>,
     pub cover_space: Option<f64>,
     margins: Option<(usize, usize)>,
@@ -428,7 +427,21 @@ impl Layout {
         helper: &mut String,
     ) {
         if let Some(js) = &self.js {
-            js.helpers(helper, markers, map, old);
+            for (pattern, insert) in [
+                (
+                    "use std::mark::article::*",
+                    "use std::mark::js::*".to_owned(),
+                ),
+                ("article(manuscript::get())", js.writer(map)),
+            ] {
+                if let Some(start) = old.find(pattern) {
+                    changes.push(Change {
+                        start,
+                        end: start + pattern.len(),
+                        insert,
+                    });
+                }
+            }
         }
         let [r, g, b] = self.ink.unwrap_or([22, 54, 82]);
         let ink = format!("rgb {{red:{r},green:{g},blue:{b}}}");
@@ -447,7 +460,7 @@ impl Layout {
                     grid.cols * 5000
                 };
                 let marked = if self.js.is_some() {
-                    "tex_role \"rule\": "
+                    "styled_block \"rule\": "
                 } else {
                     ""
                 };
@@ -513,12 +526,12 @@ impl Layout {
         }
         if self.custom_head {
             let head = if self.js.is_some() {
-                r#"tex_role "headline": "#
+                r#"styled_block "headline": "#
             } else {
                 ""
             };
             let sub = if self.js.is_some() {
-                r#"tex_role "sub": "#
+                r#"styled_block "sub": "#
             } else {
                 ""
             };
@@ -534,14 +547,6 @@ impl Layout {
             };
             helper.push_str(&format!("my tex_sub(d: _ -> [typography] rows) = {sub}paragraph(color(with_body(with_size(fragment d, {size}),1),{ink}),para {{align:\"left\",indent:0,before:{gap}}})\n"));
         }
-        if markers.iter().any(|m| m == r"\tex_center{") {
-            let center = if self.js.is_some() {
-                r#"tex_role "center": "#
-            } else {
-                ""
-            };
-            helper.push_str(&format!("my tex_center(d: _ -> [typography] rows) = {center}paragraph(fragment d,para {{align:\"center\",indent:0,before:6}})\n"));
-        }
         if let Some(ArticleGrid {
             cols,
             leading,
@@ -549,44 +554,38 @@ impl Layout {
             ..
         }) = self.grid
         {
-            // Match the text size and indentation of compact jsarticle notes.
-            // The language wrapper enables hyphenation for English words
-            // in mixed Japanese/English text. It does not translate headings.
-            let write = "write_article manuscript::get()";
-            if let Some(js) = &self.js {
-                js.apply(old, changes, leading);
-            } else if let Some(indent) = self.note_size.map(|_| 0).or(self.compact_indent) {
-                let body_size = self.note_size.unwrap_or(9);
-                if let Some(start) = old.find(write) {
-                    changes.push(Change {
-                        start,
-                        end: start + write.len(),
-                        insert: format!(r#"write_article: language {{}} "en": \f -> paragraph(with_size(f.render manuscript::get(), {body_size}), para {{align:"auto", indent:{indent}, before:0}})"#)
-                    });
+            let writer = "article(manuscript::get())";
+            if let Some(start) = old.find(writer).filter(|_| self.js.is_none()) {
+                let mut options = vec![];
+                if cols != 42 {
+                    options.push(format!("chars={cols}"));
                 }
-            }
-            if let Some(headers) = &self.headers {
-                if let Some(start) = old.find(r#"position="center", stock tex_grid"#) {
-                    changes.push(Change {
-                        start,
-                        end: start + r#"position="center""#.len(),
-                        insert: headers.clone(),
-                    });
+                if leading != 17 {
+                    options.push(format!("leading={leading}"));
                 }
-            }
-            let pattern = "my tex_grid = a4 {} 42 1";
-            if let Some(start) = old.find(pattern).filter(|_| self.js.is_none()) {
+                if lines != 38 {
+                    options.push(format!("lines={lines}"));
+                }
+                if let Some(indent) = self.note_size.map(|_| 0).or(self.compact_indent) {
+                    let size = self.note_size.unwrap_or(9);
+                    if indent != 10 {
+                        options.push(format!("indent={indent}"));
+                    }
+                    if size != 10 {
+                        options.push(format!("size={size}"));
+                    }
+                    options.push("english=true".to_owned());
+                }
+                if let Some(headers) = &self.headers {
+                    options.push(headers.clone());
+                }
+                options.push("manuscript::get()".to_owned());
                 changes.push(Change {
                     start,
-                    end: start + pattern.len(),
-                    insert: format!(
-                        "my tex_grid = a4(leading={leading}, lines={lines}, {cols}, 1)"
-                    ),
+                    end: start + writer.len(),
+                    insert: format!("article({})", options.join(", ")),
                 });
             }
-        }
-        if self.theme.is_some() || markers.iter().any(|m| m.starts_with(r"\tex_ink(")) {
-            helper.push_str("my tex_ink(r:int,g:int,b:int,d: _ -> [typography] phrase) = color(d(paper {site:\"\",}),rgb {red:r, green:g, blue:b})\n");
         }
         if !old.contains(r"\slide[") {
             return;
@@ -668,15 +667,6 @@ impl Layout {
                     start,
                     end: start,
                     insert,
-                });
-            }
-            if let Some(guide) = self.slide_guide.as_ref().filter(|_| index == 0) {
-                helper.push_str(&format!(r#"my tex_positions() = rows {{items:[span {{font:standard,kind:"statement-end",content:"",target:cite "layout" "slide-guide {guide}"}}],}}
-"#));
-                changes.push(Change {
-                    start: end,
-                    end,
-                    insert: "\n\n\\tex_positions()\n\n".into(),
                 });
             }
             if !self.screen.standard() && !ruled {
@@ -806,15 +796,15 @@ impl Layout {
                 close.push_str("\n}\n");
             }
             let dense = titled
-                && (content.matches(r"\tex_fit(").count() >= 7
+                && (content.matches(r"\fit(").count() >= 7
                     || content.matches("\n\n").count() >= 13);
             if dense
                 || content.chars().count() > 340
                     && !content.contains(r"\tex_skip(")
-                    && (!content.contains(r"\tex_fit(")
+                    && (!content.contains(r"\fit(")
                         || content.chars().count() > 750
                         || content.matches('\n').count() > 23
-                            && !content.trim_start().starts_with(r"\tex_fit("))
+                            && !content.trim_start().starts_with(r"\fit("))
             {
                 let n = if dense && content.matches("$$").count() >= 6 {
                     7
@@ -823,8 +813,8 @@ impl Layout {
                 } else {
                     9
                 };
-                for (offset, _) in content.match_indices(r"\tex_fit(") {
-                    let at = start + offset + r"\tex_fit(".len();
+                for (offset, _) in content.match_indices(r"\fit(") {
+                    let at = start + offset + r"\fit(".len();
                     if let Some((size, _)) = old[at..].split_once(')') {
                         if size.parse::<usize>().is_ok_and(|s| s > n) {
                             changes.push(Change {
@@ -835,7 +825,7 @@ impl Layout {
                         }
                     }
                 }
-                open.push_str(&format!("\n\\tex_fit({n}){{\n\n"));
+                open.push_str(&format!("\n\\fit({n}){{\n\n"));
                 close.push_str("\n}\n");
             }
             if !open.is_empty() {
@@ -919,7 +909,7 @@ fn place_picture(
             return None;
         }
         let (before, after) = content.split_once(token)?;
-        let (left, wrapper) = before.rsplit_once(r"\tex_fit(")?;
+        let (left, wrapper) = before.rsplit_once(r"\fit(")?;
         if !wrapper.trim_end().ends_with("){")
             || wrapper.contains('}')
             || !after.trim_start().starts_with('}')
@@ -931,8 +921,8 @@ fn place_picture(
         let last = end - after.trim_start().len() + 1;
         let x = 428 - w;
         if left.contains("$$") {
-            for (at, _) in left.match_indices(r"\tex_fit(8)") {
-                let pos = start + at + r"\tex_fit(".len();
+            for (at, _) in left.match_indices(r"\fit(8)") {
+                let pos = start + at + r"\fit(".len();
                 add(pos, pos + 1, "7".to_owned());
             }
         }
@@ -987,9 +977,7 @@ fn plot_columns(
         .strip_suffix('\u{e001}')?
         .parse::<usize>()
         .ok()?;
-    if !markers.get(id)?.starts_with(r"\drawing(")
-        || !content.trim_start().starts_with(r"\tex_fit(")
-    {
+    if !markers.get(id)?.starts_with(r"\drawing(") || !content.trim_start().starts_with(r"\fit(") {
         return None;
     }
     let (before, after) = content.split_once(token)?;
@@ -1020,8 +1008,8 @@ fn plot_columns(
         end,
         insert: "\n}\n".into(),
     });
-    for (pos, _) in content.match_indices(r"\tex_fit(") {
-        let at = pos + r"\tex_fit(".len();
+    for (pos, _) in content.match_indices(r"\fit(") {
+        let at = pos + r"\fit(".len();
         if let Some((size, _)) = content[at..].split_once(')') {
             if let Ok(n) = size.parse::<usize>() {
                 let fit = if start + at < pivot { 13 } else { n.min(10) };

@@ -915,11 +915,11 @@ def compare(case, path):
                 if formula_text(a) != formula_text(b):
                     raise ValueError(f"page {i} styled formula text differs")
                 draft = (path / "out/main.yu").read_text(encoding="utf-8")
-                if r"\tex_literal(" in draft or 'op("X-1")' not in draft:
+                if r"\literal(" in draft or 'op("X-1")' not in draft:
                     raise ValueError("styled operator was not converted to editable math")
             if case.name == "ja-line-end":
                 draft = (path / "out/main.yu").read_text(encoding="utf-8")
-                if r"\tex_literal(" in draft or [link["page"] for link in b.get_links()] != [0]:
+                if r"\literal(" in draft or [link["page"] for link in b.get_links()] != [0]:
                     raise ValueError("an endline before a display lost its equation reference")
             if case.name.startswith("book-number-"):
                 if "".join(a.get_text(sort=True).split()) != "".join(b.get_text(sort=True).split()):
@@ -936,8 +936,8 @@ def compare(case, path):
                     raise ValueError(f"page {i} reference targets differ")
             if case.name == "empty-arg":
                 source_text = (path / "out/main.yu").read_text(encoding="utf-8")
-                if (source_text.count('texmFamily( "" )') != 2 or "texmFamily(y)=Z" not in source_text
-                        or r"\tex_literal(" in source_text):
+                if (source_text.count('Family( "" )') != 2 or "Family(y)=Z" not in source_text
+                        or r"\literal(" in source_text):
                     raise ValueError("empty macro arguments were lost or swallowed the next token")
             if case.name == "page-points":
                 expected = [[1, 2], [], [1, 3], []]
@@ -1027,7 +1027,7 @@ def compare(case, path):
                         or any(abs(x-y) > 0.03 for p, q in zip(src, dst) for x, y in zip(p, q))):
                     raise ValueError(f"line endpoints or widths {src} → {dst}")
                 source_text = (path / "out/main.yu").read_text(encoding="utf-8")
-                if "quadratic " not in source_text or source_text.count(r"\tex_node(") != 5:
+                if "quadratic " not in source_text or source_text.count(r"\diagram_node(") != 5:
                     raise ValueError("expected editable curve and labels")
             if case.name == "vertical-display":
                 src, dst = list(symbol_origins(a)), list(symbol_origins(b))

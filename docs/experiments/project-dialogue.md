@@ -280,7 +280,7 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 比較画面ではその記法を ⟦ ⟧ で囲む。取り込んだ文献は `papers/talk.yu.bib` にまとめる。
 同じ場所にある元の `refs.bib` はそのまま残る。
 
-Beamer の `\includegraphics` に PNG・JPEG を拡張子付きで指定すると、対話と一括移行では
+記事や Beamer の `\includegraphics` に PNG・JPEG を指定すると、対話と一括移行では
 画像も変更案に含める。たとえば `papers/talk.tex` の図は `papers/talk-figure-1.png` になる。
 対話には画像の点数、比較画面にはコピー先の名前を表示する。保存前に入力画像を照合し、
 提案後に内容が変わった場合や保存先に同名ファイルがある場合は、その原稿の保存を止める。
@@ -296,7 +296,8 @@ PDF の文字・罫線の照合はサーバー内で行う。PDF 本文を対話
 対応する和文記事と Beamer で、紙面の大きさ・ページ構成・文字列の一致を確かめてから、編集可能な行の配置を調整する。
 照合に使える PDF がないときは TeX の指定で続行する。特に、旧版の PDF、外部画像、特殊なテーマや段組は元の紙面と差が残ることがある。
 ［比較］と対話の進捗に結果を表示し、対応表の `reference_pdf` に記録する。`status` が `applied` の場合だけ補正済み。
-本文を変更すると補正が外れる場合がある。
+補正情報は対応表の `layout_guide` に分けて保存する。本文に位置指定の行列を追加しない。
+保存時と同じ版の原稿だけに適用し、編集後は新しい本文を組み直す。
 
 保存時には分割ファイルと文献、補正に使った PDF を含む原本の版と下書き・対応表の整合性を再確認する。既存の出力先、版の変更、
 サイズ超過などはその行に表示し、ほかの行は続行する。［この原稿で止める］は処理中の一件の後で止まり、
@@ -333,7 +334,7 @@ preview.8 より後のソース版は、独立した［対話］で次の 1 行�
 `/tex` と `/cards-yu` で、参照先が見つからないか重複する場合、対話には未解決のキーの件数が出る。
 同じキーを複数回参照しても 1 件として数える。［変更案を見る］の［概要］に出たキーを、元の
 `\label` や分割ファイルの読み込み順と照合する。原稿には `??` または `(??)` が出る。
-たとえば `\tex_unresolved("eqref","eq:bound")` は元のキーを保持する。元の参照先を直してから再変換するか、
+たとえば `\missing("eqref","eq:bound")` は元のキーを保持する。元の参照先を直してから再変換するか、
 保存後に執筆画面で正しい式への参照に入れ替える。未解決のまま TeX に出力した場合も参照先の確認が必要になる。
 
 Beamer のフレームに付けた `[label=導入]` やタイトルの直後の `\label{導入}` も参照できる。
@@ -358,7 +359,37 @@ project_tex_document、project_tex_draft、project_yumark、project_edit を使�
 TeX 変換は、カードの依存関係、アプリ設定、会話や復旧の履歴、別管理の資料庫を
 移し替える操作ではない。正本を残し、移行先を再度開いて出典と参照先を照合する。
 
+#### コピーで移行を試す（Mac のカード編集用配布物）
+
+「TeXを移行.command」を開き、画像・マクロと原稿を含むフォルダと、その中のメインの
+`.tex` を選ぶ。複数のファイルを選択できる。初回は `~/Fuzukue TeX/documents/study/` 内に
+相対パスを保って複製し、外部の AI を呼ばず、ローカルの対話で `/tex` を順番に送る。
+コピー内の `.tex` の隣に `.yu` と `.yu.map.json` を保存し、再読み込みと PDF 出力を検査する。
+コピー元の `.yu`、設定、履歴、リンク、隠しフォルダ、別管理のリポジトリは含めない。
+対象となる画像やコードと上記の PDF 候補のうち可視フォルダのものを複製する。
+コピーは合計 3 万ファイル・2 GiB まで。PDF は各 64 MiB、それ以外は各 16 MiB まで。
+
+作業先の `preview/` に出力した PDF、`report.json` に通し番号、件数、SHA-256 の先頭 12 桁と
+処理段階を残す。`saved` はファイルと対応表の保存、`reopened` はサーバーからの再読み込みと
+版の一致、`pdf` は PDF の書き出しを示す。`unconverted`、`literal`、`pending`、
+`missing_inputs`、`unresolved_references` も確認する。`local-only.txt` には原文が残る
+`.yu` の行番号、命令名や参照キー、入力の詳細を記録する。個人の原稿を含み得るため共有用ではない。
+
 #### 変換の範囲と数式の入力
+
+原稿ごとに `\input` やプリアンブルで読んだ定義を使う。たとえば `\N` が一方では `\mathcal N`、
+他方では `\mathbb{N}` を表すとき、移行先にはそれぞれ `cal(N)` と `bb(N)` が入る。
+`\newif` と真偽の設定による言語切替は選択された側だけを本文に出す。
+定義のない命令を別の文書の同名マクロから推測しない。
+`\label{eq:limit}` のような短い英数字のキーは `eq_limit` に変え、重複する変換名には
+連番を付ける。元のキーは対応表で調べられる。
+
+和文記事では、用紙・文字サイズ・見出しなどの設定をクラスに渡し、本文を組版する。
+たとえば `ltjsarticle(size=11, margin=23, manuscript::get())` を指定し、
+`\newtheorem{lemma}{補題}[section]` で定義した補題を本文で `\lemma{…}` と書ける。
+図の幅を `\graphic(width=80, "plot.png")` と書くと本文幅の 80% になり、
+キャプションは `\figcaption{…}` で変更できる。コードは行番号を持つ listing ブロックに移す。
+編集可能な本文、原本との対応や未解決の箇所を記録した対応表、画像の実体は別々に保つ。
 
 文書全体の変換は `\title`、`\maketitle`、`{\large 本文}`、定理・証明、AMS の
 `align`、`alignat`、`gather`、`split`、`cases`、行列、分数、二項係数、上下注記、`\DeclareMathOperator*` などを扱う。
@@ -402,7 +433,7 @@ LaTeX の `picture` は枠の寸法、原点、`\unitlength`、`\put`、`\multip
 テンプレートの空見出しは「（見出し未入力）」と表示する。
 式番号、未解決の参照、字形や色の近似、図の配置、改ページは元 PDF と見比べる。
 複雑な表は段落に、対応できない図などは【要確認 n】に変換し、対応表の `project.pending` に該当部分を残す。
-変換器が解釈できない式やコマンドは `\tex_literal` で残ることがある。件数がゼロでも組版や数学的な同値性は保証しない。
+変換器が解釈できない式やコマンドは `\literal` で残ることがある。件数がゼロでも組版や数学的な同値性は保証しない。
 
 fuzukue の Yumark では、数式内で `cal(F)`、`bb(R)`、`alpha`、`subset.eq`、`*`、`x^*` と入力できる。
 `root(n, x_i)`、`frac(1,2)_3`、`mat(1, 2; 3, 4)`、`cases(x & x > 0, 0 & x <= 0)`、
@@ -411,6 +442,9 @@ fuzukue の Yumark では、数式内で `cal(F)`、`bb(R)`、`alpha`、`subset.
 
 | 元の式 | Yumark での編集例 |
 |---|---|
+| `\mathit{AB}` | `italic(AB)` |
+| `\boldsymbol{x}` | `bold(x)` |
+| `x\xmapsto[i]{n} y` | `x xmapsto(n,i) y` |
 | `\mathcal S_\rhd` | `cal(S)_gt.closed` |
 | `d_\text{距離}` | `d_("距離")` |
 | `X\not\cong Y` | `X tilde.equiv.not Y` |
@@ -557,6 +591,15 @@ Python の PyMuPDF がある環境では、PDF から紙面上の寸法を取り
 罫線の位置・幅・太さは、縦長のページでは上端から 8〜16%、横長では 0〜12% の範囲で最も上にある候補を測る。
 該当候補がない項目は空欄となる。図中の文字や装飾線を拾う場合もあるので左右の PDF と併せて使う。
 
+#### 命令単位の検査
+
+`python3 scripts/test-tex-commands.py <変換器>` で数式の合成例、原稿ごとに意味が異なる
+略記、二言語の切替、図表の参照を検査する。任意で `--inventory <JSON>` を付けると
+`commands` 内の各命令の `occurrences` のうち `workspace`、`lecture`、`style` で
+出現した例に絞る。出現数は静的な集計であり、文章中の全出現位置での変換件数とは異なる。
+この検査で JSON 内の原稿やマクロ定義を実行したり、外部へ送信したりすることはない。
+`python3 scripts/test-tex-symbols.py <変換器>` はさらに出力 PDF の記号を検査する。
+
 #### 公開例と Typst での比較
 
 ```sh
@@ -572,7 +615,7 @@ python3 -B scripts/check-tex-qr.py target/debug/examples/tex_to_yumark
 更新でハッシュが一致しない場合は入力の変更内容を確認する。ダウンロードした TeX は実行しない。
 `report.csv` の `stage` は PDF 生成、下書きのみ、変換エラーの三段階。
 `literal_math` は認識済みの式で変換に失敗した数、`literal_calls` は出力本文に残る
-`\tex_literal` 呼び出し数、`pending` は図などの要確認件数を表す。集計範囲は一部重複する。
+`\literal` 呼び出し数、`pending` は図などの要確認件数を表す。集計範囲は一部重複する。
 
 数式比較には `pdflatex`、`typst`、`pypdf`、`pdftotext`、フォント DejaVu Sans Mono と
 [tex2typst](https://pypi.org/project/tex2typst/) 0.1.7 を使用する。

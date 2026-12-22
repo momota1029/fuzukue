@@ -235,6 +235,8 @@ impl Document {
     // A run-in heading or a hyperref phantom section has a location
     // but need not step any counter. Do not invent a printed number.
     pub(super) fn page_anchor(&mut self, key: &str) -> bool {
+        let expanded = self.expanded_key(key);
+        let key = expanded.as_deref().unwrap_or(key);
         if self.layout.js.is_none()
             || key.is_empty()
             || key.len() > 200
@@ -247,7 +249,7 @@ impl Document {
         {
             return false;
         }
-        self.emit(format!(r#"\tex_point("{key}")"#));
+        self.emit(format!(r#"\anchor("{key}")"#));
         true
     }
 
@@ -276,7 +278,7 @@ impl Document {
                 continue;
             };
             if self.crossrefs.page_anchors.contains(key) {
-                *marker = format!(r#"\tex_point_page("{key}")"#);
+                *marker = format!(r#"\anchor_page("{key}")"#);
                 let cut = self.text.len() - rest.len();
                 out.push_str(&self.text[from..cut]);
                 from = self.text.len() - after.len();
@@ -358,7 +360,7 @@ impl Document {
                             self.text.push(' ');
                         }
                     } else {
-                        self.emit(format!("\\tex_char(\"{}\")", verbatim::quoted(name, false)));
+                        self.emit(format!("\\chars(\"{}\")", verbatim::quoted(name, false)));
                     }
                 } else if cmd.starts_with("name") {
                     self.notes.insert(format!("参照名を確認: {}", keys[i]));
@@ -374,9 +376,9 @@ impl Document {
                     }
                     if self.layout.js.is_some() {
                         self.emit(if kind == "equation" {
-                            r"\tex_paren"
+                            r"\paren_ref"
                         } else {
-                            r"\tex_number"
+                            r"\number_ref"
                         });
                     }
                     self.reference(key, false);

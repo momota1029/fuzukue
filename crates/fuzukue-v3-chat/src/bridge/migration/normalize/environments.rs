@@ -29,31 +29,71 @@ struct Environment {
 }
 
 pub(super) fn substitute(template: &str, args: &[&str]) -> Option<String> {
-    replace_args(template, args, false)
-}
-pub(super) fn math_substitute(template: &str, args: &[&str]) -> Option<String> {
-    replace_args(template, args, true)
-}
-fn replace_args(template: &str, args: &[&str], math: bool) -> Option<String> {
-    let mut chunks = template.split('#');
-    let mut out = String::from(chunks.next()?);
-    for part in chunks {
+    // A literal \# in a URL is one control symbol. Inspect the template,
+    // never the substituted argument, for a preceding backslash.
+    let mut out = String::new();
+    let mut from = 0;
+    for (at, _) in template.match_indices('#') {
+        if template[..at]
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'\\')
+            .count()
+            % 2
+            == 1
+        {
+            continue;
+        }
+        let part = &template[at + 1..];
+        out.push_str(&template[from..at]);
         let k = part.as_bytes().first()?.checked_sub(b'1')? as usize;
         let arg = args.get(k)?;
-        if out.len() + arg.len() + part.len() > 256 * 1024 {
+        if out.len() + arg.len() > 256 * 1024 {
             return None;
         }
         let word = |tail: &str| tail.starts_with(|c: char| c.is_ascii_alphabetic());
-        if math && word(arg) && formula::ends_word(&out) {
+        if word(arg) && formula::ends_word(&out) {
             out.push(' ');
         }
         out.push_str(arg);
-        if math && word(&part[1..]) && formula::ends_word(&out) {
+        if word(&part[1..]) && formula::ends_word(&out) {
             out.push(' ');
         }
-        out.push_str(&part[1..]);
+        from = at + 2;
     }
-    Some(out)
+    out.push_str(&template[from..]);
+    (out.len() <= 256 * 1024).then_some(out)
+}
+
+#[test]
+fn only_substitute_unescaped_macro_parameters() {
+    assert_eq!(
+        substitute(
+            r"\href{https://example.org/a.pdf\#page=#1}{#2}",
+            &["4", "p. 4"]
+        )
+        .as_deref(),
+        Some(r"\href{https://example.org/a.pdf\#page=4}{p. 4}")
+    );
+    assert_eq!(
+        substitute(r"#1\\#2", &["a#", r"\#"]).as_deref(),
+        Some(r"a#\\\#")
+    );
+    // Adjacent argument tokens are still distinct in the text branches
+    // of bilingual author commands and in inline mathematics.
+    assert_eq!(
+        substitute(r"\ifjp#2\else#1\fi", &["First", "Second"]).as_deref(),
+        Some(r"\ifjp Second\else First\fi")
+    );
+    assert_eq!(
+        substitute(r"#1abc", &[r"\alpha"]).as_deref(),
+        Some(r"\alpha abc")
+    );
+    assert_eq!(
+        substitute("pre#1suffix", &["fix"]).as_deref(),
+        Some("prefixsuffix")
+    );
+    assert!(substitute("#3", &["one", "two"]).is_none());
 }
 
 // Consume the matching \end, skipping literal examples and nested instances.
@@ -90,6 +130,7 @@ pub(super) fn parts<'a>(mut s: &'a str, name: &str) -> Option<(&'a str, &'a str)
 impl Document {
     pub(super) fn register<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
         match cmd {
+            "expandafter" => self.named_constant(t),
             "long" => {
                 let (op, s) = command(t.trim_start())?;
                 if matches!(op, "def" | "gdef") {
@@ -110,7 +151,15 @@ impl Document {
                     rest = &rest[2..];
                 }
                 let (body, tail) = group(rest)?;
-                self.macros.insert(key.into(), (count, body.into()));
+                if cmd == "gdef" {
+                    for scope in &mut self.scopes {
+                        scope.remove(key);
+                    }
+                } else {
+                    self.record_binding(key);
+                }
+                self.macros
+                    .insert(key.into(), (count, strip_comments(body)));
                 Some(tail)
             }
             "newif" => {
@@ -259,8 +308,8 @@ impl Document {
                 if post.trim_start().starts_with(r"\small") {
                     self.set_body_face((9, prior.1));
                 }
-                self.numbered_head("tex_statement", &title, &format!("{family}-{counter}"), key);
-                self.emit(r"\tex_strong[");
+                self.numbered_head("assertion", &title, &format!("{family}-{counter}"), key);
+                self.emit(r"\strong[");
                 self.render(suffix, depth + 1)?;
                 self.emit("]");
                 self.text.push_str(r"\end{theorem}");
@@ -373,7 +422,7 @@ impl Document {
         self.paragraph();
         if h > 0 && w > 0 {
             self.emit(format!(
-                "\\tex_hrule({},{},{r},{g},{b})",
+                "\\horizontal_rule({},{},{r},{g},{b})",
                 (w + 1) / 2,
                 (h + 1) / 2
             ));
@@ -382,11 +431,6 @@ impl Document {
         Some(jsclasses::after_control_word(tail))
     }
 }
-
-pub(super) const RULE: &str = r#"my tex_hrule(w: int, h: int, r: int, g: int, b: int) =
-    my bar = drawing(w,h,{fill(ink(r,g,b),rect(pt(0,0),pt(w,h)))})
-    tex_role "hrule": with_size((paper {site:"",}).render_block bar,2)
-"#;
 
 type Head<'a> = (&'a str, String, &'a str, &'a str, &'a str, &'a str, &'a str);
 fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<Head<'a>> {

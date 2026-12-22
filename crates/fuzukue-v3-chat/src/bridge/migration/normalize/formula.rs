@@ -250,6 +250,7 @@ fn pads_only_omitted_trailing_cells() {
 
 fn annotated_arrow(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
+        "xmapsto" => r"\longmapsto",
         "xrightarrow" => r"\longrightarrow",
         "xleftarrow" => r"\longleftarrow",
         "xleftrightarrow" => r"\longleftrightarrow",
@@ -633,7 +634,16 @@ impl Document {
             }
             if matches!(
                 cmd,
-                "mathbb" | "mathcal" | "mathsf" | "mathrm" | "mathbf" | "mathfrak" | "mathtt"
+                "mathbb"
+                    | "mathcal"
+                    | "mathsf"
+                    | "mathrm"
+                    | "mathbf"
+                    | "mathfrak"
+                    | "mathtt"
+                    | "mathscr"
+                    | "mathit"
+                    | "mathnormal"
             ) && self.text.ends_with(['^', '_'])
             {
                 if let Some((body, rest)) = arg(t) {
@@ -734,7 +744,7 @@ impl Document {
                         after = next;
                     }
                     if let Some(expanded) = (args.len() == *n)
-                        .then(|| environments::math_substitute(body, &args))
+                        .then(|| environments::substitute(body, &args))
                         .flatten()
                     {
                         if !self.inline_definitions.contains(cmd) || *n > 0 {
@@ -1537,7 +1547,9 @@ impl Document {
                 {
                     let (below, rest) = option(t).unwrap_or(("", t));
                     let (above, tail) = group(rest).context("Missing arrow label")?;
-                    if matches!(cmd, "xrightarrow" | "xleftarrow") && !above.trim().is_empty() {
+                    if matches!(cmd, "xrightarrow" | "xleftarrow" | "xmapsto")
+                        && !above.trim().is_empty()
+                    {
                         self.text.push_str(raw);
                         if !below.trim().is_empty() {
                             self.text.push('[');
@@ -1697,7 +1709,8 @@ impl Document {
                     s = group(group(t).unwrap().1).unwrap().1;
                     self.notes.insert("結合セルを通常のセルに変換".into());
                 }
-                "textbf" | "textup" | "texttt" | "textit" | "textrm" | "textsf" | "textnormal"
+                "textbf" | "textup" | "textsc" | "texttt" | "textit" | "textrm" | "textsf"
+                | "textnormal"
                     if group(t).is_some() =>
                 {
                     let (body, tail) = group(t).unwrap();

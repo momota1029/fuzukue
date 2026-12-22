@@ -61,7 +61,7 @@ impl Document {
         self.paragraph();
         let lines_count = lines.len();
         if !self.slides {
-            self.emit("\\tex_align{\n\n");
+            self.emit("\\align{\n\n");
         }
         for line in lines {
             self.paragraph();
@@ -89,47 +89,6 @@ impl Document {
         Ok(true)
     }
 }
-
-// Combine the already parsed MathML at layout time. Preserve a row's
-// own label, macros and map entry. Leave non-formula content untouched
-// so a failed conversion can still be edited and retried.
-pub(super) const HELPER: &str = r#"my tex_align(d: _ -> [typography] rows) =
-    my value = fragment d
-    my header = " columnspacing='0em' columnalign='right left'><mtr>"
-    my table = "<mtable" + header
-    my end = "</mtr></mtable>"
-    my center = "<mtd style='text-align:center;padding-inline:0'>"
-    my $parts = []
-    my $sites = []
-    my $site = ""
-    my $ok = true
-    for item in value.items:
-        if item.kind == "display":
-            my (has,prefix,tail) = builtin::str_partition item.content table
-            // A named one-line display with several alignment pairs is
-            // a split in the native syntax. Transfer the group label to
-            // this row and retain all of its right/left cell boundaries.
-            my (named,start,rest) = builtin::str_partition item.content "<mtable data-split='"
-            my (split,name,cells) = builtin::str_partition rest ("'" + header)
-            my row = if has and prefix == "" and tail.ends_with end:
-                std::text::str::index_range_raw tail 0: tail.len - end.len
-            else if named and start == "" and split and cells.ends_with end:
-                my line = std::text::str::index_range_raw cells 0: cells.len - end.len
-                if name == "": line else: line + "<label>" + name + "</label>"
-            else: center + item.content + "</mtd>"
-            &parts = $parts + [row]
-            &sites = $sites + [$site]
-        else if item.kind == "enter": &site = item.content
-        else if item.kind == "leave": &site = ""
-        else: &ok = false
-    case value.items:
-        [p,.._] ->
-            if $ok and builtin::length $parts > 0:
-                my s = table + ($parts).join("</mtr><mtr>") + end
-                rows {items:[span {font:p.font,kind:"display",content:s,target:cite "tex-align" (($sites).join "\n")}],}
-            else: value
-        _ -> value
-"#;
 
 #[cfg(test)]
 #[test]

@@ -632,6 +632,7 @@ name = "fuzukue-v3"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "rustls",
  "serde",
  "serde_json",

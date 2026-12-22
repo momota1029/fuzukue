@@ -1,7 +1,7 @@
 //! A literal \newtheorem declaration owns a counter, shares one, or
 //! restarts inside a section or chapter. A marked heading remains inside
 //! its first paragraph, including math and its reference destination.
-use super::{finish::Change, group, jsclasses, option, BTreeMap, Document, Result};
+use super::{finish::Change, group, jsclasses, option, verbatim, BTreeMap, Document, Result};
 use serde_json::Value;
 
 #[derive(Default)]
@@ -9,6 +9,8 @@ pub(super) struct Statements {
     declarations: BTreeMap<String, (String, String)>,
     blocks: BTreeMap<usize, (String, String)>,
     variants: BTreeMap<usize, &'static str>,
+    named: BTreeMap<usize, (String, Option<String>)>,
+    proof: Option<String>,
 }
 
 impl Statements {
@@ -18,6 +20,10 @@ impl Statements {
             .map(|(at, v)| (position(at), v))
             .collect();
         self.variants = std::mem::take(&mut self.variants)
+            .into_iter()
+            .map(|(at, v)| (position(at), v))
+            .collect();
+        self.named = std::mem::take(&mut self.named)
             .into_iter()
             .map(|(at, v)| (position(at), v))
             .collect();
@@ -70,47 +76,18 @@ impl Statements {
         old: &str,
         map: &Value,
         changes: &mut Vec<Change>,
-        out: &mut String,
+        helper: &mut String,
     ) {
+        if let Some(caption) = &self.proof {
+            helper.push_str(&format!(
+                "my proof = newproof \"{}\"\n",
+                verbatim::quoted(caption, false)
+            ));
+        }
         if self.blocks.is_empty() {
             return;
         }
-        out.push_str(
-            r#"my tex_statement(family: str, name: str, key: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    my face = change current() {fonts:faces(heavy=1,1),}
-    my heading = span {font:face,kind:"heading",content:name,target:cite family key}
-    my end = span {font:face,kind:"statement-end",content:"",target:cite "layout" "after-statement"}
-    case body.items:
-        [p,..rest] ->
-            if p.kind == "paragraph": rows {items:[tex_label "statement" p,heading] + rest + [end],}
-            else: statement family name key body
-        _ -> body
-"#,
-        );
-        if self.variants.values().any(|&v| v == "tex_caption") {
-            out.push_str(
-                r#"my tex_caption(family: str, name: str, key: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    my heading = span {font:current(),kind:"heading",content:name,target:cite family key}
-    case body.items:
-        [p,..rest] -> rows {items:[tex_label "caption" p,heading] + rest,}
-        _ -> body
-"#,
-            );
-        }
-        if self.variants.values().any(|&v| v == "tex_long_caption") {
-            out.push_str(
-                r#"my tex_long_caption(family: str, name: str, key: str, d: _ -> [typography] rows) =
-    my body = fragment d
-    my heading = span {font:current(),kind:"heading",content:name,target:cite family key}
-    my sep = span {font:current(),kind:"text",content:": ",target:cite "layout" "long-separator"}
-    case body.items:
-        [p,..rest] -> rows {items:[tex_label "long-caption" p,heading,sep] + rest,}
-        _ -> body
-"#,
-            );
-        }
+        let mut declared = BTreeMap::new();
         for item in map["items"].as_array().into_iter().flatten() {
             if item["kind"] != "theorem" {
                 continue;
@@ -131,7 +108,7 @@ impl Statements {
                 let Some((key, rest)) = t.split_once('{') else {
                     continue;
                 };
-                if !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                if !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                     continue;
                 }
                 (key, rest)
@@ -141,16 +118,113 @@ impl Statements {
                 continue;
             };
             let rest = tail.strip_prefix('\n').unwrap_or(tail);
+            if let Some((kind, title)) = item["start"]
+                .as_u64()
+                .and_then(|at| self.named.get(&(at as usize)))
+            {
+                let (scope, series) = family.split_once('-').unwrap_or(("", kind));
+                let within = match scope {
+                    "texsec" => "section",
+                    "texchap" => "chapter",
+                    "texstar" => "unnumbered",
+                    _ => "document",
+                };
+                let count = declared.len() + 1;
+                let command = declared.entry(kind.clone()).or_insert_with(|| {
+                    // A TeX environment may share a name with a Yulang
+                    // keyword, a standard command or a math definition.
+                    let regular = matches!(
+                        kind.as_str(),
+                        "theorem"
+                            | "lemma"
+                            | "definition"
+                            | "proposition"
+                            | "corollary"
+                            | "remark"
+                            | "example"
+                            | "exercise"
+                            | "thm"
+                            | "lem"
+                            | "prop"
+                            | "defn"
+                            | "cor"
+                            | "rem"
+                            | "claim"
+                            | "conjecture"
+                            | "axiom"
+                            | "problem"
+                            | "observation"
+                            | "assumption"
+                            | "fact"
+                            | "notation"
+                            | "question"
+                            | "result"
+                            | "property"
+                            | "principle"
+                    );
+                    let cmd = if regular && !old.contains(&format!("my {kind} ")) {
+                        kind.clone()
+                    } else {
+                        format!("statement{count}")
+                    };
+                    helper.push_str(&format!(
+                        "my {cmd} = newtheorem(\"{}\", \"{series}\", \"{within}\")\n",
+                        verbatim::quoted(name, false)
+                    ));
+                    cmd
+                });
+                let mut opts = vec![];
+                if !key.is_empty() {
+                    opts.push(format!("ref=\"{key}\""));
+                }
+                if let Some(name) = title {
+                    opts.push(format!("title=\"{}\"", verbatim::quoted(name, false)));
+                }
+                let args = if opts.is_empty() {
+                    String::new()
+                } else {
+                    format!("({})", opts.join(", "))
+                };
+                changes.push(Change {
+                    start,
+                    end: old.len() - rest.len(),
+                    insert: format!("\\{command}{args}{{"),
+                });
+                continue;
+            }
             let variant = item["start"]
                 .as_u64()
                 .and_then(|at| self.variants.get(&(at as usize)))
                 .copied();
+            if let Some(caption @ ("figcaption" | "tablecaption" | "longcaption")) = variant {
+                let mut opts = vec![];
+                if !key.is_empty() {
+                    opts.push(format!(r#"ref="{key}""#));
+                }
+                if family.starts_with("texchap-") {
+                    opts.push("chapter=true".into());
+                }
+                if name.starts_with("Fig.") || name.starts_with("Table") {
+                    opts.push("english=true".into());
+                }
+                let args = if opts.is_empty() {
+                    String::new()
+                } else {
+                    format!("({})", opts.join(", "))
+                };
+                changes.push(Change {
+                    start,
+                    end: old.len() - rest.len(),
+                    insert: format!("\\{caption}{args}{{"),
+                });
+                continue;
+            }
             let sep = if family.starts_with("texstar-") || variant.is_some() {
                 ""
             } else {
                 " "
             };
-            let command = variant.unwrap_or("tex_statement");
+            let command = variant.unwrap_or("assertion");
             changes.push(Change {
                 start,
                 end: old.len() - rest.len(),
@@ -189,39 +263,23 @@ impl Document {
         depth: usize,
         long: bool,
     ) -> Result<&'a str> {
-        let english = self
-            .layout
-            .js
-            .as_ref()
-            .is_some_and(|js| js.settings.contains(" english=true"));
+        let english = self.layout.js.as_ref().is_some_and(|js| js.english);
         let (kind, name) = if long || self.caption_env == Some(true) {
             ("table", if english { "Table " } else { "表" })
         } else {
             ("figure", if english { "Fig. " } else { "図" })
         };
         let within = if self.chapters { "texchap" } else { "texdoc" };
-        let mut key = "";
-        let mut inner = caption.to_owned();
-        let mut rest = tail;
-        if let Some((begin, t)) = caption.split_once(r"\label") {
-            if let Some((label, t)) = group(t) {
-                key = label;
-                inner = format!("{begin}{t}");
-            }
-        } else if let Some((label, t)) = tail.trim_start().strip_prefix(r"\label").and_then(group) {
-            key = label;
-            rest = t;
-        }
+        let (key, inner, rest) =
+            super::floats::split(caption, tail).unwrap_or_else(|| ("", caption.to_owned(), tail));
         let variant = if long {
-            "tex_long_caption"
+            "longcaption"
+        } else if kind == "table" {
+            "tablecaption"
         } else {
-            "tex_caption"
+            "figcaption"
         };
         self.numbered_head(variant, name, &format!("{within}-{kind}"), key);
-        if !long {
-            // jsclasses uses a 1zw gap, measured in the small CM font's quad.
-            self.emit(r"\glue(900)");
-        }
         self.render(inner.trim(), depth + 1)?;
         self.text.push_str(r"\end{theorem}");
         self.paragraph();
@@ -232,7 +290,7 @@ impl Document {
         if let Some(js) = &self.layout.js {
             let stroke = js.space("0.4pt").unwrap_or(399);
             self.paragraph();
-            self.emit(format!(r#"\tex_start("qed-line {stroke}")"#));
+            self.emit(format!(r#"\flow("qed-line {stroke}")"#));
             self.paragraph();
         }
     }
@@ -245,26 +303,32 @@ impl Document {
         let (heading, body) = option(body).unwrap_or((name, body));
         let heading = heading.trim().to_owned();
         let body = body.trim();
-        let top = js.space("6pt").unwrap_or(5978);
-        // amsthm sets the heading and its final period in italics,
-        // then inserts \labelsep in the normal body font.
-        let dot = !heading.ends_with(['.', '!', '?']);
-        let gap = js
-            .space(if js.xe { "5pt" } else { "0.5zw" })
-            .zip(js.space("1em"))
-            .map_or(500, |(space, em)| (1000 * space + em / 2) / em.max(1));
+        let default = self.statements.proof.get_or_insert_with(|| name.to_owned());
+        let manual = body.contains(r"\qedhere");
+        let list_end = body.ends_with(r"\end{itemize}") || body.ends_with(r"\end{enumerate}");
+        let rich = jsclasses::literal(&heading).is_none() || heading.ends_with(['.', '!', '?']);
+        let mut opts = vec![];
+        if !rich && &heading != default {
+            opts.push(format!("title=\"{}\"", verbatim::quoted(&heading, false)));
+        }
+        if manual || list_end {
+            opts.push("mark=false".into());
+        }
+        let args = if opts.is_empty() {
+            String::new()
+        } else {
+            format!("({})", opts.join(", "))
+        };
         self.paragraph();
-        self.emit(format!(r#"\tex_start("proof {top}")"#));
-        self.paragraph();
-        self.emit(r"\tex_italic[");
-        if !heading.is_empty() {
+        self.emit(format!("\\proof{args}{{"));
+        if rich {
+            self.emit(r"\proof_title[");
             self.render_title(&heading, depth + 1)?;
+            if !heading.ends_with(['.', '!', '?']) {
+                self.emit(r#"\chars(".")"#);
+            }
+            self.emit("]");
         }
-        if dot {
-            self.emit(r#"\tex_char(".")"#);
-        }
-        self.emit("]");
-        self.emit(format!(r"\glue({gap})"));
         let leading = body
             .strip_prefix(r"\begin")
             .and_then(group)
@@ -278,18 +342,16 @@ impl Document {
         } else {
             self.render(body, depth + 1)?;
         }
-        if !body.contains(r"\qedhere") {
-            if body.ends_with(r"\end{itemize}") || body.ends_with(r"\end{enumerate}") {
-                // A list returns to vertical mode, so the final box
-                // starts a fresh line at the full proof width.
-                self.paragraph();
-                self.emit(r#"\tex_start("qed-row")"#);
-                self.paragraph();
-            }
-            self.emit(r"\tex_qed()");
+        if !manual && list_end {
+            // A list returns to vertical mode, so the final box
+            // starts a fresh line at the full proof width.
+            self.paragraph();
+            self.emit(r#"\flow("qed-row")"#);
+            self.paragraph();
+            self.emit(r"\qed()");
         }
         self.paragraph();
-        self.emit(format!(r#"\tex_start("after-proof {top}")"#));
+        self.emit("}");
         self.paragraph();
         Ok(())
     }
@@ -317,29 +379,20 @@ impl Document {
         self.statements
             .blocks
             .insert(self.text.len(), self.statements.declarations[kind].clone());
+        let simple =
+            jsclasses::literal(title).filter(|_| !self.layout.js.as_ref().is_some_and(|j| j.xe));
+        self.statements
+            .named
+            .insert(self.text.len(), (kind.to_owned(), simple.clone()));
         self.text.push_str(r"\begin{theorem}");
         if !key.is_empty() {
             self.text.push_str(&format!("\\label{{{key}}}"));
         }
-        if !title.trim().is_empty() {
-            if self.layout.js.as_ref().is_some_and(|j| j.xe) {
-                // amsthm sets the leading space in the bold head font.
-                self.emit(r"\glue(383)");
-                self.emit(r#"\tex_char("(")"#);
-            } else {
-                self.emit(r#"\tex_char(" (")"#);
-            }
+        if !title.trim().is_empty() && simple.is_none() {
+            self.emit(r"\theorem_note[");
             self.render_title(title, depth + 1)?;
-            self.emit(r#"\tex_char(")")"#);
+            self.emit("]");
         }
-        self.emit(r"\tex_strong[.]");
-        let gap = self
-            .layout
-            .js
-            .as_ref()
-            .and_then(|js| js.space("5pt").zip(js.space("1em")))
-            .map_or(500, |(space, em)| (1000 * space + em / 2) / em.max(1));
-        self.emit(format!("\\glue({gap})"));
         // A numbered display has a separate anchor. Preserve its number
         // and link even when it is the first element of the proof.
         let body = body.trim();

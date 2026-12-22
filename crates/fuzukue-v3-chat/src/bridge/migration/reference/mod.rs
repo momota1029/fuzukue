@@ -173,7 +173,13 @@ pub(super) fn measure(source: &str, files: &fuzukue_v3::Files) -> Result<Value> 
     )?
     .for_batch();
     let mut changes = json!({"main.yu":fuzukue_v3::math::lower(source).text});
-    for (name, bib) in files.iter().filter(|(n, _)| n.ends_with(".bib")) {
+    for (name, bib) in files.iter().filter(|(n, _)| {
+        n.ends_with(".bib")
+            || matches!(
+                n.as_str(),
+                fuzukue_v3::layout::REFERENCE_INPUT | fuzukue_v3::yumark_images::MEDIA_INPUT
+            )
+    }) {
         changes[name] = json!(bib);
     }
     host.request(json!({"op":"build","changes":changes,"revision":1,"english":false}))
@@ -396,20 +402,27 @@ impl Project {
                 report["pages"] = json!(pdf.pages.len());
                 report["status"] = json!("unsupported");
                 ensure!(
-                    draft.1.contains("js-v1 class=") || draft.1.contains("use std::mark::beamer::"),
+                    draft.1.contains("js-v1 class=")
+                        || draft.1.contains("use std::mark::js::")
+                        || draft.1.contains("use std::mark::beamer::"),
                     "Unsupported class"
                 );
                 // Fixed slide panels have dimensions before their raster is
                 // decoded. Measure the surrounding text, keeping the original
                 // image names and digests in the verified project manifest.
-                let (files, _) =
+                let (mut files, images) =
                     self.verify_export(&draft.0, &draft.1, &draft.2, options.images)?;
+                fuzukue_v3::yumark_images::measure_attachments(&draft.1, &mut files, &images);
                 let day = pdf
                     .day
                     .as_deref()
                     .and_then(|raw| raw.parse::<chrono::NaiveDate>().ok());
                 let dated;
-                let source = if day.is_some() && draft.1.contains("tex_today") {
+                let source = if day.is_some()
+                    && draft.2["project"]["tokens"]
+                        .as_array()
+                        .is_some_and(|tokens| tokens.iter().any(|t| t == r"\today()"))
+                {
                     dated = self.document_export_config(
                         entry,
                         draft.0.clone(),
@@ -437,6 +450,7 @@ impl Project {
                         && converted.2["project"] == draft.2["project"],
                     "Source changed"
                 );
+                files.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide);
                 let check = measure(&converted.1, &files)?;
                 ensure!(check["guided"] == true, "Stale coordinates");
                 report["status"] = json!("applied");

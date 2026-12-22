@@ -1,4 +1,4 @@
-//! Slide attachments for reviewed drafts and standalone exports. Resolve literal
+//! Figure attachments for reviewed drafts and standalone exports. Resolve literal
 //! names from the current manuscript, never from the sidecar supplied by a caller.
 use super::{
     book::Book,
@@ -98,9 +98,6 @@ impl Book {
             return Ok(());
         }
         let doc = self.document(false)?;
-        if !doc.slides {
-            return Ok(());
-        }
         let dirs = paths(&self.tex);
         let base = entry.rsplit_once('/').map_or("", |p| &entry[..=p.0.len()]);
         let root = project
@@ -157,9 +154,7 @@ impl Book {
                     let Ok(bytes) = project.read_bytes(&input, false) else {
                         continue;
                     };
-                    if !(ext == "png" && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                        || ext != "png" && bytes.starts_with(&[255, 216, 255]))
-                    {
+                    if !fuzukue_v3::yumark_images::matches_image(&format!("image.{ext}"), &bytes) {
                         continue;
                     }
                     if siblings

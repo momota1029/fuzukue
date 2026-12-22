@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Try the chat TeX migration, save and PDF export in a new local copy."""
+import argparse
+import base64
+from contextlib import suppress
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import select
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+
+
+common = runpy.run_path(str(Path(__file__).with_name("open-v3-card-copy.py")))
+require = common["require"]
+PROJECT = "原稿/study"
+THREAD = ":dialogue"
+MAX_WIRE = 32 << 20
+TYPES = set(("tex sty cls bib bibtex png jpg jpeg py jl r m c h cc cpp hpp rs lean java "
+             "js ts scala f f90 hs go rb sh sql lua").split())
+SKIP = {"target", "node_modules", "build", "dist", "out", "__pycache__"}
+
+
+def allowed(name):
+    return not name.startswith(".") and name.lower() not in SKIP and not name.endswith((" ", "."))
+
+
+def entry_path(root, name):
+    path = name if name.is_absolute() else root / name
+    require(path.suffix.lower() == ".tex", "変換する .tex ファイルを指定してください。")
+    # The macOS picker and temporary directories can give /var vs
+    # /private/var for the same source. Resolve the chosen root only.
+    if not path.is_relative_to(root):
+        for parent in path.parents:
+            if parent.exists() and parent.samefile(root):
+                path = root / path.relative_to(parent)
+                break
+    rel = path.relative_to(root)
+    folder = root
+    for part in rel.parts:
+        folder = folder / part
+        require(allowed(part) and not folder.is_symlink() and not os.path.lexists(folder / ".git"), "リンクや対象外のフォルダを含むファイルです。")
+        require(not any(c in part for c in "\n\r\t\\:"), "ファイル名を確認してください。")
+    require(path.is_file(), "原稿を確認できません。")
+    return rel
+
+
+def reference_pdfs(entries):
+    # Mirror the visible candidates of reference::candidates. Avoid copying
+    # all the unrelated main.pdf files in a collection of many projects.
+    for entry in entries:
+        yield entry.with_suffix(".pdf")
+        for parent in entry.parents:
+            yield parent / "output" / entry.with_suffix(".pdf").name
+        if entry.stem.lower() == "main" and entry.parent.name:
+            folder = entry.parent
+            if folder.name == "drafts" and folder.parent.name:
+                folder = folder.parent
+            yield folder / "output" / (folder.name + ".pdf")
+            yield Path("output") / (folder.name + ".pdf")
+
+
+def copy_inputs(root, entries, work):
+    # Only visible types consumed by the static importer. Leave old drafts,
+    # history, app settings, VCS files and independent nested checkouts behind.
+    pdfs = set(reference_pdfs(entries))
+    count = size = skipped = 0
+    for parent, dirs, names in os.walk(root, followlinks=False):
+        parent = Path(parent)
+        dirs[:] = sorted(d for d in dirs if allowed(d) and not (parent/d).is_symlink()
+                         and not os.path.lexists(parent/d/".git"))
+        for name in sorted(names):
+            if not allowed(name):
+                continue
+            src = parent / name
+            ext = src.suffix.lower()[1:]
+            if ext not in TYPES and not (ext == "pdf" and src.relative_to(root) in pdfs):
+                continue
+            info = src.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > (64 if ext == "pdf" else 16) << 20:
+                skipped += 1
+                continue
+            size += info.st_size
+            count += 1
+            require(count <= 30000 and size <= 2 << 30,
+                    "コピー上限（3万ファイル・2 GiB）を超えました。小さい原稿フォルダを選び直してください。")
+            dst = work / src.relative_to(root)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with src.open("rb") as original, dst.open("xb") as out:
+                shutil.copyfileobj(original, out)
+    require(all((work / p).is_file() for p in entries), "選択した原稿をコピーできません。原稿のあるフォルダを選択してください。")
+    return dict(files=count, bytes=size, skipped=skipped)
+
+
+def call(address, op, expected, file=THREAD, **fields):
+    request = json.dumps(dict(op=op, file=file, **fields), ensure_ascii=False).encode()
+    with socket.create_connection(address, timeout=900) as sock, sock.makefile("rb") as stream:
+        sock.sendall(len(request).to_bytes(4, "big") + request)
+        size = int.from_bytes(stream.read(4), "big")
+        if not 0 < size <= MAX_WIRE:
+            raise ValueError("サーバーから応答を受け取れません。")
+        answer = json.loads(stream.read(size))
+    if answer.get("result") != expected:
+        raise ValueError(answer.get("message", "アプリの版を確認してください。"))
+    return answer
+
+
+def migrate(address, project, entry, number, row, local):
+    path = project / entry
+    data = path.read_bytes()
+    row["sha256_prefix"] = hashlib.sha256(data).hexdigest()[:12]
+    row["stage"] = "chat"
+    task = "check-" + str(number)
+    call(address, "ask", "accepted", project=PROJECT, id=task, permission="accept_edits",
+         message="/tex " + entry.as_posix(), open_apps={"studio": "執筆"})
+    start = time.monotonic()
+    previous = None
+    while time.monotonic() - start < 900:
+        turns = call(address, "sync", "snapshot")["chat"]
+        current = next((t for t in reversed(turns) if t["id"] == task), None)
+        if current:
+            kinds = [event["kind"] for event in current.get("progress", [])]
+            if kinds and kinds[-1] != previous:
+                previous = kinds[-1]
+                print("  ", previous, flush=True)
+            if current["phase"] not in ("planning", "running", "synthesizing"):
+                break
+        time.sleep(0.4)
+    else:
+        raise TimeoutError("移行の待ち時間を超えました。")
+    if current["phase"] != "done":
+        raise ValueError(current.get("reply", "移行が完了しませんでした。"))
+    target = path.with_suffix(".yu")
+    row["stage"] = "save"
+    if path.read_bytes() != data or not target.is_file():
+        raise ValueError(current["reply"])
+    mapping = json.loads(Path(str(target) + ".map.json").read_bytes())
+    text = target.read_text(encoding="utf-8")
+    record = mapping.get("project") or {}
+    formulas = (mapping.get("math") or {}).get("formulas", [])
+    failed = [x for x in formulas if x.get("reason")]
+    references = mapping.get("unresolved_references") or []
+    row.update(saved=True, formulas=len(formulas), unconverted=len(failed),
+               unresolved_references=len(references),
+               literal=text.count(r"\literal(") + text.count(r"\tex_literal("),
+               pending=len(record.get("pending") or []), guided=bool(mapping.get("layout_guide")),
+               missing_inputs=len(record.get("missing_inputs") or []))
+    # File names and snippets stay in the local log. The shareable report
+    # contains only counters, a short source digest and the last stage.
+    line = 1
+    previous_at = 0
+    for literal in re.finditer(r'\\(?:tex_)?literal\("', text):
+        line += text.count("\n", previous_at, literal.start())
+        previous_at = literal.start()
+        command = re.match(r"\\\\([a-zA-Z@]+)", text[literal.end():literal.end()+128])
+        name = "\\" + command[1] if command else "原文のまま"
+        local.write(f"  .yu 行 {line}  {name}\n")
+    for issue in failed:
+        local.write(f"  数式 {issue.get('start', '?')}  " + str(issue.get("reason"))[:200] + "\n")
+    for key in references:
+        local.write("  未解決の参照 " + str(key)[:200] + "\n")
+    for item in (record.get("pending") or []) + (record.get("missing_inputs") or []):
+        local.write(str(item)[:200] + "\n")
+    row["stage"] = "reopen"
+    file = PROJECT + "/" + entry.with_suffix(".yu").as_posix()
+    snap = call(address, "sync", "snapshot", file=file, app_id="studio")
+    known = snap["known"]
+    if snap.get("source") != text or known["source"] != hashlib.sha256(target.read_bytes()).hexdigest():
+        raise ValueError("再読み込み後の原稿が一致しません。")
+    row["reopened"] = True
+    row["stage"] = "pdf"
+    result = call(address, "export", "export", file=file, base=known["source"], inputs=known["inputs"], format="pdf")
+    pdf = base64.b64decode(result["bytes"], validate=True)
+    if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
+        raise ValueError("PDF を読み取れません。")
+    preview = project.parent.parent / "preview" / entry.with_suffix(".pdf")
+    preview.parent.mkdir(parents=True, exist_ok=True)
+    with preview.open("xb") as out:
+        out.write(pdf)
+    row.update(pdf=True, stage="complete")
+
+
+def diagnose(address, base, entries, report):
+    call(address, "bind_project", "thread", previous="", project=PROJECT)
+    with (base / "local-only.txt").open("x", encoding="utf-8") as local:
+        for n, entry in enumerate(entries, 1):
+            print(f"{n}/{len(entries)}  {entry}", flush=True)
+            local.write(f"\n{n}  {entry}\n")
+            row = dict(number=n, saved=False, reopened=False, pdf=False, stage="source")
+            report["entries"].append(row)
+            try:
+                migrate(address, base / "documents/study", entry, n, row, local)
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                local.write(str(exc)[:2000] + "\n")
+                print("  中断した段階", row["stage"], "  詳細は local-only.txt を参照してください。", flush=True)
+            else:
+                print("  PDF 書き出し済み。式の未変換", row["unconverted"], "原文のまま", row["literal"],
+                      "未解決の参照", row["unresolved_references"], "図・入力の要確認",
+                      row["pending"] + row["missing_inputs"], flush=True)
+            local.flush()
+            temp = base / ".report.tmp"
+            temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            temp.replace(base / "report.json")
+    print("集計   ", base / "report.json", flush=True)
+    print("作業先 ", base / "documents/study", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--new", type=Path, metavar="PROJECT")
+    parser.add_argument("--entry", action="append", type=Path, default=[])
+    parser.add_argument("--check", action="store_true", help="画面を開かずに終了")
+    parser.add_argument("work", type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    client, data = common["locations"](args.app)
+    server = client.with_name("fuzukue-v3-server")
+    for binary in [server, client, client.with_name("yumark_canvas")]:
+        require(binary.is_file() and os.access(binary, os.X_OK), "アプリの組版機能を確認してください。")
+    source = args.new.expanduser().resolve(strict=True) if args.new else None
+    require(bool(source) == bool(args.entry), "初回に --new と --entry を一緒に指定してください。")
+    if source:
+        entries = list(dict.fromkeys(entry_path(source, name) for name in args.entry))
+        require(0 < len(entries) <= 100, "一度に診断できる原稿は100件までです。")
+    base = common["working_directory"](args.work, source)
+    workspace = base / "documents/study"
+    marker = base / ".fuzukue-tex-copy"
+    if source:
+        # The directory was created exclusively for this run. A failed
+        # initial copy must not block the next launch or remove a saved edit.
+        workspace.mkdir()
+        try:
+            copies = copy_inputs(source, entries, workspace)
+            marker.write_text("v1\n", encoding="ascii")
+        except (OSError, SystemExit, KeyboardInterrupt):
+            shutil.rmtree(workspace, ignore_errors=True)
+            with suppress(OSError):
+                workspace.parent.rmdir()
+                base.rmdir()
+            raise
+        report = dict(version=1, copied=copies, entries=[])
+    else:
+        require(not workspace.is_symlink() and workspace.is_dir() and not marker.is_symlink()
+                and marker.read_text(encoding="ascii") == "v1\n", "TeX 移行の作業コピーを指定してください。")
+    env = common["environment"](client.parent, data, base)
+    command = [server, "--home", base / "state", "--demo", "--root", base / "documents", "--listen", "127.0.0.1:0"]
+    with common["running"](command, base, env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as child:
+        require(select.select([child.stdout], [], [], 30)[0], "サーバーを起動できません。")
+        line = child.stdout.readline().decode().strip()
+        require(line.startswith("LISTEN 127.0.0.1:"), "作業コピーが使用中です。")
+        address = line.split()[1]
+        if source:
+            diagnose(("127.0.0.1", int(address.rsplit(":", 1)[1])), base, entries, report)
+            if args.check:
+                return int(not all(row["pdf"] for row in report["entries"]))
+        if not args.check:
+            command = [client, "--profile", base / "profile", "--connect", address, "--file", THREAD]
+            with common["running"](command, base, env) as gui:
+                return gui.wait()
+    return 0
+
+
+if __name__ == "__main__":
+    def finish(number, frame):
+        raise SystemExit(128 + number)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, finish)
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyboardInterrupt) as exc:
+        sys.exit(str(exc) or 1)

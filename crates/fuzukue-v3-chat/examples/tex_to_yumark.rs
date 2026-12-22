@@ -181,6 +181,7 @@ fn main() -> Result<()> {
     }
     let with_images = images || map["project"]["media_outputs"].is_array();
     let (mut files, attachments) = project.verify_export(&folder, &source, &map, with_images)?;
+    fuzukue_v3::yumark_images::measure_attachments(&source, &mut files, &attachments);
     let mut report = map["reference_pdf"].get("layout").cloned();
     if let Some(path) = reference {
         let mut stats = reference::fit(&path, &source, &files)?;
@@ -194,7 +195,8 @@ fn main() -> Result<()> {
                 ..options
             },
         )?;
-        let (f, a) = project.verify_export(&folder, &s, &m, images)?;
+        let (mut f, a) = project.verify_export(&folder, &s, &m, images)?;
+        fuzukue_v3::yumark_images::measure_attachments(&s, &mut f, &a);
         ensure!(
             a == attachments
                 && map["origin"] == m["origin"]
@@ -202,6 +204,7 @@ fn main() -> Result<()> {
                 && map["project"] == m["project"],
             "原稿、文献または画像が更新されました。変換をやり直してください"
         );
+        f.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), coords.into());
         let check = reference::measure(&s, &f)?;
         ensure!(
             check["guided"] == true,
@@ -216,7 +219,9 @@ fn main() -> Result<()> {
             .remove("guides");
         report = Some(stats);
     }
+    files.remove(fuzukue_v3::layout::REFERENCE_INPUT);
     let Some(out) = output else {
+        files.remove(fuzukue_v3::yumark_images::MEDIA_INPUT);
         serde_json::to_writer(
             std::io::stdout(),
             &serde_json::json!({"source":source,"native":math::lower(&source).text,"folder":folder,"map":map,"files":files}),
@@ -227,7 +232,11 @@ fn main() -> Result<()> {
     let pdf = if !pdf {
         None
     } else {
-        Some(export(&source, &files, &attachments)?)
+        let mut layout = files.clone();
+        if let Some(guide) = map["layout_guide"].as_str() {
+            layout.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide.into());
+        }
+        Some(export(&source, &layout, &attachments)?)
     };
     if let Some(missing) = map["project"]["missing_inputs"].as_array() {
         for name in missing {
@@ -236,6 +245,7 @@ fn main() -> Result<()> {
         eprintln!("未解決箇所を含む下書き。元の命令は main.yu.map.json の project.pending に保存");
     }
     fs::create_dir(&out)?;
+    files.remove(fuzukue_v3::yumark_images::MEDIA_INPUT);
     let write = |name: &str, data: &[u8]| -> Result<()> {
         use std::io::Write;
         fs::File::create_new(out.join(name))?.write_all(data)?;

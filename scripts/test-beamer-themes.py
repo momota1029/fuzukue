@@ -376,7 +376,7 @@ def test(converter, engine, header, root, overlay=False, displays=False):
     draft = source / "draft"
     data = json.loads((draft / "main.yu.map.json").read_text(encoding="utf-8"))
     text = (draft / "main.yu").read_text(encoding="utf-8")
-    if (data.get("reference_pdf") or "slide-guide " in text or r"\tex_literal(" in text
+    if (data.get("reference_pdf") or "slide-guide " in text or r"\literal(" in text
             or data.get("project", {}).get("pending")
             or any(f.get("reason") for f in data["math"]["formulas"])):
         raise ValueError(f"{engine} unexpected reference, literal TeX or unresolved command")
@@ -419,7 +419,7 @@ def test_plain_background(converter, root):
     draft = root / "draft"
     source = (draft / "main.yu").read_text(encoding="utf-8")
     if ("slide-fill 14 27 39" not in source or "beamer-v1 " in source
-            or "slide-v1 " in source or r"\tex_literal(" in source):
+            or "slide-v1 " in source or r"\literal(" in source):
         raise ValueError("expected an editable frame with only a background")
     with pymupdf.open(draft / "main.pdf") as pdf:
         text = unicodedata.normalize("NFKC", "".join(pdf[0].get_text().split()))

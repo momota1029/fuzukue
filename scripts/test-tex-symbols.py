@@ -12,6 +12,8 @@ import pymupdf
 
 # Keep these expected characters independent of the importer and font tables.
 SYMBOLS = """
+doteq=≐ beth=ℶ gimel=ℷ daleth=ℸ circledast=⊛ amalg=⨿ leadsto=⇝ restriction=↾
+upharpoonright=↾ upharpoonleft=↿ downharpoonright=⇂ downharpoonleft=⇃
 sharp=♯ flat=♭ natural=♮ boxtimes=⊠ boxplus=⊞ boxminus=⊟ boxdot=⊡ nequiv=≢ Vert=‖
 varkappa=ϰ Subset=⋐ Supset=⋑ subsetneq=⊊ supsetneq=⊋ nsubseteq=⊈ nsupseteq=⊉
 leqslant=⩽ geqslant=⩾ lesssim=≲ gtrsim=≳ nleq=≰ ncong=≇ nsim=≁ nsimeq=≄ napprox=≉
@@ -40,7 +42,7 @@ Longleftarrow=⟸ rtimes=⋊ odot=⊙ diamond=⋄ dashv=⊣ Rightarrow=⇒ times
 infty=∞ Box=□ square=□ iint=∬ partial=∂ nabla=∇ bigcup=⋃ bigcap=⋂ ell=ℓ ldots=…
 dotsc=… dotso=… cdots=⋯ dotsb=⋯ dotsm=⋯ dotsi=⋯ vdots=⋮ ddots=⋱ longrightarrow=⟶
 longleftarrow=⟵ Longleftrightarrow=⟺ leftrightarrow=↔ Leftarrow=⇐ Leftrightarrow=⇔
-otimes=⊗ oplus=⊕ setminus=∖ pm=± mp=∓ div=÷ ast=∗ forall=∀ exists=∃ neg=¬ lnot=¬
+otimes=⊗ oplus=⊕ setminus=∖ smallsetminus=∖ complement=∁ pm=± mp=∓ div=÷ ast=∗ forall=∀ exists=∃ neg=¬ lnot=¬
 vee=∨ lor=∨ wedge=∧ land=∧ prec=≺ succ=≻ preccurlyeq=≼ succcurlyeq=≽ sim=∼ simeq=≃
 cong=≅ approx=≈ equiv=≡ parallel=∥ propto=∝ perp=⊥ bot=⊥ top=⊤ dagger=† ddagger=‡
 prime=′
@@ -74,7 +76,7 @@ def check(tool, folder, cases, cls):
                    check=True, timeout=90)
     article = (out / "main.yu").read_text(encoding="utf-8").split("\n...\n")[-1]
     spellings = re.findall(r"\$\s*A\s*([^$]+?)\s*B\s*\$", article)
-    if len(spellings) != len(cases) or r"\tex_literal(" in article:
+    if len(spellings) != len(cases) or r"\literal(" in article:
         raise ValueError(f"unconverted formula in {article}")
     with pymupdf.open(out / "main.pdf") as pdf:
         text = "".join(page.get_text() for page in pdf)
@@ -86,7 +88,7 @@ def check(tool, folder, cases, cls):
             expected = JOINED.get(expected, expected)
         if "".join(map(upright, found)) != expected:
             raise ValueError(f"\\{cmd} gave {found} instead of {expected}")
-        if not re.fullmatch(r"[A-Za-z]+(?:\.[A-Za-z]+)*|\*", name.strip()):
+        if not re.fullmatch(r"[A-Za-z]+(?:\.[A-Za-z]+)*|\*|<?[-=]>|[<>!]=", name.strip()):
             raise ValueError(f"\\{cmd} has no typable symbol name in {name!r}")
 
 

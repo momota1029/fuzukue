@@ -302,7 +302,8 @@ impl Project {
             }
         }
         if let Some(coordinates) = guide {
-            doc.guide(coordinates)?;
+            doc.check_guide(coordinates)?;
+            response["map"]["layout_guide"] = json!(coordinates);
         }
         doc.day = day;
         doc.finish(
@@ -928,7 +929,7 @@ Text \verb|$\unknown$|
         for part in expected {
             assert!(source.contains(part), "missing {part} in {source}");
         }
-        assert!(!source.contains(r"\tex_literal("));
+        assert!(!source.contains(r"\literal("));
         let mut composer = fuzukue_v3::layout::Composer::default();
         assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 1);
         Ok(())
@@ -953,19 +954,19 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         assert_eq!(
             doc.markers
                 .iter()
-                .filter(|m| m.starts_with(r"\tex_node("))
+                .filter(|m| m.starts_with(r"\diagram_node("))
                 .count(),
             10
         );
         verify_layout_fixture(
             input,
             &[
-                r#"\tex_graph("arrow 0 1"#,
+                r#"\diagram_paths("arrow 0 1"#,
                 "matrix 1 1",
                 "along 1 0",
                 "along 4 -1",
                 "arrow 2 3 5 -15000",
-                r"\tex_size(7)[",
+                r"\size(7)[",
             ],
         )
     }
@@ -1002,17 +1003,22 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         let specs: Vec<_> = doc
             .markers
             .iter()
-            .filter(|m| m.starts_with(r"\tex_tabular("))
+            .filter(|m| m.starts_with(r"\table("))
             .collect();
         assert_eq!(specs.len(), 2);
-        assert!(specs[0].contains(" grid 7 ") && specs[0].contains(" 1200"));
-        assert!(specs[1].contains("0 0 11956 0 p") && !specs[1].contains("grid"));
+        assert!(
+            specs[0].contains("grid=true")
+                && specs[0].contains("stretch=1.2")
+                && specs[0].contains("padding=2")
+        );
+        assert!(
+            specs[1].contains("left=0, right=0")
+                && !specs[1].contains("padding=")
+                && !specs[1].contains("grid")
+        );
         assert_eq!(doc.text.matches("番号").count(), 1);
         assert!(!doc.text.contains("10000") && !doc.text.contains("mu"));
-        verify_layout_fixture(
-            input,
-            &["番号", "正方形", " grid 7 ", r#"\tex_start("cell")"#],
-        )
+        verify_layout_fixture(input, &["番号", "正方形", "grid=true", r#"\cell()"#])
     }
     #[test]
     fn longtable_caption_is_numbered_before_first_header_and_keeps_cells() -> Result<()> {
@@ -1045,10 +1051,10 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         verify_layout_fixture(
             input,
             &[
-                r"\tex_long_caption(",
-                " long-c:1",
-                r"\tex_tabular(",
-                r"\tex_number:texref",
+                r"\longcaption(",
+                r#"long="c", repeat=1"#,
+                r"\table(",
+                r"\number_ref:tab_one",
                 "メートル",
             ],
         )
@@ -1071,9 +1077,9 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         verify_layout_fixture(
             input,
             &[
-                r#"\tex_point("it:one")"#,
-                r#"\tex_point_page("it:one")"#,
-                r"\tex_number:texref",
+                r#"\anchor("it:one")"#,
+                r#"\anchor_page("it:one")"#,
+                r"\number_ref:lem_one",
             ],
         )
     }
@@ -1103,8 +1109,8 @@ $\noteabove{$x+y$}{$x,y$ の和}\le 1$
         verify_layout_fixture(
             input,
             &[
-                r"\tex_pair(",
-                r"\tex_other()",
+                r"\pair(",
+                r"\other_column()",
                 r#"\tex_line("double")"#,
                 r#"\tex_line("wave")"#,
                 r#"texstackaa("#,
@@ -1127,7 +1133,7 @@ First.
 \noindent\textbf{Step 1.} Next.
 \end{proof}
 \end{document}",
-            &[r"\tex_space(", "Next."],
+            &[r"\vskip(", "Next."],
         )
     }
 
@@ -1189,9 +1195,13 @@ sec:b}.
         let text = doc.text.split_once(r"\begin{document}").unwrap().1;
         assert!(text.contains("Erdős と Świat"), "{text}");
         assert!(
-            text.contains("Müller（First　author@example.invalid）　Smith（Second　Note）"),
+            text.contains("Müller（First　") && text.contains("）　Smith（Second　Note）"),
             "{text}"
         );
+        assert!(doc
+            .markers
+            .iter()
+            .any(|s| s == r#"\code("author@example.invalid")"#));
         assert!(
             text.contains(r"\section{García と Łukasz}\label{sec:a}"),
             "{text}"
@@ -1200,7 +1210,15 @@ sec:b}.
             assert!(text.contains(&format!(r"\ref{{{key}}}")), "{text}");
         }
         assert!(!text.contains(r"\Cref"));
-        Ok(())
+        verify_layout_fixture(
+            tex,
+            &[
+                "Erdős と Świat",
+                "Müller",
+                r#"\code("author@example.invalid")"#,
+                "Smith（Second　Note）",
+            ],
+        )
     }
 
     #[test]
@@ -1266,7 +1284,7 @@ Text.
         let doc = normalize::Document::parse(input, false)?;
         assert!(doc.text.contains(r"\section{First}\label{a}"));
         assert!(doc.markers.iter().any(|m| m == r"\tex_line()"));
-        verify_layout_fixture(input, &[r"\tex_center{", "rect(pt(0,0),pt(271594,382))"])
+        verify_layout_fixture(input, &[r"\center{", "rect(pt(0,0),pt(271594,382))"])
     }
 
     #[test]
@@ -1300,8 +1318,9 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
                 // a4paper option. 11pt usemag scales paper, margin and rule.
                 // 527.669bp between the margins, in a local 2bp em.
                 "drawing(263834,382,",
-                "leading=17.454545",
-                "left=62.078740",
+                "size=11",
+                "sheetscale=1.095",
+                "margin=21.9",
                 r#"\tag("1")"#,
             ],
         )
@@ -1325,18 +1344,17 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         assert_eq!(doc.text.matches("参考文献").count(), 1);
-        assert!(doc.markers.iter().any(|m| m.contains("tex_join_heading")));
+        assert!(doc.markers.iter().any(|m| m.contains("with_title")));
         verify_layout_fixture(
             input,
             &[
-                "left=56.692913",
-                "leading=17.454545",
-                r"\tex_subtitle{",
-                r"\tex_join_heading{",
-                r"\tex_number:texref",
-                r"\tex_paren:texref",
-                r#"\tex_cite("texbib2")"#,
-                r#"\tex_work("texbib1","1")"#,
+                "jsarticle(size=11, margin=20, magnify=false, fixed=true,",
+                r"\subtitle{",
+                r"\with_title{",
+                r"\number_ref:sec_k",
+                r"\paren_ref:eq_x",
+                r#"\citation("second")"#,
+                r#"\bibitem("first", "1")"#,
             ],
         )
     }
@@ -1454,11 +1472,11 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
         verify_layout_fixture(
             input,
             &[
-                r#"texmFamily( "" )+texmFamily(x)"#,
-                r#"\tex_point("note:1")"#,
-                r#"\tex_point_page("note:1")"#,
-                r#"\tex_point("note:2")"#,
-                r#"\tex_point_page("note:2")"#,
+                r#"Family( "" )+Family(x)"#,
+                r#"\anchor("note:1")"#,
+                r#"\anchor_page("note:1")"#,
+                r#"\anchor("note:2")"#,
+                r#"\anchor_page("note:2")"#,
             ],
         )
     }
@@ -1476,9 +1494,9 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
             input,
             &[
                 "(a) and (b)",
-                r#"\tex_point("point")"#,
-                r#"\tex_point_page("point")"#,
-                r"\tex_number:texref",
+                r#"\anchor("point")"#,
+                r#"\anchor_page("point")"#,
+                r"\number_ref:sec_first",
                 "次の行",
             ],
         )?;
@@ -1547,7 +1565,16 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
         assert!(doc.text.contains(r"\ref{first}"));
         assert!(doc.text.contains(r"\ref{inner}"));
         assert!(!doc.text.contains("{same}"));
-        verify_layout_fixture(input, &[r"\tex_statement(", r"\tex_number", "冒頭", "末尾"])
+        verify_layout_fixture(
+            input,
+            &[
+                r#"my defn = newtheorem("定義", "defn", "document")"#,
+                r"\defn(",
+                r"\number_ref",
+                "冒頭",
+                "末尾",
+            ],
+        )
     }
 
     #[test]
@@ -1570,19 +1597,19 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
             .markers
             .iter()
             .map(String::as_str)
-            .filter(|m| m.starts_with(r"\tex_body("))
+            .filter(|m| m.starts_with(r"\body_size("))
             .collect();
         assert_eq!(
             faces,
-            [9, 10, 12, 10, 8, 10].map(|n| format!(r"\tex_body({n},0)"))
+            [9, 10, 12, 10, 8, 10].map(|n| format!(r"\body_size({n},0)"))
         );
         verify_layout_fixture(
             input,
             &[
-                r"\tex_body(9,0)",
+                r"\body_size(9,0)",
                 "本文",
                 "cal(A)",
-                r"\tex_body(8,0)",
+                r"\body_size(8,0)",
                 "終わり",
             ],
         )
@@ -1750,8 +1777,9 @@ See \pageref{a}.
         std::fs::write(project.root.join("note.tex"), input)?;
         let (folder, source, map) = project.document_draft("note.tex")?;
         let files = project.verify_migration(&folder, &source, &map)?;
-        assert_eq!(source.matches(r"\tex_page:texref").count(), 2);
-        assert_eq!(source.matches(r"\tex_number:texref").count(), 1);
+        assert!(source.contains(r"\linked_page:sec_b;"));
+        assert!(source.contains(r"\linked_page:sec_a;"));
+        assert_eq!(source.matches(r"\number_ref:sec_b").count(), 1);
         let mut composer = fuzukue_v3::layout::Composer::default();
         assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 2);
         Ok(())
@@ -1785,8 +1813,8 @@ See \pageref{a}.
             let (folder, source, map) = project.document_draft("a.tex")?;
             let files = project.verify_migration(&folder, &source, &map)?;
             assert_eq!(source.matches(r"\bibliography(").count(), 1);
-            assert!(source.contains(&format!("\\tex_nocite(\"{expected}\")")));
-            assert!(!source.contains(r"\tex_literal("));
+            assert!(source.contains(&format!("\\nocite(\"{expected}\")")));
+            assert!(!source.contains(r"\literal("));
             assert_eq!(
                 source.matches(r"\bib(").count(),
                 body.matches(r"\cite{").count()
@@ -1851,7 +1879,7 @@ c &=& d
         let files = project.verify_migration(&folder, &source, &map)?;
         for needle in [
             r"\title: Theory",
-            r"\tex_size(12)[Large text]",
+            r"\large[Large text]",
             "cal(F)",
             "subset.eq bb(R)^*",
             "mat(1, 2; 3, 4)",
@@ -1870,9 +1898,9 @@ c &=& d
         ] {
             assert!(source.contains(needle), "{needle}\n{source}");
         }
-        assert!(!source.contains(r"\tex_literal(") && !source.contains('\u{e000}'));
+        assert!(!source.contains(r"\literal(") && !source.contains('\u{e000}'));
         assert!(files["a.yu.bib"].contains("Worked example"));
-        assert!(source.contains(r#"my tex_books = "a.yu.bib""#));
+        assert!(source.contains(r#"my references = "a.yu.bib""#));
         let pdf =
             fuzukue_v3::layout::Composer::default().export("main.yu", &source, &files, "pdf")?;
         assert!(pdf.starts_with(b"%PDF-"));

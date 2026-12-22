@@ -373,7 +373,7 @@ impl Theme {
         // The template indents the first statement. Keep subsequent drawing
         // commands at the same depth in indentation-sensitive Yulang.
         let tag = tag.trim();
-        helper.push_str(&format!(r#"my tex_body(d: _ -> [typography] rows) = color(with_family({body}, faces(heavy=1,{regular})), {})
+        helper.push_str(&format!(r#"my slide_body(d: _ -> [typography] rows) = color(with_family({body}, faces(heavy=1,{regular})), {})
 my tex_background(n: int{argument}) =
     my wall = drawing({wall_w},{wall_h},{{
         fill(ink({r},{g},{b}),rect(pt(0,{wall_h}-1),pt(1,{wall_h})))
@@ -410,7 +410,7 @@ my tex_background(n: int{argument}) =
             let count = self.override_total.unwrap_or(main).max(1);
             let progress = 2551.1811 + 44787.4016 * serial.min(count) as f64 / count as f64;
             let plain = self.plain.contains(&number);
-            let mut opening=format!("]{{\n\n\\tex_background({serial},\"{label}\",\"{section}\",{progress:.3},{appendix},{plain})\n\n\\tex_body{{\n\n");
+            let mut opening=format!("]{{\n\n\\tex_background({serial},\"{label}\",\"{section}\",{progress:.3},{appendix},{plain})\n\n\\slide_body{{\n\n");
             let at = start - 3 - title.len();
             if title.is_empty() {
                 changes.push(Change {
@@ -488,7 +488,7 @@ my tex_background(n: int{argument}) =
                 total,
             );
         }
-        opening.push_str("\\tex_body{\n\n");
+        opening.push_str("\\slide_body{\n\n");
         let at = start - 3 - title.len();
         if title.is_empty() {
             changes.push(Change {

@@ -620,13 +620,13 @@ def test(server):
 def check_math_map(mapping, tex, yu):
     report = mapping["math"]
     (definition,) = report["definitions"]
-    assert (definition["name"], definition["yu_name"], definition["arity"]) == ("sq", "texmsq", 1)
-    assert "texmsq" in yu.encode()[definition["yu_start"]:definition["yu_end"]].decode()
+    assert (definition["name"], definition["yu_name"], definition["arity"]) == ("sq", "sq", 1)
+    assert "sq" in yu.encode()[definition["yu_start"]:definition["yu_end"]].decode()
     converted, literal, display = report["formulas"]
     assert converted["kind"] == "inline" and display["kind"] == "display"
     (usage,) = converted["uses"]
     assert tex.encode()[usage["start"]:usage["end"]].decode() == r"\sq"
-    assert yu.encode()[usage["yu_start"]:usage["yu_end"]].decode() == "texmsq"
+    assert yu.encode()[usage["yu_start"]:usage["yu_end"]].decode() == "sq"
     assert tex.encode()[literal["start"]:literal["end"]].decode() == r"$\unknown{x}$"
     assert literal["reason"] == r"unsupported command: \unknown"
     assert not literal["uses"]
@@ -703,7 +703,7 @@ def check_bibliography(api, root):
     dest = "sub/講義.v2.yu"
     assert draft["map"]["draft"]["path"] == dest
     assert draft["map"]["origin"]["path"] == dest + ".tex.snapshot"
-    assert 'my tex_books = "講義.v2.yu.bib"' in draft["source"]
+    assert 'my references = "講義.v2.yu.bib"' in draft["source"]
     outputs = [root / (dest + end) for end in ("", ".map.json", ".tex.snapshot", ".bib")]
     cmd = dict(file=THREAD, workspace=PROJECT, folder="", source=draft["source"], map=draft["map"])
     for sidecar in outputs[2:]:
@@ -765,14 +765,16 @@ def check_pdf_reference(api, root):
     original.write_text(r"\documentclass{jsarticle}\begin{document}まったく違う内容の文書を渡す場合は座標を利用しない。\end{document}")
     other = preview()
     assert other["map"]["reference_pdf"]["status"] == "mismatch"
-    assert "guides=" not in other["source"]
+    assert "guides=" not in other["source"] and "layout_guide" not in other["map"]
     original.write_text(tex)
     # A broken PDF next to the entry must not mask the compiled copy.
     original.with_suffix(".pdf").write_bytes(b"unfinished")
     draft = preview()
     r = draft["map"]["reference_pdf"]
     assert r["status"] == "applied" and r["path"] == "output/topic.pdf", r
-    assert r["pages"] == 1 and r["layout"]["matched"] > 40 and "guides=" in draft["source"]
+    assert r["pages"] == 1 and r["layout"]["matched"] > 40
+    guide = draft["map"]["layout_guide"]
+    assert guide.startswith("g1.") and "guides=" not in draft["source"] and guide not in draft["source"]
     assert "学会の予稿" in draft["source"] and not dest.exists()
     cmd = dict(file=THREAD, workspace=PROJECT, folder="", source=draft["source"], map=draft["map"])
     output.write_bytes(data + b"\n")
@@ -782,8 +784,13 @@ def check_pdf_reference(api, root):
     api("save_migration", "saved", **cmd)
     assert dest.read_text() == draft["source"] and original.read_text() == tex
     file = PROJECT + "/sub/topic.yu"
-    known = api("sync", "snapshot", file=file)["known"]
-    v3["export"](api, file, known, "pdf")
+    snap = api("sync", "snapshot", file=file)
+    assert snap["inputs"][".yumark-reference"] == guide
+    v3["export"](api, file, snap["known"], "pdf")
+    dest.write_text(draft["source"] + "\n追記。\n")
+    changed = api("sync", "snapshot", file=file)
+    assert ".yumark-reference" not in changed["inputs"]
+    v3["export"](api, file, changed["known"], "pdf")
     print("Automatic PDF matching, output/, safe fallback, stale reference and re-export passed")
 
 
@@ -833,8 +840,8 @@ def check_slides(api, root):
     print("Chat showed TeX read and conversion results before the answer; no files saved")
     source, mapping = offer["source"], offer["map"]
     assert "積の極限定理" in source and "研究会" in source and "第一段階" in source, source
-    assert all(command in source for command in (r"\slide", r"\tex_size(12)[", r"\pause()")), source
-    assert r"\tex_literal(" not in source and "\ue000" not in source, source
+    assert all(command in source for command in (r"\slide", r"\large[", r"\pause()")), source
+    assert r"\literal(" not in source and "\ue000" not in source, source
     cmd = dict(file=THREAD, workspace=PROJECT, folder=offer["folder"], source=source, map=mapping)
     assert not offer["folder"] and mapping["draft"]["path"] == "talk.yu"
     target = root / "talk.yu"
@@ -890,7 +897,7 @@ def check_frame_links(api, root):
     entry.write_bytes(original.encode())
     proposal = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path=entry.name)
     source = proposal["source"]
-    assert source.count(r"\slide_label(") == 2 and r"\tex_literal(" not in source
+    assert source.count(r"\slide_label(") == 2 and r"\literal(" not in source
     assert not proposal["map"].get("unresolved_references")
     api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
         source=source, map=proposal["map"])
@@ -898,11 +905,11 @@ def check_frame_links(api, root):
     known = api("sync", "snapshot", file=file)["known"]
     pdf = v3["export"](api, file, known, "pdf")
     latex = v3["export"](api, file, known, "tex")
-    labels = re.findall(r"\\label\{(texframe\d+)\}", latex)
+    labels = re.findall(r"\\label\{(frm_one|frm_two)\}", latex)
     assert len(labels) == len(set(labels)) == 2, labels
-    assert re.findall(r"\\ref\{(texframe\d+)\}", latex) == labels[::-1]
+    assert re.findall(r"\\ref\{(frm_one|frm_two)\}", latex) == labels[::-1]
     # One link around the page number, targeting the same frame as the number.
-    assert re.findall(r"\\hyperref\[(texframe\d+)\]\{\\pageref\*\{\1\}\}", latex) == labels[::-1]
+    assert re.findall(r"\\hyperref\[(frm_one|frm_two)\]\{\\pageref\*\{\1\}\}", latex) == labels[::-1]
     assert entry.read_bytes() == original.encode()
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,
@@ -955,12 +962,49 @@ def check_slide_images(api, root):
     print("Chat migration, shared image, stale input, conflict, PDF and TeX passed")
 
 
+def check_article_images(api, root):
+    folder = root / "sub"
+    entry = folder / "paper-figures.tex"
+    entry.write_text(r"""\documentclass{ltjsarticle}
+\usepackage{graphicx}
+\graphicspath{{fig/}}
+\begin{document}
+Before.
+\begin{figure}[htbp]\centering
+\includegraphics[width=.8\linewidth]{plot.png}
+\caption{One}\label{fig:one}
+\end{figure}
+After. See \ref{fig:one}.
+\includegraphics[width=40mm,keepaspectratio]{plot.png}
+\includegraphics[page=2]{absent.pdf}
+\end{document}""", encoding="utf-8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path="sub/" + entry.name)
+    source, mapping = draft["source"], draft["map"]
+    image = "paper-figures-figure-1.png"
+    assert mapping["project"]["media_outputs"] == [image]
+    assert mapping["project"]["pending"] == [r"\includegraphics[page=2]{absent.pdf}"]
+    assert r'\graphic(width=80, "' + image + '")' in source and source.count(image) == 2
+    assert "points=113." in source and r"\place(" not in source
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=mapping)
+    file = PROJECT + "/sub/paper-figures.yu"
+    snap = api("sync", "snapshot", file=file)
+    assert json.loads(snap["inputs"][".yumark-media"]) == {image: [16, 8]}
+    assert not (folder / ".yumark-media").exists()
+    assert b"/Image" in v3["export"](api, file, snap["known"], "pdf")
+    tex = v3["export"](api, file, snap["known"], "tex")
+    assert tex.count(image) == 2 and r"width=0.800000\linewidth" in tex
+    assert (folder / image).read_bytes() == (folder / "fig/plot.png").read_bytes()
+    print("Article figures, proportions, repeated images, missing PDF and TeX export passed")
+
+
 def check_claims(api, root):
     entry = root / "lemmas.tex"
     entry.write_bytes(NUMBERED_CLAIMS.encode())
     draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path=entry.name)
     source = draft["source"]
-    assert source.count(r"\tex_claim(") == 2 and r"\tex_literal(" not in source
+    assert source.count(r"\claim(") == 2 and r"\literal(" not in source
     api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
         source=source, map=draft["map"])
     file = PROJECT + "/lemmas.yu"
@@ -992,10 +1036,10 @@ def check_unresolved_references(api, root):
     source, mapping = draft["source"], draft["map"]
     assert mapping["unresolved_references"] == ["eq:bound", "thm:limit"]
     assert any("unresolved label" in (item.get("review") or []) for item in mapping["items"])
-    assert r"\tex_literal(" not in source
-    for text in ("Erdős", "Świat", "Théodore Müller", "García と Łukasz", r"\tex_newpage()"):
+    assert r"\literal(" not in source
+    for text in ("Erdős", "Świat", "Théodore Müller", "García と Łukasz", r"\newpage()"):
         assert text in source, text
-    assert source.count(r"\tex_unresolved(") == 3 and " §" not in source
+    assert source.count(r"\missing(") == 3 and " §" not in source
     api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
         source=source, map=mapping)
     assert target.read_bytes() == source.encode() and entry.read_bytes() == MISSING_REFS.encode()
@@ -1004,7 +1048,7 @@ def check_unresolved_references(api, root):
     v3["export"](api, file, known, "pdf")
     latex = v3["export"](api, file, known, "tex")
     for ref in (r"\ref{thm:limit}", r"\eqref{eq:bound}", r"\pageref{thm:limit}",
-                r"\ref{texref", r"\pageref{texref"):
+                r"\ref{sec_intro}", r"\pageref{sec_intro}"):
         assert ref in latex, ref
     assert r"\fontfamily{\sfdefault}" in latex and "García と Łukasz" in latex
     # The generic article path uses only two Japanese fonts by default.
@@ -1086,6 +1130,7 @@ def test_tex(server):
             check_unresolved_references(api, path.parent)
             check_frame_links(api, path.parent)
             check_slide_images(api, path.parent)
+            check_article_images(api, path.parent)
             check_claims(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
