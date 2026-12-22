@@ -25,14 +25,14 @@ impl Rule {
             _ => return Err("unknown table rule"),
         })
     }
-    fn dimensions(self, em: f32) -> (f32, f32, f32) {
+    fn dimensions(self, em: f32, line: f32) -> (f32, f32, f32) {
         let ex = em * 0.43055;
         match self {
             Self::None => (0., 0., 0.),
             Self::Top => (0., 0.08 * em, 0.65 * ex),
             Self::Middle => (0.4 * ex, 0.05 * em, 0.65 * ex),
             Self::Bottom => (0.4 * ex, 0.08 * em, 0.),
-            Self::Line => (0., 0.4 * PT, 0.),
+            Self::Line => (0., line, 0.),
         }
     }
 }
@@ -45,6 +45,11 @@ struct Spec {
     left: f32,
     gap: f32,
     right: f32,
+    bars: u32,
+    advance: bool,
+    stroke: f32,
+    scale: f32,
+    stretch: f32,
 }
 #[derive(Clone, Copy, PartialEq)]
 struct Col {
@@ -65,7 +70,7 @@ pub(super) struct Cell {
 pub(super) struct Builder {
     spec: Spec,
     cols: Vec<Col>,
-    rows: Vec<(usize, Rule, Rule)>,
+    rows: Vec<(usize, Rule, Rule, Vec<usize>)>,
 }
 
 impl Builder {
@@ -82,13 +87,18 @@ impl Builder {
         if size < 5 {
             return Err("invalid table font size");
         }
-        let spec = Spec {
+        let mut spec = Spec {
             start,
             size,
             centered: take(1)? == 1,
             left: take(144000)? as f32 / 1000.,
             gap: take(144000)? as f32 / 1000.,
             right: take(144000)? as f32 / 1000.,
+            bars: 0,
+            advance: false,
+            stroke: 0.4 * PT,
+            scale: 1.,
+            stretch: 1.,
         };
         let mut cols = vec![];
         for s in fields.next().ok_or("missing columns")?.split(',') {
@@ -110,8 +120,38 @@ impl Builder {
             };
             cols.push(Col { align, width });
         }
-        if fields.next().is_some() {
-            return Err("unexpected table option");
+        if let Some(tag) = fields.next() {
+            spec.advance = match tag {
+                "grid" => true,
+                "overlap" => false,
+                _ => return Err("unexpected table option"),
+            };
+            let mut value = |lo, hi| {
+                fields
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|n| (lo..=hi).contains(n))
+                    .ok_or("invalid table grid")
+            };
+            spec.bars = value(0, (1 << (cols.len() + 1)) - 1)?;
+            spec.stroke = value(0, 72000)? as f32 / 1000.;
+            spec.scale = value(200000, 4_000_000)? as f32 / 1_000_000.;
+            spec.stretch = value(200, 8000)? as f32 / 1000.;
+            if fields.next().is_some() {
+                return Err("unexpected table option");
+            }
+            spec.left *= spec.scale;
+            spec.gap *= spec.scale;
+            spec.right *= spec.scale;
+            spec.stroke *= spec.scale;
+            for col in &mut cols {
+                if let Some(w) = col.width.as_mut() {
+                    *w *= spec.scale;
+                    if *w < 1. {
+                        return Err("scaled column is too narrow");
+                    }
+                }
+            }
         }
         Ok(Self {
             spec,
@@ -122,41 +162,63 @@ impl Builder {
     pub fn row(&mut self, index: usize, text: &str) -> Result<(), &'static str> {
         let (before, after) = text.split_once(' ').ok_or("invalid row")?;
         self.rows
-            .push((index, Rule::read(before)?, Rule::read(after)?));
+            .push((index, Rule::read(before)?, Rule::read(after)?, vec![]));
         Ok(())
     }
-    pub fn finish(self, end: usize, blocks: &mut BTreeMap<usize, BlockStyle>) {
+    pub fn cell(&mut self, index: usize) {
+        if let Some((_, _, _, cells)) = self.rows.last_mut() {
+            cells.push(index);
+        }
+    }
+    pub fn finish(mut self, end: usize, blocks: &mut BTreeMap<usize, BlockStyle>) {
         // An unfinished row during interactive editing reverts to ordinary
         // paragraphs. Never reassign a subsequent cell to a missing one.
         if self.rows.is_empty() || self.rows[0].0 != self.spec.start {
             return;
         }
-        let mut at = self.spec.start;
-        for &(index, _, _) in &self.rows {
-            if index != at {
-                return;
-            }
-            at += self.cols.len();
-        }
-        if at != end
+        if end <= self.spec.start
             || blocks
                 .range(self.spec.start..end)
                 .any(|(_, b)| b.role != Role::Body)
         {
             return;
         }
-        for (row, (index, before, after)) in self.rows.into_iter().enumerate() {
+        // A multiline cell declares its first paragraph explicitly.
+        // Legacy rows still have one paragraph per column.
+        let mut stop = end;
+        for (start, _, _, cells) in self.rows.iter_mut().rev() {
+            if *start >= stop {
+                return;
+            }
+            if cells.is_empty() {
+                if stop - *start != self.cols.len() {
+                    return;
+                }
+                cells.extend(*start..stop);
+            }
+            cells.push(stop);
+            if cells.len() != self.cols.len() + 1
+                || cells[0] != *start
+                || cells.windows(2).any(|p| p[0] >= p[1])
+            {
+                return;
+            }
+            stop = *start;
+        }
+        for (row, (_, before, after, cells)) in self.rows.into_iter().enumerate() {
             for (column, &col) in self.cols.iter().enumerate() {
-                let b = blocks.entry(index + column).or_default();
-                b.role = Role::Cell;
-                b.cell = Some(Cell {
-                    spec: self.spec,
-                    row,
-                    column,
-                    col,
-                    before,
-                    after,
-                });
+                for index in cells[column]..cells[column + 1] {
+                    let b = blocks.entry(index).or_default();
+                    b.role = Role::Cell;
+                    b.cell = Some(Cell {
+                        spec: self.spec,
+                        row,
+                        column,
+                        col,
+                        before,
+                        after,
+                    });
+                }
             }
         }
     }
@@ -173,6 +235,9 @@ impl Cell {
             Alignment::Left
         };
     }
+    pub(super) fn scale(self) -> f32 {
+        self.spec.scale
+    }
     pub fn width(self) -> Option<f32> {
         self.col.width
     }
@@ -187,9 +252,19 @@ pub(in super::super) struct Placement {
     pub offset: i64,
     pub label: Option<(u64, u64)>,
     pub paths: Option<std::sync::Arc<[super::super::DiagramPath]>>,
+    pub(super) height: u64,
     width: f32,
     left: f32,
     pub rules: [(f32, f32); 2],
+    vertical: Option<Vertical>,
+}
+
+#[derive(Clone)]
+struct Vertical {
+    positions: std::sync::Arc<[f32]>,
+    stroke: f32,
+    y: f32,
+    height: f32,
 }
 
 impl Placement {
@@ -204,6 +279,11 @@ impl Placement {
         if let Some(paths) = self.paths.as_deref() {
             for path in paths {
                 page.diagram_path(krilla::geom::Point::from_xy(origin, y), path)?;
+            }
+        }
+        if let Some(v) = &self.vertical {
+            for &x in v.positions.iter() {
+                page.rule(origin + x, y + v.y, v.stroke, v.height, [0; 3])?;
             }
         }
         if self.width > 0. {
@@ -253,10 +333,13 @@ pub(in super::super) fn prepare(
                 widths[c.column].max(c.col.width.unwrap_or_else(|| length(&rows[b])));
             b += 1;
         }
+        let advance = if spec.advance { spec.stroke } else { 0. };
+        let offset = (advance - spec.stroke) / 2.;
         let width = spec.left
             + spec.right
             + widths.iter().sum::<f32>()
-            + spec.gap * (widths.len() - 1) as f32;
+            + spec.gap * (widths.len() - 1) as f32
+            + advance * spec.bars.count_ones() as f32;
         let p = &ps[rows[a].paragraph];
         let available = p
             .composition
@@ -276,11 +359,25 @@ pub(in super::super) fn prepare(
             0.
         };
         let mut positions = vec![];
-        let mut x = left + spec.left;
-        for &w in &widths {
+        let mut bars = vec![];
+        let mut x = left;
+        for (i, &w) in widths.iter().enumerate() {
+            if spec.bars & (1 << i) != 0 {
+                bars.push(x + offset);
+                x += advance;
+            }
+            x += if i == 0 { spec.left } else { spec.gap / 2. };
             positions.push(x);
-            x += w + spec.gap;
+            x += w + if i + 1 == widths.len() {
+                spec.right
+            } else {
+                spec.gap / 2.
+            };
         }
+        if spec.bars & (1 << widths.len()) != 0 {
+            bars.push(x + offset);
+        }
+        let bars: std::sync::Arc<[f32]> = bars.into();
         let mut first_line = a;
         let mut height = 0;
         while first_line < b {
@@ -306,8 +403,9 @@ pub(in super::super) fn prepare(
                     };
                 r.inset = inset / scale;
                 let pitch = u64::from(ps[r.paragraph].line_pitch.map_or(1, |v| v.get()));
-                if prev != Some(r.paragraph) {
-                    up = up.max(r.up.max(pitch * 7 / 10));
+                let strut = (pitch as f32 * spec.stretch).round() as u64;
+                if prev != Some(c.column) {
+                    up = up.max(r.up.max(strut * 7 / 10));
                     offset = 0;
                 } else {
                     let extent = descent + r.up;
@@ -317,9 +415,9 @@ pub(in super::super) fn prepare(
                         pitch
                     };
                 }
-                prev = Some(r.paragraph);
+                prev = Some(c.column);
                 descent = r.down;
-                down = down.max(offset + r.down.max(pitch * 3 / 10));
+                down = down.max(offset + r.down.max(strut * 3 / 10));
                 r.table = Some(Box::new(Placement {
                     continuation: j > 0,
                     first: first_line == a,
@@ -331,8 +429,8 @@ pub(in super::super) fn prepare(
                     r.locked = true;
                 }
             }
-            let (a1, h1, b1) = first.before.dimensions(js.em);
-            let (a2, h2, b2) = first.after.dimensions(js.em);
+            let (a1, h1, b1) = first.before.dimensions(js.em * spec.scale, spec.stroke);
+            let (a2, h2, b2) = first.after.dimensions(js.em * spec.scale, spec.stroke);
             let placement = rows[first_line].table.as_mut().unwrap();
             placement.left = left;
             placement.width = width;
@@ -340,6 +438,14 @@ pub(in super::super) fn prepare(
                 (-(up as f32) * 0.001 - b1 - h1, h1),
                 (down as f32 * 0.001 + a2, h2),
             ];
+            if !bars.is_empty() && spec.stroke > 0. {
+                placement.vertical = Some(Vertical {
+                    positions: bars.clone(),
+                    stroke: spec.stroke,
+                    y: -(up as f32) * 0.001,
+                    height: (up + down) as f32 * 0.001,
+                });
+            }
             let rise = up + mp(a1 + h1 + b1);
             let depth = down + mp(a2 + h2 + b2);
             for r in &mut rows[first_line..stop] {
@@ -352,6 +458,7 @@ pub(in super::super) fn prepare(
         // A normal tabular is indivisible. Allow a long one to continue
         // only at row boundaries, keeping every column of a row together.
         if height <= mp(js.height) {
+            rows[a].table.as_mut().unwrap().height = height;
             for r in &mut rows[a + 1..b] {
                 r.locked = true;
             }

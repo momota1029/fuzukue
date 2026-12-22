@@ -22,6 +22,7 @@ mod manual;
 mod minipage;
 mod numbering;
 mod paper;
+mod parameters;
 mod plot;
 mod qr;
 mod scene;
@@ -59,6 +60,7 @@ pub(super) struct Document {
     manual: manual::Items,
     statements: statements::Statements,
     bib_heading: Option<(String, String)>,
+    table: tables::Format,
     body_face: (u8, Option<i32>),
     extensions: environments::Definitions,
     crossrefs: crossrefs::CrossRefs,
@@ -433,6 +435,9 @@ impl Document {
                 continue;
             }
             if let Some((name, n, body, tail)) = declaration(rest) {
+                if name == "arraystretch" && n == 0 {
+                    doc.table.stretch(body);
+                }
                 doc.define(name, n, body);
                 rest = tail;
                 continue;
@@ -440,6 +445,7 @@ impl Document {
             if let Some((cmd, t)) = command(rest) {
                 if let Some(after) = doc
                     .register(cmd, t)
+                    .or_else(|| doc.table.set(cmd, t))
                     .or_else(|| doc.picture.set(cmd, t))
                     .or_else(|| doc.flags(cmd, t))
                     .or_else(|| doc.crossrefs.declaration(cmd, t))
@@ -1035,6 +1041,8 @@ impl Document {
         ensure!(depth < 48, "TeX の入れ子が深すぎます");
         let input = s;
         let outer_picture = self.picture;
+        let outer_table = self.table.clone();
+        let mut groups = Vec::new();
         while !s.is_empty() {
             self.steps += 1;
             ensure!(
@@ -1399,11 +1407,39 @@ impl Document {
                 continue;
             };
             if let Some((name, n, body, tail)) = declaration(s) {
+                if name == "arraystretch" && n == 0 && self.table.stretch(body) {
+                    s = tail;
+                    continue;
+                }
                 self.define(name, n, body);
                 self.inline_definitions.insert(name.into());
                 self.notes.insert("本文中の命令定義を確認".into());
                 s = tail;
                 continue;
+            }
+            if !self.macros.contains_key(cmd) {
+                if let Some(after) = parameters::layout_assignment(cmd, t) {
+                    self.notes.insert(if cmd == "Urlmuskip" {
+                        "URL の改行許容幅は Yumark で再計算".into()
+                    } else {
+                        "組版警告の閾値は PDF 出力に影響しないため省略".into()
+                    });
+                    s = after;
+                    continue;
+                }
+                if self.layout.js.is_some() {
+                    if let Some(after) = self.table.set(cmd, t) {
+                        s = after;
+                        continue;
+                    }
+                    if cmd == "resizebox" {
+                        if let Some((table, after)) = tables::Table::resized(self, t) {
+                            table.write(self, depth)?;
+                            s = after;
+                            continue;
+                        }
+                    }
+                }
             }
             if let Some(after) = self
                 .external_list(cmd, t, false)
@@ -2247,6 +2283,8 @@ impl Document {
                         {
                             let (inside, after) = environments::parts(tail, kind).unwrap();
                             let saved = self.caption_env;
+                            let previous = self.body_face;
+                            let centered = self.table.centered;
                             let mut body = inside.trim_start();
                             let mut tag = "same";
                             if kind != "samepage" {
@@ -2256,6 +2294,7 @@ impl Document {
                                 if let Some(("centering", rest)) = command(body) {
                                     body = rest.trim_start();
                                     tag = "centered";
+                                    self.table.centered = true;
                                 }
                                 self.notes.insert("図表の位置は本文中に固定".into());
                             }
@@ -2266,6 +2305,10 @@ impl Document {
                             self.emit("}");
                             self.paragraph();
                             self.caption_env = saved;
+                            self.table.centered = centered;
+                            if self.body_face != previous {
+                                self.set_body_face(previous);
+                            }
                             next = after;
                         }
                         "figure" | "figure*" | "table" | "table*" => {
@@ -3233,10 +3276,27 @@ impl Document {
                         next = t;
                     }
                 }
+                "begingroup" => {
+                    ensure!(groups.len() < 256, "TeX のグループが深すぎます");
+                    groups.push((self.table.clone(), self.body_face));
+                }
+                "endgroup" => {
+                    if let Some((table, face)) = groups.pop() {
+                        self.table = table;
+                        if self.body_face != face {
+                            self.set_body_face(face);
+                        }
+                    }
+                }
+                "centering" => self.table.centered = true,
+                "sloppy" | "fussy" if !self.macros.contains_key(cmd) => {
+                    self.notes.insert("行分割の許容幅は Yumark で再計算".into());
+                    next = jsclasses::after_control_word(t);
+                }
                 "bfseries" | "normalfont" | "gtfamily" | "sffamily" | "itshape" | "rmfamily"
-                | "noindent" | "selectfont" | "nobreak" | "centering" | "raggedright"
-                | "raggedleft" | "protect" | "midrule" | "bottomrule" | "toprule" | "hline"
-                | "phantomsection" | "printbibliography" | "begingroup" | "endgroup" => {}
+                | "noindent" | "selectfont" | "nobreak" | "raggedright" | "raggedleft"
+                | "protect" | "midrule" | "bottomrule" | "toprule" | "hline" | "phantomsection"
+                | "printbibliography" => {}
                 "quad" | "qquad" => {
                     self.emit(if cmd == "quad" {
                         r"\glue(1000)"
@@ -3467,6 +3527,7 @@ impl Document {
             s = next;
         }
         self.picture = outer_picture;
+        self.table = outer_table;
         Ok(())
     }
     fn inside_frame(&self) -> bool {

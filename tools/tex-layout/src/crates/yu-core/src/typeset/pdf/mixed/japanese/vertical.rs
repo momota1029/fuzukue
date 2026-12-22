@@ -22,6 +22,21 @@ impl PageStyle {
         if r.table.as_ref().is_some_and(|t| t.parallel.is_some()) {
             return r.up.max(mp(self.top_skip));
         }
+        if let Some(t) = r.table.as_deref()
+            && t.height > 0
+            && p.composition.role == Cell
+        {
+            // A tabular is one vertically centered box. Topskip applies
+            // to the baseline of the whole box, not its first row.
+            let scale = p.composition.cell.map_or(1., super::table::Cell::scale);
+            let axis = self.em * super::relative_size(p.composition.size).0 * scale * 0.25;
+            let skip = if p.composition.float_start {
+                0
+            } else {
+                mp(self.top_skip).saturating_sub(t.height / 2 + mp(axis))
+            };
+            return r.up + skip;
+        }
         let extra = match p.composition.role {
             // Titlepage starts with an empty box, vfil, a 60pt skip
             // and the title baseline. The remaining space is shared

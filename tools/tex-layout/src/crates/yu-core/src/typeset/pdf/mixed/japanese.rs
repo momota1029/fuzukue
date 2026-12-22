@@ -284,6 +284,12 @@ impl Layout {
                 }
                 return Ok(());
             }
+            "cell" => {
+                if let Some(t) = self.table.as_mut() {
+                    t.cell(index);
+                }
+                return Ok(());
+            }
             "endtable" => {
                 if let Some(t) = self.table.take() {
                     t.finish(index, &mut self.blocks);
@@ -912,7 +918,9 @@ impl PageStyle {
         if p.composition.author_columns {
             p.composition.quad = self.em;
         }
-        p.line_pitch = NonZeroU32::new((pitch * 1000.).round() as u32);
+        let table_scale = p.composition.cell.map_or(1., table::Cell::scale);
+        p.composition.quad *= table_scale;
+        p.line_pitch = NonZeroU32::new((pitch * table_scale * 1000.).round() as u32);
         if matches!(role, Rule | Picture) {
             return;
         }
@@ -949,9 +957,15 @@ impl PageStyle {
             } else {
                 factor
             };
-            let pt = self.em * ratio;
-            let design = if self.fixed_design { 10. * ratio } else { pt };
-            let ja = self.zw * ratio;
+            // A resized tabular is a scaled TeX box. Select the same design
+            // fonts it used before scaling the advances and rule positions.
+            let design = if self.fixed_design {
+                10. * ratio
+            } else {
+                self.em * ratio
+            };
+            let pt = self.em * ratio * table_scale;
+            let ja = self.zw * ratio * table_scale;
             if !matches!(r.content, Content::Text) {
                 // A TeX quad is the size-dependent Roman font's quad.
                 let quad = if matches!(role, Sub | Claim) {

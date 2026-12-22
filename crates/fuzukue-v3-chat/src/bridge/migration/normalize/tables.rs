@@ -3,6 +3,52 @@
 //! columns after shaping and wraps p columns at their requested widths.
 use super::*;
 
+#[derive(Default, Clone)]
+pub(super) struct Format {
+    padding: Option<String>,
+    rule: Option<String>,
+    stretch: Option<u32>,
+    pub(super) centered: bool,
+    array: bool,
+}
+
+impl Format {
+    pub(super) fn set<'a>(&mut self, cmd: &str, tail: &'a str) -> Option<&'a str> {
+        if matches!(cmd, "usepackage" | "RequirePackage") {
+            if let Some((names, _)) = group(skip_option(tail)) {
+                self.array |= names
+                    .split(',')
+                    .any(|s| matches!(s.trim(), "array" | "tabularx" | "tabulary" | "ltablex"));
+            }
+        }
+        if cmd != "setlength" {
+            return None;
+        }
+        let (name, t) = arg(tail)?;
+        let target = match name.trim() {
+            r"\tabcolsep" => &mut self.padding,
+            r"\arrayrulewidth" => &mut self.rule,
+            _ => return None,
+        };
+        let (length, rest) = group(t)?;
+        if length.len() > 80 {
+            return None;
+        }
+        *target = Some(length.trim().into());
+        Some(rest)
+    }
+
+    pub(super) fn stretch(&mut self, raw: &str) -> bool {
+        if let Ok(v) = raw.trim().parse::<f64>() {
+            if (0.2..=8.).contains(&v) {
+                self.stretch = Some((v * 1000.).round() as u32);
+                return true;
+            }
+        }
+        false
+    }
+}
+
 pub(super) struct Table {
     spec: String,
     rows: Vec<Line>,
@@ -97,6 +143,7 @@ pub(super) fn expand_body(doc: &Document, body: &str) -> String {
         cleaned.replace_range(at..end, &replacement);
         from = at + replacement.len();
     }
+    let mut first_head: Option<String> = None;
     let mut text = cleaned.as_str();
     let mut out = String::new();
     while !text.is_empty() {
@@ -109,8 +156,33 @@ pub(super) fn expand_body(doc: &Document, body: &str) -> String {
                 }
                 continue;
             }
-            if token != "endhead" {
-                out.push_str(&text[..text.len() - t.len()]);
+            match token {
+                "endfirsthead" if first_head.is_none() => {
+                    first_head = Some(std::mem::take(&mut out));
+                }
+                "endhead" => {
+                    if let Some(first) = first_head.take() {
+                        // longtable repeats the header on later pages.
+                        // Do not add a second copy directly underneath it.
+                        // A genuinely different heading stays editable.
+                        let same = |s: &str| {
+                            table_rows(s)
+                                .iter()
+                                .map(|row| {
+                                    let (rule, rest) = rule(row);
+                                    (rule, rest.split_whitespace().collect::<Vec<_>>().join(" "))
+                                })
+                                .collect::<Vec<_>>()
+                        };
+                        if same(&first) == same(&out) {
+                            out = first;
+                        } else {
+                            out = format!("{first}\n{out}");
+                        }
+                    }
+                    out.push('\n');
+                }
+                _ => out.push_str(&text[..text.len() - t.len()]),
             }
             text = t;
         } else {
@@ -123,11 +195,33 @@ pub(super) fn expand_body(doc: &Document, body: &str) -> String {
             text = &text[len..];
         }
     }
+    if let Some(first) = first_head {
+        out.insert_str(0, &first);
+    }
     out
 }
 
 impl Table {
+    pub(super) fn resized<'s>(doc: &Document, t: &'s str) -> Option<(Self, &'s str)> {
+        let (width, t) = group(t.strip_prefix('*').unwrap_or(t))?;
+        let (_, t) = group(t).filter(|(h, _)| h.trim() == "!")?;
+        let (body, after) = group(t)?;
+        let width = doc.layout.js.as_ref()?.column_width(width)?;
+        let cleaned = strip_comments(body);
+        let s = cleaned.trim().strip_prefix(r"\begin{tabular}")?;
+        let (table, rest) = Self::with_width(doc, s, "tabular", Some(width))?;
+        rest.trim().is_empty().then_some((table, after))
+    }
+
     pub(super) fn read<'s>(doc: &Document, text: &'s str, kind: &str) -> Option<(Self, &'s str)> {
+        Self::with_width(doc, text, kind, None)
+    }
+    fn with_width<'s>(
+        doc: &Document,
+        text: &'s str,
+        kind: &str,
+        target: Option<i32>,
+    ) -> Option<(Self, &'s str)> {
         let center = kind == "center";
         let js = doc.layout.js.as_ref()?;
         let mut size = doc.body_face.0;
@@ -174,7 +268,11 @@ impl Table {
         {
             return None;
         }
-        let pad = js.space("6pt")?;
+        let format = &doc.table;
+        let length = |s: &str| js.front_space(s, size).filter(|x| (0..=72000).contains(x));
+        let pad = length(format.padding.as_deref().unwrap_or("6pt"))?;
+        let stroke = length(format.rule.as_deref().unwrap_or("0.4pt"))?;
+        let stretch = format.stretch.unwrap_or(1000);
         let cols = expand_columns(doc, cols)?;
         let cols = cols.trim();
         let (start, cols) = cols.strip_prefix("@{}").map_or((pad, cols), |s| (0, s));
@@ -183,7 +281,8 @@ impl Table {
             .strip_suffix("@{}")
             .map_or((pad, cols), |s| (0, s));
         let mut names = vec![];
-        let mut fixed = 0;
+        let mut bars = 0u32;
+        let mut fixed = 0i64;
         while !cols.trim_start().is_empty() {
             let c = cols.trim_start().chars().next()?;
             cols = &cols.trim_start()[c.len_utf8()..];
@@ -193,11 +292,12 @@ impl Table {
                     cols = t;
                     continue;
                 }
-                'l' | 'r' | 'c' => names.push(c.to_string()),
+                '|' if bars & (1 << names.len()) == 0 => bars |= 1 << names.len(),
+                'l' | 'r' | 'c' if target.is_none() => names.push(c.to_string()),
                 'p' => {
                     let (arg, t) = group(cols)?;
                     let width = js.column_width(arg)?;
-                    fixed += width;
+                    fixed += i64::from(width);
                     names.push(format!("p{width}"));
                     cols = t;
                 }
@@ -208,18 +308,40 @@ impl Table {
             }
         }
         let count = names.len();
-        if count == 0
-            || f64::from(fixed + start + end + (count as i32 - 1) * 2 * pad)
-                > js.measure * 1000. + 1.
-        {
+        if count == 0 {
             return None;
         }
-        let spec = format!(
+        let width = fixed
+            + i64::from(start + end + (count as i32 - 1) * 2 * pad)
+            + if format.array {
+                i64::from(bars.count_ones()) * i64::from(stroke)
+            } else {
+                0
+            };
+        let scale = if let Some(target) = target {
+            let factor = f64::from(target) / width as f64;
+            if !(0.2..=4.).contains(&factor) {
+                return None;
+            }
+            (factor * 1_000_000.).round() as u32
+        } else {
+            if width as f64 > js.measure * 1000. + 1. {
+                return None;
+            }
+            1_000_000
+        };
+        let mut spec = format!(
             "{} {start} {} {end} {}",
-            u8::from(center),
+            u8::from(center || format.centered),
             pad * 2,
             names.join(",")
         );
+        if bars != 0 || format.rule.is_some() || stretch != 1000 || target.is_some() {
+            // The LaTeX kernel cancels half a rule on either side.
+            // array.sty includes the rule in the column advances.
+            let rules = if format.array { "grid" } else { "overlap" };
+            spec.push_str(&format!(" {rules} {bars} {stroke} {scale} {stretch}"));
+        }
         let mut rows: Vec<Line> = vec![];
         for raw in table_rows(&body) {
             let (before, s) = rule(&raw);
@@ -251,7 +373,15 @@ impl Table {
                 "\\tex_row(\"{}\",\"{}\"){{",
                 line.before, line.after
             ));
+            let multiline = line
+                .cells
+                .iter()
+                .any(|s| s.contains(r"\newline") || s.contains(r"\linebreak"));
             for cell in line.cells {
+                if multiline {
+                    doc.paragraph();
+                    doc.emit(r#"\tex_start("cell")"#);
+                }
                 doc.paragraph();
                 // An isolated inline formula must not become a display
                 // merely because it occupies the whole cell.

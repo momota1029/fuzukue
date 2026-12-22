@@ -423,7 +423,44 @@ DISPLAY_PAIRS = r"""\setlength{\abovedisplayshortskip}{2pt}
 本文。
 """
 
+GRID = r"""\begin{center}
+\begin{tabular}{|p{24mm}|p{62mm}|p{36mm}|}
+\hline
+列名 & 見出し & 行末\\
+\hline
+正方形 & 三角形\newline 左右に並べる & 図形の面積\\
+\hline
+東京 & 札幌 & 高松\\
+\hline
+\end{tabular}
+\end{center}
+"""
+RESIZED = r"""\begin{table}[ht]
+\centering
+\scriptsize
+\begingroup
+\hbadness=10000
+\setlength{\tabcolsep}{2.5pt}
+\renewcommand{\arraystretch}{1.2}
+\resizebox{0.96\textwidth}{!}{%
+\begin{tabular}{|p{20mm}|p{36mm}|p{22mm}|p{25mm}|p{17mm}|p{20mm}|}
+\hline
+番号 & 図形 & 説明 & 周長 & 高さ & 面積\\
+\hline
+赤 & 正方形\newline 正五角形 & 一辺 & 青 & 緑 & 黒\\
+\hline
+黄 & 直角三角形 & 底辺 & 紫 & 白 & 茶\\
+\hline
+\end{tabular}}
+\endgroup
+\end{table}
+"""
+
+
 def cases(extended):
+    yield Case("grid", GRID)
+    yield Case("grid-array", GRID, preamble=r"\usepackage{array}"+"\n")
+    yield Case("grid-resized", RESIZED, "11pt", preamble=r"\usepackage{graphicx}"+"\n")
     yield Case("picture", PICTURE)
     yield Case("arrows", ARROWS)
     yield Case("display-pairs", DISPLAY_PAIRS)
@@ -534,11 +571,11 @@ def symbol_origins(page, value="=", min_size=9):
                         yield ch["origin"]
 
 
-def proof_rules(page):
+def ink_rules(page, *, proof=False):
     """Dvipdfmx strokes and Yumark's filled rules have the same ink bounds."""
     for item in page.get_drawings():
         rect = item["rect"]
-        if rect.x0 < page.rect.width * 0.8 or max(rect.width, rect.height) > 10:
+        if proof and (rect.x0 < page.rect.width * 0.8 or max(rect.width, rect.height) > 10):
             continue
         x0, y0, x1, y1 = rect
         if item["type"] == "s":
@@ -563,20 +600,23 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
-            if case.name.startswith("proof-flow-"):
-                # amsthm puts the proof heading and the last mark on the
-                # first and last text lines, even with a display in between.
-                expected = 4 * [3, 1, 1, 4][i - 1]
-                src, dst = list(proof_rules(a)), list(proof_rules(b))
+            proof = case.name.startswith("proof-flow-")
+            if proof or case.name.startswith("grid"):
+                # Four ink rectangles per proof mark. Each grid has four
+                # horizontal rules and vertical rules for each of three rows.
+                expected = (4 * [3, 1, 1, 4][i - 1] if proof else
+                            4 + 3 * (7 if case.name == "grid-resized" else 4))
+                src = list(ink_rules(a, proof=proof))
+                dst = list(ink_rules(b, proof=proof))
                 if len(src) != expected or len(dst) != expected:
-                    raise ValueError(f"page {i} expected {expected} proof rules, got {len(src)}, {len(dst)}")
+                    raise ValueError(f"page {i} expected {expected} rules, got {len(src)}, {len(dst)}")
                 for rect in src:
                     def delta(candidate):
                         return max(abs(x-y) for x, y in zip(rect, candidate))
 
                     nearest = min(dst, key=delta)
                     if delta(nearest) > 0.025:
-                        raise ValueError(f"page {i} misplaced proof rule {rect} → {nearest}")
+                        raise ValueError(f"page {i} misplaced rule {rect} → {nearest}")
                     dst.remove(nearest)
             checks = {
                 "picture": {"f": 3, "x": 1, "y": 1},

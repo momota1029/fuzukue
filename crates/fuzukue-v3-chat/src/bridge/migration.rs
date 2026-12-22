@@ -708,6 +708,51 @@ Text \verb|$\unknown$|
     }
 
     #[test]
+    fn table_lengths_are_local_and_continuation_headers_do_not_duplicate() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{graphicx,array,url,longtable,booktabs}
+\begin{document}
+\begingroup
+\Urlmuskip=0mu plus 1mu
+\sloppy
+\hbadness=10000
+\setlength{\tabcolsep}{2pt}
+\renewcommand{\arraystretch}{1.2}
+\resizebox{.90\textwidth}{!}{%
+\begin{tabular}{|p{50mm}|p{68mm}|}
+\hline
+項目 & 説明\\
+\hline
+式 & 正方形\newline $x^2$\\
+\hline
+\end{tabular}}
+\endgroup
+\begin{longtable}{@{}p{20mm}p{50mm}@{}}
+\toprule
+番号 & 値\\\midrule
+\endfirsthead
+\toprule 番号 & 値\\\midrule\endhead
+一 & 甲\\
+二 & 乙\\\bottomrule
+\end{longtable}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let specs: Vec<_> = doc
+            .markers
+            .iter()
+            .filter(|m| m.starts_with(r"\tex_tabular("))
+            .collect();
+        assert_eq!(specs.len(), 2);
+        assert!(specs[0].contains(" grid 7 ") && specs[0].contains(" 1200"));
+        assert!(specs[1].contains("0 0 11956 0 p") && !specs[1].contains("grid"));
+        assert_eq!(doc.text.matches("番号").count(), 1);
+        assert!(!doc.text.contains("10000") && !doc.text.contains("mu"));
+        verify_layout_fixture(
+            input,
+            &["番号", "正方形", " grid 7 ", r#"\tex_start("cell")"#],
+        )
+    }
+    #[test]
     fn minipages_keep_independent_lines_and_inline_annotations() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{stackengine,ulem,xcolor}
