@@ -21,6 +21,8 @@ use std::{
 };
 
 const LIMIT: usize = 32 * 1024 * 1024;
+const REPLY_TIMEOUT: Duration = Duration::from_secs(45);
+const BOOK_TIMEOUT: Duration = Duration::from_secs(600);
 const ID: &str = "fuzukue.local";
 pub trait Channel: Read + Write + Send {}
 impl<T: Read + Write + Send> Channel for T {}
@@ -59,9 +61,9 @@ fn identity(
         PrivateKeyDer::from_pem_file(dir.join("key.pem"))?,
     ))
 }
-fn setup(t: &TcpStream) -> Result<()> {
+fn setup(t: &TcpStream, read_timeout: Duration) -> Result<()> {
     t.set_nodelay(true)?;
-    t.set_read_timeout(Some(Duration::from_secs(45)))?;
+    t.set_read_timeout(Some(read_timeout))?;
     t.set_write_timeout(Some(Duration::from_secs(15)))?;
     Ok(())
 }
@@ -88,7 +90,7 @@ impl Listener {
         Ok(Self(None))
     }
     pub fn accept(&self, t: TcpStream) -> Result<Pipe> {
-        setup(&t)?;
+        setup(&t, REPLY_TIMEOUT)?;
         Ok(match &self.0 {
             Some(cfg) => Box::new(StreamOwned::new(ServerConnection::new(cfg.clone())?, t)),
             None => Box::new(t),
@@ -135,11 +137,23 @@ impl Endpoint {
         Remote {
             endpoint: self.clone(),
             pipe: None,
+            timeout: REPLY_TIMEOUT,
+        }
+    }
+    /// A dedicated background connection for a book import or export.
+    /// The normal editor, including its reconnects, keeps its short deadline.
+    pub fn book_connection(&self) -> Remote {
+        Remote {
+            timeout: BOOK_TIMEOUT,
+            ..self.connection()
         }
     }
     pub fn connect(&self) -> Result<Pipe> {
+        self.connect_for(REPLY_TIMEOUT)
+    }
+    fn connect_for(&self, timeout: Duration) -> Result<Pipe> {
         let t = TcpStream::connect_timeout(&self.addr, Duration::from_secs(4))?;
-        setup(&t)?;
+        setup(&t, timeout)?;
         Ok(match &self.tls {
             Some(cfg) => Box::new(StreamOwned::new(
                 ClientConnection::new(cfg.clone(), ID.try_into()?)?,
@@ -152,6 +166,7 @@ impl Endpoint {
 pub struct Remote {
     endpoint: Endpoint,
     pipe: Option<Pipe>,
+    timeout: Duration,
 }
 impl Remote {
     pub fn call(&mut self, req: Request) -> Result<Reply> {
@@ -173,11 +188,11 @@ impl Remote {
         };
         let mut p = match self.pipe.take() {
             Some(p) => p,
-            None => self.endpoint.connect()?,
+            None => self.endpoint.connect_for(self.timeout)?,
         };
         let reply = match operation(&mut p) {
             Err(e) if retry && e.downcast_ref::<std::io::Error>().is_some() => {
-                p = self.endpoint.connect()?;
+                p = self.endpoint.connect_for(self.timeout)?;
                 operation(&mut p)?
             }
             other => other?,
@@ -196,4 +211,20 @@ impl Remote {
         }
         Ok(reply)
     }
+}
+
+#[test]
+fn book_replies_have_a_separate_deadline_on_the_client_only() -> Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = Endpoint::new(listener.local_addr()?, None)?;
+    let client = TcpStream::connect(endpoint.address())?;
+    let (server, _) = listener.accept()?;
+    setup(&server, REPLY_TIMEOUT)?;
+    setup(&client, endpoint.book_connection().timeout)?;
+    assert_eq!(client.read_timeout()?, Some(Duration::from_secs(600)));
+    assert_eq!(server.read_timeout()?, Some(Duration::from_secs(45)));
+    setup(&client, endpoint.connection().timeout)?;
+    assert_eq!(client.read_timeout()?, server.read_timeout()?);
+    assert_eq!(client.write_timeout()?, Some(Duration::from_secs(15)));
+    Ok(())
 }

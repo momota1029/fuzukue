@@ -408,7 +408,7 @@ impl Desk {
                 });
                 let Ok(Some(req)) = req else { break };
                 let server = endpoint.clone();
-                let reply = smol::unblock(move || server.connection().call(req)).await;
+                let reply = smol::unblock(move || server.book_connection().call(req)).await;
                 let _ = desk.update_in(cx, |s, _, cx| {
                     if s.room_key() != room {
                         return;

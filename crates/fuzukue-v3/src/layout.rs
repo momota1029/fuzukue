@@ -40,7 +40,24 @@ enum Workload {
     LargeBatch,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    Interactive,
+    Export,
+    Pdf,
+}
+
 impl Workload {
+    fn deadline(&mut self, op: Operation, request_bytes: usize) -> Duration {
+        // The same canvas can be used again for typing immediately after
+        // exporting. Never promote an interactive session permanently.
+        if op != Operation::Interactive && matches!(self, Self::Interactive) {
+            Self::Batch.timeout(request_bytes)
+        } else {
+            self.timeout(request_bytes)
+        }
+    }
+
     fn timeout(&mut self, request_bytes: usize) -> Duration {
         // A book is sent in the build command. The following PDF command is
         // only a few bytes but can still need the whole book's layout time.
@@ -103,12 +120,12 @@ impl Host {
             replies,
         })
     }
-    fn exchange(&mut self, req: Value, pdf: bool) -> Result<(Value, Vec<u8>)> {
+    fn exchange(&mut self, req: Value, op: Operation) -> Result<(Value, Vec<u8>)> {
         let mut bytes = serde_json::to_vec(&req)?;
-        let timeout = self.workload.timeout(bytes.len());
+        let timeout = self.workload.deadline(op, bytes.len());
         bytes.push(b'\n');
         self.commands
-            .send((bytes, pdf))
+            .send((bytes, op == Operation::Pdf))
             .map_err(|_| anyhow::anyhow!("host is closed"))?;
         self.replies.recv_timeout(timeout).map_err(|e| match e {
             mpsc::RecvTimeoutError::Timeout => {
@@ -125,7 +142,7 @@ impl Host {
     }
 
     pub fn request(&mut self, req: Value) -> Result<Value> {
-        Ok(self.exchange(req, false)?.0)
+        Ok(self.exchange(req, Operation::Interactive)?.0)
     }
 }
 impl Drop for Host {
@@ -239,7 +256,13 @@ impl Composer {
         })
     }
 
-    fn prepare(&mut self, file: &str, source: &str, inputs: &Files) -> Result<Session> {
+    fn prepare(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        op: Operation,
+    ) -> Result<Session> {
         if self.0.as_ref().is_none_or(|s| s.entry != file) {
             let fonts = self
                 .1
@@ -276,8 +299,9 @@ impl Composer {
                 }
             }
             s.revision += 1;
-            let reply = s.host.request(
+            let (reply, _) = s.host.exchange(
                 json!({"op":"build","revision":s.revision,"changes":changes,"english":false}),
+                op,
             )?;
             s.sent = next;
             s.info = reply["info"].as_str().map(str::to_owned);
@@ -319,10 +343,15 @@ impl Composer {
             "tex" => "latex",
             _ => bail!("書き出せる形式は pdf と tex です"),
         };
-        let mut s = self.prepare(file, source, inputs)?;
-        let (mut reply, mut bytes) = s
-            .host
-            .exchange(json!({"op":op,"revision":s.revision}), op == "pdf")?;
+        let mut s = self.prepare(file, source, inputs, Operation::Export)?;
+        let (mut reply, mut bytes) = s.host.exchange(
+            json!({"op":op,"revision":s.revision}),
+            if op == "pdf" {
+                Operation::Pdf
+            } else {
+                Operation::Export
+            },
+        )?;
         self.0 = Some(s);
         if op == "pdf" && reply.get("error").is_some() {
             if let Some(names) = reply.get_mut("required_images") {
@@ -334,7 +363,7 @@ impl Composer {
                 let mut s = self.0.take().unwrap();
                 (reply, bytes) = s.host.exchange(
                     json!({"op":"pdf_with_images","revision":s.revision,"images":images}),
-                    true,
+                    Operation::Pdf,
                 )?;
                 self.0 = Some(s);
             }
@@ -373,7 +402,7 @@ impl Composer {
         page: usize,
         previous: Option<u64>,
     ) -> Result<View> {
-        let mut s = self.prepare(file, source, inputs)?;
+        let mut s = self.prepare(file, source, inputs, Operation::Interactive)?;
         let info = s.info.clone().context("missing frame info")?;
         let count = serde_json::from_str::<Value>(&info)?["count"]
             .as_u64()
@@ -401,6 +430,19 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exporting_after_a_cold_start_leaves_preview_deadlines_alone() {
+        let mut live = Workload::Interactive;
+        let expected = |seconds| Duration::from_secs(seconds);
+        assert_eq!(live.deadline(Operation::Export, 120_000), expected(180));
+        assert_eq!(live.deadline(Operation::Pdf, 40), expected(180));
+        assert_eq!(live.deadline(Operation::Pdf, 2 << 20), expected(600));
+        assert_eq!(live.deadline(Operation::Interactive, 120_000), expected(30));
+        let mut batch = Workload::Batch;
+        assert_eq!(batch.deadline(Operation::Export, 2 << 20), expected(600));
+        assert_eq!(batch.deadline(Operation::Pdf, 40), expected(600));
+    }
 
     #[test]
     fn large_batch_deadline_follows_the_book_into_export_only() {

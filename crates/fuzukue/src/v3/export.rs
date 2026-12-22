@@ -56,7 +56,7 @@ impl Desk {
         self.status.clear();
         let base = self.known.source.clone();
         let inputs = self.known.inputs.clone();
-        let mut remote = self.config.endpoint.connection();
+        let mut remote = self.config.endpoint.book_connection();
         cx.spawn_in(window, async move |desk, cx| {
             let result = async {
                 let Ok(path) = prompt.await else {
