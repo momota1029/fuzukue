@@ -62,6 +62,13 @@ impl Document {
             }
         }
         let mut helper = self.qr.helpers.clone();
+        let nocite = self.markers.iter().any(|m| m.starts_with(r"\tex_nocite("));
+        if nocite {
+            // A non-printing citation still affects first-mention order.
+            // Keep the requested keys in the editable document.
+            helper.push_str(r#"my tex_nocite(names: str) = phrase {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" ("nocite " + names)}],}
+"#);
+        }
         if self.markers.iter().any(|s| s.starts_with(r"\tex_line(")) {
             helper.push_str(r#"my tex_line(t: str, d: _ -> [typography] phrase) =
     my body = d(paper {site:"",})
@@ -482,6 +489,18 @@ impl Document {
             delta.push((last, source.len() as isize - last as isize));
         }
         source.push_str(&old[last..]);
+        if let Some(path) = bib.filter(|_| nocite && !old.contains("my tex_books = [\n")) {
+            if self.slides {
+                source.push_str("\n\n\\slide[References]{");
+            }
+            source.push_str(&format!(
+                "\n\n\\bibliography({})\n",
+                serde_json::to_string(path)?
+            ));
+            if self.slides {
+                source.push_str("}\n");
+            }
+        }
         let shift = |v: &mut Value| -> Result<()> {
             let byte = v.as_u64().context("Invalid source map offset")? as usize;
             let n = delta.partition_point(|(end, _)| *end <= byte);

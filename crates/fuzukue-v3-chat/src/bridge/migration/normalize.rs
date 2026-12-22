@@ -2852,6 +2852,23 @@ impl Document {
                     self.text.push(c);
                     next = tail;
                 }
+                "nocite" if group(t).is_some() && !self.bib_keys.is_empty() => {
+                    let (keys, tail) = group(t).unwrap();
+                    let mut selected = vec![];
+                    for key in keys.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if key == "*" {
+                            selected.push(key.to_string());
+                        } else if let Some(exact) = self.bib_keys.get(&key.to_ascii_lowercase()) {
+                            selected.push(exact.as_deref().unwrap_or(key).to_owned());
+                        } else {
+                            self.unresolved(&format!("\\nocite{{{key}}}"));
+                        }
+                    }
+                    if !selected.is_empty() {
+                        self.emit(format!("\\tex_nocite(\"{}\")", selected.join(",")));
+                    }
+                    next = tail;
+                }
                 "cite" | "onlinecite" | "citep" | "citet" | "citeauthor"
                     if group(skip_option(t)).is_some() =>
                 {

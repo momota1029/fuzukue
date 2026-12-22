@@ -1260,6 +1260,47 @@ See \pageref{a}.
     }
 
     #[test]
+    fn nocite_works_without_a_visible_citation_and_does_not_duplicate_the_list() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "nocite".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        std::fs::write(
+            project.root.join("works.bib"),
+            "@book{Z,title={Zero}}\n@book{A,title={Alpha}}\n",
+        )?;
+        for (body, expected) in [
+            (r"本文。\nocite{z}", "Z"),
+            (r"\nocite{*}", "*"),
+            (r"\cite{A}\nocite{z,*}\cite{Z}", "Z,*"),
+        ] {
+            let tex = format!("\\documentclass{{jsarticle}}\n\\begin{{document}}\n{body}\n\\bibliography{{works}}\n\\end{{document}}");
+            std::fs::write(project.root.join("a.tex"), tex)?;
+            let (folder, source, map) = project.document_draft("a.tex")?;
+            let files = project.verify_migration(&folder, &source, &map)?;
+            assert_eq!(source.matches(r"\bibliography(").count(), 1);
+            assert!(source.contains(&format!("\\tex_nocite(\"{expected}\")")));
+            assert!(!source.contains(r"\tex_literal("));
+            assert_eq!(
+                source.matches(r"\bib(").count(),
+                body.matches(r"\cite{").count()
+            );
+            let pdf = fuzukue_v3::layout::Composer::default()
+                .export("main.yu", &source, &files, "pdf")?;
+            assert!(pdf.starts_with(b"%PDF-"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn whole_article_to_pdf_and_changed_bibliography() -> Result<()> {
         if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
             || std::env::var_os("YUMARK_FONTS").is_none()
