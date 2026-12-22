@@ -292,7 +292,10 @@ impl Style {
             }
         }
         (
-            y + if self.boxed {
+            // A single title in a beamercolorbox still takes the whole
+            // baseline skip. Only the two-row template reserves half the
+            // leading when its section row is omitted.
+            y + if self.boxed && self.section.is_some() {
                 self.size * PT + 0.5 * (self.lead - self.size) * PT
             } else {
                 self.lead * PT

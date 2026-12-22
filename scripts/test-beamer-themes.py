@@ -76,6 +76,10 @@ SPACED = LIGHT.replace(r"\begin{document}",
                        "\\setlength{\\parskip}{.2em}\n" + r"\begin{document}")
 
 
+PHASES = (Path(__file__).resolve().parents[1] /
+          "crates/fuzukue-v3-chat/tests/beamer-phases.tex").read_text(encoding="utf-8")
+
+
 def pages():
     yield "", r"第一段落の本文"
     yield "", r"第一段落の本文\par 第二段落の本文\par 第三段落の本文"
@@ -148,6 +152,39 @@ def check_progress(a, b, plain):
             raise ValueError(f"page {a.number + 1} progress {color} {line} → {ink} {rect}")
 
 
+def check_phases(a, b, plain):
+    """Compare the top edge and the visible parts of the two-phase progress bar."""
+    def bars(page):
+        for path in page.get_drawings():
+            rect = path["rect"]
+            if rect.width < 100 or rect.height > 5:
+                continue
+            # LuaTeX strokes hairlines. Yumark fills rectangles.
+            if path["type"] == "s":
+                rect = rect + (0, -path["width"] / 2, 0, path["width"] / 2)
+            yield tuple(round(c * 255) for c in (path["fill"] or path["color"])), rect
+
+    expected, actual = list(bars(a)), list(bars(b))
+    if plain:
+        if expected or actual:
+            raise ValueError("progress visible on plain frame")
+        return
+    if len(expected) not in (2, 3) or len(actual) != 3:
+        raise ValueError(f"page {a.number + 1} missing progress bar {expected} → {actual}")
+    # TeX puts the remaining length after the active part. Yumark draws
+    # the whole track and paints the completed length over it.
+    top, (color, track), active = actual
+    if abs(track.x0 - active[1].x0) > .05 or track.x1 + .05 < active[1].x1:
+        raise ValueError(f"page {a.number + 1} active bar {active[1]} outside {track}")
+    actual = [top, active]
+    if track.x1 > active[1].x1 + .05:
+        actual.append((color, pymupdf.Rect(active[1].x1, track.y0, track.x1, track.y1)))
+    if len(expected) != len(actual) or any(
+            ink != other or max(abs(x-y) for x, y in zip(line, rect)) > .05
+            for (ink, line), (other, rect) in zip(expected, actual)):
+        raise ValueError(f"page {a.number + 1} phase or progress changed {expected} → {actual}")
+
+
 def check_number(a, b, plain):
     """Keep a logical frame number on every visible step, including the first."""
     def number(page):
@@ -188,7 +225,10 @@ def verify(original, converted, header, plain):
         for page, (a, b) in enumerate(zip(src, dst), 1):
             if max(abs(x - y) for x, y in zip(a.rect, b.rect)) > .05:
                 raise ValueError(f"page {page} sheet {a.rect} → {b.rect}")
-            check_number(a, b, plain[page - 1])
+            if header == PHASES:
+                check_phases(a, b, plain[page - 1])
+            else:
+                check_number(a, b, plain[page - 1])
             if r"\setbeamertemplate{blocks}[rounded]" in header and page == 11:
                 check_blocks(a, b)
             if r"\mainframetotal" in header:
@@ -212,13 +252,18 @@ def test(converter, engine, header, root, overlay=False):
     source = root / "input"
     original.mkdir(parents=True)
     source.mkdir()
-    if overlay:
+    if header == PHASES:
+        tex = PHASES
+        plain = [True, False, False, False]
+    elif overlay:
+        plain = [False, False, True, False]
         tex = header + r"""\begin{frame}{春}花\par\pause 雨\end{frame}
 \begin{frame}[plain]白\end{frame}
 \begin{frame}{夏}空\end{frame}
 \end{document}
 """
     else:
+        plain = [opts == "[plain]" for opts, _ in pages()]
         tex = document(header)
     (original / "test.tex").write_text(tex, encoding="utf-8")
     (source / "test.tex").write_text(tex, encoding="utf-8")
@@ -237,7 +282,6 @@ def test(converter, engine, header, root, overlay=False):
             or data.get("project", {}).get("pending")
             or any(f.get("reason") for f in data["math"]["formulas"])):
         raise ValueError(f"{engine} unexpected reference, literal TeX or unresolved command")
-    plain = [False, False, True, False] if overlay else [opts == "[plain]" for opts, _ in pages()]
     count, worst = verify(original / "test.pdf", draft / "main.pdf", header, plain)
     print(f"{root.name}: {len(plain)} pages, {count} Japanese glyphs, max coordinate or size change {worst:.3f}pt")
 
@@ -276,6 +320,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         test_plain_background(args.converter.resolve(), Path(scratch))
+        test(args.converter.resolve(), "lualatex", PHASES, Path(scratch) / "phases")
         classic = LIGHT.replace("aspectratio=169", "aspectratio=43")
         # A different ink on the headline track catches a reused title colour.
         test(args.converter.resolve(), "xelatex",

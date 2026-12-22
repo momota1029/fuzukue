@@ -1,0 +1,33 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{luatexja-fontspec}
+\setmainjfont{HaranoAjiGothic-Medium.otf}
+\setsansjfont{HaranoAjiGothic-Medium.otf}
+\setsansfont{Liberation Sans}
+\definecolor{ink}{RGB}{248,252,252}
+\definecolor{night}{RGB}{14,26,32}
+\definecolor{leaf}{RGB}{40,202,206}
+\definecolor{fog}{RGB}{170,190,210}
+\setbeamercolor{normal text}{fg=ink,bg=night}
+\setbeamercolor{structure}{fg=leaf}
+\setbeamersize{text margin left=.7cm,text margin right=.7cm}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{frametitle}{\begin{beamercolorbox}{normal text}\Large\insertframetitle\end{beamercolorbox}}
+\newlength{\barfill}
+\newlength{\barwidth}
+\newcommand{\phaselabel}[2]{{\ifnum\value{section}=#1\color{leaf}\else\color{fog}\fi#2}}
+\newcommand{\progressbar}{%
+  \barwidth=\dimexpr\paperwidth-1.4cm\relax
+  \ifnum\value{section}=1 \barfill=.5\barwidth\else\barfill=\barwidth\fi
+  \hbox{\color{leaf}\rule{\paperwidth}{1.4pt}}%
+  \vskip 2pt
+  \hbox{\hskip.7cm\fontsize{7}{8}\selectfont\makebox[.5\barwidth][l]{\phaselabel{1}{春}}\phaselabel{2}{夏}}%
+  \vskip 2pt
+  \hbox{\hskip.7cm{\color{leaf}\rule{\barfill}{.8pt}}{\color{fog}\rule{\dimexpr\barwidth-\barfill\relax}{.8pt}}}}
+\setbeamertemplate{headline}{\progressbar}
+\begin{document}
+\begin{frame}[plain]空\end{frame}
+\section{春}
+\begin{frame}{花}桜\par\pause 桃\end{frame}
+\section{夏}
+\begin{frame}{雨}雲\end{frame}
+\end{document}

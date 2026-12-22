@@ -69,5 +69,8 @@ TeX エンジンに渡すファイルはスクリプト内の固定例とその�
 後者は固定した TeX 原稿を XeLaTeX と LuaLaTeX で組み、参照 PDF を渡さずに移行する。
 和文の順序と各文字の位置・サイズに加え、上辺の帯の色と長さ、見出しの罫線、
 フッターのフレーム番号、段階表示の途中の本文と背景を検査する。
+2 区間の進捗表示は [beamer-phases.tex](../../crates/fuzukue-v3-chat/tests/beamer-phases.tex)
+を Rust の生成コード検査と PDF 比較の両方で使う。LuaTeX が線で引く部分を矩形に直し、
+上書き後に見える帯の長さと色を各ページで比べる。
 
 組版の照合方法、元 PDF を使う場合の制約は [プロジェクトの対話と移行](../../docs/experiments/project-dialogue.md) を参照。

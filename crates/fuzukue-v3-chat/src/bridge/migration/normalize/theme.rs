@@ -355,6 +355,9 @@ impl Theme {
         } else {
             "fragment d"
         };
+        // The template indents the first statement. Keep subsequent drawing
+        // commands at the same depth in indentation-sensitive Yulang.
+        let tag = tag.trim();
         helper.push_str(&format!(r#"my tex_body(d: _ -> [typography] rows) = color(with_family({body}, faces(heavy=1,{regular})), {})
 my tex_background(n: int{argument}) =
     my wall = drawing({wall_w},{wall_h},{{
@@ -519,5 +522,23 @@ my tex_background(n: int{argument}) =
             end,
             insert: trailer,
         });
+    }
+}
+
+#[test]
+fn phase_bar_commands_are_siblings_in_the_generated_drawing() {
+    let input = include_str!("../../../../tests/beamer-phases.tex");
+    let theme = Theme::read(input, Screen::read(input)).unwrap();
+    let mut source = String::new();
+    theme.helpers(&mut source, 3);
+    let (_, wall) = source.split_once("my wall = drawing").unwrap();
+    let (body, _) = wall.split_once("})").unwrap();
+    let mut lines = body.lines().skip(1).filter(|s| !s.trim().is_empty());
+    let base = lines.next().unwrap();
+    let indent = base.len() - base.trim_start().len();
+    for _ in 0..2 {
+        let line = lines.next().unwrap();
+        assert!(line.trim_start().starts_with("if phase > 0:"));
+        assert_eq!(line.len() - line.trim_start().len(), indent);
     }
 }
