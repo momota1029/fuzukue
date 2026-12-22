@@ -92,8 +92,10 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. [開発ビルド](https://github.com/momota1029/fuzukue/actions/workflows/v3-demo.yml) の
-   Artifacts から Apple Silicon は `cards-macos-26`、Intel は `cards-macos-26-intel` を取得する。
+1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/50932285863/artifacts/17494734580)
+   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/50932285863/artifacts/17495954657)
+   を取得する。保存期限を過ぎたら、[開発ビルド](https://github.com/momota1029/fuzukue/actions/workflows/v3-demo.yml) の
+   Artifacts から同じ形式の `cards-macos-26` または `cards-macos-26-intel` を選ぶ。
    ZIP の中の `.tar.gz` も展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
 2. `カードを編集.command` を開く。初回は原稿を含むフォルダを選ぶ。
    複数の原稿を扱う場合は `writing` の親フォルダを選ぶ。コピー元に書き込みは行わない。
@@ -102,9 +104,15 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
    作業コピーで再開する。コピー元の更新は自動同期しない。
    同梱のアプリとスクリプトは同じフォルダに置いたまま使う。
 
+初回にコピー元の選択を誤り、カードが見つからなかった場合は起動ファイルを再度開く。
+全体の検査が一部の原稿で止まる場合は、編集したい原稿の `harness` を単独で選択できる。
+すでに作業コピーがある場合は、下記の起動スクリプトで別の作業先を指定する。
+カードの画面が見つからないときは、開いている対話と接続先を確認する。通常のアプリで接続中の
+サーバーを切り替えるだけでは専用の作業コピーは作成されない。
+
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/50923313604) は GitHub にログインし、
+[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/50932285863) は GitHub にログインし、
 Artifacts から Apple Silicon 用の `preview-macos-26`、Intel 用の `preview-macos-26-intel`、
 WSL 用の `preview-linux` のうち対象の環境だけを取得する。保存期間を過ぎた場合は同じ機能を含む新しいビルドを選ぶ。
 ダウンロードした ZIP の中にある `.tar.gz` を展開する。
@@ -171,6 +179,8 @@ ID・種別・依存関係・Lean の宣言・出典・読順と説明の確認�
 
 #### 対話で変更案を作る
 
+専用の起動ファイルでは、下記の `/cards` と `/card` を使える。自然文で変更を依頼する場合は、
+Codex に接続した通常の［対話］で作業コピーを選ぶ。
 ［対話で相談］はファイルの相対パスを入力欄に入れる。内容を追記し、送信する。
 Codex が `project_cards` と `project_read` で対象を確認し、`project_edit` で本文の変更を提案する。
 元データを外部モデルに渡したくないときは、作業コピーをデモで開いて画面で編集できる。

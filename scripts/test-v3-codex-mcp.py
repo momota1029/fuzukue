@@ -7,6 +7,7 @@ Check manuscript and desktop Markdown reads against what reached each model requ
 import argparse
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -36,14 +37,39 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         turn = len(self.server.observed)
-        if turn in (7, 8, 10, 11):
+        if self.server.card_start is not None and turn <= self.server.card_start + 4:
+            step = turn - self.server.card_start
+            card = self.server.card
+            data = json.loads(body)
+            replies = [v["output"] for v in data["input"] if v.get("type") == "function_call_output"]
+            args = {"workspace": "lab"}
+            tool = "project_cards"
+            if step == 1:
+                # The real CLI must advertise the proposal tools on an
+                # ordinary desktop conversation before any files are read.
+                assert b"project_cards" in body and b"project_edit" in body
+            elif step == 2:
+                assert card["DECK"] in str(replies[-1])
+                args["deck"] = card["DECK"]
+            else:
+                args["path"] = card["DECK"] + "/" + card["LEMMA"]
+                if step == 3:
+                    assert args["path"] in str(replies[-1]) and "proof_position" in str(replies[-1])
+                    tool = "project_read"
+                else:
+                    revision = re.search(r'[0-9a-f]{64}', str(replies[-1]))
+                    assert revision and "status: verified" in str(replies[-1])
+                    tool = "project_edit"
+                    args.update(revision=revision[0], replacements=[{"before": "各項", "after": "すべての項"}])
+            item = {"type": "function_call", "namespace": "mcp__fuzukue", "name": tool,
+                    "arguments": json.dumps(args), "call_id": f"call_{turn}", "id": f"fc_{turn}"}
+        elif self.server.card_start is None and turn in (7, 8, 10, 11):
             # The model may use only the revision actually returned through
             # MCP. A synthetic desktop project checks the registered-root path.
             path = "root.tex" if turn < 10 else self.server.entry
             args = {"workspace": "lab", "path": path}
             tool = "project_read"
             if turn in (8, 11):
-                import re
                 data = json.loads(body)
                 replies = [v["output"] for v in data["input"] if v.get("type") == "function_call_output"]
                 stamp = re.search(r'[0-9a-f]{64}', str(replies[-1]))
@@ -103,7 +129,7 @@ class Model(BaseHTTPRequestHandler):
                     }
                 ],
             }
-        if turn == 9:
+        if turn == 9 and self.server.card_start is None:
             # A second thread verifies that the real client/server dialog
             # sees the results before the model sends the final response.
             self.server.migration.wait(15)
@@ -242,6 +268,31 @@ g(y)&=\frac{1}{1+y}
     print("v3 Codex CLI: jsarticle migration, live chat updates before completion, saved draft and edit passed")
 
 
+def exercise_cards(root, call, v3, api, key):
+    card = runpy.run_path(str(Path(__file__).with_name("test-v3-cards.py")))
+    folder = card["fixture"](root)
+    file = folder / card["LEMMA"]
+    api.card = card
+    api.card_start = len(api.observed)
+    call("ask", "accepted", file=":dialogue", id="card-cli", desktop={"key": key, "peers": []},
+         message="lab の補題 step の主張で各項をすべての項に直して。")
+    turn = v3["until_complete"](call, "card-cli", ":dialogue")["chat"][-1]
+    assert turn["phase"] == "done" and not turn["demo"], turn
+    (proposal,) = turn["suggestions"]
+    assert proposal["kind"] == "edit" and len(api.observed) == api.card_start + 5
+    edit = proposal["edit"]
+    review = edit["card"]
+    assert review["old_status"] == "verified" and review["status"] == "drafted" and review["fact_changed"]
+    assert review["explanations"] == ["example"]
+    assert file.read_text() == card["PAPER"] and not (folder / ".history").exists()
+    call("apply_project_edit", "saved", file=":dialogue", workspace="lab", key=key, edit=edit)
+    expected = card["PAPER"].replace("各項", "すべての項").replace("status: verified", "status: drafted")
+    assert file.read_text() == expected
+    (backup,) = (folder / ".history").glob("*/" + card["LEMMA"])
+    assert backup.read_text() == card["PAPER"]
+    print("v3 Codex CLI: writing cards, reading order, reviewed edit, status and backup passed")
+
+
 def exercise(folder, binary, api):
     v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
     env = fixture(folder, api)
@@ -322,6 +373,7 @@ def exercise(folder, binary, api):
                 assert "Command · exit" not in str(turn["tasks"]), turn
                 if env.get("FUZUKUE_YUMARK_CANVAS") and env.get("YUMARK_FONTS"):
                     exercise_tex(folder / "lab", call, v3, api, key)
+                exercise_cards(folder / "lab", call, v3, api, key)
         finally:
             timer.cancel()
             server.kill()
@@ -336,6 +388,7 @@ def main():
         ThreadingHTTPServer(("127.0.0.1", 0), Model) as api,
     ):
         api.observed = []
+        api.card_start = None
         api.resume = Event()
         api.migration = Event()
         thread = Thread(target=api.serve_forever, daemon=True)
