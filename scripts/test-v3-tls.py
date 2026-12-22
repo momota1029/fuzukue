@@ -148,6 +148,7 @@ def main():
                 "result": "files",
                 "thread_settings": True,
                 "app_skills": True,
+                "chat_permissions": False,
                 "journal": True,
                 "files": ["main.yu"],
                 "drafts": [],
