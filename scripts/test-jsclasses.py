@@ -662,6 +662,18 @@ $x$の値。
 一つの例。
 """, "openleft", "jsbook")
     yield Case("report-inline-title", TITLE + "最初の文。\n", "notitlepage", "jsreport")
+    yield Case("list-numbering", r"""項目の順番を確かめる。
+\begin{enumerate}[label=(\alph*),start=3,leftmargin=3zw,itemsep=2pt]
+\item 最初の項目。
+\item 次の項目。
+\end{enumerate}
+別の一覧に切り替える。
+\begin{enumerate}[label=\arabic*),start=7]
+\item 最初の数字。
+\item 次の数字。
+\end{enumerate}
+以上である。
+""", preamble=r"\usepackage{enumitem}"+"\n")
     yield Case("counter-families", r"""\begin{lemma}一つ目。\end{lemma}
 \section{初節}
 \begin{lemma}二つ目。\end{lemma}

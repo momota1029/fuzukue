@@ -1,12 +1,12 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/5bcc05324c5f73397967ca6184d2b1fe7d78b1c3) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/82f2aad939497dbb6f53a1099bac07b440600f02) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
 ```
 
-指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/5bcc05324c5f73397967ca6184d2b1fe7d78b1c3/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
+指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/82f2aad939497dbb6f53a1099bac07b440600f02/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
 
 jsclasses で使う欧文斜体は Latin Modern Roman Italic の 7・8・9・10・12 ポイント用の書体をまとめて読み込む。
 拡大率を適用する前の文字サイズで書体を選ぶ。旧版のフォント一式でも読み込めるように、
@@ -28,7 +28,8 @@ Computer Modern の文字幅、斜体補正量、単語間の空きと伸縮量�
 
 同じ版の `tex_to_yumark` と `fuzukue-v3-server` を用意する。
 検査には Python 3.11 以降、PyMuPDF、TeX Live の日本語・欧文環境、原ノ味フォント、
-XeLaTeX、LuaLaTeX、upLaTeX、dvipdfmx を使う。
+XeLaTeX、LuaLaTeX、upLaTeX、dvipdfmx を使う。パッケージには
+`enumitem`、`etoolbox`、`emptypage`、`xeCJK`、`amsmath`、`amsthm`、TikZ などを含める。
 
     python3 -B scripts/test-tex-roundtrip.py target/debug/examples/tex_to_yumark \
         target/debug/fuzukue-v3-server --all --out target/tex-roundtrip
@@ -40,8 +41,9 @@ TeX エンジンに渡すファイルはスクリプト内の固定例とその�
 1. 元の TeX を組版し、参照 PDF なしで生成した Yumark の PDF と比較する。`positions.csv` に和文の文字数、位置、サイズの最大差を記録する。
 2. 実際の編集サーバーで原稿を開く。表の地名と図の説明を変更する例では、保存後に読み直した版から TeX を書き出す。
 3. 出力を再コンパイルし、用紙寸法、ページごとの和文、内部リンクの移動元と移動先、式番号、保存した変更を照合する。
+   箇条書きでは、アルファベットや数字が途中から始まる場合と、証明の冒頭が第 1 項になる場合に、ラベルと本文が同じ行にあることを調べる。
    `roundtrip.csv` にページ数、リンク数、余白の警告数を記録する。表と可換図式では長い罫線と矢の軸の位置、
-   一段組と二段組の連続した段落では文字順、座標とサイズも比較する。距離の単位は PDF ポイント。
+   一段組・二段組の段落、見出し、概要の代表例では和文の文字順、座標とサイズも比較する。距離の単位は PDF ポイント。
 
 ### Beamer
 

@@ -24,12 +24,15 @@ V3 = runpy.run_path(str(HERE / "test-v3.py"))
 TABLES = {"grid", "grid-array", "grid-resized"}
 MATRICES = {"commutative", "commutative-wide"}
 FIGURES = MATRICES | {"picture", "xe-graph", "sloped", "stealth"}
-FLOWS = {"standard-flow", "double-flow", "double11-flow"}
+FLOWS = {
+    "standard-flow", "double-flow", "double11-flow", "nomag-flow",
+    "standard-sections", "double-sections", "standard-summary", "report-inline-title",
+}
 SMOKE = TABLES | FIGURES | FLOWS | {
     "custom-tags", "math-styles", "page-points", "matter", "jsreport",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
-    "counter-families", "report-inline-title",
+    "counter-families", "list-numbering", "vertical-display",
 }
 # Edit only a disposable server document. Replacements have the same width
 # so the original drawing coordinates still make a useful comparison.
@@ -61,10 +64,14 @@ def export_case(api, file, name, directory):
         "matter": [r"\frontmatter", r"\mainmatter", r"\backmatter", r"\chapter{基本}"],
         "appendix-jsbook": [r"\appendix", r"\chapter{証明}"],
         "counter-families": [r"\newtheorem*", "[section]"],
+        "list-numbering": [r"label={(\alph*)}", "start=3", r"label={\arabic*)}", "start=7"],
+        "vertical-display": [r"\hrule width "],
         "book-open-left": [r"\usepackage[even]{emptypage}"],
         "display-size-large": [r"\fontsize", r"\newpage"],
         "double-breaks": [r"\newpage", r"\clearpage"],
     }.get(name, [])
+    if name.startswith("proof-flow-"):
+        required.extend([r"\qedhere", "start=2,topsep=0pt"])
     if name in FIGURES:
         required.append(r"\begin{tikzpicture}")
     if name in TABLES:
@@ -106,9 +113,13 @@ def check_marks(original, result):
 def check_flow(original, result):
     # Compare ordered glyphs across all columns, including the title,
     # author tabular, date and the final paragraph on each page.
+    def letters(page):
+        # TeX may draw the run-in heading marker using a math symbol font.
+        return (ch for ch in JS["glyphs"](page) if ch[0] != "■")
+
     worst = 0
     for p, q in zip(original, result, strict=True):
-        for a, b in zip(JS["glyphs"](p), JS["glyphs"](q), strict=True):
+        for a, b in zip(letters(p), letters(q), strict=True):
             if a[0] != b[0]:
                 raise ValueError(f"page {p.number + 1} changed paragraph order")
             worst = max(worst, *(abs(x - y) for x, y in zip(a[1:], b[1:])))
@@ -149,6 +160,20 @@ def check_text(name, migrated, exported):
         for text in ("補題1.", "補題2.", "定理1.1.", "注.補足", "定理1.2."):
             if text not in actual:
                 raise ValueError(f"incorrect theorem counter or punctuation: {text}")
+    labels = ()
+    if name == "list-numbering":
+        labels = ("(c)最初の項目", "(d)次の項目", "7)最初の数字", "8)次の数字")
+    elif name.startswith("proof-flow-") and "後半の文章" in expected:
+        labels = ("1.前半の文章", "2.後半の文章")
+    if labels:
+        # Native PDF writes markers separately. Check the association on
+        # each rendered line instead of assuming a PDF drawing order.
+        for page in (migrated, exported):
+            lines = unicodedata.normalize("NFKC", page.get_text(sort=True)).splitlines()
+            joined = ["".join(line.split()) for line in lines]
+            for text in labels:
+                if sum(text in line for line in joined) != 1:
+                    raise ValueError(f"incorrect list label or start: {text}")
 
 
 def compile_and_check(name, directory, tex, env):
