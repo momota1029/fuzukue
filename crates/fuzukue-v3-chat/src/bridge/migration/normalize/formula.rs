@@ -355,7 +355,12 @@ impl Document {
             return Ok(());
         }
         let unnumbered = l.contains("equation*") || multi && l.contains('*');
-        let explicit = !self.slides && body.contains(r"\tag{") && (unnumbered || l == r"\[");
+        let tag = if self.slides {
+            None
+        } else {
+            numbering::tag(body)
+        };
+        let explicit = tag.is_some() && (unnumbered || l == r"\[");
         let (left, right) = if explicit {
             (r"\begin{equation}", r"\end{equation}")
         } else if unnumbered {
@@ -368,8 +373,10 @@ impl Document {
         if multi {
             self.notes.insert("複数行の式番号を確認".into());
         }
-        if left == r"\begin{equation}" && !self.slides {
-            self.numbering.record(self.text.len(), body);
+        if left == r"\begin{equation}" {
+            if let Some((value, parens)) = tag {
+                self.numbering.record(self.text.len(), value, parens);
+            }
         }
         self.text.push_str(left);
         let mut body = if body.contains('%') {
@@ -1714,8 +1721,8 @@ impl Document {
                 }
                 "essinf" | "esssup" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
                 "%" => self.atom(r#""\u{25}""#),
-                "tag" | "hspace" if group(t.trim_start_matches('*')).is_some() => {
-                    let (v, a) = group(t.trim_start_matches('*')).unwrap();
+                "tag" | "hspace" if group(t.trim_start().trim_start_matches('*')).is_some() => {
+                    let (v, a) = group(t.trim_start().trim_start_matches('*')).unwrap();
                     s = a;
                     self.notes.insert(format!("式の設定: \\{cmd}{{{v}}}"));
                 }

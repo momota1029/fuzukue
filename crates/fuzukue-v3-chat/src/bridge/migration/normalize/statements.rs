@@ -372,7 +372,7 @@ fn statement_end(body: &str) -> usize {
                     | r"\begin{multline*}"
                     | r"\begin{eqnarray}"
                     | r"\begin{eqnarray*}"
-            ) || inside.contains(r"\tag{")
+            ) || super::numbering::tag(inside).is_some()
                 || inside.contains(r"\label{")
             {
                 return body.len() - rest.len();

@@ -64,7 +64,7 @@ impl Document {
             self.paragraph();
             let hidden =
                 (kind.contains('*') || line.contains(r"\notag") || line.contains(r"\nonumber"))
-                    && !line.contains(r"\tag{");
+                    && super::numbering::tag(line).is_none();
             if hidden {
                 self.formula(r"\[", line, r"\]")?;
             } else {

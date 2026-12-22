@@ -25,6 +25,17 @@ enum Kind {
 }
 use Kind::*;
 
+// jsclasses keeps pTeX's directional xspcode for punctuation. For
+// example, (付録A) gets inter-script glue before A, not after '('.
+pub(super) fn xspace(c: char, before: bool) -> bool {
+    match c {
+        '(' | '[' | '`' => before,
+        ')' | ']' | '\'' | ',' | '.' | ':' | ';' => !before,
+        '+' | '%' => true,
+        _ => c.is_ascii_alphanumeric(),
+    }
+}
+
 fn kind(s: &str) -> Kind {
     let Some(c) = s.chars().next() else {
         return Other;
@@ -507,7 +518,28 @@ pub(in super::super) fn layout(
             } else {
                 unit
             };
-            class.before(prev, zw, quad)
+            let ptex = !p.composition.xe && p.slide_format.is_none();
+            let (left, right) = if ptex
+                && matches!(class, Ja | Half | Dash)
+                && matches!(prev, Latin | Other)
+                && i > 0
+                && matches!(p.runs[owners[i - 1]].content, Content::Text)
+            {
+                let t = &p.text[g.items[i - 1].text_range.clone()];
+                let glue = t.chars().next_back().is_some_and(|c| xspace(c, false));
+                (if glue { Latin } else { Other }, class)
+            } else if ptex
+                && matches!(prev, Ja | Half | Dash)
+                && matches!(class, Latin | Other)
+                && matches!(run.content, Content::Text)
+            {
+                let t = &p.text[item.text_range.clone()];
+                let glue = t.chars().next().is_some_and(|c| xspace(c, true));
+                (prev, if glue { Latin } else { Other })
+            } else {
+                (prev, class)
+            };
+            right.before(left, zw, quad)
         };
         sum = sum + before + after;
         metrics.push(Metric {
@@ -669,12 +701,10 @@ where
             };
             let mut width = body - indent;
             if let Some(label) = p.end_label.as_deref() {
-                let (face, size, _) = p.composition.tag.unwrap_or((0, g.settings.size, [0; 3]));
-                let font = shapers.get(face).ok_or(Error::Font)?;
-                let (_, advance) = font.label(label)?;
-                width -= (advance as f32 * size / (font.face.units_per_em() as f32) / units)
-                    .round()
-                    + shapers[0].face.units_per_em() as f32;
+                let (_, advance) =
+                    p.composition
+                        .display_label(label, shapers, g.settings.size, units)?;
+                width -= advance as f32 + shapers[0].face.units_per_em() as f32;
             }
             if object.width > 0
                 && width > 1.

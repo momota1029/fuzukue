@@ -51,36 +51,39 @@ struct Face {
 
 /// Split literal running matter without splitting words. TeX's \quad is
 /// the quad of the Latin face, independent of the Japanese character width.
-struct Line<'a> {
-    runs: Vec<(&'a str, usize, f32, f32, Vec<krilla::text::KrillaGlyph>)>,
+pub(in super::super) struct Line<S> {
+    runs: Vec<(S, usize, f32, f32, Vec<krilla::text::KrillaGlyph>)>,
     width: f32,
     color: [u8; 3],
 }
 
-impl<'a> Line<'a> {
-    fn draw(&self, p: &mut dyn Page, x: f32, y: f32) {
+impl<S: AsRef<str>> Line<S> {
+    pub(in super::super) fn draw(&self, p: &mut dyn Page, x: f32, y: f32) {
         for (s, id, pt, offset, glyphs) in &self.runs {
             if !glyphs.is_empty() {
                 p.text(
                     Point::from_xy(x + offset, y),
                     glyphs,
                     *id,
-                    s,
+                    s.as_ref(),
                     *pt,
                     self.color,
                 );
             }
         }
     }
-}
-
-impl PageStyle {
-    fn label<'a>(
-        &self,
+    fn compose<'a>(
         mut s: &'a str,
         f: Face,
         shapers: &[Shaper<'_, '_>],
-    ) -> Result<Line<'a>, Error> {
+        zw: f32,
+        gap: f32,
+        tag: bool,
+    ) -> Result<Self, Error>
+    where
+        S: From<&'a str>,
+    {
+        let mut after_latin = false;
         let mut line = Line {
             runs: Vec::new(),
             width: 0.,
@@ -96,7 +99,7 @@ impl PageStyle {
                 continue;
             }
             if first == '　' {
-                line.width += f.em * self.zw / self.em;
+                line.width += zw;
                 previous = None;
                 s = &s[first.len_utf8()..];
                 continue;
@@ -114,15 +117,23 @@ impl PageStyle {
             if let Some(prev) = previous {
                 if need_space {
                     line.width += f.em / 3.;
-                } else if prev != latin {
-                    line.width += f.em
-                        * if f.latin == 11 && !self.modern {
-                            0.917237 * 0.25
+                } else if prev != latin
+                    && (!tag
+                        || if latin {
+                            super::horizontal::xspace(first, true)
                         } else {
-                            0.25
-                        };
+                            after_latin
+                        })
+                {
+                    line.width += gap;
                 }
             }
+            after_latin = tag
+                && latin
+                && text
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| super::horizontal::xspace(c, false));
             previous = Some(latin);
             need_space = false;
             let id = if latin && f.latin < shapers.len() {
@@ -130,18 +141,78 @@ impl PageStyle {
             } else {
                 f.japanese
             };
-            let pt = if latin {
-                f.em
-            } else {
-                f.em * self.zw / self.em
-            };
+            let pt = if latin { f.em } else { zw };
             let shape = shapers.get(id).ok_or(Error::Font)?;
             let (glyphs, units) = shape.label(text)?;
-            line.runs.push((text, id, pt, line.width, glyphs));
+            line.runs.push((text.into(), id, pt, line.width, glyphs));
             line.width += units as f32 * pt / shape.face.units_per_em() as f32;
             s = &s[end..];
         }
         Ok(line)
+    }
+}
+
+// Equation tags are shaped before line breaking and drawn after page
+// placement. Save the runs, including their original fonts and sizes.
+// In jsarticle an appendix label such as (付録A.1) uses both fonts.
+impl super::BlockStyle {
+    pub(in super::super) fn display_label(
+        &self,
+        text: &str,
+        shapers: &[Shaper<'_, '_>],
+        default_size: f32,
+        scale: f32,
+    ) -> Result<(Line<String>, u64), Error> {
+        let (latin, em, color) = self.tag.unwrap_or((0, default_size, [0; 3]));
+        let font = shapers.get(latin).ok_or(Error::Font)?;
+        if self.tag.is_some()
+            && !text.is_ascii()
+            && text.chars().any(|c| font.face.glyph_index(c).is_none())
+        {
+            let face = Face {
+                em,
+                latin,
+                japanese: 0,
+                color,
+            };
+            let line = Line::compose(text, face, shapers, self.tag_zw * em, em * 0.25, true)?;
+            let width = (line.width / scale).round() as u64;
+            return Ok((line, width));
+        }
+        let (glyphs, advance) = font.label(text)?;
+        let width = if self.tag.is_some() {
+            (advance as f64 * f64::from(em)
+                / f64::from(font.face.units_per_em())
+                / f64::from(scale))
+            .round() as u64
+        } else {
+            advance
+        };
+        Ok((
+            Line {
+                runs: vec![(text.to_owned(), latin, em, 0., glyphs)],
+                width: width as f32 * scale,
+                color,
+            },
+            width,
+        ))
+    }
+}
+
+impl PageStyle {
+    fn label<'a>(
+        &self,
+        s: &'a str,
+        f: Face,
+        shapers: &[Shaper<'_, '_>],
+    ) -> Result<Line<&'a str>, Error> {
+        let gap = f.em
+            * if f.latin == 11 && !self.modern {
+                0.917237 * 0.25
+            } else {
+                0.25
+            };
+        Line::compose(s, f, shapers, f.em * self.zw / self.em, gap, false)
     }
 
     fn chapter_title(&self, number: &str) -> String {

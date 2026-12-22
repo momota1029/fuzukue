@@ -1461,6 +1461,15 @@
          at: Point,
 --- a/crates/yu-core/src/typeset/pdf/mixed/runs.rs
 +++ b/crates/yu-core/src/typeset/pdf/mixed/runs.rs
+@@ -31,7 +31,7 @@
+     pub reserved: Vec<super::Extent>,
+     pub owners: Vec<usize>,
+     pub links: Vec<(std::ops::Range<usize>, usize)>,
+-    pub label: Option<(Vec<KrillaGlyph>, u64)>,
++    pub label: Option<(super::japanese::decoration::Line<String>, u64)>,
+     pub colors: Vec<(usize, [u8; 3])>,
+ }
+ 
 @@ -150,8 +150,11 @@
                  f64::from(obj.down) * f64::from(size),
              )
@@ -1493,28 +1502,16 @@
          } else {
              let face = &shapers.get(run.face).ok_or(Error::Font)?.face;
              if initial && let Content::Page(i) = run.content {
-@@ -205,7 +218,19 @@
+@@ -205,7 +218,7 @@
          label: p
              .end_label
              .as_ref()
 -            .map(|text| shapers[0].label(text))
-+            .map(|text| {
-+                if let Some((face, size, _)) = p.composition.tag {
-+                    let font = shapers.get(face).ok_or(Error::Font)?;
-+                    let (items, advance) = font.label(text)?;
-+                    let width = (advance as f64 * f64::from(size)
-+                        / f64::from(font.face.units_per_em())
-+                        / f64::from(geo.scale))
-+                    .round() as u64;
-+                    Ok((items, width))
-+                } else {
-+                    shapers[0].label(text)
-+                }
-+            })
++            .map(|text| p.composition.display_label(text, shapers, geo.settings.size, geo.scale))
              .transpose()?,
          glyphs: Glyphs {
              trim_open: geo.frame.is_some_and(|f| f.trim_open),
-@@ -229,20 +254,34 @@
+@@ -229,20 +242,34 @@
          )
      });
      let full = area.as_ref().map_or(geo.width.get(), |a| a.units(geo));
@@ -1553,7 +1550,7 @@
      if let Some(eq) = &p.equation {
          *budget = budget
              .checked_sub(eq.len() - 1)
-@@ -264,7 +303,7 @@
+@@ -264,7 +291,7 @@
      let mut pieces = typeset::measure(
          &p.text,
          index,
@@ -1562,7 +1559,7 @@
              u32::MAX
          } else {
              text_width
-@@ -283,7 +322,20 @@
+@@ -283,7 +310,20 @@
                  if let Some(layout) = &shaped.wrapped {
                      run.content = Content::Object(layout.envelope);
                  }
@@ -1583,7 +1580,7 @@
                  shaped.owners.resize(shaped.glyphs.items.len(), k);
                  at = stop;
              }
-@@ -311,6 +363,17 @@
+@@ -311,6 +351,17 @@
              }))
          },
      )?;
@@ -1601,7 +1598,7 @@
      *budget -= pieces.len();
      let g = &mut shaped.glyphs;
      for (n, &(byte, color)) in p.colors.iter().enumerate() {
-@@ -348,12 +411,31 @@
+@@ -348,12 +399,31 @@
          }
      }
      let em = |i: usize| dims[shaped.owners[i]].0;
@@ -1635,7 +1632,7 @@
          Some(super::glue::english::EnglishLines::new(
              p,
              g,
-@@ -398,8 +480,17 @@
+@@ -398,8 +468,17 @@
                  up = up.max(dims[owner].1);
                  down = down.max(dims[owner].2);
              }
@@ -1655,7 +1652,7 @@
                  up = up.max(u);
                  down = down.max(d);
              }
-@@ -409,7 +500,13 @@
+@@ -409,7 +488,13 @@
          }
          (up, down)
      };
@@ -1670,7 +1667,7 @@
      let (planned, bands) = if let Some(area) = area.as_ref().filter(|a| a.variable()) {
          let reserve = shaped.label.as_ref().map_or(0, |(_, w)| *w + base as u64);
          let (para, bands) = area.wrap(
-@@ -436,7 +533,9 @@
+@@ -436,7 +521,9 @@
          (None, Vec::new())
      };
      let available = |i: usize| bands.get(i).map_or(full, |b| b.units) - inset(i);
@@ -1681,7 +1678,7 @@
          plan.layout(
              p,
              index,
-@@ -467,7 +566,7 @@
+@@ -467,7 +554,7 @@
      for (line_no, line) in para.lines.iter().enumerate() {
          let room = available(line_no);
          let slack = (room - line.columns) as f32;
@@ -1690,7 +1687,7 @@
              + if shaped.wrapped.is_some() {
                  0.
              } else if let Some((last, _)) = p.multline.last() {
-@@ -510,6 +609,7 @@
+@@ -510,6 +597,7 @@
              })
              .transpose()?;
          rows.push(Row {
@@ -2106,20 +2103,22 @@
                      let (page, point) = destinations
                          .get(*target)
                          .copied()
-@@ -1069,7 +1207,11 @@
+@@ -1067,9 +1205,12 @@
+                         [0; 3],
+                     );
                  }
-                 if let (Some(label), Some((items, width))) = (&p.end_label, &runs.label) {
+-                if let (Some(label), Some((items, width))) = (&p.end_label, &runs.label) {
++                if let Some((label, width)) = &runs.label {
                      let left = origin + (row_width as u64 - width) as f32 * geo.scale;
 -                    canvas.text(Point::from_xy(left, y), items, 0, label, s.size, [0; 3]);
-+                    let (face, size, color) = p.composition.tag.unwrap_or((0, s.size, [0; 3]));
-+                    canvas.text(Point::from_xy(left, y), items, face, label, size, color);
++                    label.draw(canvas, left, y);
 +                }
 +                if let Some((cx, cy, angle)) = turn {
 +                    canvas.rotate_row(Point::from_xy(cx, cy), angle);
                  }
                  let mut a = row.glyphs.start;
                  let mut stop = runs.colors.partition_point(|&(i, _)| i < a);
-@@ -1132,7 +1274,7 @@
+@@ -1132,7 +1273,7 @@
                                          .copied()
                                          .flatten()
                                          .ok_or(Error::Geometry)?;
@@ -2128,7 +2127,7 @@
                                  }
                                  ReservationKind::Deferred(_) => {
                                      boxes.text(row.paragraph, slot)?.to_owned()
-@@ -1190,6 +1332,9 @@
+@@ -1190,6 +1331,9 @@
                          a = b;
                      }
                  }
@@ -2138,7 +2137,7 @@
              }
              if !running && let Some((folio, align)) = book.folio(index) {
                  draw::Margin {
-@@ -1225,6 +1370,7 @@
+@@ -1225,6 +1369,7 @@
  
      fn row(up: u64, down: u64) -> Row {
          Row {
@@ -3030,7 +3029,15 @@
      v -> v
  
  my field(s: str) = {
-@@ -1380,7 +1669,7 @@
+@@ -1289,6 +1578,7 @@
+     math {mathml:"<" + kind + ">" + (text.join "&lt;") + "</" + kind + ">",}
+ }
+ pub tag s = directive "tag" s
++pub tag_plain s = directive "plain-tag" s
+ pub notag = directive "notag" "1"
+ pub intertext s = directive "intertext" s
+ // Distances are thousandths of the surrounding em. Keep the source
+@@ -1380,7 +1670,7 @@
  }
  my division family level name title =
      my s = current()
@@ -3039,10 +3046,26 @@
      rows {items:[plain s "paragraph" "",span {font:s,kind:"division",content:title,target:target},
          plain s "whole" "",plain s "keep" ""],}
  pub chapter name title = division "chapter" 1 name title
-@@ -1602,13 +1891,8 @@
-     if not (aside == "") and not (raw == b): builtin::abort "intertext must occupy its own row"
-     equation_row {plain:plain,name:name,custom:custom,hidden:not (hide == ""),aside:aside}
+@@ -1591,24 +1881,22 @@
+         my value = (((raw.split "&lt;").join "<").split "&amp;").join "&"
+         (left + right,field value)
  }
+-struct equation_row {plain:str,name:str,custom:str,hidden:bool,aside:str}
++struct equation_row {plain:str,name:str,custom:str,parens:bool,hidden:bool,aside:str}
+ my equation_info(raw: str, fixed: bool) = {
+     my (source,name) = take_label raw
+-    my (a,custom) = extract source "tag"
++    my (tagged,wrapped) = extract source "tag"
++    my (a,bare) = extract tagged "plain-tag"
++    if not (wrapped == "" or bare == ""): builtin::abort "repeated tag"
++    my custom = if bare == "": wrapped else: bare
+     my (b,hide) = extract a "notag"
+     my (plain,aside) = extract b "intertext"
+     if fixed and not (source == plain): builtin::abort "row directive inside a numbered group"
+     if not (hide == "") and not (custom == "" and name == ""): builtin::abort "notag conflicts with tag or label"
+     if not (aside == "") and not (raw == b): builtin::abort "intertext must occupy its own row"
+-    equation_row {plain:plain,name:name,custom:custom,hidden:not (hide == ""),aside:aside}
+-}
 -// Bijective base 26. The parent advances the ordinary counter once.
 -my suffix_of(i: int): str = {
 -    my q = std::int::div i 26
@@ -3050,12 +3073,36 @@
 -    my letter = std::text::str::index_range_raw "abcdefghijklmnopqrstuvwxyz" k: k+1
 -    if q == 0: letter else: suffix_of(q-1) + letter
 -}
++    equation_row {plain:plain,name:name,custom:custom,parens:(bare == ""),hidden:not (hide == ""),aside:aside}
++}
 +// The parent advances the ordinary counter once.
 +my suffix_of(i: int): str = letter_of("abcdefghijklmnopqrstuvwxyz",i)
  my begin_branches(name: str) = {
      my n = numbering::step "equation"
      if not (name == ""):
-@@ -1672,8 +1956,15 @@
+@@ -1618,16 +1906,17 @@
+     n
+ }
+ my html_line kind content = print_job::line: kind + content
+-my write_tag(name: str, parent: str, i: int, custom: str) = {
++my write_tag(name: str, parent: str, i: int, custom: str, parens: bool) = {
+     if number_all or not (name == "") or not (parent == "") or not (custom == ""):
+         my n = if not (custom == ""): custom else if parent == "": numbering::step "equation" else: parent + suffix_of i
++        my visible = if parens: "(" + n + ")" else: n
+         if not (name == ""):
+-            print_job::line: "ref-text 式(" + n + ")"
++            print_job::line: "ref-text 式" + visible
+             print_job::line: "anchor equation " + field name
+-        print_job::line: "tag (" + n + ")"
++        print_job::line: "tag " + visible
+ }
+ my row_number(r: equation_row, parent, i) = {
+-    if not r.hidden: write_tag r.name parent i r.custom
++    if not r.hidden: write_tag r.name parent i r.custom r.parens
+ }
+ my write_para(p: para) = print_job::line: "block " + p.align + " " + xy p.indent p.before
+ // Only the standard article classes supply a leading. Box dimensions
+@@ -1672,8 +1961,15 @@
      [a] -> aligned {left:cell_box f a,right:empty,gap:0}
      [a,b] ->
          my x = cell_box f a
@@ -3073,7 +3120,7 @@
      _ -> builtin::abort "invalid alignment pair"
  my measure_row(f: metrics, plain: str) =
      my (found,prefix,cells) = builtin::str_partition plain lhs
-@@ -1715,8 +2006,11 @@
+@@ -1715,8 +2011,11 @@
  // Reuse the same leaves in the intact box and in the break candidates.
  // Only the intact grouped version centers its number vertically.
  my single_display(f: metrics, plain, grouped, spacing: math_spacing) = {
@@ -3087,7 +3134,7 @@
      my whole = if grouped: group_center f b else: b
      if parts == "": "display " + dimensions whole
      else: "display wrap " + spacing.gap.show + " " + dimensions whole + " " + parts
-@@ -1770,7 +2064,7 @@
+@@ -1770,7 +2069,7 @@
  
  // Each cell is boxed once. The complete width includes trailing empty
  // pairs, so centering a shorter row cannot displace its occupied cells.
@@ -3096,7 +3143,7 @@
      my $measured: list (box, list aligned) = []
      for row in lines:
          my item = if row.aside == "": measure_row f row.plain else: (empty,[])
-@@ -1778,24 +2072,41 @@
+@@ -1778,24 +2077,41 @@
      my items = $measured
      my (columns,width) = equation_columns items
      my between_rows = para {align:spacing.align,indent:0,before:spacing.between}
@@ -3137,11 +3184,11 @@
 +        my last = lines[builtin::length lines - 1]
 +        if f.tex and group_name == "" and not (last.name == "" and last.custom == ""):
 +            row_number last "" 0
-+        else: write_tag group_name "" 0 ""
++        else: write_tag group_name "" 0 "" true
          put_display centered
      ()
  my write_multline(f: metrics, lines: list equation_row, spacing: math_spacing) = {
-@@ -1815,7 +2126,15 @@
+@@ -1815,7 +2131,15 @@
              html_line "display " content
          else: html_line "intertext " row.aside
      print_job::line "endalign"
@@ -3158,16 +3205,19 @@
      my suffix = " columnspacing='0em' columnalign='right left'><mtr>"
      my (table,before,raw) = builtin::str_partition source suffix
      // A centered gather cell is an independent one-cell row in both backends.
-@@ -1834,7 +2153,7 @@
+@@ -1834,16 +2158,16 @@
          my lines = read_rows rest: grouped or branch
          my parent = if branch and not grouped: begin_branches:strip_last family "'" else: ""
          if multline:
 -            my command = if web: "display multline " + field rest else: write_multline(math_face slot body roman pt, lines, spacing)
+-            write_tag field(name) "" 0 ""
 +            my command = if web: "display multline " + field rest else: write_multline(make(), lines, spacing)
-             write_tag field(name) "" 0 ""
++            write_tag field(name) "" 0 "" true
              print_job::line command
          else if web:
-@@ -1843,7 +2162,7 @@
+             if split:
+-                write_tag(field name, "", 0, "")
++                write_tag(field name, "", 0, "", true)
                  print_job::line: "display split " + field rest
              else: html_equations lines parent
          else:
@@ -3176,9 +3226,12 @@
              my one = if split and builtin::length lines == 1:
                  my (explicit,_,_) = builtin::str_partition raw rhs
                  my (single,leading,_) = builtin::str_partition raw lhs
-@@ -1854,13 +2173,17 @@
+@@ -1852,15 +2176,19 @@
+             if one:
+                 my (_,_,cell) = builtin::str_partition lines[0].plain lhs
                  my command = single_display(f, strip_last cell "</mtd>", true, spacing)
-                 write_tag(field name, "", 0, "")
+-                write_tag(field name, "", 0, "")
++                write_tag(field name, "", 0, "", true)
                  print_job::line command
 -            else: write_table f lines split name parent spacing
 +            else:
@@ -3196,7 +3249,7 @@
          row_number row "" 0
          print_job::line command
  }
-@@ -1871,7 +2194,7 @@
+@@ -1871,7 +2199,7 @@
          if not (p.kind == "display"): builtin::abort "use --flow for text"
          my a = $out
          my source = p.content
@@ -3205,7 +3258,7 @@
          &out = if a.id < 0: b else: stack_boxes 1100 a b
      my b = $out
      if b.width > 11654 or b.up+b.down > 16535: builtin::abort "math exceeds the proof sheet"
-@@ -1894,9 +2217,12 @@
+@@ -1894,9 +2222,12 @@
      if space or t.family == "": builtin::abort "invalid reference family"
      field: t.family + " " + t.name
  }
@@ -3221,7 +3274,7 @@
  }
  my page_command(kind, part: span) = {
      my (tab,_,_) = builtin::str_partition part.content "\t"
-@@ -1919,8 +2245,19 @@
+@@ -1919,8 +2250,19 @@
      write_ink font
      print_job::line: "style " + xy(text_face font, font.size)
  
@@ -3242,7 +3295,7 @@
      write_ink font
      my formula = part.kind == "inline" or part.kind == "display"
      my slot = if formula:
-@@ -1945,7 +2282,11 @@
+@@ -1945,7 +2287,11 @@
              print_job::line "catalogue"
              if web or leading == 0: write_para font.paragraph else: ()
          "work" -> print_job::line: "work " + field part.content
@@ -3255,7 +3308,7 @@
          "defer" -> print_job::line: "defer " + part.target.name + " " + field part.content
          "prefix-ref" -> print_job::line: "prefix-ref " + page_text part.content + "\t" + key part.target
          "ref" -> print_job::line: "ref " + key part.target
-@@ -1986,8 +2327,11 @@
+@@ -1986,8 +2332,11 @@
              my n = numbering::statement part.target.family
              if not (part.target.name == ""): print_job::line: "anchor " + key part.target
              print_job::line: "heading " + field part.content + n
@@ -3269,7 +3322,7 @@
          _ -> builtin::abort "unknown span"
  }
  // Preserve an invalid opening space for the usual diagnostic.
-@@ -2080,6 +2424,7 @@
+@@ -2080,6 +2429,7 @@
      my $after = 0
      my $listing = false
      my $previous_front = ""
@@ -3277,7 +3330,7 @@
      // Negative indices visit the class defaults first. Keep document indices
      // unchanged for headings and first_item, and compile write_part only once.
      for i in (0-count)..<(builtin::length document.items):
-@@ -2099,6 +2444,14 @@
+@@ -2099,6 +2449,14 @@
          if $listing and (edge or block or kind == "list-start" or kind == "outline" or kind == "auto-outline" or kind == "work" or kind == "columns"):
              print_job::line "list-end"
              &listing = false
@@ -3292,7 +3345,7 @@
          if block or item:
              my first = if kind == "paragraph": first_item document.items i else: part
              my ams = english and print_article
-@@ -2146,7 +2499,7 @@
+@@ -2146,7 +2504,7 @@
          else if kind == "statement-end": ()
          else:
              my size = if initial: 0 else: body_em
@@ -3301,7 +3354,7 @@
      if $listing: print_job::line "list-end"
      else: ()
  }
-@@ -2195,7 +2548,7 @@
+@@ -2195,7 +2553,7 @@
          my english = kind == "english-article" and (flow or web)
          if english and flow: print_job::line "english-article"
          if english: print_job::line "language-start en"

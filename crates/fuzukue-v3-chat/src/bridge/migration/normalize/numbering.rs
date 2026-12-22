@@ -5,9 +5,37 @@
 use super::{finish::Change, group, strip_comments, BTreeMap, BTreeSet, Document};
 use serde_json::Value;
 
+struct Tag {
+    value: String,
+    parens: bool,
+}
+
+// AMS accepts a starred form with no surrounding parentheses. Keep
+// comments, control symbols and commands such as \tagform@ out of it.
+pub(super) fn tag(mut s: &str) -> Option<(&str, bool)> {
+    if !s.contains(r"\tag") {
+        return None;
+    }
+    loop {
+        s = &s[s.find(['\\', '%'])?..];
+        if let Some(tail) = super::opaque(s) {
+            s = tail;
+            continue;
+        }
+        let (cmd, tail) = super::command(s)?;
+        if cmd == "tag" {
+            let tail = tail.trim_start();
+            let star = tail.strip_prefix('*');
+            let (value, _) = group(star.unwrap_or(tail))?;
+            return Some((value, star.is_none()));
+        }
+        s = tail;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Numbers {
-    tags: BTreeMap<usize, String>,
+    tags: BTreeMap<usize, Tag>,
     pub(super) links: BTreeSet<usize>,
 }
 
@@ -52,19 +80,20 @@ impl Numbers {
             .collect();
     }
 
-    pub(super) fn record(&mut self, at: usize, body: &str) {
-        if !body.contains(r"\tag") {
-            return;
-        }
-        let body = strip_comments(body);
-        if let Some((v, _)) = body.split_once(r"\tag").and_then(|(_, t)| group(t)) {
-            if !v.trim().is_empty()
-                && v.len() <= 40
-                && v.chars()
-                    .all(|c| c.is_alphanumeric() || ".-+*: ".contains(c))
-            {
-                self.tags.insert(at, v.to_owned());
-            }
+    pub(super) fn record(&mut self, at: usize, value: &str, parens: bool) {
+        if !value.trim().is_empty()
+            && value.len() <= 128
+            && value
+                .chars()
+                .all(|c| c.is_alphanumeric() || ".-+*: ,/[]()".contains(c))
+        {
+            self.tags.insert(
+                at,
+                Tag {
+                    value: value.to_owned(),
+                    parens,
+                },
+            );
         }
     }
 
@@ -126,7 +155,7 @@ impl Numbers {
                     }
                     let custom = self.tags.get(&(at as usize));
                     let n = if let Some(tag) = custom {
-                        tag.clone()
+                        tag.value.clone()
                     } else {
                         counter += 1;
                         if by_section && section > 0 {
@@ -160,7 +189,12 @@ impl Numbers {
                     }
                     let stop = start + block.len() - 2;
                     let pos = old[..stop].trim_end().len();
-                    suffix.push_str(&format!(r#" \tag("{n}")"#));
+                    let name = if custom.is_some_and(|tag| !tag.parens) {
+                        "tag_plain"
+                    } else {
+                        "tag"
+                    };
+                    suffix.push_str(&format!(r#" \{name}("{n}")"#));
                     changes.push(Change {
                         start: pos,
                         end: pos,

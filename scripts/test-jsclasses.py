@@ -505,6 +505,21 @@ APPENDIX_PREAMBLE = r"""\usepackage{amsthm,hyperref}
 \newtheorem{theorem}{定理}[LEVEL]
 \newtheorem{lemma}[theorem]{補題}
 """
+APPENDIX_EQUATIONS = r"""\section{本文}
+参照は式\eqref{eq:a}と式\ref{eq:b}。
+\appendix
+\section{証明}
+\begin{equation}\label{eq:a}1+1=2\end{equation}
+\section{詳細}
+\begin{equation}\label{eq:b}2+2=4\end{equation}
+"""
+CUSTOM_TAGS = r"""\section{式番号}
+先に\ref{eq:s}と\eqref{eq:a}を参照する。
+\begin{equation}1+1=2\end{equation}
+\begin{equation*}2+2=4\tag*{特例A}\label{eq:s}\end{equation*}
+\[3+3=6\tag {通常B}\label{eq:a}\]
+\begin{equation}4+4=8\end{equation}
+"""
 MATTER = r"""\frontmatter
 \chapter{序文}\label{pref}
 序文の一頁。
@@ -561,11 +576,15 @@ SLOPED = r"""\begin{figure}[ht]
 
 
 def cases(extended):
+    yield Case("xspcode", "和(文)の[括弧]の内側。和+欧,文.文:文;文 \\%文。和A文。\n")
+    yield Case("custom-tags", CUSTOM_TAGS, preamble="\\usepackage{amsmath,hyperref}\n")
     yield Case("empty-arg", EMPTY_ARG, preamble=r"\newcommand{\Family}[1]{\mathcal F_{#1}}"+"\n")
     yield Case("page-points", PAGE_POINTS, preamble=r"\usepackage{hyperref}"+"\n")
     for cls, level, lower in [("jsarticle", "section", "subsection"), ("jsbook", "chapter", "section")]:
         yield Case("appendix-" + cls, APPENDIX.replace("LEVEL", level).replace("LOWER", lower),
                    cls=cls, preamble=APPENDIX_PREAMBLE.replace("LEVEL", level))
+    yield Case("appendix-equations", APPENDIX_EQUATIONS, preamble=(
+        "\\usepackage{amsmath,hyperref}\n\\numberwithin{equation}{section}\n"))
     yield Case("matter", MATTER, cls="jsbook")
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
@@ -718,12 +737,14 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
-            if case.name.startswith("appendix-"):
+            if case.name.startswith("appendix-") or case.name == "custom-tags":
                 if "".join(a.get_text(sort=True).split()) != "".join(b.get_text(sort=True).split()):
                     raise ValueError(f"page {i} number or heading differs")
                 expected = ([0, 0, 0, 0] if case.cls == "jsarticle" else [0, 2, 2, 4]) if i == 1 else []
+                if case.name in ("appendix-equations", "custom-tags"):
+                    expected = [0, 0]
                 if sorted(link["page"] for link in b.get_links()) != expected:
-                    raise ValueError(f"page {i} appendix references differ")
+                    raise ValueError(f"page {i} reference targets differ")
             if case.name == "empty-arg":
                 source_text = (path / "out/main.yu").read_text(encoding="utf-8")
                 if (source_text.count('texmFamily( "" )') != 2 or "texmFamily(y)=Z" not in source_text
@@ -883,7 +904,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points") or case.name.startswith(("matter", "appendix-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags") or case.name.startswith(("matter", "appendix-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

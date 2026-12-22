@@ -1360,13 +1360,21 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
 See $\eqref{eq:later}$.
 \begin{equation}x=1\end{equation}
 \begin{equation*}\tag{UI}\label{eq:later}y=2\end{equation*}
+\[y=2 % \tag{wrong}
+ \tag*{Q}\label{eq:bare}\]
 \begin{equation}z=3\end{equation}
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         assert!(doc.markers.iter().any(|s| s == "eq:later"));
         verify_layout_fixture(
             input,
-            &[r#"\tag("1")"#, r#"\tag("UI")"#, r#"\tag("2")"#, "(UI)"],
+            &[
+                r#"\tag("1")"#,
+                r#"\tag("UI")"#,
+                r#"\tag_plain("Q")"#,
+                r#"\tag("2")"#,
+                "(UI)",
+            ],
         )
     }
     #[test]

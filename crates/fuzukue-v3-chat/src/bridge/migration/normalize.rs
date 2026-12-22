@@ -1139,7 +1139,7 @@ impl Document {
                         self.display_paragraph();
                     }
                 }
-                let tagged_display = l == r"\[" && !self.slides && inner.contains(r"\tag{");
+                let tagged_display = l == r"\[" && !self.slides && numbering::tag(inner).is_some();
                 let display = tagged_display
                     || self.layout.js.is_some()
                         && (l.contains("equation")
@@ -1947,7 +1947,7 @@ impl Document {
                                                 r"\begin{itemize}",
                                                 r"\begin{gather}",
                                                 r"\begin{align*}",
-                                                r"\tag{",
+                                                r"\tag",
                                             ]
                                             .iter()
                                             .any(|k| body.contains(k))

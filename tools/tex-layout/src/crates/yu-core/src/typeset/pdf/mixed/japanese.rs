@@ -78,6 +78,7 @@ pub struct BlockStyle {
     pub(super) ink_metrics: bool,
     pub(super) xe: bool,
     pub(super) tag: Option<(usize, f32, [u8; 3])>,
+    tag_zw: f32,
     front: Option<(u8, u8)>,
     author_columns: bool,
     float_start: bool,
@@ -574,6 +575,7 @@ impl Layout {
             if p.display_math && b.cell.is_none() {
                 b.role = Role::Display;
                 if p.end_label.is_some() && roman {
+                    b.tag_zw = js.zw / js.em;
                     b.tag = Some(if js.sans_label {
                         (if extra { 9 } else { 2 }, js.em * 0.9, js.link)
                     } else if js.xe == 0 {
