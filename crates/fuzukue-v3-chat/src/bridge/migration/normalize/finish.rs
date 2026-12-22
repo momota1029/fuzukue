@@ -62,6 +62,11 @@ impl Document {
             }
         }
         let mut helper = self.qr.helpers.clone();
+        if self.markers.iter().any(|m| m.starts_with(r"\tex_point(")) {
+            helper.push_str(r#"my tex_point(key: str) = phrase {items:[span {font:standard,kind:"caption",content:"",target:cite "texpoint" ("point-" + key)}],}
+my tex_point_page(key: str) = page_slot "8" ("point-" + key)
+"#);
+        }
         let nocite = self.markers.iter().any(|m| m.starts_with(r"\tex_nocite("));
         if nocite {
             // A non-printing citation still affects first-mention order.

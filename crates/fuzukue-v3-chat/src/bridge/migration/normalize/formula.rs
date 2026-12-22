@@ -742,6 +742,19 @@ impl Document {
                         continue;
                     }
                 }
+                // A delimited empty argument is still an argument. Passing it
+                // as an empty atom preserves the unary macro call and stops
+                // the TeX reader from taking the next token as its operand.
+                if *n == 1 {
+                    if let Some((_, after)) = group(t).filter(|(v, _)| v.trim().is_empty()) {
+                        self.text.push_str(raw);
+                        self.text.push('{');
+                        self.atom(r#" "" "#);
+                        self.text.push('}');
+                        s = after;
+                        continue;
+                    }
+                }
                 if *n == 0 {
                     if let Some(label) = short
                         .strip_prefix(r"\mathop{\mathrm{")

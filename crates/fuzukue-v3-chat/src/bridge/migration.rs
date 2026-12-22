@@ -1097,6 +1097,28 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
     }
 
     #[test]
+    fn empty_unary_arguments_and_unnumbered_page_targets_survive() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\newcommand{\Family}[1]{\mathcal F_{#1}}
+\begin{document}
+参照は\pageref{note:1}頁。
+\paragraph{準備}\label{note:1}対象は $\Family{}+\Family{x}$。
+別の場所。\phantomsection\label{note:2}
+続きは\pageref{note:2}頁。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"texmFamily( "" )+texmFamily(x)"#,
+                r#"\tex_point("note:1")"#,
+                r#"\tex_point_page("note:1")"#,
+                r#"\tex_point("note:2")"#,
+                r#"\tex_point_page("note:2")"#,
+            ],
+        )
+    }
+
+    #[test]
     fn keep_the_shape_and_direction_of_math_operators() -> Result<()> {
         let input = r"\documentclass{article}
 \usepackage{amsmath,amssymb,mathtools}

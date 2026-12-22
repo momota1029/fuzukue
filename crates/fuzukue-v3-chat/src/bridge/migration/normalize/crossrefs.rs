@@ -10,6 +10,7 @@ pub(super) struct CrossRefs {
     labels: BTreeMap<String, String>,
     pub(super) aliases: BTreeMap<String, String>,
     urls: BTreeSet<String>,
+    page_anchors: BTreeSet<String>,
 }
 
 // amsmath saves the original \label as \ltx@label. A document may
@@ -217,6 +218,60 @@ impl CrossRefs {
 }
 
 impl Document {
+    // A run-in heading or a hyperref phantom section has a location
+    // but need not step any counter. Do not invent a printed number.
+    pub(super) fn page_anchor(&mut self, key: &str) -> bool {
+        if self.layout.js.is_none()
+            || key.is_empty()
+            || key.len() > 200
+            || !key
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_:.+/".contains(c))
+            || self.crossrefs.aliases.contains_key(key)
+            || self.captions.get(key).is_some()
+            || !self.crossrefs.page_anchors.insert(key.into())
+        {
+            return false;
+        }
+        self.emit(format!(r#"\tex_point("{key}")"#));
+        true
+    }
+
+    // Resolve after rendering so a page link can precede its destination.
+    // Leave ordinary numbered anchors with the TeX importer. Each generated
+    // marker is unique, and the delimiters are forbidden in the source.
+    pub(super) fn resolve_page_anchors(&mut self) {
+        if self.crossrefs.page_anchors.is_empty() {
+            return;
+        }
+        let mut out = String::new();
+        let mut from = 0;
+        for (pos, _) in self.text.match_indices('\u{e000}') {
+            let Some((id, rest)) = self.text[pos + '\u{e000}'.len_utf8()..].split_once('\u{e001}')
+            else {
+                break;
+            };
+            let Ok(id) = id.parse::<usize>() else {
+                continue;
+            };
+            let Some(marker) = self.markers.get_mut(id).filter(|m| *m == r"\pageref") else {
+                continue;
+            };
+            let Some((key, after)) = rest.strip_prefix(r"\ref").and_then(group) else {
+                continue;
+            };
+            if self.crossrefs.page_anchors.contains(key) {
+                *marker = format!(r#"\tex_point_page("{key}")"#);
+                out.push_str(&self.text[from..self.text.len() - rest.len()]);
+                from = self.text.len() - after.len();
+            }
+        }
+        if from != 0 {
+            out.push_str(&self.text[from..]);
+            self.text = out;
+        }
+    }
+
     pub(super) fn clever<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
         if !matches!(
             cmd,

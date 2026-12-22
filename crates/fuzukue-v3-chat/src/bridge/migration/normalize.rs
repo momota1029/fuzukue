@@ -656,6 +656,7 @@ impl Document {
             doc.notes
                 .insert("内容の多いスライドは文字サイズと余白を調整".into());
         }
+        doc.resolve_page_anchors();
         doc.text = doc.text.replace('\t', " ");
         ensure!(
             doc.text.len() <= 8 * 1024 * 1024,
@@ -1532,7 +1533,12 @@ impl Document {
                 && !self.layout.js.as_ref().is_some_and(|j| j.columns)
             {
                 command(t.trim_start()).filter(|(name, tail)| {
-                    *name == "phantomsection" && tail.trim_start().starts_with(r"\label")
+                    *name == "phantomsection"
+                        && tail
+                            .trim_start()
+                            .strip_prefix(r"\label")
+                            .and_then(group)
+                            .is_some_and(|(_, rest)| rest.trim_start().starts_with(r"\pdfbookmark"))
                         || matches!(
                             *name,
                             "chapter" | "section" | "subsection" | "subsubsection"
@@ -3047,6 +3053,12 @@ impl Document {
                     }
                     self.render_title(body, depth + 1)?;
                     self.emit("]");
+                    let tail = tail
+                        .trim_start()
+                        .strip_prefix(r"\label")
+                        .and_then(group)
+                        .and_then(|(key, rest)| self.page_anchor(key).then_some(rest))
+                        .unwrap_or(tail);
                     if article {
                         self.emit(r"\glue(1000)");
                     } else {
@@ -3261,6 +3273,8 @@ impl Document {
                                     following_heading.is_some(),
                                 )?;
                             }
+                        } else if self.page_anchor(key) {
+                            next = tail;
                         }
                     }
                 }

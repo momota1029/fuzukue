@@ -472,6 +472,23 @@ C \arrow[u,xshift=-1.5ex,"r"] \arrow[r,"h"'] & D
 """
 
 
+EMPTY_ARG = r"""空引数 $\Family{}$ と $\Family{x}$ を比べる。
+続けて $\Family{}+\Family{y}=Z$ を計算。
+"""
+
+
+PAGE_POINTS = r"""段落は\pageref{run:in}頁、補足は\pageref{extra}頁。
+\newpage
+\paragraph{補助計算}\label{run:in}この段落は短い。
+\newpage
+別の説明。\phantomsection\label{extra}
+
+先の段落は\pageref{run:in}頁。追記は\pageref{last}頁。
+\newpage
+\phantomsection\label{last}追記。
+"""
+
+
 MATTER = r"""\frontmatter
 \chapter{序文}\label{pref}
 序文の一頁。
@@ -528,6 +545,8 @@ SLOPED = r"""\begin{figure}[ht]
 
 
 def cases(extended):
+    yield Case("empty-arg", EMPTY_ARG, preamble=r"\newcommand{\Family}[1]{\mathcal F_{#1}}"+"\n")
+    yield Case("page-points", PAGE_POINTS, preamble=r"\usepackage{hyperref}"+"\n")
     yield Case("matter", MATTER, cls="jsbook")
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
@@ -680,6 +699,15 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name == "empty-arg":
+                source_text = (path / "out/main.yu").read_text(encoding="utf-8")
+                if (source_text.count('texmFamily( "" )') != 2 or "texmFamily(y)=Z" not in source_text
+                        or r"\tex_literal(" in source_text):
+                    raise ValueError("empty macro arguments were lost or swallowed the next token")
+            if case.name == "page-points":
+                expected = [[1, 2], [], [1, 3], []]
+                if len(yu) != 4 or sorted(link["page"] for link in b.get_links()) != expected[i - 1]:
+                    raise ValueError(f"page {i} link destinations differ")
             if case.name.startswith("matter"):
                 def compact(page):
                     return "".join(page.get_text().split())
@@ -830,7 +858,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture") or case.name.startswith("matter") else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points") or case.name.startswith("matter") else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":
