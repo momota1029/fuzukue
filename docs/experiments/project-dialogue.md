@@ -90,7 +90,11 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-カード対応版のアプリを展開し、Mac の例では既存のアプリと別のフォルダに置く。
+[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/50923313604) は GitHub にログインし、
+Artifacts から Apple Silicon 用の `preview-macos-26`、Intel 用の `preview-macos-26-intel`、
+WSL 用の `preview-linux` のうち対象の環境だけを取得する。保存期間を過ぎた場合は同じ機能を含む新しいビルドを選ぶ。
+ダウンロードした ZIP の中にある `.tar.gz` を展開する。
+Mac の例では既存のアプリと別のフォルダに置く。
 スクリプトを保存した場所から、パスを実際の環境に合わせて実行する。
 
     app="$HOME/Downloads/cards/Fuzukue v3.app"

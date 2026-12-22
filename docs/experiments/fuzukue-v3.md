@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
-2026-12-21 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-[Yulang の固定版](https://github.com/momota1029/yulang/commit/9334673fe91be5d892ad3f9c80764bfda1b858db) の `yumark-app desk-v3` と
+2026-12-22 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
+開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/9334673fe91be5d892ad3f9c80764bfda1b858db) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -9,11 +9,15 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.7](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.7) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.8](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.8) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究・開発の5アプリを含む。
 [チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
 ［対話］の［プロジェクト］からフォルダを選ぶと、[TeX 一括移行](project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)で複数の原稿を下書きにできる。
+
+preview.8 には [Yulang 448aa105](https://github.com/momota1029/yulang/commit/448aa105a317154596285c4ee4c13fac1381b812) をベースにした組版エンジンを同梱した。
+執筆用の［カード］と `/tex` の直接入力は開発版の機能。作業先を分けるには
+[執筆用カードを作業コピーで編集する](project-dialogue.md#執筆用カードを作業コピーで編集する)を参照。
 
 導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。全環境の照合値は同じ Release の `SHA256SUMS` にもある。
 Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
@@ -52,7 +56,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.7/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.8/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -70,7 +74,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.7/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.8/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -767,7 +771,7 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `APPS_REV` に固定している。[TeX 移行用の組版エンジン](../../tools/tex-layout/README.md)を全環境で使う。ビルドには公開権限を渡さない。
-公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.7`。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.8`。
 `main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の3ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
@@ -783,7 +787,7 @@ Windows は展開後に一時ディレクトリでインストールと更新を
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.7
+python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.8
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 
