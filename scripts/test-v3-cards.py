@@ -499,6 +499,33 @@ def manuscript(server):
             assert all(p.read_bytes() == data for p, data in before.items())
             print("Card manuscript via MCP and chat, progress, stale inputs, save, edit, restart and new edition passed")
 
+            # One missing target can be cited repeatedly across different
+            # cards. Show only the distinct count in the progress journal.
+            pending = "writing/pending/harness"
+            incomplete = fixture(root, pending)
+            (incomplete / "preamble.tex").write_text("\\documentclass{jsarticle}\n")
+            for name, extra_text in (
+                (PROSE, r"式 \eqref{eq:later} と \ref{sec:later}。"),
+                (BASE, r"続きは \pageref{sec:later} ページ。"),
+            ):
+                path = incomplete / name
+                path.write_text(path.read_text() + "\n" + extra_text + "\n")
+            turn = ask("pending", f"/cards-yu {PROJECT} :: {pending}")
+            ready = turn["progress"][-1]
+            assert ready["kind"] == "cards_ready" and ready["unresolved"] == 2, ready
+            assert "キーが 2 件" in turn["reply"]
+            assert "sec:later" not in json.dumps(turn["progress"])
+            (draft,) = turn["suggestions"]
+            mapping = draft["map"]
+            assert mapping["unresolved_references"] == ["eq:later", "sec:later"]
+            assert draft["source"].count(r"\tex_unresolved(") == 3
+            assert not (incomplete / "structure.yu").exists()
+            api("save_migration", "saved", source=draft["source"], map=mapping, folder="", **save)
+            assert (incomplete / "structure.yu").read_text() == draft["source"]
+            exported_card(api, PROJECT, pending, r"\eqref{eq:later}", r"\ref{sec:later}",
+                          r"\pageref{sec:later}")
+            print("Unresolved targets in card manuscripts survive review, save and re-export")
+
 
 def exercise(server):
     with tempfile.TemporaryDirectory() as tmp:

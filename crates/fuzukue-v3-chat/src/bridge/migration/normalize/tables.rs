@@ -53,6 +53,7 @@ pub(super) struct Table {
     spec: String,
     rows: Vec<Line>,
     size: u8,
+    caption: Option<String>,
 }
 
 struct Line {
@@ -122,8 +123,60 @@ fn expand_row<'s>(doc: &Document, token: &str, t: &'s str) -> Option<(String, &'
     Some((environments::substitute(body, &args)?, s))
 }
 
-pub(super) fn expand_body(doc: &Document, body: &str) -> String {
+// A leading longtable caption spans all columns. Read it before comparing
+// first and repeated headers, or a caption makes equal headers look different.
+fn caption_row(s: &str) -> Option<(&str, &str)> {
+    let start = s.trim_start();
+    let ("caption", t) = command(start)? else {
+        return None;
+    };
+    let (_, mut end) = group(skip_option(t))?;
+    if let Some(t) = end.trim_start().strip_prefix(r"\label") {
+        (_, end) = group(t)?;
+    }
+    let rest = end.trim_start().strip_prefix(r"\\")?;
+    let rest = skip_option(rest.strip_prefix('*').unwrap_or(rest));
+    Some((&start[..start.len() - end.len()], rest))
+}
+
+pub(super) struct Prepared {
+    pub caption: Option<String>,
+    pub text: String,
+    head: Option<(usize, &'static str)>,
+}
+
+pub(super) fn prepare(doc: &Document, body: &str, kind: &str) -> Prepared {
     let mut cleaned = strip_comments(body);
+    let mut caption = None;
+    if kind == "longtable" && doc.layout.js.is_some() {
+        if let Some((row, rest)) = caption_row(&cleaned) {
+            caption = Some(row.to_owned());
+            cleaned.drain(..cleaned.len() - rest.len());
+        }
+    }
+    let mut head = None;
+    let text = expand_rows(doc, cleaned, &mut head);
+    Prepared {
+        caption,
+        text,
+        head,
+    }
+}
+
+pub(super) fn write_caption(doc: &mut Document, row: &str, depth: usize) -> Result<()> {
+    // Only caption_row constructs this slice. The short title is for the
+    // list of tables, not an extra line in the visible manuscript.
+    let (_, t) = command(row).context("Missing longtable caption")?;
+    let (text, tail) = group(skip_option(t)).context("Missing longtable title")?;
+    doc.js_caption(text, tail, depth, true)?;
+    Ok(())
+}
+
+fn expand_rows(
+    doc: &Document,
+    mut cleaned: String,
+    head: &mut Option<(usize, &'static str)>,
+) -> String {
     // Inline one-column nested tables retain every row in reading order.
     let mut from = 0;
     while let Some(at) = cleaned[from..].find(r"\begin{tabular}").map(|n| n + from) {
@@ -152,7 +205,7 @@ pub(super) fn expand_body(doc: &Document, body: &str) -> String {
                 out.push_str(&expanded);
                 text = tail;
                 if out.len() > 8 * 1024 * 1024 {
-                    return body.into();
+                    return cleaned;
                 }
                 continue;
             }
@@ -161,6 +214,7 @@ pub(super) fn expand_body(doc: &Document, body: &str) -> String {
                     first_head = Some(std::mem::take(&mut out));
                 }
                 "endhead" => {
+                    let mut repeat = true;
                     if let Some(first) = first_head.take() {
                         // longtable repeats the header on later pages.
                         // Do not add a second copy directly underneath it.
@@ -177,7 +231,19 @@ pub(super) fn expand_body(doc: &Document, body: &str) -> String {
                         if same(&first) == same(&out) {
                             out = first;
                         } else {
+                            repeat = false;
                             out = format!("{first}\n{out}");
+                        }
+                    }
+                    // Keep one editable copy of a common header. Associate
+                    // its closing rule with the header, not the first data row.
+                    if repeat && !out.contains(r"\label") {
+                        let rows = table_rows(&out);
+                        if let Some((last, cells)) = rows.split_last() {
+                            let (line, rest) = rule(last);
+                            if rest.trim().is_empty() && (1..=64).contains(&cells.len()) {
+                                *head = Some((cells.len(), line));
+                            }
                         }
                     }
                     out.push('\n');
@@ -245,7 +311,11 @@ impl Table {
                 "tabular"
             },
         )?;
-        let body = expand_body(doc, body);
+        let Prepared {
+            caption,
+            text: body,
+            head,
+        } = prepare(doc, body, kind);
         let tail = if center {
             t.trim_start().strip_prefix(r"\end{center}")?
         } else {
@@ -342,9 +412,23 @@ impl Table {
             let rules = if format.array { "grid" } else { "overlap" };
             spec.push_str(&format!(" {rules} {bars} {stroke} {scale} {stretch}"));
         }
+        if kind == "longtable" {
+            // LTleft and LTright both default to fill. The class's normal
+            // paragraph alignment does not determine this placement.
+            spec.push_str(match option(s).map(|p| p.0.trim()) {
+                None | Some("c") => " long-c",
+                Some("l") => " long-l",
+                Some("r") => " long-r",
+                _ => return None,
+            });
+        }
         let mut rows: Vec<Line> = vec![];
         for raw in table_rows(&body) {
-            let (before, s) = rule(&raw);
+            let (mut before, s) = rule(&raw);
+            if kind == "longtable" && head == Some((rows.len(), before)) && before != "none" {
+                rows.last_mut()?.after = before;
+                before = "none";
+            }
             if s.trim().is_empty() {
                 if before != "none" {
                     rows.last_mut()?.after = before;
@@ -361,9 +445,25 @@ impl Table {
                 cells,
             });
         }
-        (!rows.is_empty()).then_some((Self { rows, spec, size }, tail))
+        if kind == "longtable" {
+            if let Some((n, _)) = head.filter(|(n, _)| *n < rows.len()) {
+                spec.push_str(&format!(":{n}"));
+            }
+        }
+        (!rows.is_empty()).then_some((
+            Self {
+                rows,
+                spec,
+                size,
+                caption,
+            },
+            tail,
+        ))
     }
     pub(super) fn write(self, doc: &mut Document, depth: usize) -> Result<()> {
+        if let Some(row) = &self.caption {
+            write_caption(doc, row, depth)?;
+        }
         doc.paragraph();
         let prior = doc.body_face;
         doc.emit(format!("\\tex_tabular({},\"{}\"){{", self.size, self.spec));

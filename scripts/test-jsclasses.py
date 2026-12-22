@@ -423,6 +423,16 @@ DISPLAY_PAIRS = r"""\setlength{\abovedisplayshortskip}{2pt}
 本文。
 """
 
+LONGTABLE = r"""表\ref{tab:length}は\pageref{tab:length}ページ。
+\begin{longtable}@position@{|>{\raggedright\arraybackslash}p{.3\textwidth}|p{.42\textwidth}|}
+\caption[短い題]{測定値}\label{tab:length}\\
+\hline 列名 & 単位\\\hline\endfirsthead
+\hline 列名 & 単位\\\hline\endhead
+@rows@
+\end{longtable}
+次の段落。
+"""
+
 GRID = r"""\begin{center}
 \begin{tabular}{|p{24mm}|p{62mm}|p{36mm}|}
 \hline
@@ -692,6 +702,12 @@ $x$の値。
     yield Case("commutative-wide", COMMUTATIVE.replace("B ", "X_1 + Y_2 + B "), preamble=r"\usepackage{tikz-cd}"+"\n")
     yield Case("grid", GRID)
     yield Case("grid-array", GRID, preamble=r"\usepackage{array}"+"\n")
+    # Short off-centre tables exercise caption placement independently
+    # of page breaking. The long example uses the default alignment.
+    for pos, count in (("c", 85), ("l", 2), ("r", 2)):
+        rows = "\n".join(f"長さ{i}" + r" & メートル\\\hline" for i in range(count))
+        body = LONGTABLE.replace("@position@", "" if pos == "c" else f"[{pos}]").replace("@rows@", rows)
+        yield Case("longtable-" + pos, body, preamble=r"\usepackage{array,longtable}" + "\n")
     yield Case("grid-resized", RESIZED, "11pt", preamble=r"\usepackage{graphicx}"+"\n")
     yield Case("picture", PICTURE)
     yield Case("arrows", ARROWS)
@@ -836,6 +852,18 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name.startswith("longtable-"):
+                # longtable emits two coincident strokes around breakpoints.
+                # Require the same painted edges, including both page ends.
+                src, dst = list(ink_rules(a)), list(ink_rules(b))
+                for edges, others in ((src, dst), (dst, src)):
+                    if not edges or any(not any(max(abs(x-y) for x, y in zip(edge, other)) < 0.06
+                                                for other in others) for edge in edges):
+                        raise ValueError(f"page {i} longtable rule missing or shifted")
+                if b.get_text().count("列名") != 1 or ("測定値" in b.get_text()) != (i == 1):
+                    raise ValueError(f"page {i} wrong continuation header or caption")
+                if i == 1 and sorted(link["page"] for link in b.get_links()) != [0, 0]:
+                    raise ValueError("longtable number or page link missing")
             if case.name.startswith("italic-"):
                 def designs(page, prefix, suffix):
                     return {name[len(prefix):len(name)-len(suffix)]
@@ -1031,7 +1059,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "longtable-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

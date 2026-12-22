@@ -934,6 +934,70 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         )
     }
     #[test]
+    fn longtable_caption_is_numbered_before_first_header_and_keeps_cells() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{longtable,array}
+\begin{document}
+表\ref{tab:one}は\pageref{tab:one}ページ。
+\begin{longtable}{|>{\raggedright\arraybackslash}p{.3\textwidth}|p{.42\textwidth}|}
+\caption[短い題]{測定値}%
+\label{tab:one}\\
+\hline 列名 & 単位\\\hline\endfirsthead
+\hline 列名 & 単位\\\hline\endhead
+長さ & メートル\\\hline
+\end{longtable}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert_eq!(doc.text.matches("列名").count(), 1);
+        assert_eq!(doc.text.matches("測定値").count(), 1);
+        assert!(!doc.text.contains("短い題"));
+        let clever = input.replace(r"表\ref", r"\cref");
+        let with_prefix = normalize::Document::parse(&clever, false)?;
+        assert_eq!(with_prefix.text, doc.text);
+        // A spanning cell still falls back to individual paragraphs.
+        // Preserve the caption and its link in that case too.
+        let wide = input.replace("長さ & メートル", r"\multicolumn{2}{c}{単位の説明}");
+        let paragraphs = normalize::Document::parse(&wide, false)?;
+        assert_eq!(paragraphs.text.matches("測定値").count(), 1);
+        assert!(paragraphs.text.contains("単位の説明"));
+        assert_eq!(paragraphs.text.matches(r"\label{tab:one}").count(), 1);
+        verify_layout_fixture(
+            input,
+            &[
+                r"\tex_long_caption(",
+                " long-c:1",
+                r"\tex_tabular(",
+                r"\tex_number:texref",
+                "メートル",
+            ],
+        )
+    }
+
+    #[test]
+    fn list_inside_statement_retains_page_targets_in_the_item() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsthm,enumitem}
+\newtheorem{lemma}{補題}
+\begin{document}
+補題\ref{lem:one}の続きは\pageref{it:one}ページ。
+\begin{lemma}\label{lem:one}
+\begin{enumerate}[label=(\alph*)]
+\item $a$ と $b$ を取る。\label{it:one}続いて $c$ を取る。
+\item もう一つの項目。
+\end{enumerate}
+\end{lemma}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\tex_point("it:one")"#,
+                r#"\tex_point_page("it:one")"#,
+                r"\tex_number:texref",
+            ],
+        )
+    }
+
+    #[test]
     fn minipages_keep_independent_lines_and_inline_annotations() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{stackengine,ulem,xcolor}

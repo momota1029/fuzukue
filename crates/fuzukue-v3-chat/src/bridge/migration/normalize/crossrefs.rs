@@ -137,6 +137,7 @@ impl CrossRefs {
                         match kind.trim_end_matches('*') {
                             "equation" | "align" | "alignat" | "gather" | "eqnarray"
                             | "multline" => "equation",
+                            "longtable" => "table",
                             "aligned" | "alignedat" | "gathered" | "split" | "center"
                             | "minipage" => current,
                             name => name,
@@ -161,12 +162,13 @@ impl CrossRefs {
                 }
                 "label" => {
                     if let Some((key, t)) = group(skip_option(t)) {
-                        // Only free-standing, unique keys can become page
-                        // targets. Numbered constructs consume their own
-                        // labels first. Never steal a nested equation label.
+                        // An item can contain its own page target even inside
+                        // a theorem. A nested display belongs to its own
+                        // counter. Do not invent a number for a bare \ref.
+                        let in_list = matches!(current, "enumerate" | "itemize" | "description");
                         if !seen.insert(key.trim()) {
                             self.prose_labels.remove(key.trim());
-                        } else if stack.is_empty() && !key.trim().is_empty() {
+                        } else if (stack.is_empty() || in_list) && !key.trim().is_empty() {
                             self.prose_labels.insert(key.trim().to_owned());
                         }
                         if !current.is_empty() && current.len() <= 80 {
@@ -407,6 +409,9 @@ mod tests {
         assert_eq!(refs.aliases.len(), 2);
         assert_eq!(refs.aliases["b"], "a");
         assert_eq!(refs.aliases["c"], "a");
+        assert!(refs.prose_labels.contains("item"));
+        assert!(!refs.prose_labels.contains("eq"));
+        assert!(!refs.prose_labels.contains("a"));
     }
 
     #[test]

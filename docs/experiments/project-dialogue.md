@@ -88,12 +88,14 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 #### 専用の対話を開く（Mac・WSL）
 
+[Mac の起動・カード編集・原稿作成を画面で見る](../card-editor.md)
+
 **Mac で原稿の場所を選んで始める。** カード編集用の開発ビルドでは、クライアントと
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/50932285863/artifacts/17494734580)
-   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/50932285863/artifacts/17495954657)
+1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/51009128506/artifacts/17528705315)
+   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/51009128506/artifacts/17527589664)
    を取得する。保存期限を過ぎたら、[開発ビルド](https://github.com/momota1029/fuzukue/actions/workflows/v3-demo.yml) の
    Artifacts から同じ形式の `cards-macos-26` または `cards-macos-26-intel` を選ぶ。
    ZIP の中の `.tar.gz` も展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
@@ -112,7 +114,7 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/50932285863) は GitHub にログインし、
+[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/51009128506) は GitHub にログインし、
 Artifacts から Apple Silicon 用の `preview-macos-26`、Intel 用の `preview-macos-26-intel`、
 WSL 用の `preview-linux` のうち対象の環境だけを取得する。保存期間を過ぎた場合は同じ機能を含む新しいビルドを選ぶ。
 ダウンロードした ZIP の中にある `.tar.gz` を展開する。
@@ -335,6 +337,15 @@ talkstyle のフレーム外の `\talktag` は、暗色テーマで短い固定�
 記事の見出し直前や `\refstepcounter` と `\label` を含む見出しマクロの先頭では、
 `\clearpage`・`\newpage` を組版時の改ページに変換する。本文だけの区切りや左右ページの指定は再現しない。
 本文の `\pageref` は解決できたラベルのページ番号を組版時に計算する。
+定理内の箇条書きを含め、項目中の一意な `\label` もページの参照先にできる。
+項目番号を特定できない `\ref` は未解決のまま残す。
+
+一段組の和文クラスで単純な `longtable` を使う場合、先頭の表題と表番号、左右・中央の配置を保ち、
+改ページのたびに `\endhead` までの見出し行を繰り返す。
+初ページの `\endfirsthead` までの見出しが後続ページと同じなら、原稿中の一箇所を編集して全ページに反映できる。
+初ページだけ異なる見出し、ページごとの表の脚注、結合セルは同じ配置を再現できない場合がある。
+段落に分かれた表は、行と列の対応を元の PDF と照合する。
+
 `geometry` を使う 10pt・11pt の `jsarticle` では本文サイズ・行送りと字下げを調整し、欧文の分綴を有効にする。
 長い別行数式や情報量の多いスライドでは文字を縮小することがある。
 `\colorbox` を使う定型の数式強調は `highlight` を扱える組版器で色を保持する。

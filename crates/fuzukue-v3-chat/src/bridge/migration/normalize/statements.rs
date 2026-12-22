@@ -99,6 +99,18 @@ impl Statements {
 "#,
             );
         }
+        if self.variants.values().any(|&v| v == "tex_long_caption") {
+            out.push_str(
+                r#"my tex_long_caption(family: str, name: str, key: str, d: _ -> [typography] rows) =
+    my body = fragment d
+    my heading = span {font:current(),kind:"heading",content:name,target:cite family key}
+    my sep = span {font:current(),kind:"text",content:": ",target:cite "layout" "long-separator"}
+    case body.items:
+        [p,..rest] -> rows {items:[tex_label "long-caption" p,heading,sep] + rest,}
+        _ -> body
+"#,
+            );
+        }
         for item in map["items"].as_array().into_iter().flatten() {
             if item["kind"] != "theorem" {
                 continue;
@@ -175,13 +187,14 @@ impl Document {
         caption: &str,
         tail: &'a str,
         depth: usize,
+        long: bool,
     ) -> Result<&'a str> {
         let english = self
             .layout
             .js
             .as_ref()
             .is_some_and(|js| js.settings.contains(" english=true"));
-        let (kind, name) = if self.caption_env == Some(true) {
+        let (kind, name) = if long || self.caption_env == Some(true) {
             ("table", if english { "Table " } else { "表" })
         } else {
             ("figure", if english { "Fig. " } else { "図" })
@@ -199,9 +212,16 @@ impl Document {
             key = label;
             rest = t;
         }
-        self.numbered_head("tex_caption", name, &format!("{within}-{kind}"), key);
-        // jsclasses uses a 1zw gap, measured in the small CM font's quad.
-        self.emit(r"\glue(900)");
+        let variant = if long {
+            "tex_long_caption"
+        } else {
+            "tex_caption"
+        };
+        self.numbered_head(variant, name, &format!("{within}-{kind}"), key);
+        if !long {
+            // jsclasses uses a 1zw gap, measured in the small CM font's quad.
+            self.emit(r"\glue(900)");
+        }
         self.render(inner.trim(), depth + 1)?;
         self.text.push_str(r"\end{theorem}");
         self.paragraph();

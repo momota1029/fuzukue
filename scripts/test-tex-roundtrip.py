@@ -32,11 +32,12 @@ SMOKE = TABLES | FIGURES | FLOWS | {
     "custom-tags", "math-styles", "page-points", "matter", "jsreport",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
-    "counter-families", "list-numbering", "vertical-display",
+    "counter-families", "list-numbering", "vertical-display", "longtable-c",
 }
 # Edit only a disposable server document. Replacements have the same width
 # so the original drawing coordinates still make a useful comparison.
-EDITS = {"grid": ("札幌", "神戸"), "picture": ("座標と曲線", "図形と曲線")}
+EDITS = {"grid": ("札幌", "神戸"), "picture": ("座標と曲線", "図形と曲線"),
+         "longtable-c": ("列名", "項目")}
 
 
 def export_case(api, file, name, directory):
@@ -76,6 +77,9 @@ def export_case(api, file, name, directory):
         required.append(r"\begin{tikzpicture}")
     if name in TABLES:
         required.extend([r"\begin{tabular}", r"\hline"])
+    if name.startswith("longtable-"):
+        required.extend([r"\begin{longtable}[" + name[-1] + "]", r"\caption{測定値}",
+                         r"\endfirsthead", r"\endhead", r"\end{longtable}"])
     if name in EDITS:
         before, after = EDITS[name]
         required.append(after)
@@ -110,7 +114,7 @@ def check_marks(original, result):
     return round(worst, 5)
 
 
-def check_flow(original, result):
+def check_flow(original, result, edit=None):
     # Compare ordered glyphs across all columns, including the title,
     # author tabular, date and the final paragraph on each page.
     def letters(page):
@@ -119,9 +123,13 @@ def check_flow(original, result):
 
     worst = 0
     for p, q in zip(original, result, strict=True):
-        for a, b in zip(letters(p), letters(q), strict=True):
-            if a[0] != b[0]:
-                raise ValueError(f"page {p.number + 1} changed paragraph order")
+        source, target = list(letters(p)), list(letters(q))
+        text = "".join(a[0] for a in source)
+        if edit:
+            text = text.replace(*edit)
+        if text != "".join(b[0] for b in target):
+            raise ValueError(f"page {p.number + 1} changed paragraph order")
+        for a, b in zip(source, target, strict=True):
             worst = max(worst, *(abs(x - y) for x, y in zip(a[1:], b[1:])))
     if worst > 0.1:
         raise ValueError(f"title or body moved by {worst:.5f} PDF pt")
@@ -152,6 +160,10 @@ def check_text(name, migrated, exported):
     japanese = re.compile("[一-龥ぁ-んァ-ヴー]")
     if Counter(japanese.findall(expected)) != Counter(japanese.findall(actual)):
         raise ValueError(f"page {migrated.number + 1} changed Japanese text")
+    if name.startswith("longtable-"):
+        title = EDITS[name][1] if name in EDITS else "列名"
+        if actual.count(title) != 1 or ("測定値" in actual) != (migrated.number == 0):
+            raise ValueError(f"page {migrated.number + 1} lost the edited header or repeated a caption")
     if name.startswith(("book-number-", "appendix-")):
         numbers = re.compile(r"\((?:付録)?(?:[A-Z]\.)?\d+(?:\.\d+)*\)")
         if Counter(numbers.findall(expected)) != Counter(numbers.findall(actual)):
@@ -212,8 +224,12 @@ def compile_and_check(name, directory, tex, env):
             text = "".join(page.get_text() for page in exported)
             if EDITS[name][1] not in "".join(text.split()):
                 raise ValueError("saved text is missing in the new PDF")
-        delta = check_marks(original[0], exported[0]) if name in TABLES | MATRICES else ""
-        flow = check_flow(original, exported) if name in FLOWS else ""
+        if name.startswith("longtable-"):
+            delta = max(check_marks(p, q) for p, q in zip(original, exported, strict=True))
+            flow = check_flow(original, exported, EDITS.get(name))
+        else:
+            delta = check_marks(original[0], exported[0]) if name in TABLES | MATRICES else ""
+            flow = check_flow(original, exported) if name in FLOWS else ""
         return [name, len(original), len(targets), delta, flow, log.count("Underfull ")]
 
 

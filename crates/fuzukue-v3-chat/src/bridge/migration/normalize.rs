@@ -2208,8 +2208,11 @@ impl Document {
                                 continue;
                             }
                             self.notes.insert("表の各行を段落に変換".into());
-                            let rows = tables::expand_body(self, body);
-                            for row in table_rows(&rows) {
+                            let table = tables::prepare(self, body, kind);
+                            if let Some(row) = table.caption {
+                                tables::write_caption(self, &row, depth)?;
+                            }
+                            for row in table_rows(&table.text) {
                                 if self.qr_row(&row).is_some() {
                                     continue;
                                 }
@@ -3201,7 +3204,7 @@ impl Document {
                         && group(skip_option(t)).is_some() =>
                 {
                     let (caption, tail) = group(skip_option(t)).unwrap();
-                    next = self.js_caption(caption, tail, depth)?;
+                    next = self.js_caption(caption, tail, depth, false)?;
                 }
                 "stackon"
                     if self.layout.js.is_some()
