@@ -35,7 +35,7 @@ function Get-V3Contents([IO.DirectoryInfo]$Folder) {
 # Include directories too. A new user file, even an empty folder, prevents
 # replacement of the old installation. Do not trust paths from the marker.
 function Get-V3Manifest([string]$Folder) {
-    $lines = foreach ($item in (Get-V3Contents $Folder)) {
+    [string[]]$lines = foreach ($item in (Get-V3Contents $Folder)) {
         $name = $item.FullName.Substring($Folder.Length + 1)
         if ($name -eq $marker) { continue }
         if ($item -is [IO.DirectoryInfo]) {
@@ -45,7 +45,19 @@ function Get-V3Manifest([string]$Folder) {
             "$digest $name"
         }
     }
-    return "Fuzukue-v3 user installation v1`n" + (($lines | Sort-Object) -join "`n")
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    return "Fuzukue-v3 user installation v1`n" + ($lines -join "`n")
+}
+
+# v1 used Sort-Object. Windows PowerShell 5.1 and PowerShell 7 put
+# fuzukue\LICENSE and fuzukue-apps\LICENSE in opposite orders when
+# their digests match. Compare every entry exactly, including duplicates.
+function Test-V3Manifest([string]$Recorded, [string]$Actual) {
+    $header = "Fuzukue-v3 user installation v1`n"
+    if (!$Recorded.StartsWith($header, [StringComparison]::Ordinal)) { return $false }
+    [string[]]$lines = $Recorded.Substring($header.Length).Split("`n")
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    return [String]::Equals($header + ($lines -join "`n"), $Actual, [StringComparison]::Ordinal)
 }
 
 function Assert-V3Install([string]$Folder) {
@@ -58,7 +70,7 @@ function Assert-V3Install([string]$Folder) {
     }
     $file = [IO.FileInfo]::new($manifest)
     Test-V3PlainItem $file
-    if ($file.Length -gt 1MB -or [IO.File]::ReadAllText($manifest) -cne (Get-V3Manifest $Folder)) {
+    if ($file.Length -gt 1MB -or !(Test-V3Manifest ([IO.File]::ReadAllText($manifest)) (Get-V3Manifest $Folder))) {
         throw $message
     }
 }

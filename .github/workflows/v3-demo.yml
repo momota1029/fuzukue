@@ -233,7 +233,25 @@ jobs:
           $shortcut = "$env:LOCALAPPDATA\menu\Fuzukue v3.lnk"
           $shell = New-Object -ComObject WScript.Shell
           foreach ($pass in 'install','update') {
-            .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory "$env:LOCALAPPDATA\menu"
+            if ($pass -eq 'install') {
+              .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory "$env:LOCALAPPDATA\menu"
+            } else {
+              # An older install may use a different sort order from the
+              # Windows PowerShell process used by the desktop updater.
+              $marker = Join-Path $install '.fuzukue-v3.manifest'
+              $lines = [IO.File]::ReadAllLines($marker)
+              [Array]::Reverse($lines, 1, $lines.Length - 1)
+              [IO.File]::WriteAllText($marker, ($lines -join "`n"))
+              $extra = Join-Path $install 'personal.txt'
+              [IO.File]::WriteAllText($extra, 'preserve me')
+              $blocked = $false
+              try { .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory '' }
+              catch { $blocked = $true }
+              if (!$blocked -or [IO.File]::ReadAllText($extra) -cne 'preserve me') { throw 'Replaced modified installation' }
+              [IO.File]::Delete($extra)
+              & powershell.exe -NoProfile -NonInteractive -File .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory "$env:LOCALAPPDATA\menu"
+              if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell failed to update an existing installation' }
+            }
             if (!(Test-Path -LiteralPath $shortcut)) { throw 'Missing shortcut' }
             $link = $shell.CreateShortcut($shortcut)
             if ($link.TargetPath -ne $entry -or $link.Arguments) { throw "Unexpected shortcut target on $pass" }
