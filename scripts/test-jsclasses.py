@@ -160,6 +160,89 @@ NODES = r"""\section{構成の見取り図}
 \end{center}
 その後の文章。
 """
+PROOF_PREAMBLE = r"""\usepackage{amsmath,amsthm}
+\newtheorem{theorem}{定理}[section]
+\renewcommand{\proofname}{証明}
+\renewcommand{\baselinestretch}{STRETCH}
+"""
+PROOF_FLOW = r"""\begin{center}
+{\Large 研究会の資料}\\[4pt]
+日付と著者
+\end{center}
+\section{最初の資料}
+最初の段落。
+
+次の段落。
+\begin{theorem}この定理を示す。\end{theorem}
+\begin{proof}
+仮定より、結論が得られる。
+\end{proof}
+\subsection{次の項目}
+段落の始まり。
+\begin{proof}[別証]
+追加の証明をここに置く。
+\end{proof}
+次の文が続く。
+\begin{proof}
+二番目の証明である。
+
+さらに議論を続ける。
+\end{proof}
+普通の本文を置く。
+\newpage
+\section{節の確認}
+本文の始まり。
+\subsection{後の小節}
+本文の続き。
+\begin{proof}
+短い証明。
+\end{proof}
+最後の段落。
+\newpage
+\subsection{小節の確認}
+前半の式を用いる。
+\[
+x+y=1
+\]
+その後の式を用いる。
+\[
+z=\frac{1}{2}
+\]
+補足の文章。
+\begin{proof}
+最初に確認する。
+\[
+ x=y+1
+\]
+これで示せた。
+\end{proof}
+最後の文章。
+\newpage
+別の段落。
+\begin{proof}
+等式が得られる。
+\[ x=y \qedhere \]
+\end{proof}
+次の段落。
+\begin{proof}
+番号のある式。
+\begin{equation}
+ x=1. \qedhere
+\end{equation}
+\end{proof}
+次の段落。
+\begin{proof}
+\begin{enumerate}
+\item 前半の文章。
+\item 後半の文章。
+\end{enumerate}
+\end{proof}
+補足の文章。
+\begin{proof}[]
+短い説明。
+\end{proof}
+終わりの段落。
+"""
 PROOFS = r"""\section{見出し}
 \begin{definition}[例]
 あいうえお，ここでは次のようにする。
@@ -251,6 +334,10 @@ def cases(extended):
         yield Case(cls, BOOK, "11pt,nomag*", cls, tolerance=0.3)
         yield Case(cls + "-chapter", CHAPTER + HEADINGS, cls=cls)
         yield Case(cls + "-columns", CHAPTER + HEADINGS, "twocolumn", cls)
+    for factor in ("0.93", "1", "1.06"):
+        yield Case(f"proof-flow-{factor}", PROOF_FLOW, "10pt,a4paper", tolerance=0.1,
+                   preamble=r"\usepackage[dvipdfm,margin=20mm]{geometry}" + "\n"
+                            + PROOF_PREAMBLE.replace("STRETCH", factor))
     yield Case("inline", INLINE, tolerance=0.03)
     yield Case("fences", FENCES)
     yield Case("math-styles", STYLES, tolerance=0.2)
@@ -301,7 +388,10 @@ def source(case):
     if case.engine == "uplatex" and case.cls.startswith("js"):
         # dvipdfmx otherwise keeps its installation-wide stock (usually A4),
         # even when the class has already computed a B5 text frame.
-        prefix = "uplatex,dvipdfmx,papersize,"
+        # geometry reads bare papersize as an option missing its value.
+        prefix = "uplatex,dvipdfmx,"
+        if "{geometry}" not in case.preamble:
+            prefix += "papersize,"
         driver = "\\usepackage[haranoaji,noalphabet]{pxchfon}\n"
     text = (f"\\documentclass[{prefix}{case.options}]{{{case.cls}}}\n"
             + driver + case.preamble + HEADER + "\\begin{document}\n" + case.body + "\\end{document}\n")
@@ -338,6 +428,22 @@ def symbol_origins(page, value="="):
                         yield ch["origin"]
 
 
+def proof_rules(page):
+    """Dvipdfmx strokes and Yumark's filled rules have the same ink bounds."""
+    for item in page.get_drawings():
+        rect = item["rect"]
+        if rect.x0 < page.rect.width * 0.8 or max(rect.width, rect.height) > 10:
+            continue
+        x0, y0, x1, y1 = rect
+        if item["type"] == "s":
+            half = item["width"] / 2
+            if rect.width == 0:
+                x0, x1 = x0 - half, x1 + half
+            else:
+                y0, y1 = y0 - half, y1 + half
+        yield x0, y0, x1, y1
+
+
 def compare(case, path):
     with pymupdf.open(path / "main.pdf") as tex, pymupdf.open(path / "out/main.pdf") as yu:
         if len(tex) != len(yu):
@@ -351,6 +457,21 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name.startswith("proof-flow-"):
+                # amsthm puts the proof heading and the last mark on the
+                # first and last text lines, even with a display in between.
+                expected = 4 * [3, 1, 1, 4][i - 1]
+                src, dst = list(proof_rules(a)), list(proof_rules(b))
+                if len(src) != expected or len(dst) != expected:
+                    raise ValueError(f"page {i} expected {expected} proof rules, got {len(src)}, {len(dst)}")
+                for rect in src:
+                    def delta(candidate):
+                        return max(abs(x-y) for x, y in zip(rect, candidate))
+
+                    nearest = min(dst, key=delta)
+                    if delta(nearest) > 0.025:
+                        raise ValueError(f"page {i} misplaced proof rule {rect} → {nearest}")
+                    dst.remove(nearest)
             if case.name == "xe-graph":
                 def boxes(p):
                     return [(*d["rect"], d["width"]) for d in p.get_drawings()

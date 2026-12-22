@@ -197,6 +197,71 @@ impl Document {
         Ok(rest)
     }
 
+    pub(super) fn js_qed_line(&mut self) {
+        if let Some(js) = &self.layout.js {
+            let stroke = js.space("0.4pt").unwrap_or(399);
+            self.paragraph();
+            self.emit(format!(r#"\tex_start("qed-line {stroke}")"#));
+            self.paragraph();
+        }
+    }
+
+    // amsthm opens a trivlist. Its heading and the QED box both belong
+    // to the running text, including when a proof starts on a new line.
+    pub(super) fn js_proof(&mut self, body: &str, depth: usize) -> Result<()> {
+        let js = self.layout.js.as_ref().unwrap();
+        let name = js.proof_name.as_deref().unwrap_or("Proof");
+        let (heading, body) = option(body).unwrap_or((name, body));
+        let heading = heading.trim().to_owned();
+        let body = body.trim();
+        let top = js.space("6pt").unwrap_or(5978);
+        // amsthm uses \labelsep. Allow for the difference between
+        // the italic heading's period and the upright text period.
+        let dot = !heading.ends_with(['.', '!', '?']);
+        let gap = js
+            .space(if js.xe { "5pt" } else { "0.5zw" })
+            .zip(js.space("1em"))
+            .map_or(500, |(space, em)| (1000 * space + em / 2) / em.max(1))
+            + if dot { 29 } else { 0 };
+        self.paragraph();
+        self.emit(format!(r#"\tex_start("proof {top}")"#));
+        self.paragraph();
+        if !heading.is_empty() {
+            self.render_title(&heading, depth + 1)?;
+        }
+        if dot {
+            self.emit(r#"\tex_char(".")"#);
+        }
+        self.emit(format!(r"\glue({gap})"));
+        let leading = body
+            .strip_prefix(r"\begin")
+            .and_then(group)
+            .filter(|(kind, _)| matches!(*kind, "enumerate" | "itemize"))
+            .and_then(|(kind, tail)| super::lists::Items::read(self, kind, tail));
+        if let Some((mut list, rest)) = leading {
+            list.lead(self, depth, true)?;
+            self.paragraph();
+            list.write(self, depth, 1)?;
+            self.render(rest.trim(), depth + 1)?;
+        } else {
+            self.render(body, depth + 1)?;
+        }
+        if !body.contains(r"\qedhere") {
+            if body.ends_with(r"\end{itemize}") || body.ends_with(r"\end{enumerate}") {
+                // A list returns to vertical mode, so the final box
+                // starts a fresh line at the full proof width.
+                self.paragraph();
+                self.emit(r#"\tex_start("qed-row")"#);
+                self.paragraph();
+            }
+            self.emit(r"\tex_qed()");
+        }
+        self.paragraph();
+        self.emit(format!(r#"\tex_start("after-proof {top}")"#));
+        self.paragraph();
+        Ok(())
+    }
+
     pub(super) fn js_statement<'a>(
         &mut self,
         kind: &str,
@@ -252,7 +317,7 @@ impl Document {
             .and_then(|(kind, tail)| super::lists::Items::read(self, kind, tail));
         if let Some((mut list, rest)) = leading {
             self.emit(r"\glue(200)");
-            list.lead(self, depth)?;
+            list.lead(self, depth, false)?;
             self.text.push_str(r"\end{theorem}");
             self.paragraph();
             list.write(self, depth, 1)?;

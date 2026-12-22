@@ -10,7 +10,39 @@ pub(super) enum Line {
     Double,
     Wave,
     Strike,
+    Qed(u16),
 }
+pub(super) fn weight(tag: &str) -> Result<u16, &'static str> {
+    tag.parse()
+        .ok()
+        .filter(|n| (1..=4000).contains(n))
+        .ok_or("invalid proof rule")
+}
+
+fn proof_box(
+    canvas: &mut dyn Page,
+    x: f32,
+    y: f32,
+    w: f32,
+    weight: u16,
+    ink: [u8; 3],
+) -> Result<(), Error> {
+    // amsthm's openbox places two horizontal .6em rules
+    // between vertical rules inside a centered .77778em box.
+    let quad = w / 0.778;
+    let thick = (f32::from(weight) / 1000.).min(0.08 * quad);
+    let height = 0.675 * quad;
+    let width = 0.6 * quad + 2. * thick;
+    let left = x + (w - width) * 0.5;
+    for edge in [left, left + width - thick] {
+        canvas.rule(edge, y - height, thick, height, ink)?;
+    }
+    for edge in [y - height, y - thick] {
+        canvas.rule(left + thick, edge, width - 2. * thick, thick, ink)?;
+    }
+    Ok(())
+}
+
 impl Layout {
     pub fn line_mark(
         &mut self,
@@ -37,6 +69,7 @@ impl Layout {
             "double" => Line::Double,
             "wave" => Line::Wave,
             "strike" => Line::Strike,
+            _ if tag.starts_with("qed ") => Line::Qed(weight(&tag[4..])?),
             _ => return Err("invalid inline rule"),
         };
         if self.open_lines.len() > 64 {
@@ -53,9 +86,21 @@ impl BlockStyle {
         row: &Row,
         runs: &Shaped,
         x: impl Fn(usize) -> f32,
-        y: f32,
+        end: Point,
         em: f32,
     ) -> Result<(), Error> {
+        let y = end.y;
+        if let Some(weight) = self.qed
+            && row.glyphs.end == runs.glyphs.items.len()
+        {
+            let w = self.quad * 0.77778;
+            let baseline = if self.tag.is_some() {
+                y + row.down as f32 / 1000.
+            } else {
+                y
+            };
+            proof_box(canvas, end.x - w, baseline, w, weight, [0; 3])?;
+        }
         if self.lines.is_empty() {
             return Ok(());
         }
@@ -73,6 +118,10 @@ impl BlockStyle {
             }
             let pos = runs.colors.partition_point(|&(k, _)| k <= i);
             let ink = runs.colors[..pos].last().map_or([0; 3], |&(_, c)| c);
+            if let Line::Qed(weight) = style {
+                proof_box(canvas, x(i), y, w, weight, ink)?;
+                continue;
+            }
             let thick = em * 0.04;
             let base = y + if style == Line::Strike {
                 -0.25 * em

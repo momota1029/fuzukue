@@ -1018,7 +1018,22 @@ impl Document {
                 if display && !self.text.trim_end_matches([' ', '\t']).ends_with('\n') {
                     self.text.push('\n');
                 }
-                self.formula(l, inner, r)?;
+                // In amsthm a terminal \qedhere is placed at the
+                // right margin, outside the centered display's width.
+                if let Some(expr) = inner.trim_end().strip_suffix(r"\qedhere").filter(|expr| {
+                    !matches!(l, "$" | r"\(" | r"\begin{math}")
+                        && self
+                            .layout
+                            .js
+                            .as_ref()
+                            .is_some_and(|js| js.proof_name.is_some())
+                        && !expr.trim().is_empty()
+                }) {
+                    self.formula(l, expr.trim_end(), r)?;
+                    self.js_qed_line();
+                } else {
+                    self.formula(l, inner, r)?;
+                }
                 if display
                     && !t.trim_start_matches([' ', '\t']).starts_with(['\n', '%'])
                     && !self.text.ends_with('\n')
@@ -1707,6 +1722,20 @@ impl Document {
                         "proof"
                             if open
                                 && !self.slides
+                                && self
+                                    .layout
+                                    .js
+                                    .as_ref()
+                                    .is_some_and(|js| js.proof_name.is_some())
+                                && let Some((body, after)) = tail.split_once(r"\end{proof}")
+                                && !body.contains(r"\begin{proof}") =>
+                        {
+                            self.js_proof(body, depth)?;
+                            next = after;
+                        }
+                        "proof"
+                            if open
+                                && !self.slides
                                 && tail.split_once(r"\end{proof}").is_some_and(|(body, _)| {
                                     body.contains(r"\begin{equation}")
                                         || body.contains(r"\begin{align}")
@@ -2279,6 +2308,15 @@ impl Document {
                 "beamertemplatebookbibitems" | "beamertemplatearticlebibitems" if self.slides => (),
                 "newblock" => self.text.push(' '),
                 "em" | "allowbreak" | "colrule" => (),
+                "qedhere"
+                    if self
+                        .layout
+                        .js
+                        .as_ref()
+                        .is_some_and(|js| js.proof_name.is_some()) =>
+                {
+                    self.emit(r"\tex_qed()");
+                }
                 "qedhere" => self.text.push('□'),
                 "producing" if self.ams_manual => self.paragraph(),
                 "latex" | "tex" | "amstex" | "amslatex" | "tikz" if t.starts_with('/') => {

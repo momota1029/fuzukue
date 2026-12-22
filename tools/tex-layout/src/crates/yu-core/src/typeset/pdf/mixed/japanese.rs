@@ -61,6 +61,10 @@ pub struct BlockStyle {
     item: Option<items::Item>,
     list_group: bool,
     after_statement: bool,
+    proof: Option<u32>,
+    qed: Option<u16>,
+    qed_row: bool,
+    after_proof: Option<u32>,
     pub(super) enabled: bool,
     pub(super) ink_metrics: bool,
     pub(super) xe: bool,
@@ -183,6 +187,13 @@ impl Layout {
         }
         let (name, text) = data.split_once(' ').unwrap_or((data, ""));
         match name {
+            "qed-line" => {
+                let prev = index
+                    .checked_sub(1)
+                    .ok_or("proof mark needs a preceding paragraph")?;
+                self.blocks.entry(prev).or_default().qed = Some(marks::weight(text)?);
+                return Ok(());
+            }
             "pair" => {
                 if self.pairs.len() >= 16 {
                     return Err("too many nested minipages");
@@ -362,6 +373,23 @@ impl Layout {
                 Role::Index
             }
             "claim" => Role::Claim,
+            "proof" | "after-proof" => {
+                let skip = text
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&v| v <= 64000)
+                    .ok_or("invalid proof spacing")?;
+                if name == "proof" {
+                    b.proof = Some(skip);
+                } else {
+                    b.after_proof = Some(skip);
+                }
+                return Ok(());
+            }
+            "qed-row" => {
+                b.qed_row = true;
+                return Ok(());
+            }
             "after-statement" => {
                 b.after_statement = true;
                 return Ok(());
@@ -482,6 +510,9 @@ impl Layout {
                     (gap - 1) as f32 / 1000.
                 };
             }
+            if b.proof.is_some() && b.role == Role::Body {
+                b.role = Role::Statement;
+            }
             b.size = current_size;
             b.parskip = parskip;
             b.enabled = true;
@@ -532,7 +563,8 @@ impl Layout {
                 cover = false;
             }
             if matches!(b.role, Role::Body | Role::SummaryColumn) && p.block.indent > 0 {
-                let flush = matches!(last, Some(Role::Display | Role::Entry | Role::Summary))
+                let flush = b.after_proof.is_none()
+                    && matches!(last, Some(Role::Display | Role::Entry | Role::Summary))
                     || (js.xe > 0 || js.english)
                         && matches!(
                             last,
@@ -799,9 +831,13 @@ impl PageStyle {
                     _ => self.leading,
                 },
                 Title | Subtitle | Headline => self.cv * 25. / 16.,
-                Section | Subsection | Author | Date if self.columns => self.cv,
-                Section => self.cv * 21. / 16.,
-                Subsection | Author | Date => self.cv * 17. / 16.,
+                // jsclasses selects a sized baseline for the heading.
+                // baselinestretch changes it, but the class's Cvs is fixed.
+                Section | Subsection | SmallSection if self.columns => self.leading,
+                Section => self.leading * 21. / 16.,
+                Subsection => self.leading * 17. / 16.,
+                Author | Date if self.columns => self.cv,
+                Author | Date => self.cv * 17. / 16.,
                 Chapter => self.cv * 36. / 16.,
                 _ => body_pitch,
             }

@@ -28,6 +28,7 @@ pub(super) struct Japanese {
     pub secnumdepth: i8,
     pub abstract_name: String,
     pub paragraph_mark: String,
+    pub proof_name: Option<String>,
     pub width: f64,
     pub height: f64,
     pub left: f64,
@@ -802,6 +803,10 @@ impl Japanese {
         let paragraph_mark = setting(s, r"\renewcommand", r"\jsParagraphMark")
             .unwrap_or(if xe { "" } else { "■" })
             .to_owned();
+        let proof_name = setting(s, r"\renewcommand", r"\proofname")
+            .or_else(|| definition(s, r"\proofname"))
+            .and_then(literal)
+            .or_else(|| s.contains("amsthm").then(|| "Proof".into()));
         let secnumdepth = setting(s, r"\setcounter", "secnumdepth")
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(if class == Class::Article { 3 } else { 2 });
@@ -812,6 +817,7 @@ impl Japanese {
             secnumdepth,
             abstract_name,
             paragraph_mark,
+            proof_name,
             width,
             height,
             left,
@@ -904,6 +910,14 @@ my tex_role(tag: str, value: rows) =
         if markers.iter().any(|m| m.starts_with(r"\tex_start(")) {
             out.push_str(r#"my tex_start(tag: str) = rows {items:[span {font:standard,kind:"statement-end",content:"",target:cite "layout" tag}],}
 "#);
+        }
+        if markers.iter().any(|m| m == r"\tex_qed()") {
+            let stroke = self.space("0.4pt").unwrap_or(399);
+            writeln!(out,r#"my tex_qed() =
+    my tag name = span {{font:standard,kind:"statement-end",content:"",target:cite "layout" ("line " + name)}}
+    my gap = span {{font:current(),kind:"glue",content:"1000 * 1 1 0 0 1 keep",target:cite "" ""}}
+    my mark = span {{font:current(),kind:"glue",content:"778 0 0 1 0 0 1 keep",target:cite "" ""}}
+    phrase {{items:[gap,tag "qed {stroke}",mark,tag "end"],}}"#).unwrap();
         }
         if markers.iter().any(|m| m.starts_with(r"\tex_summary(")) {
             out.push_str(

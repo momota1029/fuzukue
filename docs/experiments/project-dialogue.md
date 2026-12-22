@@ -360,6 +360,12 @@ TikZ の線幅は図全体を拡大・縮小しても物理寸法を保つ。色
 通し番号を持つ研究ノートの式番号や数式中の参照は変換時の値に固定されることがある。
 式を追加、削除、並べ替えた場合は式番号と参照を照合する。
 
+jsclasses と amsthm を併用する場合、定理・証明の前後の空き、`\proofname` と `\begin{proof}[別証]`、
+末尾の証明記号を扱う。標準の白い四角は行末に 4 本の罫線で描き、数式末の `\qedhere` は
+式番号が右端を使っている場合に 1 行下げる。独自の `\qedsymbol` や証明の入れ子には制限がある。
+節見出しの行送りを本文の行送りとクラスの基準値から計算し、改ページでは紙面下部に残る空きと
+見出し・リスト・数式前後の伸縮を考慮する。
+
 Beamer は、認識できたテンプレートの見出し下の罫線、進捗バー、節名をベクター描画で出力する。
 talkstyle の定型フレームでは、1 列に最大 3 個の tbox と、右列の tbox または TikZ 図を別々に配置する。
 囲みの背景と本文は別の要素なので、本文を増やしたときは背景の高さと本文領域を合わせて調整する。
@@ -377,6 +383,11 @@ Python の PyMuPDF、IPAexGothic、原ノ味ゴシック、Liberation Sans と�
 日本語の検査では各ページの文字の順序を照合し、位置と文字サイズの差が各 1 PDF pt 以内、
 対象の見出し罫線とブロックの背景領域の差が 0.05 PDF pt 以内か調べる。数式や図の全要素の一致は判定しない。
 
+和文クラスの検査には upLaTeX と dvipdfmx を使う。拡張検査には LuaLaTeX と XeLaTeX も必要。
+証明の固定原稿では行送りを 3 通りに変え、文字と証明記号の位置を検査する。背景色だけを設定した
+Beamer では、等号を含む行内数式を本文と一緒に出力できることも確かめる。
+
+    python3 -B scripts/test-jsclasses.py target/debug/examples/tex_to_yumark --extended
     python3 -B scripts/test-beamer-layout.py target/debug/examples/tex_to_yumark
     python3 -B scripts/test-beamer-themes.py target/debug/examples/tex_to_yumark
 

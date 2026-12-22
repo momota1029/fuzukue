@@ -515,7 +515,7 @@
                  let mut words = spec.split_whitespace();
                  let gap = words
                      .next()
-@@ -666,16 +744,36 @@
+@@ -666,16 +744,35 @@
                      return Err(fail("inconsistent display marks"));
                  }
                  observe(whole);
@@ -536,10 +536,9 @@
 +                        || slides.current().is_some_and(|n| stock.contains_key(&n));
 +                    let p = paragraphs
 +                        .last_mut()
-+                        .filter(|_| {
-+                            open && (layout.active()
-+                                || beamer && (!stock.is_empty() || !slide_formats.is_empty()))
-+                        })
++                        // A slide may carry only a background color. Its
++                        // formulas still have a whole, unbroken alternative.
++                        .filter(|_| open && (layout.active() || beamer))
 +                        .ok_or_else(|| fail("inline break outside Japanese paragraph"))?;
 +                    p.set_ink(ink);
 +                    if beamer && !slide_run {
@@ -562,7 +561,7 @@
              } else if let Some(spec) = line.strip_prefix("display multline ") {
                  let mut words = spec.split_whitespace();
                  let gap = words
-@@ -750,7 +848,7 @@
+@@ -750,7 +847,7 @@
              } else {
                  scene.push(line, tables, limit, Some(texts)).map_err(fail)?;
              }
@@ -571,7 +570,7 @@
                  && line.starts_with("display ")
                  && let Some(p) = paragraphs.last_mut()
              {
-@@ -797,6 +895,49 @@
+@@ -797,6 +894,49 @@
              if let Some(last) = paragraphs.last_mut() {
                  last.keep_next = false;
              }
@@ -1255,7 +1254,20 @@
          at: Point,
 --- a/crates/yu-core/src/typeset/pdf/mixed/runs.rs
 +++ b/crates/yu-core/src/typeset/pdf/mixed/runs.rs
-@@ -159,7 +159,17 @@
+@@ -150,8 +150,11 @@
+                 f64::from(obj.down) * f64::from(size),
+             )
+         } else if let Content::Page(i) = run.content
+-            && matches!(p.slots[i].kind, super::ReservationKind::Deferred(_))
++            && (matches!(p.slots[i].kind, super::ReservationKind::Deferred(_))
++                || p.composition.enabled && p.slide_format.is_none())
+         {
++            // jsclasses uses the height of the page digits. A full
++            // ascender/descender pair can force lineskip on every entry.
+             if initial {
+                 let shaper = shapers.get_mut(run.face).ok_or(Error::Font)?;
+                 reserved[i] = super::deferred::measure(shaper, size, &p.slots[i].sample)?;
+@@ -159,7 +162,17 @@
              (reserved[i].up as f64, reserved[i].down as f64)
          } else if let (Some(ascent), Content::Text) = (geo.frame.map(|f| f.ascent), run.content) {
              shapers.get(run.face).ok_or(Error::Font)?;
@@ -1274,7 +1286,7 @@
          } else {
              let face = &shapers.get(run.face).ok_or(Error::Font)?.face;
              if initial && let Content::Page(i) = run.content {
-@@ -205,7 +215,19 @@
+@@ -205,7 +218,19 @@
          label: p
              .end_label
              .as_ref()
@@ -1295,7 +1307,7 @@
              .transpose()?,
          glyphs: Glyphs {
              trim_open: geo.frame.is_some_and(|f| f.trim_open),
-@@ -229,20 +251,34 @@
+@@ -229,20 +254,34 @@
          )
      });
      let full = area.as_ref().map_or(geo.width.get(), |a| a.units(geo));
@@ -1334,7 +1346,7 @@
      if let Some(eq) = &p.equation {
          *budget = budget
              .checked_sub(eq.len() - 1)
-@@ -264,7 +300,7 @@
+@@ -264,7 +303,7 @@
      let mut pieces = typeset::measure(
          &p.text,
          index,
@@ -1343,7 +1355,7 @@
              u32::MAX
          } else {
              text_width
-@@ -283,7 +319,20 @@
+@@ -283,7 +322,20 @@
                  if let Some(layout) = &shaped.wrapped {
                      run.content = Content::Object(layout.envelope);
                  }
@@ -1364,7 +1376,7 @@
                  shaped.owners.resize(shaped.glyphs.items.len(), k);
                  at = stop;
              }
-@@ -311,6 +360,17 @@
+@@ -311,6 +363,17 @@
              }))
          },
      )?;
@@ -1382,7 +1394,7 @@
      *budget -= pieces.len();
      let g = &mut shaped.glyphs;
      for (n, &(byte, color)) in p.colors.iter().enumerate() {
-@@ -348,12 +408,31 @@
+@@ -348,12 +411,31 @@
          }
      }
      let em = |i: usize| dims[shaped.owners[i]].0;
@@ -1416,7 +1428,7 @@
          Some(super::glue::english::EnglishLines::new(
              p,
              g,
-@@ -398,8 +477,17 @@
+@@ -398,8 +480,17 @@
                  up = up.max(dims[owner].1);
                  down = down.max(dims[owner].2);
              }
@@ -1436,7 +1448,7 @@
                  up = up.max(u);
                  down = down.max(d);
              }
-@@ -409,7 +497,13 @@
+@@ -409,7 +500,13 @@
          }
          (up, down)
      };
@@ -1451,7 +1463,7 @@
      let (planned, bands) = if let Some(area) = area.as_ref().filter(|a| a.variable()) {
          let reserve = shaped.label.as_ref().map_or(0, |(_, w)| *w + base as u64);
          let (para, bands) = area.wrap(
-@@ -436,7 +530,9 @@
+@@ -436,7 +533,9 @@
          (None, Vec::new())
      };
      let available = |i: usize| bands.get(i).map_or(full, |b| b.units) - inset(i);
@@ -1462,7 +1474,7 @@
          plan.layout(
              p,
              index,
-@@ -467,7 +563,7 @@
+@@ -467,7 +566,7 @@
      for (line_no, line) in para.lines.iter().enumerate() {
          let room = available(line_no);
          let slack = (room - line.columns) as f32;
@@ -1471,7 +1483,7 @@
              + if shaped.wrapped.is_some() {
                  0.
              } else if let Some((last, _)) = p.multline.last() {
-@@ -510,6 +606,7 @@
+@@ -510,6 +609,7 @@
              })
              .transpose()?;
          rows.push(Row {
@@ -1796,15 +1808,16 @@
                  let origin = left(index, row);
                  let start = g.position(row.glyphs.start);
                  let inset = row.inset;
-@@ -964,6 +1081,7 @@
+@@ -964,6 +1081,8 @@
                      let extra = if i + 1 >= end { shift } else { 0. };
                      origin + ((g.position(i) - start) as f32 + inset + extra) * geo.scale
                  };
-+                p.composition.draw_lines(canvas, row, runs, x, y, s.size)?;
++                let edge = Point::from_xy(origin + row_width as f32 * geo.scale, y);
++                p.composition.draw_lines(canvas, row, runs, x, edge, s.size)?;
                  // Source mapping and paint use exactly the same row origins.
                  let lines = runs.wrapped.as_ref().map_or(&p.multline, |w| &w.rows);
                  let derivation = || {
-@@ -1069,7 +1187,8 @@
+@@ -1069,7 +1188,8 @@
                  }
                  if let (Some(label), Some((items, width))) = (&p.end_label, &runs.label) {
                      let left = origin + (row_width as u64 - width) as f32 * geo.scale;
@@ -1814,7 +1827,7 @@
                  }
                  let mut a = row.glyphs.start;
                  let mut stop = runs.colors.partition_point(|&(i, _)| i < a);
-@@ -1225,6 +1344,7 @@
+@@ -1225,6 +1345,7 @@
  
      fn row(up: u64, down: u64) -> Row {
          Row {

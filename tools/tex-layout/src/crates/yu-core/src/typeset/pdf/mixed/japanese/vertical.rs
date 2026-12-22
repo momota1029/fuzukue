@@ -38,7 +38,9 @@ impl PageStyle {
             {
                 // jsclasses starts with a null box and cancels one normal
                 // baseline before adding Cvs and the heading baseline.
-                self.top_skip + p.line_pitch.map_or(self.cv, |n| n.get() as f32 / 1000.)
+                self.top_skip + self.cv - self.leading
+                    + p.line_pitch
+                        .map_or(self.leading, |n| n.get() as f32 / 1000.)
             }
             Body if self.xe == 0 && p.composition.runin && r.glyphs.start == 0 => {
                 self.top_skip + self.cv * 0.5
@@ -105,6 +107,13 @@ impl PageStyle {
                     r.down += mp(p.composition.side.unwrap_or(0.));
                 }
             }
+            if p.composition.qed.is_some() && p.composition.tag.is_some() {
+                // The equation number occupies the right margin.
+                // amsthm lowers the box by one display baseline.
+                r.down = r
+                    .down
+                    .max(u64::from(p.line_pitch.map_or(1, NonZeroU32::get)));
+            }
             if r.up + r.down > capacity {
                 return Err(typeset::Error::NoPagination.into());
             }
@@ -126,7 +135,7 @@ impl PageStyle {
             // TeX's predisplaypenalty of 10000. A break there would
             // strand the introduction with no equation.
             else if first
-                && self.xe > 0
+                && (self.xe > 0 || !self.custom)
                 && role == Display
                 && matches!(before, Body | Statement | Entry)
             {
@@ -221,7 +230,8 @@ impl PageStyle {
                 let scale = if p.composition.size == 9 { 0.9 } else { 1. };
                 if matches!(role, Sub | Claim) {
                     v = if before == Display {
-                        v.max(self.sub_before * scale)
+                        // A heading starts a real paragraph after addvspace.
+                        v.max(self.sub_before * scale) + parskip
                     } else {
                         v + self.sub_before * scale
                     };
@@ -241,6 +251,15 @@ impl PageStyle {
                         } else {
                             0.
                         };
+                    }
+                    // The list's ending glue precedes the null box in
+                    // jsclasses' startsection. It survives addvspace.
+                    if self.xe == 0 && !self.columns {
+                        if p.composition.after_statement {
+                            v += self.cv * 0.5;
+                        } else if let Some(skip) = p.composition.after_proof {
+                            v += skip as f32 / 1000.;
+                        }
                     }
                     if matches!(before, Title | Author | Date) && !self.columns {
                         v = 2.3 * em + self.cv;
@@ -363,11 +382,21 @@ impl PageStyle {
                 if first && (role == Caption || before == Caption) {
                     v = 0.5 * self.em + parskip;
                 }
-                if (p.composition.after_statement || role == Statement)
-                    && !matches!(before, Section | Subsection | SmallSection | Display)
+                if !matches!(before, Section | Subsection | SmallSection | Display)
                     && !matches!(role, Section | Subsection | SmallSection | Display)
                 {
-                    v = v.max(topsep);
+                    if p.composition.after_statement
+                        || role == Statement && p.composition.proof.is_none()
+                    {
+                        v = v.max(topsep);
+                    }
+                    // Adjacent trivlists use the larger of the two skips.
+                    for gap in [p.composition.proof, p.composition.after_proof]
+                        .into_iter()
+                        .flatten()
+                    {
+                        v = v.max(gap as f32 / 1000.);
+                    }
                 }
                 if let Some(item) = p.composition.item.as_ref() {
                     v = if item.first && before != Statement {
@@ -375,7 +404,7 @@ impl PageStyle {
                     } else {
                         item.sep + parsep
                     };
-                } else if before == Entry {
+                } else if before == Entry && !p.composition.qed_row {
                     v = v.max(topsep + parskip);
                 }
                 // amsthm ends a trivlist. The following ordinary
@@ -571,22 +600,42 @@ impl PageStyle {
                         } else if prev.paragraph != r.paragraph && !self.custom && self.xe == 0 {
                             // Non-zero shrink components of the natural
                             // display and list skips (jsclasses.dtx).
-                            let limit = if a == Display && b != Display {
-                                0.4 * em
-                            } else if b == Display && a != Display {
-                                0.4 * em
-                            } else if matches!(a, Statement | Entry | Center | Quote)
-                                || matches!(b, Statement | Entry | Center | Quote)
-                            {
-                                0.2 * em
+                            // The default topsep is fixed in jsclasses.
+                            // A short display has no shrink above it. Only
+                            // its below skip can pay for a tighter page.
+                            let pitch =
+                                u64::from(ps[r.paragraph].line_pitch.map_or(1, NonZeroU32::get));
+                            let space = (r.baseline - prev.baseline)
+                                .saturating_sub(pitch.max(prev.down + r.up + mp(0.1 * em)));
+                            let (plus, minus) = if (a == Display) != (b == Display) {
+                                (0.3 * em, 0.4 * em)
                             } else if matches!(a, Section | Subsection | SmallSection) {
-                                0.024 * self.zw
+                                // The terminating proof skip is before
+                                // the heading's null box. Both can stretch.
+                                let proof = ps[r.paragraph].composition.after_proof.unwrap_or(0);
+                                (0.06 * self.zw + proof as f32 / 1000., 0.024 * self.zw)
+                            } else if matches!(b, Section | Subsection | SmallSection) {
+                                (0.036 * self.zw, 0.)
+                            } else if let Some(skip) = ps[r.paragraph]
+                                .composition
+                                .proof
+                                .or(ps[r.paragraph].composition.after_proof)
+                            {
+                                // addvspace cancels the smaller skip, including its
+                                // stretch. A theorem's fixed topsep usually wins.
+                                let c = &ps[r.paragraph].composition;
+                                if (c.after_statement || a == Statement && c.proof.is_none())
+                                    && skip as u64 <= mp(self.cv * 0.5)
+                                {
+                                    (0., 0.)
+                                } else {
+                                    (skip as f32 / 1000., 0.)
+                                }
                             } else {
-                                0.
+                                (0., 0.)
                             };
-                            skip = (r.baseline - prev.baseline)
-                                .saturating_sub(extent)
-                                .min(mp(limit));
+                            stretch += mp(plus);
+                            skip = space.min(mp(minus));
                         }
                     }
                     spare.push(skip);
@@ -601,10 +650,22 @@ impl PageStyle {
                     if rows[end].locked {
                         continue;
                     }
-                    if self.xe == 0 {
-                        if used(end) <= capacity
-                            || !self.custom && used(end) <= capacity + elastic / 2
-                        {
+                    if self.xe == 0
+                        && !self.custom
+                        && at > start
+                        && rows[at].paragraph == rows[end].paragraph
+                        && rows[at].paragraph != rows[at - 1].paragraph
+                        && matches!(
+                            ps[rows[at - 1].paragraph].composition.role,
+                            Section | Subsection | SmallSection
+                        )
+                    {
+                        // LaTeX's afterheading sets clubpenalty to 10000.
+                        // Never strand the first line with the heading.
+                        continue;
+                    }
+                    if self.xe == 0 && self.custom {
+                        if used(end) <= capacity {
                             last = end;
                         }
                         continue;
@@ -633,7 +694,9 @@ impl PageStyle {
                                 )
                     } else if matches!(next.role, Section | Subsection | SmallSection) {
                         -300
-                    } else if matches!(next.role, Statement | Entry | Node) || next.after_statement
+                    } else if matches!(next.role, Statement | Entry | Node)
+                        || next.after_statement
+                        || next.after_proof.is_some()
                     {
                         -51
                     } else {

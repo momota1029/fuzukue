@@ -97,7 +97,7 @@ impl<'a> Items<'a> {
 
     // amsthm can put the first item and the theorem name on one line.
     // Keep this one inline and start the following native group at n+1.
-    pub fn lead(&mut self, doc: &mut Document, depth: usize) -> Result<()> {
+    pub fn lead(&mut self, doc: &mut Document, depth: usize, proof: bool) -> Result<()> {
         let n = self.start;
         let c = char::from(b'a' + ((n - 1) % 26) as u8);
         let label = match self.style {
@@ -109,8 +109,26 @@ impl<'a> Items<'a> {
             "bullet" => "•".into(),
             _ => format!("{n}."),
         };
+        let mut sep = 500;
+        if let Some(js) = doc.layout.js.as_ref().filter(|_| proof) {
+            // The first nested label is right-aligned inside \leftmargin.
+            // Latin Modern widths in thousandths of a quad.
+            let em = js.space("1em").unwrap_or(9963).max(1);
+            sep = (js.space("0.5zw").unwrap_or(em / 2) * 1000 + em / 2) / em;
+            let width: i32 = label
+                .chars()
+                .map(|c| match c {
+                    '.' => 278,
+                    '(' | ')' => 389,
+                    'A'..='Z' => 750,
+                    _ => 500,
+                })
+                .sum();
+            let lead = ((self.left * 1000 + em / 2) / em - sep - width).max(0);
+            doc.emit(format!(r"\glue({lead})"));
+        }
         doc.emit(format!("\\tex_char(\"{label}\")"));
-        doc.emit(r"\glue(500)");
+        doc.emit(format!(r"\glue({sep})"));
         doc.render(self.values[0], depth + 1)
     }
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import unicodedata
 
 import pymupdf
 
@@ -196,11 +197,40 @@ def test(converter, engine, header, root):
     print(f"{engine} {count} Japanese glyphs, max coordinate or size change {worst:.3f}pt")
 
 
+def test_plain_background(converter, root):
+    # Only the slide color is set. The inline formulas carry optional
+    # relation breaks even though the frame has no text layout metadata.
+    tex = r"""\documentclass[aspectratio=169]{beamer}
+\definecolor{ink}{RGB}{241,246,249}
+\definecolor{paper}{RGB}{14,27,39}
+\setbeamercolor{normal text}{fg=ink,bg=paper}
+\begin{document}
+\begin{frame}{計算}
+和と等式 $x+y=z$ と $a=b+c$ を確かめる。
+\end{frame}
+\end{document}
+"""
+    (root / "plain.tex").write_text(tex, encoding="utf-8")
+    subprocess.run([converter, "plain.tex", "--out", "draft", "--no-reference", "--pdf"],
+                   cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=120)
+    draft = root / "draft"
+    source = (draft / "main.yu").read_text(encoding="utf-8")
+    if ("slide-fill 14 27 39" not in source or "beamer-v1 " in source
+            or "slide-v1 " in source or r"\tex_literal(" in source):
+        raise ValueError("expected an editable frame with only a background")
+    with pymupdf.open(draft / "main.pdf") as pdf:
+        text = unicodedata.normalize("NFKC", "".join(pdf[0].get_text().split()))
+        if len(pdf) != 1 or "和と等式x+y=zとa=b+cを確かめる。" not in text:
+            raise ValueError("inline equations did not survive on the slide")
+    print("plain background with inline equations passed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("converter", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
+        test_plain_background(args.converter.resolve(), Path(scratch))
         cases = [("xelatex", LIGHT), ("xelatex", SPACED), ("lualatex", DARK), ("lualatex", ROUNDED)]
         for i, (engine, header) in enumerate(cases):
             test(args.converter.resolve(), engine, header, Path(scratch) / f"{engine}-{i}")
