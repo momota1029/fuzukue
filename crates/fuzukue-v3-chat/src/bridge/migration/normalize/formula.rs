@@ -248,6 +248,56 @@ fn pads_only_omitted_trailing_cells() {
     assert_eq!(pad_matrix(r"a\\\hdotsfor{65535}"), None);
 }
 
+fn annotated_arrow(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "xrightarrow" => r"\longrightarrow",
+        "xleftarrow" => r"\longleftarrow",
+        "xleftrightarrow" => r"\longleftrightarrow",
+        "xRightarrow" => r"\Longrightarrow",
+        "xrightleftharpoons" => r"\rightleftharpoons",
+        "xhookrightarrow" => r"\hookrightarrow",
+        "xhookleftarrow" => r"\hookleftarrow",
+        "xLeftarrow" => r"\Longleftarrow",
+        "xLeftrightarrow" => r"\Longleftrightarrow",
+        _ => return None,
+    })
+}
+
+// Keep the negation attached to its relation. An unknown control word
+// must remain in the review rather than losing the slash.
+fn negated_relation(t: &str) -> Option<(&'static str, &str)> {
+    let t = t.trim_start();
+    for (c, glyph) in [('=', r"\neq "), ('<', r"\nless "), ('>', r"\ngtr ")] {
+        if let Some(next) = t.strip_prefix(c) {
+            return Some((glyph, next));
+        }
+    }
+    let (name, tail) = command(t)?;
+    let glyph = match name {
+        "in" => r"\notin ",
+        "to" | "rightarrow" | "longrightarrow" => r"\nrightarrow ",
+        "equiv" => r"\nequiv ",
+        "cong" => r"\ncong ",
+        "sim" => r"\nsim ",
+        "simeq" => r"\nsimeq ",
+        "approx" => r"\napprox ",
+        "lt" => r"\nless ",
+        "gt" => r"\ngtr ",
+        "le" | "leq" => r"\nleq ",
+        "ge" | "geq" => r"\ngeq ",
+        "prec" => r"\nprec ",
+        "succ" => r"\nsucc ",
+        "preceq" => r"\npreceq ",
+        "succeq" => r"\nsucceq ",
+        "parallel" => r"\nparallel ",
+        "mid" => r"\nmid ",
+        "subseteq" => r"\nsubseteq ",
+        "supseteq" => r"\nsupseteq ",
+        _ => return None,
+    };
+    Some((glyph, tail))
+}
+
 impl Document {
     pub(super) fn formula(&mut self, l: &str, body: &str, r: &str) -> Result<()> {
         let (l, r) = match l {
@@ -327,25 +377,12 @@ impl Document {
         } else {
             body.to_owned()
         };
-        if left == r"\begin{equation}" && body.matches(r"\label{").count() > 1 {
-            let mut start = 0;
-            while let Some(at) = body[start..].find(r"\label{").map(|i| i + start) {
-                let Some((key, t)) = group(&body[at + 6..]) else {
-                    break;
-                };
-                let end = body.len() - t.len();
-                if self.crossrefs.aliases.contains_key(key.trim()) {
-                    body.replace_range(at..end, "");
-                    start = at;
-                } else {
-                    start = end;
+        if left == r"\begin{equation}" {
+            if let Some((before, label)) = body.split_once(r"\label") {
+                if let Some((key, tail)) = group(label) {
+                    let tail = self.crossrefs.after_aliases(key, tail);
+                    body = format!("\\label{{{key}}}{before}{tail}");
                 }
-            }
-        }
-        if left == r"\begin{equation}" && body.matches(r"\label{").count() == 1 {
-            let at = body.find(r"\label{").unwrap();
-            if let Some((key, tail)) = group(&body[at + 6..]) {
-                body = format!("\\label{{{key}}}{}{}", &body[..at], tail);
             }
         }
         if body.contains('\n')
@@ -379,9 +416,6 @@ impl Document {
             && s.contains(r"\qquad")
             && !s.contains('&')
             && (self.text.ends_with(r"\begin{equation}") || self.text.ends_with(r"\["));
-        if depth > 0 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && ends_word(&self.text) {
-            self.text.push(' ');
-        }
         if s.trim_start().starts_with(['^', '_']) {
             self.atom(r#" "" "#);
         }
@@ -529,9 +563,16 @@ impl Document {
                 continue;
             }
             let Some((cmd, t)) = command(s) else {
-                let c = s.chars().next().unwrap();
-                self.text.push(c);
-                s = &s[c.len_utf8()..];
+                // A removed wrapper can leave a control word immediately
+                // before a letter, e.g. \mathbin{\llcorner}A. Separate
+                // tokens at both ends of expansions without splitting runs.
+                let letters = s.bytes().take_while(u8::is_ascii_alphabetic).count();
+                if letters != 0 && ends_word(&self.text) {
+                    self.text.push(' ');
+                }
+                let len = letters.max(s.chars().next().unwrap().len_utf8());
+                self.text.push_str(&s[..len]);
+                s = &s[len..];
                 continue;
             };
             let raw = &s[..s.len() - t.len()];
@@ -840,6 +881,13 @@ impl Document {
                 self.text.push_str(raw);
                 continue;
             }
+            if cmd == "not" {
+                if let Some((relation, tail)) = negated_relation(t) {
+                    self.text.push_str(relation);
+                    s = tail;
+                    continue;
+                }
+            }
             match cmd {
                 "mathbf"
                     if group(t).is_some_and(|(v, _)| {
@@ -881,8 +929,6 @@ impl Document {
                     self.notes
                         .insert("displaybreak の改ページ優先度を確認".into());
                 }
-                "gtrless" => self.atom(" gt.lt "),
-                "lessgtr" => self.atom(" lt.gt "),
                 "allowbreak" => self.text.push(' '),
                 "hbox" | "mbox" if group(t).is_some() => {
                     let (words, after) = group(t).unwrap();
@@ -1072,18 +1118,6 @@ impl Document {
                     self.atom(" cancel(:) ");
                     s = &t.trim_start()[1..];
                 }
-                "not" if command(t.trim_start()).is_some_and(|p| p.0 == "equiv") => {
-                    self.text.push_str(r"\nequiv ");
-                    s = command(t.trim_start()).unwrap().1;
-                }
-                "not" if t.trim_start().starts_with('=') => {
-                    self.text.push_str(r"\neq ");
-                    s = &t.trim_start()[1..];
-                }
-                "not" if command(t.trim_start()).is_some_and(|p| p.0 == "in") => {
-                    self.text.push_str(r"\notin ");
-                    s = command(t.trim_start()).unwrap().1;
-                }
                 "sqrt" if option(t).is_some() => {
                     let (index, rest) = option(t).unwrap();
                     if let Some((body, tail)) = arg(rest) {
@@ -1153,8 +1187,6 @@ impl Document {
                         self.text.push_str(raw);
                     }
                 }
-                "iiint" => self.text.push_str(r"\iint\int "),
-                "iiiint" => self.text.push_str(r"\iint\iint "),
                 "idotsint" => self.text.push_str(r"\int\cdots\int "),
                 "overleftarrow" if arg(t).is_some() => {
                     let (v, tail) = arg(t).unwrap();
@@ -1294,38 +1326,6 @@ impl Document {
                     }
                     self.notes.insert("数式の不可視部分を空きに近似".into());
                     s = after;
-                }
-                "xrightleftharpoons" if group(skip_option(t)).is_some() => {
-                    let (below, rest) = option(t).unwrap_or(("", t));
-                    let (above, tail) = group(rest).unwrap();
-                    if !below.is_empty() {
-                        self.text.push_str(r"\underset{");
-                        self.math_text(below, depth + 1)?;
-                        self.text.push_str("}{");
-                    }
-                    self.text.push_str(r"\overset{");
-                    self.math_text(above, depth + 1)?;
-                    self.text.push_str(r"}{\text{⇌}}");
-                    if !below.is_empty() {
-                        self.text.push('}');
-                    }
-                    s = tail;
-                }
-                "twoheadrightarrow" | "rightsquigarrow" => {
-                    self.text.push_str(if cmd == "twoheadrightarrow" {
-                        r"\overset{\mathrm{onto}}{\to}"
-                    } else {
-                        r"\overset{\sim}{\to}"
-                    });
-                    self.notes.insert(format!("\\{cmd} を注記付きの矢印に変換"));
-                }
-                "not"
-                    if command(t.trim_start()).is_some_and(|(name, _)| {
-                        matches!(name, "to" | "rightarrow" | "longrightarrow")
-                    }) =>
-                {
-                    self.atom("↛");
-                    s = command(t.trim_start()).unwrap().1;
                 }
                 "begin" | "end" if group(t).is_some() => {
                     let (env, next) = group(t).unwrap();
@@ -1501,36 +1501,27 @@ impl Document {
                     self.math_text(v, depth + 1)?;
                     s = after;
                 }
-                "xrightarrow" | "xleftarrow" if option(t).is_some() => {
-                    let (below, rest) = option(t).unwrap();
+                _ if annotated_arrow(cmd).is_some()
+                    && (option(t).is_some() || group(t).is_some()) =>
+                {
+                    let (below, rest) = option(t).unwrap_or(("", t));
                     let (above, tail) = group(rest).context("Missing arrow label")?;
-                    self.text.push_str(r"\underset{");
-                    self.math_text(below, depth + 1)?;
-                    self.text.push_str("}{");
-                    if !above.is_empty() {
-                        self.text.push_str(r"\overset{");
-                        self.math_text(above, depth + 1)?;
-                        self.text.push_str("}{");
+                    let mut layers = 0;
+                    for (label, start) in [(below, r"\underset{"), (above, r"\overset{")] {
+                        if !label.trim().is_empty() {
+                            self.text.push_str(start);
+                            self.math_text(label, depth + 1)?;
+                            self.text.push_str("}{");
+                            layers += 1;
+                        }
                     }
-                    self.text.push_str(if cmd == "xrightarrow" {
-                        r"\longrightarrow}"
-                    } else {
-                        r"\longleftarrow}"
-                    });
-                    if !above.is_empty() {
+                    self.text.push_str(annotated_arrow(cmd).unwrap());
+                    if layers == 0 {
+                        self.text.push(' ');
+                    }
+                    for _ in 0..layers {
                         self.text.push('}');
                     }
-                    s = tail;
-                }
-                "xrightarrow" | "xleftarrow" if group(t).is_some() => {
-                    let (label, tail) = group(t).unwrap();
-                    self.text.push_str(r"\overset{");
-                    self.math_text(label, depth + 1)?;
-                    self.text.push_str(if cmd == "xrightarrow" {
-                        r"}{\longrightarrow}"
-                    } else {
-                        r"}{\longleftarrow}"
-                    });
                     s = tail;
                 }
                 "underbrace" | "overbrace" if group(t).is_some() => {
@@ -1629,20 +1620,10 @@ impl Document {
                 "dotsb" | "dotsi" | "dotsm" => self.text.push_str(r"\cdots "),
                 "implies" => self.text.push_str(r"\Longrightarrow "),
                 "impliedby" => self.text.push_str(r"\Longleftarrow "),
-                "because" => self.atom(" because "),
-                "therefore" => self.atom(" therefore "),
-                "nexists" => self.atom(" not exists "),
-                "subsetneq" | "varsubsetneq" => self.atom(" subset.neq "),
-                "supsetneq" | "varsupsetneq" => self.atom(" supset.neq "),
-                "nsubseteq" => self.atom(" not subset.eq "),
-                "nsupseteq" => self.atom(" not supset.eq "),
-                "lesssim" => self.atom(" lt.tilde "),
+                "varsubsetneq" => self.text.push_str(r"\subsetneq "),
+                "varsupsetneq" => self.text.push_str(r"\supsetneq "),
                 "Pr" | "deg" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
                 "varnothing" => self.text.push_str(r"\emptyset "),
-                "rightharpoonup" => {
-                    self.atom(r#" overset("w",→) "#);
-                    self.notes.insert("⇀ は弱収束の矢印として表示".into());
-                }
                 "left" => {
                     fences.push(t.starts_with('.'));
                     if let Some(rest) = t.strip_prefix('.') {
@@ -1676,18 +1657,12 @@ impl Document {
                     self.notes.insert("結合セルを通常のセルに変換".into());
                 }
                 "textbf" | "textup" | "texttt" | "textit" | "textrm" | "textsf" | "textnormal"
-                | "mbox"
                     if group(t).is_some() =>
                 {
                     let (body, tail) = group(t).unwrap();
                     self.math_label(body, depth + 1)?;
                     s = tail;
                 }
-                "llcorner" => self.atom("⌞"),
-                "lrcorner" => self.atom("⌟"),
-                "ulcorner" => self.atom("⌜"),
-                "urcorner" => self.atom("⌝"),
-                "asymp" => self.atom("≍"),
                 "mathrm" | "text"
                     if group(t).is_some()
                         && (cmd == "text"
@@ -1718,16 +1693,8 @@ impl Document {
                     s = group(t).unwrap().1;
                     self.notes.insert("式の色を確認".into());
                 }
-                "bigvee" => self.atom("∨"),
                 "essinf" | "esssup" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
                 "%" => self.atom(r#""\u{25}""#),
-                "S" => self.text.push_str(r"\text{§}"),
-                "gtrsim" => self.atom(" gt.tilde "),
-                "ll" => self.text.push_str(r"\text{≪}"),
-                "gg" => self.text.push_str(r"\text{≫}"),
-                "rightleftarrows" => self.text.push_str(r"\text{⇄}"),
-                "fallingdotseq" => self.text.push_str(r"\text{≒}"),
-                "Downarrow" => self.text.push_str(r"\text{↓}"),
                 "tag" | "hspace" if group(t.trim_start_matches('*')).is_some() => {
                     let (v, a) = group(t.trim_start_matches('*')).unwrap();
                     s = a;
@@ -1751,39 +1718,19 @@ impl Document {
                     self.math_text(v, depth + 1)?;
                     s = a;
                 }
-                "bigotimes" => self.text.push_str(r"\otimes "),
-                "bigoplus" => self.text.push_str(r"\oplus "),
-                "longleftrightarrow" => self.text.push_str(r"\leftrightarrow "),
                 "arg" => self.text.push_str(r"\operatorname{arg}"),
                 "not"
-                    if command(t.trim_start()).is_some_and(|p| {
-                        matches!(p.0, "subset" | "supset" | "subseteq" | "supseteq")
-                    }) =>
+                    if command(t.trim_start())
+                        .is_some_and(|p| matches!(p.0, "subset" | "supset")) =>
                 {
                     let (name, tail) = command(t.trim_start()).unwrap();
-                    self.atom(match name {
-                        "subset" => " subset.not ",
-                        "supset" => " supset.not ",
-                        "subseteq" => " not subset.eq ",
-                        _ => " not supset.eq ",
+                    self.atom(if name == "subset" {
+                        " subset.not "
+                    } else {
+                        " supset.not "
                     });
                     s = tail;
                 }
-                "ni" => self.text.push_str(r"\text{∋}"),
-                "bullet" => {
-                    self.text.push('{');
-                    self.atom(r#""•""#);
-                    self.text.push('}');
-                }
-                "sqcup" | "bigsqcup" => {
-                    self.atom(" overset(⋅,∪) ");
-                    self.notes.insert("⊔ を点付きの和集合記号で表示".into());
-                }
-                "star" => {
-                    self.text.push_str(r"\ast ");
-                    self.notes.insert("⋆ を ∗ で表示".into());
-                }
-                "rhd" => self.text.push_str(r"\text{▷}"),
                 _ => self.text.push_str(raw),
             }
         }
@@ -1848,7 +1795,21 @@ impl Document {
         Ok(())
     }
 
-    fn math_label(&mut self, mut body: &str, depth: usize) -> Result<()> {
+    // TeX accepts a text command as the entire argument of an unbraced
+    // script. Keep all of its runs (including nested math) under the script.
+    fn math_label(&mut self, body: &str, depth: usize) -> Result<()> {
+        let script = self.text.trim_end().ends_with(['^', '_']);
+        if script {
+            self.text.push('{');
+        }
+        self.math_label_runs(body, depth)?;
+        if script {
+            self.text.push('}');
+        }
+        Ok(())
+    }
+
+    fn math_label_runs(&mut self, mut body: &str, depth: usize) -> Result<()> {
         ensure!(depth < 48, "数式注記が深すぎます");
         let mut label = String::new();
         while !body.is_empty() {

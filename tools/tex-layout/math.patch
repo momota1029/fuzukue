@@ -8,7 +8,7 @@
          ("𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧", b'a', "mathit"),
          ("𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵", b'A', "mathcal"),
          ("𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙℚℝ𝕊𝕋𝕌𝕍𝕎𝕏𝕐ℤ", b'A', "mathbb"),
-@@ -50,10 +51,102 @@
+@@ -50,10 +51,137 @@
              return Ok(format!("\\{style}{{{}}}", char::from(start + i as u8)));
          }
      }
@@ -36,6 +36,17 @@
 +        '≲' => "lesssim",
 +        '≳' => "gtrsim",
 +        '≰' => "nleq",
++        '≇' => "ncong",
++        '≁' => "nsim",
++        '≄' => "nsimeq",
++        '≉' => "napprox",
++        '≮' => "nless",
++        '≯' => "ngtr",
++        '⋠' => "npreceq",
++        '⋡' => "nsucceq",
++        '⊀' => "nprec",
++        '⊁' => "nsucc",
++        '⟷' => "longleftrightarrow",
 +        '≱' => "ngeq",
 +        '♯' => "sharp",
 +        '♭' => "flat",
@@ -48,6 +59,28 @@
 +        '≶' => "lessgtr",
 +        '≷' => "gtrless",
 +        '⋆' => "star",
++        '≪' => "ll",
++        '≫' => "gg",
++        '≍' => "asymp",
++        '≒' => "fallingdotseq",
++        '∋' => "ni",
++        '⊔' => "sqcup",
++        '⊓' => "sqcap",
++        '⨆' => "bigsqcup",
++        '⊑' => "sqsubseteq",
++        '⊒' => "sqsupseteq",
++        '⇝' => "rightsquigarrow",
++        '⇜' => "leftsquigarrow",
++        '⇓' => "Downarrow",
++        '⇑' => "Uparrow",
++        '⇕' => "Updownarrow",
++        '↕' => "updownarrow",
++        '↛' => "nrightarrow",
++        '§' => "S",
++        '⌞' => "llcorner",
++        '⌟' => "lrcorner",
++        '⌜' => "ulcorner",
++        '⌝' => "urcorner",
 +        '⊳' => "rhd",
 +        '⊲' => "lhd",
 +        '⊵' => "unrhd",
@@ -100,8 +133,10 @@
 +        '∵' => "because",
 +        '∴' => "therefore",
 +        '✓' => "checkmark",
-+        '▴' => "blacktriangle",
-+        '▾' => "blacktriangledown",
++        '▲' | '▴' => "blacktriangle",
++        '◀' => "blacktriangleleft",
++        '▶' => "blacktriangleright",
++        '▼' | '▾' => "blacktriangledown",
 +        '▪' => "blacksquare",
 +        '◇' => "Diamond",
 +        '◊' => "lozenge",
@@ -189,7 +224,7 @@
          self.emit("(");
 --- a/crates/yu-core/src/yumark/tex_draft/formula/symbols.rs
 +++ b/crates/yu-core/src/yumark/tex_draft/formula/symbols.rs
-@@ -2,6 +2,90 @@
+@@ -2,6 +2,127 @@
  // reverse mappings used by the LaTeX writer.
  pub(super) fn atom(name: &str) -> Option<&'static str> {
      Some(match name {
@@ -214,12 +249,47 @@
 +        "lesssim" => "≲",
 +        "gtrsim" => "≳",
 +        "nleq" => "≰",
++        "ncong" => "≇",
++        "nsim" => "≁",
++        "nsimeq" => "≄",
++        "napprox" => "≉",
++        "nless" => "≮",
++        "ngtr" => "≯",
++        "npreceq" => "⋠",
++        "nsucceq" => "⋡",
++        "nprec" => "⊀",
++        "nsucc" => "⊁",
++        "longleftrightarrow" => "⟷",
 +        "ngeq" => "≱",
 +        "star" => "⋆",
-+        "rhd" => "⊳",
-+        "lhd" => "⊲",
-+        "unrhd" => "⊵",
-+        "unlhd" => "⊴",
++        "ll" => "≪",
++        "gg" => "≫",
++        "gtrless" => "≷",
++        "lessgtr" => "≶",
++        "asymp" => "≍",
++        "fallingdotseq" => "≒",
++        "ni" | "owns" => "∋",
++        "sqcup" => "⊔",
++        "sqcap" => "⊓",
++        "bigsqcup" => "⨆",
++        "sqsubseteq" => "⊑",
++        "sqsupseteq" => "⊒",
++        "rightsquigarrow" => "⇝",
++        "leftsquigarrow" => "⇜",
++        "Downarrow" => "⇓",
++        "Uparrow" => "⇑",
++        "Updownarrow" => "⇕",
++        "updownarrow" => "↕",
++        "nrightarrow" => "↛",
++        "S" => "§",
++        "llcorner" => "⌞",
++        "lrcorner" => "⌟",
++        "ulcorner" => "⌜",
++        "urcorner" => "⌝",
++        "rhd" | "vartriangleright" => "⊳",
++        "lhd" | "vartriangleleft" => "⊲",
++        "unrhd" | "trianglerighteq" => "⊵",
++        "unlhd" | "trianglelefteq" => "⊴",
 +        "rightharpoonup" => "⇀",
 +        "rightharpoondown" => "⇁",
 +        "leftharpoonup" => "↼",
@@ -268,8 +338,10 @@
 +        "because" => "∵",
 +        "therefore" => "∴",
 +        "checkmark" => "✓",
-+        "blacktriangle" => "▴",
-+        "blacktriangledown" => "▾",
++        "blacktriangle" => "▲",
++        "blacktriangleleft" => "◀",
++        "blacktriangleright" => "▶",
++        "blacktriangledown" => "▼",
 +        "blacksquare" => "▪",
 +        "Diamond" => "◇",
 +        "lozenge" => "◊",
@@ -280,7 +352,7 @@
          "alpha" => "α",
          "beta" => "β",
          "gamma" => "γ",
-@@ -53,7 +137,7 @@
+@@ -53,7 +174,7 @@
          "supset" => "⊃",
          "subseteq" => "⊆",
          "supseteq" => "⊇",
@@ -289,7 +361,7 @@
          "cup" => "∪",
          "cap" => "∩",
          "to" | "rightarrow" => "→",
-@@ -89,8 +173,8 @@
+@@ -89,8 +210,8 @@
          "bigcup" => "⋃",
          "bigcap" => "⋂",
          "ell" => "ℓ",
@@ -300,7 +372,7 @@
          "vdots" => "⋮",
          "ddots" => "⋱",
          "longrightarrow" => "⟶",
-@@ -128,6 +212,9 @@
+@@ -128,6 +249,9 @@
          "ddagger" => "‡",
          "prime" => "′",
          "eqqcolon" => "=:",
@@ -310,7 +382,7 @@
          "limsup" => "limits(\"lim sup\")",
          "liminf" => "limits(\"lim inf\")",
          "log" => "op(\"log\")",
-@@ -169,6 +256,11 @@
+@@ -169,6 +293,11 @@
                  .chars()
                  .nth(c as usize - 'A' as usize);
          }

@@ -12,7 +12,27 @@ pub(super) struct CrossRefs {
     urls: BTreeSet<String>,
 }
 
+// amsmath saves the original \label as \ltx@label. A document may
+// attach additional reference keys to one display using this literal name.
+// Never expand the contents of an arbitrary \csname.
+fn adjacent_label(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    s.strip_prefix(r"\label")
+        .or_else(|| s.strip_prefix(r"\csname ltx@label\endcsname"))
+        .and_then(group)
+}
+
 impl CrossRefs {
+    pub(super) fn after_aliases<'s>(&self, key: &str, mut tail: &'s str) -> &'s str {
+        while let Some((other, rest)) = adjacent_label(tail) {
+            if self.aliases.get(other.trim()).map(String::as_str) != Some(key.trim()) {
+                break;
+            }
+            tail = rest;
+        }
+        tail
+    }
+
     pub(super) fn add_external(&mut self, external: &Catalog) {
         for (key, name) in external.entries() {
             self.labels
@@ -98,11 +118,10 @@ impl CrossRefs {
                             self.labels.insert(key.trim().to_owned(), current.into());
                         }
                         body = t;
-                        while let Some((other, after)) =
-                            body.trim_start().strip_prefix(r"\label").and_then(group)
-                        {
+                        while let Some((other, after)) = adjacent_label(body) {
                             if !key.is_empty()
                                 && !other.is_empty()
+                                && other.trim() != key.trim()
                                 && !key.contains('\\')
                                 && !other.contains('\\')
                             {

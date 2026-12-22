@@ -314,6 +314,21 @@ fuzukue の Yumark では、数式内で `cal(F)`、`bb(R)`、`alpha`、`subset.
 `root(n, x_i)`、`frac(1,2)_3`、`mat(1, 2; 3, 4)`、`cases(x & x > 0, 0 & x <= 0)`、
 `->`、`=>`、`!=` も使用できる。根指数は根号の左肩に置いた上付き文字で近似する。
 `cal` と `bb` はラテン大文字に対応し、`mathcal` と `mathbb` も使える。本文の強調記法や式中の引用文字列は保つ。
+
+| 元の式 | Yumark での編集例 |
+|---|---|
+| `\mathcal S_\rhd` | `cal(S)_gt.closed` |
+| `d_\text{距離}` | `d_("距離")` |
+| `X\not\cong Y` | `X tilde.equiv.not Y` |
+| `A\not\preceq B` | `A prec.curly.eq.not B` |
+| `X\rightharpoonup Y` | `X harpoon.rt Y` |
+| `A\xRightarrow[g]{f}B` | `A underset(g,overset(f,arrow.r.double.long)) B` |
+| `a\star b\ast c` | `a star b * c` |
+
+注釈付きの矢印には上下の式を付ける。長い注釈に合わせた軸の伸長は未対応。
+同じ数式の `\label{主キー}` に続く `\csname ltx@label\endcsname{別名}` は主キーへの参照にまとめる。
+任意の `\csname` は実行しない。
+
 次の 2 行を `write_article` などの前に置くと、本文で `$family subset.eq bb(R), alpha * square(x)$` と書ける。
 
 ```yu
@@ -398,6 +413,10 @@ Python の PyMuPDF、IPAexGothic、原ノ味ゴシック、Liberation Sans と�
 別の原稿では本文の途中で文字サイズを切り替え、数式番号の大きさ、独立数式の前後で段落を分けた
 ときの行位置、横罫線の位置を原本 PDF と比較する。背景色だけを設定した Beamer では、等号を含む行内数式を本文と一緒に出力できることも確かめる。
 
+記号の検査では 257 コマンドを校正用の原稿に並べ、編集可能な半角の綴りに変換できたことと、
+出力した PDF の文字が 237 種類の期待値に一致することを確かめる。PyMuPDF が必要。
+
+    python3 -B scripts/test-tex-symbols.py target/debug/examples/tex_to_yumark
     python3 -B scripts/test-jsclasses.py target/debug/examples/tex_to_yumark --extended
     python3 -B scripts/test-beamer-layout.py target/debug/examples/tex_to_yumark
     python3 -B scripts/test-beamer-themes.py target/debug/examples/tex_to_yumark

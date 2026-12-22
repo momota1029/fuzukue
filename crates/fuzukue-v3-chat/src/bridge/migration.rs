@@ -917,6 +917,103 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
     }
 
     #[test]
+    fn unbraced_script_labels_and_ams_relations_are_editable() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath,amssymb,mathtools}
+\begin{document}
+式\eqref{eq:alias} と \ref{eq:second} の参照。
+\begin{equation}\label{eq:test}
+\csname ltx@label\endcsname{eq:alias}\csname ltx@label\endcsname{eq:second}
+d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
+\end{equation}
+\[ A \xRightarrow{\ \eta^1\ } B \xLeftarrow[\beta]{n} C \xLeftrightarrow{f} D \xleftrightarrow[j]{i} E \]
+\[ \mathcal S_\rhd \nsim b \nsimeq c \napprox d \not< e \not > f \nprec g \nsucc h \not \succeq i \]
+\[ a \not\parallel b \not\mid c \not\leq d \not\geq e \not\subseteq f \not\supseteq g \]
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(!doc.text.contains(r"\csname"));
+        assert_eq!(doc.text.matches(r"\label{eq:test}").count(), 1);
+        assert_eq!(doc.text.matches(r"\ref{eq:test}").count(), 2);
+        assert!(doc.text.contains(r"d_{\text{距離}}"));
+        assert!(doc.text.contains(r"\npreceq"));
+        verify_layout_fixture(
+            input,
+            &[
+                r#"d_("距離")"#,
+                "tilde.equiv.not",
+                "prec.curly.eq.not",
+                "cal(S)_gt.closed",
+                "lt.not",
+                "gt.not",
+                "tilde.not",
+                "approx.not",
+                "succ.curly.eq.not",
+                "parallel.not",
+                "divides.not",
+                "subset.eq.not",
+                "supset.eq.not",
+                "arrow.r.double.long",
+                "underset(beta,overset(n,arrow.l.double.long))",
+                "arrow.l.r.double.long",
+                "arrow.l.r.long",
+                r#"\tag("1")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn unrelated_csname_and_unknown_negation_remain_for_review() -> Result<()> {
+        let input = r"\documentclass{article}
+\begin{document}
+\begin{equation}\label{eq:one}\csname other@label\endcsname{eq:two} x \not\unknown y\end{equation}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(doc.text.contains(r"\csname other@label\endcsname{eq:two}"));
+        assert!(doc.text.contains(r"\not\unknown"));
+        Ok(())
+    }
+
+    #[test]
+    fn keep_the_shape_and_direction_of_math_operators() -> Result<()> {
+        let input = r"\documentclass{article}
+\usepackage{amsmath,amssymb,mathtools}
+\begin{document}
+\[ A \rightharpoonup B \twoheadrightarrow C \rightsquigarrow D \Downarrow E \]
+\[ a\star b \ast c \sqcup d \rhd e \triangleright f \ni g \Diamond h \]
+\[ \mu\mathbin{\llcorner}A\quad \varsigma \mathrel{\to}T \]
+\[ \bigvee_{i} X_i \bigotimes Y \bigoplus Z \iiint_A f \iiiint_B g \]
+\[ \blacktriangle \blacktriangledown \xrightleftharpoons[s]{t} \blacktriangleright \]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "harpoon.rt",
+                "arrow.r.twohead",
+                "arrow.r.squiggly",
+                "arrow.b.double",
+                "star",
+                "*",
+                "union.sq",
+                "corner.l.b A",
+                "sigma.alt",
+                "gt.closed",
+                "triangle.stroked.r",
+                "in.rev",
+                "diamond.stroked",
+                "or.big",
+                "times.o.big",
+                "plus.o.big",
+                "integral.triple",
+                "integral.quad",
+                "harpoons.rtlb",
+                "triangle.filled.t",
+                "triangle.filled.b",
+                "triangle.filled.r",
+            ],
+        )
+    }
+
+    #[test]
     fn tagged_display_and_forward_math_reference() -> Result<()> {
         let input = r"\documentclass{article}
 \usepackage{amsmath}

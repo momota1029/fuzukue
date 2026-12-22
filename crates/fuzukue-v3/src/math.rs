@@ -45,6 +45,7 @@ const SYMBOLS: &[(&str, char)] = &[
     ("arrow.l", '←'),
     ("arrow.l.squiggly", '⇜'),
     ("arrow.l.r", '↔'),
+    ("arrow.l.r.long", '⟷'),
     ("arrow.r.double", '⇒'),
     ("arrow.l.double", '⇐'),
     ("arrow.r.long", '⟶'),
@@ -62,6 +63,7 @@ const SYMBOLS: &[(&str, char)] = &[
     ("epsilon.alt", 'ϵ'),
     ("phi.alt", 'ϕ'),
     ("theta.alt", 'ϑ'),
+    ("sigma.alt", 'ς'),
     ("ell", 'ℓ'),
     ("dots.h", '…'),
     ("dots.h.c", '⋯'),
@@ -107,6 +109,17 @@ const SYMBOLS: &[(&str, char)] = &[
     ("lt.gt", '≶'),
     ("gt.lt", '≷'),
     ("le.not", '≰'),
+    ("tilde.equiv.not", '≇'),
+    ("tilde.not", '≁'),
+    ("tilde.eq.not", '≄'),
+    ("approx.not", '≉'),
+    ("lt.not", '≮'),
+    ("gt.not", '≯'),
+    ("prec.curly.eq.not", '⋠'),
+    ("succ.curly.eq.not", '⋡'),
+    ("prec.not", '⊀'),
+    ("succ.not", '⊁'),
+    ("divides.not", '∤'),
     ("ge.not", '≱'),
     ("parallel.not", '∦'),
     ("subset.eq.not", '⊈'),
@@ -122,6 +135,102 @@ const SYMBOLS: &[(&str, char)] = &[
     ("models", '⊨'),
     ("tack.r", '⊢'),
     ("tack.l", '⊣'),
+    ("Im", 'ℑ'),
+    ("Re", 'ℜ'),
+    ("aleph", 'ℵ'),
+    ("and.big", '⋀'),
+    ("angle", '∠'),
+    ("angle.arc", '∡'),
+    ("arrow.b.double", '⇓'),
+    ("arrow.bl", '↙'),
+    ("arrow.br", '↘'),
+    ("arrow.l.hook", '↩'),
+    ("arrow.l.twohead", '↞'),
+    ("arrow.r.hook", '↪'),
+    ("arrow.r.squiggly", '⇝'),
+    ("arrow.r.twohead", '↠'),
+    ("arrow.t.b", '↕'),
+    ("arrow.t.b.double", '⇕'),
+    ("arrow.t.double", '⇑'),
+    ("arrow.tl", '↖'),
+    ("arrow.tr", '↗'),
+    ("arrows.lr", '⇆'),
+    ("arrows.rl", '⇄'),
+    ("asymp", '≍'),
+    ("because", '∵'),
+    ("bullet", '•'),
+    ("checkmark", '✓'),
+    ("corner.l.b", '⌞'),
+    ("corner.l.t", '⌜'),
+    ("corner.r.b", '⌟'),
+    ("corner.r.t", '⌝'),
+    ("dagger", '†'),
+    ("dagger.double", '‡'),
+    ("diamond.stroked", '◇'),
+    ("diamond.stroked.small", '⋄'),
+    ("dot.o.big", '⨀'),
+    ("dotless.i", 'ı'),
+    ("dotless.j", 'ȷ'),
+    ("dots.down", '⋱'),
+    ("eq.dots.down", '≒'),
+    ("forces", '⊩'),
+    ("gt.closed", '⊳'),
+    ("gt.closed.eq", '⊵'),
+    ("gt.eq.not", '≱'),
+    ("gt.eq.slant", '⩾'),
+    ("gt.tilde", '≳'),
+    ("harpoon.lb", '↽'),
+    ("harpoon.lt", '↼'),
+    ("harpoon.rb", '⇁'),
+    ("harpoon.rt", '⇀'),
+    ("harpoons.rtlb", '⇌'),
+    ("in.rev", '∋'),
+    ("integral.quad", '⨌'),
+    ("inter.sq", '⊓'),
+    ("kappa.alt", 'ϰ'),
+    ("lozenge.stroked", '◊'),
+    ("lt.closed", '⊲'),
+    ("lt.closed.eq", '⊴'),
+    ("lt.eq.not", '≰'),
+    ("lt.eq.slant", '⩽'),
+    ("lt.tilde", '≲'),
+    ("minus.o", '⊖'),
+    ("or.big", '⋁'),
+    ("pee", '℘'),
+    ("pi.alt", 'ϖ'),
+    ("planck", 'ℏ'),
+    ("plus.o.big", '⨁'),
+    ("prec.curly.eq", '≼'),
+    ("rho.alt", 'ϱ'),
+    ("section", '§'),
+    ("slash.o", '⊘'),
+    ("square.filled.tiny", '▪'),
+    ("star.op", '⋆'),
+    ("subset.double", '⋐'),
+    ("subset.eq.sq", '⊑'),
+    ("subset.neq", '⊊'),
+    ("subset.not", '⊄'),
+    ("succ.curly.eq", '≽'),
+    ("supset.double", '⋑'),
+    ("supset.eq.sq", '⊒'),
+    ("supset.neq", '⊋'),
+    ("supset.not", '⊅'),
+    ("surd", '√'),
+    ("tack.r.not", '⊬'),
+    ("therefore", '∴'),
+    ("times.l", '⋉'),
+    ("times.o.big", '⨂'),
+    ("triangle.filled.b", '▼'),
+    ("triangle.filled.l", '◀'),
+    ("triangle.filled.r", '▶'),
+    ("triangle.filled.t", '▲'),
+    ("triangle.stroked.l", '◁'),
+    ("triangle.stroked.r", '▷'),
+    ("union.plus", '⊎'),
+    ("union.plus.big", '⨄'),
+    ("union.sq", '⊔'),
+    ("union.sq.big", '⨆'),
+    ("wreath", '≀'),
     ("oo", '∞'),
     ("RR", 'ℝ'),
     ("NN", 'ℕ'),
@@ -131,21 +240,6 @@ const SYMBOLS: &[(&str, char)] = &[
     ("EE", '𝔼'),
     ("PP", 'ℙ'),
 ];
-
-// These glyphs are available as text atoms in the compositor's fallback face.
-fn text_atom(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "because" => r#""∵""#,
-        "therefore" => r#""∴""#,
-        "subset.neq" => r#""⊊""#,
-        "supset.neq" => r#""⊋""#,
-        "subset.not" => r#""⊄""#,
-        "supset.not" => r#""⊅""#,
-        "lt.tilde" => r#""≲""#,
-        "gt.tilde" => r#""≳""#,
-        _ => return None,
-    })
-}
 
 fn symbol(name: &str) -> Option<char> {
     if let Some((_, v)) = SYMBOLS.iter().find(|(n, _)| *n == name) {
@@ -477,15 +571,17 @@ pub fn lower(source: &str) -> Notation {
                         .take_while(|b| b.is_ascii_alphabetic() || *b == b'.')
                         .count();
                     let full = s[..end].trim_end_matches('.');
-                    if symbol(full).is_some() || text_atom(full).is_some() {
+                    if symbol(full).is_some() {
                         i = start + full.len();
                         name = full;
                     }
                 }
-                if let Some(text) = text_atom(name) {
-                    text.to_string()
+                let Some(value) = symbol(name) else { continue };
+                // Latin Modern Math omits the wide diamond. Measure the
+                // same codepoint as a text atom in the fallback face.
+                if value == '◇' {
+                    r#""◇""#.to_string()
                 } else {
-                    let Some(value) = symbol(name) else { continue };
                     value.to_string()
                 }
             }
@@ -550,7 +646,11 @@ mod tests {
         {
             assert_eq!(
                 lower(&format!("$ {} $", spelling(c).unwrap())).text,
-                format!("$ {c} $")
+                if c == '◇' {
+                    r#"$ "◇" $"#.to_owned()
+                } else {
+                    format!("$ {c} $")
+                }
             );
         }
     }
