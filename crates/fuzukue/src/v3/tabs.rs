@@ -108,6 +108,7 @@ pub(super) struct Tabs {
     pub desktop_projects: Option<Vec<String>>,
     pub roots_version: usize,
     pub thread_settings: bool,
+    pub chat_permissions: Option<bool>,
     pub app_skills: bool,
     rails: HashMap<String, Rail>,
     pub tools: HashMap<(String, String), (fuzukue_v3::TabTools, String)>,

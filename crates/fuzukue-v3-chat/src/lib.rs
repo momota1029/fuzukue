@@ -8,7 +8,9 @@ use tokio::{
 };
 
 mod bridge;
-pub use bridge::{project_component, serve_tex_pdf, Bridge, Desktop, Project, TexExport};
+pub use bridge::{
+    destination, project_component, serve_tex_pdf, Bridge, Desktop, Project, TexExport,
+};
 mod codex;
 mod demo;
 mod models;
@@ -34,9 +36,12 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    permission: fuzukue_v3::PermissionMode,
+    roots: Vec<(String, PathBuf)>,
     development: Vec<(String, PathBuf)>,
     bridge: Arc<Bridge>,
     actions: Arc<std::sync::Mutex<Vec<fuzukue_v3::Suggestion>>>,
+    saves: Arc<std::sync::Mutex<Vec<fuzukue_v3::Suggestion>>>,
     inbox: Arc<BTreeMap<String, InboxFile>>,
     attached: Arc<Vec<String>>,
     journal: bool,
@@ -49,6 +54,15 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn with_access(
+        mut self,
+        mode: fuzukue_v3::PermissionMode,
+        roots: Vec<(String, PathBuf)>,
+    ) -> Self {
+        self.permission = mode;
+        self.roots = roots;
+        self
+    }
     /// Rules are ordered pairs of (condition, model ID). An empty default
     /// preserves the local CLI's choice. Clones keep the same process budget.
     pub fn with_models(self, default: String, rules: Vec<(String, String)>) -> Self {
@@ -102,9 +116,12 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            permission: fuzukue_v3::PermissionMode::Confirm,
+            roots: vec![],
             development: vec![],
             bridge: Default::default(),
             actions: Default::default(),
+            saves: Default::default(),
             inbox: Default::default(),
             attached: Default::default(),
             journal: false,
@@ -159,6 +176,8 @@ pub enum Event {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Output {
+    /// Host-side changes for bound projects without a local callback.
+    pub saves: Vec<fuzukue_v3::Suggestion>,
     pub suggestions: Vec<fuzukue_v3::Suggestion>,
     /// A plain-text notebook entry. Never interpreted as code.
     pub note: String,
@@ -204,11 +223,14 @@ pub async fn run(config: Config, input: Input, tx: mpsc::Sender<Event>) -> Resul
     validate(&input)?;
     config.models.validate()?;
     let actions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let saves = Arc::new(std::sync::Mutex::new(Vec::new()));
     let config = Config {
+        saves: saves.clone(),
         actions: actions.clone(),
         ..config
     };
     let mut output = execute(config, Arc::new(input), tx).await?;
+    output.saves = std::mem::take(&mut *saves.lock().unwrap());
     output.suggestions = std::mem::take(&mut *actions.lock().unwrap());
     Ok(output)
 }
@@ -233,7 +255,12 @@ fn validate(input: &Input) -> Result<()> {
                 && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
             "Expected a relative document name"
         );
-        ensure!(text.len() <= 1024 * 1024, "Document exceeds 1 MiB");
+        let limit = if path == "manuscript.yu" {
+            fuzukue_v3::MANUSCRIPT_BYTES
+        } else {
+            1024 * 1024
+        };
+        ensure!(text.len() <= limit, "Document is too large");
         size = size.saturating_add(path.len());
     }
     ensure!(size <= MAX_INPUT, "Chat input exceeds 384 KiB");
@@ -273,13 +300,14 @@ async fn execute(
     mut input: Arc<Input>,
     tx: mpsc::Sender<Event>,
 ) -> Result<Output> {
-    if config.development.is_empty() {
+    let planning = config.permission == fuzukue_v3::PermissionMode::Plan;
+    if config.development.is_empty() && !planning {
         if input.references.is_none() {
             if let Some(output) = bridge::command::direct(&config, &input.message, &tx).await? {
                 return Ok(output);
             }
         }
-        if let Some(output) = codex::harness::quick(&input) {
+        if let Some(output) = codex::harness::quick(&input, config.permission.automatic()) {
             return Ok(output);
         }
     }
@@ -291,6 +319,7 @@ async fn execute(
             .documents
             .get("manuscript.yu")
             .is_none_or(|text| supports_journal(text));
+    config.journal &= !planning;
     if let Some(path) = config
         .executable
         .as_deref()
@@ -328,6 +357,7 @@ async fn execute(
             reply,
             edits: Default::default(),
             note: String::new(),
+            saves: vec![],
             suggestions: vec![],
         });
     }
@@ -356,6 +386,22 @@ async fn execute(
             .materials
             .insert("web/supplements".into(), finding.report);
     }
+    if let Some(path) = config
+        .executable
+        .as_ref()
+        .filter(|_| config.permission.automatic() || planning)
+    {
+        // One coordinator can read, edit, re-read and keep talking in the
+        // same MCP session. No round trip through read-only workers.
+        let result = codex::invoke(&config, path, &input, codex::Stage::Act, Some(&tx)).await?;
+        return complete(&config, &input, result);
+    }
+    if planning {
+        return Ok(Output {
+            reply: "プランのみ。対象と変更箇所を確認し、編集後に保存結果を照合します。デモではファイルを変更しません。".into(),
+            saves: vec![], suggestions: vec![], edits: Default::default(), note: String::new(),
+        });
+    }
     let plan = match config.executable.as_ref() {
         Some(path) => codex::invoke(&config, path, &input, codex::Stage::Plan, Some(&tx)).await?,
         None => demo::plan(&input, config.journal),
@@ -373,6 +419,7 @@ async fn execute(
         ensure!(!plan.reply.trim().is_empty(), "Empty chat reply");
         ensure!(plan.note.len() <= 16384, "Research entry too long");
         return Ok(Output {
+            saves: vec![],
             suggestions: vec![],
             note: if config.journal {
                 plan.note
@@ -439,9 +486,22 @@ async fn execute(
             )
             .await?
         }
-        None => demo::synthesize(&input, &reports),
+        None => demo::synthesize(&input, &reports, config.permission.automatic()),
     };
+    complete(&config, &input, result)
+}
+
+fn complete(config: &Config, input: &Input, result: Synthesis) -> Result<Output> {
     ensure!(!result.reply.trim().is_empty(), "Empty chat reply");
+    if config.permission == fuzukue_v3::PermissionMode::Plan {
+        return Ok(Output {
+            reply: result.reply,
+            saves: vec![],
+            suggestions: vec![],
+            edits: Default::default(),
+            note: String::new(),
+        });
+    }
     ensure!(result.note.len() <= 16384, "Research entry too long");
     let journal = config.journal && result.edits.is_empty();
     let mut edits = BTreeMap::new();
@@ -460,6 +520,7 @@ async fn execute(
     }
     edits.retain(|name, text| input.documents[name] != *text);
     Ok(Output {
+        saves: vec![],
         suggestions: vec![],
         note: if journal { result.note } else { String::new() },
         reply: result.reply,

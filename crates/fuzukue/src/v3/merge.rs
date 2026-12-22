@@ -155,7 +155,7 @@ pub fn chunks(base: &str, local: &str, remote: &str) -> Vec<Merge> {
     })
 }
 
-// A manuscript is limited to 1 MiB. Bound the diff's working set separately:
+// Bound the diff's working set separately from the manuscript size.
 // first anchor on whole lines, then segment only the changed runs.
 const MAX_TOKENS: usize = 65_536;
 const MAX_EDITS: usize = 4096;

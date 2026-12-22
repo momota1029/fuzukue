@@ -13,6 +13,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+/// An edited book must still fit the same document bound as a TeX export.
+pub const MANUSCRIPT_BYTES: usize = 4 * 1024 * 1024;
+/// The pretty JSON includes the draft and individual source correspondences.
+pub const SOURCE_MAP_BYTES: usize = 16 * 1024 * 1024;
+
 /// The default folder retains leaf-only keys, including all earlier histories.
 pub const PRIMARY: &str = "原稿";
 pub fn document_key(path: &str) -> &str {
@@ -170,6 +175,36 @@ pub struct TabTools {
     pub tools: Vec<Value>,
 }
 
+/// Selected by the user for an individual turn. Keep the v2 names on disk.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    Confirm,
+    #[default]
+    AcceptEdits,
+    Plan,
+    Auto,
+    AllowAll,
+}
+
+impl PermissionMode {
+    pub const LEVELS: [Self; 5] = [
+        Self::Confirm,
+        Self::AcceptEdits,
+        Self::Plan,
+        Self::Auto,
+        Self::AllowAll,
+    ];
+
+    pub fn automatic(self) -> bool {
+        matches!(self, Self::AcceptEdits | Self::Auto | Self::AllowAll)
+    }
+
+    pub fn commands(self) -> bool {
+        matches!(self, Self::Auto | Self::AllowAll)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Suggestion {
@@ -244,6 +279,10 @@ pub struct WorkspaceQuery {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkspaceOp {
+    /// The host checks the current turn grant and revalidates the source.
+    Apply {
+        change: Box<Suggestion>,
+    },
     List {
         path: String,
         offset: usize,
@@ -481,6 +520,8 @@ pub enum Request {
         id: String,
     },
     Ask {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission: Option<PermissionMode>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         skills: skills::Skills,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -511,6 +552,15 @@ pub enum Request {
         app_id: String,
         file: String,
         id: String,
+    },
+    /// The desktop installed the exact app/skill proposal or applied
+    /// the named action to its live app. Never executes a proposal.
+    AppliedLocal {
+        file: String,
+        app_id: String,
+        id: String,
+        revision: String,
+        action: bool,
     },
     Place {
         file: String,
@@ -607,6 +657,9 @@ pub enum Reply {
         manage_workspaces: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desktop_projects: Option<Vec<String>>,
+        /// None for older servers. True when native command modes are available.
+        #[serde(default)]
+        chat_permissions: Option<bool>,
         #[serde(default)]
         thread_settings: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -732,6 +785,8 @@ pub enum ChatUpdate {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionMode>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_bases: skills::Skills,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -22,7 +22,7 @@ If explicitly asked to edit an app skill or its reusable writing rules, read the
 
 /// Exact instructions also work offline. Free-form rewriting uses the usual
 /// review workflow. No string supplied here is interpreted as a path or code.
-pub(crate) fn quick(input: &Input) -> Option<crate::Output> {
+pub(crate) fn quick(input: &Input, automatic: bool) -> Option<crate::Output> {
     let app = input.references.as_ref().map_or("", |r| r.kind.as_str());
     let (key, rest) = command(app, &input.message)?;
     let old = input.documents.get(key.path())?;
@@ -43,10 +43,14 @@ pub(crate) fn quick(input: &Input) -> Option<crate::Output> {
                 "スキルの形式と長さを確認してください。上限は 32 KiB です。".into()
             } else {
                 edits.insert(key.path().to_string(), source);
-                format!(
-                    "{} の追記案を作りました。差分を確認してから反映できます。",
-                    key.path()
-                )
+                if automatic {
+                    format!("{} に追記します。", key.path())
+                } else {
+                    format!(
+                        "{} の追記案を作りました。差分を確認してから反映できます。",
+                        key.path()
+                    )
+                }
             }
         }
         _ => return None,
@@ -55,6 +59,7 @@ pub(crate) fn quick(input: &Input) -> Option<crate::Output> {
         reply,
         edits,
         note: String::new(),
+        saves: vec![],
         suggestions: vec![],
     })
 }

@@ -25,6 +25,7 @@ struct Server {
     running: chat::Running,
     tickets: workspaces::Tickets,
     address: SocketAddr,
+    local_rpc: bool,
     desktop: Option<String>,
     store: Arc<Mutex<Store>>,
     home: PathBuf,
@@ -179,6 +180,7 @@ impl Server {
             }
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
             Request::Ask {
+                permission,
                 skills,
                 development,
                 desktop,
@@ -194,18 +196,30 @@ impl Server {
                 message,
                 id,
             } => {
-                if let Some(roots) = &development {
-                    ensure!(!roots.is_empty(), "作業先を選んでください");
+                let mode = permission.unwrap_or(if development.is_some() {
+                    fuzukue_v3::PermissionMode::Auto
+                } else {
+                    fuzukue_v3::PermissionMode::Confirm
+                });
+                if mode.commands() || development.is_some() {
                     self.authorize_development(desktop.as_ref().map_or("", |d| d.key.as_str()))?;
                 }
-                let direct = development.is_some();
+                if let Some(roots) = &development {
+                    ensure!(!roots.is_empty(), "作業先を選んでください");
+                }
+                let direct = development.is_some() || !fuzukue_v3::is_dialogue(&file);
+                if direct && desktop.as_ref().is_some_and(|d| !d.peers.is_empty()) {
+                    bail!("この対話には別の作業先を指定できません");
+                }
+                let access = if direct {
+                    None
+                } else {
+                    self.workspace_access(desktop, relay, mode, &file, &project)?
+                };
                 self.ask(
+                    mode,
                     development,
-                    desktop
-                        .filter(|_| !direct)
-                        .map(|d| self.workspace_access(d, relay))
-                        .transpose()?
-                        .flatten(),
+                    access,
                     file,
                     app,
                     message,
@@ -287,6 +301,7 @@ impl Server {
                     Request::List => {
                         let (drafts, draft_apps) = s.drafts()?;
                         Ok(Reply::Files {
+                            chat_permissions: Some(self.desktop.is_some() || self.development),
                             manage_workspaces: self.manage_workspaces,
                             journal: true,
                             thread_settings: true,
@@ -472,6 +487,50 @@ impl Server {
                             Reply::Proposal { source }
                         })
                     }
+                    Request::AppliedLocal {
+                        file,
+                        app_id,
+                        id,
+                        revision,
+                        action,
+                    } => {
+                        s.check_target(&file)?;
+                        let room = if fuzukue_v3::is_dialogue(&file) {
+                            ""
+                        } else {
+                            &app_id
+                        };
+                        let mut doc = s.doc(&file)?;
+                        let turn = doc
+                            .room_mut(room)?
+                            .turns
+                            .iter_mut()
+                            .find(|t| t.id == id && t.permission.is_some_and(|p| p.automatic()))
+                            .context("Unknown automatic edit")?;
+                        if action {
+                            let i = turn
+                                .suggestions
+                                .iter()
+                                .position(|s| {
+                                    matches!(s, fuzukue_v3::Suggestion::Call { .. })
+                                        && store::key(s).is_ok_and(|d| d == revision)
+                                })
+                                .context("Unknown app action")?;
+                            turn.suggestions.remove(i);
+                        } else {
+                            ensure!(
+                                turn.phase == fuzukue_v3::Phase::Proposed
+                                    && !turn.document_edit
+                                    && fuzukue_v3::stamp(std::fs::read(
+                                        s.proposal(&file, room, &id)
+                                    )?) == revision,
+                                "Proposal changed"
+                            );
+                            turn.phase = fuzukue_v3::Phase::Done;
+                        }
+                        s.commit(&file, doc)?;
+                        Ok(Reply::Accepted)
+                    }
                     Request::Image { file, name } => s.image(&file, &name),
                     Request::Import { file, name, bytes } => s.import(&file, &name, &bytes),
                     _ => unreachable!(),
@@ -641,6 +700,7 @@ fn main() -> Result<()> {
         running: Default::default(),
         tickets: Default::default(),
         address: socket.local_addr()?,
+        local_rpc: addr.ip().is_loopback() && tls.is_none(),
         desktop,
         space,
         store: Arc::new(Mutex::new(store)),

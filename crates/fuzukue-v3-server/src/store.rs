@@ -517,7 +517,7 @@ impl Store {
     }
     pub fn source(&self, file: &str) -> Result<String> {
         let path = self.folders.manuscript(file)?;
-        regular(&path, MAX_TEXT)?;
+        regular(&path, fuzukue_v3::MANUSCRIPT_BYTES)?;
         let text = fs::read_to_string(&path)?;
         // Windows resolves case-insensitively. Require the real leaf name for state keys.
         #[cfg(windows)]
@@ -581,6 +581,11 @@ impl Store {
     fn cached(&mut self, file: &str) -> Result<&Document> {
         if self.cache.contains_key(file) {
             return Ok(&self.cache[file]);
+        }
+        // The disk transcript is authoritative. Scanning many manuscripts
+        // must not keep every empty (or very large) conversation in memory.
+        if self.cache.len() >= 16 {
+            self.cache.retain(|_, doc| doc.active());
         }
         let path = self.path(file);
         let mut doc: Document = if path.try_exists()? {
@@ -751,7 +756,10 @@ impl Store {
         if base.is_none() {
             manuscript(file)?;
         }
-        ensure!(source.len() <= MAX_TEXT, "原稿は 1 MiB までです");
+        ensure!(
+            source.len() <= fuzukue_v3::MANUSCRIPT_BYTES,
+            "原稿は 4 MiB までです"
+        );
         let path = self.folders.manuscript(file)?;
         let staged = stage(&path, source.as_bytes())?;
         if let Some(base) = base {

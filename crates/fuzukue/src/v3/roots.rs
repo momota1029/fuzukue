@@ -446,10 +446,10 @@ pub(super) struct Chat {
 
 impl Desk {
     pub(super) fn desktop_chat(&self, cx: &Cx) -> Option<Chat> {
-        if !is_dialogue(&self.file) {
-            return None;
-        }
-        if self.development().is_some() {
+        if self.development().is_some() || !is_dialogue(&self.file) {
+            if !is_dialogue(&self.file) && !self.chat_permission().is_some_and(|p| p.commands()) {
+                return None;
+            }
             key(&self.config.endpoint)?;
             return Some(Chat {
                 host: self.config.endpoint.clone(),
@@ -510,7 +510,7 @@ impl Chat {
                         let result = peers.get(&query.workspace).and_then(|(server, alias)| {
                             query.workspace = alias.clone();
                             server
-                                .connection()
+                                .book_connection()
                                 .call(Request::WorkspaceQuery {
                                     key: key(server)?,
                                     query,

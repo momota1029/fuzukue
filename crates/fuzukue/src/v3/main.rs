@@ -57,6 +57,7 @@ mod manuscripts;
 mod merge;
 mod models;
 mod paper;
+mod permissions;
 mod picture;
 mod recall;
 mod sync;
@@ -327,6 +328,8 @@ struct Desk {
     remote: bool,
     panes: view::Panes,
     chatting: bool,
+    permissions: permissions::Choices,
+    automatic_turns: std::collections::HashSet<String>,
     settings: bool,
     appearance: appearance::Style,
     style_open: bool,
@@ -505,6 +508,8 @@ impl Desk {
             style_open: false,
             layout: view::Layout::load(&config.profile),
             comments: view::Comments::default(),
+            permissions: permissions::load(&config.profile),
+            automatic_turns: Default::default(),
             config,
             apps,
             active,
@@ -1058,6 +1063,7 @@ impl Desk {
                 Default::default()
             };
             let op = sync::Operation::Ask {
+                permission: self.chat_permission(),
                 skills,
                 development: self.development().cloned(),
                 desktop: self.desktop_chat(cx),

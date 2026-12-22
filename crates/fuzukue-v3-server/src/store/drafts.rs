@@ -48,7 +48,10 @@ impl Store {
 
     pub fn create_draft(&self, slides: bool, source: &str, app: &str) -> Result<Reply> {
         ensure!(app.len() <= 128, "アプリ名が長すぎます");
-        ensure!(source.len() <= MAX_TEXT, "原稿は 1 MiB までです");
+        ensure!(
+            source.len() <= fuzukue_v3::MANUSCRIPT_BYTES,
+            "原稿は 4 MiB までです"
+        );
         let dir = self.folders.draft_root()?;
         let title = if slides {
             "無題のスライド"

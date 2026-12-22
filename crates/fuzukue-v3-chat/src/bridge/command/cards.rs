@@ -35,7 +35,14 @@ fn manuscript(bridge: &Bridge, queue: &Path, workspace: &str, deck: &str) -> Res
             "\n証明の配置や入力について注意が {notes} 件あります。変更案で確認できます。"
         ));
     }
-    reply.push_str("\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］か［保存して執筆で開く］を選んでください。原稿の変更はカードに書き戻されません。");
+    if result["applied"] == true {
+        reply = reply
+            .replace("の案を作りました。", "を保存しました。")
+            .replace("変更案で確認できます。", "対応表で確認できます。");
+    } else if result["save_on_completion"] != true {
+        reply.push_str("\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］か［保存して執筆で開く］を選んでください。");
+    }
+    reply.push_str("原稿の変更はカードに書き戻されません。");
     Ok(reply)
 }
 
@@ -149,7 +156,11 @@ fn run(
     let report=bridge.call(&json!({"name":"project_edit","arguments":{"workspace":workspace,"path":path,"revision":revision,"replacements":[{"before":before,"after":after}]}}),Some(queue))?;
     let card = &report["card"];
     ensure!(card["id"].as_str() == Some(&row.id), "Unexpected card");
-    let mut reply = format!("{} の本文の変更案を作りました。", row.id);
+    let mut reply = if report["applied"] == true {
+        format!("{} の本文を変更しました。", row.id)
+    } else {
+        format!("{} の本文の変更案を作りました。", row.id)
+    };
     if card["fact_changed"] == true {
         let status = card["status"].as_str().context("Missing status")?;
         reply.push_str(&format!(
@@ -157,9 +168,11 @@ fn run(
             row.explained_by.len()
         ));
     }
-    reply.push_str(
+    if report["pending_user_review"] == true {
+        reply.push_str(
         "\nまだ保存していません。［変更案を見る］で差分を確認し、［変更を反映］を選んでください。",
-    );
+        );
+    }
     Ok(reply)
 }
 

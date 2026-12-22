@@ -147,9 +147,12 @@ pub fn conversation<T: 'static>(
                 continue;
             }
             let latest = index + 1 == turn.progress.len();
-            // Keep mechanical milestones separate from the assistant's
-            // words. Once it speaks, show only the current operation.
-            if has_commentary && !(latest && turn.phase.active()) {
+            // After the model speaks, the status header still tracks the
+            // current operation. Keep the transcript in the model's words.
+            if has_commentary
+                || (turn.permission.is_some_and(|p| p.automatic())
+                    && !(latest && turn.phase.active()))
+            {
                 continue;
             }
             if let Some(text) = progress_text(update, latest && turn.phase.active()) {
@@ -461,6 +464,13 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
                 .font_semibold()
                 .text_color(rgb(GREEN))
                 .child(match turn.demo {
+                    _ if matches!(
+                        turn.message.split_whitespace().next(),
+                        Some("/tex" | "/card" | "/cards-yu")
+                    ) && turn.permission != Some(fuzukue_v3::PermissionMode::Plan) =>
+                    {
+                        "fuzukue"
+                    }
                     Some(true) => tr!("v3-demo"),
                     Some(false) => "Codex",
                     None => "fuzukue",

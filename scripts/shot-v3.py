@@ -75,7 +75,7 @@ def wait(fn, why, timeout=10):
         time.sleep(0.15)
 
 
-def exercise_tex_batch(root):
+def exercise_tex_batch(root, automatic=False):
     sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["TEX_MATH"]
     originals = {"main.tex": sample, "sub/main.tex": sample.replace("A lemma", "Another lemma")}
     (root / "sub").mkdir()
@@ -88,13 +88,14 @@ def exercise_tex_batch(root):
     click(966, 843)  # prepare
     time.sleep(1.5)
     shot("tex-drafts")
-    click(1005, 195)
-    time.sleep(0.75)
-    shot("tex-review")
-    assert not list(root.rglob("main.yu.map.json"))
-    click(256, 114)  # back to the list
-    time.sleep(0.8)
-    click(977, 839)  # save both
+    if not automatic:
+        click(1005, 195)
+        time.sleep(0.75)
+        shot("tex-review")
+        assert not list(root.rglob("main.yu.map.json"))
+        click(256, 114)  # back to the list
+        time.sleep(0.8)
+        click(977, 839)  # save both
     wait(lambda: len(list(root.rglob("main.yu.map.json"))) == 2, "two migration pairs")
     shot("tex-saved")
     seen = set()
@@ -109,7 +110,7 @@ def exercise_tex_batch(root):
         assert mapping["draft"]["source"] == draft
         assert ("Another lemma" if source.startswith("sub/") else "A lemma") in draft
     assert seen == set(originals)
-    print("v3 UI: reviewed and saved two independent drafts with the same input filename")
+    print("v3 UI: two independent drafts saved with the same input filename, automatic =", automatic)
 
 
 def exercise_project(api, directory):
@@ -133,6 +134,72 @@ def exercise_project(api, directory):
     shot("chooser")
     folder("原稿/study")
     shot("project")
+    scenario = os.environ.get("V3_SHOT_TEX")
+    def permission(y, name):
+        click(813, y)
+        record = directory / "local/chat-permissions.json"
+        wait(lambda: record.exists() and name in json.loads(record.read_text()).values(), name)
+        time.sleep(.35)
+
+    if scenario == "permissions":
+        root = directory / "papers/study"
+        tex = root / "direct.tex"
+        tex.write_text(r"\documentclass{article}\begin{document}First $x^2 + \notSupported{y}$.\end{document}")
+        click(452, 828)
+        paste("/tex direct.tex")
+        key("Control_L", "Return")
+        wait(lambda: (root / "direct.yu").exists(), "automatic .yu")
+        assert (root / "direct.yu.map.json").is_file()
+        time.sleep(1)
+        shot("automatic")
+        click(883, 776)
+        time.sleep(.5)
+        shot("permissions")
+        permission(740, "allow_all")
+        shot("full")
+        click(883, 776)
+        time.sleep(.5)
+        permission(686, "plan")
+        shot("plan")
+        assert tex.read_text().startswith(r"\documentclass")
+        return
+    if scenario == "auto-batch":
+        exercise_tex_batch(directory / "papers/study", automatic=True)
+        return
+    if scenario == "auto-chat":
+        sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
+        root = directory / "papers/study"
+        (root / "talk.tex").write_text(sample["SLIDES"])
+        (root / "body.tex").write_text(sample["BODY"])
+        gate = directory / "hold-tex_ready"
+        gate.touch()
+        def last():
+            turns = api("sync", "snapshot", file=":dialogue")["chat"]
+            return turns[-1] if turns else {}
+        click(452, 828)
+        paste(sample["CHAT_MIGRATION"])
+        key("Control_L", "Return")
+        target = root / "talk.yu"
+        wait(target.is_file, "MCP automatic file save")
+        wait(lambda: any(p["kind"] == "message" for p in last().get("progress", [])), "coordinator text")
+        assert not last()["reply"] and last()["phase"] == "planning"
+        time.sleep(.75)
+        shot("talking")
+        gate.unlink()
+        wait(lambda: last().get("phase") == "done", "final response")
+        time.sleep(.75)
+        shot("chat-saved")
+        click(452, 828)
+        paste("talk.yu の「原稿の説明」を「重み付き積の説明」にして")
+        key("Control_L", "Return")
+        wait(lambda: "重み付き積の説明" in target.read_text(), "MCP edited file")
+        time.sleep(1)
+        shot("chat-edited")
+        return
+    # Keep exercising the opt-in proposal UI.
+    click(883, 776)
+    time.sleep(.5)
+    permission(630, "confirm")
     if os.environ.get("V3_SHOT_TEX") in ("refs", "images"):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
         images = os.environ["V3_SHOT_TEX"] == "images"
@@ -545,6 +612,25 @@ def exercise_comments(api):
     (turn,) = api("sync", "snapshot", file=PAPER, app_id="studio")["chat"]
     assert turn["message"].index("確認 1") < turn["message"].index("確認 2")
     shot("combined")
+
+
+def exercise_automatic_app(api, directory):
+    time.sleep(5)
+    click(26, 842)
+    time.sleep(1)
+    click(450, 825)
+    paste("読書記録アプリを作って")
+    key("Control_L", "Return")
+    def installed():
+        turns = api("sync", "snapshot", file=":dialogue")["chat"]
+        return turns and turns[-1]["phase"] == "done"
+    time.sleep(2)
+    shot("automatic-app")
+    wait(installed, "app installed without a review dialog")
+    files = list((directory / "local").rglob("enabled/*.yu"))
+    assert any("読書記録" in file.read_text() for file in files), files
+    time.sleep(1)
+    shot("installed-app")
 
 
 def exercise_scroll(api):
@@ -2482,6 +2568,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     print("diagram: edited one sloped formula and saved the working copy")
             elif os.environ.get("V3_SHOT_COMMENTS"):
                 exercise_comments(api)
+            elif os.environ.get("V3_SHOT_AUTO_APP"):
+                exercise_automatic_app(api, d)
             elif os.environ.get("V3_SHOT_SCROLL"):
                 exercise_scroll(api)
             elif project:

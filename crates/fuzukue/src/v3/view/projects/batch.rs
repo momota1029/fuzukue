@@ -1,4 +1,5 @@
-//! Prepare files independently and send back only the snapshots selected for saving.
+//! Convert each selected entry independently. Automatic modes publish a
+//! verified pair as soon as the entry is ready, including incomplete drafts.
 use super::*;
 
 struct Row {
@@ -13,6 +14,7 @@ struct Row {
 
 pub(crate) struct Migration {
     pub(crate) project: String,
+    automatic: bool,
     rows: Vec<Row>,
     filter: Entity<InputState>,
     review: Option<Review>,
@@ -210,7 +212,9 @@ impl Migration {
         let prepared = self.prepared;
         panel
             .child(
-                label(if prepared {
+                label(if self.automatic {
+                    tr!("v3-tex-automatic")
+                } else if prepared {
                     tr!("v3-tex-review-pairs")
                 } else {
                     tr!("v3-tex-select")
@@ -275,6 +279,8 @@ impl Migration {
                             "tex-run",
                             if prepared {
                                 tr!("v3-tex-save-pairs", count = count)
+                            } else if self.automatic {
+                                tr!("v3-tex-convert-save", count = count)
                             } else {
                                 tr!("v3-tex-prepare", count = count)
                             },
@@ -314,6 +320,7 @@ impl Desk {
                             cx.subscribe(&filter, |_, _, _: &SearchEvent, cx| cx.notify())
                                 .detach();
                             s.migration = Some(Migration {
+                                automatic: s.chat_permission().is_some_and(|p| p.automatic()),
                                 project,
                                 filter,
                                 prepared: false,
@@ -358,6 +365,7 @@ impl Desk {
             return;
         }
         let save = m.prepared;
+        let automatic = m.automatic && !save;
         if !save {
             m.rows.retain(|r| r.selected);
             m.filter.update(cx, |input, cx| input.set_value("", w, cx));
@@ -408,7 +416,36 @@ impl Desk {
                 });
                 let Ok(Some(req)) = req else { break };
                 let server = endpoint.clone();
-                let reply = smol::unblock(move || server.book_connection().call(req)).await;
+                let mut reply = smol::unblock(move || server.book_connection().call(req)).await;
+                let mut destination = None;
+                if automatic {
+                    if let Ok(Reply::MigrationDraft {
+                        folder,
+                        source,
+                        map,
+                    }) = &reply
+                    {
+                        let Ok(Some(file)) = desk.update_in(cx, |s, _, _| {
+                            (s.room_key() == room
+                                && s.project() == project
+                                && s.migration.as_ref().is_some_and(|batch| !batch.stop))
+                            .then(|| s.file.clone())
+                        }) else {
+                            break;
+                        };
+                        destination = map["draft"]["path"].as_str().map(str::to_owned);
+                        let request = Request::SaveMigration {
+                            file,
+                            key: None,
+                            workspace: project.clone(),
+                            folder: folder.clone(),
+                            source: source.clone(),
+                            map: map.clone(),
+                        };
+                        let server = endpoint.clone();
+                        reply = smol::unblock(move || server.book_connection().call(request)).await;
+                    }
+                }
                 let _ = desk.update_in(cx, |s, _, cx| {
                     if s.room_key() != room {
                         return;
@@ -429,7 +466,10 @@ impl Desk {
                             row.folder = folder;
                             row.draft = Some((source, map));
                         }
-                        Ok(Reply::Saved { .. }) if save => {
+                        Ok(Reply::Saved { .. }) if save || automatic => {
+                            if let Some(path) = destination {
+                                row.destination = path;
+                            }
                             row.saved = true;
                             row.draft = None;
                             row.selected = false;
@@ -450,7 +490,8 @@ impl Desk {
                     m.progress = None;
                     m.prepared = true;
                     if !save {
-                        m.rows.retain(|r| r.draft.is_some() || r.error.is_some());
+                        m.rows
+                            .retain(|r| r.saved || r.draft.is_some() || r.error.is_some());
                     }
                 }
                 cx.notify()

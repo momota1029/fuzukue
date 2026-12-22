@@ -112,7 +112,7 @@ impl Project {
         }
         result.push_str(&text[pos..]);
         let limit = if ext == "yu" {
-            1024 * 1024
+            fuzukue_v3::MANUSCRIPT_BYTES
         } else {
             4 * 1024 * 1024
         };

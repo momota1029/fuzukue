@@ -705,6 +705,24 @@ impl Desk {
         result.sort_by(|a, b| (&a.server, &a.app, &a.file).cmp(&(&b.server, &b.app, &b.file)));
         result
     }
+    pub(crate) fn auto_action(
+        &self,
+        token: &str,
+        name: String,
+        arguments: Value,
+        cx: &Cx,
+    ) -> Result<impl FnOnce() -> Result<()> + Send + 'static + use<>> {
+        let target = self.target(token, cx).context(tr!("v3-tab-expired"))?;
+        let server = target.server.clone();
+        Ok(move || {
+            let (_, _, request) = target.preview(name, arguments)?;
+            ensure!(
+                matches!(server.connection().call(request)?, Reply::Saved { .. }),
+                tr!("v3-changed-since-review")
+            );
+            Ok(())
+        })
+    }
     fn target(&self, token: &str, cx: &Cx) -> Option<Target> {
         let mut result = None;
         self.each_desk(cx, |desk| {

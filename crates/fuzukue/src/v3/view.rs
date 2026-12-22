@@ -2244,6 +2244,9 @@ impl Desk {
                             ))
                         })
                         .child(div().flex_1())
+                        .when_some(self.chat_permission(), |d, mode| {
+                            d.child(self.permission_menu(mode, cx))
+                        })
                         .child(
                             label(tr!(
                                 "v3-chat-key",

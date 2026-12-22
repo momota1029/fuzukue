@@ -184,7 +184,9 @@ def invoke(argv, prompt):
             access = packet["project_access"]
             own = call("project_roots")
             assert all(own[name] == value for name, value in access.items())
-            assert access["requires_user_review"] and not access["can_save_directly"]
+            automatic = packet["stage"]["phase"] == "act"
+            assert access["requires_user_review"] != automatic
+            assert access["can_save_directly"] == automatic
             proposals = {"project_edit", "project_yumark", "project_tex_draft",
                          "project_tex_document", "project_card_document", "project_open"}
             assert set(access["proposal_tools"]) == tools & proposals
@@ -235,12 +237,17 @@ def invoke(argv, prompt):
                     time.sleep(.05)
 
             page = call("project_read", path="talk.tex")
+            if automatic:
+                call("workspace_progress", text=f"talk.tex は {len(page['text'].splitlines())} 行で、本文は body.tex に分かれているよ。両方をつないで変換するね。")
             checkpoint("tex_read")
             if packet["input"]["message"] == "TeX slides":
                 call("project_tex_document", True, path="talk.tex", revision="stale")
             result = call("project_tex_document", path="talk.tex", revision=page["revision"])
             assert result["draft"]["inputs"] == 2
             checkpoint("tex_ready")
+            if automatic:
+                assert result["applied"] and not result["pending_user_review"]
+                return {"reply": "talk.tex の隣に talk.yu と対応表を保存したよ。", "edits": []}
             if message == "TeX coordinated":
                 return {"reply": "取りまとめ担当が変更案を作成。", "edits": []}
             return {"tasks": [], "reply": "スライドの移行案を用意したよ。内容を確認して保存してね。"}
@@ -255,6 +262,9 @@ def invoke(argv, prompt):
                            dict(replacements=[dict(before=" ", after="x")])):
                 call("project_edit", True, **{**edit, **change})
             result = call("project_edit", **edit)
+            if automatic:
+                assert result["applied"] and not result["pending_user_review"]
+                return {"reply": "talk.yu の説明を「重み付き積の説明」に変えたよ。", "edits": []}
             assert result["pending_user_review"] and not result["applied"]
             return {"tasks": [], "reply": "変更案を用意したよ。"}
         if packet["input"]["message"].startswith("TeX"):

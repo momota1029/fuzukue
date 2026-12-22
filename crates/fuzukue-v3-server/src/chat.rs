@@ -13,6 +13,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     pub fn ask(
         &self,
+        permission: fuzukue_v3::PermissionMode,
         development: Option<Vec<String>>,
         desktop: Option<(chat::Desktop, super::workspaces::Lease)>,
         file: String,
@@ -77,7 +78,30 @@ impl Server {
             },
             "研究の記録先が変わりました。再確認してください"
         );
+        let mut roots = vec![];
+        if permission.commands() && development.is_none() {
+            if let Some(selected) = &project {
+                roots.push((
+                    selected.label.clone(),
+                    store.folders.development_path(&selected.label)?,
+                ));
+            } else if let Some((catalog, _)) = &desktop {
+                for name in &catalog.names {
+                    if !name.contains(':') {
+                        if let Ok(path) = store.folders.development_path(name) {
+                            roots.push((name.clone(), path));
+                        }
+                    }
+                }
+                // For automatic commands, require a unique current workspace.
+                // MCP remains available for the other registered folders.
+                if roots.len() > 1 && permission == fuzukue_v3::PermissionMode::Auto {
+                    roots.clear();
+                }
+            }
+        }
         let bridge = chat::Bridge::new(project, tabs, store.folders.references(&references)?)?
+            .with_permission(permission)
             .with_apps(open_apps)?;
         let (bridge, lease) = match desktop {
             Some((catalog, lease)) => (bridge.with_desktop(catalog), Some(lease)),
@@ -229,6 +253,7 @@ impl Server {
         if let Some(t) = doc.turns.iter().find(|t| t.id == id) {
             ensure!(
                 t.attachments == names
+                    && t.permission.is_none_or(|p| p == permission)
                     && t.skill_bases == skill_bases
                     && t.notebook == notebook
                     && t.base == base
@@ -264,6 +289,7 @@ impl Server {
         history.reverse();
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
+            permission: Some(permission),
             cancellable: true,
             skill_bases,
             notebook,
@@ -281,6 +307,7 @@ impl Server {
             .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());
         let config = store
             .configured(self.chat.clone(), app_id)
+            .with_access(permission, roots)
             .with_journal(journal)
             .with_bridge(bridge)
             .with_inbox(inbox, names);
@@ -335,10 +362,38 @@ impl Server {
                     eprintln!("chat progress: {e:#}");
                 }
             }
-            let result = runner.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let mut result = runner.await.map_err(anyhow::Error::from).and_then(|r| r);
             // Cancellation that wins this race discards even an already
             // produced reply before suggestions or journal updates commit.
             let cancelled = owner.running.lock().unwrap().remove(&key).is_none();
+            if !cancelled && result.as_ref().is_ok_and(|o| !o.saves.is_empty()) {
+                let server = owner.clone();
+                let thread = file.clone();
+                result = tokio::task::spawn_blocking(move || {
+                    let mut out = result?;
+                    ensure!(permission.automatic(), "Unexpected automatic change");
+                    for change in std::mem::take(&mut out.saves) {
+                        let (project, path) =
+                            chat::destination(&change).context("Invalid project change")?;
+                        let folders = {
+                            let store = server.store.lock().unwrap();
+                            ensure!(store.thread(&thread)?.project == project, "Project changed");
+                            store.folders.clone()
+                        };
+                        match super::workspaces::apply(&folders, project, &change) {
+                            Ok(_) => out.reply.push_str(&format!("\n\n保存済み　{path}")),
+                            Err(e) => {
+                                out.reply
+                                    .push_str(&format!("\n\n{path} の保存に失敗しました。{e}"));
+                                out.suggestions.push(change);
+                            }
+                        }
+                    }
+                    Ok(out)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.into()));
+            }
             let mut store = owner.store.lock().unwrap();
             store.drafts.remove(&key);
             if cancelled {
@@ -497,16 +552,36 @@ fn finish(
             ensure!(
                 out.edits
                     .get("manuscript.yu")
-                    .is_none_or(|t| t.len() <= 1024 * 1024),
-                "原稿の変更案は 1 MiB までです"
+                    .is_none_or(|t| t.len() <= fuzukue_v3::MANUSCRIPT_BYTES),
+                "原稿の変更案は 4 MiB までです"
             );
             t.suggestions = out.suggestions;
             t.reply = out.reply;
             t.skill_edit = skill;
             t.document_edit = out.edits.contains_key("manuscript.yu");
             t.phase = if let Some(edit) = out.edits.values().next() {
-                store.keep(file, app, id, edit)?;
-                Phase::Proposed
+                if t.document_edit && t.permission.is_some_and(|p| p.automatic()) {
+                    match store.save(file, Some(&t.manuscript), edit) {
+                        Ok(Reply::Saved { .. }) => {
+                            t.reply.push_str("\n\n原稿を保存しました。");
+                            Phase::Done
+                        }
+                        error => {
+                            store.keep(file, app, id, edit)?;
+                            let reason = error
+                                .err()
+                                .map(|e| e.to_string())
+                                .unwrap_or_else(|| "別の変更がありました。".to_owned());
+                            t.reply.push_str(&format!(
+                                "\n\n{reason} 原稿を上書きせず変更案を残しました。"
+                            ));
+                            Phase::Proposed
+                        }
+                    }
+                } else {
+                    store.keep(file, app, id, edit)?;
+                    Phase::Proposed
+                }
             } else {
                 let note = out.note.trim();
                 if !note.is_empty() && !t.manuscript.is_empty() {
@@ -804,6 +879,7 @@ mod tests {
             "",
             "ask",
             Ok(Output {
+                saves: vec![],
                 suggestions: vec![],
                 note: "A different finding".into(),
                 reply: "OK".into(),
@@ -834,6 +910,7 @@ mod tests {
         store.save(file, Some(&stamp("first")), "second")?;
         let edit = || {
             Ok(Output {
+                saves: vec![],
                 suggestions: vec![],
                 note: String::new(),
                 reply: "ok".into(),

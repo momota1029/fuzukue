@@ -84,7 +84,12 @@ fn append(items: &mut Vec<Entry>, page: &Value) -> Result<()> {
         }
         let label = row["displayName"]
             .as_str()
-            .filter(|s| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .filter(|s| {
+                !s.trim().is_empty()
+                    && s.len() <= 128
+                    && !s.contains(char::REPLACEMENT_CHARACTER)
+                    && !s.chars().any(char::is_control)
+            })
             .unwrap_or(id);
         let mut efforts = vec![];
         for level in row["supportedReasoningEfforts"]

@@ -435,8 +435,8 @@ impl Folders {
         {
             "pdf" => ensure!(data.starts_with(b"%PDF-"), "PDF 形式を確認してください"),
             "yu" => ensure!(
-                data.len() <= 1024 * 1024 && std::str::from_utf8(&data).is_ok(),
-                "原稿は UTF-8、1 MiB までです"
+                data.len() <= fuzukue_v3::MANUSCRIPT_BYTES && std::str::from_utf8(&data).is_ok(),
+                "原稿は UTF-8、4 MiB までです"
             ),
             "tex" => {
                 std::str::from_utf8(&data)?;

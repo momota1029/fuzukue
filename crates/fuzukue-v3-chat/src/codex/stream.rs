@@ -39,13 +39,16 @@ pub(super) async fn connect(
     let mut policy = json!({"type":"readOnly","networkAccess":false});
     let mut params = json!({"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"});
     if let Some(network) = network {
-        let root = &config.development.first()?.1;
-        let extra: Vec<_> = config
-            .development
-            .iter()
-            .skip(1)
-            .map(|(_, path)| path)
-            .collect();
+        let roots = if config.development.is_empty() {
+            &config.roots
+        } else {
+            &config.development
+        };
+        let root = roots
+            .first()
+            .map(|(_, path)| path.as_path())
+            .unwrap_or(work);
+        let extra: Vec<_> = roots.iter().skip(1).map(|(_, path)| path).collect();
         cmd.args(["-c", "features.codex_hooks=false"]);
         for (key, value) in exec.as_std().get_envs() {
             if let Some(value) = value {
@@ -53,10 +56,14 @@ pub(super) async fn connect(
             }
         }
         params["cwd"] = json!(root);
-        params["sandbox"] = json!("workspace-write");
-        params["config"] =
-            json!({"sandbox_workspace_write":{"network_access":network,"writable_roots":extra}});
-        policy = json!({"type":"workspaceWrite","networkAccess":network,"writableRoots":extra});
+        if config.permission == fuzukue_v3::PermissionMode::AllowAll {
+            params["sandbox"] = json!("danger-full-access");
+            policy = json!({"type":"dangerFullAccess"});
+        } else {
+            params["sandbox"] = json!("workspace-write");
+            params["config"] = json!({"sandbox_workspace_write":{"network_access":network,"writable_roots":extra}});
+            policy = json!({"type":"workspaceWrite","networkAccess":network,"writableRoots":extra});
+        }
     }
     timeout(Duration::from_secs(15), async {
         let mut rpc = Rpc::start(&mut cmd).await.ok()?;
@@ -88,10 +95,9 @@ pub(super) async fn connect(
         if !config.models.default.is_empty() {
             params["model"] = json!(config.models.default);
         }
+        let expected_cwd = params["cwd"].clone();
         let opened = rpc.call(3, "thread/start", params).await.ok()?;
-        if network.is_some()
-            && opened["cwd"].as_str().map(Path::new) != Some(config.development[0].1.as_path())
-        {
+        if network.is_some() && opened["cwd"] != expected_cwd {
             return None;
         }
         if opened["sandbox"]["type"] != policy["type"]
@@ -120,7 +126,7 @@ pub(super) async fn answer(
     schema: Value,
     tx: &mpsc::Sender<Event>,
 ) -> Result<Vec<u8>> {
-    let development = policy["type"] == "workspaceWrite";
+    let development = schema.is_null();
     let started = rpc
         .call(
             4,

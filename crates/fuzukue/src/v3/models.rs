@@ -31,9 +31,19 @@ enum Field {
 }
 
 pub(super) fn effort_label(effort: &str) -> String {
-    crate::i18n::current()
-        .text(&format!("fuzukue-client-model-effort-{effort}"))
-        .to_owned()
+    // Keep every key visible to locale extraction and validation.
+    match effort {
+        "" => tr!("fuzukue-client-model-effort-default"),
+        "none" => tr!("fuzukue-client-model-effort-none"),
+        "minimal" => tr!("fuzukue-client-model-effort-minimal"),
+        "low" => tr!("fuzukue-client-model-effort-low"),
+        "medium" => tr!("fuzukue-client-model-effort-medium"),
+        "high" => tr!("fuzukue-client-model-effort-high"),
+        "xhigh" => tr!("fuzukue-client-model-effort-xhigh"),
+        "max" => tr!("fuzukue-client-model-effort-max"),
+        other => other,
+    }
+    .to_owned()
 }
 
 fn presets() -> Vec<(String, String)> {
@@ -319,7 +329,16 @@ impl Panel {
             Field::Model => self
                 .catalog
                 .iter()
-                .map(|item| (item.model.clone(), item.label.clone()))
+                .map(|item| {
+                    let label = if item.label.trim().is_empty()
+                        || item.label.contains(char::REPLACEMENT_CHARACTER)
+                    {
+                        &item.model
+                    } else {
+                        &item.label
+                    };
+                    (item.model.clone(), label.clone())
+                })
                 .collect(),
             Field::Effort => self
                 .catalog

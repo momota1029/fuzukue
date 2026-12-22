@@ -517,8 +517,8 @@ fn card_spans(doc: &normalize::Document, map: &Value, manifest: &mut Value) -> R
 fn reviewable(draft: (String, String, Value)) -> Result<(String, String, Value)> {
     ensure!(
         !draft.1.trim().is_empty()
-            && draft.1.len() <= 1024 * 1024
-            && serde_json::to_vec_pretty(&draft.2)?.len() <= 4 * 1024 * 1024,
+            && draft.1.len() <= fuzukue_v3::MANUSCRIPT_BYTES
+            && serde_json::to_vec_pretty(&draft.2)?.len() <= fuzukue_v3::SOURCE_MAP_BYTES,
         "下書きまたは対応表のサイズが範囲外です"
     );
     Ok(draft)

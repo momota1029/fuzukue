@@ -38,8 +38,8 @@ impl Folders {
         let data = serde_json::to_vec_pretty(map)?;
         ensure!(
             !source.trim().is_empty()
-                && source.len() <= 1024 * 1024
-                && data.len() <= 4 * 1024 * 1024,
+                && source.len() <= fuzukue_v3::MANUSCRIPT_BYTES
+                && data.len() <= fuzukue_v3::SOURCE_MAP_BYTES,
             "下書きまたは対応表のサイズが範囲外です"
         );
         if folder.is_empty() {
@@ -147,7 +147,7 @@ impl Folders {
         count: usize,
     ) -> Result<FolderCopy> {
         ensure!(
-            source.len() <= 1024 * 1024 && count <= 512,
+            source.len() <= fuzukue_v3::MANUSCRIPT_BYTES && count <= 512,
             "原稿または添付の数が上限を超えています"
         );
         let target = self.copy_target(&key)?;

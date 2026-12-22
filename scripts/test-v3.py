@@ -113,6 +113,7 @@ def check_files(root, a, b):
         "files": [],
         "journal": True,
         "thread_settings": True,
+        "chat_permissions": False,
         "app_skills": True,
         "drafts": [],
         "demo": True,
@@ -146,7 +147,7 @@ def check_files(root, a, b):
     notes = b("state", "saved", base=known["app"], state=MEMO)["revision"]
     b("save", "conflict", base=created, source="stale")
     a("state", "conflict", base=known["app"], state=["stale"])
-    a("save", "error", base=saved, source="x" * (1024 * 1024 + 1))
+    a("save", "error", base=saved, source="x" * (4 * 1024 * 1024 + 1))
     b("state", "error", base=notes, state=[""] * 257)
     changed = a("sync", "snapshot", known=known)
     assert changed["source"] == text and changed["app"] == MEMO

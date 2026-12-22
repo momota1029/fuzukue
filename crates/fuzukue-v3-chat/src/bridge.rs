@@ -1,11 +1,11 @@
 //! Per-request MCP capabilities. Only the host selects a project root and
-//! open tabs. A tool can enqueue a suggestion but cannot commit any changes.
+//! open tabs. The host validates every immediate edit against the turn grant.
 mod cards;
 mod collation;
 pub(crate) mod command;
 mod edit;
 // Large books include every formula and a copy of the reviewed draft.
-pub(crate) const PROPOSAL_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const PROPOSAL_BYTES: usize = 21 * 1024 * 1024;
 mod migration;
 pub(super) mod progress;
 use anyhow::{bail, ensure, Context, Result};
@@ -30,6 +30,8 @@ pub struct Project {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Bridge {
+    #[serde(default)]
+    permission: Option<fuzukue_v3::PermissionMode>,
     #[serde(default)]
     apps: std::collections::BTreeMap<String, String>,
     tabs: Vec<TabTools>,
@@ -112,6 +114,7 @@ fn material(key: &str) -> bool {
 impl Project {
     pub fn query(&self, op: &WorkspaceOp) -> Result<Value> {
         match op {
+            WorkspaceOp::Apply { .. } => bail!("File changes require the project host"),
             WorkspaceOp::List { path, offset } => self.list(path, *offset, false),
             WorkspaceOp::Read { path, offset } => self.read(path, *offset, false),
             WorkspaceOp::TexSections { path } => self.tex_sections(path),
@@ -276,6 +279,7 @@ impl Bridge {
             "App catalog exceeds 2 MiB"
         );
         Ok(Self {
+            permission: None,
             apps: Default::default(),
             tabs,
             project,
@@ -299,6 +303,16 @@ impl Bridge {
         self.desktop = Some(desktop);
         self
     }
+    pub fn with_permission(mut self, permission: fuzukue_v3::PermissionMode) -> Self {
+        self.permission = Some(permission);
+        self
+    }
+    fn automatic(&self) -> bool {
+        self.permission.is_some_and(|p| p.automatic())
+    }
+    fn plan_only(&self) -> bool {
+        self.permission == Some(fuzukue_v3::PermissionMode::Plan)
+    }
     pub fn project_names(&self) -> Vec<&str> {
         let mut names = self
             .desktop
@@ -318,16 +332,15 @@ impl Bridge {
     fn query(&self, workspace: &str, operation: WorkspaceOp) -> Result<Value> {
         if let Some(d) = &self.desktop {
             if d.names.iter().any(|n| n == workspace) {
-                let reply =
-                    Endpoint::new(d.address, None)?
-                        .connection()
-                        .call(Request::WorkspaceQuery {
-                            key: d.ticket.clone(),
-                            query: WorkspaceQuery {
-                                workspace: workspace.to_string(),
-                                operation,
-                            },
-                        })?;
+                let reply = Endpoint::new(d.address, None)?.book_connection().call(
+                    Request::WorkspaceQuery {
+                        key: d.ticket.clone(),
+                        query: WorkspaceQuery {
+                            workspace: workspace.to_string(),
+                            operation,
+                        },
+                    },
+                )?;
                 if let Reply::WorkspacePage { page } = reply {
                     return Ok(page);
                 }
@@ -347,6 +360,7 @@ impl Bridge {
     /// Expose the same capability description in the prompt and in the tool
     /// response. The queue, never this metadata, authorizes proposals.
     pub(crate) fn access(&self, propose: bool) -> Value {
+        let propose = propose && !self.plan_only();
         let mut tools = vec![];
         if propose && self.has_project() {
             tools.extend([
@@ -360,13 +374,38 @@ impl Bridge {
                 tools.push("project_open");
             }
         }
+        let automatic = propose && self.automatic();
         json!({"role":if propose {"coordinator"} else {"worker"}, "proposal_tools":tools,
-            "requires_user_review":true,"can_save_directly":false})
+            "requires_user_review":!automatic,"can_save_directly":automatic && self.desktop.is_some()})
     }
     pub fn tools(&self, propose: bool, out: &mut Value) {
-        let mut tool = |name: &str, description: &str, properties: Value, required: Value| {
+        let mut tool = |name: &str, description: &str, mut properties: Value, required: Value| {
+            let writes = self.automatic()
+                && matches!(
+                    name,
+                    "project_tex_document"
+                        | "project_tex_draft"
+                        | "project_yumark"
+                        | "project_edit"
+                        | "project_card_document"
+                );
+            let description = if writes {
+                properties["review"] = json!({"type":"boolean","description":"Set true ONLY for a preview or review without saving."});
+                let task = match name {
+                    "project_tex_document" => "Convert an entire TeX or Beamer entry to editable Yumark alongside the original, including images and a source map. Use the revision returned by project_read. Keep incomplete conversions.",
+                    "project_tex_draft" => "Convert one TeX section in a new folder using its revision and section start from project_tex_sections.",
+                    "project_yumark" => "Create a new, named .yu manuscript.",
+                    "project_edit" => "Edit a file at its project_read revision with unique exact replacements. For cards preserve metadata and change body text only.",
+                    _ => "Create a new editable Yumark manuscript in structure.yaml reading order with card IDs and proof locations.",
+                };
+                format!("{task} Saves automatically. Read applied, path and revision in the result. Use review=true only if requested.")
+            } else if self.automatic() && name == "app_call" {
+                "Queue a registered operation for one app_list token. The initiating desktop applies the operation when this turn completes.".to_owned()
+            } else {
+                description.to_owned()
+            };
             out["tools"].as_array_mut().unwrap().push(json!({"name":name,"description":description,
-            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
+            "annotations":{"readOnlyHint":!writes,"destructiveHint":writes && name == "project_edit","openWorldHint":false},
             "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}}));
         };
         if propose {
@@ -377,6 +416,7 @@ impl Bridge {
                 json!(["text"]),
             );
         }
+        let propose = propose && !self.plan_only();
         if !self.tabs.is_empty() {
             tool(
                 "app_list",
@@ -728,18 +768,95 @@ impl Bridge {
                 outcome["draft"]["math"] = json!(report.summary());
             }
         }
-        let mut actions = collect(queue)?;
-        if !actions.contains(&proposal) {
-            actions.push(proposal);
+        ensure!(!self.plan_only(), "Planning only");
+        if self.automatic() && args.get("review").is_none_or(|v| v == false) {
+            if let Some((project, path)) = destination(&proposal) {
+                let project = project.to_owned();
+                if self
+                    .desktop
+                    .as_ref()
+                    .is_some_and(|d| d.names.contains(&project))
+                {
+                    let saved = self.query(
+                        &project,
+                        WorkspaceOp::Apply {
+                            change: Box::new(proposal),
+                        },
+                    )?;
+                    let revision = saved["revision"].as_str().context("Missing save receipt")?;
+                    outcome["applied"] = json!(true);
+                    outcome["pending_user_review"] = json!(false);
+                    outcome["revision"] = json!(revision);
+                    outcome["path"] = json!(path);
+                    if outcome["draft"].is_object() {
+                        outcome["draft"]["review"] = json!("saved");
+                    }
+                    if path.ends_with(".yu") {
+                        if let Some(title) = self.apps.get("studio") {
+                            // Saving succeeded. A missing optional shortcut must
+                            // never turn a completed write into a reported failure.
+                            let _ = enqueue(
+                                queue,
+                                Suggestion::Open {
+                                    project,
+                                    path,
+                                    revision: revision.to_owned(),
+                                    app: "studio".into(),
+                                    title: title.clone(),
+                                },
+                            );
+                        }
+                    }
+                    return Ok(outcome);
+                }
+                outcome["pending_user_review"] = json!(false);
+                outcome["save_on_completion"] = json!(true);
+                enqueue(&queue.with_file_name("saves.json"), proposal)?;
+                return Ok(outcome);
+            }
+            if matches!(proposal, Suggestion::Call { .. }) {
+                outcome["pending_user_review"] = json!(false);
+                outcome["apply_on_desktop"] = json!(true);
+            }
         }
-        let bytes = serde_json::to_vec(&actions)?;
-        ensure!(
-            actions.len() <= 16 && bytes.len() <= PROPOSAL_BYTES,
-            "Proposal limit reached"
-        );
-        fs::write(queue, bytes)?;
+        enqueue(queue, proposal)?;
         Ok(outcome)
     }
+}
+
+pub fn destination(change: &Suggestion) -> Option<(&str, String)> {
+    match change {
+        Suggestion::Edit { project, edit, .. } => Some((project, edit.path.clone())),
+        Suggestion::Migration {
+            project,
+            folder,
+            map,
+            ..
+        } => {
+            let path = if folder.is_empty() {
+                map["draft"]["path"].as_str()?.to_owned()
+            } else {
+                format!("{folder}/main.yu")
+            };
+            Some((project, path))
+        }
+        Suggestion::Manuscript { project, name, .. } => Some((project, name.clone())),
+        _ => None,
+    }
+}
+
+fn enqueue(queue: &Path, proposal: Suggestion) -> Result<()> {
+    let mut actions = collect(queue)?;
+    if !actions.contains(&proposal) {
+        actions.push(proposal);
+    }
+    let bytes = serde_json::to_vec(&actions)?;
+    ensure!(
+        actions.len() <= 16 && bytes.len() <= PROPOSAL_BYTES,
+        "Proposal limit reached"
+    );
+    fs::write(queue, bytes)?;
+    Ok(())
 }
 pub(super) fn collect(queue: &Path) -> Result<Vec<Suggestion>> {
     if !queue.try_exists()? {

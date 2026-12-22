@@ -22,6 +22,7 @@ fn response(reply: String) -> Output {
     Output {
         reply,
         edits: Default::default(),
+        saves: vec![],
         suggestions: vec![],
         note: String::new(),
     }
@@ -43,7 +44,12 @@ fn usage(bridge: &Bridge) -> String {
     } else {
         String::new()
     };
-    format!("対象のプロジェクトは {shown}{rest} です。\n/tex {} :: papers/talk.tex のように、名前と相対パスを指定してください。元の TeX の隣に置く .yu と対応表の変更案を作ります。保存には確認が必要です。複数の原稿には［TeX 一括移行］を使えます。",names[0])
+    let save = if bridge.automatic() {
+        "元の TeX の隣に .yu と対応表を新規保存します。保存せずに見る場合は /tex --review を使えます。"
+    } else {
+        "元の TeX の隣に置く .yu と対応表の変更案を作ります。保存には確認が必要です。"
+    };
+    format!("対象のプロジェクトは {shown}{rest} です。\n/tex {} :: papers/talk.tex のように、名前と相対パスを指定してください。{save}複数の原稿には［TeX 一括移行］を使えます。",names[0])
 }
 
 fn workspace<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
@@ -74,13 +80,13 @@ fn target<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
     Some((name, path))
 }
 
-fn propose(bridge: &Bridge, name: &str, path: &str, queue: &Path) -> Result<Value> {
+fn propose(bridge: &Bridge, name: &str, path: &str, review: bool, queue: &Path) -> Result<Value> {
     let read = bridge.call(
         &json!({"name":"project_read","arguments":{"workspace":name,"path":path}}),
         Some(queue),
     )?;
     let revision = read["revision"].as_str().context("Missing revision")?;
-    bridge.call(&json!({"name":"project_tex_document","arguments":{"workspace":name,"path":path,"revision":revision}}),Some(queue))
+    bridge.call(&json!({"name":"project_tex_document","arguments":{"workspace":name,"path":path,"revision":revision,"review":review}}),Some(queue))
 }
 
 // A blocking host can outlive a cancelled request. Keep the temporary
@@ -107,6 +113,9 @@ async fn request<T: Send + 'static>(
     .await?;
     let value = report?;
     let proposals = collect(&queue)?;
+    let saves = collect(&queue.with_file_name("saves.json"))?;
+    anyhow::ensure!(saves.len() <= 1, "Unexpected save count");
+    *config.saves.lock().unwrap() = saves;
     anyhow::ensure!(proposals.len() <= 1, "Unexpected proposal count");
     *config.actions.lock().unwrap() = proposals;
     Ok(value)
@@ -128,6 +137,9 @@ pub(crate) async fn direct(
         return Ok(None);
     };
     let arg = s.trim();
+    let review = arg.strip_prefix("--review ").map(str::trim);
+    let arg = review.unwrap_or(arg);
+    let review = review.is_some();
     let Some((name, path)) = target(&config.bridge, arg) else {
         let prefix = if arg.is_empty() {
             ""
@@ -139,7 +151,7 @@ pub(crate) async fn direct(
     let name = name.to_owned();
     let path = path.to_owned();
     let report = match request(config, tx, move |bridge, queue| {
-        propose(bridge, &name, &path, queue)
+        propose(bridge, &name, &path, review, queue)
     })
     .await
     {
@@ -172,8 +184,14 @@ pub(crate) async fn direct(
         _ => "元 PDF による配置補正は使っていません。",
     };
     let warning = reference_warning(draft);
+    let applied = report["applied"] == true;
+    let action = if applied {
+        "と対応表を保存しました。"
+    } else {
+        "と対応表の案を作りました。"
+    };
     let mut reply = format!(
-        "{files} ファイルから {path} と対応表の案を作りました。{info}\n数式 {formulas} 件のうち {} 件を変換しました。",
+        "{files} ファイルから {path} {action}{info}\n数式 {formulas} 件のうち {} 件を変換しました。",
         formulas.saturating_sub(literal)
     );
     if literal > 0 {
@@ -181,7 +199,12 @@ pub(crate) async fn direct(
     }
     let images = count(&draft["images"]);
     if images > 0 {
-        reply.push_str(&format!("原稿の隣に画像を {images} 点コピーする案です。"));
+        let operation = if applied {
+            "コピーしました。"
+        } else {
+            "コピーする案です。"
+        };
+        reply.push_str(&format!("原稿の隣に画像を {images} 点{operation}"));
     }
     if pending > 0 {
         reply.push_str(&format!("未変換のブロックが {pending} 件あります。"));
@@ -192,9 +215,11 @@ pub(crate) async fn direct(
         ));
     }
     reply.push_str(&warning);
-    reply.push_str(
+    if !applied && report["save_on_completion"] != true {
+        reply.push_str(
         "\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］を選んでください。",
-    );
+        );
+    }
     Ok(Some(response(reply)))
 }
 

@@ -38,6 +38,7 @@ pub enum Operation {
         project: String,
     },
     Ask {
+        permission: Option<fuzukue_v3::PermissionMode>,
         skills: fuzukue_v3::skills::Skills,
         development: Option<Vec<String>>,
         desktop: Option<roots::Chat>,
@@ -95,6 +96,7 @@ impl Operation {
                 project: project.clone(),
             },
             Self::Ask {
+                permission,
                 skills,
                 development,
                 desktop: _,
@@ -109,6 +111,7 @@ impl Operation {
                 selected,
                 attachments,
             } => Request::Ask {
+                permission: *permission,
                 skills: skills.clone(),
                 development: development.clone(),
                 desktop: None,
@@ -198,6 +201,7 @@ impl Operation {
 enum Response {
     List(
         Option<tabs::Session>,
+        Option<bool>,
         bool,
         bool,
         Option<Vec<String>>,
@@ -236,6 +240,7 @@ fn exchange(
     }
     if list {
         if let Reply::Files {
+            chat_permissions,
             app_skills,
             thread_settings,
             desktop_projects,
@@ -256,6 +261,7 @@ fn exchange(
             });
             return Ok(Response::List(
                 session,
+                chat_permissions,
                 app_skills,
                 thread_settings,
                 desktop_projects,
@@ -513,6 +519,7 @@ impl Desk {
                         match result {
                             Response::List(
                                 session,
+                                chat_permissions,
                                 app_skills,
                                 thread_settings,
                                 desktop_projects,
@@ -528,6 +535,7 @@ impl Desk {
                                 this.demo = demo;
                                 this.journal = journal;
                                 this.tabs.app_skills = app_skills;
+                                this.tabs.chat_permissions = chat_permissions;
                                 this.tabs.thread_settings = thread_settings;
                                 this.tabs.desktop_projects = desktop_projects
                                     .filter(|_| roots::key(&this.config.endpoint).is_some());
@@ -569,6 +577,7 @@ impl Desk {
                                     cx.notify();
                                 }
                                 this.apply(s, w, cx);
+                                this.finish_automatic_turn(w, cx);
                                 this.advance_queue(cx);
                             }
                             Response::Operation(op, result) => {
@@ -653,6 +662,7 @@ impl Desk {
                                     (
                                         Operation::Ask {
                                             id,
+                                            permission,
                                             message,
                                             attachments,
                                             ..
@@ -666,6 +676,9 @@ impl Desk {
                                                 true
                                             } else { false }
                                         });
+                                        if permission.is_some_and(|p| p.automatic()) {
+                                            this.automatic_turns.insert(id.clone());
+                                        }
                                         this.sent_turn = Some(id);
                                         if !queued { this.uploads.accept(&key, &attachments); }
                                         if !attachments.is_empty() {

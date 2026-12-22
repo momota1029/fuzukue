@@ -444,8 +444,9 @@ impl Project {
                 converted.2["reference_pdf"] = report.clone();
                 if converted.0.is_empty() {
                     ensure!(
-                        converted.1.len() <= 1024 * 1024
-                            && serde_json::to_vec_pretty(&converted.2)?.len() <= 4 * 1024 * 1024,
+                        converted.1.len() <= fuzukue_v3::MANUSCRIPT_BYTES
+                            && serde_json::to_vec_pretty(&converted.2)?.len()
+                                <= fuzukue_v3::SOURCE_MAP_BYTES,
                         "Too large"
                     );
                 }

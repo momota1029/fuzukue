@@ -364,7 +364,7 @@ fn manuscript(input: &Input, kind: &str) -> Option<String> {
             }
         }
     }
-    (out.len() <= 1024 * 1024).then_some(out)
+    (out.len() <= fuzukue_v3::MANUSCRIPT_BYTES).then_some(out)
 }
 
 fn make_app(input: &Input, subject: &str) -> Option<String> {
@@ -398,7 +398,7 @@ fn make_app(input: &Input, subject: &str) -> Option<String> {
     )
 }
 
-pub(super) fn synthesize(input: &Input, reports: &[String]) -> Synthesis {
+pub(super) fn synthesize(input: &Input, reports: &[String], automatic: bool) -> Synthesis {
     let mut reply = reports.join("\n");
     let edit = match task(input) {
         Task::Replace(old, new) => target(input, old).and_then(|(path, text)| {
@@ -406,7 +406,7 @@ pub(super) fn synthesize(input: &Input, reports: &[String]) -> Synthesis {
             let size = (text.len() - n * old.len()).saturating_add(n.saturating_mul(new.len()));
             let limit = match path {
                 APP => 256 * 1024,
-                PAPER => 1024 * 1024,
+                PAPER => fuzukue_v3::MANUSCRIPT_BYTES,
                 _ => super::MAX_INPUT,
             };
             if size > limit {
@@ -422,7 +422,7 @@ pub(super) fn synthesize(input: &Input, reports: &[String]) -> Synthesis {
             let text = manuscript(input, kind);
             if text.is_none() {
                 reply.push_str(
-                    "\n空の原稿か、本文の区切りがある 1 MiB 未満の Yumark 原稿を開いてください。",
+                    "\n空の原稿か、本文の区切りがある 4 MiB 未満の Yumark 原稿を開いてください。",
                 );
             }
             text.map(|text| Edit {
@@ -442,7 +442,7 @@ pub(super) fn synthesize(input: &Input, reports: &[String]) -> Synthesis {
         }
         Task::Chat => None,
     };
-    if edit.is_some() {
+    if edit.is_some() && !automatic {
         reply.push_str("\n変更案を用意しました。差分を確認してから採用してください。")
     }
     Synthesis {
@@ -482,7 +482,7 @@ mod tests {
     }
 
     fn proposal(input: &Input) -> Edit {
-        let mut result = synthesize(input, &["デモ".into()]);
+        let mut result = synthesize(input, &["デモ".into()], false);
         assert_eq!(result.edits.len(), 1);
         result.edits.pop().unwrap()
     }
@@ -568,7 +568,7 @@ mod tests {
         );
         let plan = plan(&input, false);
         assert!(plan.tasks.is_empty() && plan.reply.contains("文書"));
-        assert!(synthesize(&input, &[]).edits.is_empty());
+        assert!(synthesize(&input, &[], false).edits.is_empty());
         input.message = "「旧」を「新」に置換".into();
         assert!(proposal(&input).text.contains(r"\slide[新]"));
     }

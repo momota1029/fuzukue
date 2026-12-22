@@ -38,7 +38,18 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         turn = len(self.server.observed)
-        if self.server.card_start is not None and turn <= self.server.card_start + 4:
+        if turn in (10, 13) and self.server.card_start is None:
+            output = [v["output"] for v in json.loads(body)["input"] if v.get("type") == "function_call_output"][-1]
+            self.server.receipts.append(output)
+        native = self.server.native
+        if native and turn == native[0] + 1:
+            assert b"exec_command" in body
+            item = {
+                "type": "function_call", "name": "exec_command",
+                "arguments": json.dumps({"cmd": f"printf {native[1]} > {native[1]}.txt"}),
+                "call_id": f"call_{turn}", "id": f"fc_{turn}",
+            }
+        elif self.server.card_start is not None and turn <= self.server.card_start + 4:
             step = turn - self.server.card_start
             card = self.server.card
             data = json.loads(body)
@@ -135,7 +146,7 @@ class Model(BaseHTTPRequestHandler):
                 "content": [
                     {
                         "type": "output_text",
-                        "text": "42" if turn == 6 else json.dumps({"reply": REPLY, "tasks": []}),
+                        "text": "42" if turn == 6 else json.dumps({"reply": REPLY, "edits" if native or self.server.card_start is None and turn in (10, 13) else "tasks": []}),
                     }
                 ],
             }
@@ -185,7 +196,7 @@ def fixture(folder, api):
     wrapper = folder / "fixture-cli"
     wrapper.write_text(
         "#!/usr/bin/env python3\nimport os, sys\n"
-        f"if sys.argv[1]=='app-server' and 'features.shell_tool=false' not in sys.argv and not any('sandbox_workspace_write' in a for a in sys.argv): os.execv({cli!r}, [{cli!r}]+sys.argv[1:])\n"
+        f"if sys.argv[1]=='app-server' and not any(a.startswith('mcp_servers.fuzukue.') or 'sandbox_workspace_write' in a for a in sys.argv): os.execv({cli!r}, [{cli!r}]+sys.argv[1:])\n"
         f"os.execv({cli!r}, [{cli!r}, sys.argv[1]] + {options!r} + sys.argv[2:])\n"
     )
     wrapper.chmod(0o700)
@@ -206,7 +217,7 @@ def fixture(folder, api):
 
 
 def exercise_tex(root, call, v3, api, key):
-    message = "lab の root.tex から分割原稿を含めて Yumark の移行案を作って。"
+    message = "lab の root.tex から分割原稿を含めて Yumark に移行して保存して。"
     original = r"""\documentclass{jsarticle}
 \usepackage{amsmath}
 \newcommand{\F}{\mathcal{F}}
@@ -227,7 +238,7 @@ g(y)&=\frac{1}{1+y}
     (root / "root.tex").write_text(original)
     (root / "body.tex").write_text(body)
     thread = ":dialogue"
-    scope = dict(file=thread, desktop={"key": key, "peers": []})
+    scope = dict(file=thread, permission="accept_edits", desktop={"key": key, "peers": []})
     # Use an independently rendered PDF, available only via the desktop
     # project. The real Codex MCP process must inherit the canvas and fonts.
     sample = runpy.run_path(str(Path(__file__).with_name("test-v3-project.py")))
@@ -256,30 +267,28 @@ g(y)&=\frac{1}{1+y}
         assert ready["reference"] == "applied" and ready["reference_pages"] == 1, ready
         assert ready["files"] == 2 and ready["formulas"] >= 3 and ready["literal"] == 0, ready
         assert not turn["reply"] and not turn.get("suggestions")
-        assert not (root / "root.yu").exists()
+        assert (root / "root.yu").exists()
     finally:
         api.heard.set()
         api.migration.set()
     turn = v3["until_complete"](call, "tex-cli", thread)["chat"][-1]
     assert [p["text"] for p in turn["progress"] if p["kind"] == "message"] == [UPDATE]
-    (offer,) = turn["suggestions"]
-    assert not offer["folder"] and offer["map"]["draft"]["path"] == "root.yu"
-    assert offer["map"]["reference_pdf"]["path"] == "output/root.pdf"
-    assert "guides=" in offer["source"]
+    assert not turn.get("suggestions") and turn["phase"] == "done", turn
     entry = root / "root.yu"
-    assert not entry.exists() and offer["kind"] == "migration"
-    assert r"\tex_literal(" not in offer["source"] and "標本の説明" in offer["source"]
-    call("save_migration", "saved", file=thread, workspace="lab", key=key,
-         folder=offer["folder"], source=offer["source"], map=offer["map"])
+    draft = entry.read_text()
+    source_map = json.loads((root / "root.yu.map.json").read_bytes())
+    assert source_map["draft"]["path"] == "root.yu"
+    assert source_map["reference_pdf"]["path"] == "output/root.pdf"
+    assert "guides=" in draft and "標本の説明" in draft
+    assert r"\tex_literal(" not in draft
     api.entry = entry.relative_to(root).as_posix()
     call("ask", "accepted", id="edit-cli", message="この " + api.entry + " の標本の説明を直して。", **scope)
     turn = v3["until_complete"](call, "edit-cli", thread)["chat"][-1]
-    (diff,) = turn["suggestions"]
-    assert diff["kind"] == "edit" and entry.read_text() == offer["source"]
-    call("apply_project_edit", "saved", file=thread, workspace="lab", key=key, edit=diff["edit"])
-    assert entry.read_text() == offer["source"].replace("標本の説明", "標本平均の説明")
+    assert not turn.get("suggestions") and turn["phase"] == "done", turn
+    assert entry.read_text() == draft.replace("標本の説明", "標本平均の説明"), (turn, api.receipts[-1])
+    assert len(api.receipts) == 2 and all(re.search(r'"applied":\s*true', str(r)) for r in api.receipts), api.receipts
     assert (root / "root.tex").read_text() == original and (root / "body.tex").read_text() == body
-    print("v3 Codex CLI: jsarticle migration, live chat updates before completion, saved draft and edit passed")
+    print("v3 Codex CLI: jsarticle migration, coordinator message before conversion, automatic save and edit during MCP passed")
 
 
 def exercise_cards(root, call, v3, api, key):
@@ -307,6 +316,23 @@ def exercise_cards(root, call, v3, api, key):
     print("v3 Codex CLI: writing cards, reading order, reviewed edit, status and backup passed")
 
 
+def exercise_commands(root, call, v3, api, key):
+    study = root / "study"
+    study.mkdir(exist_ok=True)
+    project = "原稿/study"
+    call("bind_project", "thread", file=":dialogue", previous="", project=project)
+    for mode in ("auto", "allow_all"):
+        api.native = (len(api.observed), mode)
+        call("ask", "accepted", file=":dialogue", id="native-" + mode, permission=mode,
+             project=project, desktop={"key": key, "peers": []},
+             message=f"{mode}.txt を作成して。")
+        turn = v3["until_complete"](call, "native-" + mode, ":dialogue")["chat"][-1]
+        assert turn["phase"] == "done" and turn["reply"] == REPLY, turn
+        assert (study / (mode + ".txt")).read_text() == mode
+        assert len(api.observed) == api.native[0] + 2, api.observed
+    print("v3 Codex CLI: both command modes write inside the selected project")
+
+
 def exercise(folder, binary, api):
     v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
     env = fixture(folder, api)
@@ -330,7 +356,7 @@ def exercise(folder, binary, api):
     with subprocess.Popen(
         cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
     ) as server:
-        timer = Timer(90, server.kill)
+        timer = Timer(120, server.kill)
         timer.start()
         try:
             addr, key = server.stdout.readline().decode().strip().rsplit(" ", 1)
@@ -388,6 +414,7 @@ def exercise(folder, binary, api):
                 if env.get("FUZUKUE_YUMARK_CANVAS") and env.get("YUMARK_FONTS"):
                     exercise_tex(folder / "lab", call, v3, api, key)
                 exercise_cards(folder / "lab", call, v3, api, key)
+                exercise_commands(root, call, v3, api, key)
         finally:
             timer.cancel()
             server.kill()
@@ -402,7 +429,9 @@ def main():
         ThreadingHTTPServer(("127.0.0.1", 0), Model) as api,
     ):
         api.observed = []
+        api.receipts = []
         api.card_start = None
+        api.native = None
         api.resume = Event()
         api.migration = Event()
         api.heard = Event()
