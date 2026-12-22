@@ -17,6 +17,7 @@ struct Pen {
 enum Position {
     At(P, f32),
     Baseline(P),
+    Pin(P, P, f32),
     Relative(usize, P, f32),
     OnEdge(usize, f32),
     Matrix(usize, usize, P, f32),
@@ -40,6 +41,8 @@ enum Path {
     Segment(P, P, bool, Pen),
     Quadratic(P, P, P, Pen),
     Circle(P, f32, Pen),
+    Trace(P, P, f32, u8, Pen),
+    Brace(P, P, f32, f32, Pen),
 }
 #[derive(PartialEq)]
 struct Plan {
@@ -118,6 +121,20 @@ impl Builder {
                     s.point()?,
                     s.pen()?,
                 ),
+                "trace" => Path::Trace(
+                    s.point()?,
+                    s.point()?,
+                    s.number(0, 144000)? as f32 * 0.001,
+                    s.number(0, 3)? as u8,
+                    s.pen()?,
+                ),
+                "brace" => Path::Brace(
+                    s.point()?,
+                    s.point()?,
+                    s.number(1, 144000)? as f32 * 0.001,
+                    s.dim()?,
+                    s.pen()?,
+                ),
                 "box" => Path::Panel(s.point()?, s.point()?, s.pen()?),
                 "canvas" if paths.is_empty() => Path::Canvas([
                     s.number(1, 2_000_000)? as f32 * 0.001,
@@ -164,6 +181,11 @@ impl Builder {
                 }
                 Position::Along(index, s.number(-1, 1)? as f32)
             }
+            "pin" => Position::Pin(
+                s.point()?,
+                [s.number(-1, 1)? as f32, s.number(-1, 1)? as f32],
+                (s.number(-180000, 180000)? as f32 * 0.001).to_radians(),
+            ),
             "baseline" => Position::Baseline(s.point()?),
             "at" | "west" | "east" => Position::At(
                 s.point()?,
@@ -309,6 +331,123 @@ impl Rect {
         }
     }
 }
+
+fn rotate([x, y]: P, angle: f32) -> P {
+    let (s, c) = angle.sin_cos();
+    [c * x - s * y, s * x + c * y]
+}
+pub(in super::super) fn turned_bounds(turn: Option<(f32, f32, f32)>, bounds: [f32; 4]) -> [f32; 4] {
+    let Some((cx, cy, angle)) = turn else {
+        return bounds;
+    };
+    let [x, y, u, v] = bounds;
+    let center = [cx, cy];
+    let c = add(center, rotate(sub(mean([x, y], [u, v]), center), angle));
+    let region = footprint(
+        Rect {
+            c,
+            half: [(u - x).abs() * 0.5, (v - y).abs() * 0.5],
+        },
+        angle,
+    );
+    let [x, y] = region.low();
+    let [u, v] = region.high();
+    [x, y, u, v]
+}
+
+fn footprint(r: Rect, angle: f32) -> Rect {
+    let (s, c) = angle.sin_cos();
+    let [x, y] = r.half;
+    Rect {
+        c: r.c,
+        half: [x * c.abs() + y * s.abs(), x * s.abs() + y * c.abs()],
+    }
+}
+
+fn brace(a: P, b: P, h: f32, raise: f32) -> Vec<P> {
+    let [dx, dy] = sub(b, a);
+    let distance = dx.hypot(dy);
+    let mid = distance * 0.5;
+    let r = h.min(mid * 0.5);
+    let angle = dy.atan2(dx);
+    let point = |x, y| add(a, rotate([x, -raise - h * y], angle));
+    let mut pts = Vec::with_capacity(46);
+    let mut cubic = |a: P, u: P, v: P, b: P| {
+        for n in 0..=10 {
+            let t = n as f32 / 10.;
+            let s = 1. - t;
+            pts.push(add(
+                add(mul(a, s * s * s), mul(u, 3. * s * s * t)),
+                add(mul(v, 3. * s * t * t), mul(b, t * t * t)),
+            ));
+        }
+    };
+    cubic(
+        point(0., 0.),
+        point(0.15 * r, 0.3),
+        point(0.5 * r, 0.5),
+        point(r, 0.5),
+    );
+    cubic(
+        point(mid - r, 0.5),
+        point(mid - 0.5 * r, 0.5),
+        point(mid - 0.15 * r, 0.7),
+        point(mid, 1.),
+    );
+    cubic(
+        point(mid, 1.),
+        point(mid + 0.15 * r, 0.7),
+        point(mid + 0.5 * r, 0.5),
+        point(mid + r, 0.5),
+    );
+    cubic(
+        point(distance - r, 0.5),
+        point(distance - 0.5 * r, 0.5),
+        point(distance - 0.15 * r, 0.3),
+        point(distance, 0.),
+    );
+    pts
+}
+
+// The tip is a native filled path. Shorten the centre line so that its
+// square end never projects through the point of the arrow.
+fn latex_tip(out: &mut Vec<DiagramPath>, a: P, b: P, length: f32, pen: Pen) -> P {
+    let v = sub(a, b);
+    let width = v[0].hypot(v[1]);
+    if width < 0.01 || length == 0. {
+        return b;
+    }
+    let back = mul(v, length.min(width) / width);
+    let point = |x: f32, y: f32| add(b, add(mul(back, x), mul([-back[1], back[0]], y)));
+    let path = vec![
+        b,
+        point(1., 0.375),
+        point(0.87, 0.19),
+        point(0.82, 0.),
+        point(0.87, -0.19),
+        point(1., -0.375),
+    ];
+    out.push(
+        Pen {
+            width: 0.,
+            fill: Some(pen.ink),
+            ..pen
+        }
+        .path(path, true),
+    );
+    point(0.85, 0.)
+}
+
+impl Position {
+    fn rotation(self) -> f32 {
+        if let Position::Pin(_, _, theta) = self {
+            theta
+        } else {
+            0.
+        }
+    }
+}
+
 struct Item {
     rect: Rect,
     pad: f32,
@@ -521,6 +660,15 @@ fn draw(
         }
         let d = node.pen.width * 0.5;
         let c = match node.pos {
+            Position::Pin(p, dir, theta) => {
+                // TikZ defaults outer sep to half the current line width,
+                // including on text-only nodes whose border is invisible.
+                let sep = if d > 0. { d } else { 0.02 * js.em };
+                add(
+                    p,
+                    rotate([dir[0] * (half[0] + sep), dir[1] * (half[1] + sep)], theta),
+                )
+            }
             Position::At(p, anchor) => add(p, [anchor * (half[0] + d), 0.]),
             // A picture's put command anchors the first text baseline,
             // independent of the current height of an edited expression.
@@ -540,7 +688,7 @@ fn draw(
             node.pos,
             Position::OnEdge(..) | Position::Along(..) | Position::Matrix(..)
         ) {
-            include(rect.outer(d));
+            include(footprint(rect.outer(d), node.pos.rotation()));
         }
         items.push(Item {
             rect,
@@ -582,6 +730,18 @@ fn draw(
                 include(rect.outer(pen.width * 0.5));
                 pen.panel(rect, &mut paths);
             }
+            Path::Trace(a, b, head, pattern, pen) => {
+                let end = latex_tip(&mut paths, a, b, head, pen);
+                let mut path = pen.path(vec![a, end], false);
+                path.dash = match pattern {
+                    1 => Some([3. * PT, 3. * PT]),
+                    2 => Some([3. * PT, 2. * PT]),
+                    3 => Some([3. * PT, 6. * PT]),
+                    _ => None,
+                };
+                paths.push(path);
+            }
+            Path::Brace(a, b, h, raise, pen) => paths.push(pen.path(brace(a, b, h, raise), false)),
             Path::Segment(a, b, arrow, pen) => {
                 paths.push(pen.path(vec![a, b], false));
                 if arrow {
@@ -615,9 +775,28 @@ fn draw(
             Path::Edge(..) | Path::Arrow(..) | Path::Canvas(_) => {}
         }
     }
+    // A TikZ coordinate path can extend further than any of its
+    // labels. Include the ink before centering the complete picture.
+    for p in &paths {
+        for &c in &p.points {
+            include(Rect {
+                c,
+                half: [p.width * 0.5; 2],
+            });
+        }
+    }
     for (item, node) in items.iter().zip(&plan.nodes) {
         if !matches!(node.pos, Position::OnEdge(..) | Position::Along(..)) {
+            let start = paths.len();
             node.pen.panel(item.rect, &mut paths);
+            let theta = node.pos.rotation();
+            if theta != 0. {
+                for path in &mut paths[start..] {
+                    for pt in &mut path.points {
+                        *pt = add(item.rect.c, rotate(sub(*pt, item.rect.c), theta));
+                    }
+                }
+            }
         }
     }
     for (index, path) in plan.paths.iter().enumerate() {
@@ -718,6 +897,10 @@ fn draw(
             let offset = ((item.rect.c[1] + baseline - origin) * 1000.).round() as i64;
             let continuation = row.paragraph != plan.start;
             let mut cell = Placement::graph(continuation, offset);
+            let theta = node.pos.rotation();
+            if theta != 0. {
+                cell.turn = Some((0.5 * length(row), -*baseline, theta));
+            }
             cell.label = Some((row.up, row.down));
             row.up = up;
             row.down = down;

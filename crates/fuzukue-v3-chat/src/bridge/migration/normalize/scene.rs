@@ -3,6 +3,7 @@
 //! available for review, including commands after the last recognised path.
 mod calc;
 mod cd;
+pub(super) mod coordinates;
 mod labels;
 mod loops;
 pub(super) mod nodes;

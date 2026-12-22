@@ -35,7 +35,7 @@ fn pigment(src: &str, s: &str) -> Option<i32> {
     Some(i32::from_be_bytes([0, r, g, b]))
 }
 
-fn style(js: &Japanese, src: &str, opts: &str, draw: bool) -> Option<String> {
+pub(super) fn style(js: &Japanese, src: &str, opts: &str, draw: bool) -> Option<String> {
     let mut ink = 0;
     for name in opts.split(',').map(str::trim) {
         if let Some(c) = pigment(src, name) {

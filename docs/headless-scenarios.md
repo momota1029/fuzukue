@@ -13,6 +13,8 @@
 | スキルの変更案を端末に保存 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=apply` |
 | 作業コピーのアプリの再読み込みとスキル編集 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=local` |
 | スキルの Draft PR と本体の Issue 作成画面（模擬 GitHub） | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=pr` または `issue` |
+| 変換済みの自己完結した図を開く | <code>V3_SHOT_DIAGRAM=/path/to/main.yu</code> |
+| <code>scripts/test-jsclasses.py --only sloped</code> の出力で斜めの式を直接編集し、作業コピーの保存と元ファイルの不変を確認 | <code>V3_SHOT_SLOPED=/path/to/sloped/out/main.yu</code> |
 | TeX の節と数式の対応表 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=math` |
 | 執筆用カードの編集・検証状態の差分・対話からの保存 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards` |
 | フォルダ内の TeX をまとめて移行 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch` |

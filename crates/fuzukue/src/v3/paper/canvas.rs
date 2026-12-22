@@ -25,6 +25,7 @@ pub(super) struct Book {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Mark {
+    Turn(i8, f32, f32, f32),
     Image(i8, f32, f32, f32, f32, String),
     Glyph(u32, f32, f32, f32, u32),
     Rule(i8, f32, f32, f32, f32, u32),
@@ -106,14 +107,20 @@ fn ink(paint: &mut Paint<'_>, color: u32) {
 struct Vector(i8, f32, f32, f32, String, f32, f32, f32, Option<u32>, u32);
 
 impl Vector {
-    fn paint(&self, paper: &mut Pixmap, paint: &mut Paint<'_>, scale: f32) -> Result<()> {
+    fn paint(
+        &self,
+        paper: &mut Pixmap,
+        paint: &mut Paint<'_>,
+        scale: f32,
+        turn: Transform,
+    ) -> Result<()> {
         let &Vector(tag, x, y, size, ref commands, width, dash, gap, fill, color) = self;
         ensure!(tag == -3, "Unknown Yumark path command");
         let Some(path) = path_data(commands)? else {
             return Ok(());
         };
         let s = scale * size;
-        let pos = Transform::from_row(s, 0., 0., s, x * scale, y * scale);
+        let pos = Transform::from_row(s, 0., 0., s, x * scale, y * scale).post_concat(turn);
         if let Some(fill) = fill {
             ink(paint, fill);
             paper.fill_path(&path, paint, FillRule::Winding, pos, None);
@@ -151,23 +158,36 @@ impl Canvas {
     // The provisional editor can then match a title or a run in a mixed row.
     #[allow(dead_code)]
     pub(super) fn text_metrics(&self) -> Vec<(f32, f32, f32)> {
-        self.marks
-            .iter()
-            .filter_map(|mark| match *mark {
-                Mark::Glyph(_, x, baseline, em, _) => Some((x, baseline, em)),
-                _ => None,
-            })
-            .collect()
+        self.origins().map(|(_, x, y, em)| (x, y, em)).collect()
+    }
+
+    fn origins(&self) -> impl Iterator<Item = (u32, f32, f32, f32)> + '_ {
+        let mut turn = Transform::identity();
+        self.marks.iter().filter_map(move |mark| match *mark {
+            Mark::Turn(-5, x, y, angle) => {
+                turn = Transform::from_rotate_at(angle.to_degrees(), x, y);
+                None
+            }
+            Mark::Glyph(id, x, baseline, em, _) => {
+                let mut pt = tiny_skia::Point::from_xy(x, baseline);
+                turn.map_point(&mut pt);
+                Some((id, pt.x, pt.y, em))
+            }
+            _ => None,
+        })
     }
 
     /// Distinguish an actual em space from a visible full-width character.
     #[allow(dead_code)]
     pub(super) fn blank_em(&self, left: f32, top: f32, bottom: f32, width: f32) -> bool {
-        self.marks.iter().any(|mark| {
-            matches!(mark, Mark::Glyph(id, x, baseline, em, _)
-                if (x - left).abs() < 0.01 && (top..=bottom).contains(baseline)
+        self.origins().any(|(id, x, baseline, em)| {
+            (x - left).abs() < 0.01
+                && (top..=bottom).contains(&baseline)
                 && (em - width).abs() < 0.01
-                && self.glyphs.get(id).is_some_and(|glyph| glyph.path.is_none()))
+                && self
+                    .glyphs
+                    .get(&id)
+                    .is_some_and(|glyph| glyph.path.is_none())
         })
     }
 
@@ -264,16 +284,26 @@ impl Canvas {
         let mut paper = Pixmap::new(width, height).context("Invalid paper size")?;
         paper.fill(Color::WHITE);
         let mut paint = Paint::default();
-        let sheet = Transform::from_scale(scale, scale);
+        let mut turn = Transform::identity();
+        let mut sheet = Transform::from_scale(scale, scale);
         for item in &self.marks {
             let color = match *item {
+                Mark::Turn(tag, x, y, angle) => {
+                    ensure!(
+                        tag == -5 && x.is_finite() && y.is_finite() && angle.is_finite(),
+                        "Invalid Yumark rotation"
+                    );
+                    turn = Transform::from_rotate_at(angle.to_degrees(), x * scale, y * scale);
+                    sheet = Transform::from_scale(scale, scale).post_concat(turn);
+                    continue;
+                }
                 Mark::Image(tag, x, y, width, height, ref name) => {
                     ensure!(tag == -4, "Unknown Yumark image command");
                     images.paint(name, &mut paper, scale, [x, y, width, height])?;
                     continue;
                 }
                 Mark::Vector(ref vector) => {
-                    vector.paint(&mut paper, &mut paint, scale)?;
+                    vector.paint(&mut paper, &mut paint, scale, turn)?;
                     continue;
                 }
                 Mark::Glyph(_, _, _, _, c)
@@ -286,7 +316,8 @@ impl Canvas {
                     let glyph = self.glyphs.get(&id).context("Missing glyph")?;
                     if let Some(path) = &glyph.path {
                         let s = scale * size / glyph.em;
-                        let pos = Transform::from_row(s, 0., 0., -s, x * scale, y * scale);
+                        let pos = Transform::from_row(s, 0., 0., -s, x * scale, y * scale)
+                            .post_concat(turn);
                         paper.fill_path(path, &paint, FillRule::Winding, pos, None);
                     }
                 }

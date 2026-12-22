@@ -1907,6 +1907,10 @@ with tempfile.TemporaryDirectory() as tmp:
     yu = Path(os.environ["YULANG_DIR"])
     for name, example in [(PAPER, "yumark_structure"), (SLIDES, "yumark_slides")]:
         (root / name).write_bytes((yu / "examples" / example / "main.yu").read_bytes())
+    diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
+    if diagram:
+        # A self-contained test manuscript from test-jsclasses.py.
+        (root / PAPER).write_bytes(Path(diagram).read_bytes())
     peer = nullcontext()
     if multiple:
         other = d / "second"
@@ -2318,6 +2322,26 @@ with tempfile.TemporaryDirectory() as tmp:
                     for t in api("list", "files")["threads"]
                     if t["key"] == ":dialogue"
                 )["archived"]
+            elif diagram:
+                time.sleep(4)
+                page = api("sync", "snapshot", file=PAPER, app_id="studio")
+                assert page["source"] == Path(diagram).read_text(encoding="utf8")
+                shot("diagram")
+                if os.environ.get("V3_SHOT_SLOPED"):
+                    click(590, 307)
+                    for _ in range(6):
+                        key("Left", delay=0.09)
+                    shot("diagram-formula")
+                    key("2", delay=1.2)
+                    key("Escape", delay=0.65)
+                    shot("diagram-edited")
+                    changed = api("sync", "snapshot", file=PAPER, app_id="studio")["source"]
+                    expected = page["source"].replace("$ a+lambda $", "$2 a+lambda $", 1)
+                    assert changed == expected != page["source"]
+                    wait(lambda: (root / PAPER).read_text(encoding="utf8") == expected,
+                         "the sloped formula was not saved")
+                    assert Path(diagram).read_text(encoding="utf8") == page["source"]
+                    print("diagram: edited one sloped formula and saved the working copy")
             elif os.environ.get("V3_SHOT_COMMENTS"):
                 exercise_comments(api)
             elif os.environ.get("V3_SHOT_SCROLL"):

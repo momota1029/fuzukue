@@ -250,6 +250,7 @@ pub(in super::super) struct Placement {
     pub first: bool,
     pub last: bool,
     pub offset: i64,
+    pub turn: Option<(f32, f32, f32)>,
     pub label: Option<(u64, u64)>,
     pub paths: Option<std::sync::Arc<[super::super::DiagramPath]>>,
     pub(super) height: u64,

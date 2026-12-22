@@ -151,8 +151,9 @@ impl<'a> Diagram<'a> {
 impl Document {
     pub(super) fn diagram(&mut self, text: &str, depth: usize) -> Result<bool> {
         if let Some(js) = &self.layout.js {
-            if let Some(graph) =
-                scene::nodes::Graph::parse(js, &self.text[..self.preamble_end], text)
+            let source = &self.text[..self.preamble_end];
+            if let Some(graph) = scene::nodes::Graph::parse(js, source, text)
+                .or_else(|| scene::coordinates::graph(js, source, text))
             {
                 graph.write(self, depth)?;
                 self.notes.insert(

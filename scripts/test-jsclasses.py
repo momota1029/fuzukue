@@ -472,7 +472,35 @@ C \arrow[u,xshift=-1.5ex,"r"] \arrow[r,"h"'] & D
 """
 
 
+SLOPED = r"""\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,>=Latex,
+  dot/.style={circle,fill=black,inner sep=1.6pt},
+  guide/.style={draw=black!50,densely dashed,line width=.7pt}]
+\coordinate (P) at (0,0);
+\coordinate (Q) at (4,2);
+\coordinate (R) at (8,0);
+\draw[blue,line width=1pt] (P) -- (Q) -- (R);
+\draw[guide] (P) -- (R);
+\draw[decorate,decoration={brace,amplitude=5pt,raise=5pt}]
+  (R) -- node[midway,yshift=-14pt,inner sep=1pt] {$L$} (P);
+\node[dot,label=above left:$P$] at (P) {};
+\node[dot,label=above:$Q$] at (Q) {};
+\node[dot,label={[xshift=2pt]above right:$R$}] at (R) {};
+\path (P) -- node[pos=.53,sloped,above,fill=white,inner sep=2pt] {$a+\lambda$} (Q);
+\path (Q) -- node[pos=.47,sloped,above,fill=white,inner sep=2pt] {$b-\lambda$} (R);
+\node[draw=black,rounded corners=2pt,anchor=east,align=center,inner sep=3pt]
+  (key) at (-1,0) {長さ\\$a+b$};
+\draw[-{Latex[length=2mm]}] (key.east) -- (-.15,0);
+\end{tikzpicture}
+\end{figure}
+図の確認。
+"""
+
+
 def cases(extended):
+    yield Case("sloped", SLOPED,
+               preamble="\\usepackage{tikz}\n\\usetikzlibrary{arrows.meta,decorations.pathreplacing}\n")
     yield Case("commutative", COMMUTATIVE, preamble=r"\usepackage{tikz-cd}"+"\n")
     yield Case("commutative-wide", COMMUTATIVE.replace("B ", "X_1 + Y_2 + B "), preamble=r"\usepackage{tikz-cd}"+"\n")
     yield Case("grid", GRID)
@@ -640,6 +668,18 @@ def compare(case, path):
                 "arrows": {"K": 10},
                 "display-pairs": {"X": 8},
             }
+            if case.name == "sloped":
+                checks[case.name] = {"P": 1, "Q": 1, "R": 1, "L": 1, "λ": 2}
+
+                def directions(page):
+                    return sorted((y, x) for block in page.get_text("dict")["blocks"]
+                                  for line in block.get("lines", ())
+                                  for x, y in (line["dir"],) if abs(y) > 0.001)
+
+                src, dst = directions(a), directions(b)
+                if (len(src) != 2 or len(dst) != 2 or
+                        any(abs(x-y) > 0.0005 for p, q in zip(src, dst) for x, y in zip(p, q))):
+                    raise ValueError(f"label rotation {src} → {dst}")
             if case.name.startswith("commutative"):
                 checks[case.name] = dict.fromkeys("ABCDfgpqhr⊥⊢", 1)
                 # Six arrows and their curved Computer Modern tips.

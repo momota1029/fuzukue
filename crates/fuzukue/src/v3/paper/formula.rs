@@ -44,6 +44,15 @@ pub(super) fn changed(old: &str, range: Range<usize>, text: &str) -> Option<Rang
         .then_some(range.start..end)
 }
 
+// A label is a separate positioned box. Reflowing a whole paragraph
+// here would clear other nodes that happen to share the same baseline.
+fn in_node(prefix: &str) -> bool {
+    let Some((_, tail)) = prefix.rsplit_once(r#"\tex_node(""#) else {
+        return false;
+    };
+    tail.contains(r#""){"#) && !tail.lines().any(|line| line.trim() == "}")
+}
+
 pub(super) fn project(
     page: &Page,
     site: &Site,
@@ -52,7 +61,8 @@ pub(super) fn project(
     head: usize,
     widths: &[f32; 128],
 ) -> Option<Projection> {
-    if !page.source[site.range.clone()].starts_with("$$") {
+    let node = in_node(&page.source[..site.range.start]);
+    if !node && !page.source[site.range.clone()].starts_with("$$") {
         // Inline math normally fits in the paragraph. Word wrapping and the
         // following lines then move with it, just like ordinary typing.
         if let Some(p) =
@@ -100,11 +110,35 @@ pub(super) fn project(
     }
     let width = rows.iter().map(|r| r.0).fold(0., f32::max).min(0.97);
     let x = ((site.left + site.right - width) * 0.5).clamp(0.01, 0.99 - width);
-    let y = ((site.top + site.bottom - total) * 0.5).clamp(0.01, 0.99 - total);
+    let mut y = ((site.top + site.bottom - total) * 0.5).clamp(0.01, 0.99 - total);
+    if node {
+        // Keep the original equation and its connectors visible. Prefer a
+        // nearby gap above or below the label for the horizontal spelling.
+        for step in 0..4 {
+            let offset = (0.25 + step as f32) * leading;
+            let gap = [site.top - total - offset, site.bottom + offset]
+                .into_iter()
+                .find(|&top| {
+                    top >= 0.01
+                        && top + total <= 0.99
+                        && !page.sites.iter().any(|s| {
+                            s.range != site.range
+                                && s.left < x + width
+                                && s.right > x
+                                && s.top < top + total
+                                && s.bottom > top
+                        })
+                });
+            if let Some(top) = gap {
+                y = top;
+                break;
+            }
+        }
+    }
     let mut sites = vec![];
     let mut ops = vec![];
     for s in &page.sites {
-        if s.range == site.range {
+        if s.range == site.range && !node {
             ops.push(Op::Clear(Rect {
                 left: s.left,
                 top: s.top,
@@ -171,6 +205,14 @@ pub(super) fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn positioned_math_does_not_reflow_its_neighbours() {
+        let node = "\\tex_node(\"pin 200 50 0 -1 24000 0 0 0 0 0 0 -1 10 0\"){\n\n\\tex_inline[";
+        assert!(in_node(node));
+        assert!(!in_node(&format!("{node}$x$]\n\n}}\n\nText ")));
+        assert!(!in_node("Text "));
+    }
+
     #[test]
     fn only_changes_in_the_spelled_range_are_accepted() {
         assert_eq!(changed("前$x$後", 3..6, "前$日本$後"), Some(3..11));

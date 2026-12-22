@@ -95,10 +95,22 @@
      fn encounter_order_matches_list_fold() {
 --- a/crates/yu-core/examples/math_pdf/canvas.rs
 +++ b/crates/yu-core/examples/math_pdf/canvas.rs
-@@ -120,6 +120,27 @@
+@@ -21,6 +21,7 @@
+ #[derive(PartialEq, Serialize)]
+ #[serde(untagged)]
+ pub enum Item {
++    Turn(i8, f32, f32, f32),
+     Glyph(u32, f32, f32, f32, u32),
+     Stroke(i8, f32, f32, f32, f32, f32, u32),
+     Rule(i8, f32, f32, f32, f32, u32),
+@@ -120,6 +121,31 @@
  }
  
  impl Page for Sheets<'_> {
++    fn rotate_row(&mut self, at: Point, angle: f32) {
++        self.print.rotate_row(at, angle);
++        self.items.push(Item::Turn(-5, at.x, at.y, angle));
++    }
 +    fn diagram_path(
 +        &mut self,
 +        at: Point,
@@ -353,37 +365,69 @@
          extra[19 - fraction.len()] =
 --- a/crates/yu-core/examples/math_pdf/print/selection.rs
 +++ b/crates/yu-core/examples/math_pdf/print/selection.rs
-@@ -88,7 +88,7 @@
+@@ -10,6 +10,7 @@
+ struct Line {
+     runs: Vec<Run>,
+     advance: f32,
++    turn: Option<(f32, f32, f32)>,
+ }
+ 
+ impl Line {
+@@ -17,6 +18,15 @@
+         if text.is_empty() || size <= 0. || width <= 0. {
+             return;
+         }
++        let (x, y) = if let Some((cx, cy, angle)) = self.turn {
++            let (s, c) = angle.sin_cos();
++            (
++                cx + (x - cx) * c - (y - cy) * s,
++                cy + (x - cx) * s + (y - cy) * c,
++            )
++        } else {
++            (x, y)
++        };
+         // A run can use one horizontal scale only while its characters
+         // have the same advance. Preserve kerning and gaps between boxes.
+         if let Some(Run(left, baseline, em, total, value)) = self.runs.last_mut()
+@@ -88,7 +98,10 @@
                              Mark::Stroke(..) | Mark::Path(_) | Mark::Image(_) => {}
                          });
                  }
 -                Draw::Rule(..) | Draw::Link(..) => {}
++                Draw::Turn(at, angle) => {
++                    layer.turn = (*angle != 0.).then_some((at.x, at.y, *angle))
++                }
 +                Draw::Rule(..) | Draw::Link(..) | Draw::Path(..) => {}
              }
          }
          layer.runs
 --- a/crates/yu-core/examples/math_pdf/print.rs
 +++ b/crates/yu-core/examples/math_pdf/print.rs
-@@ -31,6 +31,7 @@
+@@ -31,6 +31,8 @@
  
  type Ink = [u8; 3];
  enum Draw {
++    Turn(Point, f32),
 +    Path(Point, Box<mixed::DiagramPath>),
      Text(Point, Range<usize>, usize, Range<usize>, f32, Ink),
      Rule(f32, f32, f32, f32, Ink),
      Object(usize, f32, f32, f32, Ink),
-@@ -90,6 +91,7 @@
+@@ -90,6 +92,8 @@
              target.page(i, settings, |page| {
                  for draw in &self.commands[*start..end] {
                      match *draw {
++                        Draw::Turn(at, angle) => page.rotate_row(at, angle),
 +                        Draw::Path(at, ref path) => page.diagram_path(at, path)?,
                          Draw::Text(at, ref glyphs, face, ref text, size, ink) => page.text(
                              at,
                              &self.glyphs[glyphs.clone()],
-@@ -111,6 +113,10 @@
+@@ -111,6 +115,13 @@
  }
  
  impl Page for Pages {
++    fn rotate_row(&mut self, at: Point, angle: f32) {
++        self.commands.push(Draw::Turn(at, angle));
++    }
 +    fn diagram_path(&mut self, at: Point, path: &mixed::DiagramPath) -> Result<(), Error> {
 +        self.commands.push(Draw::Path(at, Box::new(path.clone())));
 +        Ok(())
@@ -1272,7 +1316,7 @@
      // The final row alone shares its measure with the label. Fit in the
 --- a/crates/yu-core/src/typeset/pdf/mixed/output.rs
 +++ b/crates/yu-core/src/typeset/pdf/mixed/output.rs
-@@ -16,7 +16,39 @@
+@@ -16,7 +16,42 @@
      fn finish(self) -> Result<Self::Output, Error>;
  }
  
@@ -1303,6 +1347,9 @@
 +}
 +
  pub trait Page {
++    /// A nonzero angle rotates the following row about a point in paper
++    /// coordinates. The compositor emits a matching zero to restore it.
++    fn rotate_row(&mut self, _at: Point, _angle: f32) {}
 +    fn diagram_path(&mut self, _at: Point, _path: &DiagramPath) -> Result<(), Error> {
 +        Err(Error::Furniture(
 +            "this output does not support diagram paths".into(),
@@ -1312,10 +1359,26 @@
      /// Empty source with a nonempty glyph run is an outline-only
      /// discretionary mark. It has no selectable text.
      fn text(
-@@ -88,6 +120,43 @@
+@@ -88,6 +123,59 @@
  }
  
  impl Page for PdfPage<'_, '_> {
++    fn rotate_row(&mut self, at: Point, angle: f32) {
++        if angle == 0. {
++            self.surface.pop();
++        } else {
++            let (s, c) = angle.sin_cos();
++            self.surface
++                .push_transform(&krilla::geom::Transform::from_row(
++                    c,
++                    s,
++                    -s,
++                    c,
++                    at.x * (1. - c) + at.y * s,
++                    at.y * (1. - c) - at.x * s,
++                ));
++        }
++    }
 +    fn diagram_path(&mut self, at: Point, path: &DiagramPath) -> Result<(), Error> {
 +        use krilla::{
 +            color::rgb,
@@ -1912,26 +1975,99 @@
                  let origin = left(index, row);
                  let start = g.position(row.glyphs.start);
                  let inset = row.inset;
-@@ -964,6 +1081,8 @@
+@@ -964,6 +1081,9 @@
                      let extra = if i + 1 >= end { shift } else { 0. };
                      origin + ((g.position(i) - start) as f32 + inset + extra) * geo.scale
                  };
 +                let edge = Point::from_xy(origin + row_width as f32 * geo.scale, y);
-+                p.composition.draw_lines(canvas, row, runs, x, edge, s.size)?;
++                p.composition
++                    .draw_lines(canvas, row, runs, x, edge, s.size)?;
                  // Source mapping and paint use exactly the same row origins.
                  let lines = runs.wrapped.as_ref().map_or(&p.multline, |w| &w.rows);
                  let derivation = || {
-@@ -1069,7 +1188,8 @@
+@@ -985,6 +1105,22 @@
+                         (part, origin + dx, y - *above as f32 * size / 1000., size)
+                     })
+                 };
++                let turn = row
++                    .table
++                    .as_ref()
++                    .and_then(|t| t.turn)
++                    .map(|(dx, dy, angle)| (x(row.glyphs.start) + dx, y + dy, angle));
++                let bounds = |left, right| {
++                    japanese::graph::turned_bounds(
++                        turn,
++                        [
++                            left,
++                            y - row.up as f32 / 1000.,
++                            right,
++                            y + row.down as f32 / 1000.,
++                        ],
++                    )
++                };
+                 if let Some(report) = observe.as_deref_mut() {
+                     if !lines.is_empty() {
+                         for (part, left, baseline, size) in derivation() {
+@@ -1001,6 +1137,7 @@
+                         }
+                     }
+                     let mut cluster = |bytes, left, right| {
++                        let [left, top, right, bottom] = bounds(left, right);
+                         report(super::Placement {
+                             paragraph: row.paragraph,
+                             bytes,
+@@ -1008,8 +1145,8 @@
+                             row: line,
+                             left,
+                             right,
+-                            top: y - row.up as f32 / 1000.,
+-                            bottom: y + row.down as f32 / 1000.,
++                            top,
++                            bottom,
+                         })
+                     };
+                     let mut i = row.glyphs.start;
+@@ -1038,13 +1175,9 @@
+                     }
+                     let left = x(range.start.max(row.glyphs.start));
+                     let right = x(range.end.min(row.glyphs.end));
+-                    let rect = Rect::from_xywh(
+-                        left,
+-                        y - row.up as f32 / 1000.,
+-                        right - left,
+-                        (row.up + row.down) as f32 / 1000.,
+-                    )
+-                    .ok_or(Error::Geometry)?;
++                    let [left, top, right, bottom] = bounds(left, right);
++                    let rect = Rect::from_xywh(left, top, right - left, bottom - top)
++                        .ok_or(Error::Geometry)?;
+                     let (page, point) = destinations
+                         .get(*target)
+                         .copied()
+@@ -1069,7 +1202,11 @@
                  }
                  if let (Some(label), Some((items, width))) = (&p.end_label, &runs.label) {
                      let left = origin + (row_width as u64 - width) as f32 * geo.scale;
 -                    canvas.text(Point::from_xy(left, y), items, 0, label, s.size, [0; 3]);
 +                    let (face, size, color) = p.composition.tag.unwrap_or((0, s.size, [0; 3]));
 +                    canvas.text(Point::from_xy(left, y), items, face, label, size, color);
++                }
++                if let Some((cx, cy, angle)) = turn {
++                    canvas.rotate_row(Point::from_xy(cx, cy), angle);
                  }
                  let mut a = row.glyphs.start;
                  let mut stop = runs.colors.partition_point(|&(i, _)| i < a);
-@@ -1225,6 +1345,7 @@
+@@ -1190,6 +1327,9 @@
+                         a = b;
+                     }
+                 }
++                if turn.is_some() {
++                    canvas.rotate_row(Point::from_xy(0., 0.), 0.);
++                }
+             }
+             if !running && let Some((folio, align)) = book.folio(index) {
+                 draw::Margin {
+@@ -1225,6 +1365,7 @@
  
      fn row(up: u64, down: u64) -> Row {
          Row {
