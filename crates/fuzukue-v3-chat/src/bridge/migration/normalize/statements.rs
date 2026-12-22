@@ -129,6 +129,10 @@ impl Statements {
                     "texstar" => "unnumbered",
                     _ => "document",
                 };
+                let step = item["start"]
+                    .as_u64()
+                    .and_then(|at| self.variants.get(&(at as usize)))
+                    == Some(&"step");
                 let count = declared.len() + 1;
                 let command = declared.entry(kind.clone()).or_insert_with(|| {
                     // A TeX environment may share a name with a Yulang
@@ -162,13 +166,20 @@ impl Statements {
                             | "property"
                             | "principle"
                     );
-                    let cmd = if regular && !old.contains(&format!("my {kind} ")) {
+                    let cmd = if step {
+                        if count == 1 {
+                            "step".into()
+                        } else {
+                            format!("step{count}")
+                        }
+                    } else if regular && !old.contains(&format!("my {kind} ")) {
                         kind.clone()
                     } else {
                         format!("statement{count}")
                     };
+                    let constructor = if step { "newstep" } else { "newtheorem" };
                     helper.push_str(&format!(
-                        "my {cmd} = newtheorem(\"{}\", \"{series}\", \"{within}\")\n",
+                        "my {cmd} = {constructor}(\"{}\", \"{series}\", \"{within}\")\n",
                         verbatim::quoted(name, false)
                     ));
                     cmd
@@ -237,6 +248,14 @@ impl Statements {
 impl Document {
     // Figures, tables and user-defined counted callouts use the same
     // live numbering pass as theorems, but keep their own native styles.
+    pub(super) fn step_head(&mut self, counter: &str, title: &str, family: &str, key: &str) {
+        self.paragraph();
+        self.statements
+            .named
+            .insert(self.text.len(), (format!("step-{counter}"), None));
+        self.numbered_head("step", title, &format!("{family}-{counter}"), key);
+    }
+
     pub(super) fn numbered_head(
         &mut self,
         variant: &'static str,

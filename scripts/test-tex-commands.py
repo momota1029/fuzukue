@@ -116,6 +116,55 @@ $\rank(\bs{X}) \leq k$.
         assert re.search(r"Table 1: Small sample|\\tablecaption.*Small sample", body), body
 
 
+def check_grouped_commands(tool):
+    text = r"""\documentclass{ltjsarticle}
+\usepackage{amsmath,amsthm,amssymb,hyperref}
+\newcommand{\setface}[3]{\expandafter\def\csname face@#1\endcsname{\fontsize{#2}{#3}\selectfont}}
+\newcommand{\faceof}[1]{\csname face@#1\endcsname}
+\setface{note}{8}{10}
+\def\includeit{yes}
+\newcommand{\pick}[1]{\def\mode{#1}\ifx\mode\includeit First\else Second\fi}
+\newcommand{\countword}[1]{\ifnum#1>1 Many\else One\fi}
+\newcommand{\settag}[1]{\renewcommand{\theequation}{#1}}
+\newcommand{\declarecode}[2]{\begingroup\renewcommand{\theartifact}{#2}\refstepcounter{artifact}\label[artifact]{cd:#1}\endgroup}
+\newcommand{\stage}[2]{\par\refstepcounter{phase}\label{#1}\noindent\textbf{Stage \thephase: #2}\quad}
+\newcommand{\division}[2]{\clearpage\refstepcounter{section}\label{#1}\pdfbookmark[1]{#2}{nav-#1}\textbf{\thesection\quad #2}}
+\newcounter{phase}
+\newcounter{artifact}
+\renewcommand{\epsilon}{\varepsilon}
+\renewcommand{\phi}{\varphi}
+\let\savedpreceq\preceq
+\let\savedsucceq\succeq
+\renewcommand{\preceq}{\mathrel{\BeginAccSupp{unicode,method=hex,ActualText=227C}\savedpreceq\EndAccSupp{}}}
+\renewcommand{\succeq}{\mathrel{\special{pdf:code /Span << /ActualText <FEFF227D> >> BDC}\savedsucceq\special{pdf:code EMC}}}
+\begin{document}
+\division{start}{Overview}
+{\faceof{note} A note.} \pick{yes}, \pick{no}. \countword{1}, \countword{2}.
+\stage{p:test}{Baseline} Compare $a\preceq b \succeq c$ and $\epsilon=\phi$.
+
+\settag{S.2}
+\begin{equation}\label{eq:two}x=y\end{equation}
+Equation \eqref{eq:two}. Code \ref{cd:pair} on p.\pageref{cd:pair}.
+\declarecode{pair}{B.5}
+See \ref{p:test} and \ref{start}.
+
+Go to \hyperlink{first}{a note} and \href{https://example.org/p\_q?x=1\&y=2\#ref}{see \textbf{part} $x$}.
+\hypertarget{first}{Here}. Read \url{https://example.org/link}.
+\href{file:///example.pdf}{Local file}. \href{run:example.exe}{Tool}.
+\end{document}"""
+    draft, formulas = convert(tool, text)
+    assert all(not row.get("reason") for row in formulas)
+    for expected in (r"\footnotesize[A note.]", "First, Second. One, Many.", 'newstep("Stage"',
+                     "prec.curly.eq", "succ.curly.eq", "epsilon=phi", r'\tag("S.2")',
+                     r'\anchor(number = "B.5", "cd:pair")', r'\anchor_ref("cd:pair")',
+                     r'\anchor_page("cd:pair")', r'\jump("first")[a note]',
+                     r'\link("https://example.org/p_q?x=1&y=2#ref")', r'\url("https://example.org/link")',
+                     "Local file", "Tool"):
+        assert expected in draft, (expected, draft)
+    for forbidden in ("my epsilon", "my phi", r"\missing(", "file://", "run:", "pdf:code"):
+        assert forbidden not in draft, draft
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("converter", type=Path)
@@ -133,7 +182,8 @@ def main():
         print(f"{sum(counts.values())} static occurrences of selected names, not individual conversions")
     check_examples(tool, cases)
     check_author(tool)
-    print(f"{len(cases)} synthetic math examples, two local definition sets and PDF export passed")
+    check_grouped_commands(tool)
+    print(f"{len(cases)} synthetic math examples, local definitions, labels, links and PDF export passed")
 
 
 if __name__ == "__main__":

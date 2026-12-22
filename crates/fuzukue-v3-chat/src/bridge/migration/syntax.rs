@@ -166,7 +166,7 @@ pub(super) fn branch<'a>(
                     })
                 }
                 "fi" => depth -= 1,
-                _ if name == "ifdefined"
+                _ if matches!(name, "ifdefined" | "ifnum" | "ifx" | "ifdim" | "if")
                     || name
                         .strip_prefix("if")
                         .is_some_and(|key| known.contains_key(key)) =>

@@ -9,6 +9,7 @@ pub(super) struct Binding {
     default: Option<String>,
     alias: Option<String>,
     inline: bool,
+    constant: Option<String>,
 }
 
 fn literal_key(key: &str) -> bool {
@@ -71,6 +72,7 @@ impl Document {
                     default: self.defaults.get(name).cloned(),
                     alias: self.aliases.get(name).cloned(),
                     inline: self.inline_definitions.contains(name),
+                    constant: self.named_values.get(name).cloned(),
                 },
             );
         }
@@ -78,6 +80,10 @@ impl Document {
 
     pub(super) fn restore_bindings(&mut self) {
         for (name, binding) in self.scopes.pop().unwrap_or_default() {
+            self.named_values.remove(&name);
+            if let Some(value) = binding.constant {
+                self.named_values.insert(name.clone(), value);
+            }
             self.macros.remove(&name);
             self.defaults.remove(&name);
             self.aliases.remove(&name);
@@ -125,20 +131,8 @@ impl Document {
     // table when the key is wholly literal. A name containing another
     // control sequence must stay unresolved.
     pub(super) fn named_constant<'s>(&mut self, tail: &'s str) -> Option<&'s str> {
-        let tail = tail
-            .trim_start()
-            .strip_prefix(r"\def")?
-            .trim_start()
-            .strip_prefix(r"\csname")?;
-        let (key, tail) = lookup(tail)?;
-        let (value, tail) = group(tail)?;
-        if value.len() > 16384
-            || self.named_values.len() >= 16384
-            || value.contains('#') && !value.contains(r"\#")
-        {
-            return None;
-        }
-        self.named_values.insert(key.into(), value.into());
+        let (key, value, tail) = assignment(tail)?;
+        self.store_constant(key, value)?;
         Some(tail)
     }
 
@@ -188,6 +182,12 @@ impl Document {
         depth: usize,
     ) -> Result<Option<&'s str>> {
         match cmd {
+            "ifx" | "ifnum" if !self.macros.contains_key(cmd) => {
+                if let Some((part, after)) = self.compare(cmd, t) {
+                    self.render(part, depth + 1)?;
+                    return Ok(Some(after));
+                }
+            }
             "input" => {
                 if let Some((name, after)) = group(t) {
                     let expanded = self.expanded_key(name);
@@ -264,6 +264,20 @@ impl Document {
                     return Ok(Some(after));
                 }
             }
+            "protected@write" if t.trim_start().starts_with(r"\@auxout") => {
+                if let Some((content, tail)) = t
+                    .trim_start()
+                    .strip_prefix(r"\@auxout")
+                    .and_then(group)
+                    .and_then(|(_, s)| group(s))
+                {
+                    self.notes.insert(format!(
+                        "補助ファイルへの記録: {}",
+                        content.chars().take(240).collect::<String>()
+                    ));
+                    return Ok(Some(tail));
+                }
+            }
             "nopagebreak" => return Ok(Some(skip_option(t))),
             "bookmarksetup" | "bookmark" | "hypersetup" => {
                 if let Some((_, after)) = group(skip_option(t)) {
@@ -289,6 +303,26 @@ impl Document {
         self.notes.insert(item);
     }
 
+    // \renewcommand{\the<counter>}{<identifier>} followed by a
+    // matching step and label. The number is stored once at the anchor;
+    // all references, including earlier ones, read the edited identifier.
+    fn fixed_anchor(&mut self, expanded: &str) -> bool {
+        fn parse(s: &str) -> Option<(&str, &str)> {
+            let decl = declaration(s.trim_start().strip_prefix(r"\begingroup")?.trim_start())?;
+            if decl.cmd != "renewcommand" || decl.count != 0 || !literal_key(decl.body) {
+                return None;
+            }
+            let (counter, t) = group(decl.tail.trim_start().strip_prefix(r"\refstepcounter")?)?;
+            if decl.name.strip_prefix("the") != Some(counter) || counter.is_empty() {
+                return None;
+            }
+            let t = t.trim_start().strip_prefix(r"\label")?;
+            let (key, t) = group(skip_option(t))?;
+            (t.trim() == r"\endgroup").then_some((key, decl.body))
+        }
+        parse(expanded).is_some_and(|(key, number)| self.named_anchor(key, Some(number)))
+    }
+
     pub(super) fn reading_wrapper(
         &mut self,
         body: &str,
@@ -296,6 +330,48 @@ impl Document {
         depth: usize,
     ) -> Result<bool> {
         let body = body.trim();
+        if body.starts_with(r"\begingroup") && body.contains(r"\refstepcounter{") {
+            if let Some(expanded) = environments::substitute(body, args) {
+                if self.fixed_anchor(&expanded) {
+                    return Ok(true);
+                }
+            }
+        }
+        // Some lecture handouts use LuaTeX's PDF primitive for a local
+        // file and a page fragment. Keep its visible title and record the
+        // destination without turning file actions into active PDF links.
+        if args.len() == 3
+            && body.contains(r"\pdfextension startlink")
+            && body.contains(r"/URI(file://\detokenize{#1}")
+            && body.contains(r"\detokenize{#2})")
+            && body.contains(r"#3\pdfextension endlink")
+        {
+            let file = self
+                .literal_value(args[0])
+                .unwrap_or_else(|| args[0].into());
+            self.notes.insert(format!(
+                "ローカル資料へのリンクは移行記録に保持: {file}#{}",
+                args[1]
+            ));
+            self.render_title(args[2], depth + 1)?;
+            return Ok(true);
+        }
+        // An explicit printed equation identifier is local to the same
+        // group as the author's \renewcommand. Never evaluate its body.
+        if body.starts_with(r"\renewcommand") && body.contains(r"\theequation") {
+            if let Some(expanded) = environments::substitute(body, args) {
+                if let Some(decl) = declaration(&expanded) {
+                    if decl.name == "theequation"
+                        && decl.count == 0
+                        && decl.tail.trim().is_empty()
+                        && literal_key(decl.body)
+                    {
+                        self.define(&decl);
+                        return Ok(true);
+                    }
+                }
+            }
+        }
         // Include visible attachment labels, without creating or executing
         // the \edef chain used by attachfile2 to encode the filename.
         if body.contains(r"\noexpand\textattachfile") && body.contains(r"\edef") {
@@ -313,6 +389,10 @@ impl Document {
                 self.render(&label, depth + 1)?;
                 return Ok(true);
             }
+        }
+        if args.len() == 1 && body == r"\mbox{#1}\allowbreak" {
+            self.render(args[0], depth + 1)?;
+            return Ok(true);
         }
         if self.layout.js.is_none() && !self.slides {
             return Ok(false);
@@ -370,9 +450,18 @@ impl Document {
         if body.is_empty() {
             return Ok(true);
         }
+        // A counted heading may also contain a PDF bookmark, a page link
+        // or a write to the auxiliary file. Its wrapper owns the label and
+        // counter. Rendering the individual children would orphan both.
+        if body.contains(r"\refstepcounter{") && body.contains(r"\label{#1}") {
+            return Ok(false);
+        }
         let visible = [
             r"\input{",
             r"\hyperref[",
+            r"\protected@write",
+            r"\ifx",
+            r"\ifnum",
             r"\phantomsection",
             r"\subsection",
             r"\subsubsection",
@@ -391,7 +480,9 @@ impl Document {
         let forwards = command(body).is_some_and(|(name, _)| {
             self.macros.contains_key(name) && !self.expanding.contains(name)
         });
-        if !(visible || forwards)
+        let plain =
+            !body.contains(['\\', '$', '%', '{', '}', '&', '~', '^', '_']) && body.len() <= 1024;
+        if !(visible || forwards || plain)
             || body.len() > 8192
             || [
                 r"\edef",
@@ -416,5 +507,146 @@ impl Document {
         };
         self.render(&expanded, depth + 1)?;
         Ok(true)
+    }
+}
+
+// An author can define a property table with a parameterized key and then
+// read a font or a short value from it. Accept just one literal assignment.
+// No TeX expansion, external files or code execution are needed.
+fn assignment(tail: &str) -> Option<(&str, &str, &str)> {
+    let tail = tail
+        .trim_start()
+        .strip_prefix(r"\def")?
+        .trim_start()
+        .strip_prefix(r"\csname")?;
+    let (key, tail) = lookup(tail)?;
+    let (value, tail) = group(tail)?;
+    if value.len() > 16384 || value.contains('#') && !value.contains(r"\#") {
+        return None;
+    }
+    Some((key, value, tail))
+}
+
+fn whole_font(s: &str) -> Option<(u8, Option<f64>)> {
+    let rest = s.trim().strip_prefix(r"\fontsize")?;
+    let (size, rest) = group(rest)?;
+    let (lead, rest) = group(rest)?;
+    if rest.trim() != r"\selectfont" {
+        return None;
+    }
+    let number = |v: &str| {
+        v.trim()
+            .trim_end_matches("pt")
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (1.0..=80.).contains(v))
+    };
+    Some(((number(size)?.round() as u8).clamp(6, 32), number(lead)))
+}
+
+impl Document {
+    fn store_constant(&mut self, name: &str, value: &str) -> Option<()> {
+        if self.named_values.len() >= 16384 {
+            return None;
+        }
+        self.record_binding(name);
+        self.named_values.insert(name.into(), value.into());
+        Some(())
+    }
+
+    // Resolve a single, delimited call. In particular, the argument to a
+    // setter may not contain another setter that changes subsequent text.
+    fn property_call<'s>(&self, cmd: &str, t: &'s str, start: &str) -> Option<(String, &'s str)> {
+        let (arity, body) = self.macros.get(cmd)?;
+        if *arity > 4 || self.defaults.contains_key(cmd) || !body.trim_start().starts_with(start) {
+            return None;
+        }
+        let mut args = Vec::new();
+        let mut tail = t;
+        for _ in 0..*arity {
+            let (arg, t) = group(tail)?;
+            args.push(arg);
+            tail = t;
+        }
+        Some((environments::substitute(body.trim(), &args)?, tail))
+    }
+
+    pub(super) fn set_property<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
+        let (expanded, after) = self.property_call(cmd, t, r"\expandafter")?;
+        let (key, value, "") = assignment(expanded.strip_prefix(r"\expandafter")?)? else {
+            return None;
+        };
+        self.store_constant(key, value)?;
+        Some(after)
+    }
+
+    pub(super) fn leading_font<'s>(
+        &self,
+        cmd: &str,
+        t: &'s str,
+    ) -> Option<(u8, Option<f64>, &'s str)> {
+        if let Some((expanded, after)) = self.property_call(cmd, t, r"\csname") {
+            let (key, "") = lookup(expanded.strip_prefix(r"\csname")?)? else {
+                return None;
+            };
+            let (size, lead) = whole_font(self.named_values.get(key)?)?;
+            return Some((size, lead, after));
+        }
+        let (expanded, after) = self.property_call(cmd, t, r"\fontsize")?;
+        let (size, lead) = whole_font(&expanded)?;
+        Some((size, lead, after))
+    }
+
+    fn constant<'s>(&self, tail: &'s str) -> Option<(&str, &'s str)> {
+        let (cmd, tail) = command(tail.trim_start())?;
+        let (0, text) = self.macros.get(cmd)? else {
+            return None;
+        };
+        (text.len() <= 512 && !text.contains(['\\', '#', '%'])).then_some((text, tail))
+    }
+    fn integer<'s>(&self, tail: &'s str) -> Option<(i32, &'s str)> {
+        let s = tail.trim_start();
+        if let Some((v, rest)) = self.constant(s) {
+            return Some((v.trim().parse().ok()?, rest));
+        }
+        let digits = s
+            .trim_start_matches(['+', '-'])
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if digits == 0 || digits > 10 {
+            return None;
+        }
+        let end = digits + usize::from(s.starts_with(['+', '-']));
+        Some((s[..end].parse().ok()?, &s[end..]))
+    }
+
+    fn compare<'s>(&self, cmd: &str, tail: &'s str) -> Option<(&'s str, &'s str)> {
+        let (take, tail) = match cmd {
+            "ifx" => {
+                let (a, t) = self.constant(tail)?;
+                let (b, t) = self.constant(t)?;
+                (a == b, t)
+            }
+            "ifnum" => {
+                let (a, t) = self.integer(tail)?;
+                let t = t.trim_start();
+                let op = *t.as_bytes().first()?;
+                if !matches!(op, b'=' | b'<' | b'>') {
+                    return None;
+                }
+                let (b, t) = self.integer(&t[1..])?;
+                let cmp = match op {
+                    b'=' => a == b,
+                    b'<' => a < b,
+                    _ => a > b,
+                };
+                (cmp, t.trim_start().strip_prefix(r"\relax").unwrap_or(t))
+            }
+            _ => return None,
+        };
+        let (yes, no, t) = branch(tail, &self.switches)?;
+        let selected = if take { yes } else { no };
+        Some((jsclasses::after_control_word(selected), t))
     }
 }

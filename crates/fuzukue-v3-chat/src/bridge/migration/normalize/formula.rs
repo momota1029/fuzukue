@@ -1,5 +1,38 @@
 use super::*;
 
+/// Some PDF workflows wrap the original ordering relation to make its
+/// copied text unambiguous. A native relation already provides that text.
+/// Accept only a single saved symbol with a matching ActualText value.
+fn accessible_relation(cmd: &str, short: &str) -> Option<&'static str> {
+    let (point, symbol) = match cmd {
+        "preceq" => ("227C", r"\preccurlyeq "),
+        "succeq" => ("227D", r"\succcurlyeq "),
+        _ => return None,
+    };
+    let (inner, "") = group(short.strip_prefix(r"\mathrel")?)? else {
+        return None;
+    };
+    let (saved, after) = if let Some(s) = inner.strip_prefix(r"\BeginAccSupp") {
+        let (data, s) = group(s)?;
+        if !data
+            .split(',')
+            .any(|item| item.strip_prefix("ActualText=") == Some(point))
+        {
+            return None;
+        }
+        let (name, rest) = command(s)?;
+        (name, rest.strip_prefix(r"\EndAccSupp{}")?)
+    } else {
+        let (data, s) = group(inner.strip_prefix(r"\special")?)?;
+        if !data.ends_with(&format!("/ActualText<FEFF{point}>>>BDC")) {
+            return None;
+        }
+        let (name, rest) = command(s)?;
+        (name, rest.strip_prefix(r"\special{pdf:codeEMC}")?)
+    };
+    (after.is_empty() && saved.len() > cmd.len() && saved.ends_with(cmd)).then_some(symbol)
+}
+
 /// TeX prints individual delimiters, including [a,b), kets and
 /// delimiters spanning rows. Do not ask the expression parser to match
 /// those as grammar. Keep real pairs available to automatic sizing.
@@ -378,6 +411,8 @@ impl Document {
         if left == r"\begin{equation}" {
             if let Some((value, parens)) = tag {
                 self.numbering.record(self.text.len(), value, parens);
+            } else if let Some((0, tag)) = self.macros.get("theequation") {
+                self.numbering.record(self.text.len(), tag.trim(), true);
             }
         }
         self.text.push_str(left);
@@ -689,6 +724,28 @@ impl Document {
             }
             if let Some((n, body)) = self.macros.get(cmd) {
                 let short = body.split_whitespace().collect::<String>();
+                if *n == 0 {
+                    // A direct glyph selection does not need a definition
+                    // such as "my epsilon = '$epsilon$" in the manuscript.
+                    if matches!(
+                        cmd,
+                        "epsilon" | "theta" | "phi" | "pi" | "rho" | "sigma" | "kappa"
+                    ) && short.strip_prefix(r"\var") == Some(cmd)
+                        && !self.macros.contains_key(&short[1..])
+                    {
+                        self.text.push_str(&short);
+                        self.text.push(' ');
+                        continue;
+                    }
+                    if let Some(symbol) = accessible_relation(cmd, &short) {
+                        self.text.push_str(symbol);
+                        continue;
+                    }
+                    if cmd == "qed" && short.ends_with(r"\hbox{\qedsymbol}") {
+                        self.text.push_str(r"\square ");
+                        continue;
+                    }
+                }
                 // Keep native unary macro definitions. Inline the other
                 // undelimited math macros after scanning each argument once.
                 // The scanner never substitutes into an argument a second time.

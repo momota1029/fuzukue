@@ -445,6 +445,7 @@ pub fn lower(source: &str) -> Notation {
     let mut quoted = false;
     let mut preamble = source.lines().any(|s| s.trim() == "...");
     let mut bindings = BTreeSet::new();
+    let mut declaration = None;
     let mut roots = Vec::new();
     while i < source.len() {
         let s = &source[i..];
@@ -488,11 +489,15 @@ pub fn lower(source: &str) -> Notation {
                 i += row.len();
                 continue;
             }
-            if let Some(name) = binding(row) {
-                bindings.insert(name);
-            }
+            // A nonrecursive definition sees the previous vocabulary on
+            // its right hand side. In particular `my epsilon = '$epsilon$`
+            // must lower the symbol before it shadows the built-in name.
+            declaration = binding(row);
         }
         if c == '\n' {
+            if let Some(name) = declaration.take() {
+                bindings.insert(name);
+            }
             if mode == 1 {
                 mode = 0;
             }
@@ -649,6 +654,24 @@ mod tests {
             }));
             assert_eq!(out.original(j), Some(i));
         }
+    }
+    #[test]
+    fn greek_aliases_only_shadow_their_symbols_after_the_definition() {
+        let s = "my epsilon = '$epsilon$\nmy phi = '$phi.alt$\nmy radius = '$epsilon/2$\n...\n$epsilon phi radius$";
+        let out = lower(s);
+        assert!(
+            out.text.starts_with("my epsilon = '$ε$\nmy phi = '$ϕ$\n"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .ends_with("my radius = '$\\epsilon;/2$\n...\n$\\epsilon; \\phi; \\radius;$"),
+            "{}",
+            out.text
+        );
+        let end = s.find("radius$").unwrap();
+        assert_eq!(out.original(out.lowered(end).unwrap()), Some(end));
     }
     #[test]
     fn typst_operators_and_radical_index_keep_spans() {

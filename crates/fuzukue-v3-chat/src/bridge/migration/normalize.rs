@@ -598,6 +598,7 @@ impl Document {
                     .register(cmd, t)
                     .or_else(|| doc.table.set(cmd, t))
                     .or_else(|| doc.picture.set(cmd, t))
+                    .or_else(|| doc.set_property(cmd, t))
                     .or_else(|| doc.flags(cmd, t))
                     .or_else(|| doc.crossrefs.declaration(cmd, t))
                 {
@@ -1404,6 +1405,12 @@ impl Document {
                     let mut color = None;
                     let mut bold = false;
                     while let Some((cmd, t)) = command(part) {
+                        if let Some((points, advance, after)) = self.leading_font(cmd, t) {
+                            size = Some(points);
+                            leading = advance;
+                            part = after.trim_start();
+                            continue;
+                        }
                         match cmd {
                             "bfseries" | "gtfamily"
                                 if self.layout.js.is_some() || self.talkstyle =>
@@ -1567,6 +1574,7 @@ impl Document {
                         s = tail;
                         continue;
                     }
+                    self.scopes.push(BTreeMap::new());
                     let decorated = bold
                         && !block_size
                         && !custom_title
@@ -1668,6 +1676,7 @@ impl Document {
                     } else {
                         self.render(content, depth + 1)?;
                     }
+                    self.restore_bindings();
                     if accent.is_some() {
                         self.emit("]");
                     }
@@ -1764,6 +1773,16 @@ impl Document {
                     continue;
                 }
             }
+            if let Some(after) = self.set_property(cmd, t) {
+                s = after;
+                continue;
+            }
+            if self.layout.js.is_none() && matches!(cmd, "def" | "gdef" | "expandafter") {
+                if let Some(after) = self.register(cmd, t) {
+                    s = after;
+                    continue;
+                }
+            }
             if let Some(after) = self.reading_command(cmd, t, depth)? {
                 s = after;
                 continue;
@@ -1800,19 +1819,9 @@ impl Document {
                 s = after;
                 continue;
             }
-            if self.crossrefs.url(cmd) {
-                if let Some((value, after)) = group(t) {
-                    let value = self
-                        .literal_value(value)
-                        .as_deref()
-                        .unwrap_or(value)
-                        .replace(r"\_", "_")
-                        .replace(r"\%", "%")
-                        .replace(r"\#", "#");
-                    self.plain_or_literal(&value);
-                    s = after;
-                    continue;
-                }
+            if let Some(after) = self.hyperlink(cmd, t, depth)? {
+                s = after;
+                continue;
             }
             if self.layout.js.is_some() {
                 if let Some(after) = self
@@ -2872,6 +2881,17 @@ impl Document {
                 "beamertemplatebookbibitems" | "beamertemplatearticlebibitems" if self.slides => (),
                 "newblock" => self.text.push(' '),
                 "em" | "allowbreak" | "colrule" => (),
+                "qed"
+                    if self.macros.get(cmd).is_some_and(|(arity, body)| {
+                        *arity == 0 && body.trim().ends_with(r"\hbox{\qedsymbol}")
+                    }) =>
+                {
+                    if self.layout.js.is_some() {
+                        self.emit(r"\qed()");
+                    } else {
+                        self.text.push('□');
+                    }
+                }
                 "qedhere"
                     if self
                         .layout
@@ -3158,7 +3178,7 @@ impl Document {
                     next = group(t.trim_start_matches('*')).unwrap().1;
                     self.notes.insert(format!("レイアウト・設定: \\{cmd}"));
                 }
-                "textcolor" | "colorbox" | "href" | "hyperlink" if group(t).is_some() => {
+                "textcolor" | "colorbox" if group(t).is_some() => {
                     let (arg, tail) = group(t).unwrap();
                     next = tail;
                     if cmd == "textcolor" && !self.slides {
@@ -3178,9 +3198,6 @@ impl Document {
                                 next = after;
                             }
                         }
-                    }
-                    if matches!(cmd, "href" | "hyperlink") {
-                        self.notes.insert(format!("リンク先: {arg}"));
                     }
                 }
                 "hyperref" if option(t).is_some() => {
@@ -4399,6 +4416,8 @@ impl Document {
                     self.emit("}");
                     self.paragraph();
                 }
+            } else if self.numbered_step(&body, &args, depth)? {
+                return Ok(Some(rest));
             } else if body.contains(r"\refstepcounter{section}")
                 || body.contains(r"\refstepcounter{subsection}")
             {
@@ -4593,6 +4612,7 @@ impl Document {
                 || body.contains("itshape")
                 || body.contains("bfseries")
                 || body.contains("href")
+                || body.contains(r"\noindent")
                 || body.contains(r"\fbox")
                 || body.contains(r"\pageref{")
                 || body.contains(r"\eqref{")

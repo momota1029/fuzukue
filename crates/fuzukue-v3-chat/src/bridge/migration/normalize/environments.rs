@@ -463,3 +463,75 @@ fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<Head<'a>> {
         body,
     ))
 }
+
+// A printed step uses its own counter. The visible prefix belongs to
+// the heading; the remainder is editable text, not a frozen number.
+fn step<'a>(body: &'a str) -> Option<(&'a str, String, &'a str, &'a str, &'a str)> {
+    let (before, rest) = body.split_once(r"\refstepcounter")?;
+    let (counter, t) = group(rest)?;
+    if counter.is_empty() || !counter.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let (key, rest) = group(t.trim_start().strip_prefix(r"\label")?)?;
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix(r"\noindent").unwrap_or(rest).trim_start();
+    let (content, tail) = if let Some(color) = rest.strip_prefix(r"\textcolor") {
+        let (_, after) = group(color)?;
+        group(after)?
+    } else {
+        (rest, "")
+    };
+    let (text, after) = group(content.trim().strip_prefix(r"\textbf")?)?;
+    if !matches!(after.trim(), "" | r"\quad") || !matches!(tail.trim(), "" | r"\quad") {
+        return None;
+    }
+    let (title, suffix) = text.split_once(&format!("\\the{counter}"))?;
+    let title = jsclasses::literal(title.trim())?;
+    if title.is_empty() || !title.chars().all(|c| c.is_alphanumeric() || c == ' ') {
+        return None;
+    }
+    Some((counter, title, suffix, before, key))
+}
+
+impl Document {
+    pub(super) fn numbered_step(
+        &mut self,
+        body: &str,
+        args: &[&str],
+        depth: usize,
+    ) -> Result<bool> {
+        if self.layout.js.is_none() || !body.contains(r"\textbf") {
+            return Ok(false);
+        }
+        let Some(body) = substitute(body, args) else {
+            return Ok(false);
+        };
+        let Some((counter, title, suffix, before, key)) = step(&body) else {
+            return Ok(false);
+        };
+        let Some((_, parent)) = self.extensions.counters.get(counter) else {
+            return Ok(false);
+        };
+        let family = match parent.as_str() {
+            "" => "texdoc",
+            "section" => "texsec",
+            "chapter" => "texchap",
+            _ => return Ok(false),
+        };
+        if self
+            .macros
+            .get(&format!("the{counter}"))
+            .is_some_and(|(n, body)| *n != 0 || body.trim() != format!("\\arabic{{{counter}}}"))
+        {
+            return Ok(false);
+        }
+        self.render(before, depth + 1)?;
+        self.step_head(counter, &title, family, key);
+        self.render(suffix, depth + 1)?;
+        self.text.push_str(r"\end{theorem}");
+        self.notes
+            .insert("手順の番号は自動で付け直し、見出しの色と改行位置は組版時に調整".into());
+        self.paragraph();
+        Ok(true)
+    }
+}

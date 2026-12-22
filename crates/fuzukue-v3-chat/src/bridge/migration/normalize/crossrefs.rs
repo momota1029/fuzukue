@@ -11,6 +11,11 @@ pub(super) struct CrossRefs {
     pub(super) aliases: BTreeMap<String, String>,
     urls: BTreeSet<String>,
     page_anchors: BTreeSet<String>,
+    fixed: BTreeSet<String>,
+    // Markers can precede their destination. If a target remains absent,
+    // drop only the delimiters, leaving its editable label in place.
+    jumps: Vec<(String, usize, usize)>,
+    inside_link: bool,
     pub(super) prose_labels: BTreeSet<String>,
 }
 
@@ -93,10 +98,6 @@ impl CrossRefs {
             (jsclasses::literal(one)?, jsclasses::literal(many)?),
         );
         Some(after)
-    }
-
-    pub(super) fn url(&self, cmd: &str) -> bool {
-        cmd == "nolinkurl" || self.urls.contains(cmd)
     }
 
     pub(super) fn collect(
@@ -231,10 +232,107 @@ impl CrossRefs {
     }
 }
 
+// Preserve the URI as entered, including the fragment. Reject TeX control
+// sequences, credentials and local actions. No resource is fetched here.
+fn web_address(s: &str) -> bool {
+    s.len() <= 4096
+        && (s.starts_with("https://") || s.starts_with("http://"))
+        && !s.split_once("://").is_some_and(|(_, rest)| {
+            rest.starts_with('/')
+                || rest
+                    .split(['/', '?', '#'])
+                    .next()
+                    .is_some_and(|h| h.contains('@'))
+        })
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b))
+        && url::Url::parse(s)
+            .is_ok_and(|u| u.has_host() && u.username().is_empty() && u.password().is_none())
+}
+
 impl Document {
+    fn link_text(&self, value: &str) -> String {
+        self.literal_value(value)
+            .as_deref()
+            .unwrap_or(value)
+            .replace(r"\_", "_")
+            .replace(r"\%", "%")
+            .replace(r"\#", "#")
+            .replace(r"\&", "&")
+            .replace(r"\$", "$")
+    }
+
+    pub(super) fn hyperlink<'s>(
+        &mut self,
+        cmd: &str,
+        t: &'s str,
+        depth: usize,
+    ) -> Result<Option<&'s str>> {
+        if cmd == "url" || cmd == "nolinkurl" || self.crossrefs.urls.contains(cmd) {
+            if let Some((value, after)) = group(t) {
+                let value = self.link_text(value);
+                if cmd == "url" && !self.crossrefs.inside_link && web_address(&value) {
+                    self.emit(format!(r#"\url("{}")"#, verbatim::quoted(&value, false)));
+                } else {
+                    self.plain_or_literal(&value);
+                }
+                return Ok(Some(after));
+            }
+            return Ok(None);
+        }
+        let (key, tail) = match cmd {
+            "href" => group(skip_option(t)),
+            "hyperlink" => group(t),
+            "hyperref" => option(t),
+            _ => None,
+        }
+        .unwrap_or(("", t));
+        if key.is_empty() && tail == t {
+            return Ok(None);
+        }
+        let Some((body, after)) = group(tail) else {
+            return Ok(None);
+        };
+        let key = self.link_text(key);
+        let key = key.trim();
+        let external = cmd == "href";
+        let bind = !self.crossrefs.inside_link
+            && !body.contains("\n\n")
+            && !body.contains(r"\begin{")
+            && !body.contains(r"\par")
+            && (!external || web_address(key));
+        let open = self.markers.len();
+        if bind {
+            self.emit(if external {
+                format!(r#"\link("{}")["#, verbatim::quoted(key, false))
+            } else {
+                String::new()
+            });
+            self.crossrefs.inside_link = true;
+        } else if external {
+            self.notes
+                .insert(format!("リンク先は移行記録に保持: {key}"));
+        }
+        self.render_title(body, depth + 1)?;
+        if bind {
+            self.crossrefs.inside_link = false;
+            if external {
+                self.emit("]");
+            } else {
+                let close = self.markers.len();
+                self.emit("");
+                self.crossrefs.jumps.push((key.to_owned(), open, close));
+            }
+        }
+        Ok(Some(after))
+    }
+
     // A run-in heading or a hyperref phantom section has a location
     // but need not step any counter. Do not invent a printed number.
     pub(super) fn page_anchor(&mut self, key: &str) -> bool {
+        self.named_anchor(key, None)
+    }
+    pub(super) fn named_anchor(&mut self, key: &str, number: Option<&str>) -> bool {
         let expanded = self.expanded_key(key);
         let key = expanded.as_deref().unwrap_or(key);
         if self.layout.js.is_none()
@@ -249,7 +347,12 @@ impl Document {
         {
             return false;
         }
-        self.emit(format!(r#"\anchor("{key}")"#));
+        if let Some(number) = number {
+            self.crossrefs.fixed.insert(key.into());
+            self.emit(format!(r#"\anchor(number = "{number}", "{key}")"#));
+        } else {
+            self.emit(format!(r#"\anchor("{key}")"#));
+        }
         true
     }
 
@@ -257,6 +360,15 @@ impl Document {
     // Leave ordinary numbered anchors with the TeX importer. Each generated
     // marker is unique, and the delimiters are forbidden in the source.
     pub(super) fn resolve_page_anchors(&mut self) {
+        for (key, open, close) in self.crossrefs.jumps.drain(..) {
+            if self.crossrefs.page_anchors.contains(&key) {
+                self.markers[open] = format!(r#"\jump("{key}")["#);
+                self.markers[close] = "]".into();
+            } else {
+                self.notes
+                    .insert(format!("リンクの表示名を保持。参照先を確認: {key}"));
+            }
+        }
         if self.crossrefs.page_anchors.is_empty() {
             return;
         }
@@ -271,14 +383,29 @@ impl Document {
             let Ok(id) = id.parse::<usize>() else {
                 continue;
             };
-            let Some(marker) = self.markers.get_mut(id).filter(|m| *m == r"\pageref") else {
+            let Some(marker) = self
+                .markers
+                .get_mut(id)
+                .filter(|m| matches!(m.as_str(), r"\pageref" | r"\number_ref" | r"\paren_ref"))
+            else {
                 continue;
             };
             let Some((key, after)) = rest.strip_prefix(r"\ref").and_then(group) else {
                 continue;
             };
             if self.crossrefs.page_anchors.contains(key) {
-                *marker = format!(r#"\anchor_page("{key}")"#);
+                *marker = if marker == r"\pageref" {
+                    format!(r#"\anchor_page("{key}")"#)
+                } else if self.crossrefs.fixed.contains(key) {
+                    let link = format!(r#"\anchor_ref("{key}")"#);
+                    if marker == r"\paren_ref" {
+                        format!("({link})")
+                    } else {
+                        link
+                    }
+                } else {
+                    continue;
+                };
                 let cut = self.text.len() - rest.len();
                 out.push_str(&self.text[from..cut]);
                 from = self.text.len() - after.len();
