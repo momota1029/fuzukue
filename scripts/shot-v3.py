@@ -26,18 +26,21 @@ xt = C.CDLL("libXtst.so.6")
 x.XOpenDisplay.restype = C.c_void_p
 display = C.c_void_p(x.XOpenDisplay(None))
 assert display.value
+# On a heavily loaded Xvfb machine software rendering can span multiple
+# input events. Scale the input cadence without changing the assertions.
+PACE = max(1, min(10, int(os.environ.get("V3_SHOT_PACE", "1"))))
 
 
 def move(a, b):
     xt.XTestFakeMotionEvent(display, -1, a, b, 0)
     x.XFlush(display)
-    time.sleep(0.12)
+    time.sleep(0.12 * PACE)
 
 
 def mouse(pressed):
     xt.XTestFakeButtonEvent(display, 1, int(pressed), 0)
     x.XFlush(display)
-    time.sleep(0.12)
+    time.sleep(0.12 * PACE)
 
 
 def click(a, b):
@@ -53,7 +56,7 @@ def key(*keys, delay=0.18):
     for code in reversed(codes):
         xt.XTestFakeKeyEvent(display, code, 0, 0)
     x.XFlush(display)
-    time.sleep(delay)
+    time.sleep(delay * PACE)
 
 
 def paste(text):
@@ -62,13 +65,13 @@ def paste(text):
 
 
 def shot(name):
-    time.sleep(0.38)
+    time.sleep(0.38 * PACE)
     assert client.poll() is None
     sp.run(["import", "-window", "root", str(OUT / (name + ".png"))], check=True)
 
 
 def wait(fn, why, timeout=10):
-    until = time.monotonic() + timeout
+    until = time.monotonic() + timeout * PACE
     while not fn():
         assert client.poll() is None
         assert time.monotonic() < until, why
@@ -135,8 +138,17 @@ def open_suggestion(index):
     click(635, 240 + 42 * index)
 
 
+def first_project_frame():
+    # Xvfb exposes a black root before the software renderer paints its
+    # first frame. Do not send the scenario's clicks to an empty display.
+    pixels = sp.check_output(["import", "-window", "root", "-resize", "34x22!",
+                              "-depth", "8", "gray:-"])
+    return len(pixels) == 34 * 22 and max(pixels) - min(pixels) > 8
+
+
 def exercise_project(api, directory):
-    time.sleep(6)
+    wait(first_project_frame, "first rendered project frame", timeout=90)
+    time.sleep(2 * PACE)
     click(96, 842)
     time.sleep(0.9)
     open_manuscript(PAPER)

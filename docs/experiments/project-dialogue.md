@@ -113,7 +113,7 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
+1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
    `.tar.gz` を展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
 2. `カードを編集.command` を開く。初回は原稿を含むフォルダを選ぶ。
    複数の原稿を扱う場合は `writing` の親フォルダを選ぶ。コピー元に書き込みは行わない。
@@ -130,10 +130,10 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.9) から
-[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-v3-macos-arm64.tar.gz)、
-[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-v3-macos-x86_64.tar.gz)、
-[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
+[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.10) から
+[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-v3-macos-arm64.tar.gz)、
+[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-v3-macos-x86_64.tar.gz)、
+[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
 Mac の例では既存のアプリと別のフォルダに置く。
 スクリプトを保存した場所から、パスを実際の環境に合わせて実行する。
 
@@ -260,11 +260,11 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 3. ［変換して保存］で、選択した各ファイルを一つの原稿として変換する。
    ［確認］の場合は［下書きを作る］を選ぶ。
    ［比較］から原文・変換結果・注意点・対応表を確認し、保存しないものは選択を外す。
-   ここで閉じれば何も保存されない。分割原稿では親の `.tex` だけを選ぶ。
+   ここで閉じれば何も保存されない。通しで読む場合は親の `.tex` を選ぶ。
    固定の相対パスを指定した `\input`、`\include`、`\subfile` と、`\bibliography`、`\addbibresource`
    の `.bib` をプロジェクト内で読み込む。TeX の処理系や原稿に書かれたコマンドは実行しない。
    親ディレクトリはプロジェクト内で解決できる範囲に限る。外部への参照、循環参照、動的なファイル名は使えない。
-4. 保存すると、選んだ親原稿の隣に、同じ名前の `.yu` と `.yu.map.json` ができる。［確認］の場合は［新規保存］を選ぶ。
+4. 保存すると、選んだ原稿の隣に、同じ名前の `.yu` と `.yu.map.json` ができる。［確認］の場合は［新規保存］を選ぶ。
    たとえば `papers/talk.tex` は `papers/talk.yu` と `papers/talk.yu.map.json` になる。
    別のフォルダにある同名の原稿は、それぞれのフォルダに保存する。各行に保存先を表示する。
    原本と既存のファイルには書き込まない。新規原稿はすべて未確認として扱う。
@@ -276,6 +276,33 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 `project.inputs` に入力ごとの相対パスと版、`project.tokens` に置換した記法を保存する。
 比較画面ではその記法を ⟦ ⟧ で囲む。取り込んだ文献は `papers/talk.yu.bib` にまとめる。
 同じ場所にある元の `refs.bib` はそのまま残る。
+
+#### 節だけを移す場合と原本が足りない場合
+
+preview.10 以降では、たとえば `main.tex` から `\input{sections/intro}` を読み、
+共通のマクロをプリアンブルで定義しているとき、次のように使い分ける。
+
+| 対話に送る内容 | 保存する本文 |
+| --- | --- |
+| `/tex papers/main.tex` | 各節を読み込んだ通し原稿 `papers/main.yu` |
+| `/tex papers/sections/intro.tex` | 導入だけを収めた `papers/sections/intro.yu` |
+
+節から親を特定できたときは共通の定義を読み、ほかの節にある参照先も親の番号で解決する。
+親のパスは対応表の `project.parent` に残る。節だけを編集しても通し原稿は書き換わらない。
+複数の版がある場合は、使いたい版の親を指定するとよい。定義だけのファイルで用例を
+生成した場合は `project.definition_examples` が付く。用例を著者の本文と区別できる。
+
+固定パスを移動後の配置で解決した場合は `project.relocated` を確認する。
+読み込むはずの数値表や図がない場合は警告を残す。欠けた数値は推定しない。
+変換後は次の三つを別々に確認する。
+
+- `math.formulas` の `reason` がある数式は原文の確認が必要。
+- `unresolved_references` に残っているキーは、対応する版の `\label` と照合する。
+- `project.pending` には足りない入力、外部参照、解決できなかった文献などが入る。
+
+たとえば数式をすべて変換できた場合にも、保留中の参照がある原稿は PDF に未解決箇所が残り得る。
+`reference_pdf.status` は元の PDF による補正の状態を表す。PDF を書き出せたかどうかは書き出し操作で確かめる。
+大きな `.yu.map.json` は 16 MiB まで範囲を分けて読める。
 
 記事や Beamer の `\includegraphics` に PNG、JPEG、PDF を指定すると、対話と一括移行では
 画像も変更案に含める。たとえば `papers/talk.tex` の図は `papers/talk-figure-1.png` になる。
@@ -408,6 +435,17 @@ TeX 変換は、カードの依存関係、アプリ設定、会話や復旧の�
 `\label{eq:limit}` のような短い英数字のキーは `eq_limit` に変え、重複する変換名には
 連番を付ける。元のキーは対応表で調べられる。
 
+英語の AMS 記事では、`amsart(manuscript::get())` が見出し・定理・数式の前後の空きや左側の式番号を扱う。
+たとえば節ごとに右側で番号を振る場合は `amsart(equations="section", tags="right", manuscript::get())` とする。
+`\newtheorem{lem}{Lemma}[section]` は `my lem = newtheorem("Lemma", "lem", "section")` と
+本文の `\lem{…}` に対応する。用紙寸法と定理の書式を一か所で変更できる。
+対応する `tikzcd` の可換図式は `\commute`、線や節点を使う図は `\sketch` に変換できる。
+すべての TikZ 命令を解釈するわけではないため、結線、ラベル、図番号は元の PDF と照合する。
+
+本文の `~` は改行しない空白 U+00A0 になる。たとえば `A~B` の出力は `A B`。
+固定幅の空きは `\thinspace()`、`\quad()`、`\qquad()` などと書ける。
+数式中の `\,`、`\:`、`\;`、`\!` はそれぞれ `thin`、`med`、`thick`、`negthin` に移す。
+
 和文記事では、用紙・文字サイズ・見出しなどの設定をクラスに渡し、本文を組版する。
 たとえば `ltjsarticle(size=11, margin=23, manuscript::get())` を指定し、
 `\newtheorem{lemma}{補題}[section]` で定義した補題を本文で `\lemma{…}` と書ける。
@@ -419,6 +457,10 @@ TeX 変換は、カードの依存関係、アプリ設定、会話や復旧の�
 `align`、`alignat`、`gather`、`split`、`cases`、行列、分数、二項係数、上下注記、`\DeclareMathOperator*` などを扱う。
 Beamer では表紙、フレーム、段階表示、段組み、`allowframebreaks` による長い証明の分割を扱う。
 同じフレームにある `\item<2->` と `\onslide<2->` などは、同じ段階で表示する。
+`\hyperlink{result<1>}{\beamergotobutton{Proof}}` のようにラベルを指定したボタンは、
+対応するフレームの `\slide_label` と `\slide_link` で最初の段階へリンクする。
+`\hypertarget` から戻り先を特定できるときは `\anchor` と `\jump` を使う。
+後の段階を明示した場合など、行き先を特定できないときは文字列を残して対応表に記録する。
 指定範囲の終了時に要素を消す表示や、順序が前後する指定は近似となる。
 talkstyle のフレーム外の `\talktag` は、暗色テーマで短い固定文字列なら次以降のフッターに置く。
 `\newcommand` で別名を付けた数式環境、`\let` で別名を付けた定義済みの数学マクロ、

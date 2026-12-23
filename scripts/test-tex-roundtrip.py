@@ -263,10 +263,7 @@ def main():
         documents = root / "documents"
         documents.mkdir()
         positions, results = [], []
-        with (
-            V3["server"](args.server.resolve(), documents, root / "state") as address,
-            V3["client"](address) as api,
-        ):
+        with V3["server"](args.server.resolve(), documents, root / "state") as address:
             for i, name in enumerate(sorted(chosen)):
                 case = cases[name]
                 try:
@@ -275,7 +272,10 @@ def main():
                     source_env = dict(env, openin_any="a") if case.engine == "lualatex" else env
                     positions.append(JS["test"](case, folder, args.converter.resolve(), source_env))
                     directory = folder / name
-                    tex = export_case(api, f"paper{i}.yu", name, directory)
+                    # TeX and font-cache creation may outlast an idle socket.
+                    # Keep the project but connect only for the actual edit.
+                    with V3["client"](address) as api:
+                        tex = export_case(api, f"paper{i}.yu", name, directory)
                     results.append(compile_and_check(name, directory, tex, env))
                 except Exception as exc:
                     raise RuntimeError(f"{name}: {exc}") from exc
