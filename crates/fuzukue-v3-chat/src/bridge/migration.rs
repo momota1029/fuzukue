@@ -1039,6 +1039,32 @@ Text \verb|$\unknown$|
     }
 
     #[test]
+    fn plain_boadilla_keeps_columns_and_the_following_text() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[aspectratio=169]{beamer}
+\usetheme{Boadilla}
+\usecolortheme{seagull}
+\setbeamertemplate{footline}[frame number]
+\begin{document}
+\begin{frame}{Two paths}
+\small
+\begin{columns}[T,onlytextwidth]
+\begin{column}{.47\textwidth}\fbox{\parbox{.9\linewidth}{Left \[ a=b \]}}\end{column}
+\begin{column}{.47\textwidth}Right\end{column}
+\end{columns}
+After both paths
+\end{frame}
+\end{document}",
+            &[
+                r"\columns(",
+                r"\column(0.47)",
+                "Left",
+                "Right",
+                "After both paths",
+            ],
+        )
+    }
+    #[test]
     fn beamer_reveal_steps_are_shared_and_reset_per_frame() -> Result<()> {
         let doc = normalize::Document::parse(
             r"\documentclass{beamer}
@@ -2409,6 +2435,13 @@ Normal again.
 \begin{multline}\label{eq:one}\Bigl|f(x,y)\\=g(x,y)\Bigr|\end{multline}
 \begin{gather*}x,y\in X\\y=x\end{gather*}
 \[\min\left\{\begin{gathered}x,y\\ y,z\end{gathered}\right\}\]
+\begin{align*}
+  & a=b \\
+  & \Leftrightarrow\left(\begin{aligned}[c]
+    &x,y\\[2pt]
+    &z,w
+  \end{aligned}\right)
+\end{align*}
 See \eqref{eq:one}.
 \end{document}",
             &[
@@ -2416,6 +2449,7 @@ See \eqref{eq:one}.
                 "$$:eq_one\nmultline(",
                 "gather(",
                 "gathered(x,y; y,z)",
+                "stack(x,y; z,w)",
                 "f(x,y)",
                 "Big(bar)",
             ],
@@ -2578,8 +2612,9 @@ See \pageref{a}.
                 "{source}"
             );
             assert_eq!(source.matches("read_bib(").count(), 1);
-            assert_eq!(source.matches(r"\bibliography(").count(), 1);
-            assert!(source.contains(r"\bibliography(references, format=english_reference)"));
+            assert_eq!(source.matches(r"\bibliography_as(").count(), 1);
+            assert!(source.contains(r"\bibliography_as(english_reference, references)"));
+            assert!(!source.contains(r"\bibliography("));
             assert!(!source.contains(r"\literal("), "{source}");
             assert_eq!(map["citation_keys"], serde_json::json!(["Smith/2020+"]));
             if body.contains("parencite") {
@@ -2623,7 +2658,7 @@ See \pageref{a}.
             let files = project.verify_migration(&folder, &source, &map)?;
             assert_eq!(source.matches(r"\bibliography(").count(), 1);
             assert!(source.contains(&format!("\\nocite(\"{expected}\")")));
-            assert!(!source.contains("format=english_reference"));
+            assert!(!source.contains(r"\bibliography_as("));
             assert!(!source.contains(r"\literal("));
             assert_eq!(
                 source.matches(r"\bib(").count(),
@@ -2711,7 +2746,7 @@ c &=& d
         assert!(!source.contains(r"\literal(") && !source.contains('\u{e000}'));
         assert!(files["a.yu.bib"].contains("Worked example"));
         assert!(source.contains(r#"my references = "a.yu.bib""#));
-        assert!(source.contains(r"\bibliography(references, format=english_reference)"));
+        assert!(source.contains(r"\bibliography_as(english_reference, references)"));
         let pdf =
             fuzukue_v3::layout::Composer::default().export("main.yu", &source, &files, "pdf")?;
         assert!(pdf.starts_with(b"%PDF-"));

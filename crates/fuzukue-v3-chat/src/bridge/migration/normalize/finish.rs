@@ -236,13 +236,13 @@ impl Document {
             .style(old, &reply["map"], &self.markers, &mut changes, &mut helper);
         // Select the formatter on the bibliography call. The bibliography
         // and field citations still share a single, editable database.
-        let bib_format = if self.layout.js.as_ref().map_or_else(
+        let bibliography = if self.layout.js.as_ref().map_or_else(
             || self.layout.ams.is_some() || !old.chars().any(jsclasses::japanese),
             |js| js.english,
         ) {
-            ", format=english_reference"
+            r"\bibliography_as(english_reference, "
         } else {
-            ""
+            r"\bibliography("
         };
         if let Some(name) = bib {
             let file = serde_json::to_string(name)?;
@@ -258,14 +258,13 @@ impl Document {
                     end,
                     insert: references,
                 });
-                if !bib_format.is_empty() {
-                    let call = r"\bibliography(references)";
+                let call = r"\bibliography(references)";
+                if bibliography != r"\bibliography(" {
                     if let Some(at) = old.rfind(call) {
-                        let end = at + call.len() - 1;
                         changes.push(Change {
-                            start: end,
-                            end,
-                            insert: bib_format.into(),
+                            start: at,
+                            end: at + r"\bibliography(".len(),
+                            insert: bibliography.into(),
                         });
                     }
                 }
@@ -766,7 +765,7 @@ impl Document {
                 });
             }
             source.push_str(&format!(
-                "\n\n\\bibliography({}{bib_format})\n",
+                "\n\n{bibliography}{})\n",
                 if self.bib_fields.is_empty() {
                     serde_json::to_string(path)?
                 } else {

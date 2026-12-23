@@ -423,7 +423,7 @@ impl Layout {
                 Some((margin("text margin left")?, margin("text margin right")?))
             });
         let screen = if slides {
-            let mut page = super::paper::Screen::read(preamble);
+            let mut page = super::paper::Screen::for_body(preamble, body);
             // A custom package may suppress all Beamer furniture. The
             // picture and note commands still need the native frame writer.
             if body.contains("{gdpage}") || body.contains(r"\note{") {

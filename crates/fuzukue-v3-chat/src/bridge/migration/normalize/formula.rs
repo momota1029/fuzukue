@@ -723,7 +723,7 @@ impl Document {
             if s.starts_with(')') {
                 parens = parens.saturating_sub(1);
             }
-            if grid.last() == Some(&"gathered") {
+            if matches!(grid.last(), Some(&"gathered" | &"stack")) {
                 if let Some(rest) = s.strip_prefix(';') {
                     self.atom(r#" ";" "#);
                     s = rest;
@@ -823,6 +823,10 @@ impl Document {
                 continue;
             }
             if s.starts_with('&') {
+                if grid.last() == Some(&"stack") {
+                    s = s[1..].trim_start();
+                    continue;
+                }
                 self.atom(match grid.last() {
                     None if nested => " quad ",
                     Some(&"cases") | None => " & ",
@@ -1726,6 +1730,12 @@ impl Document {
                         }
                     }
                     let name = match env {
+                        "aligned"
+                            if cmd == "begin" && nested && alignment::single_column(next)
+                                || cmd == "end" && grid.last() == Some(&"stack") =>
+                        {
+                            Some("stack")
+                        }
                         "gathered"
                             if cmd == "begin"
                                 && next

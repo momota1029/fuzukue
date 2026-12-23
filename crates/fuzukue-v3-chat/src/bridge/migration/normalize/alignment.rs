@@ -73,6 +73,28 @@ pub(super) fn tagged_rows(body: &str) -> Option<&str> {
         .then_some(inner)
 }
 
+// A leading & on every row is one left-aligned column. Preserve that
+// column inside delimiters without lifting its breaks into the outer align.
+pub(super) fn single_column(s: &str) -> bool {
+    let Some((body, _)) = super::environments::parts(s, "aligned") else {
+        return false;
+    };
+    let body = super::option(body)
+        .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
+        .map_or(body, |(_, rest)| rest);
+    !body.contains(r"\begin{aligned}")
+        && rows(body).is_some_and(|lines| {
+            lines.len() > 1
+                && lines.iter().all(|line| {
+                    line.strip_prefix('&').is_some_and(|rest| {
+                        !rest.trim().is_empty()
+                            && !rest.contains('&')
+                            && super::numbering::tag(rest).is_none()
+                    })
+                })
+        })
+}
+
 pub(super) fn rows(mut s: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let mut first = s;

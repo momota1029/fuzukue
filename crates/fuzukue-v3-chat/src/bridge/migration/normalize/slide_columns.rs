@@ -2,6 +2,17 @@
 //! before and after it, and let the renderer measure each column independently.
 use super::{command, group, layout::points, option, paper::Screen, Document, Result};
 
+pub(super) fn text_width_only(body: &str, options: &str) -> bool {
+    let only = |opts: &str| {
+        opts.split(',')
+            .map(str::trim)
+            .any(|key| matches!(key, "onlytextwidth" | "onlytextwidth=true"))
+    };
+    let mut columns = body.split(r"\begin{columns}").skip(1).peekable();
+    columns.peek().is_some()
+        && (only(options) || columns.all(|args| option(args).is_some_and(|(opts, _)| only(opts))))
+}
+
 struct Column<'a> {
     ratio: Option<f64>,
     width: f64,

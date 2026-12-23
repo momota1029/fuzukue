@@ -92,6 +92,9 @@ fn japanese_face(preamble: &str) -> Option<&'static str> {
 
 impl Screen {
     pub(super) fn read(source: &str) -> Self {
+        Self::for_body(source, "")
+    }
+    pub(super) fn for_body(source: &str, body: &str) -> Self {
         let clean = strip_comments(source);
         let mut page = Self::default();
         page.japanese = japanese_face(clean.split(r"\begin{document}").next().unwrap_or_default());
@@ -99,15 +102,28 @@ impl Screen {
             let (options, tail) = option(args).unwrap_or(("", args));
             if group(tail).is_some_and(|p| p.0 == "beamer") {
                 let mut ratio = "43";
-                page.classic = ![
-                    r"\usetheme",
-                    r"\useoutertheme",
-                    r"\setbeamertemplate{frametitle}",
-                    r"\setbeamercolor{normal text}",
-                    "talkstyle}",
-                ]
-                .iter()
-                .any(|s| clean.contains(s));
+                // Boadilla's full-bleed and text-width columns have different
+                // outer margins. The stock geometry is suitable for the
+                // text-width form with the plain frame counter.
+                let standard = clean.split(r"\usetheme").skip(1).all(|tail| {
+                    match group(tail).map(|(name, _)| name.trim()) {
+                        Some("default") => true,
+                        Some("Boadilla") => {
+                            clean.contains(r"\setbeamertemplate{footline}[frame number]")
+                                && super::slide_columns::text_width_only(body, options)
+                        }
+                        _ => false,
+                    }
+                });
+                page.classic = standard
+                    && ![
+                        r"\useoutertheme",
+                        r"\setbeamertemplate{frametitle}",
+                        r"\setbeamercolor{normal text}",
+                        "talkstyle}",
+                    ]
+                    .iter()
+                    .any(|s| clean.contains(s));
                 for arg in options.split(',').map(str::trim) {
                     if matches!(arg, "c" | "t" | "b" | "s") {
                         page.align = arg.chars().next().unwrap();
