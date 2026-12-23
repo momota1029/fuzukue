@@ -62,9 +62,15 @@ impl Furniture {
                 .unwrap_or(0.)
                 * ex;
             let y = strip + skip + dim(s, "ht=", ex)?;
-            let x = dim(s, "leftskip=", ex)? + 0.3 * CM;
-            let width = screen.width - 0.6 * CM;
-            if !(1.0..=35.).contains(&y) {
+            // The navigation strip sits inside a color box. Its two
+            // 3 mm insets are in addition to the skips of that box.
+            // Adding the left skip only to x would push the last tab
+            // beyond the right edge on every slide.
+            let inset = 0.3 * CM;
+            let x = dim(s, "leftskip=", ex)? + inset;
+            let right = dim(s, "rightskip=", ex).unwrap_or(0.) + inset;
+            let width = screen.width - x - right;
+            if !(1.0..=35.).contains(&y) || width <= 0. {
                 return None;
             }
             let inactive = fg("section in head/foot").unwrap_or(accent);
@@ -120,4 +126,19 @@ fn template_color(source: &str, key: &str, name: &str) -> Option<Color> {
         args.split(',')
             .find_map(|s| s.trim().strip_prefix(&format!("{name}=")))?,
     )
+}
+
+#[test]
+fn navigation_reserves_both_color_box_skips() {
+    let screen = Screen::default();
+    let header = r"\setbeamertemplate{headline}{
+        \fill (0,0) rectangle (\paperwidth,2pt);
+        \begin{beamercolorbox}[wd=\paperwidth,ht=2.6ex,leftskip=.9cm,rightskip=6mm]{normal text}
+        \insertsectionnavigationhorizontal{\textwidth}{}{}\end{beamercolorbox}}";
+    let read = |s: &str| Furniture::read(s, screen, true, [0; 3]).head.unwrap();
+    let h = read(header);
+    assert!((h.x - 1.2 * CM).abs() < 1e-6);
+    assert!((h.x + h.width + 0.9 * CM - screen.width).abs() < 1e-6);
+    let h = read(&header.replace(",rightskip=6mm", ""));
+    assert!((h.x + h.width + 0.3 * CM - screen.width).abs() < 1e-6);
 }
