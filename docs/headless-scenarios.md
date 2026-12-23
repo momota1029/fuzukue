@@ -8,16 +8,24 @@
 | 原稿の引用とコメント | `V3_SHOT_COMMENTS=1` |
 | 原稿と下書きのタブを再起動後に復元 | `V3_SHOT_RESTORE_TABS=1` |
 | アプリ別の対話と添付 | `V3_SHOT_APP_TABS=1` |
+| 対話の履歴を読み返している間のスクロール位置 | `V3_SHOT_SCROLL=1` |
 | 複数の接続先と編集 | `V3_SHOT_SERVERS=1` |
+| 別の接続先の原稿を対話から保存、実行中の依頼を中断 | `V3_SHOT_WORKSPACES=1` |
 | 研究フォルダ、資料庫と変更案の承認 | `V3_SHOT_PROJECT=1` |
-| スキルの変更案を端末に保存 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=apply` |
-| 作業コピーのアプリの再読み込みとスキル編集 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=local` |
+| ［確認］でスキルの変更案を読み、端末に保存 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=apply` |
+| アプリの再読み込みと、［編集のみ］でスキルを作業コピーに自動保存 | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=local` |
 | スキルの Draft PR と本体の Issue 作成画面（模擬 GitHub） | `V3_SHOT_STARTERS=1 V3_SHOT_SKILLS=pr` または `issue` |
 | 変換済みの自己完結した図を開く | <code>V3_SHOT_DIAGRAM=/path/to/main.yu</code> |
 | <code>scripts/test-jsclasses.py --only sloped</code> の出力で斜めの式を直接編集し、作業コピーの保存と元ファイルの不変を確認 | <code>V3_SHOT_SLOPED=/path/to/sloped/out/main.yu</code> |
 | TeX の節と数式の対応表 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=math` |
+| 未対応の数式を含む原稿の自動保存と対話の権限切り替え | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=permissions` |
+| 分割原稿の対話からの自動保存、途中経過、保存後の編集 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=auto-chat` |
+| スライドの図形移動とページ追加 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=frames` |
 | 執筆用カードの編集・検証状態の差分・対話からの保存 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards` |
+| カードから原稿を作り、執筆画面で編集・取り消し・再読込 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards-yu` |
+| 設定画面のモデル名、使い分けの条件、推論の強さ | `V3_SHOT_MODELS=1` |
 | フォルダ内の TeX をまとめて移行 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch` |
+| 同名の TeX をそれぞれのフォルダに自動保存 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=auto-batch` |
 | 対話で分割原稿の移行を依頼し、`output/` の PDF 照合、進捗・保存・差分の反映を確認 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=chat` |
 | Beamer の分割原稿を移行し、対話で編集 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=edit` |
 

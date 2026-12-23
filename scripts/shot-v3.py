@@ -113,6 +113,28 @@ def exercise_tex_batch(root, automatic=False):
     print("v3 UI: two independent drafts saved with the same input filename, automatic =", automatic)
 
 
+def choose_permission(directory, y, name):
+    record = directory / "local/chat-permissions.json"
+    previous = json.loads(record.read_text()) if record.exists() else {}
+    click(813, y)
+    wait(lambda: record.exists() and any(
+        v == name and previous.get(k) != v for k, v in json.loads(record.read_text()).items()
+    ), name)
+    time.sleep(.35)
+
+
+def request_review(directory, *, commands=False, row=776):
+    # The demo menu omits the two Codex command modes.
+    click(883, row)
+    time.sleep(.5)
+    choose_permission(directory, row - (146 if commands else 90), "confirm")
+
+
+def open_suggestion(index):
+    # Mock Codex sends one progress line before its single-line reply.
+    click(635, 240 + 42 * index)
+
+
 def exercise_project(api, directory):
     time.sleep(6)
     click(96, 842)
@@ -135,11 +157,6 @@ def exercise_project(api, directory):
     folder("原稿/study")
     shot("project")
     scenario = os.environ.get("V3_SHOT_TEX")
-    def permission(y, name):
-        click(813, y)
-        record = directory / "local/chat-permissions.json"
-        wait(lambda: record.exists() and name in json.loads(record.read_text()).values(), name)
-        time.sleep(.35)
 
     if scenario == "permissions":
         root = directory / "papers/study"
@@ -155,11 +172,11 @@ def exercise_project(api, directory):
         click(883, 776)
         time.sleep(.5)
         shot("permissions")
-        permission(740, "allow_all")
+        choose_permission(directory, 740, "allow_all")
         shot("full")
         click(883, 776)
         time.sleep(.5)
-        permission(686, "plan")
+        choose_permission(directory, 686, "plan")
         shot("plan")
         assert tex.read_text().startswith(r"\documentclass")
         return
@@ -261,9 +278,7 @@ def exercise_project(api, directory):
             assert target.read_text().rindex(r"\frame[") > target.read_text().rindex(r"\pause()")
         return
     # Keep exercising the opt-in proposal UI.
-    click(883, 776)
-    time.sleep(.5)
-    permission(630, "confirm")
+    request_review(directory, commands=True)
     if os.environ.get("V3_SHOT_TEX") in ("refs", "images"):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
         images = os.environ["V3_SHOT_TEX"] == "images"
@@ -605,7 +620,7 @@ def exercise_project(api, directory):
     def state():
         return api("sync", "snapshot", file=PAPER, app_id="reading")["app"]
 
-    click(585, 251)
+    open_suggestion(1)
     time.sleep(0.9)
     shot("review")
     assert "第一補題の証明" not in state()
@@ -616,7 +631,7 @@ def exercise_project(api, directory):
     assert api("sync", "snapshot", file=PAPER, app_id="studio")["app"] == writing
     path = directory / "papers/study/new.yu"
     click(1026, 107)  # dismiss the saved notice
-    click(595, 207)
+    open_suggestion(0)
     time.sleep(0.5)
     shot("save-project")
     assert not path.exists()
@@ -625,7 +640,7 @@ def exercise_project(api, directory):
     assert "First lemma" in path.read_text()
     assert (path.parent / "main.tex").read_text() == r"\section{First lemma}"
     click(1026, 107)
-    click(605, 298)
+    open_suggestion(2)
     time.sleep(1.4)
     shot("opened-book")
     print(
@@ -1129,6 +1144,7 @@ def exercise(api, directory):
     click(500, 780)
     time.sleep(0.55)
     shot("policy")
+    request_review(directory)
     click(399, 828)
     paste("「校正待ち」を「確認待ち」に置換")
     shot("prompt")
@@ -1175,6 +1191,7 @@ def exercise(api, directory):
     assert "say 42" in copied and "こんにちは" in copied, repr(copied)
     click(965, 173)
     assert sp.check_output(["xsel", "-ob"], timeout=5).decode().strip() == "say 42"
+    request_review(directory)
     click(418, 828)
     paste("読書記録アプリを作って")
     key("Control_L", "Return")
@@ -1248,6 +1265,8 @@ def exercise(api, directory):
     click(1108, 761)
     time.sleep(0.5)
     shot("reading-instructions")
+    request_review(directory, row=753)  # The filled prompt takes a second line.
+    click(430, 823)
     key("Control_L", "Return")
     wait(
         lambda: any(t["document_edit"] for t in reading()["chat"]), "document proposal"
@@ -1256,7 +1275,7 @@ def exercise(api, directory):
     time.sleep(1.15)
     click(1080, 842)
     shot("document-proposal")
-    click(1112, 289)
+    click(635, 287)  # Open the proposed document from the chat.
     time.sleep(0.8)
     shot("diff")
     click(942, 111)
@@ -1400,10 +1419,26 @@ def exercise_starters(api, directory):
     click(1007, 64)
     time.sleep(0.7)
     key("Control_L", "l", delay=1)
+    if skills != "local":
+        request_review(directory)
     click(399, 828)
     paste("/skill 執筆 追記 例には等号成立の条件も添える。" if skills else "「校正待ち」を「確認待ち」に置換")
     key("Control_L", "Return")
+    if skills == "local":
+        path = directory / "apps-src/skills/v3-writing/SKILL.md"
+        wait(lambda: "等号成立" in path.read_text(), "automatic skill edit")
+        wait(lambda: any(t["phase"] == "done" for t in current()["chat"]), "skill receipt")
+        turn = current()["chat"][-1]
+        assert turn["permission"] == "accept_edits" and turn["skill_edit"] == "writing"
+        assert path.read_text().count("等号成立") == 1
+        assert not (directory / "local/skills/v3-writing/SKILL.md").exists()
+        assert current()["source"] == before and writes() == ["/forks"]
+        time.sleep(1.1)
+        shot("skill-saved")
+        print("v3 desktop: skill written once to checkout, manuscript preserved")
+        return
     wait(lambda: any(t["phase"] == "proposed" for t in current()["chat"]), "proposal")
+    assert current()["chat"][-1]["permission"] == "confirm"
     time.sleep(1.1)
     shot("chat")
     click(641, 242)
@@ -1412,13 +1447,11 @@ def exercise_starters(api, directory):
     if skills:
         assert current()["chat"][-1]["skill_edit"] == "writing"
         assert current()["source"] == before
-        if skills in ("apply", "local"):
+        assert not (directory / "local/skills/v3-writing/SKILL.md").exists()
+        if skills == "apply":
             click(912, 122)
-            root = "apps-src" if skills == "local" else "local"
-            path = directory / root / "skills/v3-writing/SKILL.md"
+            path = directory / "local/skills/v3-writing/SKILL.md"
             wait(lambda: path.exists() and "等号成立" in path.read_text(), "local skill")
-            if skills == "local":
-                assert not (directory / "local/skills/v3-writing/SKILL.md").exists()
             assert current()["source"] == before
             shot("skill-saved")
             assert writes() == ["/forks"]
@@ -2507,6 +2540,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(26, 842)
                 time.sleep(1.7)
                 shot("workspaces")
+                request_review(d, commands=True)
                 click(455, 825)
                 paste("desktop")
                 key("Control_L", "Return", delay=2)
@@ -2525,7 +2559,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 turn = api("sync", "snapshot", file=":dialogue")["chat"][-1]
                 assert turn["stopped"], turn
                 target = d / "yulang/output.yu"
-                click(585, 251)
+                open_suggestion(1)
                 time.sleep(0.6)
                 shot("review-peer")
                 assert not target.exists()
