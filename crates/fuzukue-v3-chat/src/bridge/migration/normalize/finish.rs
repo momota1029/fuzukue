@@ -12,6 +12,7 @@ impl Document {
     /// Apply generated syntax and rebase *all* nested Yumark spans. Keep
     /// half-open UTF-8 ranges usable by the independent --check-map reader.
     pub fn finish(&mut self, reply: &mut Value, bib: Option<&str>) -> Result<()> {
+        self.resolve_slide_links(&reply["map"]);
         let old = reply["source"].as_str().context("Missing draft")?;
         let mut changes = Vec::new();
         let numbers = self.numbering.resolve(
@@ -40,6 +41,8 @@ impl Document {
             "dfrac",
             "tfrac",
             "binom",
+            "brack",
+            "infer",
             "dbinom",
             "tbinom",
             "stackon",
@@ -101,8 +104,13 @@ impl Document {
         } else {
             None
         };
-        self.statements
-            .apply(old, &reply["map"], &mut changes, &mut helper);
+        self.statements.apply(
+            old,
+            &reply["map"],
+            &mut changes,
+            &mut helper,
+            self.layout.ams.is_some(),
+        );
         let aligned = self.markers.iter().any(|m| m.starts_with(r"\align{"));
         let mut inline_spaces = BTreeSet::new();
         // The standard two-digit placeholder can be narrower than the
@@ -122,10 +130,22 @@ impl Document {
         }
         let pictures = self.markers.iter().any(|s| s.starts_with(r"\fit(10){"));
         let native = self.layout.screen.classic || self.layout.theme.is_some();
+        if let Some(at) = old
+            .find("use std::mark::print::*")
+            .filter(|_| self.markers.iter().any(|s| s.starts_with(r"\anchor(")))
+        {
+            let start = at + "use std::mark::print::".len();
+            changes.push(Change {
+                start,
+                end: start + 1,
+                insert: "{*, anchor}".into(),
+            });
+        }
         if pictures
             || !self.stacks.is_empty()
             || self.qr.count > 0
             || self.layout.rule.is_some()
+            || self.layout.ink.is_some()
             || self.layout.theme.is_some()
             || self
                 .markers
@@ -134,16 +154,102 @@ impl Document {
         {
             changes.push(Change{start:0,end:0,insert:"use std::mark::drawing::*\nuse std::mark::diagram::{*, box_node, connect, vector}\n".into()});
         }
+        if !self.slides
+            && self.layout.js.is_none()
+            && self
+                .markers
+                .iter()
+                .any(|s| s.starts_with(r"\table(") || s.starts_with(r"\table["))
+        {
+            changes.push(Change {
+                start: 0,
+                end: 0,
+                insert: "use std::mark::tabular::{*, table, row, cells, cell}\n".into(),
+            });
+        }
+        if self.markers.iter().any(|s| s.starts_with(r"\sketch")) {
+            let mut names = vec!["*", "sketch"];
+            for key in [
+                "segment",
+                "join_pin",
+                "vertical_at",
+                "tcy",
+                "panel",
+                "brace_line",
+                "ring",
+                "oval",
+                "quadratic",
+                "cubic",
+                "plot",
+                "ribbon",
+                "pin",
+                "block_at",
+                "pin_line",
+                "next_to",
+                "on_connector",
+                "connector",
+            ] {
+                if self.markers.iter().any(|s| {
+                    s.strip_prefix('\\').is_some_and(|v| {
+                        v.strip_prefix(key)
+                            .is_some_and(|t| t.starts_with(['(', '[', '{']))
+                    })
+                }) {
+                    names.push(key);
+                }
+            }
+            changes.push(Change {
+                start: 0,
+                end: 0,
+                insert: format!("use std::mark::sketch::{{{}}}\n", names.join(", ")),
+            });
+        }
+        if self.markers.iter().any(|s| s.starts_with(r"\commute")) {
+            changes.push(Change {
+                start: 0,
+                end: 0,
+                insert: "use std::mark::cd::{*, commute, object, morphism, between, edge, arrow_label}\n".into(),
+            });
+        }
+        if !self.slides
+            && self.layout.js.is_none()
+            && self.layout.ams.is_none()
+            && self.markers.iter().any(|s| {
+                [
+                    r"\newpage(",
+                    r"\clearpage(",
+                    r"\thispagestyle(",
+                    r"\vskip(",
+                    r"\vspace(",
+                ]
+                .iter()
+                .any(|name| s.starts_with(name))
+            })
+        {
+            changes.push(Change {
+                start: 0,
+                end: 0,
+                insert: "use std::mark::page::*\n".into(),
+            });
+        }
         self.layout
             .style(old, &reply["map"], &self.markers, &mut changes, &mut helper);
         if let Some(name) = bib {
+            let file = serde_json::to_string(name)?;
+            let references = if self.bib_fields.is_empty() {
+                format!("my references = {file}\n")
+            } else {
+                format!("my references = read_bib({file})\n")
+            };
             if let Some(at) = old.find("my references = [\n") {
                 let end = at + old[at..].find("\n]\n").context("Invalid bibliography")? + 3;
                 changes.push(Change {
                     start: at,
                     end,
-                    insert: format!("my references = {}\n", serde_json::to_string(name)?),
+                    insert: references,
                 });
+            } else if !self.bib_fields.is_empty() {
+                helper.push_str(&references);
             }
         }
         // Spell math atoms, never quoted text, editorial notes or failed formulas.
@@ -292,6 +398,38 @@ impl Document {
                 literals.next();
             }
             let in_literal = literals.peek().is_some_and(|range| range.contains(&at));
+            if let Some((cmd, options)) = insert
+                .strip_prefix("title-argument:")
+                .and_then(|s| s.split_once(':'))
+            {
+                // The next item owns the inline title and all its math spans.
+                // Replace just the heading record, up to that exact boundary.
+                let start = old[..at].rfind('\n').map_or(0, |n| n + 1);
+                let prefix = old[start..at].trim_end();
+                let suffix = prefix.trim_start_matches('#');
+                ensure!(
+                    prefix.len() > suffix.len() && !in_literal,
+                    "Missing generated title"
+                );
+                let mut args = options.to_owned();
+                if let Some(key) = suffix.strip_prefix(':') {
+                    if !args.is_empty() {
+                        args.push_str(", ");
+                    }
+                    args.push_str(&format!("ref={}", serde_json::to_string(key)?));
+                }
+                let args = if args.is_empty() {
+                    String::new()
+                } else {
+                    format!("({args})")
+                };
+                changes.push(Change {
+                    start,
+                    end: old.len() - rest.trim_start_matches('\n').len(),
+                    insert: format!("\\{cmd}_title{args}["),
+                });
+                continue;
+            }
             if self.numbering.links.contains(&id) {
                 let value = numbers.get(&insert).cloned().unwrap_or(insert);
                 changes.push(Change {
@@ -387,7 +525,14 @@ impl Document {
                 format!("{before}{insert}{after}")
             } else if !in_literal
                 && matches!(insert.as_str(), "1. " | "- ")
-                && rest.trim_start().starts_with("$$")
+                && (rest.trim_start().starts_with("$$")
+                    || self
+                        .markers
+                        .get(id + 1)
+                        .is_some_and(|v| v.starts_with("\n\n\\textcolor("))
+                        && rest
+                            .trim_start()
+                            .starts_with(&format!("\u{e000}{}\u{e001}", id + 1)))
             {
                 // An item can consist solely of a display. Give the native
                 // list marker a zero-width inline body before that display.
@@ -406,6 +551,27 @@ impl Document {
             // A temporary quoted math atom supplies separators for identifiers.
             // Omit them next to a delimiter or a space, including the separator
             // already supplied when a following Unicode atom gains a name.
+            // Restoring punctuation can create a new argument list
+            // across two markers, e.g. \space before a parenthesis or
+            // \inst after a styled author. Separate it at the boundary.
+            let insert = if insert == "("
+                && !in_literal
+                && (changes
+                    .last()
+                    .is_some_and(|c| c.end == at && c.insert.ends_with([')', ']']))
+                    || old[..at].ends_with(r#"")"#)
+                        && [r#"\missing(""#, r#"\literal(""#, r#"\bib(""#]
+                            .iter()
+                            .any(|prefix| {
+                                old[..at].rsplit_once(prefix).is_some_and(|(_, tail)| {
+                                    tail.ends_with(r#"")"#) && !tail[..tail.len() - 2].contains(')')
+                                })
+                            }))
+            {
+                ";(".into()
+            } else {
+                insert
+            };
             let mut insert = insert;
             if quoted && !in_literal && !insert.trim().is_empty() {
                 if insert.starts_with(' ') && old[..at - 1].ends_with(['(', '[', ' ', '\n']) {
@@ -546,10 +712,16 @@ impl Document {
             })?);
             source.push_str(&c.insert);
             last = c.end;
-            delta.push((last, source.len() as isize - last as isize));
+            delta.push((
+                last,
+                c.start == c.end,
+                source.len() as isize - last as isize,
+            ));
         }
         source.push_str(&old[last..]);
-        if let Some(path) = bib.filter(|_| nocite && !old.contains("my references = [\n")) {
+        if let Some(path) = bib.filter(|_| {
+            (nocite || !self.bib_fields.is_empty()) && !old.contains("my references = [\n")
+        }) {
             if self.slides {
                 source.push_str(if native {
                     "\n\n\\frame[References]{"
@@ -559,25 +731,43 @@ impl Document {
             }
             source.push_str(&format!(
                 "\n\n\\bibliography({})\n",
-                serde_json::to_string(path)?
+                if self.bib_fields.is_empty() {
+                    serde_json::to_string(path)?
+                } else {
+                    "references".into()
+                }
             ));
             if self.slides {
                 source.push_str("}\n");
             }
         }
-        let shift = |v: &mut Value| -> Result<()> {
+        if !self.bib_fields.is_empty() {
+            let mut keys = self.bib_fields.clone();
+            keys.extend(
+                reply["map"]["citation_keys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned),
+            );
+            reply["map"]["citation_keys"] = json!(keys);
+        }
+        let shift = |v: &mut Value, before_insert: bool| -> Result<()> {
             let byte = v.as_u64().context("Invalid source map offset")? as usize;
-            let n = delta.partition_point(|(end, _)| *end <= byte);
+            let n = delta.partition_point(|&(end, insert, _)| {
+                end < byte || (end == byte && !(before_insert && insert))
+            });
             if n > 0 {
                 *v = json!(byte
-                    .checked_add_signed(delta[n - 1].1)
+                    .checked_add_signed(delta[n - 1].2)
                     .context("Invalid shifted offset")?);
             }
             Ok(())
         };
         let spans = |v: &mut Value| -> Result<()> {
-            shift(&mut v["yu_start"])?;
-            shift(&mut v["yu_end"])
+            shift(&mut v["yu_start"], false)?;
+            shift(&mut v["yu_end"], false)
         };
         let map = &mut reply["map"];
         let mut bytes = Vec::new();
@@ -610,7 +800,11 @@ impl Document {
                 for f in math[kind].as_array_mut().context("Invalid math map")? {
                     spans(f)?;
                     for u in f["uses"].as_array_mut().context("Invalid macro use")? {
-                        spans(u)?;
+                        // A call ends before a label or tag inserted at its
+                        // right boundary. Adjacent blocks share that boundary,
+                        // so their endpoints still use the same affinity.
+                        shift(&mut u["yu_start"], false)?;
+                        shift(&mut u["yu_end"], true)?;
                     }
                 }
             }

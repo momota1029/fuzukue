@@ -365,7 +365,7 @@ mod tests {
 // A declaration ends at the next size declaration in the same group,
 // or at the end of the surrounding environment. Nested captions, labels
 // and inline formulas are not scope delimiters.
-fn point_scope(mut text: &str) -> (&str, &str) {
+pub(super) fn point_scope(mut text: &str) -> (&str, &str) {
     let input = text;
     let mut level = 0usize;
     while !text.is_empty() {
@@ -422,7 +422,7 @@ impl Document {
         text: &'s str,
         depth: usize,
     ) -> anyhow::Result<Option<&'s str>> {
-        if !self.slides || !self.inside_frame() {
+        if self.slides && !self.inside_frame() {
             return Ok(None);
         }
         let Some(("selectfont", start)) = command(text.trim_start()) else {
@@ -442,7 +442,18 @@ impl Document {
         if body.trim().is_empty() {
             return Ok(None);
         }
-        self.point_block(size, lead, body.trim(), depth)?;
+        if !self.slides
+            && super::display_edges(body.trim()).is_none()
+            && !body.contains('\n')
+            && !body.contains(r"\begin")
+        {
+            self.render(
+                &format!(r"{{\fontsize{{{size}}}{{{lead}}}\selectfont {body}}}"),
+                depth + 1,
+            )?;
+        } else {
+            self.point_block(size, lead, body.trim(), depth)?;
+        }
         Ok(Some(next))
     }
 }

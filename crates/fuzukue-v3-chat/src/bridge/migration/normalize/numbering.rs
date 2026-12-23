@@ -107,7 +107,13 @@ impl Numbers {
     ) -> BTreeMap<String, String> {
         let mut references = BTreeMap::new();
         let by_section = by_section(preamble);
-        let numbered = (notes || !self.tags.is_empty()) && !by_section;
+        // amsart owns a live document counter. One explicit tag
+        // must not freeze unrelated numbers throughout the document.
+        let ams = strip_comments(preamble)
+            .split_once(r"\documentclass")
+            .and_then(|(_, t)| group(super::skip_option(t)))
+            .is_some_and(|(class, _)| class == "amsart");
+        let numbered = !ams && (notes || !self.tags.is_empty()) && !by_section;
         if !numbered && self.links.is_empty() && self.tags.is_empty() {
             return references;
         }

@@ -4,6 +4,7 @@
 mod align;
 pub(super) mod figures;
 mod flow;
+mod pages;
 mod read;
 use super::*;
 pub use figures::{preview as pdf_preview, size as pdf_figure_size};
@@ -174,6 +175,10 @@ pub(super) fn measure(source: &str, files: &fuzukue_v3::Files) -> Result<Value> 
         &["--measure-layout", "main.yu", &fonts, ""],
     )?
     .for_batch();
+    host.request(json!({"op":"build","changes":changes(source,files),"revision":1,"english":false}))
+}
+
+fn changes(source: &str, files: &fuzukue_v3::Files) -> Value {
     let mut changes = json!({"main.yu":fuzukue_v3::math::for_composer(source).text});
     for (name, bib) in files.iter().filter(|(n, _)| {
         n.ends_with(".bib")
@@ -184,7 +189,7 @@ pub(super) fn measure(source: &str, files: &fuzukue_v3::Files) -> Result<Value> 
     }) {
         changes[name] = json!(bib);
     }
-    host.request(json!({"op":"build","changes":changes,"revision":1,"english":false}))
+    changes
 }
 
 struct Reference<'a> {

@@ -1,8 +1,10 @@
 //! The native LaTeX picture environment. Retain the declared frame even
 //! when a label overhangs it. Coordinates are measured from the lower left.
+mod overlay;
 use super::super::{
-    command, group, jsclasses::Japanese, layout::points, option, strip_comments, Document, Result,
+    command, group, jsclasses::Dimensions, layout::points, option, strip_comments, Document, Result,
 };
+use super::sketch::{pt, Axes, Call, Pen, Position};
 use super::{nodes, Color, Item, Label, Point, Scene, Shape};
 use std::collections::BTreeMap;
 
@@ -10,15 +12,40 @@ const PT: f64 = 72. / 72.27;
 const CM: f64 = 72. / 2.54;
 const LIMIT: f64 = 2000.;
 
+pub(crate) fn empty_top_line(body: &str) -> bool {
+    let clean = strip_comments(body);
+    let Some(s) = clean.trim().strip_prefix(r"\noindent") else {
+        return false;
+    };
+    let Some(t) = s.trim_start().strip_prefix(r"\makebox") else {
+        return false;
+    };
+    let Some((r"\textwidth", t)) = option(t) else {
+        return false;
+    };
+    let Some(("", t)) = group(option(t).map_or(t, |x| x.1)) else {
+        return false;
+    };
+    let Some(t) = t.trim_start().strip_prefix(r"\par") else {
+        return false;
+    };
+    let Some(t) = t.trim_start().strip_prefix(r"\vspace*") else {
+        return false;
+    };
+    matches!(group(t),Some((r"-\baselineskip",after))if after.trim().is_empty())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     unit: Option<f64>,
     pen: Option<f64>,
+    absolute: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             unit: Some(PT),
+            absolute: false,
             pen: Some(0.4 * PT),
         }
     }
@@ -33,10 +60,15 @@ impl Settings {
                     return None;
                 }
                 let (n, tail) = group(t)?;
+                let absolute = n.contains("true");
+                let dim = points(&n.replace("true", ""));
                 self.unit = if cmd == "setlength" {
-                    points(n)
+                    self.absolute = absolute;
+                    dim
+                } else if self.absolute == absolute {
+                    self.unit.zip(dim).map(|(a, b)| a + b)
                 } else {
-                    self.unit.zip(points(n)).map(|(a, b)| a + b)
+                    None
                 };
                 Some(tail)
             }
@@ -44,8 +76,10 @@ impl Settings {
                 let s = t.trim_start();
                 let s = s.strip_prefix('=').unwrap_or(s).trim_start();
                 let end = s.find(|c: char| !c.is_ascii_digit() && !matches!(c, '+' | '-' | '.'))?;
-                let value = s.get(..end + 2)?;
-                self.unit = Some(points(value)?);
+                let absolute = s[end..].starts_with("true");
+                let value = s.get(..end + if absolute { 6 } else { 2 })?;
+                self.unit = Some(points(&value.replace("true", ""))?);
+                self.absolute = absolute;
                 Some(&s[value.len()..])
             }
             "thinlines" | "thicklines" => {
@@ -87,6 +121,8 @@ enum Part<'a> {
 struct Picture<'a> {
     size: Point,
     offset: Point,
+    unit: f64,
+    absolute: bool,
     items: Vec<(f64, Part<'a>)>,
 }
 
@@ -96,6 +132,8 @@ fn valid(p: Point) -> Option<Point> {
 
 impl<'a> Picture<'a> {
     fn parse(mut s: &'a str, mut cfg: Settings) -> Option<Self> {
+        let absolute = cfg.absolute;
+        let unit = cfg.unit.filter(|v| *v > 0.00001).unwrap_or(CM);
         let (size, rest) = cfg.pair(s)?;
         if size.0 < 0.01 || size.1 < 0.01 {
             return None;
@@ -193,47 +231,66 @@ impl<'a> Picture<'a> {
         (!items.is_empty()).then_some(Self {
             size,
             offset,
+            unit,
+            absolute,
             items,
         })
     }
 
-    fn graph(&self, js: &Japanese, src: &str) -> Option<nodes::Graph> {
-        let scale = js.mag();
+    fn graph(&self, js: &Dimensions, src: &str) -> Option<nodes::Graph> {
+        let scale = if self.absolute { 1. } else { js.mag() };
         let to_mp = |d: f64| (d * scale * 1000.).round() as i32;
         let (w, h) = (to_mp(self.size.0), to_mp(self.size.1));
         if w <= 0 || h <= 0 || w as f64 > 1000. * js.measure || h as f64 > 1000. * js.depth {
             return None;
         }
-        let pt = |(x, y): Point| {
-            let (x, y) = (
-                to_mp(x - self.offset.0),
-                to_mp(self.size.1 + self.offset.1 - y),
-            );
-            ((-2_000_000..=2_000_000).contains(&x) && (-2_000_000..=2_000_000).contains(&y))
-                .then(|| format!("{x} {y}"))
+        let axes = Axes {
+            units: [self.unit * scale * 1000.; 2],
+            frame: Some([w as f64, h as f64]),
+        };
+        let at = |(x, y): Point| {
+            let p = [
+                (x - self.offset.0) * scale * 1000.,
+                (self.size.1 + self.offset.1 - y) * scale * 1000.,
+            ];
+            p.iter().all(|x| x.abs() <= 2_000_000.).then_some(p)
         };
         let mut labels = vec![];
-        let mut paths = vec![format!("canvas {w} {h}")];
+        let mut paths = vec![];
         for &(width, ref part) in &self.items {
             let width = to_mp(width);
             if !(1..=12000).contains(&width) {
                 return None;
             }
-            let pen = format!("0 {width} 0 -1");
+            let pen = Pen {
+                width,
+                ..Pen::default()
+            };
             paths.push(match *part {
                 Part::Segment(a, b, arrow) => {
-                    format!("segment {} {} {} {pen}", pt(a)?, pt(b)?, u8::from(arrow))
+                    let mut c = Call::new("segment");
+                    c.flag("vector", arrow);
+                    axes.shape(c, &[at(a)?, at(b)?], pen)
                 }
                 Part::Circle(p, r, fill) => {
-                    let pen = if fill { "0 0 0 0" } else { &pen };
                     let radius = to_mp(r);
                     if !(1..=1_000_000).contains(&radius) {
                         return None;
                     }
-                    format!("circle {} {radius} {pen}", pt(p)?)
+                    let pen = if fill {
+                        Pen {
+                            fill: Some([0; 3]),
+                            ..Pen::default()
+                        }
+                    } else {
+                        pen
+                    };
+                    let mut c = Call::new("ring");
+                    c.paint(pen, false);
+                    c.finish(format!("{}, {}", axes.at(at(p)?), pt(radius)))
                 }
                 Part::Quadratic(a, c, b) => {
-                    format!("quadratic {} {} {} {pen}", pt(a)?, pt(c)?, pt(b)?)
+                    axes.shape(Call::new("quadratic"), &[at(a)?, at(c)?, at(b)?], pen)
                 }
                 Part::Text(p, txt) => {
                     if labels.len() >= 64 {
@@ -242,7 +299,7 @@ impl<'a> Picture<'a> {
                     labels.push(nodes::label(
                         js,
                         src,
-                        format!("baseline {}", pt(p)?),
+                        Position::Pin(at(p)?, "baseline", 0.),
                         "inner sep=0pt",
                         txt,
                     )?);
@@ -250,7 +307,11 @@ impl<'a> Picture<'a> {
                 }
             });
         }
-        (!labels.is_empty()).then_some(nodes::Graph { labels, paths })
+        (!labels.is_empty()).then_some(nodes::Graph {
+            axes,
+            labels,
+            paths,
+        })
     }
 
     // Other classes and pictures without labels use the standard drawing
@@ -323,11 +384,11 @@ impl Document {
         }
         let clean = strip_comments(body);
         let Some(pic) = Picture::parse(&clean, self.picture) else {
-            return Ok(false);
+            return overlay::render(self, &clean, depth);
         };
         let src = &self.text[..self.preamble_end];
-        if let Some(graph) = self.layout.js.as_ref().and_then(|js| pic.graph(js, src)) {
-            graph.write(self, depth)?;
+        if let Some(graph) = self.layout.dimensions().and_then(|js| pic.graph(js, src)) {
+            graph.write(self, depth, 1.)?;
             self.notes.insert(
                 "picture の座標と数式ラベルを編集できる図に変換。曲線と矢印の先端は近似".into(),
             );

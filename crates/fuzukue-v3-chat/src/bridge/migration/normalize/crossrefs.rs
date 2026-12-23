@@ -17,12 +17,13 @@ pub(super) struct CrossRefs {
     jumps: Vec<(String, usize, usize)>,
     inside_link: bool,
     pub(super) prose_labels: BTreeSet<String>,
+    pub(super) inline_labels: BTreeSet<String>,
 }
 
 // amsmath saves the original \label as \ltx@label. A document may
 // attach additional reference keys to one display using this literal name.
 // Never expand the contents of an arbitrary \csname.
-fn adjacent_label(s: &str) -> Option<(&str, &str)> {
+pub(super) fn adjacent_label(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_start();
     s.strip_prefix(r"\label")
         .or_else(|| s.strip_prefix(r"\csname ltx@label\endcsname"))
@@ -169,8 +170,12 @@ impl CrossRefs {
                         let in_list = matches!(current, "enumerate" | "itemize" | "description");
                         if !seen.insert(key.trim()) {
                             self.prose_labels.remove(key.trim());
+                            self.inline_labels.remove(key.trim());
                         } else if (stack.is_empty() || in_list) && !key.trim().is_empty() {
                             self.prose_labels.insert(key.trim().to_owned());
+                            if in_list || current == "paragraph" {
+                                self.inline_labels.insert(key.trim().to_owned());
+                            }
                         }
                         if !current.is_empty() && current.len() <= 80 {
                             self.labels.insert(key.trim().to_owned(), current.into());
@@ -200,6 +205,36 @@ impl CrossRefs {
                     }
                 }
                 _ => (),
+            }
+        }
+    }
+
+    pub(super) fn english_names(&mut self) {
+        for (kind, name, plural) in [
+            ("chapter", "Chapter", "Chapters"),
+            ("section", "Section", "Sections"),
+            ("subsection", "Section", "Sections"),
+            ("subsubsection", "Section", "Sections"),
+            ("figure", "Figure", "Figures"),
+            ("table", "Table", "Tables"),
+            ("equation", "Equation", "Equations"),
+            ("theorem", "Theorem", "Theorems"),
+            ("lemma", "Lemma", "Lemmas"),
+            ("definition", "Definition", "Definitions"),
+            ("proposition", "Proposition", "Propositions"),
+            ("corollary", "Corollary", "Corollaries"),
+            ("remark", "Remark", "Remarks"),
+            ("example", "Example", "Examples"),
+            ("exercise", "Exercise", "Exercises"),
+        ] {
+            if !self.names.contains_key(kind) {
+                self.names.insert(
+                    kind.into(),
+                    (name.to_ascii_lowercase(), plural.to_ascii_lowercase()),
+                );
+                self.capital
+                    .entry(kind.into())
+                    .or_insert_with(|| (name.into(), plural.into()));
             }
         }
     }
@@ -333,10 +368,14 @@ impl Document {
         self.named_anchor(key, None)
     }
     pub(super) fn named_anchor(&mut self, key: &str, number: Option<&str>) -> bool {
+        !self.slides && self.link_target(key, number)
+    }
+    // An explicit hypertarget can also denote a point *within* a slide.
+    // Let the ordinary frame importer handle numbered frame labels.
+    pub(super) fn link_target(&mut self, key: &str, number: Option<&str>) -> bool {
         let expanded = self.expanded_key(key);
         let key = expanded.as_deref().unwrap_or(key);
-        if self.layout.js.is_none()
-            || key.is_empty()
+        if key.is_empty()
             || key.len() > 200
             || !key
                 .chars()
@@ -360,15 +399,56 @@ impl Document {
     // Leave ordinary numbered anchors with the TeX importer. Each generated
     // marker is unique, and the delimiters are forbidden in the source.
     pub(super) fn resolve_page_anchors(&mut self) {
+        if self.slides {
+            // The unique names for labelled frames are assigned by the
+            // importer. Wait for the map before resolving their links.
+            return;
+        }
+        self.bind_jumps(&BTreeMap::new());
+        self.rewrite_page_anchors();
+    }
+
+    pub(in super::super) fn resolve_slide_links(&mut self, map: &serde_json::Value) {
+        if !self.slides || self.crossrefs.jumps.is_empty() {
+            return;
+        }
+        let mut frames = BTreeMap::new();
+        for item in map["items"].as_array().into_iter().flatten() {
+            if item["kind"] != "frame" {
+                continue;
+            }
+            let Some(label) = item["label"].as_str() else {
+                continue;
+            };
+            let target = item["target"].as_str().filter(|name| {
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            });
+            frames
+                .entry(label)
+                .and_modify(|v| *v = None)
+                .or_insert(target);
+        }
+        self.bind_jumps(&frames);
+    }
+
+    fn bind_jumps(&mut self, frames: &BTreeMap<&str, Option<&str>>) {
         for (key, open, close) in self.crossrefs.jumps.drain(..) {
             if self.crossrefs.page_anchors.contains(&key) {
                 self.markers[open] = format!(r#"\jump("{key}")["#);
+                self.markers[close] = "]".into();
+            } else if let Some(Some(target)) = frames.get(key.strip_suffix("<1>").unwrap_or(&key)) {
+                // Only the default stage and <1> denote a frame's first page.
+                // Do not redirect a link to an unrepresented later stage.
+                self.markers[open] = format!(r#"\slide_link("{target}")["#);
                 self.markers[close] = "]".into();
             } else {
                 self.notes
                     .insert(format!("リンクの表示名を保持。参照先を確認: {key}"));
             }
         }
+    }
+
+    fn rewrite_page_anchors(&mut self) {
         if self.crossrefs.page_anchors.is_empty() {
             return;
         }
@@ -433,6 +513,33 @@ impl Document {
             out.push_str(&self.text[from..]);
             self.text = out;
         }
+    }
+
+    pub(super) fn math_link(&mut self, cmd: &str, key: &str) -> String {
+        if !matches!(cmd, "cref" | "Cref") {
+            return self.math_reference(key);
+        }
+        let mut out = String::new();
+        for (n, k) in key.split(',').map(str::trim).enumerate() {
+            if n > 0 {
+                out.push_str(", ");
+            }
+            if let Some(kind) = self.crossrefs.labels.get(k) {
+                if let Some(name) = self
+                    .crossrefs
+                    .name(kind, cmd == "Cref", false)
+                    .or_else(|| self.theorems.get(kind).map(String::as_str))
+                    .filter(|s| s.chars().all(|c| c.is_alphanumeric() || c == ' '))
+                {
+                    out.push_str(name);
+                    if name.is_ascii() {
+                        out.push(' ');
+                    }
+                }
+            }
+            out.push_str(&self.math_reference(k));
+        }
+        out
     }
 
     pub(super) fn clever<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
@@ -501,7 +608,13 @@ impl Document {
                     if self.external_ref(key, kind == "equation", false) {
                         continue;
                     }
-                    if self.layout.js.is_some() {
+                    if !self.captions.live {
+                        if let Some((_, number)) = self.captions.get(key) {
+                            self.text.push_str(number);
+                            continue;
+                        }
+                    }
+                    if !self.slides {
                         self.emit(if kind == "equation" {
                             r"\paren_ref"
                         } else {

@@ -7,9 +7,12 @@ use serde_json::Value;
 #[derive(Default)]
 pub(super) struct Statements {
     declarations: BTreeMap<String, (String, String)>,
+    current_style: Option<&'static str>,
+    styles: BTreeMap<String, &'static str>,
     blocks: BTreeMap<usize, (String, String)>,
     variants: BTreeMap<usize, &'static str>,
     named: BTreeMap<usize, (String, Option<String>)>,
+    continued: super::BTreeSet<usize>,
     steps: BTreeMap<usize, StepHeading>,
     proof: Option<String>,
 }
@@ -92,6 +95,14 @@ impl Statements {
             .collect();
     }
 
+    pub(super) fn style(&mut self, value: &str) {
+        self.current_style = match value.trim() {
+            "definition" => Some("definition"),
+            "remark" => Some("remark"),
+            _ => None,
+        };
+    }
+
     pub(super) fn declare(
         &mut self,
         kind: &str,
@@ -127,9 +138,29 @@ impl Statements {
             };
             format!("{prefix}-{kind}")
         };
+        // A shared counter does not imply a shared theorem style.
+        if let Some(style) = self.current_style {
+            self.styles.insert(kind.to_owned(), style);
+        } else {
+            self.styles.remove(kind);
+        }
         self.declarations.insert(kind.into(), (title, family));
     }
 
+    pub(super) fn alphabetic(&mut self, name: &str, value: &str) {
+        let Some(kind) = name.strip_prefix("the") else {
+            return;
+        };
+        if value.trim() != format!(r"\Alph{{{kind}}}") {
+            return;
+        }
+        let from = format!("texdoc-{kind}");
+        for (_, scope) in self.declarations.values_mut() {
+            if *scope == from {
+                *scope = format!("texalpha-{kind}")
+            }
+        }
+    }
     pub(super) fn has(&self, kind: &str) -> bool {
         self.declarations.contains_key(kind)
     }
@@ -140,6 +171,7 @@ impl Statements {
         map: &Value,
         changes: &mut Vec<Change>,
         helper: &mut String,
+        ams: bool,
     ) {
         if let Some(caption) = &self.proof {
             helper.push_str(&format!(
@@ -185,11 +217,33 @@ impl Statements {
                 .as_u64()
                 .and_then(|at| self.named.get(&(at as usize)))
             {
+                // The TeX reader indexes an alignment, numbered display or
+                // complex list in a separate item. Keep its own label and
+                // ranges, but close the native theorem after its last item.
+                if item["start"]
+                    .as_u64()
+                    .is_some_and(|at| self.continued.contains(&(at as usize)))
+                {
+                    if let Some(end) = item["yu_end"]
+                        .as_u64()
+                        .and_then(|end| old.get(start..end as usize))
+                        .map(str::trim_end)
+                        .filter(|block| block.ends_with('}'))
+                        .map(|block| start + block.len())
+                    {
+                        changes.push(Change {
+                            start: end - 1,
+                            end,
+                            insert: String::new(),
+                        });
+                    }
+                }
                 let (scope, series) = family.split_once('-').unwrap_or(("", kind));
                 let within = match scope {
                     "texsec" => "section",
                     "texchap" => "chapter",
                     "texstar" => "unnumbered",
+                    "texalpha" => "Alph",
                     _ => "document",
                 };
                 let step = item["start"]
@@ -265,8 +319,13 @@ impl Statements {
                     } else {
                         "newtheorem"
                     };
+                    let style = self
+                        .styles
+                        .get(kind)
+                        .filter(|_| ams && step.is_none())
+                        .map_or_else(String::new, |s| format!("style=\"{s}\", "));
                     helper.push_str(&format!(
-                        "my {cmd} = {constructor}(\"{}\", \"{series}\", \"{within}\")\n",
+                        "my {cmd} = {constructor}({style}\"{}\", \"{series}\", \"{within}\")\n",
                         verbatim::quoted(name, false)
                     ));
                     cmd
@@ -379,7 +438,7 @@ impl Document {
         }
     }
 
-    pub(super) fn js_caption<'a>(
+    pub(super) fn caption<'a>(
         &mut self,
         caption: &str,
         tail: &'a str,
@@ -395,13 +454,14 @@ impl Document {
         let within = if self.chapters { "texchap" } else { "texdoc" };
         let (key, inner, rest) =
             super::floats::split(caption, tail).unwrap_or_else(|| ("", caption.to_owned(), tail));
-        let variant = if long {
+        let variant = if long && self.layout.js.is_some() {
             "longcaption"
         } else if kind == "table" {
             "tablecaption"
         } else {
             "figcaption"
         };
+        let name = if self.layout.js.is_none() { "" } else { name };
         self.numbered_head(variant, name, &format!("{within}-{kind}"), key);
         self.render(inner.trim(), depth + 1)?;
         self.text.push_str(r"\end{theorem}");
@@ -479,7 +539,7 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn js_statement<'a>(
+    pub(super) fn statement<'a>(
         &mut self,
         kind: &str,
         tail: &'a str,
@@ -497,8 +557,47 @@ impl Document {
             .strip_prefix(r"\label")
             .and_then(group)
             .unwrap_or(("", body));
+        // Some authors put the label at the end of the optional
+        // theorem heading. Do not leave it inside an inline title.
+        let (title, key) = title
+            .rsplit_once(r"\label")
+            .and_then(|(head, t)| {
+                group(t)
+                    .filter(|(_, r)| key.is_empty() && r.trim().is_empty())
+                    .map(|(label, _)| (head.trim_end(), label.trim()))
+            })
+            .unwrap_or((title, key));
+        // A label before a nested list can follow the statement prose.
+        // Transfer only a single top-level label at that boundary.
+        let moved = body
+            .split_once(r"\label")
+            .filter(|(head, _)| {
+                key.is_empty()
+                    && !head.contains(r"\begin")
+                    && (!head.contains(r"\[") || self.difference)
+            })
+            .and_then(|(head, rest)| {
+                let (name, after) = group(rest)?;
+                if name.contains(['{', '}', '\\', '%'])
+                    || name.is_empty()
+                    || !(after.trim().is_empty()
+                        || (self.difference
+                            && head.trim_start().starts_with(r"\textcolor{red}")
+                            && after.trim_start().starts_with(r"\textcolor{blue}"))
+                        || [r"\begin{enumerate}", r"\begin{itemize}"]
+                            .iter()
+                            .any(|s| after.trim_start().starts_with(s)))
+                {
+                    return None;
+                }
+                Some((name.trim(), format!("{head}{after}")))
+            });
+        let (key, body) = moved
+            .as_ref()
+            .map_or((key, body), |(name, body)| (*name, body.as_str()));
         let body = self.crossrefs.after_aliases(key, body);
         self.paragraph();
+        let start = self.text.len();
         self.statements
             .blocks
             .insert(self.text.len(), self.statements.declarations[kind].clone());
@@ -534,12 +633,15 @@ impl Document {
             self.paragraph();
             return Ok(Some(after));
         }
-        let cut = statement_end(body);
+        let cut = statement_end(body, &self.statements);
         self.render(&body[..cut], depth + 1)?;
         self.text.push_str(r"\end{theorem}");
         self.paragraph();
         if cut < body.len() {
+            self.statements.continued.insert(start);
             self.render(&body[cut..], depth + 1)?;
+            self.paragraph();
+            self.emit("}");
             self.paragraph();
         }
         Ok(Some(after))
@@ -548,7 +650,7 @@ impl Document {
 
 // Close the heading only at a complete block boundary. In particular,
 // \begin{aligned} inside \[ ... \] must never split its enclosing formula.
-fn statement_end(body: &str) -> usize {
+fn statement_end(body: &str, declarations: &Statements) -> usize {
     let mut rest = body;
     while !rest.is_empty() {
         if let Some(t) = super::opaque(rest) {
@@ -578,7 +680,11 @@ fn statement_end(body: &str) -> usize {
         } else if let Some((cmd, t)) = super::command(rest) {
             if cmd == "begin"
                 && group(t).is_some_and(|(kind, _)| {
-                    matches!(kind, "enumerate" | "itemize" | "tabular" | "longtable")
+                    declarations.has(kind)
+                        || matches!(
+                            kind,
+                            "proof" | "enumerate" | "itemize" | "tabular" | "longtable"
+                        )
                 })
             {
                 return body.len() - rest.len();

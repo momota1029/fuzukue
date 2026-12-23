@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Captions {
     labels: BTreeMap<String, Option<(String, String)>>,
+    pub(super) live: bool,
 }
 
 fn roman(mut n: usize) -> String {
@@ -59,7 +60,10 @@ where
 
 impl Captions {
     pub(super) fn read(mut s: &str, roman_tables: bool) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            live: !roman_tables,
+            ..Self::default()
+        };
         let mut active = None;
         let mut counts = [0, 0];
         while !s.is_empty() {

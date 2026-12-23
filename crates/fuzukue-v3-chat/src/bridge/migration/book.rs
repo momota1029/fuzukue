@@ -1,13 +1,60 @@
 //! Assemble an entry in memory. Only literal paths pass through the project
 //! reader. Never run TeX, search TEXINPUTS or follow paths from a saved map.
+mod amsrefs;
+mod context;
+mod related;
+mod series;
+#[cfg(test)]
+mod tests;
+mod xr;
 use super::super::project_component;
 use super::syntax::{command, group, opaque};
 use super::{ensure, json, stamp, Context, Project, Result, Value};
 use std::collections::BTreeMap;
 
+// A submission wrapper can choose one of two spellings of the same
+// input. Only accept a literal inclusion in each branch, with no other
+// commands. The selected name still goes through the normal resolver.
+fn alternatives(t: &str) -> Option<(&str, &str, &str)> {
+    fn skip(mut s: &str) -> &str {
+        s = s.trim_start();
+        while s.starts_with('%') {
+            s = opaque(s).unwrap_or_default().trim_start();
+        }
+        s
+    }
+    fn single(s: &str) -> Option<&str> {
+        let ("input", t) = command(skip(s))? else {
+            return None;
+        };
+        let (path, rest) = group(t)?;
+        (skip(rest).is_empty() && !path.contains('\\')).then_some(path.trim())
+    }
+    let (probe, t) = group(t)?;
+    let (yes, t) = group(t)?;
+    let (no, t) = group(t)?;
+    let original = single(yes)?;
+    (probe.trim() == original).then_some((original, single(no)?, t))
+}
+
+fn input_extension(name: &str) -> &'static str {
+    if name.trim().to_ascii_lowercase().ends_with(".inc") {
+        ".inc"
+    } else {
+        ".tex"
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Book {
     pub tex: String,
+    pub(super) parent: Option<String>,
+    definitions: Option<String>,
+    companion: Option<String>,
+    examples: Option<String>,
+    hooks: bool,
+    amsrefs: bool,
+    parts: BTreeMap<String, Vec<std::ops::Range<usize>>>,
     cards: Option<Value>,
     pub bib: String,
     files: BTreeMap<String, String>,
@@ -15,6 +62,8 @@ pub(super) struct Book {
     snippets: BTreeMap<String, String>,
     listing_bytes: usize,
     missing: Vec<String>,
+    cited_missing: bool,
+    shared_bib: bool,
     allow_missing: bool,
     missing_inputs: Vec<String>,
     duplicate_keys: Vec<String>,
@@ -181,18 +230,28 @@ impl Book {
         Self::read_with_options(project, path, false)
     }
     pub fn read_with_options(project: &Project, path: &str, allow_missing: bool) -> Result<Self> {
+        let source = project.tex(path)?;
+        if let Some(part) = Self::part(project, path, &source, allow_missing)? {
+            return Ok(part);
+        }
+        let mut book = Self::read_entry(project, path, allow_missing)?;
+        // Only an explicitly opened file may become a reference sheet.
+        // Includes in a manuscript must keep their original semantics.
+        book.examples = super::normalize::definitions_sheet(&book.tex);
+        Ok(book)
+    }
+
+    fn read_entry(project: &Project, path: &str, allow_missing: bool) -> Result<Self> {
         let mut book = Self {
             allow_missing,
             ..Self::default()
         };
         book.include(project, path, false)?;
-        (book.bib, book.duplicate_keys) = unique_records(&book.bib);
         if book.tex.contains(r"\input") || book.tex.contains(r"\lstinputlisting") {
             book.load_snippets(project, path)?;
         }
         if !book.missing.is_empty() {
-            // Template bibliography slots may have no corresponding file.
-            // Even one citation keeps the normal missing-input error.
+            // Missing template slots with no citations require no fallback.
             let mut rest = book.tex.as_str();
             while !rest.is_empty() {
                 if let Some(t) = opaque(rest) {
@@ -200,23 +259,66 @@ impl Book {
                     continue;
                 }
                 if let Some((name, t)) = command(rest) {
-                    ensure!(
-                        !name.to_ascii_lowercase().contains("cite"),
-                        "{} を読み込めません",
-                        book.missing[0]
-                    );
+                    if name.to_ascii_lowercase().contains("cite") {
+                        ensure!(allow_missing, "{} を読み込めません", book.missing[0]);
+                        book.cited_missing = true;
+                        break;
+                    }
                     rest = t;
                 } else {
                     rest = &rest[rest.chars().next().unwrap().len_utf8()..];
                 }
             }
+            // A project-wide index can supply real records for old submitted
+            // copies. Keep the missing filename and the actual database in
+            // the map. Never substitute an unrelated database for \nocite{*}.
+            if book.cited_missing
+                && book.bib.is_empty()
+                && !book.tex.contains(r"\nocite")
+                && !book.related_database(project, path)?
+                && project.resolve("index.bib").is_ok_and(|p| p.is_file())
+            {
+                let shared = book.file(project, "index.bib", true)?;
+                book.bib = bibliography(shared.trim_start_matches('\u{feff}'));
+                book.shared_bib = true;
+            }
         }
+        (book.bib, book.duplicate_keys) = unique_records(&book.bib);
         Ok(book)
     }
 
+    // Only a chapter with an actual external page reference pays for
+    // typesetting the parent. Unavailable measurements stay pending.
+    pub(super) fn load_parent_pages(&mut self, project: &Project) {
+        let Some(entry) = self.parent.as_deref() else {
+            return;
+        };
+        if self.tex.contains(r"\pageref")
+            && self.document(false).is_ok_and(|d| {
+                d.pending
+                    .iter()
+                    .any(|item| item.starts_with("外部ページ参照: "))
+            })
+        {
+            if let Ok(pages) = project.parent_pages(entry) {
+                self.external.pages = pages;
+            }
+        }
+    }
+
     pub fn document(&self, flatten: bool) -> Result<super::normalize::Document> {
+        let sheet;
+        let source = if let Some(examples) = &self.examples {
+            sheet = format!(
+                "{}\n\\begin{{document}}\n{examples}\n\\end{{document}}\n",
+                self.tex
+            );
+            &sheet
+        } else {
+            &self.tex
+        };
         let mut doc = super::normalize::Document::with_bib(
-            &self.tex,
+            source,
             flatten,
             &self.bib,
             super::normalize::Resources {
@@ -228,6 +330,9 @@ impl Book {
             &self.missing_inputs,
             self.cards.is_some(),
         )?;
+        if self.examples.is_some() {
+            doc.notes.insert("本文を持たない定義ファイル。数式コマンドに仮引数を与えた用例を作成。書式設定やフックは元ファイルを参照".into());
+        }
         if let Some(cards) = &self.cards {
             let expected = cards["parts"]
                 .as_array()
@@ -264,15 +369,53 @@ impl Book {
                 "重複した文献キー {key} は先の定義を採用し、残りを移行先の文献ファイルのコメントに保存"
             ));
         }
+        if let Some(entry) = &self.parent {
+            doc.notes.insert(format!(
+                "分割原稿の共通定義と参照番号を親原稿から取得: {entry}"
+            ));
+        }
+        if let Some(path) = &self.companion {
+            doc.notes.insert(format!("同じ組の全断片の参照先が一致したカード原稿から共通定義と番号を取得: {path}。直接の読み込み関係はないため版を照合"));
+        }
+        if let Some(entry) = &self.definitions {
+            doc.notes.insert(format!("分冊のラベルが全件同じ順序の原稿から共通定義を取得: {entry}。本文と番号は分冊から再構成。定義に変更がないか照合"));
+        }
         for path in &self.missing {
-            doc.notes
-                .insert(format!("引用のない未配置の文献ファイル: {path}"));
+            let note = if let Some(source) = self.relocated.get(path) {
+                doc.notes.insert(format!("指定の文献ファイル {path} がないため同じ原稿の {source} で全引用キーを照合。版の違いを確認"));
+                continue;
+            } else if self.shared_bib {
+                "文献ファイルがないためプロジェクトの index.bib と引用キーを照合。書誌の確認が必要"
+            } else if self.cited_missing {
+                "文献ファイルがないため引用キーの確認が必要"
+            } else {
+                "引用のない未配置の文献ファイル"
+            };
+            doc.notes.insert(format!("{note}: {path}"));
         }
         Ok(doc)
     }
 
     pub fn manifest(&self, entry: &str) -> Value {
         let mut m = json!({"relocated":self.relocated,"entry":entry,"inputs":self.files,"bibliography":!self.bib.is_empty()});
+        if self.amsrefs {
+            m["amsrefs"] = json!(true);
+        }
+        if self.hooks {
+            m["document_hooks"] = json!(true);
+        }
+        if self.examples.is_some() {
+            m["definition_examples"] = json!(true);
+        }
+        if let Some(parent) = &self.parent {
+            m["parent"] = json!(parent);
+        }
+        if let Some(companion) = &self.companion {
+            m["card_context"] = json!(companion);
+        }
+        if let Some(definitions) = &self.definitions {
+            m["definitions_from"] = json!(definitions);
+        }
         if let Some(cards) = &self.cards {
             m["card_manuscript"] = cards.clone();
         }
@@ -297,6 +440,8 @@ impl Book {
         let text = if bib {
             ensure!(path.to_ascii_lowercase().ends_with(".bib"), "Expected .bib");
             String::from_utf8(project.read_bytes(path, false)?)?
+        } else if !self.stack.is_empty() && path.to_ascii_lowercase().ends_with(".inc") {
+            String::from_utf8(project.read_bytes(path, false)?)?
         } else {
             project.tex(path)?
         };
@@ -312,17 +457,57 @@ impl Book {
         Ok(text)
     }
 
+    // Generated papers sometimes embed the absolute path to a local
+    // bibliography. A project copy can match a full, multi-component
+    // ancestor of the current manuscript, never just the basename. The
+    // old prefix is only string data. Do not stat it, even if it exists.
+    fn moved_bibliography(&mut self, project: &Project, name: &str) -> Option<String> {
+        let mut dir = self.stack.first()?.rsplit_once('/')?.0;
+        let (_, leaf) = name.rsplit_once('/')?;
+        if !project_component(leaf)
+            || leaf.contains(['\\', '{', '}', '#', '%'])
+            || name.split('/').any(|p| matches!(p, "." | ".."))
+        {
+            return None;
+        }
+        let leaf = if leaf.to_ascii_lowercase().ends_with(".bib") {
+            leaf.to_owned()
+        } else {
+            format!("{leaf}.bib")
+        };
+        let old_dir = name.rsplit_once('/')?.0;
+        while let Some((up, _)) = dir.rsplit_once('/') {
+            if old_dir.strip_suffix(dir).is_some_and(|s| s.ends_with('/')) {
+                let file = format!("{dir}/{leaf}");
+                if project.resolve(&file).is_ok_and(|p| p.is_file()) {
+                    self.relocated.insert(format!("/{file}"), file.clone());
+                    return Some(file);
+                }
+            }
+            dir = up;
+        }
+        None
+    }
+
     fn relative(&mut self, project: &Project, name: &str, ext: &str) -> Result<String> {
         let name = name.trim().trim_start_matches("./");
         // Some authoring systems write an absolute \bibliography path.
         // Resolve it only as a literal name inside the opened project.
         let absolute = std::path::Path::new(name).is_absolute();
         let name = if absolute {
-            std::path::Path::new(name)
+            if let Some(local) = std::path::Path::new(name)
                 .strip_prefix(&project.root)
                 .ok()
                 .and_then(|p| p.to_str())
-                .context("プロジェクト外のファイルは参照できません")?
+            {
+                local
+            } else if ext == ".bib" {
+                return self
+                    .moved_bibliography(project, name)
+                    .context("プロジェクト外のファイルは参照できません");
+            } else {
+                anyhow::bail!("プロジェクト外のファイルは参照できません")
+            }
         } else {
             name
         };
@@ -432,15 +617,32 @@ impl Book {
                 } else {
                     format!("{base}/{leaf}")
                 };
-                project.resolve(&sibling)?;
-                self.relocated.insert(path, sibling.clone());
-                return Ok(sibling);
+                match project.resolve(&sibling) {
+                    Ok(p) if p.is_file() => {
+                        self.relocated.insert(path, sibling.clone());
+                        return Ok(sibling);
+                    }
+                    Ok(_) => anyhow::bail!("入力先がファイルではありません"),
+                    Err(e)
+                        if e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        ()
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(path)
     }
 
-    fn read_external(&mut self, project: &Project, prefix: &str, path: &str) -> Result<()> {
+    fn read_external(
+        &mut self,
+        project: &Project,
+        prefix: &str,
+        path: &str,
+        referring: &str,
+    ) -> Result<()> {
         if self.external_reads >= 32 {
             return Ok(());
         }
@@ -464,7 +666,22 @@ impl Book {
         let Ok(file) = self.relative(project, path, ".tex") else {
             return Ok(());
         };
-        if self.stack.contains(&file) || !project.resolve(&file).is_ok_and(|p| p.is_file()) {
+        let file = match project.resolve(&file) {
+            Ok(p) if p.is_file() => file,
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                let Some(found) = xr::submitted(project, &self.stack[0], path, prefix, referring)
+                else {
+                    return Ok(());
+                };
+                self.relocated.insert(file, found.clone());
+                found
+            }
+            _ => return Ok(()),
+        };
+        if self.stack.contains(&file) {
             return Ok(());
         }
         let text = self.file(project, &file, false)?;
@@ -594,7 +811,12 @@ impl Book {
             .file(project, path, false)
             .with_context(|| format!("{path} を読み込めません"))?;
         self.stack.push(path.into());
-        let mut rest = source.as_str();
+        let before = self.tex.len();
+        let hooked = (!subfile)
+            .then(|| super::normalize::document_hooks(&source))
+            .flatten();
+        self.hooks |= hooked.is_some();
+        let mut rest = hooked.as_deref().unwrap_or(&source);
         if subfile {
             if let Some((_, body)) = rest.split_once(r"\begin{document}") {
                 rest = body
@@ -611,6 +833,21 @@ impl Book {
                 continue;
             }
             if let Some((cmd, tail)) = command(rest) {
+                if depth == 0 && cmd == "begin" {
+                    if let Some((records, after)) = amsrefs::list(rest) {
+                        ensure!(
+                            self.bib.len() + records.len() <= 4 * 1024 * 1024,
+                            "文献一覧が長すぎます"
+                        );
+                        self.amsrefs = true;
+                        self.bib.push_str(&records);
+                        self.tex.push_str(&start[..start.len() - rest.len()]);
+                        self.tex.push_str("\n\\nocite{*}\n");
+                        rest = after;
+                        start = after;
+                        continue;
+                    }
+                }
                 if cmd == "lstinputlisting" {
                     let args = super::syntax::option(tail).map_or(tail, |(_, s)| s);
                     if let Some((_, after)) = group(args) {
@@ -623,21 +860,40 @@ impl Book {
                     let tail = tail.trim_start_matches('*');
                     let (prefix, t) = super::syntax::option(tail).unwrap_or(("", tail));
                     if let Some((name, after)) = group(t) {
-                        self.read_external(project, prefix, name)?;
+                        self.read_external(project, prefix, name, after)?;
                         rest = after;
                         continue;
                     }
                 }
+                let alternate = (depth == 0 && cmd == "IfFileExists")
+                    .then(|| alternatives(tail))
+                    .flatten();
                 if depth == 0
-                    && matches!(
-                        cmd,
-                        "input" | "include" | "subfile" | "bibliography" | "addbibresource"
-                    )
+                    && (alternate.is_some()
+                        || matches!(
+                            cmd,
+                            "input" | "include" | "subfile" | "bibliography" | "addbibresource"
+                        ))
                     && !(cmd == "input" && group(tail).is_some_and(|(name, _)| name.contains('\\')))
                 {
-                    let (name, after) = group(tail).with_context(|| {
-                        format!("{path}: \\{cmd} のファイル名を確認してください")
-                    })?;
+                    let (name, after) = if let Some((primary, fallback, after)) = alternate {
+                        let first = self.relative(project, primary, input_extension(primary))?;
+                        let name = match project.resolve(&first) {
+                            Ok(_) => primary,
+                            Err(e)
+                                if e.downcast_ref::<std::io::Error>()
+                                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                            {
+                                fallback
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        (name, after)
+                    } else {
+                        group(tail).with_context(|| {
+                            format!("{path}: \\{cmd} のファイル名を確認してください")
+                        })?
+                    };
                     if matches!(cmd, "bibliography" | "addbibresource") {
                         for name in name.split(',').filter(|name| !name.trim().is_empty()) {
                             let file = self.relative(project, name, ".bib")?;
@@ -665,7 +921,7 @@ impl Book {
                     } else {
                         self.tex.push_str(&start[..start.len() - rest.len()]);
                         if !name.trim().is_empty() || cmd != "include" {
-                            let file = self.relative(project, name, ".tex")?;
+                            let file = self.relative(project, name, input_extension(name))?;
                             if self.allow_missing
                                 && project.resolve(&file).is_err_and(|e| {
                                     e.downcast_ref::<std::io::Error>()
@@ -712,6 +968,10 @@ impl Book {
             }
         }
         self.tex.push_str(start);
+        self.parts
+            .entry(path.to_owned())
+            .or_default()
+            .push(before..self.tex.len());
         self.stack.pop();
         Ok(())
     }

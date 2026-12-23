@@ -332,7 +332,9 @@ impl Document {
                     group(skip_option(t)).and_then(|pair| Some((pair, group(pair.1)?)))
                 {
                     if cmd == "hypertarget" {
-                        self.page_anchor(key);
+                        if !self.slides || self.inside_frame() {
+                            self.link_target(key, None);
+                        }
                     } else {
                         self.attachment_note(key);
                     }

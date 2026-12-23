@@ -233,7 +233,7 @@ pub(super) struct Prepared {
 pub(super) fn prepare(doc: &Document, body: &str, kind: &str) -> Prepared {
     let mut cleaned = strip_comments(body);
     let mut caption = None;
-    if kind == "longtable" && doc.layout.js.is_some() {
+    if kind == "longtable" && (doc.layout.js.is_some() || doc.captions.live) {
         if let Some((row, rest)) = caption_row(&cleaned) {
             caption = Some(row.to_owned());
             cleaned.drain(..cleaned.len() - rest.len());
@@ -253,7 +253,7 @@ pub(super) fn write_caption(doc: &mut Document, row: &str, depth: usize) -> Resu
     // list of tables, not an extra line in the visible manuscript.
     let (_, t) = command(row).context("Missing longtable caption")?;
     let (text, tail) = group(skip_option(t)).context("Missing longtable title")?;
-    doc.js_caption(text, tail, depth, true)?;
+    doc.caption(text, tail, depth, true)?;
     Ok(())
 }
 
@@ -353,11 +353,32 @@ fn expand_rows(
 }
 
 impl Table {
+    // A size declaration before tabcolsep applies to the table, not to
+    // an empty inline group on the preceding line. Probe on local state
+    // so an unsupported table can still follow the ordinary fallback.
+    pub(super) fn sized<'s>(
+        doc: &mut Document,
+        mut s: &'s str,
+        size: u8,
+    ) -> Option<(Self, &'s str)> {
+        let mut local = doc.table.clone();
+        while let Some(t) = s.trim_start().strip_prefix(r"\setlength") {
+            s = local.set("setlength", t)?;
+        }
+        let t = s.trim_start().strip_prefix(r"\begin{tabular}")?;
+        let old = std::mem::replace(&mut doc.table, local);
+        let previous = std::mem::replace(&mut doc.body_face.0, size);
+        let result = Self::read(doc, t, "tabular");
+        doc.body_face.0 = previous;
+        doc.table = old;
+        result
+    }
+
     pub(super) fn resized<'s>(doc: &Document, t: &'s str) -> Option<(Self, &'s str)> {
         let (width, t) = group(t.strip_prefix('*').unwrap_or(t))?;
         let (_, t) = group(t).filter(|(h, _)| h.trim() == "!")?;
         let (body, after) = group(t)?;
-        let width = doc.layout.js.as_ref()?.column_width(width)?;
+        let width = doc.layout.dimensions()?.column_width(width)?;
         let cleaned = strip_comments(body);
         let s = cleaned.trim().strip_prefix(r"\begin{tabular}")?;
         let (table, rest) = Self::with_width(doc, s, "tabular", Some(width))?;
@@ -374,7 +395,7 @@ impl Table {
         target: Option<i32>,
     ) -> Option<(Self, &'s str)> {
         let center = kind == "center";
-        let js = doc.layout.js.as_ref();
+        let js = doc.layout.dimensions();
         let mag = js.map_or(1., |js| js.mag());
         let measure = if doc.slides {
             let screen = doc.layout.screen;
@@ -472,7 +493,7 @@ impl Table {
                     if c == '>' && style.contains(r"\bfseries") {
                         bold |= 1 << names.len();
                     }
-                    if c == '>' && doc.slides {
+                    if c == '>' {
                         align = if style.contains(r"\raggedleft") {
                             "r:"
                         } else if style.contains(r"\centering") {
@@ -588,7 +609,16 @@ impl Table {
         } else if !doc.slides {
             options.push("centered=false".to_string());
         }
-        let length_arg = |n: i32| jsclasses::decimal(n as f64 / (mag * 1000. * 72. / 72.27));
+        let length_arg = |n: i32| {
+            let unit = mag * 1000. * 72. / 72.27;
+            let pt = n as f64 / unit;
+            let neat = (pt * 100.).round() / 100.;
+            jsclasses::decimal(if (neat * unit).round() as i32 == n {
+                neat
+            } else {
+                pt
+            })
+        };
         if pad != length("6pt")? {
             options.push(format!("padding={}", length_arg(pad)));
         }

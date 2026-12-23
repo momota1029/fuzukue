@@ -397,6 +397,35 @@ impl Notation {
     }
 }
 
+// In a math alphabet call, the letters name glyphs even if they are
+// identical to a preceding declaration. Do not resolve those as bindings.
+fn alphabet_body<'a>(name: &str, rest: &'a str) -> Option<&'a str> {
+    if !matches!(
+        name,
+        "cal"
+            | "bb"
+            | "mono"
+            | "sans"
+            | "frak"
+            | "scr"
+            | "normal"
+            | "italic"
+            | "bold"
+            | "mathcal"
+            | "mathbb"
+            | "mathtt"
+            | "mathsf"
+    ) {
+        return None;
+    }
+    let body = rest.strip_prefix('(')?.split_once(')')?.0;
+    (!body.is_empty()
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b.is_ascii_whitespace()))
+    .then_some(body)
+}
+
 fn alphabet(name: &str, rest: &str) -> Option<(usize, String)> {
     if name == "bold" {
         if let Some((letter, _)) = rest
@@ -416,26 +445,20 @@ fn alphabet(name: &str, rest: &str) -> Option<(usize, String)> {
             }
         }
         let (body, _) = rest.strip_prefix('(')?.split_once(')')?;
-        return Some((body.len() + 2, bold_greek(body.trim())?.to_string()));
+        if let Some(greek) = bold_greek(body.trim()) {
+            return Some((body.len() + 2, greek.to_string()));
+        }
     }
+    let body = alphabet_body(name, rest)?;
     let name = match name {
         "cal" | "mathcal" => "cal",
         "bb" | "mathbb" => "bb",
         "mathtt" | "mono" => "mono",
         "mathsf" | "sans" => "sans",
-        _ => return None,
+        _ => name,
     };
-    let rest = rest.strip_prefix('(')?;
-    let (body, _) = rest.split_once(')')?;
-    let arg = body.trim();
-    if arg.is_empty() {
-        return None;
-    }
     // Standard alphabet calls are native syntax. Do not collapse them to a
     // Unicode identifier: bb(P)lr(...) would become a single name "ℙlr".
-    if !arg.bytes().all(|c| c.is_ascii_alphanumeric()) {
-        return None;
-    }
     Some((body.len() + 2, format!("{name}({body})")))
 }
 
@@ -631,6 +654,10 @@ fn prepare(source: &str, expand_symbols: bool) -> Notation {
             let n = s.bytes().take_while(u8::is_ascii_alphabetic).count();
             i += n;
             let name = &s[..n];
+            if let Some(body) = alphabet_body(name, &s[n..]) {
+                i += body.len() + 2;
+                continue;
+            }
             if !bindings.contains(name)
                 || s[n..].starts_with(['(', '.'])
                 || s[n..].starts_with(char::is_alphanumeric)
@@ -722,6 +749,18 @@ fn prepare(source: &str, expand_symbols: bool) -> Notation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alphabet_names_and_declared_operators_can_share_letters() {
+        let source = "my Cov = '$op(\"Cov\")$\nmy SU = '$op(\"SU\")$\n...\n$ sans(Cov) sans(SU) bb( SU ) frak(Cov) bold(italic(SU)) Cov SU $";
+        let parsed = for_composer(source);
+        assert_eq!(parsed.text, source.replace(" Cov SU $", r" \Cov; \SU; $"));
+        let at = source.find("sans(Cov)").unwrap() + 5;
+        assert_eq!(parsed.original(at), Some(at));
+        assert!(lower(source)
+            .text
+            .contains("sans(Cov) sans(SU) bb( SU ) frak(Cov)"));
+    }
+
     #[test]
     fn native_symbols_preserve_source_spelling_even_inside_quoted_math() {
         let source =

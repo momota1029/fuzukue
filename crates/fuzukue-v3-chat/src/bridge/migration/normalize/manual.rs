@@ -2,7 +2,7 @@
 //! local thebibliography. A manual entry is a normal editable paragraph.
 use super::{command, group, opaque, option, skip_option, BTreeMap, Document, Result};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Items(BTreeMap<String, (usize, String)>);
 
 impl Items {
@@ -35,7 +35,7 @@ impl Items {
                         || value.is_empty()
                         || !value
                             .chars()
-                            .all(|c| c.is_alphanumeric() || " .-,:+".contains(c))
+                            .all(|c| c.is_alphanumeric() || " .-,:+;()–—".contains(c))
                     {
                         return Self::default();
                     }
@@ -85,6 +85,33 @@ impl Document {
         loc: Option<&str>,
         depth: usize,
     ) -> Result<bool> {
+        if !self.manual.active() && self.external.bibliography.active() {
+            let Some(values) = keys
+                .split(',')
+                .map(|key| {
+                    self.external
+                        .bibliography
+                        .0
+                        .get(key.trim())
+                        .map(|(_, label)| label.as_str())
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(false);
+            };
+            let values = values.join(", ");
+            let key = super::verbatim::quoted(keys, false);
+            self.notes
+                .insert("分割原稿の文献番号は親原稿の文献一覧に基づく固定値".into());
+            if let Some(page) = loc.filter(|s| !s.is_empty()) {
+                self.emit(format!(r#"\external_ref("{key}","[{values}, ")"#));
+                self.render(page, depth + 1)?;
+                self.emit(r#"\chars("]")"#);
+            } else {
+                self.emit(format!(r#"\external_ref("{key}","[{values}]")"#));
+            }
+            return Ok(true);
+        }
         let Some(ids) = keys
             .split(',')
             .map(|k| {

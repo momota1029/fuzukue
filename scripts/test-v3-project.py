@@ -948,7 +948,14 @@ def check_slide_images(api, root):
     api("save_migration", "error", **{**save, "map": {**mapping, "project": changed}})
     assert not (folder / "stray.png").exists() and not dest.exists()
     dest.write_bytes(b"previous")
-    api("preview_migration", "error", file=THREAD, project=PROJECT, path="sub/plots.tex")
+    # A new preview may choose the next free filename. The original
+    # proposal must still fail closed if a destination became occupied.
+    alternative = api("preview_migration", "migration_draft", file=THREAD,
+                      project=PROJECT, path="sub/plots.tex")
+    spare = folder / "plots-figure-2.png"
+    assert alternative["map"]["project"]["media_outputs"] == [spare.name]
+    assert alternative["source"].count(r'\image("plots-figure-2.png")') == 2
+    assert not spare.exists()
     api("save_migration", "error", **save)
     assert dest.read_bytes() == b"previous" and not list(folder.glob("plots.yu*"))
     dest.unlink()

@@ -1,58 +1,55 @@
 //! Keep text and math inside a node as ordinary editable paragraphs.
 //! Positions reference earlier nodes. The PDF engine measures the final
 //! text before resolving positioning keys, paths and edge labels.
-use super::super::{
-    command, font, group, jsclasses::Japanese, math, option, strip_comments, Document, Result,
-};
-use super::{has, loops, num, styles, theme, value, BTreeMap};
+use super::super::{command, font, group, jsclasses::Dimensions, option, strip_comments};
+pub(in super::super) use super::sketch::Graph;
+use super::sketch::{Axes, Call, Pen, Position, CM};
+use super::{has, loops, num, theme, value, BTreeMap, Color};
 
 pub(super) struct Label {
-    spec: String,
-    lines: Vec<(u8, String)>,
+    pub pos: Position,
+    pub pen: Pen,
+    pub min: [i32; 2],
+    pub wrap: i32,
+    pub padding: i32,
+    pub color: Option<Color>,
+    pub bold: bool,
+    pub dashed: bool,
+    pub lines: Vec<(u8, i32, String)>,
 }
-
-pub(crate) struct Graph {
-    pub(super) labels: Vec<Label>,
-    pub(super) paths: Vec<String>,
-}
-
 fn point(s: &str) -> Option<(&str, &str)> {
-    let (p, tail) = s.trim_start().strip_prefix('(')?.split_once(')')?;
-    Some((p.trim(), tail.trim_start()))
+    let (p, t) = super::pair(s)?;
+    Some((p.trim(), t.trim_start()))
 }
 
-fn coords(s: &str, scale: f64) -> Option<(i32, i32)> {
-    let (x, y) = s.split_once(',')?;
-    let length = |v: &str| {
-        let cm = num(v)? * scale;
-        (cm.abs() < 60.).then_some((cm * 72000. / 2.54).round() as i32)
-    };
-    Some((length(x)?, -length(y)?))
+// A later option overrides an earlier one, including settings inherited
+// from every node. Do not split commas within a label or a decoration.
+pub(super) fn get<'a>(opts: &'a str, key: &str) -> Option<&'a str> {
+    loops::fields(opts, ',')?
+        .into_iter()
+        .rev()
+        .filter_map(|s| s.split_once('='))
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim())
 }
-
-fn pigment(src: &str, s: &str) -> Option<i32> {
-    let [r, g, b] = theme::color(src, s)?;
-    Some(i32::from_be_bytes([0, r, g, b]))
-}
-
-pub(super) fn style(js: &Japanese, src: &str, opts: &str, draw: bool) -> Option<String> {
-    let mut ink = 0;
-    for name in opts.split(',').map(str::trim) {
-        if let Some(c) = pigment(src, name) {
+pub(super) fn style(js: &Dimensions, src: &str, opts: &str, draw: bool) -> Option<Pen> {
+    let mut ink = [0; 3];
+    for name in loops::fields(opts, ',')? {
+        if let Some(c) = theme::color(src, name) {
             ink = c;
         }
     }
-    if let Some(v) = value(opts, "draw").or(value(opts, "color")) {
-        ink = pigment(src, v)?;
+    let outline = get(opts, "draw");
+    if let Some(v) = outline.filter(|x| *x != "none").or(get(opts, "color")) {
+        ink = theme::color(src, v)?;
     }
-    let fill = if let Some(v) = value(opts, "fill") {
-        pigment(src, v)?
-    } else {
-        -1
+    let fill = match get(opts, "fill") {
+        Some("none") | None => None,
+        Some(v) => Some(theme::color(src, v)?),
     };
-    let pen = if !draw && !has(opts, "draw") && value(opts, "draw").is_none() {
+    let pen = if outline == Some("none") || !draw && !has(opts, "draw") && outline.is_none() {
         0
-    } else if let Some(n) = value(opts, "line width") {
+    } else if let Some(n) = get(opts, "line width") {
         js.space(n)?
     } else if has(opts, "thick") {
         js.space("0.8pt")?
@@ -61,7 +58,7 @@ pub(super) fn style(js: &Japanese, src: &str, opts: &str, draw: bool) -> Option<
     } else {
         js.space("0.4pt")?
     };
-    let radius = if let Some(n) = value(opts, "rounded corners") {
+    let radius = if let Some(n) = get(opts, "rounded corners") {
         js.space(n)?
     } else if has(opts, "rounded corners") {
         js.space("4pt")?
@@ -71,33 +68,57 @@ pub(super) fn style(js: &Japanese, src: &str, opts: &str, draw: bool) -> Option<
     if !(0..=12000).contains(&pen) || !(0..=144000).contains(&radius) {
         return None;
     }
-    Some(format!("{radius} {pen} {ink} {fill}"))
+    Some(Pen {
+        stroke: ink,
+        width: pen,
+        fill,
+        corner: radius,
+    })
 }
 
 pub(super) fn label(
-    js: &Japanese,
+    js: &Dimensions,
     src: &str,
-    where_: String,
+    pos: Position,
     opts: &str,
     raw: &str,
 ) -> Option<Label> {
-    if raw.is_empty() || raw.contains("\n\n") || raw.contains(r"\begin{") || raw.len() > 1536 {
+    if raw.is_empty() || raw.contains("\n\n") || raw.contains(r"\begin{") || raw.len() > 3072 {
         return None;
     }
-    let dim = |key, default| match value(opts, key) {
+    let dim = |key, default| match get(opts, key) {
         Some(n) => js.space(n),
         None => Some(default),
     };
-    let w = dim("minimum width", 0)?;
-    let h = dim("minimum height", 0)?;
-    let pad = dim("inner sep", -1)?;
+    let min = [dim("minimum width", 0)?, dim("minimum height", 0)?];
+    let wrap = dim("text width", 0)?;
+    let padding = dim("inner sep", -1)?;
+    if padding < -1 || padding > 144000 || wrap < 0 || min.iter().any(|&n| n < 0) {
+        return None;
+    }
     let pen = style(js, src, opts, false)?;
-    let mut spec = format!("{where_} {w} {h} {pad} {pen}");
+    let face = get(opts, "font").unwrap_or("");
+    let mut bold = false;
+    let mut default = 10;
+    let mut rest = face;
+    while !rest.trim().is_empty() {
+        let (key, t) = command(rest.trim_start())?;
+        if key == "bfseries" {
+            bold = true;
+        } else {
+            default = font(key)?;
+        }
+        rest = t;
+    }
+    let mut color = None;
+    for p in loops::fields(opts, ',')? {
+        if let Some(v) = p.strip_prefix("text=").or_else(|| p.strip_prefix("color=")) {
+            color = Some(theme::color(src, v)?);
+        } else if let Some(rgb) = theme::color(src, p) {
+            color = Some(rgb);
+        }
+    }
     let mut lines = vec![];
-    let default = match value(opts, "font") {
-        Some(s) => font(command(s)?.0)?,
-        None => 10,
-    };
     for (i, line) in raw.split(r"\\").enumerate() {
         let s = line.trim();
         let (gap, s) = if i > 0 {
@@ -123,51 +144,140 @@ pub(super) fn label(
         if txt.is_empty() || lines.len() >= 12 {
             return None;
         }
-        spec.push_str(&format!(" {size} {gap}"));
-        lines.push((size, txt.to_owned()));
+        // Indentation at a source newline is not horizontal glue.
+        let text = txt.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+        lines.push((size, gap, text));
     }
-    Some(Label { spec, lines })
+    Some(Label {
+        pos,
+        pen,
+        min,
+        padding,
+        wrap,
+        lines,
+        bold,
+        color,
+        dashed: has(opts, "dashed"),
+    })
 }
 
+pub(super) fn expand(raw: &str, defs: &BTreeMap<&str, &str>) -> Option<String> {
+    fn visit(
+        s: &str,
+        defs: &BTreeMap<&str, &str>,
+        out: &mut String,
+        level: usize,
+        left: &mut u32,
+    ) -> Option<()> {
+        if level > 8 || s.len() > 4096 {
+            return None;
+        }
+        for key in loops::fields(s, ',')? {
+            *left = left.checked_sub(1)?;
+            if let Some(&v) = defs.get(key) {
+                visit(v, defs, out, level + 1, left)?;
+            } else if !key.is_empty() {
+                if !out.is_empty() {
+                    out.push(',');
+                }
+                out.push_str(key);
+                if out.len() > 4096 {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+    let mut result = String::new();
+    visit(raw, defs, &mut result, 0, &mut 256)?;
+    Some(result)
+}
+fn gaps(js: &Dimensions, s: &str) -> Option<[i32; 2]> {
+    let (y, x) = s.split_once(" and ").unwrap_or((s, s));
+    Some([js.space(x)?, js.space(y)?])
+}
+const SIDES: [&str; 8] = [
+    "right",
+    "left",
+    "above",
+    "below",
+    "above right",
+    "above left",
+    "below right",
+    "below left",
+];
 impl Graph {
-    pub(crate) fn parse(js: &Japanese, src: &str, input: &str) -> Option<Self> {
+    pub(crate) fn parse(js: &Dimensions, src: &str, input: &str) -> Option<Self> {
         let s = input
             .strip_prefix(r"\begin{tikzpicture}")?
             .strip_suffix(r"\end{tikzpicture}")?
             .trim();
-        if s.len() > 12000 {
+        if s.len() > 24000 {
             return None;
         }
-        let (spec, s) = option(s).unwrap_or(("", s));
+        let clean = strip_comments(s);
+        let (spec, s) = option(&clean).unwrap_or(("", &clean));
+        let mut defs = BTreeMap::new();
+        let mut scale = 1.;
+        let mut space = gaps(js, "1cm")?;
         for part in loops::fields(spec, ',')? {
-            if !part.is_empty()
-                && !part.contains("/.style=")
-                && !part.starts_with("scale=")
-                && !part.starts_with("node distance=")
-                && part != ">=stealth"
-            {
-                return None;
+            if part.is_empty() || part == ">=stealth" {
+                continue;
+            }
+            let (key, v) = part.split_once('=')?;
+            match key.trim() {
+                "scale" => scale = num(v)?,
+                "node distance" => space = gaps(js, v.trim())?,
+                key => {
+                    let (body, "") = group(v)? else { return None };
+                    if body.contains('#') || defs.len() >= 64 {
+                        return None;
+                    }
+                    defs.insert(key.strip_suffix("/.style")?, body);
+                }
             }
         }
-        let scale = match value(spec, "scale") {
-            Some(v) => num(v)?,
-            None => 1.,
-        };
         if !(0.05..=12.).contains(&scale) {
             return None;
         }
-        let space = js.space(value(spec, "node distance").unwrap_or("1cm"))?;
+        let axes = Axes::new([scale * js.mag() * CM; 2]);
+        let coords = |s: &str| {
+            let (x, y) = s.split_once(',')?;
+            let p = [num(x)? * axes.units[0], -num(y)? * axes.units[1]];
+            p.iter().all(|n| n.abs() <= 2_000_000.).then_some(p)
+        };
         let mut names = BTreeMap::new();
         let mut labels = vec![];
         let mut paths = vec![];
-        let clean = strip_comments(s);
-        for step in loops::fields(&clean, ';')? {
+        let defaults = defs.get("every node").copied().unwrap_or("");
+        for step in loops::fields(s, ';')? {
             if step.is_empty() {
                 continue;
             }
             let (cmd, t) = command(step)?;
             let (opts, t) = option(t.trim_start()).unwrap_or(("", t));
-            let opts = styles(opts, spec, src)?;
+            let mut raw_opts = if cmd == "node" {
+                format!("{defaults},{opts}")
+            } else {
+                opts.to_owned()
+            };
+            // Common styles declared outside a picture.
+            for key in loops::fields(opts, ',')? {
+                if !defs.contains_key(key)
+                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+                    && !key.is_empty()
+                {
+                    if let Some((_, t)) = src.split_once(&format!("{key}/.style=")) {
+                        let (v, _) = group(t)?;
+                        if v.contains('#') || raw_opts.len() + v.len() > 4096 {
+                            return None;
+                        }
+                        raw_opts.push(',');
+                        raw_opts.push_str(v);
+                    }
+                }
+            }
+            let opts = expand(&raw_opts, &defs)?;
             let opts = opts.as_str();
             if labels.len() >= 64
                 || paths.len() >= 96
@@ -175,16 +285,15 @@ impl Graph {
                     "scope",
                     "circle",
                     "ellipse",
-                    "text width",
                     "rotate",
-                    "anchor=north",
-                    "anchor=south",
                     "double",
                     "opacity",
                     "transform shape",
+                    "xshift",
+                    "yshift",
                 ]
                 .iter()
-                .any(|key| opts.contains(key))
+                .any(|s| opts.contains(s))
             {
                 return None;
             }
@@ -196,49 +305,58 @@ impl Graph {
                     }
                     t = tail;
                 }
-                let mut placement = "at 0 0".to_string();
+                let mut at = [0., 0.];
+                let explicit = t.starts_with("at");
                 if let Some(rest) = t.strip_prefix("at") {
-                    let (point, tail) = point(rest)?;
-                    let (x, y) = coords(point, scale)?;
-                    let mode = match value(opts, "anchor") {
-                        None | Some("center") => "at",
-                        Some("west") => "west",
-                        Some("east") => "east",
-                        _ => return None,
-                    };
-                    placement = format!("{mode} {x} {y}");
+                    let (p, tail) = point(rest)?;
+                    at = coords(p)?;
                     t = tail;
-                } else {
-                    for key in ["right", "left", "above", "below"] {
-                        if let Some(v) = value(opts, key) {
-                            let (d, name) = v.split_once("of ")?;
-                            let gap = if d.trim().is_empty() {
-                                space
-                            } else {
-                                js.space(d.trim())?
-                            };
-                            let index = names.get(name.trim())?;
-                            if *index >= labels.len() {
-                                return None;
-                            }
-                            placement = format!("{key} {index} {gap}");
+                }
+                let side = match get(opts, "anchor") {
+                    None | Some("center") => "center",
+                    Some("west") => "right",
+                    Some("east") => "left",
+                    Some("north") => "below",
+                    Some("south") => "above",
+                    _ => return None,
+                };
+                let mut placement = Position::Pin(at, side, 0.);
+                for key in SIDES {
+                    if let Some(v) = get(opts, key) {
+                        if explicit {
+                            return None;
                         }
+                        let (d, name) = v.split_once("of ")?;
+                        let mut gap = if d.trim().is_empty() {
+                            space
+                        } else {
+                            gaps(js, d.trim())?
+                        };
+                        if key.contains(' ')
+                            && !d.contains(" and ")
+                            && (!d.trim().is_empty() || space[0] == space[1])
+                        {
+                            gap = gap.map(|n| {
+                                (f64::from(n) * std::f64::consts::FRAC_1_SQRT_2).round() as i32
+                            });
+                        }
+                        let index = *names.get(name.trim())?;
+                        if index >= labels.len() {
+                            return None;
+                        }
+                        placement = Position::Relative(index, key, gap);
+                    } else if has(opts, key) {
+                        placement = Position::Pin(at, key, 0.);
                     }
                 }
-                let (body, "") = group(t)? else {
-                    return None;
-                };
+                let (body, "") = group(t)? else { return None };
                 labels.push(label(js, src, placement, opts, body)?);
             } else if cmd == "draw" {
                 let (a, t) = point(t)?;
-                let style = style(js, src, opts, true)?;
+                let pen = style(js, src, opts, true)?;
                 if let Some(t) = t.strip_prefix("rectangle") {
-                    let (b, "") = point(t)? else {
-                        return None;
-                    };
-                    let (x, y) = coords(a, scale)?;
-                    let (u, v) = coords(b, scale)?;
-                    paths.push(format!("box {x} {y} {u} {v} {style}"));
+                    let (b, "") = point(t)? else { return None };
+                    paths.push(axes.shape(Call::new("panel"), &[coords(a)?, coords(b)?], pen));
                     continue;
                 }
                 let (angle, t) = if let Some(t) = t.strip_prefix("--") {
@@ -262,40 +380,66 @@ impl Graph {
                     ((1000. * n).round() as i32, tail)
                 };
                 let t = if let Some(t) = t.trim_start().strip_prefix("node") {
-                    let (side, t) = option(t.trim_start())?;
-                    if !matches!(side, "above" | "below") {
+                    let (opt, t) = option(t.trim_start()).unwrap_or(("", t));
+                    let opt = expand(&format!("{defaults},{opt}"), &defs)?;
+                    let side = if has(&opt, "above") {
+                        "above"
+                    } else if has(&opt, "below") {
+                        "below"
+                    } else {
+                        "center"
+                    };
+                    if has(&opt, "left") || has(&opt, "right") || get(&opt, "pos").is_some() {
                         return None;
                     }
                     let (body, t) = group(t)?;
                     labels.push(label(
                         js,
                         src,
-                        format!("label{} {} 0", side, paths.len()),
-                        "",
+                        Position::Along(paths.len(), side),
+                        &opt,
                         body,
                     )?);
                     t
                 } else {
                     t
                 };
-                let (b, "") = point(t)? else {
-                    return None;
-                };
+                let (b, "") = point(t)? else { return None };
                 let i = names.get(a)?;
                 let j = names.get(b)?;
                 if i == j {
                     return None;
                 }
-                let flags = u8::from(
-                    opts.contains("->") || opts.contains("-{Stealth}") || opts.contains("-stealth"),
-                ) + 2 * u8::from(opts.contains("<-"))
-                    + 4 * u8::from(has(opts, "dashed"));
-                let line = if has(spec, ">=stealth") || opts.contains("-stealth") {
-                    "stealth"
-                } else {
-                    "line"
-                };
-                paths.push(format!("{line} {i} {j} {flags} {angle} {style}"));
+                let mut call = Call::new("connector");
+                let end =
+                    opts.contains("->") || opts.contains("-{Stealth") || opts.contains("-stealth");
+                match (opts.contains("<-"), end) {
+                    (true, true) => call.string("arrow", "both"),
+                    (true, false) => call.string("arrow", "start"),
+                    (false, true) => call.string("arrow", "end"),
+                    _ => (),
+                }
+                call.flag(
+                    "stealth",
+                    has(spec, ">=stealth")
+                        || opts.contains("-stealth")
+                        || opts.contains("-{Stealth"),
+                );
+                call.flag("dashed", has(opts, "dashed"));
+                if has(opts, "decorate") {
+                    if !opts.contains("decoration={snake") {
+                        return None;
+                    }
+                    call.flag("wave", true);
+                }
+                if angle != 0 {
+                    call.option("bend", f64::from(angle) / 1000.);
+                }
+                if pen.fill.is_some() || pen.corner != 0 {
+                    return None;
+                }
+                call.paint(pen, false);
+                paths.push(call.finish(format!("{}, {}", i + 1, j + 1)));
             } else {
                 return None;
             }
@@ -303,44 +447,10 @@ impl Graph {
         if labels.len() < 2 || paths.is_empty() {
             return None;
         }
-        Some(Self { labels, paths })
-    }
-
-    pub(crate) fn write(self, doc: &mut Document, depth: usize) -> Result<()> {
-        doc.paragraph();
-        doc.emit(format!("\\diagram_paths(\"{}\"){{", self.paths.join("|")));
-        let prior = doc.body_face;
-        for node in self.labels {
-            doc.paragraph();
-            doc.emit(format!("\\diagram_node(\"{}\"){{", node.spec));
-            for (size, src) in node.lines {
-                doc.paragraph();
-                let inline = math(&src)
-                    .is_some_and(|(open, _, _, t)| matches!(open, "$" | r"\(") && t.is_empty());
-                if inline {
-                    // Set the design size before typesetting the formula.
-                    // Scaling only the finished box would retain cmmi10's
-                    // advances on a script-sized edge label.
-                    if size == 10 {
-                        doc.emit(r"\in_text[");
-                    } else {
-                        doc.emit(format!("\\size({size})["));
-                    }
-                }
-                doc.render(&src, depth + 1)?;
-                if inline {
-                    doc.emit("]");
-                }
-                if doc.body_face != prior {
-                    doc.set_body_face(prior);
-                }
-            }
-            doc.paragraph();
-            doc.emit("}");
-        }
-        doc.paragraph();
-        doc.emit("}");
-        doc.paragraph();
-        Ok(())
+        Some(Self {
+            axes,
+            labels,
+            paths,
+        })
     }
 }

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 #[derive(Default, Clone, Copy)]
 pub struct TexExport<'a> {
     pub images: bool,
-    /// Continue only for absent literal \input, \include and \subfile targets.
+    /// Continue for absent literal includes and bibliography resources.
     pub allow_missing: bool,
     pub guide: Option<&'a str>,
     pub day: Option<chrono::NaiveDate>,
@@ -156,7 +156,15 @@ impl Project {
         );
         // An empty folder selects a sibling of the entry. Non-empty folder
         // names retain the older, self-contained export and section layout.
-        let draft = self.document_export(path, String::new(), true)?;
+        // An absent literal include should not prevent the rest of a paper
+        // from becoming editable. Invalid paths, unreadable inputs and
+        // cycles remain errors. Recheck the same input set before saving.
+        let options = TexExport {
+            images: true,
+            allow_missing: true,
+            ..TexExport::default()
+        };
+        let draft = reviewable(self.document_export_config(path, String::new(), options)?)?;
         let names = Outputs::new(path, "")?;
         let parent = self.resolve(path.rsplit_once('/').map_or("", |p| p.0))?;
         let mut files = vec![names.draft.clone(), format!("{}.map.json", names.draft)];
@@ -176,14 +184,7 @@ impl Project {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(self.automatic_reference(
-            path,
-            draft,
-            TexExport {
-                images: true,
-                ..TexExport::default()
-            },
-        ))
+        Ok(self.automatic_reference(path, draft, options))
     }
 
     /// Convert in memory. The caller chooses and exclusively creates the
@@ -257,6 +258,7 @@ impl Project {
         } else {
             book::Book::read(self, path)?
         };
+        book.load_parent_pages(self);
         if images {
             book.load_media(self, path, folder.is_empty())?;
         }
@@ -275,7 +277,9 @@ impl Project {
         let mut manifest = book.manifest(path);
         let attempt = |flatten| {
             let doc = book.document(flatten)?;
-            let changed = manifest["missing_bibliographies"].is_array()
+            let changed = manifest["amsrefs"] == true
+                || manifest["document_hooks"] == true
+                || manifest["missing_bibliographies"].is_array()
                 || manifest["missing_inputs"].is_array()
                 || manifest["inputs"].as_object().unwrap().len() > 1
                 || doc.text != book.tex;
@@ -311,6 +315,7 @@ impl Project {
             (!book.bib.is_empty()).then_some(outputs.bibliography.as_str()),
         )?;
         if changed {
+            doc.record_aliases(&mut manifest);
             card_spans(&doc, &response["map"], &mut manifest)?;
             manifest["notes"] = json!(doc.notes);
             manifest["pending"] = json!(doc.pending);
@@ -431,17 +436,27 @@ impl Project {
             let mut book = if let Some(n) = edition {
                 book::Book::cards(self, entry, n)?
             } else {
-                book::Book::read_with_options(self, entry, info["missing_inputs"].is_array())?
+                book::Book::read_with_options(
+                    self,
+                    entry,
+                    info["missing_inputs"].is_array() || info["missing_bibliographies"].is_array(),
+                )?
             };
+            book.load_parent_pages(self);
             if images {
                 book.load_media(self, entry, folder.is_empty())?;
             }
             let mut manifest = book.manifest(entry);
             let flatten = info["flatten_highlights"] == true;
-            let doc = book.document(flatten)?;
+            let mut doc = book.document(flatten)?;
+            // As during import, bind forward references only after the
+            // assigned frame names are available. The host also checks the
+            // source ranges and map against the normalized TeX below.
+            doc.resolve_slide_links(map);
             if flatten {
                 manifest["flatten_highlights"] = json!(true);
             }
+            doc.record_aliases(&mut manifest);
             card_spans(&doc, map, &mut manifest)?;
             manifest["notes"] = json!(doc.notes);
             manifest["pending"] = json!(doc.pending);
@@ -668,6 +683,172 @@ A & B & C \\\hline
     }
 
     #[test]
+    fn a_section_inherits_one_literal_parent_and_fails_closed_on_ambiguity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = Project {
+            label: "test".into(),
+            root: dir.path().canonicalize()?,
+            private: dir.path().join(".private"),
+            library: None,
+        };
+        std::fs::create_dir_all(p.root.join("parts"))?;
+        let write = |name: &str, text: &str| std::fs::write(p.root.join(name), text);
+        let parent = r"\documentclass{jsarticle}
+\input{defs}
+\begin{document}
+\input{index}
+\include{parts/two}
+\begin{thebibliography}{9}\bibitem{ref} A.\end{thebibliography}
+\end{document}";
+        let entry = "parts/one.tex";
+        write("main.tex", parent)?;
+        write(
+            "decoy.tex",
+            r"\documentclass{article}\begin{document}%\input{parts/one}
+\verb|\include{parts/one}|\end{document}",
+        )?;
+        write("index.tex", r"\input{parts/one}")?;
+        write("defs.tex", r"\newcommand{\fX}{\mathfrak X}")?;
+        write(
+            entry,
+            r"\section{一}\label{sec:a} $x\in\fX$ と節\ref{sec:b}、文献\cite{ref}。",
+        )?;
+        write(
+            "parts/two.tex",
+            r"\section{二}\label{sec:b} This belongs to section two.",
+        )?;
+        let book = book::Book::read(&p, entry)?;
+        assert_eq!(book.parent.as_deref(), Some("main.tex"));
+        assert_eq!(book.manifest(entry)["inputs"].as_object().unwrap().len(), 5);
+        assert!(!book.tex.contains("This belongs"));
+        assert!(book::Book::read(&p, "defs.tex")?.parent.is_none());
+        let doc = book.document(false)?;
+        assert!(doc
+            .markers
+            .iter()
+            .any(|s| s == r#"\external_ref("sec:b","2")"#));
+        assert!(doc
+            .markers
+            .iter()
+            .any(|s| s == r#"\external_ref("ref","[1]")"#));
+        let draft = std::env::var_os("FUZUKUE_YUMARK_CANVAS")
+            .map(|_| p.document_draft(entry))
+            .transpose()?;
+        if let Some((folder, source, map)) = &draft {
+            assert!(source.contains("frak(X)") && !source.contains("This belongs"));
+            assert_eq!(map["draft"]["path"], "parts/one.yu");
+            p.verify_migration(folder, source, map)?;
+        }
+        write("defs.tex", r"\newcommand{\fX}{\mathcal X}")?;
+        if let Some((folder, source, map)) = &draft {
+            assert!(p.verify_migration(folder, source, map).is_err());
+        }
+        write("other.tex", parent)?;
+        assert!(book::Book::read(&p, entry)?.parent.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn copied_manuscripts_only_relocate_an_existing_topic_bibliography() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = Project {
+            label: "test".into(),
+            root: dir.path().canonicalize()?,
+            private: dir.path().join(".state"),
+            library: None,
+        };
+        let entry = "papers/topic/cards/full.tex";
+        std::fs::create_dir_all(p.root.join("papers/topic/cards"))?;
+        std::fs::write(
+            p.root.join("papers/topic/references.bib"),
+            "@article{a,title={A}}",
+        )?;
+        let read = |path: &str| -> Result<_> {
+            std::fs::write(
+                p.root.join(entry),
+                format!(
+                    r"\documentclass{{article}}\begin{{document}}\cite{{a}}\bibliography{{{path}}}\end{{document}}"
+                ),
+            )?;
+            book::Book::read_with_options(&p, entry, true)
+        };
+        let m = read("/old/location/papers/topic/references")?.manifest(entry);
+        assert!(m["inputs"]["papers/topic/references.bib"].is_string());
+        assert!(!m.to_string().contains("/old/location"));
+        for name in [
+            "/old/topic/references",
+            "/old/otherpapers/topic/references",
+            "/old/../papers/topic/references",
+            "/old/papers/topic/absent",
+        ] {
+            assert!(read(name).is_err(), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn draft_keeps_absent_dependencies_and_rechecks_arriving_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = Project {
+            label: "test".into(),
+            root: dir.path().canonicalize()?,
+            private: dir.path().join(".private"),
+            library: None,
+        };
+        let entry = "papers/topic/main.tex";
+        let topic = p.root.join("papers/topic");
+        std::fs::create_dir_all(&topic)?;
+        let input = r"\documentclass{article}
+\input{writing/topic/values.inc}
+\begin{document}
+Value \Mean{} and \cite{one,unavailable}.
+\bibliography{submitted/old/biblio}
+\end{document}";
+        std::fs::write(p.root.join(entry), input)?;
+        std::fs::write(
+            p.root.join("index.bib"),
+            "@book{one,title={One},author={Author},year={2025}}",
+        )?;
+        assert!(book::Book::read(&p, entry).is_err());
+        let partial = book::Book::read_with_options(&p, entry, true)?;
+        let manifest = partial.manifest(entry);
+        assert_eq!(
+            manifest["missing_inputs"],
+            json!(["writing/topic/values.inc"])
+        );
+        assert!(manifest["inputs"]["index.bib"].is_string());
+        assert_eq!(
+            manifest["missing_bibliographies"].as_array().unwrap().len(),
+            1
+        );
+        let doc = partial.document(false)?;
+        assert!(doc.pending.iter().any(|s| s.contains("Mean")));
+        assert!(doc.pending.iter().any(|s| s.contains("unavailable")));
+        let draft = std::env::var_os("FUZUKUE_YUMARK_CANVAS")
+            .map(|_| p.document_draft(entry))
+            .transpose()?;
+        if let Some((folder, source, map)) = &draft {
+            p.verify_migration(folder, source, map)?;
+        }
+        std::fs::write(topic.join("values.inc"), r"\newcommand{\Mean}{17}")?;
+        let loaded = book::Book::read_with_options(&p, entry, true)?;
+        assert!(loaded.manifest(entry)["missing_inputs"].is_null());
+        assert!(loaded.manifest(entry)["inputs"]["papers/topic/values.inc"].is_string());
+        assert!(loaded.document(false)?.text.contains("17"));
+        if let Some((folder, source, map)) = &draft {
+            assert!(p.verify_migration(folder, source, map).is_err());
+        }
+        for invalid in ["../../../secret.inc", "/outside/file.inc", "main.tex"] {
+            std::fs::write(
+                p.root.join(entry),
+                input.replace("writing/topic/values.inc", invalid),
+            )?;
+            assert!(book::Book::read_with_options(&p, entry, true).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_template_bib_requires_no_live_citations() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = Project {
@@ -762,6 +943,14 @@ A & B & C \\\hline
         let doc = book.document(false)?;
         assert_eq!(doc.pending, [r"\includegraphics{unused.png}"]);
         assert_eq!(doc.markers.iter().filter(|s| s.contains(name)).count(), 2);
+        std::fs::write(p.root.join(name), b"older figure")?;
+        let mut retry = book::Book::read(&p, entry)?;
+        retry.load_media(&p, entry, true)?;
+        assert!(retry
+            .media
+            .files
+            .contains_key(&name.replace("figure-1", "figure-2")));
+        assert_eq!(std::fs::read(p.root.join(name))?, b"older figure");
         Ok(())
     }
 
@@ -925,6 +1114,10 @@ Text \verb|$\unknown$|
     }
 
     fn verify_layout_fixture(input: &str, expected: &[&str]) -> Result<()> {
+        verify_layout_pages(input, expected, 1)
+    }
+
+    fn verify_layout_pages(input: &str, expected: &[&str], pages: usize) -> Result<()> {
         if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
             || std::env::var_os("YUMARK_FONTS").is_none()
         {
@@ -945,8 +1138,169 @@ Text \verb|$\unknown$|
         }
         assert!(!source.contains(r"\literal("));
         let mut composer = fuzukue_v3::layout::Composer::default();
-        assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 1);
+        assert_eq!(
+            composer.view("main.yu", &source, &files, 0, None)?.count,
+            pages
+        );
         Ok(())
+    }
+
+    #[test]
+    fn slide_links_keep_distinct_frame_names_and_do_not_guess_later_stages() -> Result<()> {
+        let input = r"\documentclass{beamer}
+\begin{document}
+\begin{frame}{Start}
+\hypertarget{home}{}Statement.
+\pause
+\hyperlink{ex:result<1>}{\beamergotobutton{Proof}}
+\hyperlink{ex:result<2>}{\beamerbutton{More}}
+\end{frame}
+\begin{frame}[label=ex:result]{Result}
+Proof. \hyperlink{home}{\beamerreturnbutton{Back}}
+\end{frame}
+\end{document}";
+        verify_layout_pages(
+            input,
+            &[
+                r#"\anchor("home")"#,
+                r#"\slide_label("ex_result")"#,
+                r#"\slide_link("ex_result")[\strong["#,
+                r#"\jump("home")[\strong["#,
+                r"\strong[More]",
+            ],
+            3,
+        )
+    }
+
+    #[test]
+    fn rich_titles_remain_headings_with_a_single_live_target() -> Result<()> {
+        for class in ["article", "amsart", "jsarticle"] {
+            verify_layout_fixture(
+                &r"\documentclass{CLASS}
+\newcommand{\R}{\mathbb{R}}
+\begin{document}
+\section{Classes/Fock}\label{base}
+Body.\subsection{Functions on $\R$}\label{sec:space}
+See \ref{sec:space}.
+\section{Norms $x$}
+Text.
+\section*{Acknowledgments}
+Words.
+\end{document}"
+                    .replace("CLASS", class),
+                &[
+                    "#:sec_base Classes/Fock",
+                    r#"\subsection_title(numbered=true, ref="sec_space")[Functions on $ bb(R) $]"#,
+                    r"\number_ref:sec_space;",
+                    r"\section_title(numbered=true)[Norms $ x $]",
+                    r"\section_title[Acknowledgments]",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sketch_keeps_tex_units_separate_from_js_magnification() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[11pt]{jsarticle}
+\begin{document}
+\begin{tikzpicture}[x=0.75cm,y=0.74cm]
+\draw[thick] (0,0) -- (4,2);
+\node[above] at (2,1) {$x$};
+\end{tikzpicture}
+\end{document}",
+            &[r"\sketch(x=0.75, y=0.74, scale=1.095){", r"\pin(", "(4, 2)"],
+        )
+    }
+
+    #[test]
+    fn ams_title_keeps_multiple_authors_and_first_page_credits() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\title[Short Poincar\'e]{An article}
+\author{Alice Smith}
+\author{Bob Jones\thanks{A grant.}}
+\date{Winter 2026}
+\address{Main hall}
+\email{example@example.org}
+\subjclass[2010]{Primary 32A05}
+\keywords{Concentration, $L^2$ spaces}
+\begin{document}
+\begin{abstract}Short abstract.\end{abstract}
+\maketitle
+\section{Start}
+Text.
+\end{document}",
+            &[
+                r#"\title(short="Short Poincaré"){An article}"#,
+                r"\author: Alice Smith and Bob Jones",
+                r"\date: Winter 2026.",
+                r"\subject(year=2010)",
+                r"\keywords: Concentration, $ L^2 $ spaces.",
+                r"\thanks: A grant.",
+                r"\address: Main hall",
+                r"\email: example@example.org",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_styles_share_a_counter_and_keep_tagged_equations_inside_proofs() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\newtheorem{lemma}{Lemma}[section]
+\theoremstyle{definition}
+\newtheorem{definition}[lemma]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[lemma]{Remark}
+\begin{document}
+\section{Examples}
+\begin{lemma}[Limit]Suppose $\lim x_n = x$.\end{lemma}
+\begin{proof}
+Write \begin{equation*}\tag{E}\label{eq:one}x=1\end{equation*}
+and \[ y=2. \tag{B2}\label{eq:two}\]
+Compare \eqref{eq:one} and \eqref{eq:two}.
+\end{proof}
+\begin{definition}A number.\end{definition}
+\begin{remark}See \eqref{eq:three}.\end{remark}
+In running text \begin{equation}\label{eq:three} z=3.\end{equation}
+\end{document}",
+            &[
+                r#"newtheorem("Lemma", "lemma", "section")"#,
+                r#"newtheorem(style="definition", "Definition", "lemma", "section")"#,
+                r#"newtheorem(style="remark", "Remark", "lemma", "section")"#,
+                r"\proof{",
+                r#"\tag("E")"#,
+                r#"\tag("B2")"#,
+                r"\paren_ref:eq_one",
+                r"\paren_ref:eq_two",
+                r"\paren_ref:eq_three",
+            ],
+        )
+    }
+
+    #[test]
+    fn manual_frame_bibliography_resolves_title_and_body_citations() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{beamer}
+\newcommand{\bookcite}[1]{\cite{#1}}
+\begin{document}
+\begin{frame}{Sources \bookcite{first}}
+See \cite{second}.
+\begin{thebibliography}{XX}
+\bibitem[A(2020)]{first} First.
+\bibitem[B; 2021]{second} Second.
+\end{thebibliography}
+\end{frame}
+\end{document}",
+            &[
+                r#"\citation("first")"#,
+                r#"\citation("second")"#,
+                r#"\bibitem("first", "A(2020)")"#,
+                r#"\bibitem("second", "B; 2021")"#,
+            ],
+        )
     }
 
     #[test]
@@ -965,24 +1319,27 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
 \end{document}"#;
         let doc = normalize::Document::parse(input, false)?;
         assert!(doc.pending.is_empty(), "{:?}", doc.pending);
-        assert_eq!(
-            doc.markers
-                .iter()
-                .filter(|m| m.starts_with(r"\diagram_node("))
-                .count(),
-            10
-        );
-        verify_layout_fixture(
-            input,
-            &[
-                r#"\diagram_paths("arrow 0 1"#,
-                "matrix 1 1",
-                "along 1 0",
-                "along 4 -1",
-                "arrow 2 3 5 -15000",
-                r"\size(7)[",
-            ],
-        )
+        for (name, n) in [(r"\object(", 4), (r"\morphism(", 5), (r"\between(", 1)] {
+            assert_eq!(
+                doc.markers.iter().filter(|m| m.starts_with(name)).count(),
+                n
+            );
+        }
+        assert!(!doc.markers.iter().any(|m| m.contains("diagram_paths")));
+        for class in ["jsarticle", "article", "amsart"] {
+            verify_layout_fixture(
+                &input.replace("jsarticle", class),
+                &[
+                    r"\commute(column_gap=5, row_gap=2.7)",
+                    r"\object(2, 2)",
+                    r"\between(1, 2)",
+                    r#"\morphism(side="right", 2, 4)"#,
+                    r"\morphism(dashed=true, bend=-15, 3, 4)",
+                    r"\morphism(shift=1.2, 1, 2)",
+                ],
+            )?;
+        }
+        Ok(())
     }
     #[test]
     fn table_lengths_are_local_and_continuation_headers_do_not_duplicate() -> Result<()> {
@@ -1070,6 +1427,41 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
                 r"\table(",
                 r"\number_ref:tab_one",
                 "メートル",
+            ],
+        )
+    }
+
+    #[test]
+    fn statements_with_leading_displays_keep_their_body_and_equation_anchor() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath,amsthm}
+\newtheorem{proposition}{命題}
+\begin{document}
+命題\ref{p:first}と式\eqref{eq:one}。
+\begin{proposition}[条件]\label{p:first}
+\begin{align*}
+x&=y\\
+y&=z
+\end{align*}
+が成り立つ。
+\end{proposition}
+\begin{proposition}
+\begin{enumerate}
+\item 最初の条件。
+\begin{equation}
+x=z\label{eq:one}
+\end{equation}
+\item 次の条件。
+\end{enumerate}
+\end{proposition}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\proposition(ref="thm_p_first", title="条件"){"#,
+                r"\align{",
+                "次の条件",
+                "eq_one",
             ],
         )
     }
@@ -1367,13 +1759,16 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         assert_eq!(doc.text.matches("参考文献").count(), 1);
-        assert!(doc.markers.iter().any(|m| m.contains("with_title")));
+        assert!(doc
+            .markers
+            .iter()
+            .any(|m| m.contains("title-argument:section")));
         verify_layout_fixture(
             input,
             &[
                 "jsarticle(size=11, margin=20, magnify=false, fixed=true,",
                 r"\subtitle{",
-                r"\with_title{",
+                r#"\section_title(numbered=true, ref="sec_k")[空間 $"#,
                 r"\number_ref:sec_k",
                 r"\paren_ref:eq_x",
                 r#"\citation("second")"#,
@@ -1398,15 +1793,152 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
         verify_layout_fixture(
             s,
             &[
-                "canvas 150000 90000",
-                "segment 10000 75000 100000 75000 1",
-                "circle 100000 75000 2000",
-                "quadratic 10000 75000 54000 30000 100000 75000",
-                "baseline 110000 75000",
-                "baseline 22000 20000",
+                r#"\sketch(unit="bp", canvas=(150, 90))"#,
+                r"\segment(vector=true, (10, 15), (100, 15))",
+                r"\ring(width=0, fill=(0, 0, 0), (100, 15),",
+                r"\quadratic((10, 15), (54, 60), (100, 15))",
+                r#"\pin(side="baseline", padding=0, (110, 15))"#,
+                r#"\pin(side="baseline", padding=0, (22, 70))"#,
                 "x_i",
                 "cal(A)",
                 "arrow.r.long",
+            ],
+        )
+    }
+
+    #[test]
+    fn literal_tikz_paths_are_readable_and_keep_postfix_labels() -> Result<()> {
+        let s = r"\documentclass{amsart}
+\begin{document}
+\begin{tikzpicture}[x=1.5cm,y=1cm,every node/.style={font=\small}]
+\fill[blue!10] (0,0) -- (1,2) -- (3,0) -- cycle;
+\draw (0,0) ellipse (1 and 0.5);
+\draw[->] (0,0) -- (3,0) node[below right] {$\alpha$};
+\fill[gray!20] plot[smooth] coordinates {(0,0) (1,1) (2,1)}
+ -- plot[smooth] coordinates {(2,2) (1,2) (0,1)} -- cycle;
+\draw[red,thick] plot[smooth] coordinates {(0,0) (1,1) (2,1)};
+\coordinate (A) at (1,0);
+\draw[->] ([yshift=2pt]A) .. controls (2,1) and (2,2) .. node[pos=0.4,right] {$f$} (3,1);
+\end{tikzpicture}
+\end{document}";
+        let d = normalize::Document::parse(s, false)?;
+        assert!(d.pending.is_empty(), "{:?}", d.pending);
+        verify_layout_fixture(
+            s,
+            &[
+                r"\sketch(x=1.5)",
+                r"\oval((0, 0), (1, 0.5))",
+                r"\plot(closed=true",
+                r"\ribbon(fill=",
+                r"\plot(smooth=true",
+                r"\cubic(arrow=",
+                r#"\pin(side="below right""#,
+                "alpha",
+            ],
+        )?;
+        for unsupported in [
+            r"\draw (0,0) arc (10:90:3);",
+            r"\draw (0,0)--(9,5) garbage;",
+            r"\fill plot[smooth] coordinates {(1,2)};",
+        ] {
+            let bad = s.replace(
+                r"\end{tikzpicture}",
+                &format!(r"{unsupported}\end{{tikzpicture}}"),
+            );
+            let doc = normalize::Document::parse(&bad, false)?;
+            assert!(
+                doc.pending.iter().any(|v| v.contains(unsupported)),
+                "{unsupported}"
+            );
+            assert!(!doc.markers.iter().any(|s| s.starts_with(r"\sketch")));
+        }
+        Ok(())
+    }
+    #[test]
+    fn relative_nodes_use_live_text_and_edge_labels() -> Result<()> {
+        let t = r"\documentclass{jsarticle}
+\begin{document}
+\begin{tikzpicture}[node distance=8mm and 10mm,
+every node/.style={draw,align=center,font=\small},
+box/.style={rounded corners=2pt,draw,text width=25mm},
+open/.style={box,thick,dashed},arrow/.style={-{Stealth[length=2mm]},thick}]
+\node[open] (p) {Initial\\条件 $x$};
+\node[below right=of p] (q) {Next};
+\draw[arrow] (p) -- node[draw=none,fill=white]{label} (q);
+\end{tikzpicture}
+\end{document}";
+        let doc = normalize::Document::parse(t, false)?;
+        assert!(doc.pending.is_empty());
+        verify_layout_fixture(
+            t,
+            &[
+                r#"\connector(arrow="end", stealth=true"#,
+                r"dashed=true",
+                r"wrap=2.5",
+                r#"\next_to(side="below right""#,
+                r#"\on_connector(side="center""#,
+                r"\pin_line(size=9)[Initial]",
+            ],
+        )
+    }
+    #[test]
+    fn zero_picture_supports_rotated_text_and_horizontal_digits() -> Result<()> {
+        let t = r"\documentclass{jsarticle}
+\newcommand{\headingA}{\parbox<t>{26mm}{\centering\Large\bfseries見出し\par}}
+\newcommand{\headingB}{\parbox<t>{30mm}{\centering\Large\bfseries\rensuji{2027}年\par}}
+\newcommand{\heading}[1]{\csname heading#1\endcsname}
+\newcommand{\atline}[3][0mm]{\put(45,-#2){\makebox(0,0)[t]{\makebox[0pt][l]{\hspace*{#1}\makebox[0pt][c]{#3}}}}}
+\begin{document}
+\setlength{\unitlength}{1truemm}
+\begin{picture}(0,0)(0,0)
+\atline{12}{\heading{B}}
+\atline[5mm]{42}{\rotatebox[origin=c]{-90}{\hbox{\bfseries Example}}}
+\end{picture}
+\null
+\end{document}";
+        let doc = normalize::Document::parse(t, false)?;
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        verify_layout_fixture(
+            t,
+            &[
+                r#"\sketch(unit="mm""#,
+                r"\vertical_at(size=14",
+                r"(45, -12)",
+                r"\tcy[2027]年",
+                r"\pin(turn=90,",
+                r"(50, -42)",
+            ],
+        )?;
+        for bad in [
+            r"\heading{absent}",
+            r"\csname \name\endcsname",
+            r"\input{missing}",
+        ] {
+            let t = t.replace(r"\heading{B}", bad);
+            let doc = normalize::Document::parse(&t, false)?;
+            assert!(!doc.pending.is_empty());
+        }
+        Ok(())
+    }
+    #[test]
+    fn cover_keeps_face_across_paragraphs_and_trailing_space_local() -> Result<()> {
+        let t = r"\documentclass{jsarticle}
+\begin{document}
+\begin{titlepage}\centering
+\vspace*{17mm}{\LARGE\bfseries First\par\vspace{2mm}Second\par}
+\vfill{\Large End\par}\vspace*{10mm}
+\end{titlepage}
+\end{document}";
+        verify_layout_fixture(
+            t,
+            &[
+                r#"\titlepage(align="center")"#,
+                r"\strong[\LARGE[First]]",
+                r"\vspace(2)",
+                r"\strong[\LARGE[Second]]",
+                r"\vfill()",
+                r"\Large[End]",
+                r"\vspace(10)",
             ],
         )
     }
@@ -1596,6 +2128,92 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
                 r"\number_ref",
                 "冒頭",
                 "末尾",
+            ],
+        )
+    }
+
+    #[test]
+    fn equation_tags_follow_the_last_macro_without_extending_its_span() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsbook}
+\newcommand{\cE}{\mathcal E}
+\newcommand{\R}{\mathbb R}
+\begin{document}
+\chapter{確認}
+\begin{equation}\label{eq:first}
+x \in \cE
+\end{equation}
+\begin{equation}\label{eq:second}
+y \in \R \tag{B}
+\end{equation}
+\end{document}",
+            &[
+                r#"cal(E) \label("eq_first")"#,
+                r#"bb(R) \label("eq_second")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn nonbreaking_words_and_text_spaces_use_native_text_in_all_classes() -> Result<()> {
+        for class in ["amsart", "jsarticle", "beamer"] {
+            let words = r"A~B and~$x$ C\space D E\ F a\,b\:c\;d\enspace e\quad f\qquad g";
+            let body = if class == "beamer" {
+                format!(r"\begin{{frame}}{{T}}{words}\end{{frame}}")
+            } else {
+                words.to_owned()
+            };
+            let input =
+                format!(r"\documentclass{{{class}}}\begin{{document}}{body}\end{{document}}");
+            let doc = normalize::Document::parse(&input, false)?;
+            let markers = doc.markers.join(" ");
+            assert!(!markers.contains(r"\glue("), "{class}: {markers}");
+            verify_layout_fixture(
+                &input,
+                &[
+                    "A\u{a0}B and\u{a0}$ x $ C D E F",
+                    r"a\thinspace()b\medspace()c\thickspace()d\enspace()e\quad()f\qquad()g",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn article_size_groups_preserve_displays_and_do_not_invent_a_title() -> Result<()> {
+        let input = r"\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+Before {\Large Important} after.
+
+{\fontsize{20}{24}\selectfont \[\left(\dfrac{1}{\dfrac12}\right)\]}
+
+{\Large $$x^2$$}
+
+{\footnotesize \begin{equation*}y=z\end{equation*}}
+
+Normal again.
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let markers = doc.markers.join(" ");
+        for prefix in [
+            r"\Large[",
+            r"\fontsize(20.0){",
+            r"\Large{",
+            r"\footnotesize{",
+        ] {
+            assert!(markers.contains(prefix), "{prefix} in {markers}");
+        }
+        assert!(!markers.contains(r"\title:"), "{markers}");
+        verify_layout_fixture(
+            input,
+            &[
+                r"\Large[Important]",
+                r"\fontsize(20.0){",
+                "dfrac(1,dfrac(1,2))",
+                r"\Large{",
+                r"\footnotesize{",
+                "Normal again.",
             ],
         )
     }
@@ -1809,6 +2427,52 @@ See \pageref{a}.
         assert_eq!(source.matches(r"\number_ref:sec_b").count(), 1);
         let mut composer = fuzukue_v3::layout::Composer::default();
         assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn biblatex_fields_and_two_notes_retain_the_live_database() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "bibliography".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        std::fs::write(
+            project.root.join("works.bib"),
+            "@book{Smith/2020+,author={Alice Smith},title={A book},year={2020},publisher={Example}}\n",
+        )?;
+        for body in [
+            r"\citeauthor{smith/2020+}, \citetitle*{Smith/2020+} (\citeyear{Smith/2020+}).",
+            r"\textcite[see][Thm.~3]{Smith/2020+} and \parencite[also][]{Smith/2020+}.",
+        ] {
+            let tex = format!("\\documentclass{{amsart}}\n\\addbibresource{{works.bib}}\n\\begin{{document}}\n{body}\n\\printbibliography\n\\end{{document}}");
+            std::fs::write(project.root.join("a.tex"), tex)?;
+            let (folder, source, map) = project.document_draft("a.tex")?;
+            let files = project.verify_migration(&folder, &source, &map)?;
+            assert!(
+                source.contains(r#"\bib_field(references, "Smith/2020+", "author")"#),
+                "{source}"
+            );
+            assert_eq!(source.matches("read_bib(").count(), 1);
+            assert_eq!(source.matches(r"\bibliography(").count(), 1);
+            assert!(!source.contains(r"\literal("), "{source}");
+            assert_eq!(map["citation_keys"], serde_json::json!(["Smith/2020+"]));
+            if body.contains("parencite") {
+                for part in ["see ", "Thm.", "also ", r#"\bib("Smith/2020+")"#] {
+                    assert!(source.contains(part), "{source}");
+                }
+            }
+            let pdf = fuzukue_v3::layout::Composer::default()
+                .export("main.yu", &source, &files, "pdf")?;
+            assert!(pdf.starts_with(b"%PDF-"));
+        }
         Ok(())
     }
 

@@ -1,9 +1,11 @@
 //! A finite subset of tikz-cd. Retain math at every matrix entry and
 //! arrow label. The composer measures those runs before routing edges.
+use super::super::jsclasses::decimal;
 use super::super::{
-    arg, command, group, jsclasses::Japanese, option, strip_comments, table_rows, Document, Result,
+    arg, command, group, jsclasses::Dimensions, option, strip_comments, table_rows, Document,
+    Result,
 };
-use super::{loops::fields, nodes};
+use super::{loops::fields, theme};
 use std::collections::BTreeMap;
 
 struct Grid<'a> {
@@ -19,7 +21,7 @@ fn braced(s: &str) -> Option<&str> {
     tail.trim().is_empty().then_some(inner.trim())
 }
 
-fn sep(js: &Japanese, s: &str, column: bool) -> Option<i32> {
+fn sep(js: &Dimensions, s: &str, column: bool) -> Option<i32> {
     let (x, y) = match s {
         "tiny" => ("0.6em", "0.45em"),
         "small" => ("1.2em", "0.9em"),
@@ -33,7 +35,7 @@ fn sep(js: &Japanese, s: &str, column: bool) -> Option<i32> {
 }
 
 impl<'a> Grid<'a> {
-    fn read(js: &Japanese, opts: &'a str) -> Option<Self> {
+    fn read(js: &Dimensions, opts: &'a str) -> Option<Self> {
         let mut grid = Self {
             x: sep(js, "normal", true)?,
             y: sep(js, "normal", false)?,
@@ -150,7 +152,7 @@ struct Arrow<'a> {
 }
 
 impl<'a> Arrow<'a> {
-    fn read(js: &Japanese, from: (i32, i32), opts: &'a str) -> Option<Self> {
+    fn read(js: &Dimensions, from: (i32, i32), opts: &'a str) -> Option<Self> {
         let mut arrow = Self {
             from,
             to: from,
@@ -230,7 +232,7 @@ impl<'a> Arrow<'a> {
 // Split arrows only at the top level of a cell. Brace-protected
 // ampersands and quoted groups are left to the formula translator.
 fn cell<'a>(
-    js: &Japanese,
+    js: &Dimensions,
     raw: &'a str,
     pos: (i32, i32),
     arrows: &mut Vec<Arrow<'a>>,
@@ -276,7 +278,59 @@ fn cell<'a>(
     (!text.is_empty() && !text.contains(['$', '"'])).then(|| format!("${text}$"))
 }
 
-fn parse(js: &Japanese, src: &str, input: &str) -> Option<nodes::Graph> {
+// All public row / column and endpoint numbers start at one. The
+// native writer measures the live labels before routing paths.
+struct Diagram {
+    opening: String,
+    parts: Vec<(String, Option<String>)>,
+}
+impl Diagram {
+    fn write(self, doc: &mut Document, depth: usize) -> Result<()> {
+        doc.paragraph();
+        doc.emit(self.opening);
+        for (cmd, label) in self.parts {
+            doc.paragraph();
+            doc.emit(cmd);
+            if let Some(label) = label {
+                doc.emit("[");
+                doc.render(&label, depth + 1)?;
+                doc.emit("]");
+            }
+        }
+        doc.paragraph();
+        doc.emit("}");
+        doc.paragraph();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Options(Vec<String>);
+impl Options {
+    fn add(&mut self, opt: &str) {
+        self.0.push(opt.to_owned());
+    }
+    // Strip rounding noise from "1.2ex" converted via millipoints.
+    fn length(&mut self, key: &str, n: f64, default: f64) {
+        let n = (1000. * n).round() / 1000.;
+        if n != default {
+            self.0.push(format!("{key}={}", decimal(n)));
+        }
+    }
+    fn take(&mut self, cmd: &str, ends: Option<(usize, usize)>) -> String {
+        if let Some((from, to)) = ends {
+            self.0.push(format!("{from}, {to}"));
+        }
+        let options = std::mem::take(&mut self.0);
+        if options.is_empty() {
+            format!("\\{cmd}")
+        } else {
+            format!("\\{cmd}({})", options.join(", "))
+        }
+    }
+}
+
+fn parse(js: &Dimensions, src: &str, input: &str) -> Option<Diagram> {
     if input.len() > 24000 || input.contains('│') {
         return None;
     }
@@ -288,75 +342,115 @@ fn parse(js: &Japanese, src: &str, input: &str) -> Option<nodes::Graph> {
     } else {
         content.into()
     };
-    let rows = table_rows(&content);
-    let mut labels = vec![];
-    let mut paths = vec![];
+    let mut parts = vec![];
     let mut index = BTreeMap::new();
     let mut arrows = vec![];
+    let em = js.em() * 1000.;
+    let ex = |n: i32| f64::from(n) / (em * 0.43055556);
+    let scale = js.em() * 72.27 / 72.;
+    let mut opt = Options::default();
+    opt.length("column_gap", f64::from(grid.x) / em, 2.4);
+    opt.length("row_gap", f64::from(grid.y) / em, 1.8);
+    opt.length("padding", ex(js.space(grid.pad_x)?), 1.);
+    opt.length("vertical", ex(js.space(grid.pad_y)?), 0.85);
+    opt.length("em", scale, 10.);
+    let opening = opt.take("commute", None) + "{";
+    let rows = table_rows(&content);
     for (row, line) in rows.iter().enumerate() {
         for (column, raw) in line.split("　│　").enumerate() {
             if raw.trim().is_empty() {
                 continue;
             }
-            if row >= 24 || column >= 24 || labels.len() >= 64 {
+            if row >= 24 || column >= 24 || parts.len() >= 64 {
                 return None;
             }
             let pos = (row as i32, column as i32);
             let text = cell(js, raw, pos, &mut arrows)?;
-            let at = format!(
-                "matrix {row} {column} {} {} {}",
-                grid.x,
-                grid.y,
-                js.space(grid.pad_y)?
-            );
-            index.insert(pos, labels.len());
-            labels.push(nodes::label(
-                js,
-                src,
-                at,
-                &format!("inner sep={}", grid.pad_x),
-                &text,
-            )?);
-        }
-    }
-    for arrow in arrows {
-        let from = index.get(&arrow.from)?;
-        let to = index.get(&arrow.to)?;
-        let (dx, dy) = arrow.offset;
-        let width = js.space("0.4pt")?;
-        for caption in arrow.labels {
-            if labels.len() >= 64 || !(0..=144000).contains(&js.space(caption.pad)?) {
+            if text.len() > 1536 || text.contains(r"\begin{") || text.contains(r"\\") {
                 return None;
             }
-            let side = if arrow.flags & 8 != 0 || arrow.desc || caption.centered {
-                0
-            } else if arrow.swap ^ caption.swap {
-                -1
-            } else {
-                1
-            };
-            let at = format!("along {} {side}", paths.len());
-            let mut style = format!("inner sep={}", caption.pad);
-            if arrow.flags & 8 == 0 {
-                style.push_str(r",font=\scriptsize");
-            }
-            if let Some(fill) = caption.fill.or(arrow.desc.then_some("white")) {
-                style.push_str(&format!(",fill={fill}"));
-            }
-            labels.push(nodes::label(
-                js,
-                src,
-                at,
-                &style,
-                &format!("${}$", caption.text),
-            )?);
+            index.insert(pos, parts.len() + 1);
+            parts.push((format!("\\object({}, {})", row + 1, column + 1), Some(text)));
         }
-        paths.push(format!(
-            "arrow {from} {to} {} {} {} {dx} {dy} 0 {width} 0 -1",
-            arrow.flags, arrow.angle, arrow.shift
-        ));
     }
-    (!paths.is_empty()).then_some(nodes::Graph { labels, paths })
+    if arrows.is_empty() {
+        return None;
+    }
+    let mut count = index.len();
+    for arrow in arrows {
+        let mut ends = Some((*index.get(&arrow.from)?, *index.get(&arrow.to)?));
+        let hidden = arrow.flags & 8 != 0;
+        let between = hidden
+            && arrow.offset == (0, 0)
+            && arrow.angle == 0
+            && arrow.shift == 0
+            && !arrow.labels.is_empty();
+        if !between {
+            if hidden {
+                opt.add(r#"tip="hidden""#);
+            } else {
+                match arrow.flags & 3 {
+                    0 => opt.add(r#"tip="none""#),
+                    2 => opt.add(r#"tip="left""#),
+                    3 => opt.add(r#"tip="both""#),
+                    _ => {}
+                }
+                if arrow.flags & 4 != 0 {
+                    opt.add("dashed=true");
+                }
+            }
+            opt.length("shift", ex(arrow.shift), 0.);
+            opt.length("dx", ex(arrow.offset.0), 0.);
+            opt.length("dy", ex(arrow.offset.1), 0.);
+            opt.length("bend", f64::from(arrow.angle) / 1000., 0.);
+        }
+        if arrow.labels.is_empty() || (hidden && !between) {
+            opt.length("em", scale, 10.);
+            parts.push((opt.take("edge", ends.take()), None));
+        }
+        for caption in arrow.labels {
+            count += 1;
+            let padding = js.space(caption.pad)?;
+            if count > 64
+                || !(0..=144000).contains(&padding)
+                || caption.text.len() > 1536
+                || caption.text.contains(r"\\")
+            {
+                return None;
+            }
+            let cmd = if ends.is_none() {
+                "arrow_label"
+            } else if between {
+                "between"
+            } else {
+                "morphism"
+            };
+            if cmd != "between" {
+                if hidden || arrow.desc || caption.centered {
+                    opt.add(r#"side="center""#);
+                } else if arrow.swap ^ caption.swap {
+                    opt.add(r#"side="right""#);
+                }
+                if hidden {
+                    opt.add("size=10");
+                }
+            }
+            opt.length(
+                "padding",
+                ex(padding),
+                if cmd == "between" { 0. } else { 0.5 },
+            );
+            opt.length("em", scale, 10.);
+            if let Some(color) = caption.fill.or(arrow.desc.then_some("white")) {
+                let [r, g, b] = theme::color(src, color)?;
+                let fill = i32::from_be_bytes([0, r, g, b]);
+                opt.add(&format!("fill={fill}"));
+            }
+            let text = caption.text;
+            parts.push((opt.take(cmd, ends.take()), Some(format!("${text}$"))));
+        }
+    }
+    Some(Diagram { opening, parts })
 }
 
 impl Document {
@@ -365,9 +459,13 @@ impl Document {
             .trim()
             .strip_prefix(r"\begin{tikzcd}")
             .and_then(|s| s.strip_suffix(r"\end{tikzcd}"));
-        if let Some(plan) =
-            body.and_then(|s| parse(self.layout.js.as_ref()?, &self.text[..self.preamble_end], s))
-        {
+        if let Some(plan) = body.and_then(|s| {
+            parse(
+                self.layout.dimensions()?,
+                &self.text[..self.preamble_end],
+                s,
+            )
+        }) {
             plan.write(self, depth)?;
         } else {
             self.unresolved(raw);
@@ -395,7 +493,7 @@ mod tests {
             let d = Document::parse(&src, false)?;
             assert_eq!(d.pending.len(), 1);
             assert!(d.pending[0].contains(raw));
-            assert!(!d.markers.iter().any(|s| s.contains("diagram_paths")));
+            assert!(!d.markers.iter().any(|s| s.contains("commute")));
         }
         Ok(())
     }

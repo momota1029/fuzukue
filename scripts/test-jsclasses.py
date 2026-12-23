@@ -1138,7 +1138,7 @@ def compare(case, path):
                         or any(abs(x-y) > 0.03 for p, q in zip(src, dst) for x, y in zip(p, q))):
                     raise ValueError(f"line endpoints or widths {src} → {dst}")
                 source_text = (path / "out/main.yu").read_text(encoding="utf-8")
-                if "quadratic " not in source_text or source_text.count(r"\diagram_node(") != 5:
+                if r"\quadratic(" not in source_text or source_text.count(r"\pin(") != 5:
                     raise ValueError("expected editable curve and labels")
             if case.name == "vertical-display":
                 src, dst = list(symbol_origins(a)), list(symbol_origins(b))

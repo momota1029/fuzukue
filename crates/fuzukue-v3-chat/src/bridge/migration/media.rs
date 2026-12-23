@@ -181,7 +181,7 @@ impl Project {
         if !book.tex.contains("includegraphics") {
             return Ok(Vec::new());
         }
-        let search = Search::new(self, entry, &book.tex);
+        let search = Search::new(self, book.parent.as_deref().unwrap_or(entry), &book.tex);
         let mut rows = std::collections::BTreeSet::new();
         let mut budget = 8 * MAX_SEARCH;
         for raw in book.document(false)?.pending {
@@ -215,7 +215,7 @@ impl Book {
             return Ok(());
         }
         let doc = self.document(false)?;
-        let search = Search::new(project, entry, &self.tex);
+        let search = Search::new(project, self.parent.as_deref().unwrap_or(entry), &self.tex);
         let mut total = 0;
         let mut attempts = 0;
         let prefix = if siblings {
@@ -224,6 +224,10 @@ impl Book {
             String::new()
         };
         self.media.siblings = siblings;
+        let parent = siblings
+            .then(|| project.resolve(entry.rsplit_once('/').map_or("", |p| p.0)))
+            .transpose()?;
+        let mut number = 0;
         let mut by_path = BTreeMap::<(String, usize), String>::new();
         let mut missing = std::collections::BTreeSet::new();
         'images: for raw in doc.pending {
@@ -277,7 +281,21 @@ impl Book {
                     self.media.files.len() < 128 && total <= 32 * 1024 * 1024,
                     "画像は128点、合計32 MiBまでです"
                 );
-                let output = format!("{prefix}figure-{}.{}", self.media.files.len() + 1, kind);
+                // A previous import can leave an attachment next to the
+                // source. Never overwrite it or assume it has the same bytes.
+                let output = loop {
+                    number += 1;
+                    ensure!(number <= 1024, "空いている図のファイル名が見つかりません");
+                    let name = format!("{prefix}figure-{number}.{kind}");
+                    if let Some(folder) = &parent {
+                        match folder.join(&name).symlink_metadata() {
+                            Ok(_) => continue,
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
+                    break name;
+                };
                 self.media.names.insert(raw.clone(), output.clone());
                 by_path.insert(key, output.clone());
                 if let Some(previous) = self.media.digests.insert(input.clone(), revision.clone()) {

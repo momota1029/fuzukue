@@ -7,8 +7,10 @@ use super::{
 
 #[derive(Clone, Default)]
 pub(in super::super) struct Catalog {
+    pub(in super::super) pages: BTreeMap<String, String>,
     labels: BTreeMap<String, Option<(String, String)>>,
     prefixes: BTreeSet<String>,
+    pub(super) bibliography: super::manual::Items,
 }
 
 fn valid_key(k: &str) -> bool {
@@ -23,6 +25,8 @@ struct Counters<'a> {
     parent: BTreeMap<&'a str, &'a str>,
     count: BTreeMap<&'a str, i32>,
     unsupported: BTreeSet<&'a str>,
+    prefix: BTreeMap<&'a str, &'a str>,
+    letters: BTreeSet<&'a str>,
     appendix: bool,
     book: bool,
 }
@@ -34,7 +38,9 @@ impl<'a> Counters<'a> {
                 return None;
             }
             let n = self.count.get(counter).copied().unwrap_or(0);
-            let v = if self.appendix && counter == if self.book { "chapter" } else { "section" } {
+            let v = if self.letters.contains(counter)
+                || self.appendix && counter == if self.book { "chapter" } else { "section" }
+            {
                 if !(1..=26).contains(&n) {
                     return None;
                 }
@@ -43,6 +49,10 @@ impl<'a> Counters<'a> {
                 n.to_string()
             };
             parts.push(v);
+            if let Some(prefix) = self.prefix.get(counter) {
+                parts.push((*prefix).to_owned());
+                break;
+            }
             let Some(&up) = self.parent.get(counter) else {
                 break;
             };
@@ -65,6 +75,120 @@ impl<'a> Counters<'a> {
 }
 
 impl Catalog {
+    fn record(&mut self, prefix: &str, key: &str, target: Option<(&str, String)>) {
+        if valid_key(key) && !key.is_empty() && self.labels.len() < 40000 {
+            self.labels
+                .entry(format!("{prefix}{key}"))
+                .and_modify(|p| *p = None)
+                .or_insert_with(|| target.map(|(kind, value)| (kind.to_owned(), value)));
+        }
+    }
+
+    // A latexdiff preamble sometimes freezes references to removed
+    // sections. Read only literal numeric records with a matching
+    // cleveref kind. No macro expansion or auxiliary file lookup.
+    pub(super) fn frozen_references(&mut self, preamble: &str) -> usize {
+        let mut kinds = BTreeMap::new();
+        let mut values = Vec::new();
+        for line in preamble.lines() {
+            let Some((key, fields)) = line
+                .trim()
+                .strip_prefix(r"\expandafter\gdef\csname r@")
+                .and_then(|s| s.split_once(r"\endcsname"))
+            else {
+                continue;
+            };
+            let Some((record, "")) = group(fields) else {
+                continue;
+            };
+            let Some((value, t)) = group(record) else {
+                continue;
+            };
+            if let Some(key) = key.strip_suffix("@cref") {
+                if let Some((kind, _)) = option(value) {
+                    if matches!(
+                        kind,
+                        "section"
+                            | "subsection"
+                            | "subsubsection"
+                            | "chapter"
+                            | "equation"
+                            | "theorem"
+                            | "lemma"
+                            | "figure"
+                            | "table"
+                    ) {
+                        kinds.insert(key, kind);
+                    }
+                }
+            } else if let Some((page, _)) = group(t) {
+                let valid = |s: &str| {
+                    !s.is_empty()
+                        && s.len() <= 32
+                        && s.split('.').all(|p| {
+                            !p.is_empty()
+                                && p.bytes()
+                                    .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+                        })
+                };
+                if valid_key(key) && valid(value) && valid(page) {
+                    values.push((key, value, page));
+                }
+            }
+        }
+        let mut found = 0;
+        for (key, value, page) in values {
+            if let Some(kind) = kinds.get(key) {
+                self.record("", key, Some((kind, value.to_owned())));
+                if self.labels.get(key).is_some_and(Option::is_some) {
+                    self.pages.insert(key.to_owned(), page.to_owned());
+                    found += 1;
+                }
+            }
+        }
+        found
+    }
+
+    fn alignment<'a>(
+        &mut self,
+        prefix: &str,
+        env: &str,
+        rows: Vec<&str>,
+        counters: &mut Counters<'a>,
+        budget: &mut usize,
+    ) {
+        for row in rows {
+            let target = if let Some((tag, _)) = super::numbering::tag(row) {
+                valid_key(tag).then(|| ("equation", tag.to_owned()))
+            } else if env.ends_with('*') || row.contains(r"\nonumber") || row.contains(r"\notag") {
+                None
+            } else {
+                *budget = budget.saturating_sub(counters.parent.len() + 1);
+                if *budget == 0 {
+                    return;
+                }
+                counters.step("equation")
+            };
+            let mut scan = row;
+            while let Some(at) = scan.find('\\') {
+                scan = &scan[at..];
+                if let Some((key, tail)) = super::crossrefs::adjacent_label(scan) {
+                    self.record(prefix, key, target.clone());
+                    scan = tail;
+                } else {
+                    scan = command(scan).map_or(&scan[1..], |p| p.1);
+                }
+            }
+        }
+    }
+
+    pub(in super::super) fn parent(&mut self, tex: &str) {
+        self.add("", tex);
+        if tex.contains(r"\bibitem") {
+            self.bibliography = super::manual::Items::read(tex);
+        }
+    }
+
     pub(in super::super) fn add(&mut self, prefix: &str, mut s: &str) {
         if prefix.len() > 64 || !valid_key(prefix) {
             return;
@@ -75,6 +199,7 @@ impl Catalog {
         let mut counters = Counters::default();
         counters.parent.insert("subsection", "section");
         counters.parent.insert("subsubsection", "subsection");
+        let mut scopes = Vec::new();
         let mut active = false;
         let mut current = None;
         let mut stack = Vec::new();
@@ -85,14 +210,50 @@ impl Catalog {
                 continue;
             }
             if let Some(super::Declaration {
-                name, tail: rest, ..
+                name,
+                body,
+                tail: rest,
+                ..
             }) = declaration(s)
             {
                 if let Some(key) = name.strip_prefix("the") {
-                    counters.unsupported.insert(key);
+                    // The conventional appendix notation repeats the reset
+                    // counter in letters, e.g. \Alph{section}.\arabic{lemma}.
+                    let familiar = counters.appendix
+                        && counters.parent.get(key).is_some_and(|up| {
+                            *up == if counters.book { "chapter" } else { "section" }
+                                && body.trim() == format!(r"\Alph{{{up}}}.\arabic{{{key}}}")
+                        });
+                    // TeX counter increments are global. A format defined
+                    // in a group is local, even across an included file.
+                    counters.letters.remove(key);
+                    counters.prefix.remove(key);
+                    counters.unsupported.remove(key);
+                    if body.trim() == format!(r"\Alph{{{key}}}") {
+                        counters.letters.insert(key);
+                    } else if let Some(prefix) = body
+                        .trim()
+                        .strip_suffix(&format!(r".\arabic{{{key}}}"))
+                        .filter(|v| {
+                            !v.is_empty()
+                                && v.len() <= 12
+                                && v.bytes().all(|b| b.is_ascii_alphanumeric())
+                        })
+                    {
+                        counters.prefix.insert(key, prefix);
+                    } else if !familiar {
+                        counters.unsupported.insert(key);
+                    }
                 }
                 s = rest;
                 continue;
+            }
+            if active && s.starts_with(r"\csname ltx@label\endcsname") {
+                if let Some((key, rest)) = super::crossrefs::adjacent_label(s) {
+                    self.record(prefix, key, current.clone());
+                    s = rest;
+                    continue;
+                }
             }
             let Some((cmd, t)) = command(s) else {
                 s = &s[s.chars().next().unwrap().len_utf8()..];
@@ -101,6 +262,32 @@ impl Catalog {
             s = t;
             budget = budget.saturating_sub(1);
             match cmd {
+                "begingroup" if active => {
+                    if scopes.len() >= 64
+                        || counters.prefix.len()
+                            + counters.unsupported.len()
+                            + counters.letters.len()
+                            > 512
+                    {
+                        return;
+                    }
+                    scopes.push((
+                        counters.unsupported.clone(),
+                        counters.prefix.clone(),
+                        counters.letters.clone(),
+                        current.clone(),
+                    ));
+                }
+                "endgroup" if active => {
+                    if let Some((unsupported, prefix, letters, previous)) = scopes.pop() {
+                        (
+                            counters.unsupported,
+                            counters.prefix,
+                            counters.letters,
+                            current,
+                        ) = (unsupported, prefix, letters, previous);
+                    }
+                }
                 "documentclass" => {
                     if let Some((cls, tail)) = group(skip_option(t)) {
                         if cls.ends_with("book") || cls.ends_with("report") {
@@ -172,10 +359,29 @@ impl Catalog {
                     if !active {
                         continue;
                     }
+                    if matches!(
+                        env,
+                        "align"
+                            | "alignat"
+                            | "gather"
+                            | "eqnarray"
+                            | "align*"
+                            | "alignat*"
+                            | "gather*"
+                    ) {
+                        if let Some((body, after)) = super::environments::parts(rest, env) {
+                            let clean = super::strip_comments(body);
+                            if let Some(rows) = super::alignment::rows(&clean) {
+                                self.alignment(prefix, env, rows, &mut counters, &mut budget);
+                                s = after;
+                                continue;
+                            }
+                        }
+                    }
                     if stack.len() > 96 {
                         break;
                     }
-                    stack.push(current.clone());
+                    stack.push((env, current.clone()));
                     if counters.alias.contains_key(env) || env == "equation" {
                         budget = budget.saturating_sub(counters.parent.len());
                         current = counters.step(env);
@@ -194,7 +400,7 @@ impl Catalog {
                         break;
                     }
                     s = rest;
-                    current = stack.pop().unwrap_or(None);
+                    current = stack.pop().and_then(|(_, label)| label);
                 }
                 "appendix" => {
                     counters.appendix = true;
@@ -216,6 +422,17 @@ impl Catalog {
                         s = rest;
                     }
                 }
+                "caption" if active && !t.starts_with('*') => {
+                    if let Some(kind) = stack.iter().rev().find_map(|(name, _)| match *name {
+                        "figure" | "figure*" => Some("figure"),
+                        "table" | "table*" => Some("table"),
+                        _ => None,
+                    }) {
+                        budget = budget.saturating_sub(counters.parent.len() + 1);
+                        current = counters.step(kind);
+                        s = skip_option(t);
+                    }
+                }
                 "tag" if active => {
                     if let Some((key, rest)) = group(t.trim_start_matches('*')) {
                         current = valid_key(key).then(|| ("equation", key.to_owned()));
@@ -227,16 +444,7 @@ impl Catalog {
                         continue;
                     };
                     s = rest;
-                    if !valid_key(key) || key.is_empty() || self.labels.len() >= 40000 {
-                        continue;
-                    }
-                    let pair = current
-                        .as_ref()
-                        .map(|(name, v)| (name.to_string(), v.clone()));
-                    self.labels
-                        .entry(format!("{prefix}{key}"))
-                        .and_modify(|p| *p = None)
-                        .or_insert(pair);
+                    self.record(prefix, key, current.clone());
                 }
                 // An external chapter can change all subsequent counters.
                 // The primary document remains fully editable in this case.
@@ -248,7 +456,7 @@ impl Catalog {
     pub(super) fn is_empty(&self) -> bool {
         self.labels.is_empty() && self.prefixes.is_empty()
     }
-    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(in super::super) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.labels
             .iter()
             .filter_map(|(k, v)| v.as_ref().map(|(name, _)| (k.as_str(), name.as_str())))
@@ -330,6 +538,15 @@ impl Document {
         if self.local_labels.contains(key) {
             return None;
         }
+        if page {
+            if let Some(folio) = self.external.pages.get(key) {
+                self.notes.insert(
+                    "分割原稿のページ参照は親原稿を組版した結果で固定。ページが変わったら再変換"
+                        .into(),
+                );
+                return Some(folio.clone());
+            }
+        }
         if !page {
             if let Some(Some((_, value))) = pair {
                 self.notes
@@ -389,4 +606,42 @@ mod tests {
         }
         assert!(c.labels["p-b"].is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn interlude_counter_format_does_not_leak_into_the_next_chapter() {
+    let mut c = Catalog::default();
+    c.parent(
+        r"\documentclass{jsbook}\newtheorem{theorem}{定理}[section]
+\begin{document}
+\chapter{One}\section{Before}
+\begingroup
+\chapter*{Interlude}\setcounter{section}{0}
+\renewcommand{\thesection}{A.\arabic{section}}
+\section{Middle}\begin{theorem}\label{middle}x\end{theorem}
+\endgroup
+\chapter{Two}\section{After}
+\begin{theorem}\label{last}y\end{theorem}
+\end{document}",
+    );
+    assert_eq!(c.labels["middle"].as_ref().unwrap().1, "A.1.1");
+    assert_eq!(c.labels["last"].as_ref().unwrap().1, "2.1.1");
+}
+
+#[test]
+fn frozen_references_require_literal_numbers_and_a_matching_kind() {
+    let source = r"\expandafter\gdef\csname r@def:old\endcsname{{6.2}{35}{}{definition.6.2}{}}
+\expandafter\gdef\csname r@def:old@cref\endcsname{{[theorem][2][6]6.2}{[1][35][]35}}
+\expandafter\gdef\csname r@def:absent\endcsname{{1.1}{2}{}{}{}}
+\expandafter\gdef\csname r@def:dynamic\endcsname{{\arabic{section}}{2}{}{}{}}
+\expandafter\gdef\csname r@def:dynamic@cref\endcsname{{[section][1][]}{[1][2][]2}}";
+    let mut cat = Catalog::default();
+    assert_eq!(cat.frozen_references(source), 1);
+    assert_eq!(cat.pages["def:old"], "35");
+    assert_eq!(
+        cat.labels["def:old"],
+        Some(("theorem".into(), "6.2".into()))
+    );
+    assert_eq!(cat.labels.len(), 1);
 }

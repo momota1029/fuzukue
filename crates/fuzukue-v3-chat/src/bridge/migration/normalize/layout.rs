@@ -1,6 +1,6 @@
 //! Keep page geometry and the Beamer text area in PDF points. Only finite
 //! literal lengths and RGB values are read from the preamble.
-use super::{finish::Change, group, option};
+use super::{finish::Change, group, jsclasses::Dimensions, option};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -15,12 +15,14 @@ struct ArticleGrid {
 pub(super) struct Layout {
     pub(super) theme: Option<super::theme::Theme>,
     grid: Option<ArticleGrid>,
+    pub(super) ams: Option<String>,
+    article: Option<Dimensions>,
     pub(super) js: Option<super::jsclasses::Japanese>,
     headers: Option<String>,
     pub roomy: bool,
     compact_indent: Option<usize>,
     sans: bool,
-    ink: Option<[u8; 3]>,
+    pub(super) ink: Option<[u8; 3]>,
     pub sections: bool,
     pub custom_head: bool,
     pub note_size: Option<usize>,
@@ -168,6 +170,95 @@ fn compact(preamble: &str) -> bool {
         })
 }
 
+// A class choice belongs in the writer. Keep TeX's own defaults
+// implicit, and pass through only the author's literal overrides.
+fn ams_writer(preamble: &str) -> Option<(String, Dimensions)> {
+    let clean = super::strip_comments(preamble);
+    let (_, args) = clean.split_once(r"\documentclass")?;
+    let (options, class) = option(args).unwrap_or(("", args));
+    if group(class)?.0 != "amsart" {
+        return None;
+    }
+    let mut size = "10";
+    let mut paper = "letter";
+    let mut margin = None;
+    let geometry = clean
+        .split(r"\usepackage")
+        .skip(1)
+        .filter_map(option)
+        .find(|(_, t)| group(t).is_some_and(|(name, _)| name == "geometry"))
+        .map_or("", |(options, _)| options);
+    let config = clean
+        .split_once(r"\geometry")
+        .and_then(|(_, s)| group(s))
+        .map_or("", |(value, _)| value);
+    for arg in [options, geometry, config]
+        .into_iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+    {
+        match arg {
+            "8pt" | "9pt" | "10pt" | "11pt" | "12pt" => size = arg.trim_end_matches("pt"),
+            "a4paper" => paper = "a4",
+            "letterpaper" => paper = "letter",
+            _ => {
+                if let Some((k, v)) = arg.split_once('=') {
+                    if k.trim() == "margin" {
+                        margin = points(v.trim())
+                            .map(|p| p * 25.4 / 72.)
+                            .filter(|v| (0.1..=80.).contains(v));
+                    }
+                }
+            }
+        }
+    }
+    let mut fields = vec![];
+    if size != "10" {
+        fields.push(format!("size={size}"))
+    }
+    if paper != "letter" {
+        fields.push(format!("paper=\"{paper}\""))
+    }
+    if super::numbering::by_section(&clean) {
+        fields.push(r#"equations="section""#.to_owned())
+    }
+    if options.split(',').any(|v| v.trim() == "reqno")
+        || clean
+            .split(r"\usepackage")
+            .skip(1)
+            .filter_map(option)
+            .any(|(opts, tail)| {
+                opts.split(',').any(|v| v.trim() == "reqno")
+                    && group(tail).is_some_and(|(packages, _)| {
+                        packages.split(',').any(|p| p.trim() == "amsmath")
+                    })
+            })
+    {
+        fields.push(r#"tags="right""#.to_owned())
+    }
+    if let Some(mm) = margin {
+        fields.push(format!("margin={}", (mm * 1000.).round() / 1000.))
+    }
+    fields.push("manuscript::get()".to_owned());
+    let pt = 72. / 72.27;
+    let mm = 72. / 25.4;
+    let a4 = paper == "a4";
+    let (width, height) = if let Some(m) = margin {
+        let (w, h) = if a4 {
+            (210. * mm, 297. * mm)
+        } else {
+            (612., 792.)
+        };
+        (w - 2. * m * mm, h - 2. * m * mm)
+    } else {
+        (360. * pt, if a4 { 632. * pt } else { 584. * pt })
+    };
+    Some((
+        format!("amsart({})", fields.join(", ")),
+        Dimensions::article(width, height, size.parse().ok()?),
+    ))
+}
+
 fn grid(preamble: &str) -> Option<ArticleGrid> {
     let args = preamble
         .split(r"\usepackage")
@@ -260,6 +351,10 @@ fn headers(preamble: &str) -> Option<String> {
 }
 
 impl Layout {
+    pub(super) fn dimensions(&self) -> Option<&Dimensions> {
+        self.js.as_deref().or(self.article.as_ref())
+    }
+
     pub(super) fn has_line(&self) -> bool {
         self.rule.is_some() && self.grid.is_some()
     }
@@ -380,7 +475,26 @@ impl Layout {
                 leading,
             });
         }
+        let (ams, article) = if slides || js.is_some() {
+            (None, None)
+        } else if let Some((writer, dimensions)) = ams_writer(preamble) {
+            (Some(writer), Some(dimensions))
+        } else {
+            let (width, height) = grid.map_or((420., 639.), |g| {
+                (g.width_pt, g.lines as f64 * g.leading as f64)
+            });
+            (
+                None,
+                Some(Dimensions::article(
+                    width,
+                    height,
+                    note_size.unwrap_or(10) as f64,
+                )),
+            )
+        };
         Self {
+            ams,
+            article,
             js,
             screen,
             frames: Default::default(),
@@ -517,7 +631,23 @@ impl Layout {
         changes: &mut Vec<Change>,
         helper: &mut String,
     ) {
-        if let Some(js) = &self.js {
+        if let Some(ams) = &self.ams {
+            for (pattern, insert) in [
+                (
+                    "use std::mark::article::*",
+                    "use std::mark::ams::article::*".to_owned(),
+                ),
+                ("article(manuscript::get())", ams.clone()),
+            ] {
+                if let Some(start) = old.find(pattern) {
+                    changes.push(Change {
+                        start,
+                        end: start + pattern.len(),
+                        insert,
+                    });
+                }
+            }
+        } else if let Some(js) = &self.js {
             for (pattern, insert) in [
                 (
                     "use std::mark::article::*",
@@ -544,7 +674,10 @@ impl Layout {
         }) = self.grid
         {
             let writer = "article(manuscript::get())";
-            if let Some(start) = old.find(writer).filter(|_| self.js.is_none()) {
+            if let Some(start) = old
+                .find(writer)
+                .filter(|_| self.js.is_none() && self.ams.is_none())
+            {
                 let mut options = vec![];
                 if cols != 42 {
                     options.push(format!("chars={cols}"));

@@ -150,12 +150,17 @@ impl<'a> Diagram<'a> {
 
 impl Document {
     pub(super) fn diagram(&mut self, text: &str, depth: usize) -> Result<bool> {
-        if let Some(js) = &self.layout.js {
+        if let Some(js) = self.layout.dimensions() {
             let source = &self.text[..self.preamble_end];
-            if let Some(graph) = scene::nodes::Graph::parse(js, source, text)
-                .or_else(|| scene::coordinates::graph(js, source, text))
+            let (units, scale) = if text.contains("true") || source.contains("true") {
+                (js, 1.)
+            } else {
+                (&js.unmagnified(), js.mag())
+            };
+            if let Some(graph) = scene::nodes::Graph::parse(units, source, text)
+                .or_else(|| scene::coordinates::graph(units, source, text))
             {
-                graph.write(self, depth)?;
+                graph.write(self, depth, scale)?;
                 self.notes.insert(
                     "図のラベルと数式を編集可能な節点に変換。曲線と矢印の先端は近似".into(),
                 );

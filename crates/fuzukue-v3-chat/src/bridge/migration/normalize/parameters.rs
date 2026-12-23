@@ -20,6 +20,12 @@ pub(super) fn layout_assignment<'a>(cmd: &str, tail: &'a str) -> Option<&'a str>
     let mut t = t.strip_prefix('=').unwrap_or(t).trim_start();
     match cmd {
         "hbadness" | "vbadness" => t = number(t, false)?,
+        "emergencystretch" => {
+            let unit = number(t, true)?.trim_start();
+            t = ["em", "ex", "pt", "mm", "cm", "bp", "in", "zw"]
+                .iter()
+                .find_map(|u| unit.strip_prefix(u))?;
+        }
         "Urlmuskip" => {
             t = number(t, true)?.trim_start().strip_prefix("mu")?;
             for token in ["plus", "minus"] {
@@ -47,6 +53,7 @@ fn layout_assignments_require_complete_numbers_and_glue() {
         ("Urlmuskip", "=0mu plus 1mu\nNext", "Next"),
         ("Urlmuskip", " -.5mu plus 2mu minus 1.5mu\\next", r"\next"),
         ("Urlmuskip", "= 1mu plus .5fil }", "}"),
+        ("emergencystretch", "=1.5em\nNext", "Next"),
         ("hbadness", " = 10000\nNext", "Next"),
         ("vbadness", "-10% x", "% x"),
     ] {
@@ -60,6 +67,7 @@ fn layout_assignments_require_complete_numbers_and_glue() {
         ("hbadness", r"=2.4"),
         ("hbadness", r"=9x"),
         ("hbadness", r"=  text"),
+        ("emergencystretch", "=1.5emu"),
         ("badness", "3"),
     ] {
         assert_eq!(layout_assignment(cmd, input), None);

@@ -3,7 +3,7 @@
 //! grouped arguments or escaped control symbols on their own line breaks.
 use super::{command, group, option, strip_comments, Document, Result};
 
-fn rows(mut s: &str) -> Option<Vec<&str>> {
+pub(super) fn rows(mut s: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let mut first = s;
     let mut stack = Vec::new();

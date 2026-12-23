@@ -1,28 +1,44 @@
 //! Coordinate drawings with live text, including labels along sloping lines.
 //! Reject an unknown command before emitting anything from the picture.
-use super::super::{command, group, jsclasses::Japanese, option, strip_comments};
-use super::{has, loops::fields, nodes, num, pair, theme, value, BTreeMap};
-use std::fmt::Write;
+mod paths;
+use super::super::{command, group, jsclasses::Dimensions, option, strip_comments};
+use super::sketch::{pt, Axes, Call, Graph, Point, Position, CM};
+use super::{has, loops::fields, nodes, num, pair, theme, BTreeMap};
+use nodes::get;
 
-type Point = [f64; 2];
-
-fn pt([x, y]: Point) -> Option<String> {
-    (x.abs() <= 2_000_000. && y.abs() <= 2_000_000.)
-        .then(|| format!("{} {}", x.round() as i32, y.round() as i32))
+fn valid(p: Point) -> Option<Point> {
+    p.iter().all(|x| x.abs() <= 2_000_000.).then_some(p)
 }
-fn direction(s: &str) -> Option<[i32; 2]> {
-    Some(match s {
-        "left" | "east" => [-1, 0],
-        "right" | "west" => [1, 0],
-        "above" | "south" => [0, -1],
-        "below" | "north" => [0, 1],
-        "above left" | "south east" => [-1, -1],
-        "above right" | "south west" => [1, -1],
-        "below left" | "north east" => [-1, 1],
-        "below right" | "north west" => [1, 1],
-        "center" => [0, 0],
+fn side(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "left" | "east" => "left",
+        "right" | "west" => "right",
+        "above" | "south" => "above",
+        "below" | "north" => "below",
+        "above left" | "south east" => "above left",
+        "above right" | "south west" => "above right",
+        "below left" | "north east" => "below left",
+        "below right" | "north west" => "below right",
+        "center" => "center",
         _ => return None,
     })
+}
+fn direction(s: &str) -> Point {
+    let x = if s.contains("left") {
+        -1.
+    } else if s.contains("right") {
+        1.
+    } else {
+        0.
+    };
+    let y = if s.contains("above") {
+        -1.
+    } else if s.contains("below") {
+        1.
+    } else {
+        0.
+    };
+    [x, y]
 }
 fn unwrap(s: &str) -> &str {
     group(s)
@@ -30,72 +46,93 @@ fn unwrap(s: &str) -> &str {
         .map_or(s, |x| x.0)
 }
 
-struct Plot<'a> {
-    js: &'a Japanese,
-    src: &'a str,
-    units: Point,
-    styles: BTreeMap<&'a str, &'a str>,
-    points: BTreeMap<String, Point>,
-    graph: nodes::Graph,
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Point(Point),
+    Anchor(usize, &'static str),
 }
-
-impl<'a> Plot<'a> {
+struct Plot<'a> {
+    js: &'a Dimensions,
+    src: &'a str,
+    styles: BTreeMap<&'a str, &'a str>,
+    defaults: String,
+    points: BTreeMap<String, Point>,
+    named: BTreeMap<String, usize>,
+    graph: Graph,
+}
+impl Plot<'_> {
     fn length(&self, s: &str) -> Option<i32> {
         self.js.space(s).filter(|n| (0..=144_000).contains(n))
     }
-    fn point(&self, name: &str) -> Option<Point> {
-        if let Some(p) = self.points.get(name.trim()) {
-            return Some(*p);
-        }
-        let (x, y) = name.split_once(',')?;
-        let coord = |v: &str, i: usize| {
-            num(v)
-                .map(|f| f * self.units[i])
-                .or_else(|| self.js.space(v).map(f64::from))
-        };
-        let result = [coord(x, 0)?, -coord(y, 1)?];
-        pt(result)?;
-        Some(result)
+    fn coord(&self, s: &str, i: usize) -> Option<f64> {
+        num(s)
+            .map(|x| x * self.graph.axes.units[i])
+            .or_else(|| self.js.space(s).map(f64::from))
     }
-    fn options(&self, raw: &str) -> Option<String> {
-        let mut opts = vec![];
-        let mut size = 0;
-        for s in fields(raw, ',')? {
-            let v = self.styles.get(s).copied().unwrap_or(s);
-            size += v.len();
-            if size > 4096 {
-                return None;
-            }
-            opts.push(v);
+    fn point(&self, name: &str) -> Option<Point> {
+        let (spec, name) = option(name).unwrap_or(("", name));
+        if fields(spec, ',')?
+            .iter()
+            .any(|s| !s.is_empty() && !s.starts_with("xshift=") && !s.starts_with("yshift="))
+        {
+            return None;
         }
-        Some(opts.join(","))
+        let p = if let Some(&p) = self.points.get(name.trim()) {
+            p
+        } else {
+            let (x, y) = name.split_once(',')?;
+            [self.coord(x, 0)?, -self.coord(y, 1)?]
+        };
+        self.shift(p, spec)
+    }
+    fn endpoint(&self, name: &str) -> Option<Endpoint> {
+        if let Some(p) = self.point(name) {
+            return Some(Endpoint::Point(p));
+        }
+        let (name, anchor) = name.trim().rsplit_once('.')?;
+        let edge = match anchor {
+            "west" => "left",
+            "east" => "right",
+            "north" => "above",
+            "south" => "below",
+            _ => return None,
+        };
+        Some(Endpoint::Anchor(*self.named.get(name)?, edge))
     }
     fn shift(&self, mut p: Point, opts: &str) -> Option<Point> {
-        if let Some(v) = value(opts, "xshift") {
+        if let Some(v) = get(opts, "xshift") {
             p[0] += f64::from(self.js.space(v)?);
         }
-        if let Some(v) = value(opts, "yshift") {
+        if let Some(v) = get(opts, "yshift") {
             p[1] -= f64::from(self.js.space(v)?);
         }
-        Some(p)
+        valid(p)
     }
-
-    fn label(&mut self, p: Point, opts: &str, body: &str, angle: f64) -> Option<()> {
-        let mut dir = [0, 0];
-        for part in fields(opts, ',')? {
+    fn label(&mut self, mut p: Point, opts: &str, body: &str, angle: f64) -> Option<()> {
+        let opts = format!("{},{}", self.defaults, opts);
+        let mut dir = "center";
+        for part in fields(&opts, ',')? {
             match part {
-                "" | "draw" | "midway" | "sloped" | "rounded corners" | "align=center" => (),
-                s if direction(s).is_some() => dir = direction(s)?,
+                "" | "draw" | "midway" | "sloped" | "rounded corners" | "align=center"
+                | "dashed" | "thick" | "very thick" => (),
+                s if side(s).is_some() => dir = side(s)?,
+                s if theme::color(self.src, s).is_some() => (),
                 _ => {
                     let (key, v) = part.split_once('=')?;
                     match key.trim() {
-                        "anchor" => dir = direction(v.trim())?,
-                        "fill" | "draw" | "color" | "font" | "xshift" | "yshift" | "pos" => (),
+                        "anchor" => dir = side(v.trim())?,
+                        "fill" | "draw" | "color" | "text" | "font" | "xshift" | "yshift"
+                        | "pos" => (),
                         "inner sep" | "rounded corners" | "minimum width" | "minimum height"
-                        | "line width" => {
-                            self.length(v)?;
+                        | "text width" | "line width" => {
+                            self.js.space(v)?;
                         }
-                        _ => return None,
+                        name => {
+                            dir = side(name)?;
+                            let [x, y] = direction(dir);
+                            let gap = f64::from(self.js.space(v)?);
+                            p = [p[0] + x * gap, p[1] + y * gap];
+                        }
                     }
                 }
             }
@@ -103,24 +140,22 @@ impl<'a> Plot<'a> {
         if body.trim().is_empty() || self.graph.labels.len() >= 64 {
             return None;
         }
-        let pos = pt(self.shift(p, opts)?)?;
-        let angle = if has(opts, "sloped") {
+        let deg = if has(&opts, "sloped") {
             let deg = angle.to_degrees();
-            let upright = if deg > 90. {
+            if deg > 90. {
                 deg - 180.
             } else if deg < -90. {
                 deg + 180.
             } else {
                 deg
-            };
-            (upright * 1000.).round() as i32
+            }
         } else {
-            0
+            0.
         };
-        let at = format!("pin {pos} {} {} {angle}", dir[0], dir[1]);
+        let at = Position::Pin(self.shift(p, &opts)?, dir, deg);
         self.graph
             .labels
-            .push(nodes::label(self.js, self.src, at, opts, body.trim())?);
+            .push(nodes::label(self.js, self.src, at, &opts, body.trim())?);
         Some(())
     }
     fn push(&mut self, path: String) -> Option<()> {
@@ -139,35 +174,54 @@ impl<'a> Plot<'a> {
         };
         let (loc, t) = pair(rest.trim_start().strip_prefix("at")?)?;
         let p = self.point(loc)?;
+        let (after, t) = option(t).unwrap_or(("", t));
+        let opts = nodes::expand(&format!("{opts},{after}"), &self.styles)?;
         let (body, tail) = group(t)?;
         if !tail.trim().is_empty() {
             return None;
         }
         if !name.is_empty() {
-            // A named node with an explicit anchor defines that particular
-            // compass point. Avoid guessing another anchor before measuring.
-            let anchor = value(opts, "anchor").unwrap_or("center");
+            let effective = format!("{},{}", self.defaults, opts);
+            let anchor = get(&effective, "anchor").unwrap_or("center");
             let key = if anchor == "center" {
                 name.into()
             } else {
                 format!("{name}.{anchor}")
             };
-            if self.points.insert(key, self.shift(p, opts)?).is_some() {
+            let p = self.shift(p, &effective)?;
+            if self.points.insert(key, p).is_some() {
+                return None;
+            }
+            if !body.trim().is_empty()
+                && self
+                    .named
+                    .insert(name.to_owned(), self.graph.labels.len())
+                    .is_some()
+            {
                 return None;
             }
         }
         if !body.trim().is_empty() {
-            return self.label(p, opts, body, 0.);
+            return self.label(p, &opts, body, 0.);
         }
         let mut appearance = vec![];
         let mut label = None;
-        for part in fields(opts, ',')? {
+        for part in fields(&opts, ',')? {
             if let Some(v) = part.strip_prefix("label=") {
                 label = Some(unwrap(v));
-            } else if matches!(part, "circle" | "draw" | "")
-                || ["fill=", "draw=", "inner sep=", "line width=", "color="]
-                    .iter()
-                    .any(|v| part.starts_with(v))
+            } else if matches!(part, "circle" | "draw" | "rounded corners" | "")
+                || [
+                    "fill=",
+                    "draw=",
+                    "inner sep=",
+                    "line width=",
+                    "color=",
+                    "minimum width=",
+                    "minimum height=",
+                    "rounded corners=",
+                ]
+                .iter()
+                .any(|v| part.starts_with(v))
             {
                 appearance.push(part);
             } else {
@@ -175,23 +229,38 @@ impl<'a> Plot<'a> {
             }
         }
         let style = appearance.join(",");
-        if !has(&style, "circle") {
-            return None;
-        }
         let pen = nodes::style(self.js, self.src, &style, false)?;
-        let inner = self.length(value(&style, "inner sep").unwrap_or("0.3333em"))?;
+        let axes = self.graph.axes;
+        if !has(&style, "circle") {
+            if label.is_some() {
+                return None;
+            }
+            let x = f64::from(self.length(get(&style, "minimum width")?)?) * 0.5;
+            let y = f64::from(self.length(get(&style, "minimum height")?)?) * 0.5;
+            if x == 0. || y == 0. {
+                return None;
+            }
+            return self.push(axes.shape(
+                Call::new("panel"),
+                &[valid([p[0] - x, p[1] - y])?, valid([p[0] + x, p[1] + y])?],
+                pen,
+            ));
+        }
+        let inner = self.length(get(&style, "inner sep").unwrap_or("0.3333em"))?;
         let radius = (f64::from(inner) * std::f64::consts::SQRT_2).round() as i32;
         if radius <= 0 {
             return None;
         }
-        self.push(format!("circle {} {radius} {pen}", pt(p)?))?;
+        let mut call = Call::new("ring");
+        call.paint(pen, false);
+        self.push(call.finish(format!("{}, {}", axes.at(p), pt(radius))))?;
         if let Some(caption) = label {
             let (extra, caption) = option(caption).unwrap_or(("", caption));
             let (place, txt) = caption.split_once(':')?;
-            let dir = direction(place.trim())?;
-            let angle = f64::from(dir[1]).atan2(f64::from(dir[0]));
-            let distance = f64::from(radius) + f64::from(self.js.space("0.2pt")?);
-            let origin = [p[0] + distance * angle.cos(), p[1] + distance * angle.sin()];
+            let [x, y] = direction(side(place.trim())?);
+            let angle = y.atan2(x);
+            let d = f64::from(radius) + f64::from(self.js.space("0.2pt")?);
+            let origin = [p[0] + d * angle.cos(), p[1] + d * angle.sin()];
             self.label(
                 origin,
                 &format!("{},{}", place.trim(), extra),
@@ -201,141 +270,20 @@ impl<'a> Plot<'a> {
         }
         Some(())
     }
-
-    fn route(&mut self, cmd: &str, opts: &str, rest: &str) -> Option<()> {
-        let mut pattern = 0;
-        let mut head = 0;
-        let mut brace = None;
-        let mut decorate = false;
-        let mut pen = String::new();
-        for part in fields(opts, ',')? {
-            match part {
-                "" | "line cap=round" | "line join=round" => (),
-                "draw" | "thick" | "very thick" => write!(&mut pen, ",{part}").ok()?,
-                "dashed" => pattern = 1,
-                "densely dashed" => pattern = 2,
-                "loosely dashed" => pattern = 3,
-                "decorate" => decorate = true,
-                "->" | "-{Latex}" => head = self.length("4.8pt")?,
-                _ if part.starts_with("-{Latex[") => {
-                    let body = part.strip_prefix("-{Latex[length=")?.strip_suffix("]}")?;
-                    head = self.length(body)?;
-                }
-                _ if part.starts_with("decoration=") => {
-                    let value = unwrap(part.strip_prefix("decoration=")?);
-                    let mut height = self.length("2.5pt")?;
-                    let mut raise = 0;
-                    let mut params = fields(value, ',')?.into_iter();
-                    if params.next()? != "brace" {
-                        return None;
-                    }
-                    for param in params {
-                        let (key, value) = param.split_once('=')?;
-                        match key.trim() {
-                            "raise" => raise = self.js.space(value)?,
-                            "amplitude" => height = self.length(value)?,
-                            _ => return None,
-                        }
-                    }
-                    if height == 0 {
-                        return None;
-                    }
-                    brace = Some((height, raise));
-                }
-                _ if part.starts_with("draw=")
-                    || part.starts_with("line width=")
-                    || part.starts_with("color=")
-                    || theme::color(self.src, part).is_some() =>
-                {
-                    write!(&mut pen, ",{part}").ok()?
-                }
-                _ => return None,
-            }
-        }
-        if decorate != brace.is_some() || decorate && (head > 0 || pattern > 0) {
-            return None;
-        }
-        let stroke = cmd == "draw" || has(&pen, "draw") || value(&pen, "draw").is_some();
-        let pen = nodes::style(self.js, self.src, &pen, true)?;
-        let (first, mut t) = pair(rest)?;
-        let mut a = self.point(first)?;
-        let mut segments = 0;
-        while !t.trim().is_empty() {
-            let path = t.trim_start();
-            let mut tail = path
-                .strip_prefix("--")
-                .or_else(|| path.strip_prefix("to"))?
-                .trim_start();
-            let label = if let Some(node) = tail.strip_prefix("node") {
-                let (spec, body) = option(node).unwrap_or(("", node));
-                let (text, after) = group(body)?;
-                tail = after;
-                Some((spec, text))
-            } else {
-                None
-            };
-            let (last, after) = pair(tail)?;
-            let b = self.point(last)?;
-            if a == b {
-                return None;
-            }
-            let end = after.trim().is_empty();
-            if stroke {
-                let (start, stop) = (pt(a)?, pt(b)?);
-                self.push(if let Some((height, raise)) = brace {
-                    format!("brace {start} {stop} {height} {raise} {pen}")
-                } else {
-                    format!(
-                        "trace {start} {stop} {} {pattern} {pen}",
-                        if end { head } else { 0 }
-                    )
-                })?;
-            }
-            if let Some((spec, body)) = label {
-                let spec = self.options(spec)?;
-                let pos = num(value(&spec, "pos").unwrap_or("0.5"))?;
-                if !(0.0..=1.).contains(&pos) {
-                    return None;
-                }
-                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                self.label(
-                    [a[0] + dx * pos, a[1] + dy * pos],
-                    &spec,
-                    body,
-                    dy.atan2(dx),
-                )?;
-            }
-            a = b;
-            t = after;
-            segments += 1;
-            if segments > 96 {
-                return None;
-            }
-        }
-        (segments > 0).then_some(())
-    }
 }
-
-pub(in super::super) fn graph(js: &Japanese, src: &str, input: &str) -> Option<nodes::Graph> {
+pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option<Graph> {
     let body = input
         .strip_prefix(r"\begin{tikzpicture}")?
         .strip_suffix(r"\end{tikzpicture}")?;
-    if body.len() > 24000 || !body.contains(r"\coordinate") {
+    if body.len() > 24000 {
         return None;
     }
     let clean = strip_comments(body);
     let (spec, body) = option(&clean).unwrap_or(("", &clean));
-    let mut p = Plot {
-        js,
-        src,
-        units: [f64::from(js.space("1cm")?); 2],
-        styles: BTreeMap::new(),
-        points: BTreeMap::new(),
-        graph: nodes::Graph {
-            labels: vec![],
-            paths: vec![],
-        },
-    };
+    let mut axes = Axes::new([js.mag() * CM; 2]);
+    let mut scale = 1.;
+    let mut styles = BTreeMap::new();
+    let mut defaults = String::new();
     for part in fields(spec, ',')? {
         if part.is_empty() {
             continue;
@@ -343,27 +291,54 @@ pub(in super::super) fn graph(js: &Japanese, src: &str, input: &str) -> Option<n
         let (k, v) = part.split_once('=')?;
         let v = v.trim();
         match k.trim() {
-            "x" => p.units[0] = f64::from(js.space(v)?),
-            "y" => p.units[1] = f64::from(js.space(v)?),
+            "x" => axes.units[0] = js.axis(v)?,
+            "y" => axes.units[1] = js.axis(v)?,
+            "scale" => scale = num(v)?,
             ">" if v == "Latex" => (),
+            "font" => defaults = format!("font={v}"),
             name => {
                 let id = name.strip_suffix("/.style")?;
                 let (value, tail) = group(v)?;
-                if !tail.is_empty() || value.contains('#') || id.is_empty() || p.styles.len() >= 64
+                if !tail.trim().is_empty()
+                    || value.contains('#')
+                    || id.is_empty()
+                    || styles.len() >= 64
                 {
                     return None;
                 }
-                p.styles.insert(id, value);
+                styles.insert(id, value);
             }
         }
     }
+    if !(0.05..=12.).contains(&scale) || axes.units.iter().any(|n| *n < 10.) {
+        return None;
+    }
+    for u in &mut axes.units {
+        *u *= scale;
+    }
+    if let Some(s) = styles.get("every node") {
+        defaults = nodes::expand(&format!("{defaults},{s}"), &styles)?;
+    }
+    let mut p = Plot {
+        js,
+        src,
+        styles,
+        defaults,
+        points: BTreeMap::new(),
+        named: BTreeMap::new(),
+        graph: Graph {
+            axes,
+            labels: vec![],
+            paths: vec![],
+        },
+    };
     for stmt in fields(body, ';')? {
         if stmt.is_empty() {
             continue;
         }
         let (cmd, t) = command(stmt)?;
         let (opts, rest) = option(t).unwrap_or(("", t));
-        let opts = p.options(opts)?;
+        let opts = nodes::expand(opts, &p.styles)?;
         match cmd {
             "coordinate" if opts.is_empty() => {
                 let (name, tail) = pair(rest)?;
@@ -381,7 +356,7 @@ pub(in super::super) fn graph(js: &Japanese, src: &str, input: &str) -> Option<n
                 }
             }
             "node" => p.node(&opts, rest)?,
-            "draw" | "path" => p.route(cmd, &opts, rest)?,
+            "draw" | "path" | "fill" | "filldraw" => p.route(cmd, &opts, rest)?,
             _ => return None,
         }
     }
@@ -407,8 +382,11 @@ mod tests {
         let doc = parse(pic)?;
         assert!(doc.pending.is_empty());
         let code = doc.markers.join("\n");
-        assert!(code.contains(r#"\diagram_paths("trace "#));
-        assert!(code.contains("0 -1 -26565") && code.contains(r"\in_text["));
+        assert!(code.contains(r"\segment((0, 0), (4, 2))"), "{code}");
+        assert!(
+            code.contains(r#"\pin(side="above", turn=-26.565, (2, 1))"#),
+            "{code}"
+        );
         for path in [
             r"\draw (P) -- (missing);",
             r"\draw (P) -- ;",
@@ -417,7 +395,7 @@ mod tests {
             let bad = pic.replace(r"\end{tikzpicture}", &format!(r"{path}\end{{tikzpicture}}"));
             let doc = parse(&bad)?;
             assert!(doc.pending.iter().any(|s| s.contains(path)), "{path}");
-            assert!(!doc.markers.iter().any(|s| s.contains("diagram_paths")));
+            assert!(!doc.markers.iter().any(|s| s.contains(r"\sketch")));
         }
         Ok(())
     }

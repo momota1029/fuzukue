@@ -30,8 +30,7 @@ pub(super) struct Japanese {
     pub abstract_name: String,
     pub paragraph_mark: String,
     pub proof_name: Option<String>,
-    pub measure: f64,
-    pub depth: f64,
+    pub dimensions: Dimensions,
     pub leading: f64,
     pub body: f64,
     pub title: f64,
@@ -39,7 +38,20 @@ pub(super) struct Japanese {
     writer: String,
     args: Vec<String>,
     foot_keys: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct Dimensions {
+    pub measure: f64,
+    pub depth: f64,
     units: Units,
+}
+
+impl std::ops::Deref for Japanese {
+    type Target = Dimensions;
+    fn deref(&self) -> &Dimensions {
+        &self.dimensions
+    }
 }
 
 // Round only the public unit, e.g. a 23 mm margin should remain 23.
@@ -448,9 +460,47 @@ pub(super) fn index_columns(body: &str) -> Option<(u16, u16, u16)> {
     (symbol + page < 950 && body.contains(r"\hfill")).then_some((page, symbol, tail))
 }
 
-impl Japanese {
+impl Dimensions {
+    pub(super) fn article(measure: f64, depth: f64, size: f64) -> Self {
+        let em = size * PT;
+        Self {
+            measure,
+            depth,
+            units: Units {
+                mag: 1.,
+                em,
+                zw: em,
+            },
+        }
+    }
+    pub fn em(&self) -> f64 {
+        self.units.em
+    }
+    pub fn zw(&self) -> f64 {
+        self.units.zw
+    }
     pub fn mag(&self) -> f64 {
         self.units.mag
+    }
+    // A JS document magnifies both axes and all absolute TikZ dimensions
+    // together. Keep that factor on the sketch, not in each coordinate.
+    pub fn unmagnified(&self) -> Self {
+        let m = self.mag();
+        Self {
+            measure: self.measure / m,
+            depth: self.depth / m,
+            units: Units {
+                mag: 1.,
+                em: self.em() / m,
+                zw: self.zw() / m,
+            },
+        }
+    }
+    pub fn axis(&self, length: &str) -> Option<f64> {
+        self.units
+            .length(length)
+            .filter(|n| (0.0..=288.0).contains(n))
+            .map(|v| v * 1000.)
     }
     pub fn column_width(&self, length: &str) -> Option<i32> {
         let length = length.trim();
@@ -494,6 +544,8 @@ impl Japanese {
             .contains(&v)
             .then_some((v * 1000.).round() as i32)
     }
+}
+impl Japanese {
     pub fn read(preamble: &str, body: &str) -> Option<Self> {
         let clean = strip_comments(preamble);
         let s = clean.as_str();
@@ -1082,8 +1134,11 @@ impl Japanese {
             abstract_name,
             paragraph_mark,
             proof_name,
-            measure,
-            depth,
+            dimensions: Dimensions {
+                measure,
+                depth,
+                units,
+            },
             leading,
             body: zw,
             title,
@@ -1091,7 +1146,6 @@ impl Japanese {
             writer,
             args,
             foot_keys,
-            units,
         })
     }
 }

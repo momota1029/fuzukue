@@ -8,6 +8,7 @@ mod labels;
 mod loops;
 pub(super) mod nodes;
 pub(super) mod picture;
+mod sketch;
 use super::{command, group, option, skip_option, theme};
 use labels::Label;
 use std::{collections::BTreeMap, fmt::Write};
