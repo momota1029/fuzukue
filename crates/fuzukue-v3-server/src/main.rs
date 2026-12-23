@@ -585,10 +585,12 @@ fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--measure-tex-pdf")) {
         return fuzukue_v3_chat::serve_tex_pdf();
     }
-    if std::env::args().nth(1).as_deref() == Some("--tex-figure-inputs") {
+    if let Some(mode @ ("--tex-figure-inputs" | "--tex-copy-inputs")) =
+        std::env::args().nth(1).as_deref()
+    {
         let args = std::env::args().skip(2).collect::<Vec<_>>();
         let [folder, entry] = args.as_slice() else {
-            bail!("Usage: fuzukue-v3-server --tex-figure-inputs COPY ENTRY")
+            bail!("Usage: fuzukue-v3-server {mode} COPY ENTRY")
         };
         let root = std::fs::canonicalize(folder)?;
         let project = fuzukue_v3_chat::Project {
@@ -597,7 +599,18 @@ fn main() -> Result<()> {
             root,
             library: None,
         };
-        serde_json::to_writer(std::io::stdout(), &project.tex_figure_inputs(entry)?)?;
+        let figures = project.tex_figure_inputs(entry);
+        if mode == "--tex-copy-inputs" {
+            // Resolve only names here. The launcher validates each component
+            // in the original before copying into this isolated workspace.
+            let references = fuzukue_v3_chat::Project::tex_reference_inputs(entry);
+            serde_json::to_writer(
+                std::io::stdout(),
+                &serde_json::json!({"figures":figures.ok(), "references":references}),
+            )?;
+        } else {
+            serde_json::to_writer(std::io::stdout(), &figures?)?;
+        }
         return Ok(());
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--copy-cards")) {

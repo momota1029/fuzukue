@@ -28,6 +28,7 @@ CARD_ARCHIVES = {
 CARD_RESOURCES = {
     "カードを編集.command": HERE / "cards.command",
     "TeXを移行.command": HERE / "migrate.command",
+    "TeXを一括移行.command": HERE / "migrate-all.command",
     "使い方.txt": HERE / "cards-ja.txt",
     "open-v3-card-copy.py": HERE.parent / "open-v3-card-copy.py",
     "diagnose-v3-migration.py": HERE.parent / "diagnose-v3-migration.py",

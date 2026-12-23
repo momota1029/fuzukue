@@ -90,6 +90,7 @@ cp scripts/open-v3-card-copy.py scripts/diagnose-v3-migration.py "$test_dir/$kit
 cp scripts/release/cards-ja.txt "$test_dir/$kit/使い方.txt"
 cp scripts/release/cards.command "$test_dir/$kit/カードを編集.command"
 cp scripts/release/migrate.command "$test_dir/$kit/TeXを移行.command"
+cp scripts/release/migrate-all.command "$test_dir/$kit/TeXを一括移行.command"
 chmod 755 "$test_dir/$kit/"*.command
 card_archive="dist/cards/fuzukue-cards-macos-$arch.tar.gz"
 tar -czf "$card_archive" -C "$test_dir" "$kit"

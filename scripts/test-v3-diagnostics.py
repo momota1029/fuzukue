@@ -150,7 +150,7 @@ esac
     assert "bb(N)" in saved.with_name("slides.yu").read_text()
     assert (work / "preview/論文 1/main.pdf").read_bytes().startswith(b"%PDF-")
     run(*runner, "論文 1/main.tex", work, ok=False)
-    run(launcher, "--discover", "--check")
+    run(kit / "TeXを一括移行.command", "--check")
     found, = home.glob("Fuzukue TeX [0-9]*")
     discovered = json.loads((found / "report.json").read_text())
     assert discovered["entries"] == summary["entries"], discovered
@@ -162,6 +162,33 @@ esac
     run(launcher, "--check")
     assert saved.read_text().endswith("\nEdited\n")
     assert (work / "report.json").read_text() == report
+
+    grouped = base / "grouped"
+    talk = grouped / "slide/lecture"
+    talk.mkdir(parents=True)
+    (talk / "ja.tex").write_text(r"""\documentclass{beamer}
+\input{values.inc}
+\begin{document}
+\begin{frame}{Test}
+$\myset$
+\end{frame}
+\end{document}
+""")
+    (talk / "values.inc").write_text(r"\newcommand{\myset}{\mathcal{N}}")
+    published = grouped / "output/slide/lecture"
+    published.mkdir(parents=True)
+    (published / "lecture-ja.pdf").write_bytes(b"stale reference")
+    (published / "lecture-en.pdf").write_bytes(b"other edition")
+    (published / "ja.pdf").symlink_to(published / "lecture-en.pdf")
+    copy = base / "grouped-copy"
+    run(*runner[:runner.index("--new")], "--new", grouped, "--discover", copy)
+    row, = json.loads((copy / "report.json").read_text())["entries"]
+    assert row["pdf"] and row["reference"] == "unreadable", row
+    assert row["unconverted"] == row["missing_inputs"] == 0, row
+    study = copy / "documents/study"
+    assert "cal(N)" in (study / "slide/lecture/ja.yu").read_text()
+    assert [p.name for p in (study / "output/slide/lecture").iterdir()] == ["lecture-ja.pdf"]
+    assert not (talk / "ja.yu").exists()
     print("Launcher, article, partial slides, isolated definitions, report, PDF and resume passed")
 
 

@@ -113,7 +113,7 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
+1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
    `.tar.gz` を展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
 2. `カードを編集.command` を開く。初回は原稿を含むフォルダを選ぶ。
    複数の原稿を扱う場合は `writing` の親フォルダを選ぶ。コピー元に書き込みは行わない。
@@ -130,10 +130,10 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.10) から
-[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-v3-macos-arm64.tar.gz)、
-[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-v3-macos-x86_64.tar.gz)、
-[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.10/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
+[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.11) から
+[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-v3-macos-arm64.tar.gz)、
+[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-v3-macos-x86_64.tar.gz)、
+[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
 Mac の例では既存のアプリと別のフォルダに置く。
 スクリプトを保存した場所から、パスを実際の環境に合わせて実行する。
 
@@ -319,10 +319,16 @@ preview.10 以降では、たとえば `main.tex` から `\input{sections/intro}
 たとえば `papers/talk.tex` なら `papers/talk.pdf`、`papers/output/talk.pdf`、`output/talk.pdf`、`papers/.temp/talk.pdf` の順に調べる。
 深いフォルダでは、原稿のある場所からプロジェクト直下までの各 `output/` を調べる。
 `papers/topic/main.tex` や `papers/topic/drafts/main.tex` では `papers/topic/output/topic.pdf` と `output/topic.pdf` も候補になる。
+手法・文献・論文・発表などに分けた配置では、同じフォルダの PDF に続いて資料ごとの出力を探す。
+たとえば `writing/notes/main.tex` には `output/writing/notes/notes.pdf`、
+`slide/notes/en.tex` には `output/slide/notes/notes-en.pdf` と `output/slide/notes/en.pdf`、
+`book/private/courses/notes/main.tex` には `book/private/output/notes/notes.pdf` が候補になる。
+版名を含む原稿に別の版や資料名だけの PDF は当てない。
 同じ内容を重複して処理しない。最大 4 件、各 64 MiB、512 ページまで。シンボリックリンクはたどらない。
 
 PDF の文字・罫線の照合はサーバー内で行う。PDF 本文を対話モデルに渡したり、ページを画像として貼り付けたりはしない。
-対応する和文記事と Beamer で、紙面の大きさ・ページ構成・文字列の一致を確かめてから、編集可能な行の配置を調整する。
+和文記事、英語の AMS 記事、Beamer の対応する書式で、紙面の大きさ・ページ構成・文字列の一致を確かめてから、編集可能な行の配置を調整する。
+長い記事では表を途中で分断しないように近くの改ページ位置も試す。本文を変更して元の文字範囲が合わなくなったときは通常の組版に戻る。
 照合に使える PDF がないときは TeX の指定で続行する。特に、旧版の PDF、外部画像、特殊なテーマや段組は元の紙面と差が残ることがある。
 ［比較］と対話の進捗に結果を表示し、対応表の `reference_pdf` に記録する。`status` が `applied` の場合だけ補正済み。
 補正情報は対応表の `layout_guide` に分けて保存する。本文に位置指定の行列を追加しない。
@@ -414,9 +420,10 @@ TeX 変換は、カードの依存関係、アプリ設定、会話や復旧の�
 元の PDF が複数ページなら、作業コピーにはその PDF を置き、`.yu` 用には使うページだけを取り出す。
 コピーは合計 3 万ファイル・2 GiB まで。PDF は各 64 MiB、それ以外は各 16 MiB まで。
 
-メイン原稿をまとめて探すときは配布フォルダで `./TeXを移行.command --discover` を実行し、
-原稿を含むフォルダを選ぶ。コメントを除いて `\begin{document}` を含む可視の `.tex` を
-最大 100 件まで選ぶ。TeX は実行しないので、マクロで開始する原稿などは手で選ぶ。
+メイン原稿をまとめて探すときは「TeXを一括移行.command」を開くか、配布フォルダで
+`./TeXを移行.command --discover` を実行し、手元の原稿と `output/` の両方が入ったフォルダを選ぶ。
+コメントを除いて `\begin{document}` を含む可視の `.tex` を上記のコピー上限内で探す。
+分割原稿や `.inc` は親から読み込む。TeX は実行しないので、マクロで開始する原稿などは手で選ぶ。
 コピーがすでにある場合は日時を付けて新しく作る。`--discover --check` なら診断後に
 編集画面を開かず終了する。
 
@@ -441,6 +448,12 @@ TeX 変換は、カードの依存関係、アプリ設定、会話や復旧の�
 本文の `\lem{…}` に対応する。用紙寸法と定理の書式を一か所で変更できる。
 対応する `tikzcd` の可換図式は `\commute`、線や節点を使う図は `\sketch` に変換できる。
 すべての TikZ 命令を解釈するわけではないため、結線、ラベル、図番号は元の PDF と照合する。
+
+式中の `{a+b\over c}` は `frac(a+b,c)`、`{n\choose k}` は `binom(n,k)` になる。
+複数の行にそれぞれ `\tag` がある `aligned` では、式番号を各行に残す。
+表では `X` 列が残った幅を分け合い、`\shortstack` を含むセルの中でも改行できる。
+和文記事で本文を左右に並べる場合は `\minipages(widths=(0.46, 0.47), divider=true){左}{右}`、
+段の幅いっぱいに横線を引く場合は `\hrule()`、本文を 9 ポイントにする場合は `\body_font(9)` と書ける。
 
 本文の `~` は改行しない空白 U+00A0 になる。たとえば `A~B` の出力は `A B`。
 固定幅の空きは `\thinspace()`、`\quad()`、`\qquad()` などと書ける。

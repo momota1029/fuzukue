@@ -24,7 +24,7 @@ require = common["require"]
 PROJECT = "原稿/study"
 THREAD = ":dialogue"
 MAX_WIRE = 32 << 20
-TYPES = set(("tex sty cls bib bibtex png jpg jpeg py jl r m c h cc cpp hpp rs lean java "
+TYPES = set(("tex inc sty cls bib bibtex png jpg jpeg py jl r m c h cc cpp hpp rs lean java "
              "js ts scala f f90 hs go rb sh sql lua").split())
 SKIP = {"target", "node_modules", "build", "dist", "out", "__pycache__"}
 
@@ -51,21 +51,6 @@ def entry_path(root, name):
         require(not any(c in part for c in "\n\r\t\\:"), "ファイル名を確認してください。")
     require(path.is_file(), "原稿を確認できません。")
     return rel
-
-
-def reference_pdfs(entries):
-    # Mirror the visible candidates of reference::candidates. Avoid copying
-    # all the unrelated main.pdf files in a collection of many projects.
-    for entry in entries:
-        yield entry.with_suffix(".pdf")
-        for parent in entry.parents:
-            yield parent / "output" / entry.with_suffix(".pdf").name
-        if entry.stem.lower() == "main" and entry.parent.name:
-            folder = entry.parent
-            if folder.name == "drafts" and folder.parent.name:
-                folder = folder.parent
-            yield folder / "output" / (folder.name + ".pdf")
-            yield Path("output") / (folder.name + ".pdf")
 
 
 def visible_files(root):
@@ -97,22 +82,26 @@ def discover(root):
         if any(token[1] for token in re.finditer(
                 rb"%[^\r\n]*|\\(begin\s*\{\s*document\s*\})|\\.", src.read_bytes())):
             entries.append(entry_path(root, src))
-            require(len(entries) <= 100, "メイン原稿が100件を超えました。フォルダを絞るか --entry で指定してください。")
     require(entries, r"\begin{document} のある原稿が見つかりません。--entry で指定してください。")
     return entries
 
 
-def figure_pdfs(server, root, entry, work):
-    # Query the static importer on the text copy. A row can contain both
-    # .pdf and bitmap alternatives for a command without an extension.
+def input_pdfs(server, root, entry, work):
+    # The server sees only the text copy. Use the same ordered candidates
+    # as the chat importer, including edition-specific output folders.
     try:
-        data = subprocess.run([server, "--tex-figure-inputs", work, entry],
+        data = subprocess.run([server, "--tex-copy-inputs", work, entry],
                               capture_output=True, check=True, timeout=180)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         # A broken manuscript still goes through the normal chat diagnosis.
-        print("  PDF 図の確認を完了できない原稿がありました。", flush=True)
+        print("  参照 PDF と PDF 図の確認を完了できない原稿がありました。", flush=True)
         return
-    for choices in json.loads(data.stdout):
+    inputs = json.loads(data.stdout)
+    if inputs["figures"] is None:
+        print("  PDF 図の確認を完了できない原稿がありました。", flush=True)
+    # A reference can be stale or unreadable. Copy every visible candidate
+    # so /tex can still try the next one. A figure takes the first match.
+    for choices in [[p] for p in inputs["references"]] + (inputs["figures"] or []):
         for name in choices:
             rel = Path(name)
             if rel.is_absolute() or not all(allowed(p) and p.lower() != "reference"
@@ -139,7 +128,6 @@ def figure_pdfs(server, root, entry, work):
 def copy_inputs(server, root, entries, work):
     # Only visible types consumed by the static importer. Leave old drafts,
     # history, app settings, VCS files and independent nested checkouts behind.
-    pdfs = set(reference_pdfs(entries))
     count = size = skipped = 0
     def copy(src):
         nonlocal size, count, skipped
@@ -158,11 +146,13 @@ def copy_inputs(server, root, entries, work):
             shutil.copyfileobj(original, out)
 
     for src in visible_files(root):
-        if src.suffix.lower()[1:] in TYPES or src.relative_to(root) in pdfs:
+        if src.suffix.lower()[1:] in TYPES:
             copy(src)
     require(all((work / p).is_file() for p in entries), "選択した原稿をコピーできません。原稿のあるフォルダを選択してください。")
-    for entry in entries:
-        for src in figure_pdfs(server, root, entry, work):
+    for n, entry in enumerate(entries, 1):
+        if n == 1 or n == len(entries) or n % 10 == 0:
+            print(f"参照 PDF と図の確認  {n}/{len(entries)}", flush=True)
+        for src in input_pdfs(server, root, entry, work):
             copy(src)
     return dict(files=count, bytes=size, skipped=skipped)
 
@@ -200,7 +190,7 @@ def migrate(address, project, entry, number, row, local):
                 print("  ", previous, flush=True)
             if current["phase"] not in ("planning", "running", "synthesizing"):
                 break
-        time.sleep(0.4)
+        time.sleep(0.12 if not current else 0.3)
     else:
         raise TimeoutError("移行の待ち時間を超えました。")
     if current["phase"] != "done":
@@ -215,11 +205,15 @@ def migrate(address, project, entry, number, row, local):
     formulas = (mapping.get("math") or {}).get("formulas", [])
     failed = [x for x in formulas if x.get("reason")]
     references = mapping.get("unresolved_references") or []
+    reference = mapping.get("reference_pdf") or {}
     row.update(saved=True, formulas=len(formulas), unconverted=len(failed),
+               reference=reference.get("status", "missing"),
                unresolved_references=len(references),
                literal=text.count(r"\literal(") + text.count(r"\tex_literal("),
                pending=len(record.get("pending") or []), guided=bool(mapping.get("layout_guide")),
                missing_inputs=len(record.get("missing_inputs") or []))
+    if reference.get("path"):
+        local.write(f"  参照 PDF  {row['reference']}  {reference['path']}\n")
     # File names and snippets stay in the local log. The shareable report
     # contains only counters, a short source digest and the last stage.
     line = 1
@@ -300,7 +294,8 @@ def main():
             "初回に --new と --entry または --discover を指定してください。")
     if source:
         entries = discover(source) if args.discover else list(dict.fromkeys(entry_path(source, name) for name in args.entry))
-        require(0 < len(entries) <= 100, "一度に診断できる原稿は100件までです。")
+        require(0 < len(entries) <= 30000, "コピーできる原稿は3万ファイルまでです。")
+        print(f"原稿 {len(entries)} 件を作業用フォルダへコピーします。", flush=True)
     base = common["working_directory"](args.work, source)
     workspace = base / "documents/study"
     marker = base / ".fuzukue-tex-copy"
