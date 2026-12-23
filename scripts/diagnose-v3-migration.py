@@ -24,7 +24,7 @@ require = common["require"]
 PROJECT = "原稿/study"
 THREAD = ":dialogue"
 MAX_WIRE = 32 << 20
-TYPES = set(("tex inc sty cls bib bibtex png jpg jpeg py jl r m c h cc cpp hpp rs lean java "
+TYPES = set(("tex inc sty cls def bib bibtex png jpg jpeg py jl r m c h cc cpp hpp rs lean java "
              "js ts scala f f90 hs go rb sh sql lua").split())
 SKIP = {"target", "node_modules", "build", "dist", "out", "__pycache__"}
 

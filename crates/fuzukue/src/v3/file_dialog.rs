@@ -128,6 +128,19 @@ pub(super) fn image(w: &mut Window, cx: &mut App) -> oneshot::Receiver<Choice> {
     )
 }
 
+pub(super) fn app_source(w: &mut Window, cx: &mut App) -> oneshot::Receiver<Choice> {
+    choose(
+        Servers {
+            current: 0,
+            items: vec![],
+        },
+        Purpose::AppSource,
+        "",
+        w,
+        cx,
+    )
+}
+
 pub(super) fn material(
     servers: Servers,
     w: &mut Window,
@@ -296,6 +309,7 @@ fn choose(
     let title = match purpose {
         Purpose::Library => tr!("v3-bind-library"),
         Purpose::Development => tr!("v3-dev-folder"),
+        Purpose::AppSource => tr!("v3-apps-picker"),
         Purpose::Project => tr!("v3-choose-project"),
         Purpose::FolderCopy => tr!("v3-folder-copy"),
         Purpose::Save("pdf") => tr!("v3-save-pdf"),

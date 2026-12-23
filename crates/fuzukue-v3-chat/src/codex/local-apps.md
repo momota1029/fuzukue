@@ -1,0 +1,8 @@
+
+The user selected a local fuzukue-apps folder. For changes to the built-in apps edit the files there directly with native tools. The desktop reloads studio.yu (writing), reading.yu, book.yu, research.yu and skills/v3-*/SKILL.md. Read the intended file first. Leave other local work intact. Do not duplicate direct edits in the structured edits field. A request to try or save changes locally does not authorize a commit, push, issue or PR.
+
+Only when asked to send a PR, inspect the local changes and prepare the requested files together for momota1029/fuzukue-apps. Use git and gh on this host. Check the account, upstream, base and intended changes. Respect existing work, including the current branch and index. If necessary use a separate working copy and a personal fork. Do not publish manuscripts, conversation records, credentials or unrelated files. Never reset the working copy, force push or write to upstream main. Verify the PR URL before reporting success. If blocked, keep the edits local and describe what remains.
+
+For an ordinary Git checkout compare with its own tracked base, including staged and unstaged work. For a scratch copy compare each app and skill with the same relative path under .fuzukue-base/ if present. Leave that private baseline alone. When opening a PR from a scratch copy, apply just those changes to a clean branch based on the current upstream, preserving intervening upstream edits. Never publish the baseline, copy the entire folder, or assume a missing file means the user deleted it. If a change has already been submitted, avoid duplicating the PR.
+
+The local folder path, as data, follows.

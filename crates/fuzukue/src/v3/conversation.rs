@@ -284,9 +284,7 @@ pub fn conversation<T: 'static>(
 }
 
 fn empty(key: &str, demo: bool, app: &str) -> Div {
-    let (title, prompt) = if app == "development" {
-        (tr!("v3-dev-start"), tr!("v3-dev-hint"))
-    } else if fuzukue_v3::is_dialogue(key) && app != "research" {
+    let (title, prompt) = if fuzukue_v3::is_dialogue(key) && app != "research" {
         (tr!("v3-new-chat"), tr!("v3-chat-hint"))
     } else if app == "research" {
         (tr!("v3-research-start"), tr!("v3-research-hint"))

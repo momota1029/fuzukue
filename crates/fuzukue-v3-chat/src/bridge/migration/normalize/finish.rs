@@ -234,6 +234,16 @@ impl Document {
         }
         self.layout
             .style(old, &reply["map"], &self.markers, &mut changes, &mut helper);
+        // Select the formatter on the bibliography call. The bibliography
+        // and field citations still share a single, editable database.
+        let bib_format = if self.layout.js.as_ref().map_or_else(
+            || self.layout.ams.is_some() || !old.chars().any(jsclasses::japanese),
+            |js| js.english,
+        ) {
+            ", format=english_reference"
+        } else {
+            ""
+        };
         if let Some(name) = bib {
             let file = serde_json::to_string(name)?;
             let references = if self.bib_fields.is_empty() {
@@ -248,6 +258,17 @@ impl Document {
                     end,
                     insert: references,
                 });
+                if !bib_format.is_empty() {
+                    let call = r"\bibliography(references)";
+                    if let Some(at) = old.rfind(call) {
+                        let end = at + call.len() - 1;
+                        changes.push(Change {
+                            start: end,
+                            end,
+                            insert: bib_format.into(),
+                        });
+                    }
+                }
             } else if !self.bib_fields.is_empty() {
                 helper.push_str(&references);
             }
@@ -486,6 +507,7 @@ impl Document {
             // spaces. Restore boundaries for structural layout commands.
             let standalone = [
                 r"\flow(",
+                r"\qed_here(",
                 r"\runin(",
                 r"\noindent(",
                 r"\end_size(",
@@ -623,8 +645,18 @@ impl Document {
                     }
                 }
             }
+            let mut start = at - usize::from(quoted);
+            if quoted && !in_literal && insert == "multline(" {
+                // A multline has one group header even without a number.
+                // Labelled equations already have $$:name on the first line.
+                let header = old[..start].trim_end();
+                if header.ends_with("$$") {
+                    start = header.len();
+                    insert.insert_str(0, ":\n");
+                }
+            }
             changes.push(Change {
-                start: at - usize::from(quoted),
+                start,
                 end: old.len() - rest.len() + usize::from(quoted),
                 insert,
             });
@@ -734,7 +766,7 @@ impl Document {
                 });
             }
             source.push_str(&format!(
-                "\n\n\\bibliography({})\n",
+                "\n\n\\bibliography({}{bib_format})\n",
                 if self.bib_fields.is_empty() {
                     serde_json::to_string(path)?
                 } else {

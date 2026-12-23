@@ -37,12 +37,13 @@ impl Document {
             && text.len() <= 512
             && !text.starts_with('/')
             && !text.contains("//")
+            && !text.contains("--")
             && !text.contains("/*")
             && text
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.' | ':'))
             && !text.ends_with('.')
-            && !matches!(text, "-" | "---")
+            && text != "-"
         {
             self.emit(text);
         } else {
@@ -222,6 +223,29 @@ impl Document {
         self.paragraph();
         Ok(())
     }
+}
+
+#[test]
+fn dashes_in_every_document_class_leave_urls_and_code_unchanged() {
+    let mut d = Document::default();
+    d.render(r"頁 10--20 A---B a-b \textendash{} X\textemdash{}Y ", 0)
+        .unwrap();
+    assert_eq!(d.text, "頁 10–20 A—B a-b – X—Y ");
+    d.render(
+        r"\verb|--raw| \texttt{a--b} \url{https://a.org/a--b} \nolinkurl{a--b} https://a.org/a--b",
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        d.markers,
+        [
+            r#"\chars("--raw")"#,
+            r#"\code("a--b")"#,
+            r#"\url("https://a.org/a--b")"#,
+            r#"\chars("a--b")"#,
+            r#"\chars("https://a.org/a--b")"#,
+        ]
+    );
 }
 
 #[test]

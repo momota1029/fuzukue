@@ -39,6 +39,8 @@ const MAX_INPUT: usize = 384 * 1024;
 pub struct Config {
     permission: fuzukue_v3::PermissionMode,
     roots: Vec<(String, PathBuf)>,
+    local_cli: bool,
+    apps: Option<PathBuf>,
     development: Vec<(String, PathBuf)>,
     bridge: Arc<Bridge>,
     actions: Arc<std::sync::Mutex<Vec<fuzukue_v3::Suggestion>>>,
@@ -62,6 +64,11 @@ impl Config {
     ) -> Self {
         self.permission = mode;
         self.roots = roots;
+        self
+    }
+    pub fn with_local_cli(mut self, enabled: bool, apps: Option<PathBuf>) -> Self {
+        self.local_cli = enabled;
+        self.apps = apps;
         self
     }
     /// Rules are ordered pairs of (condition, model ID). An empty default
@@ -119,6 +126,8 @@ impl Config {
         Self {
             permission: fuzukue_v3::PermissionMode::Confirm,
             roots: vec![],
+            local_cli: false,
+            apps: None,
             development: vec![],
             bridge: Default::default(),
             actions: Default::default(),

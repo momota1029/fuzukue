@@ -12,7 +12,7 @@ source = APP.read_text(encoding="utf-8")
 folders = ["原稿/example", "原稿/notes"]
 
 
-def fixture(d, root):
+def fixture(d, root, *, unified=False):
     repo = root / "example"
     repo.mkdir(parents=True, exist_ok=True)
     (root / "notes").mkdir()
@@ -66,6 +66,99 @@ for i in range(2):
         print(json.dumps({"type":"item.completed","item":{"type":"file_change","status":"completed","changes":[{"path":str(p.absolute())}]}}))
 (notes/"result.txt").write_text("42")
 Path(option("--output-last-message")).write_text("answer.py の返り値を 41 から 42 に直したよ。テストを再実行して、結果を notes に記録したよ。")
+''')
+    if unified:
+        fake.write_text(r'''#!/usr/bin/env python3
+import json, os, subprocess as sp, sys, time
+from pathlib import Path
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+def notify(kind, **fields):
+    emit({"method": kind, "params": {"threadId": "dialog", "turnId": "t", **fields}})
+
+def message(phase, text):
+    item = dict(id=phase, type="agentMessage", phase=phase)
+    notify("item/started", item=item)
+    notify("item/agentMessage/delta", itemId=phase, delta=text)
+    notify("item/completed", item=dict(item, text=text))
+
+def run(params, cwd):
+    assert params["approvalPolicy"] == "never"
+    prompt = params["input"][0]["text"]
+    policy = params["sandboxPolicy"]
+    assert "調査を始めよう" in prompt
+    if policy["type"] == "dangerFullAccess":
+        apps = Path(os.environ["FUZUKUE_APPS_DIR"])
+        assert str(apps) in prompt and apps.name in {"local apps", "fuzukue-apps"}
+        assert ".fuzukue-base/" in prompt and "current upstream" in prompt
+        assert cwd in (Path(__file__).parent / "documents/example", Path(__file__).parent / "papers/example", Path.home())
+        message("commentary", "手元の執筆アプリを開いたよ。")
+        path = apps / "studio.yu"
+        path.write_text("-- offline edit\n" + path.read_text().replace("# メモ", "# 手元のメモ"))
+        (apps / "where").write_text(str(cwd))
+        reply = "執筆アプリを手元で更新したよ。"
+    else:
+        assert policy["type"] == "workspaceWrite"
+        assert "FUZUKUE_APPS_DIR" not in os.environ
+        assert cwd.name == "example"
+        notes = Path(policy["writableRoots"][0])
+        assert notes.name == "notes"
+        if "結果をもう一度確認して" in prompt or "検査結果をまとめて" in prompt:
+            reply = "再検査の結果も 42 だよ。"
+        else:
+            program = [sys.executable, "-B", "-c", "from answer import answer; assert answer()==42"]
+            assert sp.run(program, cwd=cwd, stderr=sp.DEVNULL).returncode == 1
+            notify("item/completed", item=dict(type="reasoning", text="not public"))
+            message("commentary", "answer.py が 41 を返すのを再現したよ。42 に直して再検査するね。")
+            for _ in range(1200):
+                if not (cwd / "hold").exists():
+                    break
+                time.sleep(.05)
+            script = cwd / "answer.py"
+            script.write_text(script.read_text().replace("41", "42 # fixed"))
+            sp.run(program, cwd=cwd, check=True)
+            (notes / "result.txt").write_text("42")
+            reply = "answer.py を修正して、42 を返すことを確認したよ。"
+    message("final_answer", json.dumps(dict(reply=reply, edits=[]), ensure_ascii=False))
+    notify("turn/completed", turn={"id": "t", "status": "completed"})
+
+if sys.argv[1:] == ["exec", "--help"]:
+    print("--remote")
+elif sys.argv[1] == "app-server":
+    for raw in sys.stdin:
+        frame = json.loads(raw)
+        method, params = frame["method"], frame.get("params", {})
+        if method == "initialized":
+            continue
+        if method == "initialize":
+            result = {}
+        elif method == "config/read":
+            result = {"layers": []}
+        elif method == "thread/start":
+            if params.get("sandbox") == "read-only":
+                break
+            cwd = Path(params["cwd"])
+            full = params["sandbox"] == "danger-full-access"
+            if full:
+                assert "features.codex_hooks=false" not in sys.argv
+            sandbox = {"type": "dangerFullAccess"} if full else {
+                "type": "workspaceWrite", "networkAccess": False
+            }
+            result = dict(thread={"id": "dialog"}, cwd=str(cwd), sandbox=sandbox, approvalPolicy="never")
+        elif method == "turn/start":
+            result = dict(turn={"id": "t"})
+        else:
+            break
+        emit(dict(id=frame["id"], result=result))
+        if method == "turn/start":
+            run(params, cwd)
+            break
+else:
+    sys.stdin.read()
+    assert "read-only" in sys.argv
+    emit(dict(reply="調査を始めよう。どのフォルダで作業する？", tasks=[]))
 ''')
     fake.chmod(0o700)
     return fake
@@ -136,6 +229,47 @@ def test(server):
         print("development: chat continuity, Git + plain folder, CLI args, red/green, reconnect, diff and stale selection passed")
 
 
+def unified(server):
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        root, state = d / "documents", d / "state"
+        fake = fixture(d, root, unified=True)
+        apps = d / "local apps"
+        apps.mkdir()
+        (apps / "studio.yu").write_text("// original\n")
+        keys = {}
+        with v3["server"](server, root, state, desktop=keys, codex=fake) as addr, v3["client"](addr) as api:
+            file = prepare(api, keys, submit=False)
+            assert api("list", "files")["dialogue_commands"]
+            key = next(iter(keys.values()))
+            turn = dict(file=file, id="local", message="執筆アプリを手元で編集して",
+                        permission="allow_all", commands=dict(workspaces=folders, apps=str(apps)))
+            api("ask", "error", **turn)
+            turn["desktop"] = dict(key=key, peers=[])
+            api("ask", "error", **dict(turn, permission="accept_edits"))
+            api("ask", "error", **dict(turn, permission="auto"))
+            api("ask", "error", **dict(turn, commands=dict(workspaces=[])))
+            api("ask", "accepted", **turn)
+            history = v3["until_complete"](api, "local", file)["chat"]
+            assert history[-1]["phase"] == "done" and "手元で更新" in history[-1]["reply"], history
+            assert "手元の執筆アプリを開いたよ" in str(history[-1])
+            assert len(history) == 2 and (apps / "where").read_text() == str(root / "example")
+            api("develop", "thread", file=file, key=key, previous=folders, workspaces=[])
+            turn.update(id="free", commands=dict(workspaces=[], apps=str(apps)))
+            api("ask", "accepted", **turn)
+            history = v3["until_complete"](api, "free", file)["chat"]
+            assert history[-1]["phase"] == "done", history
+            assert (apps / "studio.yu").read_text() == "-- offline edit\n" * 2 + "// original\n"
+            assert (apps / "where").read_text() != str(root / "example")
+            api("ask", "accepted", file=file, message="調査を続けて", id="normal", permission="confirm")
+            history = v3["until_complete"](api, "normal", file)["chat"]
+            assert [t["id"] for t in history] == ["one", "local", "free", "normal"]
+            assert history[-1]["phase"] == "done"
+        with v3["server"](server, root, state, desktop={}, codex=fake) as addr, v3["client"](addr) as api:
+            assert api("sync", "snapshot", file=file)["chat"] == history
+        print("dialogue: previous development history, full access with/without folders, app edits, progress, normal mode and restart passed")
+
+
 def standalone(server):
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -156,4 +290,5 @@ def standalone(server):
 
 if __name__ == "__main__":
     test(sys.argv[1])
+    unified(sys.argv[1])
     standalone(sys.argv[1])

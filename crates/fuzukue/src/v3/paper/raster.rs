@@ -77,14 +77,43 @@ impl Images {
         paper: &mut Pixmap,
         scale: f32,
         [x, y, w, h]: [f32; 4],
+        viewport: Option<([f32; 4], bool)>,
     ) -> Result<()> {
         let image = self.decoded.get(name).context("Missing decoded image")?;
         let (iw, ih) = (image.width() as f32, image.height() as f32);
-        let k = (w / iw).min(h / ih);
-        let left = x + (w - iw * k) / 2.;
-        let top = y + (h - ih * k) / 2.;
+        ensure!(
+            [x, y, w, h].iter().all(|v| v.is_finite()) && w > 0. && h > 0.,
+            "Invalid image rectangle"
+        );
+        let mut clip = None;
+        let (sx, sy, left, top) = if let Some(([l, t, r, b], false)) = viewport {
+            ensure!(
+                [l, t, r, b].iter().all(|v| (0.0..1.0).contains(v)) && l + r < 1. && t + b < 1.,
+                "Invalid image crop"
+            );
+            if l + t + r + b > 0. {
+                let mut mask = tiny_skia::Mask::new(paper.width(), paper.height())
+                    .context("Invalid mask size")?;
+                let rect = tiny_skia::Rect::from_xywh(x * scale, y * scale, w * scale, h * scale)
+                    .context("Invalid image mask")?;
+                mask.fill_path(
+                    &tiny_skia::PathBuilder::from_rect(rect),
+                    tiny_skia::FillRule::Winding,
+                    true,
+                    Transform::identity(),
+                );
+                clip = Some(mask);
+            }
+            let sx = w / (iw * (1. - l - r));
+            let sy = h / (ih * (1. - t - b));
+            (sx, sy, x - l * iw * sx, y - t * ih * sy)
+        } else {
+            let k = (w / iw).min(h / ih);
+            let baseline = if viewport.is_some() { 1. } else { 0.5 };
+            (k, k, x + (w - iw * k) * 0.5, y + (h - ih * k) * baseline)
+        };
         let transform =
-            Transform::from_row(k * scale, 0., 0., k * scale, left * scale, top * scale);
+            Transform::from_row(sx * scale, 0., 0., sy * scale, left * scale, top * scale);
         paper.draw_pixmap(
             0,
             0,
@@ -94,7 +123,7 @@ impl Images {
                 ..Default::default()
             },
             transform,
-            None,
+            clip.as_ref(),
         );
         Ok(())
     }

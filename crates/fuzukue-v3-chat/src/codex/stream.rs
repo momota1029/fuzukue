@@ -37,6 +37,9 @@ pub(super) async fn connect(
     }
     configure_cli(&mut cmd, work);
     let mut policy = json!({"type":"readOnly","networkAccess":false});
+    let personal = network.is_some()
+        && config.local_cli
+        && config.permission == fuzukue_v3::PermissionMode::AllowAll;
     let mut params = json!({"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"});
     if let Some(network) = network {
         let roots = if config.development.is_empty() {
@@ -49,7 +52,9 @@ pub(super) async fn connect(
             .map(|(_, path)| path.as_path())
             .unwrap_or(work);
         let extra: Vec<_> = roots.iter().skip(1).map(|(_, path)| path).collect();
-        cmd.args(["-c", "features.codex_hooks=false"]);
+        if !personal {
+            cmd.args(["-c", "features.codex_hooks=false"]);
+        }
         for (key, value) in exec.as_std().get_envs() {
             if let Some(value) = value {
                 cmd.env(key, value);
@@ -67,31 +72,33 @@ pub(super) async fn connect(
     }
     timeout(Duration::from_secs(15), async {
         let mut rpc = Rpc::start(&mut cmd).await.ok()?;
-        // app-server lacks exec's --ignore-user-config. Fall back for custom
+        // A full-access local dialogue intentionally inherits the user's CLI
+        // setup. Other turns still need exec's --ignore-user-config for
         // providers, MCP servers, instructions, plugins and other overrides.
-        let profile = rpc
-            .call(2, "config/read", json!({"includeLayers":true}))
-            .await
-            .ok()?;
-        for layer in profile["layers"].as_array()? {
-            if layer["name"]["type"] != "sessionFlags"
-                && layer["config"].as_object()?.keys().any(|key| {
-                    !matches!(
-                        key.as_str(),
-                        "projects"
-                            | "notice"
-                            | "tui"
-                            | "model"
-                            | "model_reasoning_effort"
-                            | "service_tier"
-                            | "history"
-                    )
-                })
-            {
-                return None;
+        if !personal {
+            let profile = rpc
+                .call(2, "config/read", json!({"includeLayers":true}))
+                .await
+                .ok()?;
+            for layer in profile["layers"].as_array()? {
+                if layer["name"]["type"] != "sessionFlags"
+                    && layer["config"].as_object()?.keys().any(|key| {
+                        !matches!(
+                            key.as_str(),
+                            "projects"
+                                | "notice"
+                                | "tui"
+                                | "model"
+                                | "model_reasoning_effort"
+                                | "service_tier"
+                                | "history"
+                        )
+                    })
+                {
+                    return None;
+                }
             }
         }
-
         if !config.models.default.is_empty() {
             params["model"] = json!(config.models.default);
         }

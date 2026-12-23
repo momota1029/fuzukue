@@ -219,11 +219,17 @@ impl CrossRefs {
             ("table", "Table", "Tables"),
             ("equation", "Equation", "Equations"),
             ("theorem", "Theorem", "Theorems"),
+            ("thm", "Theorem", "Theorems"),
             ("lemma", "Lemma", "Lemmas"),
+            ("lem", "Lemma", "Lemmas"),
             ("definition", "Definition", "Definitions"),
+            ("defn", "Definition", "Definitions"),
             ("proposition", "Proposition", "Propositions"),
+            ("prop", "Proposition", "Propositions"),
             ("corollary", "Corollary", "Corollaries"),
+            ("cor", "Corollary", "Corollaries"),
             ("remark", "Remark", "Remarks"),
+            ("rem", "Remark", "Remarks"),
             ("example", "Example", "Examples"),
             ("exercise", "Exercise", "Exercises"),
         ] {
@@ -648,6 +654,16 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abbreviated_ams_environments_follow_the_article_language() {
+        let mut refs = CrossRefs::default();
+        assert_eq!(refs.name("lem", true, false), Some("補題"));
+        refs.english_names();
+        assert_eq!(refs.name("lem", true, false), Some("Lemma"));
+        assert_eq!(refs.name("prop", false, true), Some("propositions"));
+        assert_eq!(refs.name("thm", false, false), Some("theorem"));
+    }
 
     #[test]
     fn alias_scope_ends_when_another_counter_is_stepped() {

@@ -328,6 +328,7 @@ impl Screen {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Frame {
+    pub(super) plain: bool,
     pub(super) align: Option<char>,
 }
 impl Frame {
@@ -340,7 +341,8 @@ impl Frame {
                 .find(|key| matches!(*key, "c" | "b" | "t" | "s"))
                 .and_then(|word| word.chars().next())
         });
-        Self { align }
+        let plain = option(tail).is_some_and(|(v, _)| v.split(',').any(|s| s.trim() == "plain"));
+        Self { align, plain }
     }
 }
 

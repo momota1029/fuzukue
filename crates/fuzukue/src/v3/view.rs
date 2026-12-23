@@ -295,7 +295,7 @@ impl Desk {
         let mut count = 0;
         let mut readable = 0;
         let chat = is_dialogue(&self.file);
-        if !history && self.tab_app() != "development" {
+        if !history {
             if let Some(host) = self.workspace.upgrade() {
                 for (i, desk) in host.read(cx).desks.iter().enumerate() {
                     let other = if self.servers.current == i {
@@ -376,7 +376,7 @@ impl Desk {
                         self.apps[self.active].name.clone()
                     }))
                     .child(div().flex_1())
-                    .when(!global && self.tab_app() != "development", |row| {
+                    .when(!global, |row| {
                         row.child(symbol(
                             "open-manuscript",
                             tr!("v3-open-manuscript"),
@@ -386,7 +386,7 @@ impl Desk {
                             |s, w, cx| s.choose_manuscript(false, w, cx),
                         ))
                     })
-                    .child(self.new_menu(global || self.tab_app() == "development", cx)),
+                    .child(self.new_menu(global, cx)),
             )
             .child(
                 h_flex()
@@ -576,7 +576,6 @@ impl Desk {
             menu::{DropdownMenu as _, PopupMenuItem},
         };
 
-        let dev = self.tab_app() == "development";
         let desk = cx.weak_entity();
         let title = if global {
             tr!("v3-new-chat")
@@ -612,16 +611,7 @@ impl Desk {
                                 .icon(icon!("message-square"))
                                 .on_click(move |_, w, cx| {
                                     let _ = desk.update(cx, |s, cx| {
-                                        s.create_at(
-                                            i,
-                                            if dev {
-                                                sync::Operation::CreateDevelopment
-                                            } else {
-                                                sync::Operation::CreateThread
-                                            },
-                                            w,
-                                            cx,
-                                        )
+                                        s.create_at(i, sync::Operation::CreateThread, w, cx)
                                     });
                                 }),
                         );
@@ -830,7 +820,7 @@ impl Desk {
         let mut panels = Vec::new();
         let mut content = None;
         let mut section = "TODO";
-        if self.development().is_some() {
+        if self.tab_app().is_empty() && self.tabs.chat_permissions == Some(true) {
             panels.push(("@dev", tr!("v3-development"), icon!("git-branch")));
             if self.inbox == "@dev" {
                 content = Some(self.dev_panel(cx));
@@ -1279,10 +1269,22 @@ impl Desk {
             .into_any_element()
     }
     fn approve(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(Review { source: draft, .. }) = &self.review else {
+        let Some(Review {
+            source: draft,
+            checkout,
+            id,
+            ..
+        }) = &self.review
+        else {
             return;
         };
         let code = text(draft, cx);
+        if self.review.as_ref().is_some_and(|r| r.manuscript.is_none())
+            && *checkout != local_apps::selected(&self.config.profile)
+        {
+            self.status = tr!("v3-proposal-stale").into();
+            return;
+        }
         if let Some((key, base)) = self.review.as_ref().and_then(|r| r.skill.as_ref()) {
             let result = app_skills::approve(
                 &self.config.profile,
@@ -1318,6 +1320,28 @@ impl Desk {
                 s.focus(w, cx);
                 s.replace_range_atomically(0..old.len(), &code, w, cx);
             });
+            return;
+        }
+        if let (Some(root), Some(key)) = (checkout, self.editable_app()) {
+            let base = self
+                .chat
+                .iter()
+                .find(|t| &t.id == id)
+                .map(|t| t.base.clone());
+            let result = base
+                .context(tr!("v3-proposal-stale"))
+                .and_then(|base| local_apps::save(&self.config.profile, root, key, &base, &code));
+            match result {
+                Ok(()) => {
+                    self.review = None;
+                    self.status = match self.refresh_local() {
+                        Ok(_) => tr!("v3-task-saved").into(),
+                        Err(e) => e.to_string(),
+                    };
+                    cx.notify()
+                }
+                Err(e) => self.status = format!("{e:#}"),
+            }
             return;
         }
         let result = catalog::install(&self.config.profile, tr!("v3-app"), &code)
@@ -1488,13 +1512,17 @@ impl Desk {
                                 d.child(btn(
                                     "install",
                                     if skill.is_some() {
-                                        if app_skills::checkout().is_some() {
+                                        if local_apps::selected(&self.config.profile).is_some() {
                                             tr!("v3-skill-write")
                                         } else {
                                             tr!("v3-skill-apply")
                                         }
                                     } else if manuscript.is_some() {
                                         tr!("v3-apply")
+                                    } else if self.editable_app().is_some()
+                                        && local_apps::selected(&self.config.profile).is_some()
+                                    {
+                                        tr!("v3-apps-write")
                                     } else {
                                         tr!("v3-enable")
                                     },
@@ -1510,16 +1538,6 @@ impl Desk {
                 )
                 .when_some(skill.as_ref(), |d, (key, _)| d.child(label(key.path())))
                 .child(body)
-                .into_any_element();
-        }
-        if self.file.is_empty() && self.tab_app() == "development" {
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(btn("home-dev", tr!("v3-new-chat"), true, cx, |s, w, cx| {
-                    s.create_at(s.servers.current, sync::Operation::CreateDevelopment, w, cx)
-                }))
                 .into_any_element();
         }
         if self.file.is_empty() {
@@ -1884,9 +1902,6 @@ impl Desk {
             .when(
                 dialogue && is_dialogue(&self.file) && self.previous.is_some(),
                 |d| {
-                    if self.tab_app() == "development" {
-                        return d.child(label(self.servers.name(self.servers.current).to_string()));
-                    }
                     let project = self.project();
                     d.child(btn(
                         "project",
@@ -1934,24 +1949,22 @@ impl Desk {
                             |s, w, cx| s.open_cards(w, cx),
                         ))
                     })
-                    .when(self.tab_app().is_empty(), |d| {
-                        d.child(btn(
-                            "develop",
-                            tr!("v3-dev-continue"),
-                            false,
-                            cx,
-                            |s, _, cx| {
-                                s.schedule(
-                                    sync::Operation::Develop {
-                                        key: roots::key(&s.config.endpoint).unwrap_or_default(),
-                                        previous: None,
-                                        workspaces: vec![],
-                                    },
-                                    cx,
-                                )
-                            },
-                        ))
-                    })
+                    .when(
+                        self.tab_app().is_empty() && self.tabs.chat_permissions == Some(true),
+                        |d| {
+                            d.child(btn(
+                                "develop",
+                                tr!("v3-dev-continue"),
+                                self.inbox == "@dev",
+                                cx,
+                                |s, _, cx| {
+                                    s.inbox = "@dev".into();
+                                    s.reveal_inbox(cx);
+                                    cx.notify();
+                                },
+                            ))
+                        },
+                    )
                 },
             )
             .when(!is_dialogue(&self.file), |d| {

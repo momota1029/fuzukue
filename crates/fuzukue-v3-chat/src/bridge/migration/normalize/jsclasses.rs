@@ -282,6 +282,7 @@ fn text(mut s: &str) -> Option<String> {
     while let Some((cmd, tail)) = super::command(s.trim_start()) {
         s = match cmd {
             "small" | "sffamily" | "gtfamily" | "bfseries" | "footnotesize" => tail,
+            "color" => group(tail)?.1,
             "textcolor" => group(group(tail)?.1)?.0,
             _ => break,
         };
@@ -340,7 +341,7 @@ fn empty_pages(mut s: &str) -> bool {
     empty
 }
 
-fn furniture(args: &mut Vec<String>, s: &str, custom: bool) {
+fn furniture(args: &mut Vec<String>, s: &str, custom: bool, units: &Units) {
     let empty = empty_pages(s);
     if empty {
         args.push("folio=\"none\"".into());
@@ -353,13 +354,30 @@ fn furniture(args: &mut Vec<String>, s: &str, custom: bool) {
         if empty {
             break;
         }
-        if let Some((content, _)) = s.split_once(token).and_then(|(_, t)| group(t)) {
+        if let Some((content, _)) = s.rsplit_once(token).and_then(|(_, t)| group(t)) {
             if let Some(encoded) = text(content) {
                 args.push(format!(r#"{key}="{encoded}""#));
             }
         }
     }
-    if args.iter().any(|a| a.starts_with("left_head=")) {
+    if args
+        .iter()
+        .any(|a| a.starts_with("left_head=") || a.starts_with("right_head="))
+    {
+        // fancyhdr draws a 0.4 TeX pt rule by default. An explicit zero
+        // disables it. Respect the same magnification as the other lengths.
+        let rule = match s.rsplit_once(r"\headrulewidth") {
+            Some((_, rest)) => {
+                let value = rest.trim_start();
+                group(value.strip_prefix('}').unwrap_or(value))
+                    .and_then(|(value, _)| units.length(value))
+                    .map(|bp| bp / (units.mag * PT))
+                    .filter(|n| (0.0..=16.).contains(n))
+                    .unwrap_or(0.)
+            }
+            None => 0.4,
+        };
+        param(args, "head_rule", rule, 0.);
         if s.contains(r"\fancyfoot[R]") {
             args.push("folio=\"right\"".into());
         } else if s.contains(r"\fancyhf{}") && !s.contains(r"\fancyfoot") {
@@ -711,17 +729,21 @@ impl Japanese {
         );
         let parskip = set(r"\parskip", 0.);
         let mut geom = Vec::new();
-        for (args, rest) in s
-            .split(r"\usepackage")
-            .skip(1)
-            .map(|s| option(s).unwrap_or(("", s)))
-        {
-            if group(rest).is_some_and(|x| x.0.split(',').any(|v| v.trim() == "geometry")) {
+        let mut layout_at = s.len();
+        for (at, _) in s.match_indices('\\') {
+            let tail = &s[at..];
+            if let Some(rest) = tail.strip_prefix(r"\usepackage") {
+                let (args, rest) = option(rest).unwrap_or(("", rest));
+                if !group(rest).is_some_and(|x| x.0.split(',').any(|v| v.trim() == "geometry")) {
+                    continue;
+                }
                 geom.extend(geom_options(args));
+            } else if let Some((args, _)) = tail.strip_prefix(r"\geometry").and_then(group) {
+                geom.extend(geom_options(args));
+            } else {
+                continue;
             }
-        }
-        for (args, _) in s.split(r"\geometry").skip(1).filter_map(group) {
-            geom.extend(geom_options(args));
+            layout_at = at;
         }
         if standard
             && geom.is_empty()
@@ -846,10 +868,14 @@ impl Japanese {
                 _ => width * 0.7,
             });
             left = a.unwrap_or_else(|| b.map_or((width - measure) / 2., |r| width - measure - r));
-            foot = dim(&["footskip"]).unwrap_or(foot);
-            sep = dim(&["headsep"]).unwrap_or(sep);
+            let (before, after) = s.split_at(layout_at);
+            let length = |name, fallback| set_length(before, name, &units).unwrap_or(fallback);
+            foot = dim(&["footskip"]).unwrap_or_else(|| length(r"\footskip", foot));
+            sep = dim(&["headsep"]).unwrap_or_else(|| length(r"\headsep", sep));
+            let head_height = dim(&["headheight"])
+                .unwrap_or_else(|| length(r"\headheight", if xe { 12. * PT } else { 2. * em }));
             let head = if geom.contains(&"includehead") || geom.contains(&"includeheadfoot") {
-                dim(&["headheight"]).unwrap_or(if xe { 12. * PT } else { 2. * em }) + sep
+                head_height + sep
             } else {
                 0.
             };
@@ -867,6 +893,13 @@ impl Japanese {
                     height - depth - b - head - feet
                 })
             }) + head;
+            // geometry fixes \topmargin and \textheight. Later changes to
+            // the header dimensions move the entire text area unchanged.
+            let new_head = set_length(after, r"\headheight", &units).unwrap_or(head_height);
+            let new_sep = set_length(after, r"\headsep", &units).unwrap_or(sep);
+            top += (new_head - head_height) + (new_sep - sep);
+            sep = new_sep;
+            foot = set_length(after, r"\footskip", &units).unwrap_or(foot);
         }
         measure = set_length(s, r"\textwidth", &units).unwrap_or(measure);
         depth = set_length(s, r"\textheight", &units).unwrap_or(depth);
@@ -1133,7 +1166,7 @@ impl Japanese {
             param(&mut args, "sub_before", sub_before / pt, 0.);
             param(&mut args, "sub_after", sub_after / pt, 0.);
         }
-        furniture(&mut args, s, custom);
+        furniture(&mut args, s, custom, &units);
         let foot_keys = s
             .split_once(r"\fancyfoot[L]")
             .and_then(|(_, v)| group(v))
@@ -1235,6 +1268,44 @@ fn empty_pagestyle_suppresses_the_running_folio() {
     assert!(!empty_pages(r"\newcommand{\cover}{\pagestyle{empty}}"));
     assert!(!empty_pages(r"\pagestyle{empty}\pagestyle{plain}"));
     assert!(empty_pages(r"\pagestyle {empty}{\pagestyle{plain}}"));
+}
+
+#[test]
+fn running_head_rule_follows_fancyhdr_and_respects_an_explicit_zero() {
+    let read = |extra: &str| {
+        let source = format!(
+            r"\documentclass[11pt]{{article}}\usepackage{{fancyhdr}}\pagestyle{{fancy}}
+\fancyhf{{}}\fancyhead[R]{{\small\color{{muted}}Right head}}{extra}"
+        );
+        Japanese::read(&source, "body")
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    assert!(read("").contains("head_rule=0.4"));
+    assert!(read("").contains("right_head=\"Right\u{a0}head\""));
+    assert!(!read(r"\renewcommand{\headrulewidth}{0pt}").contains("head_rule="));
+    assert!(read(r"\def\headrulewidth{1.25pt}").contains("head_rule=1.25"));
+    assert!(!read(r"\pagestyle{empty}").contains("head_rule="));
+}
+
+#[test]
+fn header_length_after_geometry_moves_the_body_but_preserves_its_height() {
+    let read = |before: &str, after: &str| {
+        let source = format!(
+            r"\documentclass[11pt,a4paper]{{article}}{before}
+\usepackage[margin=25mm]{{geometry}}{after}"
+        );
+        Japanese::read(&source, "body")
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    let header = r"\setlength{\headheight}{14pt}";
+    assert!(read(header, "").contains("margin=25"));
+    let shifted = read("", header);
+    assert!(
+        shifted.contains("top=25.70") && shifted.contains("bottom=24.29"),
+        "{shifted}"
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.9)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究・開発の5アプリ、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.12)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
 
 Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度手動で更新してください。以降は起動時に公開版を確認し、終了後に適用します。［設定］→［記憶］で[自動更新の停止や開発版への切り替え](docs/experiments/fuzukue-v3.md#自動更新)ができます。
 
@@ -18,7 +18,7 @@ Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度
 
 ## ソースからのビルド
 
-ソース版の[開発アプリ](docs/experiments/project-dialogue.md#開発アプリで直接作業する)では、原稿を作らずに作業先を選び、Codex に直接編集と検査を依頼できます。
+[対話から直接開発](docs/experiments/project-dialogue.md#対話から直接開発する)できます。同じ会話で権限を切り替え、以前の開発履歴も開けます。［作業先］で [fuzukue-apps](https://github.com/momota1029/fuzukue-apps) のコピーを選ぶと、手元の `.yu` とスキルを試し、変更をまとめて PR にする依頼文を作れます。
 
 Cargo の既定の対象は v3 の通信・対話・サーバーです。GPUI を使うデスクトップは別のロックファイルを持ちます。両方のビルドで出力先を共有します。
 

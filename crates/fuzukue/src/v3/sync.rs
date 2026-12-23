@@ -39,6 +39,7 @@ pub enum Operation {
     },
     Ask {
         permission: Option<fuzukue_v3::PermissionMode>,
+        commands: Option<fuzukue_v3::CommandContext>,
         skills: fuzukue_v3::skills::Skills,
         development: Option<Vec<String>>,
         desktop: Option<roots::Chat>,
@@ -55,7 +56,6 @@ pub enum Operation {
     },
     CreateThread,
     CreateResearch,
-    CreateDevelopment,
     Develop {
         key: String,
         previous: Option<Vec<String>>,
@@ -97,6 +97,7 @@ impl Operation {
             },
             Self::Ask {
                 permission,
+                commands,
                 skills,
                 development,
                 desktop: _,
@@ -113,7 +114,12 @@ impl Operation {
             } => Request::Ask {
                 permission: *permission,
                 skills: skills.clone(),
-                development: development.clone(),
+                commands: commands.clone(),
+                development: development.clone().filter(|roots| {
+                    commands.is_none()
+                        && permission.is_some_and(|p| p.commands())
+                        && !roots.is_empty()
+                }),
                 desktop: None,
                 open_apps: open_apps.clone(),
                 notebook: notebook.clone(),
@@ -137,7 +143,6 @@ impl Operation {
                 file,
                 id: id.clone(),
             },
-            Self::CreateDevelopment => Request::CreateDevelopment,
             Self::Develop {
                 key,
                 previous,
@@ -204,6 +209,7 @@ enum Response {
         Option<bool>,
         bool,
         bool,
+        bool,
         Option<Vec<String>>,
         Vec<String>,
         std::collections::BTreeMap<String, String>,
@@ -241,6 +247,7 @@ fn exchange(
     if list {
         if let Reply::Files {
             chat_permissions,
+            dialogue_commands,
             app_skills,
             thread_settings,
             desktop_projects,
@@ -262,6 +269,7 @@ fn exchange(
             return Ok(Response::List(
                 session,
                 chat_permissions,
+                dialogue_commands,
                 app_skills,
                 thread_settings,
                 desktop_projects,
@@ -315,27 +323,11 @@ impl Desk {
         }
         if !marked
             && self.foreground
+            && !self.checking_apps
             && self.last_app_check.elapsed() >= Duration::from_millis(750)
-            && self.vm.is_some()
-            && !self.busy()
-            && self.review.is_none()
-            && self.app_event.is_none()
-            && self.app_dirty(cx).is_none()
+            && self.can_read_apps(cx)
         {
-            self.last_app_check = Instant::now();
-            if let Some(root) = app_skills::checkout() {
-                let app = &mut self.apps[self.active];
-                match app_skills::local_app(&root, &app.key) {
-                    Ok(Some(source)) if source != app.source => {
-                        app.source = source;
-                        self.resume = true;
-                        self.app_error.clear();
-                        cx.notify();
-                    }
-                    Err(e) => self.status = e.to_string(),
-                    _ => (),
-                }
-            }
+            self.poll_local_apps(w, cx);
         }
         if !marked && self.foreground {
             if self.paper.read(cx).editing_formula(self.page) {
@@ -363,16 +355,6 @@ impl Desk {
             && self.online
         {
             self.invalidate()
-        }
-        if !marked
-            && self.development().is_some()
-            && self.vm.is_some()
-            && self.app_reply.is_none()
-            && (self.resume
-                || self.app_event.is_some()
-                || (settled && self.app_error.is_empty() && self.app_dirty(cx).is_some()))
-        {
-            self.run_app(w, cx);
         }
         if !self.known.source.is_empty() && !is_dialogue(&self.file) {
             if !marked
@@ -520,6 +502,7 @@ impl Desk {
                             Response::List(
                                 session,
                                 chat_permissions,
+                                dialogue_commands,
                                 app_skills,
                                 thread_settings,
                                 desktop_projects,
@@ -536,6 +519,7 @@ impl Desk {
                                 this.journal = journal;
                                 this.tabs.app_skills = app_skills;
                                 this.tabs.chat_permissions = chat_permissions;
+                                this.tabs.dialogue_commands = dialogue_commands;
                                 this.tabs.thread_settings = thread_settings;
                                 this.tabs.desktop_projects = desktop_projects
                                     .filter(|_| roots::key(&this.config.endpoint).is_some());
@@ -596,10 +580,7 @@ impl Desk {
                                     }
                                     (Operation::UndoRecord(_), Reply::Accepted) => {}
                                     (
-                                        Operation::CreateThread
-                                        | Operation::CreateResearch
-                                        | Operation::CreateDevelopment
-                                        | Operation::Develop { .. },
+                                        create @ (Operation::CreateThread | Operation::CreateResearch),
                                         Reply::Thread { thread },
                                     ) => {
                                         let index = if !thread.app().is_empty() {
@@ -613,6 +594,9 @@ impl Desk {
                                         this.threads.retain(|t| t.key != thread.key);
                                         this.threads.insert(0, thread.clone());
                                         this.tabs.sync_archives(&this.threads);
+                                        if matches!(create, Operation::CreateThread) {
+                                            this.inherit_dialogue_permission(&thread.key);
+                                        }
                                         this.switch(thread.key, index, w, cx);
                                         if this.foreground && is_dialogue(&this.file) {
                                             w.focus(&this.prompt.read(cx).focus_handle(cx), cx)
@@ -620,6 +604,7 @@ impl Desk {
                                     }
                                     (
                                         Operation::RenameThread { .. }
+                                        | Operation::Develop { .. }
                                         | Operation::SetNotebook { .. }
                                         | Operation::Archive(..)
                                         | Operation::BindProject { .. },
@@ -705,6 +690,7 @@ impl Desk {
                                         let original = app_skills::effective(&this.config.profile,key,this.apps[0].origin.as_ref());
                                         let diff = original.ok().flatten().filter(|s| stamp(s) == *base).map(|s| submission::Change::new(base,s,source.clone()));
                                         this.review = Some(Review {
+                                            checkout: local_apps::selected(&this.config.profile),
                                             skill: Some((key,base.clone())),
                                             manuscript: None,
                                             id, source: input(w,cx,&source),
@@ -722,7 +708,7 @@ impl Desk {
                                             (text(&this.source, cx), &turn.manuscript)
                                         } else if is_dialogue(&this.file) && !this.research_thread()
                                         {
-                                            (include_str!("studio.yu").to_string(), &turn.base)
+                                            (this.apps[0].source.clone(), &turn.base)
                                         } else {
                                             (this.apps[this.active].source.clone(), &turn.base)
                                         };
@@ -734,6 +720,7 @@ impl Desk {
                                             )
                                         });
                                         this.review = Some(Review {
+                                            checkout: local_apps::selected(&this.config.profile),
                                             skill: None,
                                             manuscript,
                                             id,

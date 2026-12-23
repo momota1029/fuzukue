@@ -34,6 +34,16 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 ビルド済みの同じ版を繰り返し撮る場合は、`V3_SKIP_BUILD=1` を設定できます。
 別の場所にあるバイナリを使う場合は `V3SERVER` と `V3CLIENT` に実行ファイルのフルパスを指定します。
 
+### 対話と手元のアプリを確認する
+
+```sh
+V3_SHOT_DEVELOPMENT=local scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-dialogue
+```
+
+テスト用の接続先とアプリのコピーを使い、開発履歴、権限の切り替え、アプリの編集を確認します。
+`dialogue-pr.png` には送信前の依頼文、`dialogue-reloaded.png` には再読込後のラベルと入力済みのメモが写ります。
+このシナリオでは GitHub に送信しません。`V3_SHOT_DEVELOPMENT=1` では従来の開発履歴と Git 差分も検査します。
+
 ## シナリオを追加する
 
 [shot-v3.py](../scripts/shot-v3.py) の既存の操作関数を使い、仮の原稿と資料を用意します。

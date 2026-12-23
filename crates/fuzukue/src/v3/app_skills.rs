@@ -12,12 +12,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn checkout() -> Option<PathBuf> {
-    std::env::var_os("FUZUKUE_APPS_DIR")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-}
-
 fn packaged() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bin = exe.parent()?;
@@ -72,7 +66,7 @@ fn skill_file(root: &Path, key: Skill, create: bool) -> Result<PathBuf> {
     }
     Ok(file)
 }
-fn read(root: &Path, key: Skill) -> Result<Option<String>> {
+pub(super) fn read(root: &Path, key: Skill) -> Result<Option<String>> {
     let value = regular(&skill_file(root, key, false)?, skills::LIMIT)?;
     if let Some(ref text) = value {
         key.validate(text)?;
@@ -113,7 +107,7 @@ pub fn published(profile: &Path, key: Skill, origin: Option<&Origin>) -> Result<
 }
 
 pub fn effective(profile: &Path, key: Skill, origin: Option<&Origin>) -> Result<Option<String>> {
-    if let Some(root) = checkout() {
+    if let Some(root) = super::local_apps::selected(profile) {
         if let Some(source) = read(&root, key)? {
             return Ok(Some(source));
         }
@@ -146,25 +140,33 @@ pub fn approve(
     base: &str,
     source: &str,
 ) -> Result<()> {
-    let checkout = checkout();
+    let checkout = super::local_apps::selected(profile);
     let root = checkout.as_deref().unwrap_or(profile);
     key.validate(source)?;
+    let _lock = super::local_apps::lock(profile)?;
+    ensure!(
+        root.is_dir() && super::local_apps::selected(profile) == checkout,
+        tr!("v3-skill-stale")
+    );
+    let previous = read(root, key)?;
+    let old = effective(profile, key, origin)?.context(tr!("v3-skill-stale"))?;
+    ensure!(stamp(&old) == base, tr!("v3-skill-stale"));
     let path = skill_file(root, key, true)?;
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(profile.join("app-skills.lock"))?;
-    lock.lock()?;
     let mut pending = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     pending.write_all(source.as_bytes())?;
     pending.as_file().sync_all()?;
-    let old = effective(profile, key, origin)?.context(tr!("v3-skill-stale"))?;
-    ensure!(stamp(&old) == base, tr!("v3-skill-stale"));
+    ensure!(
+        super::local_apps::selected(profile) == checkout
+            && read(root, key)? == previous
+            && effective(profile, key, origin)?.as_deref() == Some(old.as_str()),
+        tr!("v3-skill-stale")
+    );
     if checkout.is_none() && published(profile, key, origin)?.as_deref() == Some(source) {
-        if path.exists() {
+        if previous.is_some() {
             fs::remove_file(&path)?;
         }
+    } else if previous.is_none() {
+        pending.persist_noclobber(path)?;
     } else {
         pending.persist(path)?;
     }
@@ -174,6 +176,26 @@ pub fn approve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_local_skill_shadows_the_profile_only_while_selected() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let dir = profile.path();
+        let local = tempfile::tempdir()?;
+        let key = Skill::Research;
+        let old = "---\nname: v3-research\ndescription: Test fixture\n---\nExample\n";
+        let new = old.replace("Example", "Local");
+        fs::write(skill_file(dir, key, true)?, old)?;
+        super::super::local_apps::remember(dir, Some(local.path()))?;
+        approve(dir, key, None, &stamp(old), &new)?;
+        assert_eq!(read(dir, key)?.as_deref(), Some(old));
+        assert_eq!(effective(dir, key, None)?.as_deref(), Some(new.as_str()));
+        assert!(approve(dir, key, None, &stamp(old), old).is_err());
+        super::super::local_apps::remember(dir, None)?;
+        assert_eq!(effective(dir, key, None)?.as_deref(), Some(old));
+        assert_eq!(read(local.path(), key)?.as_deref(), Some(new.as_str()));
+        Ok(())
+    }
+
     #[test]
     fn scoped_files_and_revision_checks() -> Result<()> {
         let tmp = tempfile::tempdir()?;

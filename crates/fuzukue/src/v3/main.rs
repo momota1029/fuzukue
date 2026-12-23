@@ -24,6 +24,7 @@ mod forge;
 #[path = "../i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
+mod local_apps;
 #[path = "../markdown_editor.rs"]
 #[allow(dead_code)]
 mod markdown_editor;
@@ -269,6 +270,7 @@ fn open_desk(config: Settings, cx: &mut gpui_kit::App) -> Result<()> {
 type Input = Entity<EditorState>;
 type Cx<'a> = Context<'a, Desk>;
 struct Review {
+    checkout: Option<PathBuf>,
     skill: Option<(fuzukue_v3::skills::Skill, String)>,
     id: String,
     source: Input,
@@ -352,6 +354,8 @@ struct Desk {
     drafts: HashMap<String, String>,
     last_list: Instant,
     last_app_check: Instant,
+    checking_apps: bool,
+    local_apps_dir: Option<PathBuf>,
     next_sync: Instant,
     editing: Instant,
     sync_busy: bool,
@@ -422,21 +426,16 @@ impl Desk {
         if let Err(e) = starter::restore(&config.profile, &mut apps) {
             status = tr!("v3-links-error", e = e);
         }
-        if let Some(root) = app_skills::checkout() {
+        let local_apps_dir = local_apps::selected(&config.profile);
+        if let Some(root) = &local_apps_dir {
             for app in &mut apps {
-                match app_skills::local_app(&root, &app.key) {
+                match app_skills::local_app(root, &app.key) {
                     Ok(Some(source)) => app.source = source,
                     Ok(None) => (),
                     Err(e) => status = e.to_string(),
                 }
             }
         }
-        apps.push(Application {
-            key: "development".into(),
-            name: tr!("v3-development").into(),
-            source: include_str!("apps/development.yu").into(),
-            origin: None,
-        });
         for path in catalog::list(&config.profile)
             .unwrap_or_default()
             .into_iter()
@@ -570,6 +569,8 @@ impl Desk {
             references: HashMap::new(),
             drafts: Default::default(),
             last_app_check: Instant::now() - Duration::from_secs(2),
+            checking_apps: false,
+            local_apps_dir,
             last_list: Instant::now() - Duration::from_secs(5),
             next_sync: Instant::now(),
             editing: Instant::now(),
@@ -772,8 +773,7 @@ impl Desk {
         }
         self.active = app;
         self.rename = None;
-        let dialogue = is_dialogue(&file)
-            && !matches!(self.apps[app].key.as_str(), "research" | "development");
+        let dialogue = is_dialogue(&file) && self.apps[app].key != "research";
         if dialogue {
             self.last_thread = file.clone();
         }
@@ -809,7 +809,6 @@ impl Desk {
             self.select_panel("@tree", cx);
         } else {
             self.inbox = match self.apps[self.active].key.as_str() {
-                "development" => "@dev",
                 _ if is_dialogue(&self.file) => "@files",
                 "reading" => "materials",
                 "book" => "chapters",
@@ -1008,11 +1007,6 @@ impl Desk {
             cx.notify();
             return;
         }
-        if self.tab_app() == "development" && self.development().is_none_or(|v| v.is_empty()) {
-            self.status = tr!("v3-dev-hint").into();
-            cx.notify();
-            return;
-        }
         if self.uploads.loading(&self.room_key()) {
             self.status = tr!("v3-loading-attachments").into();
             cx.notify();
@@ -1062,34 +1056,45 @@ impl Desk {
             } else {
                 Default::default()
             };
+            let permission = self.chat_permission();
+            let folders = self.development().cloned();
+            let commands = (self.tabs.dialogue_commands
+                && self.tab_app().is_empty()
+                && permission.is_some_and(|p| p.commands()))
+            .then(|| fuzukue_v3::CommandContext {
+                workspaces: folders.clone().unwrap_or_default(),
+                apps: if permission == Some(fuzukue_v3::PermissionMode::AllowAll) {
+                    self.command_apps()
+                } else {
+                    None
+                },
+            });
+            let legacy = self.legacy_development();
             let op = sync::Operation::Ask {
-                permission: self.chat_permission(),
+                permission,
+                commands,
                 skills,
-                development: self.development().cloned(),
+                development: folders,
                 desktop: self.desktop_chat(cx),
                 notebook: self.notebook().to_owned(),
-                open_apps: if self.development().is_none()
+                open_apps: if !legacy
                     && self.tabs.thread_settings
                     && is_dialogue(&self.file)
                     && (!self.project().is_empty() || self.tabs.desktop_projects.is_some())
                 {
                     self.apps
                         .iter()
-                        .filter(|a| a.key != "development")
                         .map(|a| (a.key.clone(), a.name.clone()))
                         .collect()
                 } else {
                     Default::default()
                 },
-                tabs: if self.development().is_none()
-                    && is_dialogue(&self.file)
-                    && self.previous.is_some()
-                {
+                tabs: if !legacy && is_dialogue(&self.file) && self.previous.is_some() {
                     self.open_tools(cx)
                 } else {
                     vec![]
                 },
-                project: if self.development().is_none() {
+                project: if !legacy {
                     self.project().to_owned()
                 } else {
                     String::new()
@@ -1102,7 +1107,7 @@ impl Desk {
                 attachments,
                 message,
                 app: Some(if self.tab_app().is_empty() {
-                    include_str!("studio.yu").into()
+                    self.apps[0].source.clone()
                 } else {
                     self.apps[self.active].source.clone()
                 }),

@@ -5,6 +5,49 @@ use fuzukue_v3_chat::{self as chat, Event, Input, Output};
 #[cfg(test)]
 use std::collections::BTreeMap;
 
+// The desktop has one checkout but can talk to both the native Windows
+// server and its WSL peer. Only the receiving server knows its filesystem.
+fn local_apps_path(path: String) -> Option<std::path::PathBuf> {
+    let root = std::path::Path::new(&path);
+    if root.is_absolute() {
+        return Some(root.to_owned());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let distro = std::env::var("WSL_DISTRO_NAME").ok()?;
+        return wsl_apps_path(&path, &distro).map(std::path::PathBuf::from);
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn wsl_apps_path(path: &str, distro: &str) -> Option<String> {
+    if distro.is_empty() {
+        return None;
+    }
+    let s = path.replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
+        return Some(format!(
+            "/mnt/{}{}",
+            char::from(bytes[0].to_ascii_lowercase()),
+            &s[2..]
+        ));
+    }
+    let unc = s.strip_prefix("//").or_else(|| s.strip_prefix("UNC/"))?;
+    let (host, tail) = unc.split_once('/')?;
+    if !host.eq_ignore_ascii_case("wsl.localhost") && !host.eq_ignore_ascii_case("wsl$") {
+        return None;
+    }
+    let (dist, rest) = tail.split_once('/')?;
+    if !dist.eq_ignore_ascii_case(distro) || rest.is_empty() {
+        return None;
+    }
+    Some(format!("/{rest}"))
+}
+
 type TurnKey = (String, String, String);
 pub(super) type Running =
     std::sync::Arc<std::sync::Mutex<std::collections::HashMap<TurnKey, tokio::task::AbortHandle>>>;
@@ -14,6 +57,8 @@ impl Server {
     pub fn ask(
         &self,
         permission: fuzukue_v3::PermissionMode,
+        commands: Option<fuzukue_v3::CommandContext>,
+        local_cli: bool,
         development: Option<Vec<String>>,
         desktop: Option<(chat::Desktop, super::workspaces::Lease)>,
         file: String,
@@ -79,12 +124,40 @@ impl Server {
             "研究の記録先が変わりました。再確認してください"
         );
         let mut roots = vec![];
-        if permission.commands() && development.is_none() {
+        let mut apps = None;
+        if let Some(context) = commands {
+            let thread = store.thread(&file)?;
+            ensure!(
+                !thread.research
+                    && scope.is_none()
+                    && thread.development.as_deref().unwrap_or_default() == context.workspaces,
+                "作業先が変更されました。対話を開き直してください"
+            );
+            for alias in context.workspaces {
+                roots.push((alias.clone(), store.folders.development_path(&alias)?));
+            }
+            if let Some(path) = context.apps {
+                let root = local_apps_path(path)
+                    .context("この環境から fuzukue-apps の作業コピーを開けません")?;
+                ensure!(
+                    local_cli && root.is_absolute() && root.is_dir(),
+                    "fuzukue-apps の作業コピーを開けません"
+                );
+                apps = Some(root);
+            }
+        }
+        if roots.is_empty() && permission.commands() && development.is_none() {
             if let Some(selected) = &project {
                 roots.push((
                     selected.label.clone(),
                     store.folders.development_path(&selected.label)?,
                 ));
+            } else if local_cli {
+                // A full-access dialogue can begin before a project is bound.
+                // Do not choose an arbitrary manuscript from the MCP catalogue.
+                if let Some(dir) = std::env::home_dir().filter(|p| p.is_dir()) {
+                    roots.push(("~".to_string(), dir));
+                }
             } else if let Some((catalog, _)) = &desktop {
                 for name in &catalog.names {
                     if !name.contains(':') {
@@ -308,6 +381,7 @@ impl Server {
         let config = store
             .configured(self.chat.clone(), app_id)
             .with_access(permission, roots)
+            .with_local_cli(local_cli, apps)
             .with_journal(journal)
             .with_bridge(bridge)
             .with_inbox(inbox, names);
@@ -719,6 +793,32 @@ fn append_note(store: &Store, file: &str, base: &str, note: &str) -> Result<(Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checkout_path_belongs_to_the_codex_host() {
+        let wsl = |path| super::wsl_apps_path(path, "Ubuntu");
+        assert_eq!(
+            wsl(r"C:\Users\Writer A\fuzukue-apps").as_deref(),
+            Some("/mnt/c/Users/Writer A/fuzukue-apps")
+        );
+        assert_eq!(wsl(r"\\?\D:\desk").as_deref(), Some("/mnt/d/desk"));
+        assert_eq!(
+            wsl(r"\\wsl.localhost\ubuntu\home\test\apps").as_deref(),
+            Some("/home/test/apps")
+        );
+        assert_eq!(
+            wsl(r"\\?\UNC\wsl$\Ubuntu\home\apps").as_deref(),
+            Some("/home/apps")
+        );
+        assert_eq!(wsl(r"\\wsl.localhost\Debian\home\test\apps"), None);
+        assert_eq!(wsl(r"\\server\share\apps"), None);
+        assert_eq!(wsl(r"C:relative"), None);
+        let local = std::env::current_dir().unwrap();
+        assert_eq!(
+            super::local_apps_path(local.to_str().unwrap().into()).unwrap(),
+            local
+        );
+    }
+
     use super::*;
     use crate::store::Document;
     #[test]

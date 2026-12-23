@@ -87,6 +87,7 @@ pub(super) enum Purpose {
     Development,
     FolderCopy,
     Material,
+    AppSource,
     Image,
     Manuscript,
     Save(&'static str),
@@ -117,7 +118,7 @@ impl Purpose {
     }
     pub(super) fn filter(self) -> Option<&'static str> {
         match self {
-            Self::Manuscript => Some("yu"),
+            Self::Manuscript | Self::AppSource => Some("yu"),
             Self::Image => Some("png/jpg/jpeg"),
             purpose => purpose.extension(),
         }

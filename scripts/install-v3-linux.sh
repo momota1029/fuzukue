@@ -49,6 +49,7 @@ tex_files=(
     fonts/lmsans12-regular.otf
     fonts/lmsans17-regular.otf
     fonts/HaranoAjiGothic-Bold.otf
+    fonts/HaranoAjiGothic-Regular.otf
     fonts/texgyreheros-regular.otf
     fonts/texgyreheros-bold.otf
     fonts/texgyreheros-italic.otf

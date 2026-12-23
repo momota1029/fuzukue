@@ -15,6 +15,7 @@ pub(super) use definitions::definitions_sheet;
 mod external;
 pub(super) use external::Catalog;
 mod ams;
+mod board;
 mod diagram;
 mod environments;
 mod finish;
@@ -60,6 +61,7 @@ pub(super) struct Document {
     pub text: String,
     pub notes: BTreeSet<String>,
     pub pending: Vec<String>,
+    pub(super) media_requests: BTreeSet<String>,
     external: Catalog,
     missing_inputs: bool,
     pane: Option<f64>,
@@ -87,6 +89,7 @@ pub(super) struct Document {
     stack_macro: Option<String>,
     numbering: numbering::Numbers,
     manual: manual::Items,
+    reference_list: bool,
     statements: statements::Statements,
     bib_heading: Option<(String, String)>,
     table: tables::Format,
@@ -371,7 +374,41 @@ fn font(cmd: &str) -> Option<u8> {
     })
 }
 
-fn strip_comments(mut s: &str) -> String {
+// Read complete declarations only. Implementation code such as file I/O,
+// package hooks and unmatched groups must not reach the document body.
+pub(super) fn style_declaration(s: &str) -> Option<&str> {
+    if let Some(decl) = declaration(s) {
+        return Some(decl.tail);
+    }
+    let (cmd, t) = command(s)?;
+    let unstar = t.strip_prefix('*').unwrap_or(t);
+    Some(match cmd {
+        "newtheorem" => skip_option(group(skip_option(group(unstar)?.1))?.1),
+        "DeclareMathOperator" => group(arg(unstar)?.1)?.1,
+        "theoremstyle" | "graphicspath" | "geometry" | "setbeamersize" | "setbeameroption" => {
+            group(t)?.1
+        }
+        "setmainfont" | "setsansfont" | "setmonofont" | "setmathfont" => {
+            skip_option(group(skip_option(t))?.1)
+        }
+        "setbeamercolor" | "setbeamerfont" => group(group(unstar)?.1)?.1,
+        "setbeamertemplate" => {
+            let rest = group(t)?.1;
+            if let Some((_, tail)) = option(rest) {
+                skip_option(tail)
+            } else {
+                group(rest)?.1
+            }
+        }
+        "numberwithin" | "counterwithin" | "colorlet" | "setlength" => group(group(t)?.1)?.1,
+        "definecolor" | "crefname" | "Crefname" => group(group(group(t)?.1)?.1)?.1,
+        "def" | "gdef" | "long" | "newenvironment" | "renewenvironment" | "provideenvironment"
+        | "newcolumntype" | "newcounter" => Document::default().register(cmd, t)?,
+        _ => return None,
+    })
+}
+
+pub(super) fn strip_comments(mut s: &str) -> String {
     let mut clean = String::new();
     while !s.is_empty() {
         if s.starts_with('%') {
@@ -1242,6 +1279,18 @@ impl Document {
                 let mut first = true;
                 loop {
                     let (line, tail) = metadata_row(lines);
+                    if field == "author" && first && tail.is_none() && self.layout.js.is_some() {
+                        if let Some(names) = credits::authors(line) {
+                            self.paragraph();
+                            self.emit("\\authors{\n\n");
+                            for author in names {
+                                self.front("author", author, depth)?;
+                            }
+                            self.emit("}");
+                            self.paragraph();
+                            break;
+                        }
+                    }
                     let subtitle = self.layout.js.is_some()
                         && !first
                         && field == "title"
@@ -1602,15 +1651,22 @@ impl Document {
                 // right margin, outside the centered display's width.
                 if let Some(expr) = inner.trim_end().strip_suffix(r"\qedhere").filter(|expr| {
                     !matches!(l, "$" | r"\(" | r"\begin{math}")
-                        && self
-                            .layout
-                            .js
-                            .as_ref()
-                            .is_some_and(|js| js.proof_name.is_some())
+                        && (self.layout.ams.is_some()
+                            || self
+                                .layout
+                                .js
+                                .as_ref()
+                                .is_some_and(|js| js.proof_name.is_some()))
                         && !expr.trim().is_empty()
                 }) {
                     self.formula(l, expr.trim_end(), r)?;
-                    self.js_qed_line();
+                    if self.layout.ams.is_some() {
+                        self.paragraph();
+                        self.emit(r"\qed_here()");
+                        self.paragraph();
+                    } else {
+                        self.js_qed_line();
+                    }
                 } else {
                     self.formula(l, inner, r)?;
                 }
@@ -1992,7 +2048,22 @@ impl Document {
                     s = &s[1..];
                     continue;
                 }
-                if c == '-' && s.starts_with("--") && self.layout.ams.is_some() {
+                if s.starts_with("https://")
+                    || s.starts_with("http://")
+                    || s.starts_with("www.")
+                    || s.starts_with("mailto:")
+                {
+                    let end = s
+                        .find(|c: char| c.is_whitespace() || "\\{}$".contains(c))
+                        .unwrap_or(s.len());
+                    let url = &s[..end];
+                    if url.contains("--") {
+                        self.plain_or_literal(url);
+                        s = &s[end..];
+                        continue;
+                    }
+                }
+                if s.starts_with("--") {
                     let (dash, skip) = if s.starts_with("---") {
                         ('—', 3)
                     } else {
@@ -2469,9 +2540,23 @@ impl Document {
                         }
                     }
                 }
+                "note" if self.slides && group(t).is_some() => {
+                    let (body, after) = group(t).unwrap();
+                    if self.speaker_notes(body).is_none() {
+                        self.unresolved(&s[..s.len() - after.len()]);
+                    }
+                    next = after;
+                }
                 "begin" | "end" if group(t).is_some() => {
                     let (kind, tail) = group(t).unwrap();
                     let open = cmd == "begin";
+                    if open && self.slides && kind == "gdpage" {
+                        if let Some((body, after)) = environments::parts(tail, kind) {
+                            self.board(body);
+                            s = after;
+                            continue;
+                        }
+                    }
                     if open && kind == "titlepage" && self.layout.js.is_some() {
                         if let Some((body, after)) = environments::parts(tail, kind) {
                             self.paragraph();
@@ -2774,13 +2859,33 @@ impl Document {
                             if open
                                 && !self.slides
                                 && self.layout.ams.is_some()
-                                && let Some((body, after)) = environments::parts(tail, "proof")
-                                && option(body).is_none() =>
+                                && let Some((body, after)) = environments::parts(tail, "proof") =>
                         {
                             // Keep a native proof around independent
                             // equations, alignments and nested statements.
                             self.paragraph();
-                            self.emit(r"\proof{");
+                            let body = if let Some((title, rest)) = option(body) {
+                                let title = title.trim();
+                                if jsclasses::literal(title).is_some()
+                                    && !title.ends_with(['.', '!', '?'])
+                                {
+                                    self.emit(format!(
+                                        "\\proof(title=\"{}\"){{",
+                                        verbatim::quoted(title, false)
+                                    ));
+                                } else {
+                                    self.emit(r"\proof{\proof_heading[");
+                                    self.render_title(title, depth + 1)?;
+                                    if !title.is_empty() && !title.ends_with(['.', '!', '?']) {
+                                        self.text.push('.');
+                                    }
+                                    self.emit("] ");
+                                }
+                                rest
+                            } else {
+                                self.emit(r"\proof{");
+                                body
+                            };
                             self.render(body.trim(), depth + 1)?;
                             self.paragraph();
                             self.emit("}");
@@ -3006,6 +3111,27 @@ impl Document {
                                         self.emit(r"\strong[参考文献]");
                                         self.paragraph();
                                     }
+                                } else if self.manual.active() && self.bib_heading.is_none() {
+                                    // Let the article writer keep the original entry order
+                                    // and class-owned bibliography on a TeX round trip.
+                                    self.reference_list = true;
+                                    self.emit(if self.layout.js.is_some() {
+                                        if self.layout.custom_head
+                                            && self
+                                                .macros
+                                                .get("section")
+                                                .is_some_and(|(_, s)| s.contains(r"\sub"))
+                                        {
+                                            "\\reference_section(compact=true, \"参考文献\"){"
+                                        } else {
+                                            "\\reference_section(\"参考文献\"){"
+                                        }
+                                    } else if self.captions.live {
+                                        "\\reference_list(\"References\"){"
+                                    } else {
+                                        "\\reference_list(\"参考文献\"){"
+                                    });
+                                    self.paragraph();
                                 } else if self.manual.active() && self.layout.js.is_some() {
                                     let (title, key) = self
                                         .bib_heading
@@ -3037,6 +3163,9 @@ impl Document {
                                         "\\section*{参考文献}\n"
                                     });
                                 }
+                            } else if std::mem::take(&mut self.reference_list) {
+                                self.emit("}");
+                                self.paragraph();
                             }
                         }
                         "theorem" | "thm" | "lemma" | "lem" | "defn" | "definition" | "prop"
@@ -3445,6 +3574,12 @@ impl Document {
                         _ => "TikZ",
                     });
                     next = &t[1..];
+                }
+                "textendash" | "textemdash" => {
+                    self.text.push(if cmd == "textendash" { '–' } else { '—' });
+                    next = t
+                        .strip_prefix("{}")
+                        .unwrap_or_else(|| t.trim_start_matches([' ', '\t']));
                 }
                 "mdash" => self.text.push('—'),
                 "cs" | "qc" | "cn" | "env" | "pkg" | "fn" | "cls" | "opt" | "nipkg" | "ncn"
@@ -4177,6 +4312,20 @@ impl Document {
                         self.paragraph();
                     }
                     if let Some((body, tail)) = group(next) {
+                        if cmd == "thanks"
+                            && !self.slides
+                            && self.layout.js.is_some()
+                            && !body.contains(['$', '[', ']'])
+                            && !body.contains("\n\n")
+                            && !body.contains(r"\begin")
+                            && !body.trim().is_empty()
+                        {
+                            self.emit(r"\thanks[");
+                            self.render(&body.replace(r"\\", "　"), depth + 1)?;
+                            self.emit("]");
+                            s = tail;
+                            continue;
+                        }
                         if cmd == "footnote" && !self.slides && self.layout.custom_head {
                             if let Some(note) = layout::note(body) {
                                 self.emit(note);

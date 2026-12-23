@@ -109,6 +109,7 @@ pub(super) struct Tabs {
     pub roots_version: usize,
     pub thread_settings: bool,
     pub chat_permissions: Option<bool>,
+    pub dialogue_commands: bool,
     pub app_skills: bool,
     rails: HashMap<String, Rail>,
     pub tools: HashMap<(String, String), (fuzukue_v3::TabTools, String)>,
@@ -193,7 +194,7 @@ impl Tabs {
         }
     }
     pub fn sync_archives(&mut self, threads: &[Thread]) {
-        for app in ["", "research", "development"] {
+        for app in ["", "research"] {
             let rail = self.rails.entry(app.into()).or_default();
             rail.closed.retain(|key| !is_dialogue(key));
             for thread in threads
@@ -297,8 +298,13 @@ impl Desk {
         self.tabs.restore(session);
     }
 
+    pub(super) fn legacy_development(&self) -> bool {
+        !self.tabs.dialogue_commands
+            && self.development().is_some_and(|roots| !roots.is_empty())
+            && self.chat_permission().is_some_and(|p| p.commands())
+    }
     pub fn development(&self) -> Option<&Vec<String>> {
-        if self.tab_app() != "development" {
+        if !self.tab_app().is_empty() {
             return None;
         }
         self.threads
@@ -330,10 +336,7 @@ impl Desk {
         }
     }
     pub fn tab_app(&self) -> &str {
-        if is_dialogue(&self.file)
-            && !self.research_thread()
-            && self.apps[self.active].key != "development"
-        {
+        if is_dialogue(&self.file) && !self.research_thread() {
             ""
         } else {
             &self.apps[self.active].key
@@ -378,7 +381,7 @@ impl Desk {
                     rows.push((server, key.clone(), text));
                 }
             } else {
-                if global || matches!(self.tab_app(), "research" | "development") {
+                if global || self.tab_app() == "research" {
                     for t in &desk.threads {
                         if t.app() == self.tab_app() && !desk.tabs.closed(self.tab_app(), &t.key) {
                             rows.push((server, t.key.clone(), title(&t.title)));

@@ -26,7 +26,15 @@ pub(super) struct Book {
 #[serde(untagged)]
 enum Mark {
     Turn(i8, f32, f32, f32),
-    Image(i8, f32, f32, f32, f32, String),
+    Image(
+        i8,
+        f32,
+        f32,
+        f32,
+        f32,
+        String,
+        #[serde(default)] Option<([f32; 4], bool)>,
+    ),
     Glyph(u32, f32, f32, f32, u32),
     Rule(i8, f32, f32, f32, f32, u32),
     Stroke(i8, f32, f32, f32, f32, f32, u32),
@@ -263,7 +271,7 @@ impl Canvas {
             .marks
             .iter()
             .filter_map(|mark| match mark {
-                Mark::Image(-4, _, _, _, _, name) => Some(name.as_str()),
+                Mark::Image(-4, _, _, _, _, name, _) => Some(name.as_str()),
                 _ => None,
             })
             .collect();
@@ -297,9 +305,9 @@ impl Canvas {
                     sheet = Transform::from_scale(scale, scale).post_concat(turn);
                     continue;
                 }
-                Mark::Image(tag, x, y, width, height, ref name) => {
+                Mark::Image(tag, x, y, width, height, ref name, viewport) => {
                     ensure!(tag == -4, "Unknown Yumark image command");
-                    images.paint(name, &mut paper, scale, [x, y, width, height])?;
+                    images.paint(name, &mut paper, scale, [x, y, width, height], viewport)?;
                     continue;
                 }
                 Mark::Vector(ref vector) => {

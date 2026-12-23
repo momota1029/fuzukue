@@ -11,6 +11,11 @@ pub(super) struct Definitions {
 }
 
 impl Definitions {
+    pub(super) fn opening(&self, name: &str) -> Option<&str> {
+        let env = self.environments.get(name)?;
+        (env.arity == 0).then_some(env.open.as_str())
+    }
+
     pub(super) fn minipage(&self, name: &str) -> Option<&str> {
         let env = self.environments.get(name)?;
         if env.arity != 0 || env.close.trim() != r"\end{minipage}" {

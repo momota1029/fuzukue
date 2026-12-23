@@ -175,6 +175,16 @@ pub struct TabTools {
     pub tools: Vec<Value>,
 }
 
+/// Pinned by the initiating desktop when a dialogue turn is queued. The
+/// server resolves aliases again and compares them with the thread before use.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommandContext {
+    pub workspaces: Vec<String>,
+    /// Only sent for full access on a locally launched host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<String>,
+}
+
 /// Selected by the user for an individual turn. Keep the v2 names on disk.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -522,6 +532,8 @@ pub enum Request {
     Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commands: Option<CommandContext>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         skills: skills::Skills,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -660,6 +672,8 @@ pub enum Reply {
         /// None for older servers. True when native command modes are available.
         #[serde(default)]
         chat_permissions: Option<bool>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dialogue_commands: bool,
         #[serde(default)]
         thread_settings: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -896,10 +910,10 @@ pub struct DesktopFolders {
 }
 
 impl Thread {
+    // Legacy development threads and ordinary dialogue already share the
+    // same storage room. Keep the keys, attachments and folder selections.
     pub fn app(&self) -> &'static str {
-        if self.development.is_some() {
-            "development"
-        } else if self.research {
+        if self.research {
             "research"
         } else {
             ""

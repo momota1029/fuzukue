@@ -344,6 +344,9 @@ fn phases_are_declared_once_and_count_frames_after_edits() {
         (2, r"\frame"),
         (3, r#"\frame(section = "夏")"#),
     ] {
-        assert_eq!(native::frame_command(page, Some(&theme), n, None), expected);
+        assert_eq!(
+            native::frame_command(page, Some(&theme), n, None, false),
+            expected
+        );
     }
 }

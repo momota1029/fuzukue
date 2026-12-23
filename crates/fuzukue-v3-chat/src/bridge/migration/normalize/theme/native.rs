@@ -365,6 +365,7 @@ pub(in super::super) fn frame_command(
     theme: Option<&Theme>,
     n: usize,
     alignment: Option<char>,
+    plain: bool,
 ) -> String {
     let mut args = Options::default();
     if let Some(t) = theme {
@@ -410,9 +411,9 @@ pub(in super::super) fn frame_command(
                 args.add("appendix", true);
             }
         }
-        if t.plain.contains(&n) {
-            args.add("plain", true);
-        }
+    }
+    if plain || theme.is_some_and(|t| t.plain.contains(&n)) {
+        args.add("plain", true);
     }
     if let Some(key) = alignment.filter(|&key| key != page.align) {
         args.add("align", string(align(key)));

@@ -423,7 +423,13 @@ impl Layout {
                 Some((margin("text margin left")?, margin("text margin right")?))
             });
         let screen = if slides {
-            super::paper::Screen::read(preamble)
+            let mut page = super::paper::Screen::read(preamble);
+            // A custom package may suppress all Beamer furniture. The
+            // picture and note commands still need the native frame writer.
+            if body.contains("{gdpage}") || body.contains(r"\note{") {
+                page.classic = true;
+            }
+            page
         } else {
             Default::default()
         };
@@ -761,6 +767,7 @@ impl Layout {
                         self.theme.as_ref(),
                         index + 1,
                         align,
+                        self.frames.get(&(index + 1)).is_some_and(|spec| spec.plain),
                     ),
                 });
             }

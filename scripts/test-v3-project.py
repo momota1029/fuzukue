@@ -1119,6 +1119,66 @@ def check_author_resources(api, root):
     print("Author file arguments, formula index, line range, stale source and chat save passed")
 
 
+def check_local_style(api, root):
+    directory = root / "talk"
+    assets = directory / "style"
+    assets.mkdir(parents=True)
+    entry = directory / "talk.tex"
+    entry.write_text(r"""\documentclass[aspectratio=169,10pt]{beamer}
+\IfFileExists{./style/page.sty}{%
+ \def\input@path{{./style/}}%
+ \graphicspath{{./style/}}%
+}{}
+\usepackage{page}
+\begin{document}
+\begin{frame}[plain]
+\begin{gdpage}
+\GDrect{0}{0}{1600}{900}{FCFCFC}
+\GDtext{50}{60}{1200}{l}{30}{123456}{\textbf{Numbers 1--3}}
+\GDpanel{200}{400}{350}{250}{800}{600}{40bp 60bp 80bp 120bp}{example.png}
+\end{gdpage}
+\note{Speaker only.\par Second note.}
+\end{frame}
+\end{document}""")
+    original = base64.b64decode(v3["PNG"])
+    (assets / "example.png").write_bytes(original)
+    style = assets / "page.sty"
+    definition = r"""\RequirePackage{graphicx}
+\setbeamercolor{normal text}{fg=black,bg=white}
+\setbeamertemplate{footline}{}
+\newenvironment{gdpage}{\setlength{\unitlength}{0.1mm}\begin{picture}(1600,900)}{\end{picture}}
+\endinput
+This must never appear."""
+    style.write_text(definition)
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path="talk/talk.tex")
+    source, mapping = draft["source"], draft["map"]
+    assert "use std::mark::beamer::theme::*" in source
+    assert r"\frame(plain = true)" in source and r"\rect_at(0, 0, 160, 90" in source
+    assert r"\text_box(bold = true, 5, 6, 120, 3," in source
+    assert r"\image_at(trim = crop(0.05, 0.2, 0.1, 0.1)" in source
+    assert "This must never appear" not in source
+    assert mapping["project"]["styles"] == ["talk/style/page.sty"]
+    assert not mapping["project"]["pending"]
+    args = dict(file=THREAD, workspace=PROJECT, folder="", source=source, map=mapping)
+    style.write_text(definition.replace("0.1mm", "0.2mm"))
+    api("save_migration", "error", **args)
+    assert not entry.with_suffix(".yu").exists()
+    style.write_text(definition)
+    api("save_migration", "saved", **args)
+    file = PROJECT + "/talk/talk.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    tex = v3["export"](api, file, known, "tex")
+    assert b"/Image" in pdf and r"\clipbox{" in tex and r"\SlideText{" in tex
+    assert r"\note{" in tex and tex.count("Speaker only.") == 1
+    if shutil.which("pdftotext"):
+        text = subprocess.run(["pdftotext", "-", "-"], input=pdf,
+                              stdout=subprocess.PIPE, check=True).stdout.decode()
+        assert "1–3" in "".join(text.split()) and "Speaker" not in text, text
+    assert (assets / "example.png").read_bytes() == original and style.read_text() == definition
+    print("Local package resolution, dependency conflicts, editable picture, crop, notes and re-export passed")
+
+
 def check_claims(api, root):
     entry = root / "lemmas.tex"
     entry.write_bytes(NUMBERED_CLAIMS.encode())
@@ -1131,9 +1191,13 @@ def check_claims(api, root):
     known = api("sync", "snapshot", file=file)["known"]
     pdf = v3["export"](api, file, known, "pdf")
     tex = v3["export"](api, file, known, "tex")
-    for n in (1, 2):
-        assert rf"\begin{{yuClaim}}{{{n}}}\label{{" in tex
-    assert tex.count(r"\end{yuClaim}") == 2 and r"\pageref{" in tex and r"\hfill" in tex
+    # A single, document-wide counter produces 1 and 2, even inside
+    # section 1. A conventional lemma should be editable in LaTeX.
+    assert r"\newtheorem{lemma}{補題}" in tex.splitlines()
+    assert r"\setcounter{lemma}" not in tex and r"\renewcommand{\section}" not in tex
+    for name in ("lem_first", "lem_next"):
+        assert rf"\begin{{lemma}}\label{{{name}}}" in tex and rf"\ref{{{name}}}" in tex
+    assert tex.count(r"\end{lemma}") == 2 and r"\pageref{sec_proof}" in tex and r"\hfill" in tex
     assert r"\textbackslash{}go" not in tex
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,
@@ -1250,6 +1314,7 @@ def test_tex(server):
             check_unresolved_references(api, path.parent)
             check_frame_links(api, path.parent)
             check_slide_images(api, path.parent)
+            check_local_style(api, path.parent)
             check_article_images(api, path.parent)
             check_claims(api, path.parent)
             check_author_resources(api, path.parent)

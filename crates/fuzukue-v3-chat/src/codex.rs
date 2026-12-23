@@ -145,6 +145,7 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     use fuzukue_v3::PermissionMode;
     let native = matches!(stage, Stage::Act) && config.permission.commands();
     let full = native && config.permission == PermissionMode::AllowAll;
+    let personal = full && config.local_cli;
     let cwd = if native {
         config
             .roots
@@ -209,6 +210,13 @@ pub(super) async fn invoke<T: DeserializeOwned>(
                 if native {
                     prompt.extend_from_slice(b" Native tools are also available. Read the project instructions. Use commands for requested work, verification and updates. Keep unrelated changes intact. Only publish or send external messages at the user's explicit request. Local working folders (aliases and paths): ");
                     serde_json::to_writer(&mut prompt, &config.roots)?;
+                    if full {
+                        prompt.extend_from_slice(b" Full access is enabled on this host. The folders are starting locations, not a filesystem boundary. You can use the shell, git, gh and the network for the requested work, including outside registered workspaces. Resolve user paths on this host. Keep local work local unless explicitly asked to publish it. Respect each repository's AGENTS.md. Verify your changes and report what is still unverified.");
+                        if let Some(root) = &config.apps {
+                            prompt.extend_from_slice(include_bytes!("codex/local-apps.md"));
+                            serde_json::to_writer(&mut prompt, root)?;
+                        }
+                    }
                 }
             }
         }
@@ -242,11 +250,12 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     command
         .env_clear()
         .current_dir(cwd)
+        .args(["exec", "--ephemeral"]);
+    if !personal {
+        command.args(["--ignore-user-config", "--ignore-rules"]);
+    }
+    command
         .args([
-            "exec",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
             "--skip-git-repo-check",
             "--sandbox",
             if full {
@@ -269,7 +278,7 @@ pub(super) async fn invoke<T: DeserializeOwned>(
             }
         }
     }
-    if options.no_subagents {
+    if options.no_subagents && !personal {
         command.arg("--no-subagents");
     }
     set_model(&mut command, config)?;
@@ -280,14 +289,20 @@ pub(super) async fn invoke<T: DeserializeOwned>(
         } else {
             "web_search=\"disabled\""
         },
-        "features.codex_hooks=false",
-        "features.multi_agent=false",
-        "features.multi_agent_v2=false",
-        "features.computer_use=false",
-        "features.code_mode=false",
-        "features.skill_mcp_dependency_install=false",
     ] {
         command.args(["-c", option]);
+    }
+    if !personal {
+        for option in [
+            "features.codex_hooks=false",
+            "features.multi_agent=false",
+            "features.multi_agent_v2=false",
+            "features.computer_use=false",
+            "features.code_mode=false",
+            "features.skill_mcp_dependency_install=false",
+        ] {
+            command.args(["-c", option]);
+        }
     }
     if !native {
         for option in [
@@ -311,6 +326,31 @@ pub(super) async fn invoke<T: DeserializeOwned>(
         .map(|dir| dir.path().join("suggestions.json"));
     command.arg("-");
     configure_cli(&mut command, dir.path());
+    if personal {
+        // Reuse the host's normal login and tool locations. Keep server
+        // variables and Fuzukue's launcher keys out of the child environment.
+        for key in [
+            "GH_CONFIG_DIR",
+            "XDG_CONFIG_HOME",
+            "SSH_AUTH_SOCK",
+            "GIT_CONFIG_GLOBAL",
+            "YULANG_DIR",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "PKG_CONFIG_PATH",
+            "LIBRARY_PATH",
+            "YUMARK_FONTS",
+            "FUZUKUE_YUMARK_CANVAS",
+            "FUZUKUE_YUMARK_APP",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        if let Some(root) = &config.apps {
+            command.env("FUZUKUE_APPS_DIR", root);
+        }
+    }
     // A research task may run for days. The server owns explicit cancellation.
     let stream = match drafts {
         Some(tx) if options.remote => {

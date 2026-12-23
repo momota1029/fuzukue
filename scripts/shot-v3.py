@@ -2273,7 +2273,7 @@ with tempfile.TemporaryDirectory() as tmp:
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-development.py"))
         keys = {}
         primary = helpers["server"](
-            os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=dev["fixture"](d, root)
+            os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=dev["fixture"](d, root, unified=True)
         )
     elif project or desktop_chat:
         if keys is None:
@@ -2495,16 +2495,68 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(923, 387)
                 wait(lambda: settings()["launch"] is None, "reset choice")
                 print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
+            elif development == "local":
+                time.sleep(2)
+                click(27, 842)
+                time.sleep(1)
+                shot("dialogue-history")
+                click(659, 62)
+                shot("dialogue-folders")
+                click(1163, 349)
+                time.sleep(1)
+                shot("dialogue-copy")
+                click(1147, 425)
+                time.sleep(.7)
+                shot("dialogue-power")
+                click(1195, 377)
+                time.sleep(.75)
+                shot("dialogue-pr")
+                assert len(api("sync", "snapshot", file=":dialogue")["chat"]) == 1
+                assert (d / "local/fuzukue-apps/studio.yu").is_file()
+                assert (d / "local/local-apps.json").is_file()
+                key("Control_L", "a")
+                paste("執筆アプリのメモの見出しを「手元のメモ」に直して。公開はしないで。")
+                key("Control_L", "Return")
+                def edited_turn():
+                    turns = api("sync", "snapshot", file=":dialogue")["chat"]
+                    return len(turns)==2 and turns[-1]["phase"]=="done"
+                wait(edited_turn, "edit a local app from the same dialogue")
+                copy = d / "local/fuzukue-apps/studio.yu"
+                assert "# 手元のメモ" in copy.read_text()
+                time.sleep(1)
+                shot("dialogue-local-edit")
+                click(61, 841)
+                time.sleep(2.5)
+                click(1144, 839)
+                time.sleep(.7)
+                shot("dialogue-local-writer")
+                click(1160, 175)
+                paste("入力内容も残ることを確認")
+                def memo():
+                    return api("sync", "snapshot", file=PAPER, app_id="studio")["app"]
+                wait(lambda: "入力内容も残ることを確認" in memo(), "save before app reload")
+                saved = memo()
+                copy.write_text(copy.read_text().replace("# 手元のメモ", "# 編集後のメモ"))
+                time.sleep(2.8)
+                shot("dialogue-reloaded")
+                assert memo() == saved
+                print("dialogue: local-only edits, PR draft and live reload with memo preserved passed")
             elif development:
                 time.sleep(4)
-                click(195, 842)
-                time.sleep(2)
+                click(26, 842)  # Existing development history is in Dialogue.
+                time.sleep(1.4)
+                click(659, 62)  # Work folders
+                time.sleep(1)
+                click(883, 776)
+                choose_permission(d, 712, "auto")
                 click(450, 826)
                 hold = root / "example/hold"
                 hold.touch()
                 paste("answer が 42 を返すように直して検査して")
                 key("Control_L", "Return", delay=1)
-                wait(lambda: api("sync", "snapshot", file=":dialogue")["chat"][-1].get("reply") == "answer.py が 41 を返すのを再現したよ。42 に直して再検査するね。", "development preview")
+                wait(lambda: "answer.py が 41 を返すのを再現したよ。" in str(
+                    api("sync", "snapshot", file=":dialogue")["chat"][-1].get("progress")
+                ), "development preview")
                 time.sleep(1)
                 paste("取り消す依頼")
                 key("Control_L", "Return", delay=0.5)
@@ -2525,18 +2577,25 @@ with tempfile.TemporaryDirectory() as tmp:
                 wait(lambda: dev_messages()[2:] == ["結果をもう一度確認して", "検査結果をまとめて"], "queued turns in order")
                 time.sleep(1)
                 shot("development")
-                click(1096, 289)
+                click(1096, 477)
                 time.sleep(1)
                 shot("development-diff")
-                click(26, 842)
+                click(1021, 114)  # Back from the diff to this conversation.
                 time.sleep(2)
                 shot("development-chat")
-                click(574, 64)
-                wait(lambda: len([t for t in api("list", "files")["threads"]
-                                 if "development" in t]) == 2, "continue in development")
-                time.sleep(1)
+                def folders_now():
+                    threads = api("list", "files")["threads"]
+                    assert len(threads) == 1
+                    return threads[0].get("development")
+                assert folders_now() == dev["folders"]
+                click(1175, 570)
+                wait(lambda: folders_now() == ["原稿/example"], "remove notes")
+                time.sleep(.5)
+                click(1176, 477)
+                wait(lambda: folders_now() == [], "remove example")
+                time.sleep(.6)
                 shot("development-empty")
-                click(1120, 199)
+                click(1120, 219)
                 time.sleep(1)
                 shot("development-picker")
                 click(601, 548)
@@ -2544,9 +2603,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 key("Return", delay=0.8)
                 wait(lambda: any(t.get("development") == ["原稿/example"]
                                  for t in api("list", "files")["threads"]), "select folder")
-                click(1176, 285)
-                wait(lambda: sum(t.get("development") == [] for t in api("list", "files")["threads"]) == 1, "remove folder")
-                print("development: submit, switch, continue, select and remove folder passed")
+                time.sleep(.6)
+                click(1176, 477)
+                wait(lambda: folders_now() == [], "remove folder")
+                assert len(dev_messages()) == 4
+                print("dialogue: old history, edit, stream, queue, diff and folder changes passed")
             elif desktop_chat:
                 time.sleep(6)
                 click(26, 842)

@@ -6,7 +6,7 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.9) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, five apps, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.12) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Dialogue, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
 Upgrade once by hand from preview.6 or earlier on Windows, or preview.4 or earlier on macOS and WSL. After that, installed desktops check GitHub Releases on startup and apply verified updates on exit. **Settings → Memory** also lets you disable updates or opt into successful main builds with the GitHub CLI. Each machine updates separately.
 
@@ -18,7 +18,7 @@ In the current development build, select a project and send `/tex papers/talk.te
 
 ## Build from source
 
-The [Development app](docs/experiments/project-dialogue.md#開発アプリで直接作業する) in source builds lets Codex edit and test projects directly in selected folders, including folders outside Git.
+In preview.12 and later, [Dialogue](docs/experiments/project-dialogue.md#対話から直接開発する) also opens earlier development conversations. Change permissions in place to run Codex commands. On a local connection, open the work folder panel to select an editable [fuzukue-apps](https://github.com/momota1029/fuzukue-apps) checkout, try changes to apps and skills, and draft a pull request when ready.
 
 The default Cargo packages are the v3 protocol, chat and server. The desktop has a separate lockfile for GPUI. Use a single target directory for both builds.
 

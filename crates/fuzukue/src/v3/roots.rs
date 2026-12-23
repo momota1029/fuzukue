@@ -446,7 +446,7 @@ pub(super) struct Chat {
 
 impl Desk {
     pub(super) fn desktop_chat(&self, cx: &Cx) -> Option<Chat> {
-        if self.development().is_some() || !is_dialogue(&self.file) {
+        if self.legacy_development() || !is_dialogue(&self.file) {
             if !is_dialogue(&self.file) && !self.chat_permission().is_some_and(|p| p.commands()) {
                 return None;
             }

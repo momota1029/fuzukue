@@ -3,6 +3,44 @@
 //! grouped arguments or escaped control symbols on their own line breaks.
 use super::{ams, command, group, strip_comments, Document, Result};
 
+pub(super) fn display_group(source: &str) -> &str {
+    let Some((inner, after)) = group(source.trim()) else {
+        return source;
+    };
+    if !after.trim().is_empty() {
+        return source;
+    }
+    let mut head = inner.trim_start();
+    while let Some(("color", rest)) = command(head) {
+        let Some((_, rest)) = group(rest) else {
+            return source;
+        };
+        head = rest.trim_start();
+    }
+    if let Some((env, _)) = head.strip_prefix(r"\begin").and_then(group) {
+        if matches!(
+            env,
+            "aligned" | "alignedat" | "gathered" | "split" | "multlined"
+        ) {
+            return inner;
+        }
+    }
+    source
+}
+
+#[test]
+fn a_display_group_is_not_a_matrix_cell_or_an_exponent() {
+    let raw = r"{\color{blue}\begin{aligned}a&=1\\b&=2\end{aligned}}";
+    assert_eq!(display_group(raw), &raw[1..raw.len() - 1]);
+    for item in [
+        r"{\begin{aligned}a\\b\end{aligned}}^2",
+        r"{\frac{a}{b}}",
+        r"{x}^{\begin{aligned}a\\b\end{aligned}}",
+    ] {
+        assert_eq!(display_group(item), item);
+    }
+}
+
 /// Some display math wraps individually tagged rows in an aligned block.
 /// Moving only the first tag to the whole display would drop the others.
 pub(super) fn tagged_rows(body: &str) -> Option<&str> {

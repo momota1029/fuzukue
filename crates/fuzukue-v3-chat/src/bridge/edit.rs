@@ -67,7 +67,16 @@ impl Project {
         ensure!(
             matches!(
                 ext.as_str(),
-                "yu" | "tex" | "md" | "markdown" | "bib" | "bibtex" | "lean"
+                "yu" | "tex"
+                    | "sty"
+                    | "cls"
+                    | "inc"
+                    | "def"
+                    | "md"
+                    | "markdown"
+                    | "bib"
+                    | "bibtex"
+                    | "lean"
             ),
             "This project file is read-only"
         );

@@ -178,13 +178,14 @@ impl Project {
     /// Each row lists alternatives for one image, in resolution order.
     pub fn tex_figure_inputs(&self, entry: &str) -> Result<Vec<Vec<String>>> {
         let book = Book::read_with_options(self, entry, true)?;
-        if !book.tex.contains("includegraphics") {
+        if !book.tex.contains("includegraphics") && !book.tex.contains(r"\begin{gdpage}") {
             return Ok(Vec::new());
         }
         let search = Search::new(self, book.parent.as_deref().unwrap_or(entry), &book.tex);
         let mut rows = std::collections::BTreeSet::new();
         let mut budget = 8 * MAX_SEARCH;
-        for raw in book.document(false)?.pending {
+        let doc = book.document(false)?;
+        for raw in doc.pending.into_iter().chain(doc.media_requests) {
             let Some((_, choices)) = search.choices(&raw) else {
                 continue;
             };
@@ -211,7 +212,7 @@ impl Book {
         entry: &str,
         siblings: bool,
     ) -> Result<()> {
-        if !self.tex.contains("includegraphics") {
+        if !self.tex.contains("includegraphics") && !self.tex.contains(r"\begin{gdpage}") {
             return Ok(());
         }
         let doc = self.document(false)?;
@@ -230,7 +231,7 @@ impl Book {
         let mut number = 0;
         let mut by_path = BTreeMap::<(String, usize), String>::new();
         let mut missing = std::collections::BTreeSet::new();
-        'images: for raw in doc.pending {
+        'images: for raw in doc.pending.into_iter().chain(doc.media_requests) {
             if self.media.names.contains_key(&raw) {
                 continue;
             }
@@ -306,8 +307,7 @@ impl Book {
             }
         }
         if !self.media.files.is_empty() {
-            // A frame can currently place one image. A second, unresolved
-            // command must not copy a file the resulting draft never uses.
+            // Copy only figures that the completed document placed.
             let placed = self.document(false)?.placed_images;
             self.media.files.retain(|name, _| placed.contains(name));
             self.media.names.retain(|_, name| placed.contains(name));

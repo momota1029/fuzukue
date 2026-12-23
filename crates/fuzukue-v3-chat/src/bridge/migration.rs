@@ -1246,6 +1246,28 @@ Text.
     }
 
     #[test]
+    fn ams_proof_title_keeps_its_reference_and_end_mark_on_the_display() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\newtheorem{lemma}{Lemma}[section]
+\begin{document}
+\section{Limits}
+\begin{lemma}\label{lem:base}Take $x=1$.\end{lemma}
+\begin{proof}[Proof of Lemma~\ref{lem:base} for $x>0$]
+Then \[ x^2 = x.\qedhere \]
+\end{proof}
+\begin{proof}[Another proof]Use the definition.\end{proof}
+\end{document}",
+            &[
+                r"\proof{\proof_heading[",
+                r"\number_ref:lem_base;",
+                r"\qed_here()",
+                r#"\proof(title="Another proof"){"#,
+            ],
+        )
+    }
+
+    #[test]
     fn ams_styles_share_a_counter_and_keep_tagged_equations_inside_proofs() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
@@ -1605,7 +1627,11 @@ sec:b}.
         let text = doc.text.split_once(r"\begin{document}").unwrap().1;
         assert!(text.contains("Erdős と Świat"), "{text}");
         assert!(
-            text.contains("Müller（First　") && text.contains("）　Smith（Second　Note）"),
+            text.contains("Müller")
+                && text.contains("First　")
+                && text.contains("Smith")
+                && text.contains("Second　Note")
+                && !text.contains("（First"),
             "{text}"
         );
         assert!(doc
@@ -1626,7 +1652,9 @@ sec:b}.
                 "Erdős と Świat",
                 "Müller",
                 r#"\code("author@example.invalid")"#,
-                "Smith（Second　Note）",
+                r"\authors{",
+                r"Müller\thanks[First　",
+                r"Smith\thanks[Second　Note]",
             ],
         )
     }
@@ -1743,6 +1771,35 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
             ],
         )
     }
+    #[test]
+    fn ordered_bibliographies_have_an_explicit_scope() -> Result<()> {
+        for (class, list) in [
+            ("amsart", r"\reference_list("),
+            ("jsarticle", r"\reference_section("),
+        ] {
+            let input = r"\documentclass{CLASS}
+\begin{document}
+See \cite{second,first}.
+\begin{thebibliography}{99}
+\bibitem{first} First.
+\bibitem[A(2020)]{second} Second.
+\end{thebibliography}
+After the list.
+\end{document}"
+                .replace("CLASS", class);
+            verify_layout_fixture(
+                &input,
+                &[
+                    list,
+                    r#"\bibitem("first", "1")"#,
+                    r#"\bibitem("second", "A(2020)")"#,
+                    "After the list.",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn jsclasses_retain_rich_headings_and_one_linked_bibliography() -> Result<()> {
         let input = r"\documentclass[11pt,nomag*]{jsarticle}
@@ -2344,6 +2401,28 @@ Normal again.
         )
     }
     #[test]
+    fn multline_and_gather_preserve_rows_without_inventing_alignment_points() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+\begin{multline*}a+b+c\\ =d+e\\[2pt] +f\end{multline*}
+\begin{multline}\label{eq:one}\Bigl|f(x,y)\\=g(x,y)\Bigr|\end{multline}
+\begin{gather*}x,y\in X\\y=x\end{gather*}
+\[\min\left\{\begin{gathered}x,y\\ y,z\end{gathered}\right\}\]
+See \eqref{eq:one}.
+\end{document}",
+            &[
+                "$$:\nmultline(",
+                "$$:eq_one\nmultline(",
+                "gather(",
+                "gathered(x,y; y,z)",
+                "f(x,y)",
+                "Big(bar)",
+            ],
+        )
+    }
+
+    #[test]
     fn tagged_display_and_forward_math_reference() -> Result<()> {
         let input = r"\documentclass{article}
 \usepackage{amsmath}
@@ -2500,6 +2579,7 @@ See \pageref{a}.
             );
             assert_eq!(source.matches("read_bib(").count(), 1);
             assert_eq!(source.matches(r"\bibliography(").count(), 1);
+            assert!(source.contains(r"\bibliography(references, format=english_reference)"));
             assert!(!source.contains(r"\literal("), "{source}");
             assert_eq!(map["citation_keys"], serde_json::json!(["Smith/2020+"]));
             if body.contains("parencite") {
@@ -2543,6 +2623,7 @@ See \pageref{a}.
             let files = project.verify_migration(&folder, &source, &map)?;
             assert_eq!(source.matches(r"\bibliography(").count(), 1);
             assert!(source.contains(&format!("\\nocite(\"{expected}\")")));
+            assert!(!source.contains("format=english_reference"));
             assert!(!source.contains(r"\literal("));
             assert_eq!(
                 source.matches(r"\bib(").count(),
@@ -2630,6 +2711,7 @@ c &=& d
         assert!(!source.contains(r"\literal(") && !source.contains('\u{e000}'));
         assert!(files["a.yu.bib"].contains("Worked example"));
         assert!(source.contains(r#"my references = "a.yu.bib""#));
+        assert!(source.contains(r"\bibliography(references, format=english_reference)"));
         let pdf =
             fuzukue_v3::layout::Composer::default().export("main.yu", &source, &files, "pdf")?;
         assert!(pdf.starts_with(b"%PDF-"));

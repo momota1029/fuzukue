@@ -81,8 +81,10 @@ impl Desk {
         let file = self.file.clone();
         let room = self.room_key();
         let app_id = self.apps[self.active].key.clone();
+        let checkout = local_apps::selected(&self.config.profile);
+        let app_name = self.editable_app().map(str::to_owned);
         let original = if is_dialogue(&file) && !self.research_thread() {
-            include_str!("studio.yu").to_string()
+            self.apps[0].source.clone()
         } else {
             self.apps[self.active].source.clone()
         };
@@ -102,6 +104,10 @@ impl Desk {
                 };
                 let mut installed = None;
                 if local {
+                    ensure!(
+                        local_apps::selected(&profile) == checkout,
+                        tr!("v3-proposal-stale")
+                    );
                     let proposal = remote.call(Request::Proposal {
                         file: file.clone(),
                         app_id: app_id.clone(),
@@ -114,7 +120,12 @@ impl Desk {
                         }
                         (None, Reply::Proposal { source }) => {
                             ensure!(stamp(&original) == base, tr!("v3-proposal-stale"));
-                            installed = Some(catalog::install(&profile, tr!("v3-app"), &source)?);
+                            if let (Some(root), Some(key)) = (&checkout, &app_name) {
+                                local_apps::save(&profile, root, key, &base, &source)?;
+                            } else {
+                                installed =
+                                    Some(catalog::install(&profile, tr!("v3-app"), &source)?);
+                            }
                             stamp(&source)
                         }
                         _ => bail!(tr!("v3-proposal-stale")),
@@ -142,7 +153,10 @@ impl Desk {
                             Err(e) => e.to_string(),
                         }
                     }
-                    Ok(_) => tr!("v3-task-saved").into(),
+                    Ok(_) => match s.refresh_local() {
+                        Ok(_) => tr!("v3-task-saved").into(),
+                        Err(e) => e.to_string(),
+                    },
                     Err(e) => e.to_string(),
                 };
                 cx.notify();
@@ -151,33 +165,26 @@ impl Desk {
         .detach();
     }
 
-    fn permission_key(&self) -> String {
+    fn permission_key(&self, room: &str) -> String {
         fuzukue_v3::stamp(format!(
             "{}\0{}",
             self.servers.name(self.servers.current),
-            self.room_key()
+            room
         ))
     }
 
     pub(super) fn chat_permission(&self) -> Option<PermissionMode> {
         let native = self.tabs.chat_permissions?;
-        let default = if self.development().is_some() {
-            PermissionMode::Auto
-        } else {
-            PermissionMode::AcceptEdits
-        };
         Some(
             self.permissions
-                .get(&self.permission_key())
+                .get(&self.permission_key(&self.room_key()))
                 .copied()
                 .filter(|p| !p.commands() || native)
-                .unwrap_or(default),
+                .unwrap_or_default(),
         )
     }
 
-    fn choose_permission(&mut self, mode: PermissionMode, cx: &mut Cx) {
-        let mut choices = load(&self.config.profile);
-        choices.insert(self.permission_key(), mode);
+    fn persist_choices(&mut self, choices: Choices) {
         let save = || -> Result<()> {
             let mut temp = tempfile::NamedTempFile::new_in(&self.config.profile)?;
             serde_json::to_writer(&mut temp, &choices)?;
@@ -188,13 +195,45 @@ impl Desk {
             self.status = error.to_string();
         }
         self.permissions = choices;
+    }
+
+    // Inherit only at creation on this launcher. Opening or restoring a
+    // thread (including a legacy development thread) never expands its grant.
+    pub(super) fn inherit_dialogue_permission(&mut self, thread: &str) {
+        if roots::key(&self.config.endpoint).is_none() || self.tabs.chat_permissions != Some(true) {
+            return;
+        }
+        let mut choices = load(&self.config.profile);
+        let key = self.permission_key(thread);
+        if choices.get(&self.permission_key("@new-dialogue")) == Some(&PermissionMode::AllowAll)
+            && !choices.contains_key(&key)
+        {
+            choices.insert(key, PermissionMode::AllowAll);
+            self.persist_choices(choices);
+        }
+    }
+
+    pub(super) fn choose_permission(&mut self, mode: PermissionMode, cx: &mut Cx) {
+        if mode.commands() && self.tabs.chat_permissions != Some(true) {
+            return;
+        }
+        let mut choices = load(&self.config.profile);
+        choices.insert(self.permission_key(&self.room_key()), mode);
+        if self.tab_app().is_empty() && roots::key(&self.config.endpoint).is_some() {
+            let key = self.permission_key("@new-dialogue");
+            if mode == PermissionMode::AllowAll {
+                choices.insert(key, mode);
+            } else {
+                choices.remove(&key);
+            }
+        }
+        self.persist_choices(choices);
         cx.notify();
     }
 
     pub(super) fn permission_menu(&self, current: PermissionMode, cx: &Cx) -> impl IntoElement {
         let owner = cx.weak_entity();
         let native = self.tabs.chat_permissions == Some(true);
-        let development = self.development().is_some();
         let (label, detail) = labels(current);
         Button::new("chat-permission")
             .ghost()
@@ -205,7 +244,7 @@ impl Desk {
             .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, _, _| {
                 menu = menu.label(tr!("v3-chat-permissions").to_owned());
                 for mode in PermissionMode::LEVELS {
-                    if (!native && mode.commands()) || (development && !mode.commands()) {
+                    if !native && mode.commands() {
                         continue;
                     }
                     let (label, detail) = labels(mode);

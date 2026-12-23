@@ -4,6 +4,7 @@ mod amsrefs;
 mod context;
 mod related;
 mod series;
+mod styles;
 #[cfg(test)]
 mod tests;
 mod xr;
@@ -58,6 +59,7 @@ pub(super) struct Book {
     cards: Option<Value>,
     pub bib: String,
     files: BTreeMap<String, String>,
+    styles: styles::Styles,
     listings: BTreeMap<String, String>,
     snippets: BTreeMap<String, String>,
     listing_bytes: usize,
@@ -330,6 +332,7 @@ impl Book {
             &self.missing_inputs,
             self.cards.is_some(),
         )?;
+        doc.notes.extend(self.styles.warnings.iter().cloned());
         if self.examples.is_some() {
             doc.notes.insert("本文を持たない定義ファイル。数式コマンドに仮引数を与えた用例を作成。書式設定やフックは元ファイルを参照".into());
         }
@@ -422,6 +425,9 @@ impl Book {
         if !self.missing_inputs.is_empty() {
             m["missing_inputs"] = json!(self.missing_inputs);
         }
+        if !self.styles.loaded.is_empty() {
+            m["styles"] = json!(self.styles.loaded);
+        }
         if !self.media.digests.is_empty() {
             m["media"] = json!(self.media.digests);
             if self.media.siblings {
@@ -440,7 +446,12 @@ impl Book {
         let text = if bib {
             ensure!(path.to_ascii_lowercase().ends_with(".bib"), "Expected .bib");
             String::from_utf8(project.read_bytes(path, false)?)?
-        } else if !self.stack.is_empty() && path.to_ascii_lowercase().ends_with(".inc") {
+        } else if !self.stack.is_empty()
+            && matches!(
+                path.to_ascii_lowercase().rsplit('.').next(),
+                Some("inc" | "sty" | "cls" | "def")
+            )
+        {
             String::from_utf8(project.read_bytes(path, false)?)?
         } else {
             project.tex(path)?
@@ -847,6 +858,19 @@ impl Book {
                         start = after;
                         continue;
                     }
+                }
+                if let Some((after, replacement)) = (depth == 0)
+                    .then(|| self.style_command(project, rest, cmd, tail))
+                    .transpose()?
+                    .flatten()
+                {
+                    if let Some(expanded) = replacement {
+                        self.tex.push_str(&start[..start.len() - rest.len()]);
+                        self.tex.push_str(&expanded);
+                        start = after;
+                    }
+                    rest = after;
+                    continue;
                 }
                 if cmd == "lstinputlisting" {
                     let args = super::syntax::option(tail).map_or(tail, |(_, s)| s);

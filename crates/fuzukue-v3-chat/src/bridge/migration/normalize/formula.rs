@@ -37,9 +37,11 @@ fn accessible_relation(cmd: &str, short: &str) -> Option<&'static str> {
 /// delimiters spanning rows. Do not ask the expression parser to match
 /// those as grammar. Keep real pairs available to automatic sizing.
 fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
+    let source = s;
     let mut pending = Vec::new();
     let mut loose = BTreeMap::new();
-    while let Some(i) = s.find(['\\', '(', ')', '[', ']']) {
+    let mut last_cell = usize::MAX;
+    while let Some(i) = s.find(['\\', '(', ')', '[', ']', '&']) {
         s = &s[i..];
         let at = s.len();
         let (mark, t) = if let Some((cmd, t)) = command(s) {
@@ -73,6 +75,7 @@ fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
         };
         s = t;
         match mark {
+            "&" | "\\" | "cr" => last_cell = at,
             "(" => pending.push((at, ")", " paren.l ")),
             "[" => pending.push((at, "]", r#" "[" "#)),
             "{" | "lbrace" => pending.push((at, "}", " brace.l ")),
@@ -80,7 +83,13 @@ fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
             ")" | "]" | "rangle" | "}" | "rbrace" => {
                 let mark = if mark == "rbrace" { "}" } else { mark };
                 if let Some((n, right, left_code)) = pending.pop() {
-                    if right == mark {
+                    // An automatically paired delimiter must never turn
+                    // an alignment's column or row separators into content.
+                    // Inner matrices own their separators, as in a subscript.
+                    if right == mark
+                        && (n <= last_cell
+                            || !ams::spans_alignment(&source[source.len() - n..source.len() - at]))
+                    {
                         continue;
                     }
                     loose.insert(n, left_code);
@@ -531,9 +540,6 @@ impl Document {
         } else {
             (l, r)
         };
-        if multi {
-            self.notes.insert("複数行の式番号を確認".into());
-        }
         if left == r"\begin{equation}" {
             if let Some((value, parens)) = tag {
                 self.numbering.record(self.text.len(), value, parens);
@@ -563,7 +569,19 @@ impl Document {
             body = body.replace('\n', " ");
         }
         let start = self.text.len();
-        self.math_text(&body, 0)?;
+        // A single enclosing group sets the colour or size for the entire
+        // display. Its braces must not hide the alignment's own rows.
+        let contents = if !matches!(left, "$" | r"\(") && body.contains(r"\\") {
+            alignment::display_group(&body)
+        } else {
+            &body
+        };
+        if !self.display_rows(l, contents)? {
+            if multi {
+                self.notes.insert("複数行の式番号を確認".into());
+            }
+            self.math_text(contents, 0)?;
+        }
         // Removing a wrapper on its own line (e.g. \left. or \tag)
         // can introduce a blank line after the first whitespace pass.
         // The draft reader would split a display into unrelated paragraphs.
@@ -575,6 +593,46 @@ impl Document {
         }
         self.text.push_str(right);
         Ok(())
+    }
+
+    // The equation header owns a multline label. A gather has separate
+    // labels per row, so numbered gathers still use the alignment reader.
+    fn display_rows(&mut self, kind: &str, body: &str) -> Result<bool> {
+        let multline = kind.contains("multline");
+        let plain = kind.contains('*');
+        if !(multline || kind.contains("gather") && plain)
+            || body.contains('&')
+            || body.contains(r"\tag")
+            || body.contains(r"\notag")
+            || body.contains(r"\nonumber")
+            || !plain && (self.layout.ams.is_none() || self.macros.contains_key("theequation"))
+        {
+            return Ok(false);
+        }
+        let (prefix, body) = if !plain {
+            let Some((_, tail)) = body.strip_prefix(r"\label").and_then(group) else {
+                return Ok(false);
+            };
+            (&body[..body.len() - tail.len()], tail)
+        } else {
+            ("", body)
+        };
+        let Some(rows) = alignment::rows(body).filter(|rows| rows.len() > 1) else {
+            return Ok(false);
+        };
+        if body.contains(r"\label") {
+            return Ok(false);
+        }
+        self.text.push_str(prefix);
+        self.atom(if multline { "multline(" } else { "gather(" });
+        for (i, line) in rows.iter().enumerate() {
+            if i > 0 {
+                self.atom(",\n  ");
+            }
+            self.formula_body(line, 0, true)?;
+        }
+        self.atom(if multline { ")\n" } else { ")" });
+        Ok(true)
     }
 
     // Use quoted text atoms as temporary separators for older readers that
@@ -601,7 +659,6 @@ impl Document {
             self.atom(r#" "" "#);
         }
         let loose = loose_fences(s);
-        let spanning = s.contains('&') || s.contains(r"\\");
         let nested_norm = self.layout.js.is_some() && s.contains(r"\|\|");
         let mut grid = Vec::new();
         let mut parens = 0usize;
@@ -666,7 +723,13 @@ impl Document {
             if s.starts_with(')') {
                 parens = parens.saturating_sub(1);
             }
-            if (!grid.is_empty() || argument && !nested) && s.starts_with(',') {
+            if grid.last() == Some(&"gathered") {
+                if let Some(rest) = s.strip_prefix(';') {
+                    self.atom(r#" ";" "#);
+                    s = rest;
+                    continue;
+                }
+            } else if (!grid.is_empty() || argument && !nested) && s.starts_with(',') {
                 self.atom(r#" "," "#);
                 s = &s[1..];
                 continue;
@@ -813,11 +876,6 @@ impl Document {
                     s = rest;
                     continue;
                 }
-                if let Some((symbol, rest)) = fixed_fence(cmd, t) {
-                    self.atom(&symbol);
-                    s = rest;
-                    continue;
-                }
             }
             if matches!(
                 cmd,
@@ -860,12 +918,12 @@ impl Document {
                     continue;
                 }
             }
-            if self.layout.js.is_none() && spanning {
-                if let Some((symbol, rest)) = fixed_fence(cmd, t) {
-                    self.atom(&symbol);
-                    s = rest;
-                    continue;
-                }
+            // An explicitly sized delimiter is an independent atom. Its
+            // partner may be on a different line of a multline or matrix.
+            if let Some((symbol, rest)) = fixed_fence(cmd, t) {
+                self.atom(&symbol);
+                s = rest;
+                continue;
             }
             if cmd == "langle" && t.trim_start().starts_with(r"\rangle") {
                 if let Some(("rangle", tail)) = command(t.trim_start()) {
@@ -1246,15 +1304,6 @@ impl Document {
                 } else {
                     " brace.r "
                 }),
-                "bigr" | "biggr" | "Bigr" | "Biggr"
-                    if t.starts_with(r"\rvert")
-                        && !self.text.rsplit_once(r"\lvert").is_some_and(|(_, x)| {
-                            !x.contains(r"\rvert") && !x.contains('$') && !x.contains(r"\]")
-                        }) =>
-                {
-                    self.atom(r#" "|" "#);
-                    s = &t[6..];
-                }
                 ";" | ":" | "!" | ">" => self.text.push_str(raw),
                 "openone" => {
                     self.atom(" bold(1) ");
@@ -1464,9 +1513,6 @@ impl Document {
                     self.math_text(v, depth + 1)?;
                     self.text.push('}');
                     s = tail;
-                }
-                "biggl" | "biggr" | "bigl" | "bigr" if t.starts_with(['[', ']']) => {
-                    // Leave literal brackets for the alignment-aware scanner.
                 }
                 "leftroot" | "uproot" if group(t).is_some() => {
                     s = group(t).unwrap().1;
@@ -1680,6 +1726,15 @@ impl Document {
                         }
                     }
                     let name = match env {
+                        "gathered"
+                            if cmd == "begin"
+                                && next
+                                    .split_once(r"\end{gathered}")
+                                    .is_some_and(|(body, _)| !body.contains('&'))
+                                || cmd == "end" && grid.last() == Some(&"gathered") =>
+                        {
+                            Some("gathered")
+                        }
                         "multlined" | "aligned" | "alignedat" | "gathered" | "split" | "align"
                         | "align*" => Some(""),
                         "pmatrix" | "psmallmatrix" => Some("mat"),
@@ -1882,17 +1937,6 @@ impl Document {
                     self.breakable_gaps.insert(self.markers.len());
                     self.atom(" wide ");
                 }
-                "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr"
-                | "big" | "Big" | "bigg" | "Bigg"
-                    if t.starts_with(r"\{") || t.starts_with(r"\}") =>
-                {
-                    if t.starts_with(r"\{") {
-                        fences.push(false);
-                    } else {
-                        fences.pop();
-                    }
-                    self.text.push(' ');
-                }
                 "big" | "Big" | "bigg" | "Bigg" | "bigm" | "Bigm" | "biggm" | "Biggm"
                 | "displaystyle" | "textstyle" | "scriptstyle" | "limits" | "nolimits"
                 | "notag" | "nonumber" => {
@@ -1910,6 +1954,7 @@ impl Document {
                     let (a, b) = t.trim_start().split_once('}').unwrap();
                     self.math_label(a, depth + 1)?;
                     self.text.push('}');
+                    braces = braces.saturating_sub(1);
                     s = b;
                 }
                 "rm" => {
@@ -1917,6 +1962,9 @@ impl Document {
                     if let Some((a, b)) = t.trim_start().split_once('}') {
                         if a.chars().all(char::is_alphabetic) {
                             self.text.push_str(&format!("{{{a}}}}}"));
+                            // The consumed '}' closes the TeX group too.
+                            // Leaving it open flattened subsequent & and \\.
+                            braces = braces.saturating_sub(1);
                             s = b;
                         }
                     }

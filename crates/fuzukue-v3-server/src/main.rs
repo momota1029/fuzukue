@@ -181,6 +181,7 @@ impl Server {
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
             Request::Ask {
                 permission,
+                commands,
                 skills,
                 development,
                 desktop,
@@ -204,6 +205,26 @@ impl Server {
                 if mode.commands() || development.is_some() {
                     self.authorize_development(desktop.as_ref().map_or("", |d| d.key.as_str()))?;
                 }
+                // An authenticated desktop can run a local turn before it
+                // has registered any folders. An empty MCP catalogue is not
+                // an indication that the client is a remote peer.
+                let local_cli = commands.is_some()
+                    && mode == fuzukue_v3::PermissionMode::AllowAll
+                    && desktop
+                        .as_ref()
+                        .is_some_and(|d| self.desktop.as_ref() == Some(&d.key));
+                if let Some(context) = &commands {
+                    ensure!(
+                        mode.commands() && development.is_none() && fuzukue_v3::is_dialogue(&file),
+                        "この依頼ではコマンドを実行できません"
+                    );
+                    if context.apps.is_some() {
+                        ensure!(
+                            local_cli,
+                            "ローカルアプリの編集には起動元の端末で全て許可を選んでください"
+                        );
+                    }
+                }
                 if let Some(roots) = &development {
                     ensure!(!roots.is_empty(), "作業先を選んでください");
                 }
@@ -218,6 +239,8 @@ impl Server {
                 };
                 self.ask(
                     mode,
+                    commands,
+                    local_cli,
                     development,
                     access,
                     file,
@@ -301,6 +324,7 @@ impl Server {
                     Request::List => {
                         let (drafts, draft_apps) = s.drafts()?;
                         Ok(Reply::Files {
+                            dialogue_commands: true,
                             chat_permissions: Some(self.desktop.is_some() || self.development),
                             manage_workspaces: self.manage_workspaces,
                             journal: true,

@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
 2026-12-23 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-この版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/5d3f02c55de1870f7fa94d508d3fe8f15913545b) の `yumark-app desk-v3` と
+この版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/650d6a1ae3cfab09c392927574c24eb2519ccb5d) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -9,8 +9,8 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.11](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.11) は、
-見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究・開発の5アプリを含む。
+[Windows・WSL・Mac 用 v3.0.0-preview.12](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.12) は、
+見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。開発の操作は［対話］にまとまっている。
 [チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
 ［対話］の［プロジェクト］からフォルダを選ぶと、[TeX 一括移行](project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)で複数の原稿を下書きにできる。
@@ -66,7 +66,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.12/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -84,7 +84,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.12/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -175,7 +175,7 @@ CLI が非対応の場合や、利用者の追加 MCP・プロバイダー設定
 作業中も送信ボタンまたは Ctrl + Enter（Mac は ⌘ Enter）で追加の依頼を送信待ちにできる。
 入力欄の上で個別に取り消せる。送信待ちはクライアントのメモリ内に会話ごとに保持し、終了時に破棄する。
 同じ会話を開いて同期し、前の依頼が終了すると先頭から順に送る。開発の作業先が変わった場合は元の選択に戻るまで送らない。
-開発タブでは作業中のメッセージと回答本文を生成中から同期し、会話と右の作業一覧に表示する。
+［対話］の開発作業では Codex から届くメッセージと回答本文を生成中から同期し、会話と右の作業一覧に表示する。
 ファイル変更を表示し、コマンドの終了コードだけの行は省く。
 従来の `codex exec` では、メッセージが一つ完成するごとに表示する。途中の本文は履歴に保存しない。
 失敗した依頼の自動再送は行わない。Codex CLI 自体を更新したときもサーバーを再起動する。
@@ -376,7 +376,7 @@ AI は必要なファイルをその都度読み、内容が Codex に送られ�
 フォルダを探し、登録・解除できる。登録すると他の接続端末もそのフォルダを使える。
 固定の公開範囲だけを使う場合はこのオプションを付けない。
 
-1. ［接続先］でサーバーを開く。［開発］の左側で［ワークスペースを追加］を押す。
+1. ［接続先］でサーバーを開く。［対話］の左側で［ワークスペースを追加］を押す。
    ［＋ 作業先を選ぶ］の［＋ フォルダ登録］からも開ける。
 2. 上部で接続先名を確認し、そのホストのホームからフォルダをたどる。
    WSL の場合は `~/fuzukue` のようにパスを直接入力して Enter でも開ける。
@@ -642,7 +642,7 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
 
 - ［対話］で `/skill 執筆` を送ると内容を読める。`/skill 研究 追記 仮定を変更したときは、以前の観察をどこまで使えるか記す。` はオフラインでも変更案を作る。共通・本・読解も指定できる。アプリ内ではアプリ名を省ける。
 - Codex で「このアプリのスキルの例を、初学者向けに直して」のように依頼できる。［変更案を見る］で差分を読み、［この端末に反映］でプロファイル内の該当する `skills/…/SKILL.md` に保存する。次の依頼から同じアプリの他の原稿にも効く。共通の変更は4アプリに効く。個々の原稿の好みは原稿のメモや執筆方針を使う。
-- 信頼する fuzukue-apps の作業コピーを環境変数 `FUZUKUE_APPS_DIR` で指定して起動すると、標準の `.yu` をローカルから読み直す。［作業コピーに反映］はそのリポジトリのスキルを変更する。ローカルの未確定入力や他の人による編集がある場合は先に整理する。
+- ［対話］の［作業先］から [手元の標準アプリとスキル](project-dialogue.md#手元の標準アプリを試して共有する) を選べる。設定前は環境変数 `FUZUKUE_APPS_DIR` も使える。画面でフォルダを選んだり組み込みに戻したりした後は画面での選択を優先する。
 - 連携済みの標準アプリなら、公開版を基にした変更案から［Draft PR］を選べる。公開対象は表示したファイルの全文、件名、説明。個人用の修正から始まる提案や公開元が進んだ場合は送信を止める。採用されたスキルは［連携する版を更新］で取り込む。作業コピー、個人用、連携した版、同梱版の順に優先する。
 - アプリへの Issue と Draft PR はアプリの公開元に届く。設定の［GitHub］→［本体に Issue を送る］は `momota1029/fuzukue` に件名と本文だけを送る。どちらも送信前に宛先を確認できる。
 
@@ -783,7 +783,7 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `APPS_REV` に固定している。[TeX 移行用の組版エンジン](../../tools/tex-layout/README.md)を全環境で使う。ビルドには公開権限を渡さない。
-公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.11`。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.12`。
 `main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の5ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
@@ -799,7 +799,7 @@ Windows 用 ZIP、通常の Mac 版 2 本、カード編集用の `cards-macos-2
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py --cards input staged v3.0.0-preview.11
+python3 -B scripts/release/prepare-v3.py --cards input staged v3.0.0-preview.12
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 

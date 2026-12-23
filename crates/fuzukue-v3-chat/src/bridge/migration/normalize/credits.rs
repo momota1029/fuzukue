@@ -2,6 +2,44 @@
 //! arguments editable, including inline formulas and a second author.
 use super::*;
 
+/// Split only real author boundaries. A nested affiliation or an accent
+/// cannot create an extra author, even if its argument contains \and.
+pub(super) fn authors(mut s: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut start = s;
+    while let Some(i) = s.find(['{', '\\']) {
+        s = &s[i..];
+        if s.starts_with('{') {
+            s = group(s)?.1;
+            continue;
+        }
+        let (key, tail) = command(s)?;
+        if key == "and" {
+            let part = start[..start.len() - s.len()].trim();
+            if part.is_empty() || parts.len() >= 64 {
+                return None;
+            }
+            parts.push(part);
+            start = tail;
+        }
+        s = tail;
+    }
+    if parts.is_empty() || start.trim().is_empty() {
+        return None;
+    }
+    parts.push(start.trim());
+    Some(parts)
+}
+
+#[test]
+fn affiliations_belong_to_their_own_authors() {
+    assert_eq!(
+        authors(r"A\thanks{A \and B} \and B\and C").unwrap(),
+        [r"A\thanks{A \and B}", "B", "C"]
+    );
+    assert!(authors(r"An \android").is_none());
+}
+
 #[derive(Default)]
 pub(super) struct Credits {
     authors: Vec<String>,

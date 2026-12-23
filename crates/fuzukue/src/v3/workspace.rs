@@ -262,7 +262,7 @@ impl Desk {
                         .map(|(time, key)| (*time, i, key.clone()))
                 })
                 .max_by_key(|(time, _, _)| *time);
-            if matches!(app.as_str(), "research" | "development") && last.is_none() {
+            if app == "research" && last.is_none() {
                 let thread = s.desks.iter().enumerate().find_map(|(id, d)| {
                     let d = d.read(cx);
                     d.threads
@@ -277,14 +277,7 @@ impl Desk {
                 if s.desks[server].read(cx).tabs.thread_settings {
                     s.desks[server].update(cx, |d, cx| {
                         if d.can_close(cx) {
-                            d.schedule(
-                                if app == "development" {
-                                    sync::Operation::CreateDevelopment
-                                } else {
-                                    sync::Operation::CreateResearch
-                                },
-                                cx,
-                            );
+                            d.schedule(sync::Operation::CreateResearch, cx);
                         }
                     });
                     return;
