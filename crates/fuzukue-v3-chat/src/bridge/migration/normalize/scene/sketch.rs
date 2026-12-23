@@ -113,8 +113,11 @@ impl Axes {
         call.paint(pen, false);
         call.finish(p.iter().map(|&v| self.at(v)).collect::<Vec<_>>().join(", "))
     }
-    fn begin(self, scale: f64) -> String {
+    fn begin(self, scale: f64, left: bool) -> String {
         let mut call = Call::new("sketch");
+        if left {
+            call.string("align", "left");
+        }
         let [x, y] = self.units;
         let common = [("bp", 1000.), ("pt", PT), ("mm", CM / 10.)]
             .into_iter()
@@ -165,7 +168,7 @@ pub(crate) struct Graph {
 impl Graph {
     pub(crate) fn write(self, doc: &mut Document, depth: usize, scale: f64) -> Result<()> {
         doc.paragraph();
-        doc.emit(self.axes.begin(scale));
+        doc.emit(self.axes.begin(scale, doc.pane.is_some() && !doc.centered));
         let prior = doc.body_face;
         for path in self.paths {
             doc.paragraph();

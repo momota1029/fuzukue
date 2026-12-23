@@ -394,6 +394,7 @@ impl Document {
         let [r, g, b] = rgb;
         let mut w = (self.pane.unwrap_or(js.measure) * 1000.).round() as i32;
         let mut h = js.space(".4pt")?;
+        let mut plain = rgb == [0; 3];
         loop {
             let rest = tail.trim_start();
             let (key, after) = ["width", "height", "depth"]
@@ -403,6 +404,7 @@ impl Document {
             if key.is_empty() {
                 break;
             }
+            plain = false;
             let after = after.trim_start();
             let len = after
                 .bytes()
@@ -423,7 +425,10 @@ impl Document {
             tail = &after[len..];
         }
         self.paragraph();
-        if h > 0 && w > 0 {
+        if plain {
+            self.emit(r"\hrule()");
+            self.paragraph();
+        } else if h > 0 && w > 0 {
             self.emit(format!(
                 "\\horizontal_rule({},{},{r},{g},{b})",
                 (w + 1) / 2,

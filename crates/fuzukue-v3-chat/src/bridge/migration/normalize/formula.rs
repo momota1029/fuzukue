@@ -109,11 +109,11 @@ fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
 fn styled_part(mut s: &str) -> (&str, &str) {
     let start = s;
     let loose = loose_fences(s);
+    let mut pairs = 0;
     while !s.is_empty() {
         if s.starts_with(['}', '&'])
             || s.starts_with(r"\\")
             || s.starts_with(r"\end{")
-            || s.starts_with(r"\right")
             || loose.contains_key(&s.len())
                 && (s.starts_with([')', ']'])
                     || s.starts_with(r"\}")
@@ -122,7 +122,21 @@ fn styled_part(mut s: &str) -> (&str, &str) {
         {
             break;
         }
-        if let Some((_, t)) = command(s) {
+        if let Some((cmd, t)) = command(s) {
+            match cmd {
+                "left" => pairs += 1,
+                "right" if pairs == 0 => break,
+                "right" => pairs -= 1,
+                "begin" => {
+                    if let Some((name, body)) = group(t) {
+                        if let Some((_, tail)) = environments::parts(body, name) {
+                            s = tail;
+                            continue;
+                        }
+                    }
+                }
+                _ => (),
+            }
             s = t;
         } else if let Some((_, t)) = group(s) {
             s = t;
@@ -131,6 +145,20 @@ fn styled_part(mut s: &str) -> (&str, &str) {
         }
     }
     (&start[..start.len() - s.len()], s)
+}
+
+#[test]
+fn a_style_owns_closed_inner_fences_arrows_and_matrices() {
+    for body in [
+        r"\prod_i\left[1+x_i\right]",
+        r"a\rightarrow b",
+        r"\left[\begin{matrix}a&b\\c&d\end{matrix}\right]",
+    ] {
+        for end in [r"\right)", "&y", r"\\"] {
+            let raw = format!("{body}{end}");
+            assert_eq!(styled_part(&raw), (body, end));
+        }
+    }
 }
 
 // Find the closing side of this particular \left. Nested absolute values
@@ -455,6 +483,13 @@ impl Document {
             self.text.push_str(r);
             return Ok(());
         }
+        if !matches!(l, "$" | r"\(") && body.contains(r"\tag") {
+            if let Some(rows) = alignment::tagged_rows(body) {
+                if self.alignment("align*", rows)? {
+                    return Ok(());
+                }
+            }
+        }
         let multi = l.contains("eqnarray")
             || l.contains("align")
             || l.contains("gather")
@@ -555,6 +590,7 @@ impl Document {
     fn formula_body(&mut self, mut s: &str, depth: usize, argument: bool) -> Result<()> {
         ensure!(depth < 48, "数式の入れ子が深すぎます");
         let wrap = depth == 0
+            && self.layout.ams.is_none()
             && self.layout.js.is_none()
             && !self.slides
             && s.len() > 110
@@ -588,7 +624,7 @@ impl Document {
                         self.notes
                             .insert("グループをまたぐ角括弧は文字のまま配置。対応を確認".into());
                     }
-                    if part.contains('&') || part.contains(r"\\") || crosses_group {
+                    if crosses_group || ams::spans_alignment(part) {
                         square_ends.push(rest.len() + 1);
                         self.atom(r#" "[" "#);
                         s = &s[1..];
@@ -1615,7 +1651,9 @@ impl Document {
                                             if i > 0 {
                                                 self.atom("; ");
                                             }
-                                            self.math_text(skip_option(row).trim(), depth + 1)?;
+                                            let row =
+                                                if i > 0 { ams::after_break(row) } else { row };
+                                            self.math_text(row.trim(), depth + 1)?;
                                         }
                                         self.atom(") ");
                                         cells = t.1.trim_start();
@@ -1691,7 +1729,9 @@ impl Document {
                         } else if cmd == "begin"
                             && matches!(env, "aligned" | "gathered" | "multlined")
                         {
-                            skip_option(next)
+                            option(next)
+                                .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
+                                .map_or(next, |(_, rest)| rest)
                         } else {
                             next
                         };
@@ -1724,14 +1764,14 @@ impl Document {
                                     self.atom(if nested { "; " } else { " \\ " });
                                 }
                                 if nested {
-                                    for (j, cell) in skip_option(row).split('&').enumerate() {
+                                    for (j, cell) in ams::after_break(row).split('&').enumerate() {
                                         if j > 0 {
                                             self.atom(" quad ");
                                         }
                                         self.math_text(&cell.replace(',', r"\text{,}"), depth + 1)?;
                                     }
                                 } else {
-                                    self.math_text(skip_option(row), depth + 1)?;
+                                    self.math_text(ams::after_break(row), depth + 1)?;
                                 }
                             }
                             if nested {
@@ -1747,7 +1787,7 @@ impl Document {
                     }
                 }
                 "\\" => {
-                    s = skip_option(t);
+                    s = ams::after_break(t);
                     if !s.trim().is_empty() && !s.trim_start().starts_with(r"\end{") {
                         self.atom(match grid.last() {
                             Some(&"cases") => ", ",

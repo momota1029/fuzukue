@@ -128,22 +128,38 @@ impl Document {
         };
         let saved = self.pane;
         let width = saved.unwrap_or(js.measure);
-        let code = format!(
-            "{} {} {} {} {}",
-            left.align,
-            left.width,
-            right.width,
-            u8::from(rule),
-            u8::from(fixed)
-        );
+        let mut options = Vec::new();
+        if left.width != 5000 || right.width != 5000 {
+            options.push(format!(
+                "widths=({}, {})",
+                jsclasses::decimal(f64::from(left.width) / 10000.),
+                jsclasses::decimal(f64::from(right.width) / 10000.)
+            ));
+        }
+        match left.align {
+            'c' => options.push(r#"align = "center""#.into()),
+            'b' => options.push(r#"align = "bottom""#.into()),
+            _ => {}
+        }
+        if rule {
+            options.push("divider=true".into());
+        }
+        if fixed {
+            options.push("full_height=true".into());
+        }
+        let suffix = if options.is_empty() {
+            String::new()
+        } else {
+            format!("({})", options.join(", "))
+        };
         self.paragraph();
-        self.emit(format!("\\pair(\"{code}\"){{\n\n"));
+        self.emit(format!("\\minipages{suffix}{{\n\n"));
         for (i, p) in [left, right].into_iter().enumerate() {
             let style = self.body_face;
             let prior = self.centered;
             self.pane = Some(width * f64::from(p.width) / 10_000.);
             if i == 1 {
-                self.emit("\\other_column()\n\n");
+                self.emit("}{\n\n");
             }
             let body = next_token(p.body);
             if let Some(("centering", inner)) = command(body) {

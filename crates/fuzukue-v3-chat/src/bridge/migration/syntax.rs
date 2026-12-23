@@ -199,7 +199,7 @@ pub(super) fn table_entries(mut s: &str) -> Vec<(String, Option<&str>)> {
             row.push_str(&s[..s.len() - tail.len()]);
             s = tail;
         } else if let Some((name, t)) = command(s) {
-            if name == "\\" {
+            if matches!(name, "\\" | "tabularnewline") {
                 let gap = option(t);
                 rows.push((std::mem::take(&mut row), gap.map(|p| p.0)));
                 s = gap.map_or(t, |p| p.1);

@@ -584,7 +584,7 @@ impl Document {
         };
         if diff.is_some() {
             doc.difference = true;
-            doc.notes.insert("latexdiff の追加と削除を保持。本文中の追加は青、削除は赤。段落や数式をまたぐ変更の色は原本と照合".into());
+            doc.notes.insert("latexdiff の追加と削除を保持。既定では追加は青、削除は赤。段落や数式をまたぐ変更の色と書体は原本と照合".into());
         }
         for line in bib.lines() {
             let Some((entry, key)) = line
@@ -1042,7 +1042,7 @@ impl Document {
             fuzukue_v3::layout::valid_reference(value),
             "Invalid layout coordinates"
         );
-        if self.slides {
+        if self.slides || self.layout.ams.is_some() {
             return Ok(());
         }
         let js = self
@@ -1060,9 +1060,11 @@ impl Document {
     fn set_body_face(&mut self, face: (u8, Option<i32>)) {
         self.body_face = face;
         let size = if face.0 == 0 { 10 } else { face.0 };
-        let gap = face.1.map_or(0, |n| n + 1);
+        let gap = face.1.map_or_else(String::new, |n| {
+            format!("parskip={}, ", jsclasses::decimal(n as f64 / 1000.))
+        });
         self.paragraph();
-        self.emit(format!("\\body_size({size},{gap})"));
+        self.emit(format!("\\body_font({gap}{size})"));
         self.paragraph();
     }
     fn vertical_space(&mut self, value: &str) {
@@ -2580,7 +2582,7 @@ impl Document {
                     }
                     if open
                         && ((self.layout.js.is_some() || self.captions.live) && kind == "longtable"
-                            || !self.slides && matches!(kind, "center" | "tabular")
+                            || !self.slides && matches!(kind, "center" | "tabular" | "tabularx")
                             || self.slides
                                 && (self.layout.screen.classic || self.layout.theme.is_some())
                                 && !self.layout.theme.as_ref().is_some_and(|t| t.talk)
@@ -4211,8 +4213,9 @@ impl Document {
                                 r"\textit["
                             });
                         }
-                        let sans =
-                            cmd == "textsf" && self.layout.js.is_some() && !body.contains("\n\n");
+                        let sans = cmd == "textsf"
+                            && (self.layout.js.is_some() || self.layout.ams.is_some())
+                            && !body.contains("\n\n");
                         if sans {
                             self.emit(r"\sans_serif[");
                         }

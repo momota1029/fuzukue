@@ -1511,12 +1511,15 @@ $\noteabove{$x+y$}{$x,y$ の和}\le 1$
 \end{minipage}
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
-        assert!(doc.markers.iter().any(|m| m.contains("t 4600 4700 1 0")));
+        assert!(doc
+            .markers
+            .iter()
+            .any(|m| m.contains("widths=(0.46, 0.47), divider=true")));
+        assert!(!doc.markers.iter().any(|m| m.contains(r"\pair(")));
         verify_layout_fixture(
             input,
             &[
-                r"\pair(",
-                r"\other_column()",
+                r"\minipages(widths=(0.46, 0.47), divider=true){",
                 r"\double_underline[",
                 r"\wavy_underline[",
                 "my noteabove = stackon(gap = 0.108, lap = true, color = ink(20, 90, 200))",
@@ -2133,6 +2136,41 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
     }
 
     #[test]
+    fn each_tagged_row_keeps_its_number_inside_a_display() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+\[\begin{aligned}
+P(A)&=x\tag{\color{blue}{2.1}}\\
+P(B)&=y\tag{\text{4'}}
+\end{aligned}\]
+\end{document}",
+            &[r"\align{", r#"\tag("2.1")"#, r#"\tag("4'")"#],
+        )
+    }
+
+    #[test]
+    fn article_tables_keep_local_line_breaks_and_flexible_columns() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{tabularx}
+\begin{document}
+\begin{tabularx}{\linewidth}{lX}
+\shortstack{First\\Second} & A longer explanation\\
+\shortstack[l]{Third\\Fourth} & Another line\\
+\end{tabularx}
+\end{document}",
+            &[
+                r#"\shortstack("center")"#,
+                r#"\shortstack("left")"#,
+                "First",
+                "Second",
+                "Another line",
+            ],
+        )
+    }
+
+    #[test]
     fn equation_tags_follow_the_last_macro_without_extending_its_span() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{jsbook}
@@ -2238,19 +2276,19 @@ Normal again.
             .markers
             .iter()
             .map(String::as_str)
-            .filter(|m| m.starts_with(r"\body_size("))
+            .filter(|m| m.starts_with(r"\body_font("))
             .collect();
         assert_eq!(
             faces,
-            [9, 10, 12, 10, 8, 10].map(|n| format!(r"\body_size({n},0)"))
+            [9, 10, 12, 10, 8, 10].map(|n| format!(r"\body_font({n})"))
         );
         verify_layout_fixture(
             input,
             &[
-                r"\body_size(9,0)",
+                r"\body_font(9)",
                 "本文",
                 "cal(A)",
-                r"\body_size(8,0)",
+                r"\body_font(8)",
                 "終わり",
             ],
         )

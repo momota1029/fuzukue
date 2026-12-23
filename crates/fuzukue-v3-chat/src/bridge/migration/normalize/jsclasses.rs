@@ -318,12 +318,41 @@ fn text(mut s: &str) -> Option<String> {
     literal(&out)
 }
 
+// The last preamble declaration wins. A page style inside an unused
+// macro or a local group does not change the document's running feet.
+fn empty_pages(mut s: &str) -> bool {
+    let mut empty = false;
+    while let Some(i) = s.find(['\\', '{']) {
+        s = &s[i..];
+        if let Some((_, tail)) = group(s) {
+            s = tail;
+        } else if let Some((cmd, tail)) = super::command(s) {
+            if cmd == "pagestyle" {
+                if let Some((style, _)) = group(tail) {
+                    empty = style.trim() == "empty";
+                }
+            }
+            s = tail;
+        } else {
+            break;
+        }
+    }
+    empty
+}
+
 fn furniture(args: &mut Vec<String>, s: &str, custom: bool) {
+    let empty = empty_pages(s);
+    if empty {
+        args.push("folio=\"none\"".into());
+    }
     for (token, key) in [
         (r"\fancyhead[L]", "left_head"),
         (r"\fancyhead[R]", "right_head"),
         (r"\fancyfoot[L]", "left_foot"),
     ] {
+        if empty {
+            break;
+        }
         if let Some((content, _)) = s.split_once(token).and_then(|(_, t)| group(t)) {
             if let Some(encoded) = text(content) {
                 args.push(format!(r#"{key}="{encoded}""#));
@@ -554,11 +583,14 @@ impl Japanese {
         let name = group(rest)?.0.trim();
         let lua = name.starts_with("ltjs");
         let bx = name.starts_with("bxjs");
-        // The standard article class with xeCJK is also used in this
-        // family of papers. It has its own size tables and does not use
-        // JS magnification or the 0.92469 Japanese font scale.
-        let xe = name == "article"
-            && s.split(r"\usepackage")
+        // The standard article layout uses the same point sizes, text
+        // frame and front matter with and without xeCJK. Use its exact
+        // frame when the author supplies paper geometry. Keep plain
+        // manuscripts without a layout declaration on the simple writer.
+        let xe = name == "article";
+        let standard = xe
+            && !s
+                .split(r"\usepackage")
                 .skip(1)
                 .filter_map(|t| group(skip_option(t)))
                 .any(|(v, _)| v.split(',').any(|x| x.trim() == "xeCJK"));
@@ -690,6 +722,12 @@ impl Japanese {
         }
         for (args, _) in s.split(r"\geometry").skip(1).filter_map(group) {
             geom.extend(geom_options(args));
+        }
+        if standard
+            && geom.is_empty()
+            && !options().any(|v| paper(v).is_some() || matches!(v, "10pt" | "11pt" | "12pt"))
+        {
+            return None;
         }
         let (mut width, mut height) = options().filter_map(paper).next_back().unwrap_or(if xe {
             (612., 792.)
@@ -1005,7 +1043,7 @@ impl Japanese {
         {
             args.push("ipaex=true".into());
         }
-        if flag("english") {
+        if standard || flag("english") {
             args.push("english=true".into());
         }
         let twoside = (book && !flag("oneside") && !flag("vartwoside")) || flag("twoside");
@@ -1109,7 +1147,7 @@ impl Japanese {
             });
         let link = theme::color(s, "blueink").unwrap_or([34, 92, 143]);
         let abstract_name = setting(s, r"\renewcommand", r"\abstractname")
-            .unwrap_or(if flag("english") {
+            .unwrap_or(if standard || flag("english") {
                 "Abstract"
             } else {
                 "概要"
@@ -1127,7 +1165,7 @@ impl Japanese {
             .unwrap_or(if class == Class::Article { 3 } else { 2 });
         Some(Self {
             class,
-            english: flag("english"),
+            english: standard || flag("english"),
             xe,
             columns,
             secnumdepth,
@@ -1186,6 +1224,44 @@ impl Japanese {
             format!("{}(\n    {}\n)", self.writer, args.join(",\n    "))
         }
     }
+}
+
+#[test]
+fn empty_pagestyle_suppresses_the_running_folio() {
+    let doc = Japanese::read(r"\documentclass{jsarticle}\pagestyle{empty}", "ABC").unwrap();
+    assert!(doc
+        .writer(&serde_json::Value::Null)
+        .contains(r#"folio="none""#));
+    assert!(!empty_pages(r"\newcommand{\cover}{\pagestyle{empty}}"));
+    assert!(!empty_pages(r"\pagestyle{empty}\pagestyle{plain}"));
+    assert!(empty_pages(r"\pagestyle {empty}{\pagestyle{plain}}"));
+}
+
+#[test]
+fn standard_article_uses_authors_sheet_without_js_magnification() {
+    let doc = Japanese::read(
+        r"\documentclass[11pt,a4paper]{article}
+\usepackage[margin=25mm]{geometry}",
+        "A paragraph.",
+    )
+    .unwrap();
+    assert!((doc.measure - 160. * MM).abs() < 0.01);
+    assert!((doc.leading - 13.6 * PT).abs() < 0.01);
+    assert_eq!(doc.mag(), 1.);
+    assert!(doc.english);
+    assert_eq!(doc.abstract_name, "Abstract");
+    let writer = doc.writer(&serde_json::Value::Null);
+    assert!(writer.contains("margin=25"), "{writer}");
+    assert!(writer.contains("stock=\"a4\""), "{writer}");
+    assert!(!writer.contains("chars="), "{writer}");
+    let us = Japanese::read(
+        r"\documentclass{article}
+\usepackage{geometry}\geometry{margin=0.8in}",
+        "A paragraph.",
+    )
+    .unwrap();
+    assert!((us.measure - (612. - 2. * 0.8 * 72.)).abs() < 0.01);
+    assert!((us.leading - 12. * PT).abs() < 0.01);
 }
 
 #[test]

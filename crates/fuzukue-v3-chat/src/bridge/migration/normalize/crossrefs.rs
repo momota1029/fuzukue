@@ -567,6 +567,17 @@ impl Document {
         {
             return None;
         }
+        let english =
+            self.layout.ams.is_some() || self.layout.js.as_ref().is_some_and(|js| js.english);
+        let separator = |last| {
+            if !english {
+                "、"
+            } else if last {
+                " and "
+            } else {
+                ", "
+            }
+        };
         let mut i = 0;
         while i < keys.len() {
             let kind = self
@@ -580,7 +591,7 @@ impl Document {
                 end += 1;
             }
             if i > 0 {
-                self.text.push('、');
+                self.text.push_str(separator(end == keys.len()));
             }
             if cmd != "labelcref" {
                 if let Some(name) = self
@@ -603,7 +614,11 @@ impl Document {
             if !cmd.starts_with("name") {
                 for (at, key) in keys[i..end].iter().enumerate() {
                     if at > 0 {
-                        self.text.push(if range { '–' } else { '、' });
+                        self.text.push_str(if range {
+                            "–"
+                        } else {
+                            separator(i + at + 1 == end)
+                        });
                     }
                     if self.external_ref(key, kind == "equation", false) {
                         continue;

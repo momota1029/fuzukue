@@ -6,6 +6,112 @@ use super::{command, opaque};
 const BEGIN: &str = "%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF";
 const END: &str = "%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF";
 
+// CFONT uses a smaller face for removed text and sans serif for additions.
+// Only read literal, one-argument declarations. Never import the generated
+// macro bodies (which can include file operations and further definitions).
+#[derive(Clone, Copy)]
+struct Style<'a> {
+    ink: super::theme::Color,
+    face: &'a str,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Styles<'a> {
+    added: Option<Style<'a>>,
+    removed: Option<Style<'a>>,
+}
+
+impl<'a> Styles<'a> {
+    fn definition(&mut self, source: &str, tail: &'a str) -> Option<&'a str> {
+        let (name, t) = super::group(tail)?;
+        let dest = match name.trim() {
+            r"\DIFdeltex" | r"\DIFdel" => &mut self.removed,
+            r"\DIFaddtex" | r"\DIFadd" => &mut self.added,
+            _ => return None,
+        };
+        let ("1", t) = super::option(t)? else {
+            return None;
+        };
+        let (body, rest) = super::group(t)?;
+        let (body, end) = super::group(body)?;
+        if !end.trim().is_empty() {
+            return None;
+        }
+        let body = body.trim();
+        let body = body.strip_prefix(r"\protect").unwrap_or(body).trim_start();
+        let ("color", t) = command(body)? else {
+            return None;
+        };
+        let (Some(ink), t) = super::theme::color_argument(source, t)? else {
+            return None;
+        };
+        let (face, arg) = command(t.trim_start())?;
+        if arg.trim() != "#1" || !(matches!(face, "sf" | "sffamily") || super::font(face).is_some())
+        {
+            return None;
+        }
+        *dest = Some(Style { ink, face });
+        Some(rest)
+    }
+
+    fn preamble(&mut self, source: &str, generated: &'a str) {
+        for line in generated.lines() {
+            if let Some(("providecommand" | "renewcommand", tail)) = command(line.trim_start()) {
+                self.definition(source, tail);
+            }
+        }
+    }
+}
+
+impl Style<'_> {
+    // Changes containing a display, comment or nested markers must still be
+    // scanned token by token. Only collapse soft wraps in a single text span.
+    fn inline<'a>(self, tail: &'a str, out: &mut String) -> Option<&'a str> {
+        let (part, rest) = super::group(tail)?;
+        if part.trim().is_empty()
+            || part.contains('%')
+            || part.contains(r"\\") && !part.trim_start().starts_with(r"\shortstack")
+            || part
+                .trim()
+                .lines()
+                .skip(1)
+                .any(|line| line.trim().is_empty())
+            || [r"\DIF", r"\begin", r"\end", r"\verb", r"\[", "$$", r"\par"]
+                .iter()
+                .any(|s| part.contains(s))
+        {
+            return None;
+        }
+        let ink = match self.ink {
+            [255, 0, 0] => "{red}".into(),
+            [0, 0, 255] => "{blue}".into(),
+            [r, g, b] => format!("[RGB]{{{r},{g},{b}}}"),
+        };
+        let body = part.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        let before = if body.starts_with(char::is_whitespace) {
+            " "
+        } else {
+            ""
+        };
+        let after = if body.ends_with(char::is_whitespace) {
+            " "
+        } else {
+            ""
+        };
+        let body = body.trim();
+        let face = self.face;
+        out.push_str(&format!(r"\textcolor{ink}{{{before}"));
+        if matches!(face, "sf" | "sffamily") {
+            out.push_str(&format!(r"\textsf{{{body}}}"));
+        } else {
+            out.push_str(&format!(r"{{\{face} {body}}}"));
+        }
+        out.push_str(after);
+        out.push('}');
+        Some(rest)
+    }
+}
+
 // A math diff can bisect a delimiter, exponent or alignment cell. Keeping
 // the old and new tokens in the same equation can silently change a
 // theorem. Build the two expressions before parsing either of them.
@@ -157,8 +263,11 @@ pub(super) fn read(source: &str) -> Option<String> {
         return None;
     }
     let mut out = String::with_capacity(source.len());
+    let mut styles = Styles::default();
+    let mut math_tail = source.len();
+    let mut scopes = Vec::new();
     let mut s = source;
-    while let Some(at) = s.find(['\\', '%', '$']) {
+    while let Some(at) = s.find(['\\', '%', '$', '{', '}']) {
         out.push_str(&s[..at]);
         s = &s[at..];
         if let Some(t) = opaque(s) {
@@ -168,6 +277,7 @@ pub(super) fn read(source: &str) -> Option<String> {
                         .lines()
                         .all(|line| line.trim().is_empty() || line.contains("%DIF PREAMBLE"))
                     {
+                        styles.preamble(source, generated);
                         s = after.split_once('\n').map_or("", |p| p.1);
                         continue;
                     }
@@ -198,10 +308,18 @@ pub(super) fn read(source: &str) -> Option<String> {
                 s = rest;
                 continue;
             }
+            // A labeled display or alignment stays in math mode while the
+            // body is scanned. Text font changes would detach its label.
+            math_tail = math_tail.min(rest.len());
         }
-        if let Some(after) = s.strip_prefix('$') {
-            out.push('$');
-            s = after;
+        if s.starts_with(['$', '{', '}']) {
+            match s.as_bytes()[0] {
+                b'{' => scopes.push(styles),
+                b'}' => styles = scopes.pop().unwrap_or(styles),
+                _ => {}
+            }
+            out.push(s.as_bytes()[0] as char);
+            s = &s[1..];
             continue;
         }
         let Some((name, tail)) = command(s) else {
@@ -214,8 +332,36 @@ pub(super) fn read(source: &str) -> Option<String> {
         }
         let kind = name.strip_suffix("FL").unwrap_or(name);
         match kind {
-            "DIFadd" | "DIFaddtex" => out.push_str(r"\textcolor{blue}"),
-            "DIFdel" | "DIFdeltex" => out.push_str(r"\textcolor{red}"),
+            "DIFadd" | "DIFaddtex" | "DIFdel" | "DIFdeltex" => {
+                let (style, fallback) = if kind.starts_with("DIFadd") {
+                    (styles.added, r"\textcolor{blue}")
+                } else {
+                    (styles.removed, r"\textcolor{red}")
+                };
+                if let Some(rest) = style
+                    .filter(|_| s.len() <= math_tail)
+                    .and_then(|st| st.inline(tail, &mut out))
+                {
+                    s = rest;
+                    continue;
+                }
+                out.push_str(fallback);
+            }
+            "renewcommand" if tail.trim_start().starts_with(r"{\DIF") => {
+                if let Some(rest) = styles.definition(source, tail) {
+                    s = rest;
+                    continue;
+                }
+                out.push_str(&s[..s.len() - tail.len()]);
+            }
+            "begingroup" | "endgroup" => {
+                if name == "begingroup" {
+                    scopes.push(styles);
+                } else if let Some(saved) = scopes.pop() {
+                    styles = saved;
+                }
+                out.push_str(&s[..s.len() - tail.len()]);
+            }
             "DIFaddbegin" | "DIFaddend" | "DIFdelbegin" | "DIFdelend" | "DIFmodbegin"
             | "DIFmodend" => {
                 s = tail.trim_start_matches([' ', '\t']);

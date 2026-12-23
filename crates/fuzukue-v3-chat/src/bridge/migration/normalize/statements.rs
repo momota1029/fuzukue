@@ -582,7 +582,8 @@ impl Document {
                     || name.is_empty()
                     || !(after.trim().is_empty()
                         || (self.difference
-                            && head.trim_start().starts_with(r"\textcolor{red}")
+                            && (head.trim_start().starts_with(r"\textcolor{red}")
+                                || head.trim_start().starts_with(r"\textcolor[RGB]"))
                             && after.trim_start().starts_with(r"\textcolor{blue}"))
                         || [r"\begin{enumerate}", r"\begin{itemize}"]
                             .iter()

@@ -27,10 +27,48 @@ pub(super) fn tag(mut s: &str) -> Option<(&str, bool)> {
             let tail = tail.trim_start();
             let star = tail.strip_prefix('*');
             let (value, _) = group(star.unwrap_or(tail))?;
-            return Some((value, star.is_none()));
+            return Some((tag_text(value), star.is_none()));
         }
         s = tail;
     }
+}
+
+// The visible number and the target of an equation reference survive
+// simple formatting wrappers. No user commands run during this pass.
+fn tag_text(mut value: &str) -> &str {
+    for _ in 0..8 {
+        let input = value.trim();
+        if let Some((inner, "")) = group(input) {
+            value = inner;
+            continue;
+        }
+        let Some((cmd, rest)) = super::command(input) else {
+            break;
+        };
+        match cmd {
+            "color" | "textcolor" => {
+                let Some((_, tail)) = group(super::skip_option(rest)) else {
+                    break;
+                };
+                if cmd == "textcolor" {
+                    let Some((inner, "")) = group(tail) else {
+                        break;
+                    };
+                    value = inner;
+                } else {
+                    value = tail;
+                }
+            }
+            "mathrm" | "text" | "textrm" | "textbf" | "mathbf" => {
+                let Some((inner, "")) = group(rest) else {
+                    break;
+                };
+                value = inner;
+            }
+            _ => break,
+        }
+    }
+    value
 }
 
 #[derive(Default)]
@@ -85,7 +123,7 @@ impl Numbers {
             && value.len() <= 128
             && value
                 .chars()
-                .all(|c| c.is_alphanumeric() || ".-+*: ,/[]()".contains(c))
+                .all(|c| c.is_alphanumeric() || ".-+*: ,/[]()'′".contains(c))
         {
             self.tags.insert(
                 at,

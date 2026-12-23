@@ -1,4 +1,4 @@
-//! Native, editable cells for horizontal Japanese tabular environments.
+//! Native, editable cells for horizontal tabular environments.
 //! A row contains one paragraph per cell. The typesetter measures l/c/r
 //! columns after shaping and wraps p columns at their requested widths.
 use super::*;
@@ -86,6 +86,68 @@ fn side(spec: &str) -> Option<&'static str> {
 }
 
 impl TableCell {
+    // An entire changed cell can be wider than the page if old and new
+    // formulas are side by side. Keep both in the same column. Only split
+    // a complete pair, never a change to part of a formula or sentence.
+    fn revisions(text: &str) -> Option<(&str, &str)> {
+        let (_, rest) = group(text.strip_prefix(r"\textcolor{red}")?)?;
+        let added = rest.trim_start();
+        let (_, end) = group(added.strip_prefix(r"\textcolor{blue}")?)?;
+        end.trim()
+            .is_empty()
+            .then(|| (&text[..text.len() - rest.len()], added))
+    }
+
+    fn stack(&mut self, doc: &Document, text: &str) -> Option<()> {
+        let revisions = doc.difference.then(|| Self::revisions(text)).flatten();
+        let (old, text) = revisions.unwrap_or(("", text));
+        if !text.contains(r"\shortstack") {
+            if !old.is_empty() {
+                self.text = format!(r"{old}\par {text}");
+            }
+            return Some(());
+        }
+        let mut s = text;
+        let mut prefix = String::new();
+        let mut suffix = String::new();
+        while let Some((name, tail)) = command(s) {
+            let arg = match name {
+                "textcolor" => super::theme::color_argument("", tail)?.1,
+                "textsf" | "textbf" | "textit" => tail,
+                _ => break,
+            };
+            let (inner, end) = group(arg)?;
+            if !end.trim().is_empty() {
+                return None;
+            }
+            prefix.push_str(&s[..s.len() - arg.len()]);
+            prefix.push('{');
+            s = inner.trim();
+            suffix.push('}');
+        }
+        let tail = s.strip_prefix(r"\shortstack")?;
+        let (spec, tail) = option(tail).unwrap_or(("c", tail));
+        let align = side(spec)?;
+        let (body, end) = group(tail)?;
+        if !end.trim().is_empty() || body.contains(r"\shortstack") {
+            return None;
+        }
+        let mut lines = Vec::new();
+        if !old.is_empty() {
+            lines.push(old.to_string());
+        }
+        for (line, gap) in table_entries(body) {
+            let line = line.trim();
+            if gap.is_some() || line.is_empty() || line.contains('│') {
+                return None;
+            }
+            lines.push(format!("{prefix}{line}{suffix}"));
+        }
+        self.marker = Some(format!(r#"\shortstack("{align}")"#));
+        self.text = lines.join(r"\par ");
+        Some(())
+    }
+
     fn parse(doc: &Document, text: &str, bold: bool) -> Option<(usize, Self)> {
         let mut cell = Self {
             qr: None,
@@ -93,6 +155,9 @@ impl TableCell {
             marker: None,
             size: None,
         };
+        if !doc.slides {
+            cell.stack(doc, text)?;
+        }
         if doc.slides && text.contains(r"\qrcode") {
             cell.qr = Some(qr::table_cell(text)?);
             return Some((1, cell));
@@ -362,13 +427,30 @@ impl Table {
         size: u8,
     ) -> Option<(Self, &'s str)> {
         let mut local = doc.table.clone();
-        while let Some(t) = s.trim_start().strip_prefix(r"\setlength") {
-            s = local.set("setlength", t)?;
+        loop {
+            s = s.trim_start();
+            if let Some(after) = opaque(s).filter(|_| s.starts_with('%')) {
+                s = after;
+            } else if let Some(t) = s.strip_prefix(r"\setlength") {
+                s = local.set("setlength", t)?;
+            } else if let Some(decl) =
+                declaration(s).filter(|d| d.name == "arraystretch" && d.count == 0)
+            {
+                if !local.stretch(decl.body) {
+                    return None;
+                }
+                s = decl.tail;
+            } else {
+                break;
+            }
         }
-        let t = s.trim_start().strip_prefix(r"\begin{tabular}")?;
+        let (kind, t) = group(s.strip_prefix(r"\begin")?)?;
+        if !matches!(kind, "tabular" | "tabularx") {
+            return None;
+        }
         let old = std::mem::replace(&mut doc.table, local);
         let previous = std::mem::replace(&mut doc.body_face.0, size);
-        let result = Self::read(doc, t, "tabular");
+        let result = Self::read(doc, t, kind);
         doc.body_face.0 = previous;
         doc.table = old;
         result
@@ -446,7 +528,7 @@ impl Table {
         if body.contains('│')
             || (body.contains(r"\qrcode")
                 && (!doc.slides || doc.qr.count + body.matches(r"\qrcode").count() > 48))
-            || (!doc.slides && (body.contains(r"\multicolumn") || body.contains(r"\shortstack")))
+            || (!doc.slides && body.contains(r"\multicolumn"))
             || [
                 r"\multirow",
                 r"\cline",
@@ -509,7 +591,11 @@ impl Table {
                 }
                 '|' if bars & (1 << names.len()) == 0 => bars |= 1 << names.len(),
                 'l' | 'r' | 'c' if target.is_none() => names.push(c.to_string()),
-                'X' if kind == "tabularx" => names.push("X".into()),
+                'X' if kind == "tabularx" => names.push(if doc.slides {
+                    "X".into()
+                } else {
+                    format!("{align}X")
+                }),
                 'p' => {
                     let (arg, t) = group(cols)?;
                     let width_arg = arg.trim();

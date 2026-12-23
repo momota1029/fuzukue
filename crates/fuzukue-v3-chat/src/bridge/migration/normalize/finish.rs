@@ -164,7 +164,7 @@ impl Document {
             changes.push(Change {
                 start: 0,
                 end: 0,
-                insert: "use std::mark::tabular::{*, table, row, cells, cell}\n".into(),
+                insert: "use std::mark::tabular::{*, table, row, cells, cell, shortstack}\n".into(),
             });
         }
         if self.markers.iter().any(|s| s.starts_with(r"\sketch")) {
@@ -269,6 +269,7 @@ impl Document {
                     }
                 }
                 if !self.slides
+                    && self.layout.ams.is_none()
                     && self.layout.js.is_none()
                     && !aligned
                     && !self.layout.roomy
@@ -494,6 +495,7 @@ impl Document {
                 r"\mainmatter(",
                 r"\backmatter(",
                 r"\cell(",
+                r"\shortstack(",
                 r"\vspace(",
                 r"\vskip(",
                 r"\smallskip(",
@@ -501,6 +503,8 @@ impl Document {
                 r"\bigskip(",
                 r"\appendix(",
                 r"\body_size(",
+                r"\body_font(",
+                r"\hrule(",
                 r"\horizontal_rule(",
                 r"\other_column(",
                 r"\newpage(",

@@ -1,5 +1,40 @@
 //! AMS display constructs that need more than a one-command substitution.
-use super::{arg, command, group, Document, Result};
+use super::{arg, command, group, option, Document, Result};
+
+/// A bracket after a math line break can be an interval at the start
+/// of the next row. Only remove a recognizable spacing argument.
+pub(super) fn after_break(s: &str) -> &str {
+    let Some((value, rest)) = option(s) else {
+        return s;
+    };
+    let value = value.trim();
+    let unit = value.trim_start_matches(|c: char| c.is_ascii_digit() || "+-.".contains(c));
+    let amount = &value[..value.len() - unit.len()];
+    let length = matches!(
+        unit.trim(),
+        "pt" | "bp" | "em" | "ex" | "mm" | "cm" | "in" | "sp" | "pc" | "dd" | "cc" | "mu"
+    );
+    let skip = matches!(
+        unit.trim(),
+        r"\baselineskip" | r"\jot" | r"\arrayrulewidth" | r"\lineskip" | r"\normalbaselineskip"
+    );
+    if (length || skip) && amount.parse::<f64>().is_ok_and(f64::is_finite)
+        || skip && matches!(amount, "" | "+" | "-")
+    {
+        return rest;
+    }
+    s
+}
+
+#[test]
+fn row_intervals_are_not_vertical_skips() {
+    assert_eq!(after_break("[2pt]a"), "a");
+    assert_eq!(after_break("[-.2em]a"), "a");
+    assert_eq!(after_break(r"[0.25\baselineskip]a"), "a");
+    for row in ["[-1,1]&x=0", "[a,b]", "[1]", "[0,1)"] {
+        assert_eq!(after_break(row), row);
+    }
+}
 
 pub(super) fn groups<const N: usize>(mut s: &str) -> Option<([&str; N], &str)> {
     let mut parts = [""; N];
@@ -244,6 +279,45 @@ fn diagram_columns() {
     assert_eq!(cd(r"A @>f>> B \\ @VVV \\ C @= D"), None);
 }
 
+/// A matrix inside a pair of brackets owns its own alignment separators.
+/// Only the outer row/cell boundaries can split the two brackets.
+pub(super) fn spans_alignment(mut s: &str) -> bool {
+    let mut stack = Vec::new();
+    while let Some(i) = s.find(['&', '\\', '{']) {
+        s = &s[i..];
+        if let Some(rest) = s.strip_prefix('&') {
+            if stack.is_empty() {
+                return true;
+            }
+            s = rest;
+        } else if s.starts_with('{') {
+            let Some((_, rest)) = group(s) else {
+                return true;
+            };
+            s = rest;
+        } else if let Some((cmd, t)) = command(s) {
+            match cmd {
+                "begin" | "end" => {
+                    let Some((env, rest)) = group(t) else {
+                        return true;
+                    };
+                    if cmd == "begin" {
+                        stack.push(env);
+                    } else if stack.pop() != Some(env) {
+                        return true;
+                    }
+                    s = rest;
+                }
+                "\\" | "cr" if stack.is_empty() => return true,
+                _ => s = t,
+            }
+        } else {
+            return true;
+        }
+    }
+    !stack.is_empty()
+}
+
 /// TeX permits a literal bracket to span a group ending, for example
 /// when the bracket opens in a numerator. Yumark requires a closed group.
 pub(super) fn crosses_group(s: &str) -> bool {
@@ -261,4 +335,15 @@ pub(super) fn crosses_group(s: &str) -> bool {
         }
     }
     depth != 0
+}
+
+#[test]
+fn bracketed_matrices_own_their_rows() {
+    assert!(!spans_alignment(
+        r"I+\begin{pmatrix}a&b\\c&d\end{pmatrix}\right"
+    ));
+    assert!(!spans_alignment(r"\text{A \& B}"));
+    assert!(spans_alignment(r"\begin{matrix}a&b\end{matrix}&=x"));
+    assert!(spans_alignment(r"a\\b"));
+    assert!(spans_alignment(r"\begin{matrix}a&b\end{array}"));
 }

@@ -1,7 +1,39 @@
 //! Keep the importer's label map for every row, then join the translated
 //! ranges in a single editable Yumark alignment. Never split nested arrays,
 //! grouped arguments or escaped control symbols on their own line breaks.
-use super::{command, group, option, strip_comments, Document, Result};
+use super::{ams, command, group, strip_comments, Document, Result};
+
+/// Some display math wraps individually tagged rows in an aligned block.
+/// Moving only the first tag to the whole display would drop the others.
+pub(super) fn tagged_rows(body: &str) -> Option<&str> {
+    if body.matches(r"\tag").take(2).count() < 2 {
+        return None;
+    }
+    let (env, content) = group(body.trim().strip_prefix(r"\begin")?)?;
+    if !matches!(env, "aligned" | "alignedat" | "gathered") {
+        return None;
+    }
+    let (inner, tail) = super::environments::parts(content, env)?;
+    if !tail.trim().is_empty() {
+        return None;
+    }
+    let inner = super::option(inner)
+        .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
+        .map_or(inner, |(_, rest)| rest);
+    let inner = if env == "alignedat" {
+        let (count, rest) = group(inner)?;
+        count.trim().parse::<usize>().ok()?;
+        rest
+    } else {
+        inner
+    };
+    (rows(inner)?
+        .iter()
+        .filter(|line| super::numbering::tag(line).is_some())
+        .count()
+        >= 2)
+        .then_some(inner)
+}
 
 pub(super) fn rows(mut s: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
@@ -33,7 +65,7 @@ pub(super) fn rows(mut s: &str) -> Option<Vec<&str>> {
                     out.push(row);
                 }
                 s = rest.strip_prefix('*').unwrap_or(rest);
-                s = option(s).map_or(s, |(_, t)| t);
+                s = ams::after_break(s);
                 first = s;
             }
             "intertext" | "shortintertext" if stack.is_empty() => return None,
