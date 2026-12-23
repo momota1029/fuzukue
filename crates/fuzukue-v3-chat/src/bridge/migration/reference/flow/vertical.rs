@@ -60,9 +60,16 @@ pub(super) fn interpolate(rows: &mut [Line<'_>], pdf: &Reference, top: i64, bott
 
 fn profile(row: &Line<'_>, em: i64) -> BTreeMap<i64, (i64, i64)> {
     let p = row.p;
-    if matches!(p.role(), "Cell" | "Node") {
+    if !row.cells.is_empty() || matches!(p.role(), "Cell" | "Node") {
         let r = p.at(row.a);
-        return BTreeMap::from([(-1, (r.up, r.down))]);
+        let mut up = r.up;
+        let mut down = r.down;
+        for (child, offset) in &row.cells {
+            let cell = child.p.at(child.a);
+            up = up.max(cell.up - offset);
+            down = down.max(cell.down + offset);
+        }
+        return BTreeMap::from([(-1, (up, down))]);
     }
     let cell = 1000.max(em / 3);
     let mut out = BTreeMap::new();
@@ -107,39 +114,69 @@ fn profile(row: &Line<'_>, em: i64) -> BTreeMap<i64, (i64, i64)> {
     out
 }
 
+// Track the lowest ink in each horizontal bin. Both pagination and
+// baseline placement use this exact clearance test.
+type Ink = BTreeMap<i64, (i64, i64)>;
+struct Clearance {
+    top: i64,
+    y: i64,
+    floor: i64,
+    lows: BTreeMap<i64, i64>,
+    previous_cell: Option<bool>,
+}
+impl Clearance {
+    fn new(top: i64) -> Self {
+        Self {
+            top,
+            y: top,
+            floor: top,
+            lows: BTreeMap::from([(-1, top)]),
+            previous_cell: None,
+        }
+    }
+
+    fn add(&mut self, ink: &Ink, cell: bool, em: i64) -> i64 {
+        let pad = match self.previous_cell.replace(cell) {
+            None => 0,
+            Some(previous) => {
+                self.y += em / 3;
+                if previous && cell {
+                    0
+                } else {
+                    200.max(em / 24)
+                }
+            }
+        };
+        for (&col, &(up, _)) in ink {
+            let min = if col < 0 {
+                self.floor
+            } else {
+                self.lows[&-1].max(*self.lows.get(&col).unwrap_or(&self.top))
+            };
+            self.y = self.y.max(min + up + pad);
+        }
+        for (&col, &(_, down)) in ink {
+            let base = self.lows.entry(col).or_insert(self.top);
+            *base = (*base).max(self.y + down);
+            self.floor = self.floor.max(*base);
+        }
+        self.y
+    }
+}
+
+mod pagination;
+pub(super) use pagination::paginate;
+
 pub(super) fn separate(rows: &mut [Line<'_>], top: i64, bottom: i64, em: i64) -> bool {
     let mut offsets = vec![];
-    let mut lows = BTreeMap::from([(-1, top)]);
-    let (mut y, mut floor) = (top, top);
-    for (i, row) in rows.iter().enumerate() {
-        let ink = profile(row, em);
-        let pad = if i == 0 || row.p.role() == "Cell" && rows[i - 1].p.role() == "Cell" {
-            0
-        } else {
-            200.max(em / 24)
-        };
-        if i > 0 {
-            y += em / 3
-        }
-        for (&col, &(up, _)) in &ink {
-            let min = if col < 0 {
-                floor
-            } else {
-                lows[&-1].max(*lows.get(&col).unwrap_or(&top))
-            };
-            y = y.max(min + up + pad);
-        }
-        offsets.push(y);
-        for (col, (_, down)) in ink {
-            let base = lows.entry(col).or_insert(top);
-            *base = (*base).max(y + down);
-            floor = floor.max(*base);
-        }
-        if floor > bottom {
+    let mut space = Clearance::new(top);
+    for row in rows.iter() {
+        offsets.push(space.add(&profile(row, em), row.p.role() == "Cell", em));
+        if space.floor > bottom {
             return false;
         }
     }
-    let slack = bottom - floor;
+    let slack = bottom - space.floor;
     // Weighted isotonic regression in the space left after ink clearance.
     let mut pools: Vec<(usize, usize, i64, i64)> = Vec::new();
     for (i, (row, offset)) in rows.iter().zip(&offsets).enumerate() {

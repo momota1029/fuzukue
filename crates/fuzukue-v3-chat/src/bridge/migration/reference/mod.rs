@@ -74,19 +74,19 @@ struct Glyph(
     serde::de::IgnoredAny,
 );
 impl Glyph {
-    fn letter(&self, slides: bool) -> Option<char> {
+    fn letter(&self, latin: bool) -> Option<char> {
         if self.1 != "text" {
             return None;
         }
         let mut chars = self.0.chars();
         let c = chars.next()?;
-        (chars.next().is_none() && letter(c, slides)).then_some(c)
+        (chars.next().is_none() && letter(c, latin)).then_some(c)
     }
 }
-fn letter(c: char, slides: bool) -> bool {
+fn letter(c: char, latin: bool) -> bool {
     matches!(c,'ぁ'..='ヿ'|'㐀'..='鿿'|'豈'..='﫿')
         || "々〇〆、。，．「」『』（）【】".contains(c)
-        || slides && (c.is_ascii_alphanumeric() || ('À'..='ÿ').contains(&c))
+        || latin && (c.is_ascii_alphanumeric() || ('À'..='ÿ').contains(&c))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -294,6 +294,44 @@ fn join(dir: &str, file: &str) -> String {
     }
 }
 
+/// Grouped workspaces publish a whole project in one output folder. Its
+/// job name distinguishes editions even when many sources are named main.
+/// Generate only names derivable from this entry, never scan for other PDFs.
+fn published(dir: &str, name: &str) -> Vec<String> {
+    let parts = dir.split('/').collect::<Vec<_>>();
+    let (collection, slug, prefix) = match parts.as_slice() {
+        [kind @ ("method" | "literature" | "writing" | "slide" | "reading"), slug, ..]
+            if *slug != "reference" =>
+        {
+            (format!("output/{kind}"), *slug, "output".to_owned())
+        }
+        ["book", side @ ("public" | "private"), "courses", slug, ..] => {
+            let out = format!("book/{side}/output");
+            (out.clone(), *slug, out)
+        }
+        _ => return vec![],
+    };
+    if slug.is_empty() || slug.starts_with('.') {
+        return vec![];
+    }
+    let job = if name.eq_ignore_ascii_case("main") {
+        slug.to_owned()
+    } else if name.starts_with(slug) {
+        name.to_owned()
+    } else {
+        format!("{slug}-{name}")
+    };
+    let mut paths = vec![format!("{collection}/{slug}/{job}.pdf")];
+    if job != name {
+        paths.push(format!("{collection}/{slug}/{name}.pdf"));
+    }
+    paths.push(format!("{collection}/{job}.pdf"));
+    if collection != prefix {
+        paths.push(format!("{prefix}/{job}.pdf"));
+    }
+    paths
+}
+
 fn candidates(entry: &str) -> Vec<String> {
     let Some((stem, ext)) = entry.rsplit_once('.') else {
         return vec![];
@@ -303,9 +341,13 @@ fn candidates(entry: &str) -> Vec<String> {
     }
     let (dir, name) = stem.rsplit_once('/').unwrap_or(("", stem));
     let mut result = vec![format!("{stem}.pdf")];
+    result.extend(published(dir, name));
     let mut base = dir;
     loop {
-        result.push(join(base, &format!("output/{name}.pdf")));
+        let file = join(base, &format!("output/{name}.pdf"));
+        if !result.contains(&file) {
+            result.push(file);
+        }
         if base.is_empty() {
             break;
         }
@@ -329,6 +371,15 @@ fn candidates(entry: &str) -> Vec<String> {
 }
 
 impl Project {
+    /// The isolated importer uses the same candidates as /tex, excluding
+    /// hidden build directories. This performs no file-system operations.
+    pub fn tex_reference_inputs(entry: &str) -> Vec<String> {
+        candidates(entry)
+            .into_iter()
+            .filter(|path| !path.split('/').any(|part| part.starts_with('.')))
+            .collect()
+    }
+
     fn reference_bytes(&self, entry: &str, path: &str) -> Result<Vec<u8>> {
         ensure!(
             candidates(entry).iter().any(|v| v == path),
@@ -411,6 +462,7 @@ impl Project {
                 ensure!(
                     draft.1.contains("js-v1 class=")
                         || draft.1.contains("use std::mark::js::")
+                        || draft.1.contains("use std::mark::ams::article::")
                         || draft.1.contains("use std::mark::beamer::"),
                     "Unsupported class"
                 );
@@ -511,4 +563,39 @@ fn candidate_order_does_not_expand_pdf_access() {
     );
     assert!(candidates("papers/foo/drafts/main.tex").contains(&"output/foo.pdf".to_string()));
     assert!(candidates("a.txt").is_empty());
+}
+
+#[test]
+fn grouped_projects_prefer_the_published_edition() {
+    let input = Project::tex_reference_inputs("writing/notes/drafts/main.tex");
+    assert_eq!(input[0], "writing/notes/drafts/main.pdf");
+    assert_eq!(input[1], "output/writing/notes/notes.pdf");
+    assert_eq!(input[2], "output/writing/notes/main.pdf");
+    assert!(input.contains(&"output/notes.pdf".into()));
+    assert!(!input.iter().any(|path| path.contains(".temp")));
+    assert_eq!(
+        input
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        input.len()
+    );
+    let slide = candidates("slide/notes/talk-en.tex");
+    assert_eq!(slide[1], "output/slide/notes/notes-talk-en.pdf");
+    assert!(slide.contains(&"output/slide/notes/talk-en.pdf".into()));
+    assert!(!slide.iter().any(|path| path.ends_with("/notes.pdf")));
+    assert_eq!(
+        candidates("method/notes/notes-ja.tex")[1],
+        "output/method/notes/notes-ja.pdf"
+    );
+    assert_eq!(
+        candidates("literature/notes/ja.tex")[1],
+        "output/literature/notes/notes-ja.pdf"
+    );
+    assert_eq!(
+        candidates("book/private/courses/lecture/main.tex")[1],
+        "book/private/output/lecture/lecture.pdf"
+    );
+    assert!(candidates("reading/notes/intro.tex").contains(&"output/notes-intro.pdf".into()));
+    assert!(published("literature/reference", "main").is_empty());
 }

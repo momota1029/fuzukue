@@ -288,15 +288,15 @@ fn lines<'a>(p: &'a Paragraph, pdf: &Reference, d: &Layout, movable: bool) -> Ve
     // Native advances include justification from the old breaks.
     // Before dropping an entire paragraph, check the fitted line with
     // its discarded end spaces removed and its new anchors in place.
+    let max_width = right - left;
     let overflow = bounds.windows(2).zip(&groups).any(|(span, pts)| {
         let (a, b) = trim(p, span[0], span[1]);
-        if p.widths[a..b].iter().sum::<i64>() <= d.width {
+        if p.widths[a..b].iter().sum::<i64>() <= max_width {
             return false;
         }
         let (j, q) = pts[0];
-        let x = (q.x - p.chars[j].7 - p.widths[a..j].iter().sum::<i64>()).max(0);
-        let end = x + measured(p, a, b, x, pts, right).iter().sum::<i64>();
-        end > d.width || end > right + d.em
+        let x = (q.x - p.chars[j].7 - p.widths[a..j].iter().sum::<i64>()).max(left);
+        x + measured(p, a, b, x, pts, right).iter().sum::<i64>() > right + d.em / 4
     });
     let original_pages = p
         .rows
@@ -342,12 +342,12 @@ fn lines<'a>(p: &'a Paragraph, pdf: &Reference, d: &Layout, movable: bool) -> Ve
             continue;
         }
         let mut x = q.x - p.chars[j].7 - p.widths[a..j].iter().sum::<i64>();
-        if x < left - 3 * d.em / 2 {
+        if x < left - d.em / 4 {
             x = r.x
         }
         x = x.max(0);
         let mut w = measured(p, a, b, x, pts, right);
-        if x + w.iter().sum::<i64>() > right + d.em {
+        if x + w.iter().sum::<i64>() > right + d.em / 4 {
             w = p.widths[a..b].to_vec();
             x = x.min((right - w.iter().sum::<i64>()).max(left));
         }
@@ -368,8 +368,21 @@ fn lines<'a>(p: &'a Paragraph, pdf: &Reference, d: &Layout, movable: bool) -> Ve
     result
 }
 
+type CellWidths = BTreeMap<(usize, usize, usize), Vec<i64>>;
+
+// A repeated heading reuses the same shaped run. PDF coordinates can
+// round differently on each page, but the guide needs identical advances.
+fn reuse_widths(cache: &mut CellWidths, key: (usize, usize, usize), widths: &mut Vec<i64>) {
+    if let Some(first) = cache.get(&key) {
+        widths.clone_from(first);
+    } else {
+        cache.insert(key, widths.clone());
+    }
+}
+
 fn table<'a>(
     page: &mut Vec<Line<'a>>,
+    widths_by_cell: &mut CellWidths,
     p: &'a Paragraph,
     r: &Row,
     pdf: &Reference,
@@ -399,9 +412,12 @@ fn table<'a>(
     if item.x + w.iter().sum::<i64>() <= r.end + d.em / 2 {
         item.widths = w
     }
+    reuse_widths(widths_by_cell, (r.p, r.a, r.b), &mut item.widths);
+    // A side-by-side row can contain text, rules, math and a picture.
+    // Only the layout's continuation marker determines the grouping.
     if let Some(leader) = page
         .last_mut()
-        .filter(|l| !t.start && l.p.role() == p.role())
+        .filter(|l| !t.start && l.p.at(l.a).table.is_some())
     {
         if !leader.fixed && item.fixed {
             leader.y = item.y - t.offset;
@@ -529,14 +545,15 @@ pub(super) fn plan(
             same && panel(a) == panel(b)
         }) {
             let page = group[0].rows[0].page;
-            pages[page].extend(panel(group, pdf, d));
+            pages.get_mut(page)?.extend(panel(group, pdf, d));
         }
     } else {
         let mut flow = vec![];
+        let mut cell_widths = BTreeMap::new();
         for p in ps {
             if p.rows.iter().all(|r| r.table.is_some()) {
                 for r in &p.rows {
-                    table(&mut flow, p, r, pdf, d, movable)
+                    table(&mut flow, &mut cell_widths, p, r, pdf, d, movable);
                 }
             } else {
                 flow.extend(lines(p, pdf, d, movable))
@@ -552,7 +569,7 @@ pub(super) fn plan(
                     last = row.page
                 }
             }
-            let mut following = n - 1;
+            let mut following = n.checked_sub(1)?;
             for row in flow.iter_mut().rev() {
                 if row.fixed {
                     following = row.page
@@ -561,12 +578,18 @@ pub(super) fn plan(
             }
         }
         let mut last = 0;
-        for mut row in flow {
+        for row in &mut flow {
             if !movable && row.page < last {
                 return None;
             }
             row.page = row.page.max(last);
+            limits.get(row.page)?;
             last = row.page;
+        }
+        if movable {
+            vertical::paginate(&mut flow, d, limits)?;
+        }
+        for row in flow {
             pages.get_mut(row.page)?.push(row);
         }
         for (i, rows) in pages.iter_mut().enumerate() {
@@ -603,6 +626,18 @@ pub(super) fn plan(
         }
     }
     Some((out, fixed, count))
+}
+
+#[test]
+fn repeated_header_preserves_advances_only_for_the_same_text_range() {
+    let mut cache = CellWidths::new();
+    let mut advances = vec![5000, 8000];
+    reuse_widths(&mut cache, (4, 0, 2), &mut advances);
+    for key in [(4, 2, 4), (5, 0, 2), (4, 0, 2)] {
+        let mut next = vec![5001, 7999];
+        reuse_widths(&mut cache, key, &mut next);
+        assert_eq!(next == advances, key == (4, 0, 2));
+    }
 }
 
 #[test]

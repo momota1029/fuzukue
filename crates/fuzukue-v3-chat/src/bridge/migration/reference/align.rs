@@ -99,6 +99,22 @@ pub(super) fn assign(
     movable: bool,
 ) -> Result<(usize, usize)> {
     let slides = !d.steps.is_empty();
+    // In a Latin article there may be no Japanese glyphs to anchor.
+    // Count prose only: numbers in tables and isolated formula letters
+    // must not be enough to opt into a different alignment alphabet.
+    let latin = slides || {
+        let (mut letters, mut japanese) = (0usize, 0usize);
+        for c in ps
+            .iter()
+            .filter(|p| !matches!(p.role(), "Picture" | "Rule" | "Display" | "Cell" | "Node"))
+            .flat_map(|p| &p.chars)
+            .filter_map(|g| g.letter(true))
+        {
+            letters += usize::from(c.is_ascii_alphabetic());
+            japanese += usize::from(letter(c, false));
+        }
+        letters >= N && letters > 4 * japanese
+    };
     let band = |page: usize, y: i64| {
         if movable {
             0
@@ -123,7 +139,7 @@ pub(super) fn assign(
             continue;
         }
         for (j, g) in p.chars.iter().enumerate() {
-            if let Some(c) = g.letter(slides) {
+            if let Some(c) = g.letter(latin) {
                 let r = p.at(j);
                 src.entry(band(r.page, r.y))
                     .or_insert_with(Vec::new)
@@ -136,7 +152,7 @@ pub(super) fn assign(
             if !slides && !(d.top - 500..=d.top + d.depth + d.em).contains(&y) {
                 continue;
             }
-            if letter(c, slides) {
+            if letter(c, latin) {
                 dst.entry(band(page, y))
                     .or_insert_with(Vec::new)
                     .push((c, Point { page, x, y, size }));
@@ -144,6 +160,13 @@ pub(super) fn assign(
         }
     }
     let target: usize = dst.values().map(Vec::len).sum();
+    // A long article can drift by two sheets in the middle and still
+    // finish on the same page. Keep the tight local band for short works.
+    let drift = if movable {
+        d.pages.div_ceil(20).clamp(1, 4)
+    } else {
+        1
+    };
     let (mut total, mut matched, mut budget) = (0, 0, 24_000_000);
     for (key, items) in src {
         let body = !slides || key % 3 == 1;
@@ -159,7 +182,7 @@ pub(super) fn assign(
             let p = &mut ps[pi];
             let point = chars[v].1;
             let r = p.at(i);
-            if r.page.abs_diff(point.page) > 1 {
+            if r.page.abs_diff(point.page) > drift {
                 continue;
             }
             let long = (0..=3).any(|n| {
@@ -191,10 +214,30 @@ pub(super) fn assign(
         "Insufficient text agreement"
     );
     ensure!(
-        d.pages == pdf.pages.len() || matched * 10 >= 9 * total.max(target),
+        d.pages == pdf.pages.len() || pagination_agrees(matched, total, target, latin),
         "Different pagination"
     );
     Ok((matched, total))
+}
+
+fn pagination_agrees(matched: usize, total: usize, target: usize, latin: bool) -> bool {
+    // Titles, running heads and text inside displays can add Latin
+    // characters to the PDF. Always require 90% of the manuscript.
+    matched * 10 >= 9 * total
+        && if latin {
+            matched * 4 >= 3 * target
+        } else {
+            matched * 10 >= 9 * target
+        }
+}
+
+#[test]
+fn page_drift_requires_a_close_match_in_both_directions() {
+    assert!(pagination_agrees(90, 100, 120, true));
+    assert!(!pagination_agrees(89, 100, 100, true));
+    assert!(!pagination_agrees(90, 100, 121, true));
+    assert!(!pagination_agrees(90, 100, 101, false));
+    assert!(pagination_agrees(90, 100, 100, false));
 }
 
 #[test]
