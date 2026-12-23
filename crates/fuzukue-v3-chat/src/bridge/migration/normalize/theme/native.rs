@@ -95,8 +95,11 @@ impl Options {
 }
 
 impl Theme {
-    fn fonts(&self, s: &Style) -> Options {
+    fn fonts(&self, s: &Style, page: Screen) -> Options {
         let mut args = Options::default();
+        if let Some(japanese) = page.japanese {
+            args.add("japanese", string(japanese));
+        }
         let family = s.face(false);
         if family != "ja" {
             args.add("family", string(family));
@@ -320,7 +323,7 @@ pub(in super::super) fn writer(
     }
     if let Some(t) = theme {
         if let Some(s) = &t.style {
-            args.child("font", "slide_font", t.fonts(s));
+            args.child("font", "slide_font", t.fonts(s, page));
             args.child("title", "title_style", t.headings(s));
             args.child("steps", "phases", t.steps(s));
         } else {
@@ -337,6 +340,11 @@ pub(in super::super) fn writer(
         args.child("footer", "footline", t.footer_options());
     } else {
         args.add("classic", true);
+        if let Some(japanese) = page.japanese {
+            let mut fonts = Options::default();
+            fonts.add("japanese", string(japanese));
+            args.child("font", "slide_font", fonts);
+        }
     }
     args.0.push("manuscript::get()".into());
     let insert = format!("beamer(\n    {}\n)", args.0.join(",\n    "));
@@ -421,6 +429,8 @@ pub(in super::super) fn structural(cmd: &str) -> bool {
         cmd,
         "}" | r"\vfill()"
             | r"\new_par()"
+            | r"\centering()"
+            | r"\raggedleft()"
             | r"\centered()"
             | r"\flush_left()"
             | r"\flush_right()"

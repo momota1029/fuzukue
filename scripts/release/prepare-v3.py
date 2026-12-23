@@ -1,4 +1,4 @@
-"""Stage preview assets offline from the three preview-* workflow artifacts.
+"""Stage preview assets offline from preview-* and optional cards-* artifacts.
 
 Pass a flat input directory, a new output directory and the tag. This command
 never creates a tag, contacts GitHub or publishes a release.
@@ -10,6 +10,7 @@ import hashlib
 import re
 import shutil
 import tarfile
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -19,6 +20,17 @@ ARCHIVES = {
     "ARM64": "fuzukue-v3-macos-arm64.tar.gz",
     "INTEL": "fuzukue-v3-macos-x86_64.tar.gz",
     "WSL": "fuzukue-v3-wsl-x64.tar.gz",
+}
+CARD_ARCHIVES = {
+    "ARM64": "fuzukue-cards-macos-arm64.tar.gz",
+    "INTEL": "fuzukue-cards-macos-x86_64.tar.gz",
+}
+CARD_RESOURCES = {
+    "カードを編集.command": HERE / "cards.command",
+    "TeXを移行.command": HERE / "migrate.command",
+    "使い方.txt": HERE / "cards-ja.txt",
+    "open-v3-card-copy.py": HERE.parent / "open-v3-card-copy.py",
+    "diagnose-v3-migration.py": HERE.parent / "diagnose-v3-migration.py",
 }
 PROGRAMS = ("fuzukue-v3-client", "fuzukue-v3-server", "yumark-app", "yulang-lsp", "yumark_canvas")
 RESOURCES = (
@@ -97,6 +109,36 @@ def check_mac(path):
                 raise ValueError(f"Empty {name} in {path}")
 
 
+def mac_files(path, prefix=""):
+    # Compare uncompressed signed files. Finder timestamps and the outer
+    # directory differ between the two archives from the same Mac job.
+    files = {}
+    with tarfile.open(path, "r|gz") as archive:
+        for member in archive:
+            if member.isdir():
+                continue
+            name = unicodedata.normalize("NFC", member.name.removeprefix(prefix))
+            if (not member.name.startswith(prefix) or not member.isfile()
+                    or name in files or ".." in name.split("/") or name.startswith("/")):
+                raise ValueError(f"Unexpected card archive member {member.name}")
+            with archive.extractfile(member) as source:
+                digest = hashlib.sha256()
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(block)
+            files[name] = (digest.hexdigest(), bool(member.mode & 0o111))
+    return files
+
+
+def check_cards(kit, desktop):
+    files = mac_files(kit, "Fuzukue Card Editor/")
+    for name, source in CARD_RESOURCES.items():
+        digest, executable = files.pop(name, (None, False))
+        if digest != checksum(source) or (name.endswith(".command") and not executable):
+            raise ValueError(f"Missing or mismatched card launcher resource {name}")
+    if files != mac_files(desktop):
+        raise ValueError(f"Card editor does not contain the matching signed app for {desktop.name}")
+
+
 def package_linux(windows, linux):
     # Only include the WSL payload. The original zip remains byte-identical
     # to the one that passed the Windows installer test in Actions.
@@ -143,7 +185,7 @@ def package_linux(windows, linux):
                     dest.addfile(entry, data)
 
 
-def prepare(source, output, tag, *, defer_intel=False):
+def prepare(source, output, tag, *, defer_intel=False, cards=False):
     if not re.fullmatch(r"v3\.0\.0-preview\.[1-9][0-9]*", tag):
         raise ValueError("Expected a v3.0.0-preview.N tag")
     output.mkdir()
@@ -155,6 +197,10 @@ def prepare(source, output, tag, *, defer_intel=False):
             shutil.copyfile(source / name, output / name)
         if key in ("ARM64", "INTEL"):
             check_mac(output / name)
+            if cards:
+                kit = CARD_ARCHIVES[key]
+                shutil.copyfile(source / kit, output / kit)
+                check_cards(output / kit, output / name)
     package_linux(output / ARCHIVES["WINDOWS"], output / ARCHIVES["WSL"])
     hashes = {key: checksum(output / name) for key, name in archives.items()}
     if defer_intel:
@@ -180,5 +226,7 @@ if __name__ == "__main__":
         action="store_true",
         help="Publish Intel later with SHA256SUMS-intel",
     )
+    parser.add_argument("--cards", action="store_true",
+                        help="Also include matching Mac card editor and TeX migration kits")
     args = parser.parse_args()
-    prepare(args.artifacts, args.output, args.tag, defer_intel=args.defer_intel)
+    prepare(args.artifacts, args.output, args.tag, defer_intel=args.defer_intel, cards=args.cards)

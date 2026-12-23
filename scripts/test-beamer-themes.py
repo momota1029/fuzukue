@@ -292,6 +292,17 @@ def check_markers(a, b, numbered):
             raise ValueError(f"page {a.number + 1} changed a list marker {p} -> {q}")
 
 
+def check_japanese_fonts(before, after):
+    def names(page):
+        return {s["font"].split("+")[-1] for block in page.get_text("dict")["blocks"]
+                for line in block.get("lines", []) for s in line["spans"]
+                if any("\u3000" <= c <= "\u9fff" for c in s["text"])}
+
+    expected, actual = names(before), names(after)
+    if not expected or expected != actual:
+        raise ValueError(f"Japanese fonts changed from {expected} to {actual}")
+
+
 def verify(original, converted, header, plain, lists=None):
     count, worst = 0, 0
     with pymupdf.open(original) as src, pymupdf.open(converted) as dst:
@@ -300,6 +311,8 @@ def verify(original, converted, header, plain, lists=None):
         for page, (a, b) in enumerate(zip(src, dst), 1):
             if max(abs(x - y) for x, y in zip(a.rect, b.rect)) > .05:
                 raise ValueError(f"page {page} sheet {a.rect} → {b.rect}")
+            if page == 1 and header in (DARK, LIGHT, ROUNDED) and len(src) == len(list(pages())):
+                check_japanese_fonts(a, b)
             if page == 1 and header == DARK and len(src) == len(list(pages())):
                 # Harano Aji's bounding box may differ by several points
                 # between the two PDFs even with identical text origins.
@@ -402,6 +415,272 @@ def test(converter, engine, header, root, overlay=False, displays=False):
     print(f"{root.name}: {len(plain)} pages, {count} Japanese glyphs, max coordinate or size change {worst:.3f}pt")
 
 
+CLASSIC_SIZES = r"""\usepackage{luatexja-fontspec}
+\setsansjfont[BoldFont=HaranoAjiGothic-Bold]{HaranoAjiGothic-Regular}
+\setbeamertemplate{navigation symbols}{}
+\newcommand{\setface}[3]{\expandafter\def\csname f@#1\endcsname{\fontsize{#2}{#3}\selectfont}}
+\newcommand{\pickface}[1]{\csname f@#1\endcsname}
+\setface{credit}{8.5}{10}
+\newcommand{\sourcefooter}[1]{\vfill{\raggedright\pickface{credit}\color{teal}#1\par}\vspace{2pt}}
+\newif\iflocal\localtrue
+\newcommand{\chooseword}[2]{\iflocal#2\else#1\fi}
+\def\kept{K}
+\newcommand{\casebadge}[1]{{\fontsize{8}{9.5}\selectfont\bfseries\def\choiceid{#1}\ifx\choiceid\kept\color{blue}\chooseword{KEEP}{保留}\else\color{red}\chooseword{CHANGE}{変更}\fi}}
+"""
+CLASSIC_FRAMES = r"""\begin{frame}{検討}
+始まりの行。
+
+\casebadge{K} / \casebadge{C}. \textcolor{red!40!blue}{色}。
+
+\sourcefooter{出典：第一の資料}
+\end{frame}
+\begin{frame}[t]{上揃え}
+最初の行。
+
+{\fontsize{9.2}{12}\selectfont 二行目。}
+
+\sourcefooter{出典：第二の資料}
+\end{frame}
+\begin{frame}{次の題名}
+先頭。\par\vspace{3mm}改行のあと。\par\vfill 末尾。
+\end{frame}
+\begin{frame}[t]{字の大きさ}
+\fontsize{9.5}{12}\selectfont
+細かい字と日本語。太い\textbf{文字}も入れる。
+
+続く行の下に数式を置く。
+\[x^2+y^2=z^2\]
+高さを確認する。
+
+\normalsize 元の大きさへ。
+\end{frame}
+\begin{frame}[t]{箇条書き}
+\fontsize{10}{12}\selectfont
+\begin{itemize}
+\item 一つ目の行。
+\item 途中に数式を置く。
+\[ a + b = c \]
+式の後も同じ項目。
+\item 三つ目の行。
+\end{itemize}
+通常の行。
+\end{frame}
+\begin{frame}{普通の箇条書き}
+\begin{itemize}
+\item 途中で数式が始まる。
+\[ u + v = w \]
+この文字は左端に戻らない。
+\item 二つ目の行。
+\end{itemize}
+終わってからの最後の行。
+\end{frame}
+\begin{frame}{短い行}
+{\fontsize{8.5}{10}\selectfont 独立した一行。}
+
+通常の大きさで再開する。
+\end{frame}
+\begin{frame}[t]{短い行}{副題の文字。}
+通常の大きさ。
+\end{frame}
+\begin{frame}[t]{短い行}
+\framesubtitle{明示した副題。}
+通常の大きさ。
+\end{frame}
+\begin{frame}[t]{短い行}
+通常の大きさ。
+\end{frame}
+\begin{frame}[t]{短い行}
+{\fontsize{8.5}{10}\selectfont 独立した一行。}
+通常の大きさ。
+\end{frame}
+\begin{frame}[t]{文字の段階}
+本文の書き出し。\par
+{\tiny 極小}\quad {\scriptsize 脚本}\quad {\footnotesize 脚注}\quad {\small 小さめ}\quad {\normalsize 標準}\par
+{\large 大きめ}\quad {\Large 大きい}\quad {\LARGE 大見出し}\par
+{\huge 巨大}\quad {\Huge 特大}\par
+\vfill
+本文に戻る。
+\end{frame}
+\begin{frame}[t]{段落}
+\small 小さい段落。\par 通常の続き。\par
+\normalsize 本文の段落。\par 二行目。\par
+\large 大きい段落。\par 三行目。\par
+\vfill
+\footnotesize 脚注の行。
+\end{frame}
+\begin{frame}[t]{一覧}
+\small
+\begin{itemize}
+\item 第一の例。
+\item 第二の例。\[a+b=c\]
+後の文。
+\end{itemize}
+\par 小さい段落。
+\end{frame}
+"""
+
+
+CLASSIC_BLOCKS = r"""\begin{frame}{主張}
+\begin{block}{定義}
+言葉の意味を書く。
+\end{block}
+\begin{alertblock}{注意}
+注意点を補う。
+\end{alertblock}
+\begin{exampleblock}{例}
+この行は一例。
+\end{exampleblock}
+\end{frame}
+\begin{frame}[t]{小さい}
+\small
+\begin{alertblock}{途中の $a$ に注意}
+小さな文字で説明を書いた。
+\end{alertblock}
+外側でも小さいまま。
+\end{frame}
+\begin{frame}[t]{空の見出し}
+\begin{block}{}
+本文だけの囲み。
+\end{block}
+\end{frame}
+\begin{frame}{見出しと数式}
+\small
+\begin{block}{根拠}
+冒頭の行。
+\[a+b=c\]
+最後の行。
+\end{block}
+\end{frame}
+"""
+COLUMN_FIGURES = r"""\begin{frame}{左右に置く}
+\begin{columns}[T]
+\column{.55\textwidth}
+本文が二行に分かれるようにここに少し長い文を書いておく。
+\begin{itemize}
+\item 一つ目のこと。
+\item 二つ目のこと。
+\end{itemize}
+\column{.42\textwidth}
+\centering
+\begin{tikzpicture}
+\draw[blue,thick] (0,0) rectangle (3.5,1.5);
+\node at (1.75,.75){\scriptsize 右の図};
+\end{tikzpicture}
+\end{columns}
+\begin{alertblock}{注意}
+これは両方の段の下に置いた文。
+\end{alertblock}
+\end{frame}
+\begin{frame}[t]{左に図を置く}
+\begin{columns}[c,onlytextwidth]
+\begin{column}{.35\textwidth}
+\begin{tikzpicture}
+\draw[blue] (0,0) rectangle (2.5,2.3);
+\node at (1.2,1.2){左の図};
+\end{tikzpicture}
+\end{column}
+\begin{column}{.6\textwidth}
+左の図に対する右の説明。
+\[ x + y = z \]
+最後の行。
+\end{column}
+\end{columns}
+次の行も別に置く。
+\end{frame}
+"""
+
+
+def test_figure_columns(converter, root):
+    tex = (r"\documentclass[11pt]{beamer}" + "\n" + CLASSIC_SIZES
+           + "\\usepackage{tikz}\n\\begin{document}\n" + COLUMN_FIGURES + "\\end{document}\n")
+    text, draft = classic_draft(converter, root, tex)
+    for command, count in [(r"\columns", 2), (r"\column(", 4), (r"\centering()", 1),
+                           (r"\drawing(", 2), (r"\alertblock[", 1)]:
+        if text.count(command) != count:
+            raise ValueError(f"expected {count} occurrences of {command} in figure columns")
+    if any(word in text for word in (r"\place(", r"\literal(", r"\tikz", r"\fit(")):
+        raise ValueError("the diagram escaped its column")
+
+    def box(page):
+        paths = [p for p in page.get_drawings() if p.get("color") and p["color"][2] > .9]
+        if len(paths) != 1:
+            raise ValueError("expected one blue box per page")
+        return paths[0]
+
+    with pymupdf.open(root / "test.pdf") as reference, pymupdf.open(draft / "main.pdf") as pdf:
+        if len(reference) != 2 or len(pdf) != 2:
+            raise ValueError("expected both figure columns")
+        for before, after in zip(reference, pdf):
+            a, b = box(before), box(after)
+            if (abs(a["width"] - b["width"]) > .002
+                    or max(abs(x - y) for x, y in zip(a["rect"], b["rect"])) > .25):
+                raise ValueError(f"moved or resized figure {a['rect']} vs {b['rect']}")
+            left, right = glyphs(before), glyphs(after)
+            if not left or len(left) != len(right):
+                raise ValueError("column text is missing")
+            for x, y in zip(left, right):
+                if (x[0] != y[0] or abs(x[2] - y[2]) > .25 or abs(x[3] - y[3]) > .03
+                        or abs(x[4] - y[4]) > .01):
+                    raise ValueError(f"column text expected {x}, got {y}")
+    print("column drawing size, stroke, centering, label and following paragraph OK")
+
+
+def classic_draft(converter, root, tex):
+    source = root / "input"
+    source.mkdir(parents=True)
+    for directory in (source, root):
+        (directory / "test.tex").write_text(tex, encoding="utf-8")
+    subprocess.run(["lualatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
+                    "test.tex"], cwd=root, stdout=subprocess.PIPE, check=True, timeout=120)
+    subprocess.run([converter, "test.tex", "--out", "draft", "--no-reference", "--pdf"],
+                   cwd=source, check=True, stdout=subprocess.DEVNULL, timeout=120)
+    draft = source / "draft"
+    text = (draft / "main.yu").read_text(encoding="utf-8")
+    return text, draft
+
+
+def glyphs(page):
+    return [(char["c"], span["color"], *char["origin"], span["size"])
+            for block in page.get_text("rawdict")["blocks"]
+            for line in block.get("lines", []) for span in line["spans"]
+            for char in span["chars"] if "\u3000" <= char["c"] <= "\u9fff"]
+
+
+def test_classic_sizes(converter, root, options):
+    # Dynamic commands and local branches supply the font, color and source line.
+    # Keep a period before the color span to exercise sentence spacing across runs.
+    tex = (r"\documentclass[" + options + r"]{beamer}" + "\n" + CLASSIC_SIZES
+           + "\\begin{document}\n" + CLASSIC_FRAMES + CLASSIC_BLOCKS + "\\end{document}\n")
+    text, draft = classic_draft(converter, root, tex)
+    for command in (r"\block[定義]", r"\block[]", r"\exampleblock[例]", r"\alertblock[注意]",
+                    r"\fontsize(", r"\vfill()", r"\vskip(", r"\framesubtitle[", r"\itemize{",
+                    r"\itemize(spacing = small_list)", r"\small{", r"\large[", r"\quad()"):
+        if command not in text:
+            raise ValueError(f"standard slides lost {command}")
+    for command in (r"\rounded_title(", r"\block_body()", r"\block_title()",
+                    r"\literal(", r"\tex_", r"\csname", r"\pickface", r"\ifx"):
+        if command in text:
+            raise ValueError(f"untranslated command on standard slides: {command}")
+
+    with pymupdf.open(root / "test.pdf") as reference, pymupdf.open(draft / "main.pdf") as pdf:
+        if len(reference) != (CLASSIC_FRAMES + CLASSIC_BLOCKS).count(r"\begin{frame}") or len(pdf) != len(reference):
+            raise ValueError("expected all standard frames")
+        for i, (before, after) in enumerate(zip(reference, pdf), 1):
+            if i > CLASSIC_FRAMES.count(r"\begin{frame}"):
+                check_japanese_fonts(before, after)
+            expected, actual = glyphs(before), glyphs(after)
+            if len(expected) < 10 or len(actual) != len(expected):
+                raise ValueError(f"{options} frame {i} has a different number of glyphs")
+            # The inline variable in the warning uses a different math
+            # alphabet. Bound its width separately from leading and size.
+            mixed = i == CLASSIC_FRAMES.count(r"\begin{frame}") + 2
+            for left, right in zip(expected, actual):
+                if (left[:2] != right[:2] or abs(left[2]-right[2]) > (1.1 if mixed else .03)
+                        or max(abs(a-b) for a, b in zip(left[3:], right[3:])) > .03):
+                    raise ValueError(f"{options} frame {i} expected {left}, got {right}")
+    print(f"classic {options} sizes, blocks, subtitles, item displays, sentence spacing, vertical glue and colors OK")
+
+
 def test_plain_background(converter, root):
     # Only the slide color is set. The inline formulas carry optional
     # relation breaks even though the frame has no text layout metadata.
@@ -438,6 +717,9 @@ if __name__ == "__main__":
     parser.add_argument("converter", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
+        for options in ("11pt", "aspectratio=169,10pt", "12pt", "9pt", "8pt"):
+            test_classic_sizes(args.converter.resolve(), Path(scratch) / options, options)
+        test_figure_columns(args.converter.resolve(), Path(scratch) / "figures")
         test_plain_background(args.converter.resolve(), Path(scratch))
         test(args.converter.resolve(), "lualatex", PHASES, Path(scratch) / "phases")
         classic = LIGHT.replace("aspectratio=169", "aspectratio=43")

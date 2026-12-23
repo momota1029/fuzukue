@@ -107,6 +107,7 @@ pub(super) struct Document {
     overlay_step: usize,
     relative_step: usize,
     picture_height: Option<f64>,
+    picture_width: Option<f64>,
     picture: scene::picture::Settings,
     talkstyle: bool,
     ams_manual: bool,
@@ -874,7 +875,11 @@ impl Document {
         if count > 9 || name.is_empty() || name.len() > 96 {
             return;
         }
+        if cmd == "providecommand" && self.named_values.contains_key(name) {
+            return;
+        }
         self.record_binding(name);
+        self.named_values.remove(name);
         if let Some(prior) = self.macros.get_mut(name) {
             if cmd == "providecommand" {
                 return;
@@ -997,7 +1002,9 @@ impl Document {
     // A leading size in a frame heading belongs to its argument. Sending it
     // as a standalone frame command would change the following paragraphs.
     fn render_title(&mut self, title: &str, depth: usize) -> Result<()> {
-        if self.slides && command(title.trim_start()).is_some_and(|(name, _)| font(name).is_some())
+        if self.slides
+            && command(title.trim_start())
+                .is_some_and(|(name, _)| font(name).is_some() || name == "fontsize")
         {
             self.render(&format!("{{{title}}}"), depth)
         } else {
@@ -1013,6 +1020,12 @@ impl Document {
             .theme
             .as_mut()
             .and_then(|theme| theme.subtitle(self.frame_number))
+            .or_else(|| {
+                self.layout
+                    .screen
+                    .classic
+                    .then(|| r"\framesubtitle[".to_owned())
+            })
         else {
             return Ok(false);
         };
@@ -1422,25 +1435,25 @@ impl Document {
                 if let Some((inside, tail)) = group(s) {
                     let mut part = inside.trim();
                     let mut size = None;
+                    let mut point_size = None;
                     let mut leading = None;
                     let mut color = None;
                     let mut bold = false;
                     while let Some((cmd, t)) = command(part) {
                         if let Some((points, advance, after)) = self.leading_font(cmd, t) {
-                            size = Some(points);
+                            point_size = Some(points);
+                            size = Some((points.round() as u8).clamp(6, 32));
                             leading = advance;
                             part = after.trim_start();
                             continue;
                         }
                         match cmd {
-                            "bfseries" | "gtfamily"
-                                if self.layout.js.is_some() || self.talkstyle =>
-                            {
+                            "bfseries" | "gtfamily" if self.layout.js.is_some() || self.slides => {
                                 bold = true;
                                 part = t;
                             }
                             "bfseries" | "gtfamily" | "sffamily" | "normalfont" | "itshape"
-                            | "selectfont" => part = t,
+                            | "selectfont" | "raggedright" | "raggedleft" => part = t,
                             "color"
                                 if self.layout.js.is_some()
                                     && group(t).is_some_and(|(_, a)| {
@@ -1450,27 +1463,30 @@ impl Document {
                                 break
                             }
                             "color" => {
-                                part = group(t).map_or(t, |(name, a)| {
-                                    if self.layout.theme.is_some() || self.layout.js.is_some() {
-                                        color = theme::color(&self.text[..self.preamble_end], name);
-                                    }
-                                    a
-                                })
+                                part = theme::color_argument(&self.text[..self.preamble_end], t)
+                                    .map_or(t, |(ink, a)| {
+                                        if self.slides || self.layout.js.is_some() {
+                                            color = ink;
+                                        }
+                                        a
+                                    })
                             }
                             "fontsize" => {
                                 if let Some((v, a)) = group(t) {
-                                    size = v
+                                    point_size = v
+                                        .trim()
                                         .trim_end_matches("pt")
-                                        .parse::<u8>()
+                                        .parse::<f64>()
                                         .ok()
-                                        .map(|n| n.clamp(6, 32));
+                                        .filter(|n| (1.0..=128.).contains(n));
+                                    size = point_size.map(|n| (n.round() as u8).clamp(6, 32));
                                     part = group(a).map_or(a, |(v, a)| {
                                         leading = v
                                             .trim()
                                             .trim_end_matches("pt")
                                             .parse::<f64>()
                                             .ok()
-                                            .filter(|v| (1.0..=80.).contains(v));
+                                            .filter(|v| (1.0..=256.).contains(v));
                                         a
                                     });
                                 } else {
@@ -1478,18 +1494,14 @@ impl Document {
                                 }
                             }
                             _ if font(cmd).is_some() => {
-                                size = if self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
+                                point_size = None;
+                                leading = None;
+                                size = if self.slides
+                                    && (self.layout.screen.classic
+                                        || self.layout.theme.as_ref().is_some_and(|t| t.precise()))
+                                {
                                     let normal = self.layout.screen.size as u8;
-                                    match cmd {
-                                        "tiny" => Some(normal - 5),
-                                        "scriptsize" => Some(normal - 3),
-                                        "footnotesize" => Some(normal - 2),
-                                        "small" => Some(normal - 1),
-                                        "normalsize" => Some(normal),
-                                        "huge" => Some(21),
-                                        "Huge" => Some(25),
-                                        _ => font(cmd),
-                                    }
+                                    slide_spacing::design(normal, cmd).or_else(|| font(cmd))
                                 } else {
                                     font(cmd)
                                 };
@@ -1499,7 +1511,25 @@ impl Document {
                         }
                         part = part.trim_start();
                     }
+                    let end_paragraph = part.trim_end().ends_with(r"\par");
                     let content = part.trim_end_matches(r"\par").trim();
+                    let sized = |n| {
+                        let Some(pt) = point_size else {
+                            return type_size(n);
+                        };
+                        // A scoped \fontsize affects the baseline only
+                        // when the paragraph ends within that scope.
+                        let pitch = leading.filter(|_| end_paragraph);
+                        // A named size follows the class. Keep a literal
+                        // point size exact even in an 11pt or 12pt document.
+                        let pt = theme::native::number(pt);
+                        if let Some(lead) = pitch {
+                            let lead = theme::native::number(lead);
+                            format!(r"\fontsize(leading={lead}, {pt})[")
+                        } else {
+                            format!(r"\fontsize({pt})[")
+                        }
+                    };
                     let js_size = size.is_some() && self.layout.js.is_some();
                     let displays = if js_size {
                         display_edges(content)
@@ -1524,12 +1554,16 @@ impl Document {
                             (size, leading, self.layout.cover_space.take())
                         {
                             const PT: f64 = 72. / 72.27;
+                            let points = point_size.unwrap_or(f64::from(n));
                             let baseline = gap
-                                + self.layout.cover_baseline.map_or(
-                                    2. * 72. / 25.4 + f64::from(n) * PT * 0.962216 * 0.88,
-                                    |v| v + lead * PT,
-                                );
-                            if (f64::from(n)..=240.).contains(&baseline) {
+                                + self
+                                    .layout
+                                    .cover_baseline
+                                    .map_or(2. * 72. / 25.4 + points * PT * 0.962216 * 0.88, |v| {
+                                        v + lead * PT
+                                    });
+                            if (points..=240.).contains(&baseline) {
+                                let pt = theme::native::number(points);
                                 self.layout.cover_baseline = Some(baseline);
                                 self.layout.slide_gap = None;
                                 let weight = if bold { "bold = true, " } else { "" };
@@ -1537,13 +1571,13 @@ impl Document {
                                 let y = theme::native::number(baseline);
                                 self.paragraph();
                                 self.emit(format!(
-                                    r"\cover_line(size = {n}.0, lead = {lead}, {weight}{y}){{"
+                                    r"\cover_line(size = {pt}, lead = {lead}, {weight}{y}){{"
                                 ));
                                 self.paragraph();
                                 if let Some([r, g, b]) = color {
                                     self.emit(format!("\\textcolor({r},{g},{b})["));
                                 }
-                                self.emit(type_size(n));
+                                self.emit(sized(n));
                                 self.render(content, depth + 1)?;
                                 self.emit("]");
                                 if color.is_some() {
@@ -1578,7 +1612,7 @@ impl Document {
                                 if bold {
                                     self.emit(r"\strong[");
                                 }
-                                self.emit(type_size(n));
+                                self.emit(sized(n));
                                 self.render(line.trim(), depth + 1)?;
                                 self.emit(if bold { "]]" } else { "]" });
                             }
@@ -1659,7 +1693,7 @@ impl Document {
                             self.paragraph();
                             self.emit(format!("\\title_gap({gap}){{\n\n"));
                         }
-                        self.emit(type_size(n));
+                        self.emit(sized(n));
                         self.render(content, depth + 1)?;
                         self.emit("]");
                         if gap.is_some() {
@@ -1708,7 +1742,7 @@ impl Document {
                     if decorated {
                         self.emit("]");
                     }
-                    if self.centered && part.trim_end().ends_with(r"\par") {
+                    if end_paragraph && (self.centered || point_size.is_some()) {
                         self.paragraph();
                     }
                     s = tail;
@@ -1887,7 +1921,7 @@ impl Document {
                 .copied()
             {
                 let (yes, no, tail) = branch(t, &self.switches).context("Missing matching \\fi")?;
-                self.render(
+                self.render_choice(
                     jsclasses::after_control_word(if value { yes } else { no }),
                     depth + 1,
                 )?;
@@ -1949,7 +1983,9 @@ impl Document {
                 }
                 "vspace" if self.slides && group(t.trim_start_matches('*')).is_some() => {
                     let (v, tail) = group(t.trim_start_matches('*')).unwrap();
-                    if self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
+                    if self.layout.screen.classic
+                        || self.layout.theme.as_ref().is_some_and(|t| t.precise())
+                    {
                         if let Some(d) = layout::points(v).filter(|n| n.abs() <= 64.) {
                             self.paragraph();
                             let unit = |suffix: &str| {
@@ -1976,7 +2012,9 @@ impl Document {
                     next = tail;
                 }
                 "vfill"
-                    if self.slides && self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
+                    if self.slides
+                        && (self.layout.screen.classic
+                            || self.layout.theme.as_ref().is_some_and(|t| t.precise())) =>
                 {
                     self.paragraph();
                     self.emit(r"\vfill()");
@@ -2002,8 +2040,13 @@ impl Document {
                 }
                 "fontsize" if group(t).and_then(|p| group(p.1)).is_some() => {
                     let (size, tail) = group(t).unwrap();
+                    let (lead, after) = group(tail).unwrap();
+                    if let Some(rest) = self.point_declaration(size, lead, after, depth)? {
+                        s = rest;
+                        continue;
+                    }
                     let size = size.trim_end_matches("pt").parse::<f32>().unwrap_or(10.);
-                    next = group(tail).unwrap().1;
+                    next = after;
                     if self.slides {
                         self.text.push_str(match size.round() as i32 {
                             ..=6 => r"\tiny ",
@@ -2805,42 +2848,20 @@ impl Document {
                             self.notes.insert("fact の見出しと採番を確認".into());
                         }
                         "block" | "alertblock" | "exampleblock"
-                            if self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
+                            if self.layout.screen.classic
+                                || self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
                         {
                             self.paragraph();
                             if open {
-                                next = skip_option(tail);
+                                self.emit(format!("\\{kind}["));
+                                next = skip_option(overlay(tail.trim_start()).1);
                                 if let Some((title, after)) = group(next) {
-                                    if !title.trim().is_empty() {
-                                        self.emit(
-                                            self.layout
-                                                .theme
-                                                .as_ref()
-                                                .unwrap()
-                                                .block_marker(kind, 'h'),
-                                        );
-                                        self.paragraph();
-                                        if let Some([r, g, b]) = self
-                                            .layout
-                                            .theme
-                                            .as_ref()
-                                            .map(|theme| theme.block_title(kind))
-                                        {
-                                            self.emit(format!(r"\textcolor({r},{g},{b})["));
-                                            self.render_title(title, depth + 1)?;
-                                            self.emit("]");
-                                        } else {
-                                            self.render_title(title, depth + 1)?;
-                                        }
-                                        self.paragraph();
-                                    }
+                                    self.render_title(title, depth + 1)?;
                                     next = after;
                                 }
-                                self.emit(
-                                    self.layout.theme.as_ref().unwrap().block_marker(kind, 'p'),
-                                );
+                                self.emit("]{");
                             } else {
-                                self.emit(r"\flush_left()");
+                                self.emit("}");
                             }
                             self.paragraph();
                         }
@@ -3236,10 +3257,13 @@ impl Document {
                     next = group(t.trim_start_matches('*')).unwrap().1;
                     self.notes.insert(format!("レイアウト・設定: \\{cmd}"));
                 }
-                "textcolor" | "colorbox" if group(t).is_some() => {
-                    let (arg, tail) = group(t).unwrap();
+                "textcolor" | "colorbox"
+                    if theme::color_argument(&self.text[..self.preamble_end], t).is_some() =>
+                {
+                    let (ink, tail) =
+                        theme::color_argument(&self.text[..self.preamble_end], t).unwrap();
                     next = tail;
-                    if cmd == "textcolor" && !self.slides {
+                    if cmd == "textcolor" {
                         if let Some((body, after)) = group(tail) {
                             if let Some(rule) = body.trim().strip_prefix(r"\rule").and_then(|s| {
                                 let (width, t) = group(s)?;
@@ -3247,13 +3271,45 @@ impl Document {
                                 if !t.trim().is_empty() {
                                     return None;
                                 }
-                                let ink = theme::color(&self.text[..self.preamble_end], arg)?;
-                                self.layout.horizontal_rule(width, height, ink)
+                                self.layout.horizontal_rule(width, height, ink?)
                             }) {
                                 self.paragraph();
                                 self.emit(rule);
                                 self.paragraph();
                                 next = after;
+                            } else if !body.contains(['\n', '\r'])
+                                && !body.contains(r"\begin")
+                                && !body.contains(r"\par")
+                                && !body.contains(r"\\")
+                                && !body.is_empty()
+                                && (self.slides || self.layout.js.is_some())
+                            {
+                                if let Some([r, g, b]) = ink {
+                                    // The argument is a local group. A size declaration
+                                    // here must not split a frame inside an inline span.
+                                    if command(body.trim_start()).is_some_and(|(cmd, tail)| {
+                                        font(cmd).is_some()
+                                            || matches!(
+                                                cmd,
+                                                "fontsize"
+                                                    | "bfseries"
+                                                    | "gtfamily"
+                                                    | "normalfont"
+                                                    | "sffamily"
+                                            )
+                                            || self.leading_font(cmd, tail).is_some()
+                                    }) {
+                                        self.render(
+                                            &format!(r"{{\color[RGB]{{{r},{g},{b}}}{body}}}"),
+                                            depth + 1,
+                                        )?;
+                                    } else {
+                                        self.emit(format!(r"\textcolor({r},{g},{b})["));
+                                        self.render(body, depth + 1)?;
+                                        self.emit("]");
+                                    }
+                                    next = after;
+                                }
                             }
                         }
                     }
@@ -3341,6 +3397,16 @@ impl Document {
                     next = tail;
                 }
                 "textbackslash" => self.emit(r#"\chars("\\")"#),
+                "textbar" | "textless" | "textgreater" => {
+                    self.emit(match cmd {
+                        "textbar" => r#"\chars("|")"#,
+                        "textless" => r#"\chars("<")"#,
+                        _ => r#"\chars(">")"#,
+                    });
+                    next = t
+                        .strip_prefix("{}")
+                        .unwrap_or_else(|| jsclasses::after_control_word(t));
+                }
                 "textasciicircum" | "textasciitilde" | "textunderscore" => {
                     self.emit(match cmd {
                         "textasciicircum" => r#"\chars("^")"#,
@@ -3836,11 +3902,17 @@ impl Document {
                 "smallskip" | "medskip" | "bigskip"
                     if self.layout.js.is_some() && !self.layout.custom_head =>
                 {
-                    self.vertical_space(match cmd {
-                        "smallskip" => "3pt",
-                        "medskip" => "6pt",
-                        _ => "12pt",
-                    });
+                    if self.layout.js.as_ref().is_some_and(|j| j.mag() == 1.) {
+                        self.paragraph();
+                        self.emit(format!("\\{cmd}()"));
+                        self.paragraph();
+                    } else {
+                        self.vertical_space(match cmd {
+                            "smallskip" => "3pt",
+                            "medskip" => "6pt",
+                            _ => "12pt",
+                        });
+                    }
                 }
                 "appendix" if !self.slides => {
                     self.paragraph();
@@ -3882,6 +3954,17 @@ impl Document {
                         }
                     }
                 }
+                "centering" | "raggedleft" | "raggedright" if self.picture_width.is_some() => {
+                    self.table.centered = cmd == "centering";
+                    self.paragraph();
+                    self.emit(match cmd {
+                        "centering" => r"\centering()",
+                        "raggedleft" => r"\raggedleft()",
+                        _ => r"\flush_left()",
+                    });
+                    self.paragraph();
+                    next = jsclasses::after_control_word(t);
+                }
                 "centering" => self.table.centered = true,
                 "sloppy" | "fussy" if !self.macros.contains_key(cmd) => {
                     self.notes.insert("行分割の許容幅は Yumark で再計算".into());
@@ -3897,9 +3980,7 @@ impl Document {
                     } else {
                         r"\glue(2000)"
                     });
-                    if self.layout.js.is_some() {
-                        next = jsclasses::after_control_word(t);
-                    }
+                    next = jsclasses::after_control_word(t);
                 }
                 "S" => self.text.push('§'),
                 "enlargethispage" if group(t.trim_start_matches('*')).is_some() => {
@@ -4527,7 +4608,7 @@ impl Document {
                     self.emit("}");
                     self.paragraph();
                 }
-            } else if self.numbered_step(&body, &args, depth)? {
+            } else if self.numbered_step(cmd, &body, &args, rest, depth)? {
                 return Ok(Some(rest));
             } else if body.contains(r"\refstepcounter{section}")
                 || body.contains(r"\refstepcounter{subsection}")

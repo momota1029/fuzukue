@@ -178,6 +178,16 @@ impl Document {
             &self.text,
             self.slides,
             self.picture_height,
+            self.picture_width.map(|width| scene::Column {
+                width,
+                class: self.layout.screen.size as u8,
+                em: self.slide_spacing.em(),
+                ja_scale: if self.layout.theme.as_ref().is_some_and(|t| t.ipa()) {
+                    1.
+                } else {
+                    0.962216
+                },
+            }),
         ) {
             self.paragraph();
             self.emit(drawing);

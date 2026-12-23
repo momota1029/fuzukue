@@ -28,6 +28,81 @@ class Case:
     preamble: str = ""
 
 
+STEPS = r"""\usepackage{xcolor}
+\newcounter{phase}
+\newcommand{\proofstep}[2]{\par\medskip\refstepcounter{phase}\label{#1}\noindent\textcolor{blue!50!black}{\textbf{Step \thephase（#2）}}\quad}
+"""
+STEP_BODY = r"""証明に入る前の段落。
+\proofstep{p:a}{条件}まず $a$ とおく。
+\proofstep{p:b}{結論}前の\ref{p:a}を使う。
+\proofstep{p:c}{補足と式 $x+y$}最後の段階。
+
+次の段落。
+"""
+PUNCT = r"""先頭1（条件）と続き。
+
+先頭A「実験」あと。
+
+数字12（項目）\quad 末尾。
+
+これは、\quad 第一。
+
+終わる。\quad 第二。
+
+式 $x$（条件）でも。
+
+（冒頭）の例。
+
+「文頭」と括弧。
+
+次に\quad（まとめ）。
+
+最初（注意）$x$と続き。
+
+英字A、英字B。次はC！後。
+
+英字A！後、もう一回B？次。
+
+英語C！Dと！？英字。
+
+句読点（注）！終わり。
+
+注意！続き？（試験）もう一つ。
+
+前（丸）　次。　見出し。
+
+そのA ・B：試験とX・Y。
+
+後ろ A （括弧） A と B　（括弧）。
+
+最後の英字A：あ、あ：A・例。
+"""
+
+MULTI = r"""本文。{\fontsize{8}{11}\selectfont 小さい}続き。{\fontsize{11}{13}\selectfont 大きい}と続く。
+
+{\fontsize{8.25}{10}\selectfont 外側{\fontsize{13.2}{15}\selectfont 内側}続き}次の段落。
+
+{\fontsize{13.2}{20}\selectfont 大きい{\small 小さい}もどる}ふつう。
+
+{\small 小さい{\fontsize{7.75}{9}\selectfont さらに小さい}終わり}ふつう。
+
+{\fontsize{10}{13}\selectfont 標準の大きさ}と{\fontsize{12}{14}\selectfont 標準の後}続き。
+
+最後の段落。
+"""
+
+TYPER = r"""\newcommand{\registerface}[3]{\expandafter\def\csname face@#1\endcsname{\fontsize{#2}{#3}\selectfont}}
+\newcommand{\pickface}[1]{\csname face@#1\endcsname}
+\registerface{note}{8.5}{11}
+\newcommand{\minitext}{\fontsize{9.2}{12.8}\selectfont}
+"""
+POINTS = r"""普通の本文。{\pickface{note}注記の幅}を調べる。{\minitext 補足事項}のあと。
+
+{\fontsize{11pt}{13.5pt}\selectfont 段落の本文。二行目の折り返しを確かめるために長い文を置く。短い文の続き、もう一つの文。段落の終わり。\par}
+
+次の段落。{\fontsize{8.5pt}{11pt}\selectfont 式 $x+y$ と注記}の続き。
+"""
+
 HEADER = r"""\usepackage{amsmath,amssymb}
 \title{解析と確率論}
 \author{山田太郎}
@@ -812,6 +887,13 @@ $x$の値。
             yield Case(name + "-breaks", TITLE + COLUMNS, option)
     if not extended:
         return
+    for suffix, cls, engine in (("lua", "ltjsarticle", "lualatex"), ("up", "jsarticle", "uplatex")):
+        yield Case("steps-" + suffix, STEP_BODY, "10pt", cls, engine, 0.05, STEPS)
+        yield Case("punctuation-" + suffix, PUNCT, "10pt", cls, engine, 0.05)
+        for points in ("10", "11", "12"):
+            yield Case("nested-" + suffix + points, MULTI, points + "pt", cls, engine, 0.05)
+    yield Case("point-size-lua", POINTS, "10pt", "ltjsarticle", "lualatex", 0.05, TYPER)
+    yield Case("point-size-up", POINTS, "10pt", "jsarticle", "uplatex", 0.05, TYPER)
     yield Case("formula-index", FORMULAS, "10pt", "ltjsarticle", "lualatex", 0.1, INDEX_MACROS)
     for engine, tag in (("lualatex", "ltjs"), ("uplatex", "bxjs"),
                         ("lualatex", "bxjs"), ("xelatex", "bxjs")):
@@ -1104,6 +1186,37 @@ def compare(case, path):
                     if not src or len(src) != len(dst) or any(abs(u-v) > 0.06
                             for x, y in zip(src, dst) for u, v in zip(x, y)):
                         raise ValueError(f"aligned row lost its position at {ch}")
+            if case.name.startswith("steps-"):
+                draft = (path / "out/main.yu").read_text(encoding="utf-8")
+                if (draft.count(r"\proofstep:") != 3 or draft.count(r"\medskip()") != 3
+                        or 'my proofstep = step_heading(ink=(0,0,128), "Step", "phase")' not in draft
+                        or "（条件）]まず" not in draft or r"\number_ref:thm_p_a;" not in draft):
+                    raise ValueError("the heading became a separate paragraph or lost its counter")
+
+                def ink(page):
+                    return [(unicodedata.normalize("NFKC", ch["c"]), span["color"])
+                            for block in page.get_text("rawdict")["blocks"]
+                            for line in block.get("lines", ()) for span in line["spans"]
+                            for ch in span["chars"] if not ch["c"].isspace()
+                            and ch["origin"][1] < page.rect.height * 0.8]
+
+                if ink(a) != ink(b) or ("+", 0x000080) not in ink(a) or ("ま", 0) not in ink(a):
+                    raise ValueError("step number, math, or heading/body ink changed")
+                for ch in "S123x+y":
+                    ref, out = (list(symbol_origins(page, ch)) for page in (a, b))
+                    if not ref or len(ref) != len(out) or any(abs(u-v) > 0.05
+                            for x, y in zip(sorted(ref), sorted(out)) for u, v in zip(x, y)):
+                        raise ValueError(f"step number or formula displaced at {ch}")
+            if case.name.startswith("point-size-"):
+                draft = (path / "out/main.yu").read_text(encoding="utf-8")
+                if (draft.count(r"\fontsize(8.5)") != 2 or r"\fontsize(9.2)" not in draft
+                        or r"\fontsize(leading=13.5, 11.0)" not in draft or r"\literal(" in draft):
+                    raise ValueError("point size, scoped registration or leading changed")
+                for ch in "x+y":
+                    src, dst = (list(symbol_origins(page, ch, 7)) for page in (a, b))
+                    if len(src) != 1 or len(dst) != 1 or max(
+                            abs(u-v) for u, v in zip(src[0], dst[0])) > 0.05:
+                        raise ValueError(f"misplaced symbol {ch} in a sized phrase")
             if case.name == "formula-index":
                 draft = (path / "out/main.yu").read_text(encoding="utf-8")
                 if (draft.count(" = formula_entry(") != 2 or draft.count(r"\shortrow[") != 3
@@ -1134,7 +1247,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "longtable-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "longtable-", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

@@ -136,6 +136,18 @@ impl Document {
         Some(tail)
     }
 
+    fn named_value(&self, key: &str) -> Option<&str> {
+        self.named_values
+            .get(key)
+            .or_else(|| {
+                let (0, body) = self.macros.get(key)? else {
+                    return None;
+                };
+                Some(body)
+            })
+            .map(String::as_str)
+    }
+
     // Expand only plain string data inside a URL or file label. Never
     // interpret its text as markup. Each replacement is bounded.
     pub(super) fn literal_value(&self, value: &str) -> Option<String> {
@@ -153,7 +165,7 @@ impl Document {
                 if !after.trim().is_empty() {
                     return None;
                 }
-                text = self.named_values.get(name)?.clone();
+                text = self.named_value(name)?.to_owned();
                 continue;
             }
             let (n, body) = self.macros.get(cmd)?;
@@ -219,6 +231,25 @@ impl Document {
         None
     }
 
+    // A conditional branch may start with a scoped font or colour
+    // declaration. Feed it through the same style reader as a direct
+    // group so the branch text, including formulas, inherits the face.
+    pub(super) fn render_choice(&mut self, part: &str, depth: usize) -> Result<()> {
+        let decorated = command(part.trim_start()).is_some_and(|(cmd, _)| {
+            matches!(cmd, "color" | "bfseries" | "gtfamily" | "fontsize") || font(cmd).is_some()
+        });
+        if decorated
+            && !part.contains(r"\par")
+            && !part.contains(r"\begin")
+            && !part.contains("\n\n")
+            && !part.contains(r"\def")
+        {
+            self.render(&format!("{{{part}}}"), depth)
+        } else {
+            self.render(part, depth)
+        }
+    }
+
     pub(super) fn reading_command<'s>(
         &mut self,
         cmd: &str,
@@ -228,7 +259,7 @@ impl Document {
         match cmd {
             "ifx" | "ifnum" if !self.macros.contains_key(cmd) => {
                 if let Some((part, after)) = self.compare(cmd, t) {
-                    self.render(part, depth + 1)?;
+                    self.render_choice(part, depth + 1)?;
                     return Ok(Some(after));
                 }
             }
@@ -265,6 +296,7 @@ impl Document {
                     {
                         if let Some(def) = self.macros.get(target).cloned() {
                             self.record_binding(name);
+                            self.named_values.remove(name);
                             self.macros.insert(name.into(), def);
                             self.aliases.remove(name);
                             if let Some(default) = self.defaults.get(target).cloned() {
@@ -279,13 +311,13 @@ impl Document {
             }
             "if" | "ifstrequal" | "ifstrempty" | "ifblank" if !self.macros.contains_key(cmd) => {
                 if let Some((visible, tail)) = conditional(cmd, t, &self.switches) {
-                    self.render(visible, depth + 1)?;
+                    self.render_choice(visible, depth + 1)?;
                     return Ok(Some(tail));
                 }
             }
             "csname" => {
                 if let Some((name, tail)) = lookup(t) {
-                    if let Some(text) = self.named_values.get(name).cloned() {
+                    if let Some(text) = self.named_value(name).map(str::to_owned) {
                         let key = format!("csname:{name}");
                         if self.expanding.insert(key.clone()) {
                             self.render(&text, depth + 1)?;
@@ -351,20 +383,100 @@ impl Document {
     // matching step and label. The number is stored once at the anchor;
     // all references, including earlier ones, read the edited identifier.
     fn fixed_anchor(&mut self, expanded: &str) -> bool {
-        fn parse(s: &str) -> Option<(&str, &str)> {
-            let decl = declaration(s.trim_start().strip_prefix(r"\begingroup")?.trim_start())?;
-            if decl.cmd != "renewcommand" || decl.count != 0 || !literal_key(decl.body) {
-                return None;
-            }
-            let (counter, t) = group(decl.tail.trim_start().strip_prefix(r"\refstepcounter")?)?;
-            if decl.name.strip_prefix("the") != Some(counter) || counter.is_empty() {
-                return None;
-            }
-            let t = t.trim_start().strip_prefix(r"\label")?;
-            let (key, t) = group(skip_option(t))?;
-            (t.trim() == r"\endgroup").then_some((key, decl.body))
+        let grouped = expanded.strip_prefix(r"\begingroup");
+        let Some(decl) = declaration(grouped.unwrap_or(expanded).trim_start()) else {
+            return false;
+        };
+        let Some(("refstepcounter", args)) = command(decl.tail.trim_start()) else {
+            return false;
+        };
+        let Some((counter, t)) = group(args) else {
+            return false;
+        };
+        if decl.cmd != "renewcommand"
+            || decl.count != 0
+            || !literal_key(counter)
+            || decl.name.strip_prefix("the") != Some(counter)
+        {
+            return false;
         }
-        parse(expanded).is_some_and(|(key, number)| self.named_anchor(key, Some(number)))
+        let Some((key, end)) = t
+            .trim_start()
+            .strip_prefix(r"\label")
+            .and_then(|t| group(skip_option(t)))
+        else {
+            return false;
+        };
+        let Some(number) = self.literal_value(decl.body).filter(|v| literal_key(v)) else {
+            return false;
+        };
+        let close = if grouped.is_some() { r"\endgroup" } else { "" };
+        if end.trim() != close || !self.named_anchor(key, Some(&number)) {
+            return false;
+        }
+        if grouped.is_none() {
+            self.define(&decl);
+        }
+        self.counter("refstepcounter", args);
+        true
+    }
+
+    // Snapshot an author's literal counter at this call site. Deferring
+    // the lookup would make all references point to the final result.
+    // Unknown or computed counters remain visible as unresolved input.
+    fn snapshot(&mut self, expanded: &str) -> bool {
+        let Some((op, tail)) = command(expanded) else {
+            return false;
+        };
+        if !matches!(op, "xdef" | "edef" | "gdef") {
+            return false;
+        }
+        let Some((name, t)) = command(tail.trim_start()) else {
+            return false;
+        };
+        let Some((body, tail)) = group(t) else {
+            return false;
+        };
+        if name.len() > 96
+            || name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'@')
+            || !tail.trim().is_empty()
+        {
+            return false;
+        }
+        let value = if op == "gdef" {
+            if body.len() > 1024 || body.contains(['\\', '#', '%']) {
+                return false;
+            }
+            body.to_owned()
+        } else {
+            let Some((key, "")) = body.trim().strip_prefix(r"\csname").and_then(lookup) else {
+                return false;
+            };
+            if !key.strip_prefix("the").is_some_and(literal_key) {
+                return false;
+            }
+            let Some(value) = self
+                .named_value(key)
+                .and_then(|v| self.literal_value(v))
+                .filter(|v| literal_key(v))
+            else {
+                return false;
+            };
+            value
+        };
+        if op == "edef" {
+            self.record_binding(name);
+        } else {
+            for scope in &mut self.scopes {
+                scope.remove(name);
+            }
+        }
+        self.named_values.remove(name);
+        self.macros.insert(name.into(), (0, value));
+        self.aliases.remove(name);
+        self.defaults.remove(name);
+        true
     }
 
     pub(super) fn reading_wrapper(
@@ -375,7 +487,19 @@ impl Document {
         depth: usize,
     ) -> Result<bool> {
         let body = body.trim();
-        if body.starts_with(r"\begingroup") && body.contains(r"\refstepcounter{") {
+        if [r"\xdef", r"\edef", r"\gdef"]
+            .iter()
+            .any(|op| body.starts_with(op))
+        {
+            if let Some(expanded) = environments::substitute(body, args) {
+                if self.snapshot(&expanded) {
+                    return Ok(true);
+                }
+            }
+        }
+        if body.contains(r"\refstepcounter{")
+            && (body.starts_with(r"\begingroup") || body.starts_with(r"\renewcommand"))
+        {
             if let Some(expanded) = environments::substitute(body, args) {
                 if self.fixed_anchor(&expanded) {
                     return Ok(true);
@@ -437,12 +561,12 @@ impl Document {
             self.render_title(args[2], depth + 1)?;
             return Ok(true);
         }
-        // An explicit printed equation identifier is local to the same
-        // group as the author's \renewcommand. Never evaluate its body.
-        if body.starts_with(r"\renewcommand") && body.contains(r"\theequation") {
+        // An explicit printed counter is local to the same group as
+        // the author's \renewcommand. Never evaluate its body.
+        if body.starts_with(r"\renewcommand") && body.contains(r"\the") {
             if let Some(expanded) = environments::substitute(body, args) {
                 if let Some(decl) = declaration(&expanded) {
-                    if decl.name == "theequation"
+                    if decl.name.strip_prefix("the").is_some_and(literal_key)
                         && decl.count == 0
                         && decl.tail.trim().is_empty()
                         && literal_key(decl.body)
@@ -520,7 +644,7 @@ impl Document {
         if let Some(s) = body.strip_prefix(r"\csname") {
             if let Some(expanded) = environments::substitute(s, args) {
                 if let Some((key, "")) = lookup(&expanded) {
-                    if let Some(value) = self.named_values.get(key).cloned() {
+                    if let Some(value) = self.named_value(key).map(str::to_owned) {
                         self.render(&value, depth + 1)?;
                         return Ok(true);
                     }
@@ -608,7 +732,7 @@ fn assignment(tail: &str) -> Option<(&str, &str, &str)> {
     Some((key, value, tail))
 }
 
-fn whole_font(s: &str) -> Option<(u8, Option<f64>)> {
+fn whole_font(s: &str) -> Option<(f64, Option<f64>)> {
     let rest = s.trim().strip_prefix(r"\fontsize")?;
     let (size, rest) = group(rest)?;
     let (lead, rest) = group(rest)?;
@@ -622,7 +746,7 @@ fn whole_font(s: &str) -> Option<(u8, Option<f64>)> {
             .ok()
             .filter(|v| (1.0..=80.).contains(v))
     };
-    Some(((number(size)?.round() as u8).clamp(6, 32), number(lead)))
+    Some((number(size)?, number(lead)))
 }
 
 impl Document {
@@ -631,6 +755,11 @@ impl Document {
             return None;
         }
         self.record_binding(name);
+        // A literal \csname binding and a normal control word share one
+        // definition. A local assignment must hide the old one until }.
+        self.macros.remove(name);
+        self.aliases.remove(name);
+        self.defaults.remove(name);
         self.named_values.insert(name.into(), value.into());
         Some(())
     }
@@ -665,12 +794,12 @@ impl Document {
         &self,
         cmd: &str,
         t: &'s str,
-    ) -> Option<(u8, Option<f64>, &'s str)> {
+    ) -> Option<(f64, Option<f64>, &'s str)> {
         if let Some((expanded, after)) = self.property_call(cmd, t, r"\csname") {
             let (key, "") = lookup(expanded.strip_prefix(r"\csname")?)? else {
                 return None;
             };
-            let (size, lead) = whole_font(self.named_values.get(key)?)?;
+            let (size, lead) = whole_font(self.named_value(key)?)?;
             return Some((size, lead, after));
         }
         let (expanded, after) = self.property_call(cmd, t, r"\fontsize")?;

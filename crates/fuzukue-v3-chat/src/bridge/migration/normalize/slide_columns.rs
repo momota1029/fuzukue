@@ -62,11 +62,11 @@ fn read(screen: Screen, raw: &str) -> Option<(char, bool, Vec<Column<'_>>)> {
                 .map_or(after.len(), |p| p.0);
             after.split_at(i)
         };
-        // Keep nested and graphical panels on the existing picture path.
+        // A TikZ drawing can occupy a line in a column. Absolute image
+        // panels and nested columns still use the picture path.
         if body.trim().is_empty()
             || [
                 r"\begin{columns}",
-                r"\begin{tikzpicture}",
                 r"\includegraphics",
                 r"\begin{beamercolorbox}",
                 r"\begin{frame}",
@@ -118,14 +118,9 @@ impl Document {
             .unwrap_or("normalsize")
             .to_owned();
         let normal = self.layout.screen.size;
-        let em = match size.as_str() {
-            "tiny" => normal - 5,
-            "scriptsize" => normal - 3,
-            "footnotesize" => normal - 2,
-            "small" => normal - 1,
-            "normalsize" => normal,
-            _ => super::font(&size).unwrap_or(normal as u8) as usize,
-        };
+        let em = super::slide_spacing::design(normal as u8, &size)
+            .or_else(|| super::font(&size))
+            .map_or(normal, usize::from);
         let mut options = Vec::new();
         if align != 'c' {
             options.push(format!("align = \"{align}\""));
@@ -153,7 +148,15 @@ impl Document {
             ));
             self.paragraph();
             self.text.push_str(&format!("\\{size} "));
+            let previous = self.picture_width.replace(col.width);
+            let spacing = self.slide_spacing.clone();
+            let table = self.table.clone();
+            self.table.centered = false;
+            self.slide_spacing.select(&size);
             self.render(col.body, depth + 1)?;
+            self.table = table;
+            self.slide_spacing = spacing;
+            self.picture_width = previous;
             self.paragraph();
             self.emit("}");
             self.paragraph();

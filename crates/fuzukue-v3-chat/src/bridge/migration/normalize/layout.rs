@@ -646,6 +646,15 @@ impl Layout {
             let placed = spans.clone().any(|m| {
                 m.starts_with(r"\place(") && !m.contains(r"\qrcode(") && !m.contains(r"\qr_row(")
             });
+            // Native column widths and alignment already apply to each
+            // drawing. Never infer fixed rectangles for the entire frame.
+            if !placed
+                && spans
+                    .clone()
+                    .any(|s| s.starts_with(r"\columns{") || s.starts_with(r"\columns("))
+            {
+                continue;
+            }
             let structured = spans.clone().any(|s| {
                 s.starts_with(r"\fit(10){")
                     || s.starts_with(r"\qrcode(")

@@ -167,7 +167,8 @@ Go to \hyperlink{first}{a note} and \href{https://example.org/p\_q?x=1\&y=2\#ref
 \end{document}"""
     draft, formulas = convert(tool, text, yulang)
     assert all(not row.get("reason") for row in formulas)
-    for expected in (r"\footnotesize[A note.]", "First, Second. One, Many.", 'newstep("Stage"',
+    for expected in (r"\fontsize(8.0)[A note.]", "First, Second. One, Many.", 'my stage = step_heading("Stage", "phase")',
+                     r'\stage:thm_p_test[: Baseline]Compare',
                      "prec.curly.eq", "succ.curly.eq", "epsilon=phi", "bold(epsilon)", "bold(phi)", "alpha beta in bb(R)", r'\tag("S.2")',
                      r'\anchor(number = "B.5", "cd:pair")', r'\anchor_ref("cd:pair")',
                      r'\anchor_page("cd:pair")', r'\jump("first")[a note]',
@@ -176,6 +177,111 @@ Go to \hyperlink{first}{a note} and \href{https://example.org/p\_q?x=1\&y=2\#ref
         assert expected in draft, (expected, draft)
     for forbidden in ("my epsilon", "my phi", r"\missing(", "file://", "run:", "pdf:code"):
         assert forbidden not in draft, draft
+
+
+def check_call_order(tool, yulang):
+    # A definition table is local to its group. A snapshot is global,
+    # captures the number at this call site and may be referenced earlier.
+    source = r"""\documentclass{ltjsarticle}
+\usepackage{xcolor,hyperref}
+\newcommand{\setentry}[3]{\expandafter\def\csname ref@#1@#2\endcsname{#3}}
+\newcommand{\getentry}[2]{\csname ref@#1@#2\endcsname}
+\newcommand{\numberas}[2]{\expandafter\def\csname the#1\endcsname{#2}}
+\newcommand{\remember}[1]{\xdef\saved{\csname the#1\endcsname}}
+\newcommand{\point}[2]{\renewcommand{\thecheck}{\saved}\refstepcounter{check}\label[proof#1]{check:#2}}
+\newcounter{observation}
+\newcounter{check}
+\setentry{name}{one}{first}
+\begin{document}
+\getentry{name}{one} {\setentry{name}{one}{local}\getentry{name}{one}} \getentry{name}{one}.
+
+See \ref{check:a} and \ref{check:b}.
+{\numberas{observation}{R.5}\remember{observation}}
+\numberas{observation}{R.6}
+\point{A}{a}Before \saved.
+\remember{observation}\point{B}{b}After \saved.
+{\renewcommand{\theobservation}{R.7}\remember{observation}\point{C}{c}Renewed \saved.}
+{\def\theobservation{R.8}\remember{observation}\point{D}{d}Defined \saved.}
+\remember{observation}\point{E}{e}Restored \saved.
+\end{document}"""
+    draft, _ = convert(tool, source, yulang)
+    for text in ("first local first", r'\anchor(number = "R.5", "check:a")',
+                 r'\anchor(number = "R.6", "check:b")', r'\anchor_ref("check:a")',
+                 r'\anchor_ref("check:b")', "Before R.5.", "After R.6.",
+                 "Renewed R.7.", "Defined R.8.", "Restored R.6.",
+                 r'\anchor(number = "R.7", "check:c")', r'\anchor(number = "R.8", "check:d")',
+                 r'\anchor(number = "R.6", "check:e")'):
+        assert text in draft, (text, draft)
+    assert r"\missing(" not in draft
+
+
+def check_slide_styles(tool, yulang):
+    source = r"""\documentclass{beamer}
+\newcommand{\setface}[3]{\expandafter\def\csname f@#1\endcsname{\fontsize{#2}{#3}\selectfont}}
+\newcommand{\pickface}[1]{\csname f@#1\endcsname}
+\setface{credit}{8.5}{10}
+\newcommand{\credit}[1]{\vfill{\raggedright\pickface{credit}\color{teal}#1\par}\vspace{2pt}}
+\newif\iflocal\localtrue
+\newcommand{\choose}[2]{\iflocal#2\else#1\fi}
+\def\kept{K}
+\newcommand{\badge}[1]{{\fontsize{8}{9.5}\selectfont\bfseries\def\kind{#1}\ifx\kind\kept\color{blue}\choose{KEEP}{保留}\else\color{red}\choose{CHANGE}{変更}\fi}}
+\begin{document}
+\begin{frame}{Demo}
+\badge{K} / \badge{C}. \textcolor{red!40!blue}{mix}.
+
+\textcolor{blue}{\scriptsize One} \textcolor[rgb]{1,.2,0}{Two}
+\textcolor[gray]{.5}{Three} {\color[HTML]{FFA000}\bfseries Four}
+\textcolor[RGB]{50,100,150}{\fontsize{8.5}{10}\selectfont Five}
+
+\credit{Sample \textbar{} note}
+\end{frame}
+\end{document}"""
+    draft, _ = convert(tool, source, yulang)
+    for part in (r"\strong[\fontsize(8.0)[\textcolor(0,0,255)[保留]]]",
+                 r"\textcolor(255,0,0)[変更]", r"\textcolor(102,0,153)[mix]",
+                 r"\vfill()", r"\textcolor(0,128,128)[\fontsize(leading=10.0, 8.5)",
+                 r"\textcolor(0,0,255)[\scriptsize[One]]", r"\textcolor(255,51,0)[Two]",
+                 r"\textcolor(128,128,128)[Three]", r"\strong[\textcolor(255,160,0)[Four]]",
+                 r"\textcolor(50,100,150)[\fontsize(8.5)[Five]]",
+                 r'\chars("|")', r'\vskip(2.0)'):
+        assert part in draft, (part, draft)
+    assert r"\title_gap(" not in draft and "CHANGE" not in draft
+
+
+def check_named_styles(tool, yulang):
+    # The local name for an imported color must not replace a math command.
+    source = r"""\documentclass[11pt]{beamer}
+\definecolor{navy}{HTML}{17324D}
+\definecolor{LinkTone}{rgb}{.2,.4,.6}
+\newcommand{\navy}{\mathbb{N}}
+\begin{document}
+\begin{frame}{短い命令}
+\small
+\textcolor{navy}{見出し} $x\in\navy$
+
+\textcolor{navy}{青} \textcolor{navy}{青} $\navy$
+
+\textcolor{LinkTone}{一} \textcolor{LinkTone}{二} \textcolor{LinkTone}{三}
+
+\textcolor{red}{一} \textcolor{red}{二} \textcolor{red}{三}
+
+{\scriptsize 脚注。}
+\end{frame}
+\end{document}"""
+    draft, math = convert(tool, source, yulang)
+    head, body = draft.split("\n...\n")
+    for part in ("my small = size 10", "my scriptsize = size 8", "my red = textcolor(255, 0, 0)",
+                 "my LinkTone_text = textcolor(51, 102, 153)"):
+        assert part in head, (part, draft)
+    assert r"\small{" in body and r"\scriptsize[脚注。]" in body, draft
+    assert body.count(r"\red[") == body.count(r"\LinkTone_text[") == 3, draft
+    assert r"\fit(" not in body and r"\textcolor(" not in body, draft
+    assert len(math) == 2 and not any(x.get("reason") for x in math), draft
+    assert "my navy = textcolor(" in head and body.count("bb(N)") == 2, draft
+    draft, _ = convert(tool, source.replace(r"\mathbb{N}", r"\operatorname{nu}"), yulang)
+    head, body = draft.split("\n...\n")
+    assert "my navy = '" in head and "my navy_text = textcolor(" in head, draft
+    assert body.count(r"\navy_text[") == 3 and body.count(r"\navy;") == 2, draft
 
 
 def main():
@@ -198,6 +304,9 @@ def main():
     check_examples(tool, cases, yulang)
     check_author(tool, yulang)
     check_grouped_commands(tool, yulang)
+    check_call_order(tool, yulang)
+    check_slide_styles(tool, yulang)
+    check_named_styles(tool, yulang)
     print(f"{len(cases)} synthetic math examples, local definitions, labels, links and PDF export passed")
 
 

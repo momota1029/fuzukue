@@ -119,6 +119,44 @@ class Preview(unittest.TestCase):
         bootstrap = (self.out / "install-v3.ps1").read_text()
         self.assertIn(BUILD["checksum"](self.out / windows), bootstrap)
 
+    def bundle_cards(self, key, *, app=None, mode=0o755):
+        prefix = "Fuzukue Card Editor/"
+        path = self.input / BUILD["CARD_ARCHIVES"][key]
+        with tarfile.open(path, "w:gz") as kit:
+            with tarfile.open(self.input / ARCHIVES[app or key]) as desktop:
+                for item in desktop:
+                    stream = desktop.extractfile(item)
+                    item.name = prefix + item.name
+                    kit.addfile(item, stream)
+            for name, source in BUILD["CARD_RESOURCES"].items():
+                data = source.read_bytes()
+                info = tarfile.TarInfo(prefix + name)
+                info.size = len(data)
+                info.mode = mode if name.endswith(".command") else 0o644
+                kit.addfile(info, io.BytesIO(data))
+
+    def test_cards_match_desktop_and_are_in_the_release_manifest(self):
+        for key in BUILD["CARD_ARCHIVES"]:
+            self.bundle_cards(key)
+        out = self.out.with_name("with cards")
+        BUILD["prepare"](self.input, out, TAG, cards=True)
+        hashes = (out / "SHA256SUMS").read_text().splitlines()
+        for name in BUILD["CARD_ARCHIVES"].values():
+            self.assertIn(BUILD["checksum"](self.input / name) + "  " + name, hashes)
+        for name in ARCHIVES.values():
+            self.assertEqual(BUILD["checksum"](out / name), BUILD["checksum"](self.out / name))
+
+    def test_cards_cannot_mix_architectures_or_lose_the_launcher(self):
+        check = BUILD["check_cards"]
+        name = BUILD["CARD_ARCHIVES"]["ARM64"]
+        desktop = self.input / ARCHIVES["ARM64"]
+        self.bundle_cards("ARM64", app="INTEL")
+        with self.assertRaisesRegex(ValueError, "matching signed app"):
+            check(self.input / name, desktop)
+        self.bundle_cards("ARM64", mode=0o644)
+        with self.assertRaisesRegex(ValueError, "card launcher"):
+            check(self.input / name, desktop)
+
     def test_windows_requires_one_gui_entry(self):
         windows = self.input / ARCHIVES["WINDOWS"]
         linux = self.input / ARCHIVES["WSL"]

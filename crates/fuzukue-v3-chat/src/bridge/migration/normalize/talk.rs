@@ -248,6 +248,7 @@ impl Document {
                 &format!(r"\begin{{frame}}\begin{{columns}}\column{{{right:.4}\textwidth}}"),
                 true,
                 Some(13500.),
+                None,
             ) else {
                 return Ok(false);
             };

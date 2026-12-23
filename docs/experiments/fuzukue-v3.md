@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
-2026-12-22 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/3fdaf99817038409417a83baa06f5b497e3bb0e6) の `yumark-app desk-v3` と
+2026-12-23 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
+この版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/c15106186c7ae7112ee1006af190acf939dd0b02) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -9,14 +9,16 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.8](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.8) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.9](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.9) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究・開発の5アプリを含む。
 [チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
 ［対話］の［プロジェクト］からフォルダを選ぶと、[TeX 一括移行](project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)で複数の原稿を下書きにできる。
 
-preview.8 には [Yulang 448aa105](https://github.com/momota1029/yulang/commit/448aa105a317154596285c4ee4c13fac1381b812) をベースにした組版エンジンを同梱した。
-執筆用の［カード］と `/tex` の直接入力は開発版の機能。作業先を分けるには
+［対話］でプロジェクトを選び、`/tex papers/talk.tex` を送ると、［編集のみ］では
+`papers/talk.yu` と対応表を自動で保存する。未対応の箇所も含むため、変換後に対話の要確認件数を確認する。
+変換案だけを先に見るには `/tex --review papers/talk.tex` を使う。
+[Mac のカード編集版](../card-editor.md)にはコピーの作成と TeX の診断用スクリプトも入っている。作業先を分けるには
 [執筆用カードを作業コピーで編集する](project-dialogue.md#執筆用カードを作業コピーで編集する)を参照。
 
 導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。全環境の照合値は同じ Release の `SHA256SUMS` にもある。
@@ -56,7 +58,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.8/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -74,7 +76,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.8/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -773,8 +775,8 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `APPS_REV` に固定している。[TeX 移行用の組版エンジン](../../tools/tex-layout/README.md)を全環境で使う。ビルドには公開権限を渡さない。
-公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.8`。
-`main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の3ファイルに加え、開発版更新用の `preview-linux` も生成される。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.9`。
+`main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の5ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
 `preview-*` の成果物に入る。Mac はアーカイブを展開した後にも署名を確認する。
@@ -785,17 +787,21 @@ Windows は展開後に一時ディレクトリでインストールと更新を
 一時プロファイルでは起動時の選択を画面を開かずに読み取る。
 
 配布担当者はビルドの対象コミット、実行結果、各成果物のダイジェストを確認する。
-3 ファイルを空のディレクトリ `input` に置き、Linux で次を実行する。例のタグは対象の版に合わせる。
+Windows 用 ZIP、通常の Mac 版 2 本、カード編集用の `cards-macos-26` と `cards-macos-26-intel` から取り出した tar.gz 2 本を空のディレクトリ `input` に置き、Linux で次を実行する。例のタグは対象の版に合わせる。
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.8
+python3 -B scripts/release/prepare-v3.py --cards input staged v3.0.0-preview.9
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 
 WSL 専用の tar.gz は Windows 用 ZIP の中から Linux に必要なファイルだけを取り出して作る。
 各導入スクリプトには対象タグとアーカイブの SHA-256 が入る。
-Intel 版の完成を待たずに他の環境を配布するときは、`prepare-v3.py` に `--defer-intel` を付ける。
+`--cards` は Mac のカード編集版と通常版の署名済みアプリについて、全ファイルの内容と実行権を照合する。
+起動・診断用のファイルも対象コミットの内容と比較する。全環境を一緒に出す場合は
+アーカイブ6本、導入スクリプト2本、`SHA256SUMS` の計9ファイルを添付する。
+カード編集版を含まない従来の配布物を作るときは `--cards` を省く。
+従来の構成で Intel 版の完成を待たずに他の環境を配布するときは、`prepare-v3.py` に `--defer-intel` を付ける。
 この場合は先に 6 ファイルを添付する。後から Intel の成果物の検査が通ったら、入力ディレクトリで
 `sha256sum fuzukue-v3-macos-x86_64.tar.gz > SHA256SUMS-intel` を実行する。
 アーカイブを添付してから `SHA256SUMS-intel` を追加する。既に配布したファイルは変更しない。

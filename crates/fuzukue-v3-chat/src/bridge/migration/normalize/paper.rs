@@ -8,6 +8,7 @@ pub(super) struct Screen {
     pub height: f64,
     pub size: usize,
     pub classic: bool,
+    pub japanese: Option<&'static str>,
     pub(super) align: char,
     left: f64,
     right: f64,
@@ -23,6 +24,7 @@ impl Default for Screen {
             height: 9.0 * CM,
             size: 11,
             classic: false,
+            japanese: None,
             align: 'c',
             left: CM,
             right: CM,
@@ -53,10 +55,46 @@ fn paper(ratio: &str) -> Option<(f64, f64)> {
     })
 }
 
+// LuaTeX-ja chooses the main Japanese family independently of
+// Beamer's Latin sans family. A single specified face stays medium
+// when the surrounding Latin text changes to bold.
+fn japanese_face(preamble: &str) -> Option<&'static str> {
+    if !preamble.contains("luatexja") || preamble.contains("luatexja-preset") {
+        return None;
+    }
+    let gothic = preamble.contains(r"\gtdefault");
+    let key = if gothic {
+        r"\setsansjfont"
+    } else {
+        r"\setmainjfont"
+    };
+    if !preamble.contains(key) {
+        return (!gothic
+            && !preamble.contains(r"\kanjifamilydefault")
+            && !preamble.contains(r"\gtfamily"))
+        .then_some("mincho");
+    }
+    let mut face = None;
+    for rest in preamble.split(key).skip(1) {
+        let (attrs, tail) = option(rest.trim_start()).unwrap_or(("", rest));
+        if attrs.contains("BoldFont") || attrs.contains("FakeBold") {
+            return None;
+        }
+        let (name, _) = group(tail.trim_start())?;
+        match name.trim().trim_end_matches(".otf") {
+            "HaranoAjiGothic-Medium" => face = Some("medium"),
+            "HaranoAjiMincho-Regular" => face = Some("mincho"),
+            _ => {}
+        }
+    }
+    face
+}
+
 impl Screen {
     pub(super) fn read(source: &str) -> Self {
         let clean = strip_comments(source);
         let mut page = Self::default();
+        page.japanese = japanese_face(clean.split(r"\begin{document}").next().unwrap_or_default());
         if let Some((_, args)) = clean.split_once(r"\documentclass") {
             let (options, tail) = option(args).unwrap_or(("", args));
             if group(tail).is_some_and(|p| p.0 == "beamer") {
@@ -309,6 +347,35 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn japanese_face_is_independent_of_latin_heading_weight() {
+        let base = r"\documentclass{beamer}
+\usepackage{luatexja-fontspec}
+\setsansjfont[BoldFont=HaranoAjiGothic-Bold]{HaranoAjiGothic-Regular}";
+        let read = |s: &str| Screen::read(&format!("{base}\n{s}")).japanese;
+        assert_eq!(read(""), Some("mincho"));
+        assert_eq!(
+            read(r"\setmainjfont{HaranoAjiGothic-Medium.otf}"),
+            Some("medium")
+        );
+        assert_eq!(
+            read(r"\setmainjfont[BoldFont=HaranoAjiGothic-Bold]{HaranoAjiGothic-Medium}"),
+            None
+        );
+        assert_eq!(
+            read(r"\renewcommand{\kanjifamilydefault}{\gtdefault}"),
+            None
+        );
+        assert_eq!(
+            read(r"\begin{document}\setmainjfont{HaranoAjiGothic-Medium}"),
+            Some("mincho")
+        );
+        assert_eq!(
+            read(r"%\setmainjfont{HaranoAjiGothic-Medium}"),
+            Some("mincho")
+        );
+    }
 
     #[test]
     fn graphics_stay_inside_the_actual_media_box() {

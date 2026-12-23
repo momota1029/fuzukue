@@ -203,13 +203,45 @@ fn expand_label(mut s: &str, preamble: &str) -> Option<String> {
     (out.len() <= 1024).then_some(out)
 }
 impl Label {
-    pub fn parse(body: &str, opts: &str, preamble: &str, node_font: Option<f64>) -> Option<Self> {
+    pub fn parse(
+        body: &str,
+        opts: &str,
+        preamble: &str,
+        node_font: Option<f64>,
+        column: Option<super::Column>,
+    ) -> Option<Self> {
         if body.len() > 512 {
             return None;
         }
         let expanded = expand_label(body, preamble)?.replace(['\n', '\r', '\t'], " ");
         let body = expanded.as_str();
-        let size = if opts.contains("tiny") {
+        let size = if let Some(column) = column {
+            // A font declaration in the node overrides the tikz options.
+            let face = command(body.trim_start())
+                .map(|v| v.0)
+                .filter(|v| super::super::font(v).is_some())
+                .or_else(|| {
+                    super::super::slide_spacing::SIZE_NAMES
+                        .into_iter()
+                        .find(|n| opts.contains(&format!("\\{n}")))
+                });
+            let em = face
+                .and_then(|name| super::super::slide_spacing::design(column.class, name))
+                .map_or(column.em, |n| match n {
+                    11 => 10.95,
+                    14 => 14.4,
+                    17 => 17.28,
+                    21 => 20.74,
+                    25 => 24.88,
+                    _ => f64::from(n),
+                });
+            let ja = if body.chars().any(|c| matches!(c, '\u{3000}'..='\u{9fff}')) {
+                column.ja_scale
+            } else {
+                1.
+            };
+            em * ja * 2.54 / 72.27
+        } else if opts.contains("tiny") {
             0.215
         } else if opts.contains("scriptsize") {
             0.25

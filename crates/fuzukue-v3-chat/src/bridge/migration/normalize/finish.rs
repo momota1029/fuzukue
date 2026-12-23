@@ -1,3 +1,4 @@
+mod styles;
 use super::*;
 use fuzukue_v3::stamp;
 use serde_json::{json, Value};
@@ -135,17 +136,6 @@ impl Document {
         }
         self.layout
             .style(old, &reply["map"], &self.markers, &mut changes, &mut helper);
-        if !helper.is_empty() {
-            let at = old
-                .find("use std::mark::print::*\n\n")
-                .map(|at| at + "use std::mark::print::*\n\n".len())
-                .context("Missing Yumark declarations")?;
-            changes.push(Change {
-                start: at,
-                end: at,
-                insert: helper,
-            });
-        }
         if let Some(name) = bib {
             if let Some(at) = old.find("my references = [\n") {
                 let end = at + old[at..].find("\n]\n").context("Invalid bibliography")? + 3;
@@ -368,6 +358,9 @@ impl Document {
                 r"\cell(",
                 r"\vspace(",
                 r"\vskip(",
+                r"\smallskip(",
+                r"\medskip(",
+                r"\bigskip(",
                 r"\appendix(",
                 r"\body_size(",
                 r"\horizontal_rule(",
@@ -503,8 +496,39 @@ impl Document {
                 }
             }
         }
+        let header = old.split_once("\n...\n").map_or(old, |p| p.0);
         if native {
+            styles::block_sizes(old, &mut changes);
             theme::native::group_sizes(old, &mut changes);
+        }
+        if let Some(theme) = self.layout.theme.as_ref().filter(|t| t.precise()) {
+            styles::blocks(theme, header, &mut changes, &mut helper);
+        }
+        if self.slides {
+            styles::sizes(
+                old,
+                self.layout.screen.size as u8,
+                header,
+                &mut changes,
+                &mut helper,
+            );
+        }
+        styles::palette(
+            &self.text[..self.preamble_end],
+            header,
+            &mut changes,
+            &mut helper,
+        );
+        if !helper.is_empty() {
+            let at = old
+                .find("use std::mark::print::*\n\n")
+                .map(|at| at + "use std::mark::print::*\n\n".len())
+                .context("Missing Yumark declarations")?;
+            changes.push(Change {
+                start: at,
+                end: at,
+                insert: helper,
+            });
         }
         changes.sort_by_key(|c| (c.start, c.end));
         if changes.is_empty() {

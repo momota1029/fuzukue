@@ -1148,7 +1148,7 @@ First.
 \noindent\textbf{Step 1.} Next.
 \end{proof}
 \end{document}",
-            &[r"\vskip(", "Next."],
+            &[r"\smallskip()", r"\noindent()", r"\strong[Step 1.] Next."],
         )
     }
 

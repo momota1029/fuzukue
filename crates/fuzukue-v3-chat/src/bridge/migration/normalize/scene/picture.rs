@@ -268,7 +268,7 @@ impl<'a> Picture<'a> {
                     Shape::Circle(cm(p), r / CM)
                 }
                 Part::Text(p, txt) => {
-                    let label = Label::parse(txt, "", src, Some(10. * PT / CM))?;
+                    let label = Label::parse(txt, "", src, Some(10. * PT / CM), None)?;
                     let (x, y) = cm(p);
                     Shape::Caption((x + label.width / 2., y), label)
                 }
@@ -304,6 +304,8 @@ impl<'a> Picture<'a> {
             y1: h,
             scale: 1.,
             node_font: None,
+            column: None,
+            inset: 210.,
             unit: (1., 1.),
             origin: (0., 0.),
         };

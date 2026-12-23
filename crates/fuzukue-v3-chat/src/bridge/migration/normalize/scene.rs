@@ -158,7 +158,16 @@ struct Item {
     pen: usize,
     dash: bool,
 }
+#[derive(Clone, Copy)]
+pub(super) struct Column {
+    pub width: f64,
+    pub class: u8,
+    pub em: f64,
+    pub ja_scale: f64,
+}
 struct Scene<'a> {
+    column: Option<Column>,
+    inset: f64,
     source: &'a str,
     fg: Color,
     nodes: BTreeMap<String, Node>,
@@ -323,7 +332,7 @@ impl Scene<'_> {
         Some((x * self.unit.0, y * self.unit.1))
     }
     fn caption(&mut self, opts: &str, mut p: Point, body: &str, id: Option<&str>) -> Option<()> {
-        let label = Label::parse(body, opts, self.source, self.node_font)?;
+        let label = Label::parse(body, opts, self.source, self.node_font, self.column)?;
         let dim = |key| value(opts, key).and_then(length).unwrap_or(0.);
         let inner = value(opts, "inner sep").and_then(length);
         let mut rx = (label.width.max(dim("text width")) / 2. + inner.unwrap_or(0.125))
@@ -772,8 +781,8 @@ impl Scene<'_> {
     fn pt(&self, p: Point) -> String {
         format!(
             "pt({:.0},{:.0})",
-            210. + (p.0 - self.x0) * self.scale,
-            210. + (self.y1 - p.1) * self.scale
+            self.inset + (p.0 - self.x0) * self.scale,
+            self.inset + (self.y1 - p.1) * self.scale
         )
     }
     fn tip(&self, p: Point, q: Point, ink: &str, code: &mut String) {
@@ -798,16 +807,48 @@ impl Scene<'_> {
     fn emit(mut self, w: f64, h: f64) -> Option<String> {
         let sx = self.x1 - self.x0;
         let sy = self.y1 - self.y0;
-        self.scale = ((w - 420.) / sx).min((h - 420.) / sy).min(3400.);
+        // In a minipage maintain physical centimetres. Only scale
+        // down if the path would cross the available measure. The
+        // displayed drawing uses 1/100 TeX point per coordinate.
+        let (w, h, limit) = if let Some(col) = self.column {
+            self.inset = self
+                .items
+                .iter()
+                .filter(|s| s.stroke.is_some())
+                .map(|s| s.pen)
+                .max()
+                .unwrap_or(0) as f64
+                / 2.
+                + 1.;
+            (col.width * 100. * 72.27 / 72. - 1., 14500., 7227. / 2.54)
+        } else {
+            (w, h, 3400.)
+        };
+        let edge = 2. * self.inset;
+        self.scale = ((w - edge) / sx).min((h - edge) / sy).min(limit);
         if self.scale < 820. || !self.scale.is_finite() {
             return None;
         }
         let mut code = format!(
             "\\fit(10){{\n\n\\drawing({:.0},{:.0},{{\n",
-            420. + sx * self.scale,
-            420. + sy * self.scale
+            edge + sx * self.scale,
+            edge + sy * self.scale
         );
+        let start = code.len();
         for item in &self.items {
+            // Separate TikZ nodes can touch. Endpoints which coincide at
+            // the output precision yield no stroke and no arrow head.
+            let invisible = match &item.shape {
+                Shape::Rect(a, b) | Shape::Line(a, b, ..) => self.pt(*a) == self.pt(*b),
+                Shape::Path(points, _) => {
+                    !points.windows(2).any(|ab| self.pt(ab[0]) != self.pt(ab[1]))
+                }
+                Shape::Circle(_, radius) => (radius * self.scale).round() < 1.,
+                Shape::Caption(..) => false,
+            };
+            if invisible {
+                continue;
+            }
             let col = ink(item.stroke.unwrap_or(self.fg));
             let mut tips = None;
             let shape = match &item.shape {
@@ -855,6 +896,9 @@ impl Scene<'_> {
                 }
             }
         }
+        if code.len() == start {
+            return None;
+        }
         code.push_str("})\n\n}");
         (code.len() < 32768).then_some(code)
     }
@@ -892,6 +936,7 @@ pub(super) fn drawing(
     context: &str,
     slides: bool,
     max_height: Option<f64>,
+    column: Option<Column>,
 ) -> Option<String> {
     let raw = text
         .strip_prefix(r"\begin{tikzpicture}")?
@@ -920,6 +965,8 @@ pub(super) fn drawing(
         x1: f64::NEG_INFINITY,
         y1: f64::NEG_INFINITY,
         scale: 1.,
+        column,
+        inset: 210.,
         node_font: (!slides && spec.contains("every node/.style")).then(|| {
             let size = if spec.contains(r"\scriptsize") {
                 7.
@@ -1090,13 +1137,25 @@ pub(super) fn drawing(
 mod tests {
     use super::*;
     #[test]
+    fn coincident_endpoints_cannot_invalidate_other_marks() {
+        let pic = r"\begin{tikzpicture}
+          \draw[->] (1,0) -- (1.000001,0);
+          \draw (2,1) -- (2,1) -- (2,1);
+          \draw (0,0) -- (2,1);
+        \end{tikzpicture}";
+        let code = drawing(pic, "", [0; 3], "", false, None, None).unwrap();
+        assert_eq!(code.matches("paint(").count(), 1, "{code}");
+        assert!(code.contains("line("));
+    }
+
+    #[test]
     fn tikz_pens_keep_physical_widths_and_tints() {
         let pic = r"\begin{tikzpicture}
             \fill[red,opacity=.5,rounded corners=2pt] (0,0) rectangle (1,1);
             \draw[blue,line width=2pt] (0,0) -- (2,1);
             \draw[very thick] (0,1) -- (1,0);
             \end{tikzpicture}";
-        let code = drawing(pic, "", [0; 3], "", false, None).unwrap();
+        let code = drawing(pic, "", [0; 3], "", false, None, None).unwrap();
         for part in [
             "pen(width=199,",
             "pen(width=120,",
@@ -1115,7 +1174,7 @@ mod tests {
         \end{scope}
         \fill (1,0)..controls(1,2)and(2,1)..(3,0)--cycle;
         \end{tikzpicture}";
-        let code = drawing(pic, "", [0; 3], "", false, None).unwrap();
+        let code = drawing(pic, "", [0; 3], "", false, None, None).unwrap();
         assert_eq!(code.matches("circle(").count(), 2);
         assert_eq!(code.matches("text_at(").count(), 2);
         assert!(code.contains("polyline(") && code.contains("polygon("));
@@ -1124,7 +1183,7 @@ mod tests {
             pic.replace(r"\end{scope}", ""),
             pic.replace("(2pt)", "(bad)"),
         ] {
-            assert!(drawing(&bad, "", [0; 3], "", false, None).is_none());
+            assert!(drawing(&bad, "", [0; 3], "", false, None, None).is_none());
         }
     }
 
@@ -1135,7 +1194,7 @@ mod tests {
         \foreach \x in {1,...,3} {\draw (\x,0) -- (\x,1);}
         \node[anchor=west] at (0,2) {$\Family{s}$};
         \end{tikzpicture}";
-        let code = drawing(pic, preamble, [0; 3], "", true, None).unwrap();
+        let code = drawing(pic, preamble, [0; 3], "", true, None, None).unwrap();
         assert!(code.contains("Γ") && code.contains("text_at"));
         assert_eq!(code.matches("paint(").count(), 3);
         for bad in [
@@ -1143,7 +1202,7 @@ mod tests {
             pic.replace("\\Family{s}", "\\unhandled"),
             pic.replace("\\end{tikzpicture}", r"\path (0,3);\end{tikzpicture}"),
         ] {
-            assert!(drawing(&bad, preamble, [0; 3], "", true, None).is_none());
+            assert!(drawing(&bad, preamble, [0; 3], "", true, None, None).is_none());
         }
     }
 }

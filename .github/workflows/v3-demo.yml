@@ -16,9 +16,9 @@ permissions:
   contents: read
 
 env:
-  APPS_REV: 9d36961cc6f0624f120322dbc73fc2d74cf3b7ab
+  APPS_REV: 0d5f0fd98b06c470cda17361228fd55a9a905524
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: 3fdaf99817038409417a83baa06f5b497e3bb0e6
+  YULANG_REV: c15106186c7ae7112ee1006af190acf939dd0b02
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -170,7 +170,7 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
           compression-level: 0
-      - if: runner.os == 'macOS' && !inputs['release-tag']
+      - if: runner.os == 'macOS'
         uses: actions/upload-artifact@v7
         with:
           name: cards-${{ matrix.os }}
@@ -300,12 +300,17 @@ jobs:
           pattern: preview-*
           merge-multiple: true
           path: input
-      - name: Verify all four archives and bind them to this workflow run
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cards-*
+          merge-multiple: true
+          path: input
+      - name: Verify desktop and card archives and bind them to this workflow run
         env:
           PREVIEW_TAG: ${{ inputs['release-tag'] }}
         run: |
           python3 -B scripts/release/test-prepare-v3.py
-          python3 -B scripts/release/prepare-v3.py input stage "${PREVIEW_TAG:-v3.0.0-preview.$GITHUB_RUN_NUMBER}"
+          python3 -B scripts/release/prepare-v3.py --cards input stage "${PREVIEW_TAG:-v3.0.0-preview.$GITHUB_RUN_NUMBER}"
           (cd stage && sha256sum -c SHA256SUMS)
           cp stage/SHA256SUMS .
           printf '%s %s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" > BUILD

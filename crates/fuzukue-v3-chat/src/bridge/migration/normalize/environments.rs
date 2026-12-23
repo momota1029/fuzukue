@@ -158,6 +158,9 @@ impl Document {
                 } else {
                     self.record_binding(key);
                 }
+                self.named_values.remove(key);
+                self.aliases.remove(key);
+                self.defaults.remove(key);
                 self.macros
                     .insert(key.into(), (count, strip_comments(body)));
                 Some(tail)
@@ -466,7 +469,16 @@ fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<Head<'a>> {
 
 // A printed step uses its own counter. The visible prefix belongs to
 // the heading; the remainder is editable text, not a frozen number.
-fn step<'a>(body: &'a str) -> Option<(&'a str, String, &'a str, &'a str, &'a str)> {
+struct Step<'a> {
+    counter: &'a str,
+    title: String,
+    suffix: &'a str,
+    before: &'a str,
+    key: &'a str,
+    color: Option<&'a str>,
+    gap: bool,
+}
+fn step(body: &str) -> Option<Step<'_>> {
     let (before, rest) = body.split_once(r"\refstepcounter")?;
     let (counter, t) = group(rest)?;
     if counter.is_empty() || !counter.bytes().all(|c| c.is_ascii_alphabetic()) {
@@ -475,29 +487,41 @@ fn step<'a>(body: &'a str) -> Option<(&'a str, String, &'a str, &'a str, &'a str
     let (key, rest) = group(t.trim_start().strip_prefix(r"\label")?)?;
     let rest = rest.trim_start();
     let rest = rest.strip_prefix(r"\noindent").unwrap_or(rest).trim_start();
-    let (content, tail) = if let Some(color) = rest.strip_prefix(r"\textcolor") {
-        let (_, after) = group(color)?;
-        group(after)?
+    let (color, content, tail) = if let Some(ink) = rest.strip_prefix(r"\textcolor") {
+        let (color, after) = group(ink)?;
+        let (text, tail) = group(after)?;
+        (Some(color), text, tail)
     } else {
-        (rest, "")
+        (None, rest, "")
     };
     let (text, after) = group(content.trim().strip_prefix(r"\textbf")?)?;
     if !matches!(after.trim(), "" | r"\quad") || !matches!(tail.trim(), "" | r"\quad") {
         return None;
     }
+    let gap = after.trim() == r"\quad" || tail.trim() == r"\quad";
     let (title, suffix) = text.split_once(&format!("\\the{counter}"))?;
     let title = jsclasses::literal(title.trim())?;
     if title.is_empty() || !title.chars().all(|c| c.is_alphanumeric() || c == ' ') {
         return None;
     }
-    Some((counter, title, suffix, before, key))
+    Some(Step {
+        counter,
+        title,
+        suffix,
+        before,
+        key,
+        color,
+        gap,
+    })
 }
 
 impl Document {
     pub(super) fn numbered_step(
         &mut self,
+        cmd: &str,
         body: &str,
         args: &[&str],
+        next: &str,
         depth: usize,
     ) -> Result<bool> {
         if self.layout.js.is_none() || !body.contains(r"\textbf") {
@@ -506,7 +530,16 @@ impl Document {
         let Some(body) = substitute(body, args) else {
             return Ok(false);
         };
-        let Some((counter, title, suffix, before, key)) = step(&body) else {
+        let Some(Step {
+            counter,
+            title,
+            suffix,
+            before,
+            key,
+            color,
+            gap,
+        }) = step(&body)
+        else {
             return Ok(false);
         };
         let Some((_, parent)) = self.extensions.counters.get(counter) else {
@@ -526,11 +559,28 @@ impl Document {
             return Ok(false);
         }
         self.render(before, depth + 1)?;
-        self.step_head(counter, &title, family, key);
+        let color = color.and_then(|s| theme::color(&self.text[..self.preamble_end], s));
+        let tail = next.trim_start();
+        let run_in = !tail.starts_with(r"\par")
+            && next[..next.len() - tail.len()]
+                .bytes()
+                .filter(|&c| c == b'\n')
+                .count()
+                < 2;
+        self.step_head(
+            counter,
+            &title,
+            family,
+            key,
+            statements::StepHeading {
+                command: cmd.to_owned(),
+                ink: color,
+                gap,
+                run_in,
+            },
+        );
         self.render(suffix, depth + 1)?;
         self.text.push_str(r"\end{theorem}");
-        self.notes
-            .insert("手順の番号は自動で付け直し、見出しの色と改行位置は組版時に調整".into());
         self.paragraph();
         Ok(true)
     }

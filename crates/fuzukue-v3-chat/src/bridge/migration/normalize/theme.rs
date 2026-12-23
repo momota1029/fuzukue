@@ -32,6 +32,14 @@ pub(super) fn color(preamble: &str, name: &str) -> Option<Color> {
         "darkgray" => [64; 3],
         "cyan" => [0, 255, 255],
         "magenta" => [255, 0, 255],
+        "brown" => [191, 128, 64],
+        "lime" => [191, 255, 0],
+        "olive" => [128, 128, 0],
+        "orange" => [255, 128, 0],
+        "pink" => [255, 191, 191],
+        "purple" => [191, 0, 64],
+        "teal" => [0, 128, 128],
+        "violet" => [128, 0, 128],
         _ if preamble.contains("talkstyle}")
             && !preamble.contains(&format!("\\definecolor{{{name}}}")) =>
         {
@@ -51,8 +59,42 @@ pub(super) fn color(preamble: &str, name: &str) -> Option<Color> {
 fn defined(preamble: &str, name: &str) -> Option<Color> {
     let (_, s) = preamble.split_once(&format!("\\definecolor{{{name}}}"))?;
     let (model, t) = group(s)?;
-    let value = group(t)?.0.trim();
-    Some(match model {
+    explicit(model, group(t)?.0)
+}
+
+pub(super) fn color_argument<'a>(
+    preamble: &str,
+    input: &'a str,
+) -> Option<(Option<Color>, &'a str)> {
+    if let Some((model, tail)) = super::option(input) {
+        let (value, after) = group(tail)?;
+        Some((explicit(model, value), after))
+    } else {
+        let (name, after) = group(input)?;
+        Some((color(preamble, name), after))
+    }
+}
+
+pub(super) fn explicit(model: &str, value: &str) -> Option<Color> {
+    let value = value.trim();
+    let channel = |raw: &str| {
+        let v = raw.trim().parse::<f64>().ok()?;
+        (0.0..=1.0).contains(&v).then(|| (v * 255.).round() as u8)
+    };
+    Some(match model.trim() {
+        "gray" => [channel(value)?; 3],
+        "rgb" => {
+            let mut values = value.split(',');
+            let color = [
+                channel(values.next()?)?,
+                channel(values.next()?)?,
+                channel(values.next()?)?,
+            ];
+            if values.next().is_some() {
+                return None;
+            }
+            color
+        }
         "HTML" if value.len() == 6 && value.is_ascii() => [
             u8::from_str_radix(&value[..2], 16).ok()?,
             u8::from_str_radix(&value[2..4], 16).ok()?,
@@ -236,26 +278,17 @@ impl Theme {
             _ => 0,
         }
     }
-    pub(super) fn block_title(&self, kind: &str) -> Color {
-        self.block_inks[Self::block_index(kind)]
-    }
-    pub(super) fn block_marker(&self, kind: &str, side: char) -> String {
-        if let (Some(_), Some(([r, g, b], [x, y, z]))) =
-            (&self.style, self.rounded[Self::block_index(kind)])
-        {
-            let name = if side == 'h' {
-                "rounded_title"
-            } else {
-                "rounded_body"
-            };
-            return format!(r"\{name}(ink({r}, {g}, {b}), ink({x}, {y}, {z}))");
-        }
-        if side == 'h' {
-            r"\block_title()"
+    pub(super) fn block_style(&self, kind: &str) -> String {
+        let idx = Self::block_index(kind);
+        let [r, g, b] = self.block_inks[idx];
+        if let Some(([a, c, d], [x, y, z])) = self.rounded[idx] {
+            format!("rounded_block(ink({r}, {g}, {b}), ink({a}, {c}, {d}), ink({x}, {y}, {z}))")
         } else {
-            r"\block_body()"
+            format!("plain_block(ink({r}, {g}, {b}))")
         }
-        .into()
+    }
+    pub(super) fn ipa(&self) -> bool {
+        self.style.as_ref().is_some_and(|style| style.ipa)
     }
     pub(super) fn precise(&self) -> bool {
         self.style.is_some()

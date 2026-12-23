@@ -10,7 +10,66 @@ pub(super) struct Statements {
     blocks: BTreeMap<usize, (String, String)>,
     variants: BTreeMap<usize, &'static str>,
     named: BTreeMap<usize, (String, Option<String>)>,
+    steps: BTreeMap<usize, StepHeading>,
     proof: Option<String>,
+}
+
+pub(super) struct StepHeading {
+    pub command: String,
+    pub ink: Option<[u8; 3]>,
+    pub gap: bool,
+    pub run_in: bool,
+}
+
+impl StepHeading {
+    // The source map includes any trailing newlines in the theorem item.
+    // Replace that suffix in one edit so the next item's start is exact.
+    fn inline(&self, old: &str, body: usize, end: usize, changes: &mut Vec<Change>) -> bool {
+        let Some(title) = old
+            .get(body..end)
+            .and_then(|s| s.trim_end_matches('\n').strip_suffix('}'))
+            .map(str::trim_end)
+        else {
+            return false;
+        };
+        if title.is_empty() || title.contains("\n\n") || title.contains("$$") {
+            return false;
+        }
+        let next = &old[end..];
+        let inline = self.run_in
+            && (next.starts_with(char::is_alphanumeric)
+                || next.starts_with(['「', '『', '（', '(', '"'])
+                || next.starts_with('$') && !next.starts_with("$$")
+                || [
+                    r"\strong[",
+                    r"\emph[",
+                    r"\number_ref:",
+                    r"\textcolor(",
+                    r"\link(",
+                ]
+                .iter()
+                .any(|prefix| next.starts_with(prefix)));
+        changes.push(Change {
+            start: body + title.len(),
+            end,
+            insert: if inline { "]" } else { "]\n\n" }.to_owned(),
+        });
+        true
+    }
+
+    fn options(&self, within: &str) -> String {
+        let mut opts = String::new();
+        if let Some([r, g, b]) = self.ink {
+            opts.push_str(&format!("ink=({r},{g},{b}), "));
+        }
+        if within != "document" {
+            opts.push_str(&format!("within=\"{within}\", "));
+        }
+        if !self.gap {
+            opts.push_str("gap=false, ");
+        }
+        opts
+    }
 }
 
 impl Statements {
@@ -20,6 +79,10 @@ impl Statements {
             .map(|(at, v)| (position(at), v))
             .collect();
         self.variants = std::mem::take(&mut self.variants)
+            .into_iter()
+            .map(|(at, v)| (position(at), v))
+            .collect();
+        self.steps = std::mem::take(&mut self.steps)
             .into_iter()
             .map(|(at, v)| (position(at), v))
             .collect();
@@ -131,10 +194,17 @@ impl Statements {
                 };
                 let step = item["start"]
                     .as_u64()
-                    .and_then(|at| self.variants.get(&(at as usize)))
-                    == Some(&"step");
+                    .and_then(|at| self.steps.get(&(at as usize)));
+                let inline = step
+                    .filter(|head| {
+                        item["yu_end"].as_u64().is_some_and(|end| {
+                            head.inline(old, old.len() - rest.len(), end as usize, changes)
+                        })
+                    })
+                    .map(|head| head.options(within));
                 let count = declared.len() + 1;
-                let command = declared.entry(kind.clone()).or_insert_with(|| {
+                let definition = (kind, name, family, inline.clone());
+                let command = declared.entry(definition).or_insert_with(|| {
                     // A TeX environment may share a name with a Yulang
                     // keyword, a standard command or a math definition.
                     let regular = matches!(
@@ -166,18 +236,35 @@ impl Statements {
                             | "property"
                             | "principle"
                     );
-                    let cmd = if step {
-                        if count == 1 {
-                            "step".into()
+                    let cmd = if let Some(head) = step {
+                        let base = match head.command.as_str() {
+                            name @ ("proofstep" | "nextstep" | "stage" | "nextphase") => name,
+                            _ => "step",
+                        };
+                        if old.contains(&format!("my {base} "))
+                            || helper.contains(&format!("my {base} "))
+                        {
+                            format!("{base}{count}")
                         } else {
-                            format!("step{count}")
+                            base.to_owned()
                         }
                     } else if regular && !old.contains(&format!("my {kind} ")) {
                         kind.clone()
                     } else {
                         format!("statement{count}")
                     };
-                    let constructor = if step { "newstep" } else { "newtheorem" };
+                    if let Some(options) = &inline {
+                        helper.push_str(&format!(
+                            "my {cmd} = step_heading({options}\"{}\", \"{series}\")\n",
+                            verbatim::quoted(name, false)
+                        ));
+                        return cmd;
+                    }
+                    let constructor = if step.is_some() {
+                        "newstep"
+                    } else {
+                        "newtheorem"
+                    };
                     helper.push_str(&format!(
                         "my {cmd} = {constructor}(\"{}\", \"{series}\", \"{within}\")\n",
                         verbatim::quoted(name, false)
@@ -191,7 +278,13 @@ impl Statements {
                 if let Some(name) = title {
                     opts.push(format!("title=\"{}\"", verbatim::quoted(name, false)));
                 }
-                let args = if opts.is_empty() {
+                let args = if inline.is_some() {
+                    if key.is_empty() {
+                        r#"("")"#.to_owned()
+                    } else {
+                        format!(":{key}")
+                    }
+                } else if opts.is_empty() {
                     String::new()
                 } else {
                     format!("({})", opts.join(", "))
@@ -199,7 +292,10 @@ impl Statements {
                 changes.push(Change {
                     start,
                     end: old.len() - rest.len(),
-                    insert: format!("\\{command}{args}{{"),
+                    insert: format!(
+                        "\\{command}{args}{}",
+                        if inline.is_some() { "[" } else { "{" }
+                    ),
                 });
                 continue;
             }
@@ -248,8 +344,16 @@ impl Statements {
 impl Document {
     // Figures, tables and user-defined counted callouts use the same
     // live numbering pass as theorems, but keep their own native styles.
-    pub(super) fn step_head(&mut self, counter: &str, title: &str, family: &str, key: &str) {
+    pub(super) fn step_head(
+        &mut self,
+        counter: &str,
+        title: &str,
+        family: &str,
+        key: &str,
+        heading: StepHeading,
+    ) {
         self.paragraph();
+        self.statements.steps.insert(self.text.len(), heading);
         self.statements
             .named
             .insert(self.text.len(), (format!("step-{counter}"), None));

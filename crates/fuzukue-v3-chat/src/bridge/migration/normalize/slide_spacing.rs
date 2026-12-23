@@ -1,6 +1,36 @@
 //! Beamer uses LaTeX's list lengths at the time the list opens. A size
 //! change inside an item does not redefine its parent's itemsep or topsep.
 use super::{command, font, group, layout::points, opaque, Document};
+pub(super) const SIZE_NAMES: [&str; 10] = [
+    "tiny",
+    "scriptsize",
+    "footnotesize",
+    "small",
+    "normalsize",
+    "large",
+    "Large",
+    "LARGE",
+    "huge",
+    "Huge",
+];
+
+// Optical designs used by size*.clo and extsizes. The class may
+// define two commands to be aliases, e.g. Huge and huge at 12pt.
+pub(super) fn size_steps(base: u8) -> [u8; 10] {
+    match base {
+        8 => [5, 5, 6, 7, 8, 10, 11, 12, 14, 17],
+        9 => [5, 6, 7, 8, 9, 10, 11, 12, 14, 17],
+        10 => [5, 7, 8, 9, 10, 12, 14, 17, 21, 25],
+        12 => [6, 8, 10, 11, 12, 14, 17, 21, 25, 25],
+        _ => [6, 8, 9, 10, 11, 12, 14, 17, 21, 25],
+    }
+}
+
+pub(super) fn design(base: u8, name: &str) -> Option<u8> {
+    let i = SIZE_NAMES.iter().position(|&n| n == name)?;
+    Some(size_steps(base)[i])
+}
+
 const PT: f64 = 72. / 72.27;
 
 fn length(value: &str, em: f64) -> Option<i32> {
@@ -70,7 +100,7 @@ struct Context {
     shrink: List,
     parskip: i32,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Spacing {
     normal: usize,
     active: Context,
@@ -93,36 +123,19 @@ impl Spacing {
         self.em_for(self.active.font)
     }
     pub(super) fn em_for(&self, name: &str) -> f64 {
-        match name {
-            "normalsize" if self.normal == 11 => 10.95,
-            "normalsize" => 10.,
-            "small" => self.normal as f64 - 1.,
-            "footnotesize" => self.normal as f64 - 2.,
-            "scriptsize" => self.normal as f64 - 3.,
-            "tiny" => self.normal as f64 - 5.,
-            "Large" => 14.4,
-            "LARGE" => 17.28,
-            "huge" => 20.74,
-            "Huge" => 24.88,
-            name => f64::from(font(name).unwrap_or(10)),
+        let base = self.normal as u8;
+        let step = design(base, name).or_else(|| font(name)).unwrap_or(base);
+        match step {
+            11 => 10.95,
+            14 => 14.4,
+            17 => 17.28,
+            21 => 20.74,
+            25 => 24.88,
+            n => f64::from(n),
         }
     }
     pub(super) fn select(&mut self, name: &str) {
-        if let Some(size) = [
-            "tiny",
-            "scriptsize",
-            "footnotesize",
-            "small",
-            "normalsize",
-            "large",
-            "Large",
-            "LARGE",
-            "huge",
-            "Huge",
-        ]
-        .into_iter()
-        .find(|&s| s == name)
-        {
+        if let Some(size) = SIZE_NAMES.into_iter().find(|&s| s == name) {
             self.active.font = size;
         }
     }
@@ -131,7 +144,9 @@ impl Spacing {
             (2., 0., 0.)
         } else {
             match (self.normal, self.active.font) {
-                (11, "small") => (6., 3., 3.),
+                (8 | 9, "small" | "footnotesize") => (3., 2., 2.),
+                (12, "small") => (9., 4.5, 4.5),
+                (11, "small") | (12, "footnotesize") => (6., 3., 3.),
                 (10, "small") | (11, "footnotesize") => (4., 2., 2.),
                 (10, "footnotesize") => (3., 2., 2.),
                 _ => (3., 0., 3.),
@@ -247,7 +262,7 @@ impl Spacing {
 
 impl Document {
     pub(super) fn slide_list(&mut self, open: bool) {
-        if self.layout.screen.classic || self.talkstyle && self.layout.theme.is_some() {
+        if self.talkstyle && self.layout.theme.is_some() {
             if !open {
                 self.emit("}");
             } else if self.slide_lists.last().is_some_and(Option::is_some) {
@@ -258,7 +273,7 @@ impl Document {
             self.paragraph();
             return;
         }
-        if !self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
+        if !self.layout.screen.classic && !self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
             return;
         }
         let depth = self.slide_spacing.outer.len();
@@ -344,5 +359,90 @@ mod tests {
         assert_eq!(spacing.active.list.top, 1993);
         assert_eq!(spacing.active.list.parse, 0);
         assert_eq!(spacing.outer[1].list.top, 5978);
+    }
+}
+
+// A declaration ends at the next size declaration in the same group,
+// or at the end of the surrounding environment. Nested captions, labels
+// and inline formulas are not scope delimiters.
+fn point_scope(mut text: &str) -> (&str, &str) {
+    let input = text;
+    let mut level = 0usize;
+    while !text.is_empty() {
+        if let Some(rest) = opaque(text) {
+            text = rest;
+        } else if text.starts_with('{') {
+            let Some((_, rest)) = group(text) else { break };
+            text = rest;
+        } else if let Some((_, _, _, rest)) = super::math(text) {
+            text = rest;
+        } else if let Some((op, rest)) = command(text) {
+            if level == 0 && (font(op).is_some() || matches!(op, "fontsize" | "end" | "endgroup")) {
+                break;
+            }
+            match op {
+                "begin" | "begingroup" => level += 1,
+                "end" | "endgroup" => level -= 1,
+                _ => (),
+            }
+            text = rest;
+        } else {
+            text = &text[text.chars().next().unwrap().len_utf8()..];
+        }
+    }
+    input.split_at(input.len() - text.len())
+}
+
+impl Document {
+    pub(super) fn point_block(
+        &mut self,
+        size: f64,
+        lead: f64,
+        text: &str,
+        depth: usize,
+    ) -> anyhow::Result<()> {
+        self.paragraph();
+        let n = super::theme::native::number;
+        self.emit(format!(
+            "\\fontsize(leading={}, {}){{\n\n",
+            n(lead),
+            n(size)
+        ));
+        self.render(text, depth + 1)?;
+        self.paragraph();
+        self.emit("}");
+        self.paragraph();
+        Ok(())
+    }
+
+    pub(super) fn point_declaration<'s>(
+        &mut self,
+        size: &str,
+        lead: &str,
+        text: &'s str,
+        depth: usize,
+    ) -> anyhow::Result<Option<&'s str>> {
+        if !self.slides || !self.inside_frame() {
+            return Ok(None);
+        }
+        let Some(("selectfont", start)) = command(text.trim_start()) else {
+            return Ok(None);
+        };
+        let number = |s: &str, max| {
+            s.trim()
+                .trim_end_matches("pt")
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (1.0..=max).contains(v))
+        };
+        let (Some(size), Some(lead)) = (number(size, 128.), number(lead, 256.)) else {
+            return Ok(None);
+        };
+        let (body, next) = point_scope(start);
+        if body.trim().is_empty() {
+            return Ok(None);
+        }
+        self.point_block(size, lead, body.trim(), depth)?;
+        Ok(Some(next))
     }
 }

@@ -2,7 +2,7 @@
 
 ## 今使える操作
 
-現行の開発版では［対話］の上部でプロジェクトを選び、`/tex papers/talk.tex` を送ると、
+preview.9 以降は［対話］の上部でプロジェクトを選び、`/tex papers/talk.tex` を送ると、
 元のファイルの隣に `talk.yu` と `talk.yu.map.json` を保存する。
 変換しきれなかった箇所があっても保存する。入力の版が変わった場合は上書きを止める。
 Codex 接続時は自然文でも依頼できる。作業中にモデルが伝えた発見や途中経過も対話に残る。
@@ -101,7 +101,7 @@ AI が読んだ資料・ワークスペースの内容は Codex に送られる�
 
 ### 執筆用カードを作業コピーで編集する
 
-preview.8 より後の開発版で、同じ版のクライアントとサーバーを使う。
+preview.9 以降で、同じ版のクライアントとサーバーを使う。
 対象は [writing-harness のカード形式](https://github.com/yoshihito-nakajima/labo-skills/blob/97d29fea823e8167887687763f8d9441a49a305b/skills/writing-harness/references/cards.md)
 に沿う `cards/種類/ID.md`。原稿を生成した TeX や過去の原稿はそのまま残す。
 
@@ -109,15 +109,12 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 [Mac の起動・カード編集・原稿作成を画面で見る](../card-editor.md)
 
-**Mac で原稿の場所を選んで始める。** カード編集用の開発ビルドでは、クライアントと
+**Mac で原稿の場所を選んで始める。** カード編集版では、クライアントと
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. GitHub にログインし、[Apple Silicon 用](https://github.com/momota1029/fuzukue/actions/runs/51160456002/artifacts/17593336660)
-   または [Intel 用](https://github.com/momota1029/fuzukue/actions/runs/51160456002/artifacts/17595560889)
-   を取得する。保存期限を過ぎたら、[開発ビルド](https://github.com/momota1029/fuzukue/actions/workflows/v3-demo.yml) の
-   Artifacts から同じ形式の `cards-macos-26` または `cards-macos-26-intel` を選ぶ。
-   ZIP の中の `.tar.gz` も展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
+1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
+   `.tar.gz` を展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
 2. `カードを編集.command` を開く。初回は原稿を含むフォルダを選ぶ。
    複数の原稿を扱う場合は `writing` の親フォルダを選ぶ。コピー元に書き込みは行わない。
 3. 原稿とカードの件数を確認して、［対話］の［カード］を開く。
@@ -133,10 +130,10 @@ preview.8 より後の開発版で、同じ版のクライアントとサーバ�
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[カード対応の配布ビルド例](https://github.com/momota1029/fuzukue/actions/runs/51160456002) は GitHub にログインし、
-Artifacts から Apple Silicon 用の `preview-macos-26`、Intel 用の `preview-macos-26-intel`、
-WSL 用の `preview-linux` のうち対象の環境だけを取得する。保存期間を過ぎた場合は同じ機能を含む新しいビルドを選ぶ。
-ダウンロードした ZIP の中にある `.tar.gz` を展開する。
+[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.9) から
+[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-v3-macos-arm64.tar.gz)、
+[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-v3-macos-x86_64.tar.gz)、
+[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.9/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
 Mac の例では既存のアプリと別のフォルダに置く。
 スクリプトを保存した場所から、パスを実際の環境に合わせて実行する。
 
@@ -323,18 +320,18 @@ Codex を使う対話で「papers/talk.tex をスライド全体で Yumark に�
 
 #### 変換機能が使えないと答えたとき
 
-preview.8 の配布版では［対話］の［プロジェクト］で対象フォルダを選び、
+preview.8 以降は［対話］の［プロジェクト］で対象フォルダを選び、
 ［TeX 一括移行］で正本と確認した入口だけを選択して下書きを作れる。
 子ファイルや生成済みの TeX を一括で正本とみなさない。
 
-preview.8 より後のソース版は、独立した［対話］で次の 1 行を直接処理する。
-モデルを呼び出さず、デモでも同じ確認画面と保存前の検査を使う。
+preview.9 以降は、独立した［対話］で次の 1 行を直接処理する。
+モデルを呼び出さず、デモでも同じ保存前の検査を使う。［編集のみ］では自動で保存する。
 
     /tex lab :: papers/talk.tex
 
 単独の /tex で登録名を確認できる。プロジェクトを選択済み、または候補が一つなら
 /tex papers/talk.tex でもよい。パスはプロジェクトからの相対パスを使う。
-複数候補からの推測や一括保存はしない。進捗や変更案は対話に残る。
+候補を一つに絞れない場合はパスの入力を求める。進捗と保存結果は対話に残る。
 
 `/tex` と `/cards-yu` で、参照先が見つからないか重複する場合、対話には未解決のキーの件数が出る。
 同じキーを複数回参照しても 1 件として数える。［変更案を見る］の［概要］に出たキーを、元の
