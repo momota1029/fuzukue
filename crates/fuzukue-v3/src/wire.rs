@@ -141,7 +141,7 @@ impl Endpoint {
         }
     }
     /// A dedicated background connection for a book import or export.
-    /// The normal editor, including its reconnects, keeps its short deadline.
+    /// Ordinary editing and chat use a separate connection.
     pub fn book_connection(&self) -> Remote {
         Remote {
             timeout: BOOK_TIMEOUT,
@@ -169,6 +169,22 @@ pub struct Remote {
     timeout: Duration,
 }
 impl Remote {
+    /// Configure the renderer's dedicated connection before requesting a
+    /// view. Leave time for the frame and transport after building the book.
+    /// Drop the previous socket only if its read deadline has changed.
+    pub fn prepare_preview(&mut self, source_bytes: usize) {
+        let build = crate::layout::preview_timeout(source_bytes);
+        let deadline = if build <= REPLY_TIMEOUT {
+            REPLY_TIMEOUT
+        } else {
+            build + REPLY_TIMEOUT
+        };
+        if self.timeout != deadline {
+            self.pipe = None;
+            self.timeout = deadline;
+        }
+    }
+
     pub fn call(&mut self, req: Request) -> Result<Reply> {
         self.call_with_history(req, false)
     }
@@ -284,6 +300,25 @@ impl Remote {
         }
         Ok(reply)
     }
+}
+
+#[test]
+fn large_previews_keep_a_dedicated_connection_until_the_deadline_changes() -> Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = Endpoint::new(listener.local_addr()?, None)?;
+    let mut preview = endpoint.connection();
+    preview.prepare_preview(2 << 20);
+    assert!(preview.timeout > BOOK_TIMEOUT);
+    preview.pipe = Some(Box::new(TcpStream::connect(endpoint.address())?));
+    preview.prepare_preview((2 << 20) + 1);
+    assert!(preview.pipe.is_some());
+    preview.prepare_preview(512 << 10);
+    assert!(preview.pipe.is_none());
+    assert!(preview.timeout > Duration::from_secs(180));
+    assert_eq!(endpoint.connection().timeout, REPLY_TIMEOUT);
+    preview.prepare_preview(8);
+    assert_eq!(preview.timeout, REPLY_TIMEOUT);
+    Ok(())
 }
 
 #[test]

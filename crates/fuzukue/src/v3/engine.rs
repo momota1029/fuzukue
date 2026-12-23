@@ -124,6 +124,7 @@ impl Renderer {
         self.canvas.set_width(r.width_px);
         let previous = self.canvas.base(r.page);
         let view = if r.remote {
+            self.transport.prepare_preview(r.source.len());
             let Reply::View(view) = self.transport.call(Request::View {
                 file: r.file.clone(),
                 base: r.revision.clone(),

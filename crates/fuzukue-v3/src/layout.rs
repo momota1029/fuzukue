@@ -100,18 +100,36 @@ enum Workload {
 #[derive(Clone, Copy, PartialEq)]
 enum Operation {
     Interactive,
+    Preview(usize),
     Export,
     Pdf,
+}
+
+// Building the complete book can take much longer than reading a page of
+// draw commands. Both the local canvas and the remote renderer size this
+// deadline from the manuscript, even if only one input buffer changed.
+// Dense 140 KiB articles can exceed 30 s with other books rendering.
+// Short interactive buffers and individual frame requests stay on 30 s.
+pub(crate) fn preview_timeout(source_bytes: usize) -> Duration {
+    Duration::from_secs(if source_bytes >= 1024 * 1024 {
+        600
+    } else if source_bytes >= 64 * 1024 {
+        180
+    } else {
+        30
+    })
 }
 
 impl Workload {
     fn deadline(&mut self, op: Operation, request_bytes: usize) -> Duration {
         // The same canvas can be used again for typing immediately after
         // exporting. Never promote an interactive session permanently.
-        if op != Operation::Interactive && matches!(self, Self::Interactive) {
-            Self::Batch.timeout(request_bytes)
-        } else {
-            self.timeout(request_bytes)
+        match (&*self, op) {
+            (Self::Interactive, Operation::Preview(size)) => preview_timeout(size),
+            (Self::Interactive, Operation::Pdf | Operation::Export) => {
+                Self::Batch.timeout(request_bytes)
+            }
+            _ => self.timeout(request_bytes),
         }
     }
 
@@ -192,7 +210,7 @@ impl Host {
         })?
     }
     /// A batch import can lay out an entire book in a single request.
-    /// Keep the short deadline for previews, edits and interactive requests.
+    /// Frame reads and ordinary editor requests keep their short deadline.
     pub fn for_batch(mut self) -> Self {
         self.workload = Workload::Batch;
         self
@@ -459,7 +477,7 @@ impl Composer {
         page: usize,
         previous: Option<u64>,
     ) -> Result<View> {
-        let mut s = self.prepare(file, source, inputs, Operation::Interactive)?;
+        let mut s = self.prepare(file, source, inputs, Operation::Preview(source.len()))?;
         let info = s.info.clone().context("missing frame info")?;
         let count = serde_json::from_str::<Value>(&info)?["count"]
             .as_u64()
@@ -499,6 +517,23 @@ mod tests {
         let mut batch = Workload::Batch;
         assert_eq!(batch.deadline(Operation::Export, 2 << 20), expected(600));
         assert_eq!(batch.deadline(Operation::Pdf, 40), expected(600));
+    }
+
+    #[test]
+    fn only_rebuilding_a_large_manuscript_extends_the_interactive_deadline() {
+        let mut live = Workload::Interactive;
+        for (source, seconds) in [
+            (64 * 1024 - 1, 30),
+            (64 * 1024, 180),
+            (1024 * 1024 - 1, 180),
+            (1024 * 1024, 600),
+            (16, 30),
+        ] {
+            let build = Operation::Preview(source);
+            assert_eq!(live.deadline(build, 40), Duration::from_secs(seconds));
+            assert_eq!(live.deadline(build, 2 << 20), Duration::from_secs(seconds));
+            assert_eq!(live.deadline(Operation::Interactive, source).as_secs(), 30);
+        }
     }
 
     #[test]

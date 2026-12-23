@@ -259,6 +259,8 @@ impl Project {
         );
         let limit = if pdf {
             64 * 1024 * 1024
+        } else if rel.to_ascii_lowercase().ends_with(".yu.map.json") {
+            fuzukue_v3::SOURCE_MAP_BYTES as u64
         } else {
             4 * 1024 * 1024
         };
@@ -872,6 +874,25 @@ pub(super) fn collect(queue: &Path) -> Result<Vec<Suggestion>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_tex_maps_remain_readable_past_the_manuscript_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = Project {
+            root: dir.path().canonicalize()?,
+            label: "lab".into(),
+            library: None,
+            private: dir.path().join(".private"),
+        };
+        let text = format!("{}末", " ".repeat(fuzukue_v3::MANUSCRIPT_BYTES));
+        fs::write(project.root.join("paper.yu.map.json"), &text)?;
+        fs::write(project.root.join("paper.tex"), &text)?;
+        let page = project.read("paper.yu.map.json", fuzukue_v3::MANUSCRIPT_BYTES, false)?;
+        assert_eq!(page["text"], "末");
+        assert_eq!(page["next"], Value::Null);
+        assert!(project.read("paper.tex", 0, false).is_err());
+        Ok(())
+    }
 
     #[test]
     fn project_skips_nested_archive_and_counts_unicode_offsets() -> Result<()> {
