@@ -149,6 +149,7 @@ def main():
                 "thread_settings": True,
                 "app_skills": True,
                 "chat_permissions": False,
+                "dialogue_commands": True,
                 "journal": True,
                 "files": ["main.yu"],
                 "drafts": [],

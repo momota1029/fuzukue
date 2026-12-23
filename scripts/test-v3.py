@@ -114,6 +114,7 @@ def check_files(root, a, b):
         "journal": True,
         "thread_settings": True,
         "chat_permissions": False,
+        "dialogue_commands": True,
         "app_skills": True,
         "drafts": [],
         "demo": True,
