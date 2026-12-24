@@ -441,6 +441,21 @@ Last sentence.
     request(root, "clean", "main.tex")
 
 
+def outline(root):
+    # Comparing only visible text misses an insertion into the first
+    # argument: hyperref would still use the old outline.
+    root.mkdir()
+    tex = (r"\documentclass{article}\usepackage{hyperref}\begin{document}" "\r\n"
+           r"\section{The \texorpdfstring{$N=1$}{N=1} endpoint and finite scales}" "\r\n"
+           r"An example. \end{document}" "\r\n").encode()
+    (root / "main.tex").write_bytes(tex)
+    request(root, "applied", "main.tex", "sync")
+    change(root / "main.yu", "endpoint and finite", "revised endpoint and finite")
+    request(root, "applied", "main.yu", "sync")
+    assert (root / "main.tex").read_bytes() == tex.replace(b" endpoint", b" revised endpoint")
+    request(root, "clean", "main.tex")
+
+
 def example(root):
     source = Path(__file__).resolve().parents[1] / "examples/tex-sync"
     entry, style, chapter = "main.tex", "distances.sty", "sections/proof.tex"
@@ -526,6 +541,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, fragments, hooks, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
+        for case in (preview, fragments, hooks, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

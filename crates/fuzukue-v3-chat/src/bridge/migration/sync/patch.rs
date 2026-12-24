@@ -232,11 +232,23 @@ struct Correspondence<'a> {
     hits: Vec<Option<usize>>,
     files: &'a BTreeMap<String, String>,
     leaves: &'a [Leaf],
+    boundaries: Boundaries,
     target: &'a str,
     tex: bool,
 }
 
 impl<'a> Correspondence<'a> {
+    // For an insertion next to an entire command, the neighbour includes
+    // its delimiters. A replacement still addresses the literal token.
+    fn neighbour(&self, index: usize) -> Token<'a> {
+        let mut t = self.raw[index];
+        if let Some(span) = self.boundaries.get(&index) {
+            t.offset = span.start;
+            t.value = &self.files[&self.leaves[t.leaf].path][span.clone()];
+        }
+        t
+    }
+
     fn locate(&self, change: DiffOp) -> Result<Patch> {
         let before = change.old_range();
         let after = change.new_range();
@@ -244,13 +256,13 @@ impl<'a> Correspondence<'a> {
             .start
             .checked_sub(1)
             .and_then(|i| self.hits[i])
-            .map(|i| self.raw[i]);
+            .map(|i| self.neighbour(i));
         let old_next = self
             .hits
             .get(before.end)
             .copied()
             .flatten()
-            .map(|i| self.raw[i]);
+            .map(|i| self.neighbour(i));
         let next = |i: usize| self.new.get(i).copied();
         let prev = |i: usize| i.checked_sub(1).and_then(next);
         let input = part(self.target, &self.new, after.clone());
@@ -465,9 +477,10 @@ pub(super) fn transfer(
         .filter(|op| op.tag() != DiffTag::Equal)
         .collect();
     ensure!(changes.len() <= 2048, "一度に同期する差分が多すぎます");
-    let raw = source_tokens(files, leaves)?;
+    let (raw, boundaries) = source_tokens(files, leaves)?;
     let hits = aligned(&old, &raw)?;
     let reverse = Correspondence {
+        boundaries,
         new,
         raw,
         hits,
@@ -497,10 +510,65 @@ pub(super) fn transfer(
     Ok(patches)
 }
 
+type Boundaries = BTreeMap<usize, Range<usize>>;
+
+// A PDF bookmark can repeat words and numbers from the visible argument.
+// Exclude it from matching and remember the outer edges of the command.
+// "The \texorpdfstring{$N=1$}{N=1} case" must accept "new case"
+// *after* both arguments. Otherwise the PDF outline silently loses "new".
+fn bookmarks(
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+    tokens: &mut Vec<Token<'_>>,
+) -> Boundaries {
+    use super::super::syntax::group;
+    let mut edges = Boundaries::new();
+    let Some(mut i) = tokens.iter().position(|t| t.value == r"\texorpdfstring") else {
+        return edges;
+    };
+    let mut written = i;
+    while i < tokens.len() {
+        let t = tokens[i];
+        if t.value == r"\texorpdfstring" {
+            let leaf = &leaves[t.leaf];
+            let file = &files[&leaf.path];
+            let limit = file.floor_char_boundary(leaf.end.min(t.end() + 16384));
+            let tail = &file[t.end()..limit];
+            if let Some((body, rest)) = group(tail) {
+                if let Some((_, next)) = group(rest) {
+                    let end = limit - rest.len() - 1;
+                    let stop = limit - next.len();
+                    let at = |pos| {
+                        i + tokens[i..].partition_point(|v| v.leaf == t.leaf && v.offset < pos)
+                    };
+                    let (a, b, c) = (at(end - body.len()), at(end), at(stop));
+                    if a < b {
+                        let first = written;
+                        tokens.copy_within(a..b, written);
+                        written += b - a;
+                        edges.insert(first, t.offset..tokens[first].end());
+                        edges
+                            .entry(written - 1)
+                            .or_insert(tokens[written - 1].offset..stop)
+                            .end = stop;
+                    }
+                    i = c;
+                    continue;
+                }
+            }
+        }
+        tokens[written] = t;
+        i += 1;
+        written += 1;
+    }
+    tokens.truncate(written);
+    edges
+}
+
 fn source_tokens<'a>(
     files: &'a BTreeMap<String, String>,
     leaves: &[Leaf],
-) -> Result<Vec<Token<'a>>> {
+) -> Result<(Vec<Token<'a>>, Boundaries)> {
     let mut raw = Vec::new();
     for (i, leaf) in leaves.iter().enumerate() {
         let section = files
@@ -509,10 +577,64 @@ fn source_tokens<'a>(
             .context("原本の範囲を読み取れません")?;
         lex(section, leaf.start, i, true, &mut raw)?;
     }
-    Ok(raw)
+    let edges = bookmarks(files, leaves, &mut raw);
+    Ok((raw, edges))
 }
 
 pub(super) type Spans = BTreeMap<String, Vec<[usize; 4]>>;
+
+#[test]
+fn edits_next_to_pdf_strings_stay_outside_both_arguments() -> Result<()> {
+    for (source, before, after, expected) in [
+        (
+            r"\section{The \texorpdfstring{$N=1$}{N=1} case}",
+            "The $N=1$ case",
+            "The $N=1$ revised case",
+            r"\section{The \texorpdfstring{$N=1$}{N=1} revised case}",
+        ),
+        (
+            r"\section{\texorpdfstring{測}{測}定}",
+            "測定",
+            "再測定",
+            r"\section{再\texorpdfstring{測}{測}定}",
+        ),
+        (
+            r"\section{The \texorpdfstring{word}{word}}",
+            "The word",
+            "The word again",
+            r"\section{The \texorpdfstring{word}{word} again}",
+        ),
+        (
+            r"Use \texorpdfstring{$x_{ij}$}{{old} label}.",
+            "Use $x_{ij}$.",
+            "Use $x_{ij}$ here.",
+            r"Use \texorpdfstring{$x_{ij}$}{{old} label} here.",
+        ),
+    ] {
+        let files = BTreeMap::from([("main.tex".into(), source.to_owned())]);
+        let leaves = [Leaf {
+            path: "main.tex".into(),
+            start: 0,
+            end: source.len(),
+        }];
+        let mut target = source.to_owned();
+        for patch in transfer(
+            before,
+            after,
+            &files,
+            &leaves,
+            true,
+            &serde_json::Value::Null,
+        )?
+        .into_iter()
+        .rev()
+        {
+            target.replace_range(patch.start..patch.end, &patch.text);
+        }
+        assert_eq!(target, expected);
+    }
+    Ok(())
+}
 
 #[test]
 fn math_edits_keep_control_words_and_outside_prose_separate() -> Result<()> {
@@ -595,7 +717,7 @@ pub(super) fn positions(
     let start = draft.find("\n...\n").map_or(0, |i| i + 5);
     let mut output = vec![];
     lex(&draft[start..], start, 0, false, &mut output)?;
-    let mut input = source_tokens(files, leaves)?;
+    let (mut input, _) = source_tokens(files, leaves)?;
     if input.len().max(output.len()) > SHORT_DOCUMENT {
         // A deck may include the very same ranges several times with
         // different switches. Repetition at one source address makes
