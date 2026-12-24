@@ -65,8 +65,8 @@ def paste(text):
     key("Control_L", "v")
 
 
-def shot(name):
-    time.sleep(0.38 * PACE)
+def shot(name, *, delay=0.38):
+    time.sleep(delay * PACE)
     assert client.poll() is None
     sp.run(["import", "-window", "root", str(OUT / (name + ".png"))], check=True)
 
@@ -232,51 +232,55 @@ def exercise_locator(path):
             "import", "-window", "root", "-crop", box, "-depth", "8", "rgb:-",
         ])
 
-    def position(mark=True):
-        if mark:
-            # The stripe on the left edge of the actual rendered page.
-            wait(lambda: bytes.fromhex("128365") * 3 in read_region("22x110+614+397"),
-                 "source marker in preview")
+    def position():
         return read_region("42x18+743+55")
 
-    time.sleep(4 * PACE)
+    def marked(name, previous):
+        # The marker lasts two seconds regardless of the Xvfb input
+        # cadence. Capture it as soon as the requested page is visible.
+        def moved():
+            return (bytes.fromhex("128365") * 3 in read_region("22x110+614+397")
+                    and position() != previous)
+
+        wait(moved, "source marker on a different page")
+        shot(name, delay=0)
+        return position()
+
+    # First launch can still be drawing the window or typesetting the
+    # document. Wait for dark title glyphs on white paper before clicking.
+    def first_page():
+        pixels = read_region("156x60+312+200")
+        return min(pixels) < 75 and max(pixels) == 255
+
+    wait(first_page, "first rendered heading", timeout=45)
     shot("locate-start")
     click(912, 64)
     time.sleep(.5 * PACE)
     shot("locate-source")
-    first = position(False)
+    first = position()
     key("Control_L", "End")
     shot("locate-end")
-    key("Control_L", "s", delay=.7)
-    shot("locate-saved")
-    last = position()
+    key("Control_L", "s", delay=0)
+    last = marked("locate-saved", first)
     control_click(368, 300)
-    time.sleep(.6)
-    shot("locate-math")
-    second = position()
+    second = marked("locate-math", last)
     click(375, 539)
     shot("locate-plain")
-    assert position(False) == second, "ordinary click scrolled the preview"
+    assert position() == second, "ordinary click scrolled the preview"
     key("End")
     paste("ここに追記。")
     wait(lambda: "ここに追記。" in path.read_text(), "save from source")
-    time.sleep(.65 * PACE)
-    shot("locate-auto")
-    fourth = position()
+    fourth = marked("locate-auto", second)
     assert len({first, second, fourth, last}) == 4, "source jumps selected the same page"
     key("Control_L", "z")
     wait(lambda: "ここに追記。" not in path.read_text(), "undo on the same editor")
     control_click(382, 780)
-    time.sleep(.6)
-    shot("locate-final")
-    assert position() == last, "final math formula should be on the last page"
+    assert marked("locate-final", fourth) == last, "final math formula should be on the last page"
     click(870, 63)
     time.sleep(.4)
     shot("locate-hidden")
     control_click(362, 300)
-    time.sleep(.8)
-    shot("locate-shown")
-    assert position() == second, "clicking in code-only view must open the paper"
+    assert marked("locate-shown", last) == second, "clicking in code-only view must open the paper"
     click(1238, 20)
     shot("locate-settings")
     click(482, 235)
@@ -288,13 +292,11 @@ def exercise_locator(path):
     wait(lambda: "手動。" in path.read_text(), "save with automatic preview disabled")
     time.sleep(.9)
     shot("locate-disabled")
-    assert position(False) == second, "autosave should respect manual mode"
+    assert position() == second, "autosave should respect manual mode"
     key("Control_L", "z")
     wait(lambda: "手動。" not in path.read_text(), "undo with follow disabled")
     control_click(375, 539)
-    time.sleep(.7)
-    shot("locate-manual")
-    assert position() == fourth, "manual jump should still work"
+    assert marked("locate-manual", second) == fourth, "manual jump should still work"
     assert path.read_text() == locator_manuscript()
 
 
