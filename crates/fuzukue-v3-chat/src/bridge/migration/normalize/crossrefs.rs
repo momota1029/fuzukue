@@ -309,11 +309,16 @@ impl Document {
         t: &'s str,
         depth: usize,
     ) -> Result<Option<&'s str>> {
-        if cmd == "url" || cmd == "nolinkurl" || self.crossrefs.urls.contains(cmd) {
+        if matches!(cmd, "url" | "nolinkurl" | "path") || self.crossrefs.urls.contains(cmd) {
             if let Some((value, after)) = group(t) {
                 let value = self.link_text(value);
                 if cmd == "url" && !self.crossrefs.inside_link && web_address(&value) {
                     self.emit(format!(r#"\url("{}")"#, verbatim::quoted(&value, false)));
+                } else if cmd != "url" && !value.is_empty() && !value.contains(['\r', '\n']) {
+                    // A declared URL command or \path often holds a long file
+                    // name or theorem identifier. It must remain literal and
+                    // breakable, never an active link or an unbreakable word.
+                    self.emit(format!(r#"\code("{}")"#, verbatim::quoted(&value, false)));
                 } else {
                     self.plain_or_literal(&value);
                 }

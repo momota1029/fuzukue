@@ -242,8 +242,25 @@ fn dashes_in_every_document_class_leave_urls_and_code_unchanged() {
             r#"\chars("--raw")"#,
             r#"\code("a--b")"#,
             r#"\url("https://a.org/a--b")"#,
-            r#"\chars("a--b")"#,
+            r#"\code("a--b")"#,
             r#"\chars("https://a.org/a--b")"#,
+        ]
+    );
+}
+
+#[test]
+fn identifiers_in_declared_url_commands_remain_breakable_code() {
+    let mut d = Document::default();
+    d.crossrefs
+        .declaration("DeclareUrlCommand", r"\src{\urlstyle{tt}}")
+        .unwrap();
+    d.render(r"\src{LongName.derived_lemma_with_an_underscore} \path{papers/a-b/main_en.tex} \nolinkurl{a\_b}", 0).unwrap();
+    assert_eq!(
+        d.markers,
+        [
+            r#"\code("LongName.derived_lemma_with_an_underscore")"#,
+            r#"\code("papers/a-b/main_en.tex")"#,
+            r#"\code("a_b")"#,
         ]
     );
 }
