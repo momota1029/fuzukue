@@ -287,11 +287,13 @@ impl Book {
                 return Ok(Some(part));
             }
             if dir.is_empty() {
-                if preview.is_some() {
-                    return Ok(None);
-                }
-                return Ok(super::series::recognize(project, path, source)
-                    .or_else(|| super::series::companion(project, path, source, allow_missing)));
+                let empty = std::collections::BTreeMap::new();
+                let buffers = preview.unwrap_or(&empty);
+                return Ok(
+                    super::series::recognize(project, path, source, buffers).or_else(|| {
+                        super::series::companion(project, path, source, allow_missing, buffers)
+                    }),
+                );
             }
             dir = dir.rsplit_once('/').map_or("", |p| p.0);
         }

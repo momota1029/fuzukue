@@ -595,7 +595,22 @@ pub(super) fn positions(
     let start = draft.find("\n...\n").map_or(0, |i| i + 5);
     let mut output = vec![];
     lex(&draft[start..], start, 0, false, &mut output)?;
-    let input = source_tokens(files, leaves)?;
+    let mut input = source_tokens(files, leaves)?;
+    if input.len().max(output.len()) > SHORT_DOCUMENT {
+        // A deck may include the very same ranges several times with
+        // different switches. Repetition at one source address makes
+        // every phrase there look ambiguous to the long-book matcher.
+        // Count it once for navigation only. A second occurrence in a
+        // different file or at a different offset stays ambiguous.
+        let mut seen = std::collections::BTreeSet::new();
+        let first: Vec<_> = leaves
+            .iter()
+            .map(|p| seen.insert((&p.path, p.start, p.end)))
+            .collect();
+        if first.contains(&false) {
+            input.retain(|t| first[t.leaf]);
+        }
+    }
     let mut spans = Spans::new();
     let pairs = align::pairs(&input, &output)?;
     for &(a, b) in &pairs {
@@ -620,4 +635,34 @@ pub(super) fn positions(
     }
     let commands = commands::anchors(notation, report, leaves, &input, &output, &pairs);
     Ok((spans, commands))
+}
+
+#[test]
+fn repeated_includes_share_a_source_address_for_navigation() -> Result<()> {
+    let chapter = format!(
+        "{}ここからが後半の議論である。{}",
+        "甲 ".repeat(SHORT_DOCUMENT),
+        "乙 ".repeat(2000)
+    );
+    let source = chapter.find("後半").unwrap();
+    let leaf = Leaf {
+        path: "chapter.tex".into(),
+        start: 0,
+        end: chapter.len(),
+    };
+    let files = BTreeMap::from([(leaf.path.clone(), chapter)]);
+    let preview = fuzukue_v3::math::for_composer("別の節。ここからが後半の議論である。末尾。");
+    let page = preview.text.find("後半").unwrap();
+    let (spans, _) = positions(
+        &preview,
+        &files,
+        &[leaf.clone(), leaf],
+        &serde_json::Value::Null,
+    )?;
+    assert!(spans["chapter.tex"].iter().any(|&[a, b, c, d]| a <= source
+        && source < b
+        && c <= page
+        && page < d
+        && source - a == page - c));
+    Ok(())
 }

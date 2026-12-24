@@ -41,7 +41,15 @@ fn summary(mut body: &str) -> Option<&str> {
     }
 }
 
-pub(in super::super) fn document_hooks(source: &str) -> Option<String> {
+pub(in super::super) struct Hooked {
+    pub text: String,
+    // Only the unchanged interval between the two insertions has a
+    // unique origin in the body of this file.
+    pub body: std::ops::Range<usize>,
+    pub original: usize,
+}
+
+pub(in super::super) fn document_hooks(source: &str) -> Option<Hooked> {
     if !source.contains(r"\begin{document}")
         || !(source.contains(r"\AtBeginDocument")
             || source.contains(r"\AtEndDocument")
@@ -134,11 +142,15 @@ pub(in super::super) fn document_hooks(source: &str) -> Option<String> {
         end?;
         out.push_str(&source[..source.len() - s.len()]);
     }
+    let first = out.len();
+    let original = source.len() - s.len();
+    let len;
     if let Some(input) = end {
         let (body, tail) = s.rsplit_once(r"\end{document}")?;
         if !skip(tail).is_empty() || s.contains(input) {
             return None;
         }
+        len = body.len();
         out.push_str(body);
         out.push('\n');
         out.push_str(input);
@@ -146,9 +158,14 @@ pub(in super::super) fn document_hooks(source: &str) -> Option<String> {
         out.push_str(r"\end{document}");
         out.push_str(tail);
     } else {
+        len = s.len();
         out.push_str(s);
     }
-    Some(out)
+    Some(Hooked {
+        text: out,
+        body: first..first + len,
+        original,
+    })
 }
 
 #[test]
@@ -158,7 +175,9 @@ fn title_and_document_hooks_are_literal_and_reachable() {
     \AtEndDocument{\input{refs}}
     \begin{document}\maketitle Main.\end{document}";
     let out = document_hooks(s).unwrap();
-    let body = out.split_once(r"\begin{document}").unwrap().1;
+    let body = out.text.split_once(r"\begin{document}").unwrap().1;
+    assert_eq!(&out.text[out.body.clone()], " Main.");
+    assert_eq!(&s[out.original..out.original + out.body.len()], " Main.");
     assert_eq!(
         body.split_whitespace().collect::<String>(),
         r"\maketitle\input{intro}Main.\input{refs}\end{document}"
@@ -171,5 +190,6 @@ fn title_and_document_hooks_are_literal_and_reachable() {
     \begin{document}\maketitle X.\end{document}";
     assert!(document_hooks(a)
         .unwrap()
+        .text
         .contains("\\maketitle\n\\begin{abstract}Real text"));
 }

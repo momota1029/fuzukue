@@ -282,6 +282,24 @@ fn only_a_single_matching_card_edition_can_supply_companion_references() -> Resu
     assert!(manifest.get("parent").is_none());
     assert!(manifest["inputs"]["bridges/B.tex"].is_string());
     assert!(!book.tex.contains("Part B") && !book.tex.contains("Heading"));
+    let mut dirty = std::collections::BTreeMap::from([
+        (path.to_owned(), r"最新 $\X$. See \ref{a}.".to_owned()),
+        ("edition.tex".to_owned(), root.replace("mathfrak", "mathbb")),
+    ]);
+    let (entry, current) = Book::preview(&project, path.into(), &dirty)?;
+    assert_eq!(entry, path);
+    assert_eq!(current.companion.as_deref(), Some("edition.tex"));
+    assert!(current.tex.contains("最新") && current.tex.contains(r"\mathbb X"));
+    let [leaf] = current.leaves.as_slice() else {
+        panic!("expected only the current card")
+    };
+    assert_eq!(leaf.path, path);
+    assert_eq!(leaf.start..leaf.end, 0..dirty[path].len());
+    dirty.insert("bridges/B.tex".into(), r"See \cref{b,c,d,e,f,g}.".into());
+    assert!(Book::preview(&project, path.into(), &dirty)?
+        .1
+        .companion
+        .is_none());
     put("other.tex", root)?;
     assert!(Book::read(&project, path)?.companion.is_none());
     put("other.tex", "")?;

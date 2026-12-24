@@ -713,6 +713,7 @@ impl Document {
         doc.switches.insert("true".into(), true);
         let mut rest = source;
         let mut preamble = "";
+        let mut declaration_lines = Vec::new();
         let mut amsart = false;
         while !rest.is_empty() {
             if let Some(t) = opaque(rest) {
@@ -814,8 +815,21 @@ impl Document {
                     preamble = &source[..source.len() - rest.len()];
                     break;
                 }
-                if cmd == "documentclass" {
-                    amsart = group(skip_option(t)).is_some_and(|(name, _)| name == "amsart");
+                if matches!(cmd, "documentclass" | "usepackage" | "RequirePackage") {
+                    if let Some((name, tail)) = group(skip_option(t)) {
+                        if cmd == "documentclass" {
+                            amsart = name == "amsart";
+                        }
+                        // The math catalog recognizes a declaration at the
+                        // start of a line. A compact preamble can put it
+                        // immediately after a class or package on that line.
+                        let next = tail.trim_start_matches([' ', '\t']);
+                        if declaration(next).is_some() {
+                            declaration_lines.push(source.len() - next.len());
+                        }
+                        rest = tail;
+                        continue;
+                    }
                 }
                 if amsart {
                     if matches!(cmd, "title" | "author") {
@@ -976,7 +990,13 @@ impl Document {
             || body.contains(r"\chapter{")
             || body.contains(r"\chapter[");
         if let Some(prefix) = preamble.strip_suffix(r"\begin{document}") {
-            doc.text.push_str(prefix);
+            let mut from = 0;
+            for at in declaration_lines {
+                doc.text.push_str(&prefix[from..at]);
+                doc.text.push('\n');
+                from = at;
+            }
+            doc.text.push_str(&prefix[from..]);
             if !prefix.is_empty() && !prefix.ends_with('\n') {
                 doc.text.push('\n');
             }

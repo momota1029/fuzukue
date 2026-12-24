@@ -2,8 +2,28 @@
 //! retaining the \input driver. A filename alone is not evidence of a
 //! common preamble. Require a unique complete, ordered label inventory
 //! across several parts and keep the current bodies in the current order.
-use super::{command, context::header, group, opaque, stamp, Book, Project};
+use super::{command, context::header, group, opaque, stamp, Book, Leaf, Project};
 use std::collections::{BTreeMap, BTreeSet};
+
+// All inventory checks, including checks for ambiguity, must see the
+// same current edits as the text that is about to be displayed.
+fn current(project: &Project, buffers: &BTreeMap<String, String>, path: &str) -> Option<String> {
+    match buffers.get(path) {
+        Some(s) => Some(s.clone()),
+        None => project.tex(path).ok(),
+    }
+}
+
+fn fragment(mut book: Book, path: &str, source: &str) -> Book {
+    // The companion can supply declarations and references. Its body
+    // and those of siblings are never targets for a jump or an edit.
+    book.leaves = vec![Leaf {
+        path: path.to_owned(),
+        start: 0,
+        end: source.len(),
+    }];
+    book
+}
 
 fn inventory(mut s: &str) -> Option<Vec<&str>> {
     let mut labels = vec![];
@@ -34,7 +54,12 @@ fn inventory(mut s: &str) -> Option<Vec<&str>> {
     Some(labels)
 }
 
-pub(super) fn recognize(project: &Project, path: &str, original: &str) -> Option<Book> {
+pub(super) fn recognize(
+    project: &Project,
+    path: &str,
+    original: &str,
+    buffers: &BTreeMap<String, String>,
+) -> Option<Book> {
     let (dir, leaf) = path.rsplit_once('/').unwrap_or(("", path));
     let stem = leaf.strip_suffix(".tex")?;
     let base = stem.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -65,7 +90,10 @@ pub(super) fn recognize(project: &Project, path: &str, original: &str) -> Option
     if !(2..=128).contains(&parts.len()) || !parts.keys().copied().eq(1..=parts.len()) {
         return None;
     }
-    let mut book = Book::default();
+    let mut book = Book {
+        buffers: buffers.clone(),
+        ..Book::default()
+    };
     let mut text = String::new();
     let mut sections = 0;
     for name in parts.values() {
@@ -102,7 +130,7 @@ pub(super) fn recognize(project: &Project, path: &str, original: &str) -> Option
                 }
             } else if name.ends_with(".tex") && !book.files.contains_key(&name) {
                 visited += 1;
-                let s = project.tex(&name).ok()?;
+                let s = current(project, buffers, &name)?;
                 bytes += s.len();
                 if bytes > 16 * 1024 * 1024 {
                     return None;
@@ -128,7 +156,7 @@ pub(super) fn recognize(project: &Project, path: &str, original: &str) -> Option
     book.external
         .parent(&format!("{preamble}\n{text}\n\\end{{document}}"));
     book.tex = format!("{preamble}\n{original}\n\\end{{document}}\n");
-    Some(book)
+    Some(fragment(book, path, original))
 }
 
 // Card renderers sometimes keep the transitions in a directory beside the
@@ -139,6 +167,7 @@ pub(super) fn companion(
     path: &str,
     source: &str,
     allow_missing: bool,
+    buffers: &BTreeMap<String, String>,
 ) -> Option<Book> {
     let (dir, _) = path.rsplit_once('/')?;
     let parent = dir.rsplit_once('/').map_or("", |p| p.0);
@@ -152,7 +181,7 @@ pub(super) fn companion(
         if siblings.len() >= 32 {
             return None;
         }
-        let text = project.tex(&file).ok()?;
+        let text = current(project, buffers, &file)?;
         bytes += text.len();
         if bytes > 2 * 1024 * 1024 {
             return None;
@@ -201,7 +230,7 @@ pub(super) fn companion(
         if scanned > 32 {
             return None;
         }
-        let root = project.tex(&candidate).ok()?;
+        let root = current(project, buffers, &candidate)?;
         bytes += root.len();
         if bytes > 8 * 1024 * 1024 {
             return None;
@@ -216,7 +245,8 @@ pub(super) fn companion(
         {
             continue;
         }
-        let mut book = Book::read_entry(project, &candidate, allow_missing).ok()?;
+        let mut book =
+            Book::read_buffers(project, &candidate, allow_missing, buffers.clone()).ok()?;
         let end = header(&book.tex).body?;
         if siblings.keys().any(|key| book.files.contains_key(key)) {
             return None;
@@ -242,7 +272,7 @@ pub(super) fn companion(
         book.tex.push('\n');
         book.tex.push_str(source);
         book.tex.push_str("\n\\end{document}\n");
-        result = Some(book);
+        result = Some(fragment(book, path, source));
     }
     result
 }

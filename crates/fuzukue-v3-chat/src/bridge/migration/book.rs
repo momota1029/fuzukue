@@ -23,6 +23,14 @@ pub(super) struct Leaf {
     pub end: usize,
 }
 
+// copy_part receives suffixes of one input. Keep the interval of
+// verbatim text in that input and its byte offset on disk.
+struct Origin {
+    end: usize,
+    body: std::ops::Range<usize>,
+    original: usize,
+}
+
 // A submission wrapper can choose one of two spellings of the same
 // input. Only accept a literal inclusion in each branch, with no other
 // commands. The selected name still goes through the normal resolver.
@@ -274,8 +282,8 @@ impl Book {
     }
 
     /// Preview the enclosing document only if its current include graph
-    /// uniquely selects it. The editor can have unsaved changes on either
-    /// side of an include, including a newly added or removed input.
+    /// uniquely selects it. Otherwise a matching set of fragments may
+    /// supply definitions but the open fragment stays the entry.
     pub(super) fn preview(
         project: &Project,
         path: String,
@@ -286,9 +294,7 @@ impl Book {
             None => project.tex(&path)?,
         };
         if let Some(mut book) = Self::part(project, &path, &source, true, Some(buffers))? {
-            if let Some(entry) = book.parent.take() {
-                return Ok((entry, book));
-            }
+            return Ok((book.parent.take().unwrap_or(path), book));
         }
         let mut book = Self::read_buffers(project, &path, true, buffers.clone())?;
         book.examples = super::normalize::definitions_sheet(&book.tex);
@@ -911,17 +917,17 @@ impl Book {
         Ok(())
     }
 
-    fn copy_part(&mut self, path: &str, limit: Option<usize>, start: &str, remaining: usize) {
+    fn copy_part(&mut self, path: &str, origin: &Origin, start: &str, remaining: usize) {
         let text = &start[..start.len() - remaining];
         self.tex.push_str(text);
-        if let Some(end) = limit {
-            if !text.is_empty() && path.to_ascii_lowercase().ends_with(".tex") {
-                self.leaves.push(Leaf {
-                    path: path.to_owned(),
-                    start: end - start.len(),
-                    end: end - remaining,
-                });
-            }
+        let begin = (origin.end - start.len()).max(origin.body.start);
+        let end = (origin.end - remaining).min(origin.body.end);
+        if begin < end && path.to_ascii_lowercase().ends_with(".tex") {
+            self.leaves.push(Leaf {
+                path: path.to_owned(),
+                start: origin.original + (begin - origin.body.start),
+                end: origin.original + (end - origin.body.start),
+            });
         }
     }
 
@@ -939,16 +945,19 @@ impl Book {
             .then(|| super::normalize::document_hooks(&source))
             .flatten();
         self.hooks |= hooked.is_some();
-        let mut rest = hooked.as_deref().unwrap_or(&source);
-        // A hook can synthesize text, which has no unique reverse address.
-        let mut limit = hooked.is_none().then_some(source.len());
+        let mut rest = hooked.as_ref().map_or(source.as_str(), |h| h.text.as_str());
+        let mut origin = Origin {
+            end: rest.len(),
+            body: hooked.as_ref().map_or(0..rest.len(), |h| h.body.clone()),
+            original: hooked.as_ref().map_or(0, |h| h.original),
+        };
         if subfile {
             if let Some((_, body)) = rest.split_once(r"\begin{document}") {
                 rest = body
                     .split_once(r"\end{document}")
                     .context("subfile の終端がありません")?
                     .0;
-                limit = limit.map(|total| total - body.len() + rest.len());
+                origin.end -= body.len() - rest.len();
             }
         }
         let mut depth = 0usize;
@@ -970,7 +979,7 @@ impl Book {
                         );
                         self.amsrefs = true;
                         self.bib.push_str(&records);
-                        self.copy_part(path, limit, start, rest.len());
+                        self.copy_part(path, &origin, start, rest.len());
                         self.tex.push_str("\n\\nocite{*}\n");
                         rest = after;
                         start = after;
@@ -983,7 +992,7 @@ impl Book {
                     .flatten()
                 {
                     if let Some(expanded) = replacement {
-                        self.copy_part(path, limit, start, rest.len());
+                        self.copy_part(path, &origin, start, rest.len());
                         self.tex.push_str(&expanded);
                         start = after;
                     }
@@ -1069,7 +1078,7 @@ impl Book {
                             }
                         }
                     } else {
-                        self.copy_part(path, limit, start, rest.len());
+                        self.copy_part(path, &origin, start, rest.len());
                         if !name.trim().is_empty() || cmd != "include" {
                             let file = self.relative(project, name, input_extension(name))?;
                             if self.allow_missing
@@ -1117,7 +1126,7 @@ impl Book {
                 rest = &rest[ch.len_utf8()..];
             }
         }
-        self.copy_part(path, limit, start, 0);
+        self.copy_part(path, &origin, start, 0);
         self.parts
             .entry(path.to_owned())
             .or_default()

@@ -378,6 +378,69 @@ def preview(root):
     assert snapshot(root) == saved
 
 
+def fragments(root):
+    # No driver remains, but one edition has the exact ordered label
+    # inventory. Read its declarations only and keep edits in this part.
+    a, b, master = "part-01.tex", "part-02.tex", "archive/full.tex"
+    first = r"\section{One}\label{a}\subsection{B}\label{b}\subsection{C}\label{c} Current $\World$. See \ref{f}."
+    last = r"\section{Two}\label{d}\subsection{E}\label{e}\subsection{F}\label{f}"
+    edition = (r"\documentclass{article}\newcommand{\World}{\mathbb{R}}\begin{document}"
+               + first.replace("Current", "Obsolete") + last + r"\end{document}")
+    (root / "archive").mkdir(parents=True)
+    for name, text in [(a, first), (b, last), (master, edition)]:
+        (root / name).write_bytes(text.encode())
+    baseline = snapshot(root)
+    dirty = {a: first.replace("Current", "編集中"), master: edition.replace("{R}", "{Q}")}
+    view = request(root, "preview", a, "preview", buffers=dirty)
+    assert view["entry"] == a and set(view["inputs"]) == {a, b, master}
+    assert view["originals"] == {a: dirty[a]} and view["spans"][a]
+    draft = view["files"]["part-01.yu"]
+    assert "編集中" in draft and "Obsolete" not in draft and "bb(Q)" in draft and not view["raw"]
+    # A change in another open buffer can invalidate the match.
+    dirty[b] = last.replace("{e}", "{a}")
+    assert request(root, "preview", a, "preview", buffers=dirty)["inputs"] == [a]
+    assert snapshot(root) == baseline
+    apply(root, "applied", request(root, "ready", a), a)
+    change(root / "part-01.yu", "Current", "Edited")
+    apply(root, "applied", request(root, "ready", a), a)
+    assert (root / a).read_bytes() == first.replace("Current", "Edited").encode()
+    assert all((root / p).read_bytes() == baseline[p] for p in (b, master))
+    request(root, "clean", a)
+
+
+def hooks(root):
+    root.mkdir()
+    # Injected matter has no unique source. The literal body before and
+    # after a child include must still accept navigation and single edits.
+    text = r"""\documentclass{amsart}
+\title{Métrique}
+\AtBeginDocument{\begin{abstract}Abstract.\end{abstract}}
+\AtEndDocument{\input{refs}}
+\begin{document}
+\maketitle
+First sentence.
+\input{chapter}
+Last sentence.
+\end{document}
+""".replace("\n", "\r\n")
+    (root / "main.tex").write_bytes(text.encode())
+    (root / "chapter.tex").write_bytes(b"Other words.")
+    (root / "refs.tex").write_bytes(b"Additional notes.")
+    saved = snapshot(root)
+    result = request(root, "preview", "main.tex", "preview")
+    spans = result["spans"]["main.tex"]
+    for word in (b"First", b"Last"):
+        pos = text.encode().index(word)
+        assert any(a <= pos < b for a, b, _, _ in spans)
+    assert snapshot(root) == saved
+    apply(root, "applied", request(root, "ready", "main.tex"), "main.tex")
+    change(root / "main.yu", "Last sentence", "Final sentence")
+    apply(root, "applied", request(root, "ready", "main.tex"), "main.tex")
+    assert (root / "main.tex").read_bytes() == text.replace("Last sentence", "Final sentence").encode()
+    assert all((root / p).read_bytes() == saved[p] for p in ("chapter.tex", "refs.tex"))
+    request(root, "clean", "main.tex")
+
+
 def example(root):
     source = Path(__file__).resolve().parents[1] / "examples/tex-sync"
     entry, style, chapter = "main.tex", "distances.sty", "sections/proof.tex"
@@ -463,6 +526,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
+        for case in (preview, fragments, hooks, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
