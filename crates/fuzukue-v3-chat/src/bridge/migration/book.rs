@@ -549,7 +549,8 @@ impl Book {
         let mut dir = self.stack.first()?.rsplit_once('/')?.0;
         let (_, leaf) = name.rsplit_once('/')?;
         if !project_component(leaf)
-            || leaf.contains(['\\', '{', '}', '#', '%'])
+            || name.contains('\\')
+            || leaf.contains(['{', '}', '#', '%'])
             || name.split('/').any(|p| matches!(p, "." | ".."))
         {
             return None;
@@ -575,9 +576,12 @@ impl Book {
 
     fn relative(&mut self, project: &Project, name: &str, ext: &str) -> Result<String> {
         let name = name.trim().trim_start_matches("./");
-        // Some authoring systems write an absolute \bibliography path.
-        // Resolve it only as a literal name inside the opened project.
-        let absolute = std::path::Path::new(name).is_absolute();
+        // TeX files travel between hosts. Windows treats "/Users/..." as
+        // drive-relative, and Unix treats "C:/..." as a relative path.
+        // A foreign prefix is only a hint for a local bibliography match.
+        let absolute = name.starts_with('/')
+            || matches!(name.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+            || std::path::Path::new(name).is_absolute();
         let name = if absolute {
             if let Some(local) = std::path::Path::new(name)
                 .strip_prefix(&project.root)

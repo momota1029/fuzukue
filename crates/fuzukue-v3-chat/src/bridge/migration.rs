@@ -839,14 +839,24 @@ A & B & C \\\hline
             )?;
             book::Book::read_with_options(&p, entry, true)
         };
-        let m = read("/old/location/papers/topic/references")?.manifest(entry);
-        assert!(m["inputs"]["papers/topic/references.bib"].is_string());
-        assert!(!m.to_string().contains("/old/location"));
+        for name in [
+            "/old/location/papers/topic/references",
+            "C:/old/location/papers/topic/references.bib",
+            "d:/old/location/papers/topic/references",
+        ] {
+            let m = read(name)?.manifest(entry);
+            assert!(m["inputs"]["papers/topic/references.bib"].is_string());
+            assert!(!m.to_string().contains("/old/location"));
+        }
         for name in [
             "/old/topic/references",
             "/old/otherpapers/topic/references",
             "/old/../papers/topic/references",
             "/old/papers/topic/absent",
+            "C:/old/../papers/topic/references",
+            "C:old/papers/topic/references",
+            "other:/old/papers/topic/references",
+            r"C:/old\../papers/topic/references",
         ] {
             assert!(read(name).is_err(), "{name}");
         }
