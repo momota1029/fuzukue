@@ -2,6 +2,7 @@
 //! the source, including comments, macro spellings, package options and
 //! whitespace, never pass through a TeX printer.
 use super::super::book::Leaf;
+mod align;
 mod commands;
 use anyhow::{bail, ensure, Context, Result};
 use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
@@ -11,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_TOKENS: usize = 450_000;
+// Bound all token buffers even when a generated file is a single run of
+// punctuation. A large book may contain over 800k short Japanese/math tokens.
+const MAX_TOKENS: usize = 1_200_000;
+const SHORT_DOCUMENT: usize = 16_384;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Patch {
@@ -112,7 +116,14 @@ fn diff(old: &[Token<'_>], new: &[Token<'_>]) -> Result<Vec<DiffOp>> {
     let a: Vec<_> = old.iter().map(|t| t.value).collect();
     let b: Vec<_> = new.iter().map(|t| t.value).collect();
     let until = Instant::now() + Duration::from_secs(3);
-    let ops = capture_diff_slices_deadline(Algorithm::Patience, &a, &b, Some(until));
+    // For a long draft this is only used between two edits of the same
+    // document. Myers skips the common prefix and suffix before searching.
+    let algorithm = if a.len().max(b.len()) > SHORT_DOCUMENT {
+        Algorithm::Myers
+    } else {
+        Algorithm::Patience
+    };
+    let ops = capture_diff_slices_deadline(algorithm, &a, &b, Some(until));
     ensure!(
         Instant::now() < until,
         "対応する語を特定できませんでした。変更量を小さくしてください"
@@ -122,12 +133,8 @@ fn diff(old: &[Token<'_>], new: &[Token<'_>]) -> Result<Vec<DiffOp>> {
 
 fn aligned(old: &[Token<'_>], raw: &[Token<'_>]) -> Result<Vec<Option<usize>>> {
     let mut hits = vec![None; old.len()];
-    for op in diff(old, raw)? {
-        if op.tag() == DiffTag::Equal {
-            for (left, right) in op.old_range().zip(op.new_range()) {
-                hits[left] = Some(right);
-            }
-        }
+    for (left, right) in align::pairs(old, raw)? {
+        hits[left] = Some(right);
     }
     // Normalized key separators are only interchangeable *inside* a
     // matching label/ref command and between already aligned neighbours.
@@ -590,32 +597,26 @@ pub(super) fn positions(
     lex(&draft[start..], start, 0, false, &mut output)?;
     let input = source_tokens(files, leaves)?;
     let mut spans = Spans::new();
-    let mut pairs = Vec::new();
-    for op in diff(&input, &output)? {
-        if op.tag() != DiffTag::Equal {
-            continue;
+    let pairs = align::pairs(&input, &output)?;
+    for &(a, b) in &pairs {
+        let src = input[a];
+        let dest = output[b];
+        let path = &leaves[src.leaf].path;
+        if !spans.contains_key(path) {
+            spans.insert(path.clone(), vec![]);
         }
-        for (a, b) in op.old_range().zip(op.new_range()) {
-            pairs.push((a, b));
-            let src = input[a];
-            let dest = output[b];
-            let path = &leaves[src.leaf].path;
-            if !spans.contains_key(path) {
-                spans.insert(path.clone(), vec![]);
+        let lines = spans.get_mut(path).unwrap();
+        if let Some(prev) = lines.last_mut() {
+            if src.offset >= prev[1]
+                && src.offset - prev[1] == dest.offset - prev[3]
+                && files[path][prev[1]..src.offset] == draft[prev[3]..dest.offset]
+            {
+                prev[1] = src.end();
+                prev[3] = dest.end();
+                continue;
             }
-            let lines = spans.get_mut(path).unwrap();
-            if let Some(prev) = lines.last_mut() {
-                if src.offset >= prev[1]
-                    && src.offset - prev[1] == dest.offset - prev[3]
-                    && files[path][prev[1]..src.offset] == draft[prev[3]..dest.offset]
-                {
-                    prev[1] = src.end();
-                    prev[3] = dest.end();
-                    continue;
-                }
-            }
-            lines.push([src.offset, src.end(), dest.offset, dest.end()]);
         }
+        lines.push([src.offset, src.end(), dest.offset, dest.end()]);
     }
     let commands = commands::anchors(notation, report, leaves, &input, &output, &pairs);
     Ok((spans, commands))
