@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Exercise the editor protocol with the real importer, printer and filesystem."""
+import base64
+import json
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SERVER = Path(sys.argv[1]).resolve()
+ENTRY = "原稿/main.tex"
+PART = "原稿/sections/proof.tex"
+DRAFT = "原稿/main.yu"
+MAP = DRAFT + ".map.json"
+DOCUMENT = r"""% Keep my formatting
+\documentclass[11pt]{amsart}
+\usepackage{amsmath,amssymb}
+\newcommand{\R}{\mathbb{R}}
+\newtheorem{theorem}{Theorem}[section]
+\title{A simple result}
+\author{Ada}
+\begin{document}
+\maketitle
+\section{First section}\label{sec:a}
+This is a short paragraph with $x+y=7$ in $\R$.
+% Keep tabs 12
+\input{sections/proof}
+\end{document}
+"""
+PROOF = r"""% This comment stays with the proof.
+\begin{theorem}[Basic]\label{thm:one}
+Let $x=2$. Then $x^2=4$.
+\end{theorem}
+\begin{proof}
+By \eqref{eq:one} the answer follows.
+\begin{equation}\label{eq:one}
+x^2 = 2 \cdot 2.
+\end{equation}
+\end{proof}
+
+Last paragraph.
+"""
+
+
+def request(root, expected, path=ENTRY, action="plan", **options):
+    data = dict(root=str(root), path=path, action=action, **options)
+    reply = subprocess.run(
+        [SERVER, "--tex-sync", "--json"], input=json.dumps(data).encode(),
+        capture_output=True, check=True, timeout=120,
+    )
+    result = json.loads(reply.stdout)
+    assert result["status"] == expected, (expected, result.get("error"), result["status"])
+    return result
+
+
+def apply(root, status, plan, path=ENTRY, **options):
+    return request(root, status, path, "apply", plan=plan["plan"],
+                   ticket=plan["ticket"], **options)
+
+
+def change(file, old, new):
+    before = file.read_bytes()
+    assert old.encode() in before, old
+    file.write_bytes(before.replace(old.encode(), new.encode(), 1))
+
+
+def fixture(root):
+    (root / PART).parent.mkdir(parents=True)
+    (root / PART).write_bytes(PROOF.encode())
+    (root / ENTRY).write_bytes(DOCUMENT.replace("\n", "\r\n").encode())
+
+
+def snapshot(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def creation(root):
+    fixture(root)
+    originals = snapshot(root)
+    request(root, "unpaired", action="status")
+    request(root, "clean", paired_only=True)
+    plan = request(root, "ready")
+    assert set([ENTRY, PART]) <= set(plan["inputs"])
+    assert snapshot(root) == originals
+    check = [SERVER, "--tex-sync", "--check", "--root", root, root / ENTRY]
+    assert DRAFT.encode() in subprocess.check_output(check)
+    assert snapshot(root) == originals
+    bad = dict(plan, plan="wrong plan")
+    apply(root, "error", bad)
+    assert snapshot(root) == originals
+    apply(root, "applied", plan)
+    for path, data in originals.items():
+        assert (root / path).read_bytes() == data
+    data = json.loads((root / MAP).read_bytes())
+    assert data["sync"]["version"] == 1
+    assert [p["path"] for p in data["sync"]["leaves"]] == [ENTRY, PART, ENTRY]
+    assert data["draft"]["source"] == (root / DRAFT).read_text(encoding="utf8")
+    request(root, "clean", DRAFT)
+    request(root, "clean", PART)
+    assert not request(root, "tracked", MAP, "status")["local"]
+
+
+def split_roundtrip(root):
+    creation(root)
+    main, part, draft = (root / p for p in (ENTRY, PART, DRAFT))
+    change(draft, "the answer", "a convenient answer")
+    change(draft, "x+y=7", "x/y=7")
+    change(main, "short paragraph", "new paragraph")
+    before, old_part = main.read_bytes(), part.read_bytes()
+    plan = request(root, "ready", PART)
+    assert plan["entry"] == ENTRY
+    assert {f["path"] for f in plan["files"]} >= {ENTRY, PART, DRAFT, MAP}
+    result = apply(root, "applied", plan, PART)
+    backup = Path(result["backup"])
+    assert (backup / ENTRY).read_bytes() == before
+    assert (backup / PART).read_bytes() == old_part
+    assert main.read_bytes() == before.replace(b"x+y", br"\frac{x}{y}")
+    assert part.read_bytes() == old_part.replace(b"the answer", b"a convenient answer")
+    assert b"new paragraph" in draft.read_bytes() and b"x/y=7" in draft.read_bytes()
+    request(root, "clean", DRAFT)
+    change(draft, "Last paragraph.", "A test of $ cal(X) subset bb(R) $.")
+    request(root, "applied", DRAFT, "sync")
+    assert br"\mathcal{X} \subset \mathbb{R}" in part.read_bytes()
+    request(root, "clean")
+    before, old_part = main.read_bytes(), part.read_bytes()
+    change(draft, "First section", "First section\n\n// editor note")
+    change(main, "simple result", "simple result -- revised")
+    request(root, "applied", action="sync")
+    assert b"// editor note" in draft.read_bytes()
+    assert "– revised" in draft.read_text(encoding="utf8")
+    assert main.read_bytes() == before.replace(b"simple result", b"simple result -- revised")
+    assert part.read_bytes() == old_part
+    request(root, "clean")
+
+
+def commands(root):
+    fixture(root)
+    main, part, draft = (root / p for p in (ENTRY, PART, DRAFT))
+    change(part, "Last paragraph.", r"Last paragraph in $\R$.")
+    request(root, "applied", action="sync")
+    before, original = main.read_bytes(), part.read_bytes()
+    preview = request(root, "preview", PART, "preview")
+    for name, src in [(ENTRY, before), (PART, original)]:
+        [call] = preview["commands"][name]
+        a, b, c, d = call
+        assert src[a:b] == br"\R"
+        assert preview["files"]["main.yu"].encode()[c:d] == b"bb(R)"
+    change(draft, "First section", "一つめの節")
+    change(draft, "bb(R)", "cal(C)")
+    request(root, "applied", action="sync")
+    expected = before.replace(b"First section", "一つめの節".encode()).replace(br"$\R$", br"$\mathcal{C}$")
+    assert main.read_bytes() == expected and part.read_bytes() == original
+    request(root, "clean")
+    change(draft, "Last paragraph", "\\theorem{A second claim.}\n\nLast paragraph")
+    request(root, "applied", action="sync")
+    assert br"\begin{theorem}" in part.read_bytes() and b"A second claim." in part.read_bytes()
+    assert main.read_bytes() == expected and br"$\R$" in part.read_bytes()
+    request(root, "clean")
+    # The projected PDF and the source sent to a collaborator must both
+    # preserve emphasis. A clean status alone cannot detect a lost style.
+    previous_part = part.read_bytes()
+    change(draft, "a short paragraph", "a *short* **paragraph**")
+    change(draft, "Ada", "Ada\n\n\\author: Alan\n\n\\author: Grace")
+    request(root, "applied", action="sync")
+    updated = main.read_bytes()
+    assert br"a \emph{short} \textbf{paragraph}" in updated, updated
+    assert all(br"\author{" + name + b"}" in updated for name in (b"Ada", b"Alan", b"Grace"))
+    assert updated.count(br"\author{") == 3
+    assert br"\input{sections/proof}" in updated and b"% Keep tabs 12" in updated
+    assert part.read_bytes() == previous_part
+    request(root, "clean")
+    change(draft, "x+y=7", "x*y=7")
+    request(root, "applied", action="sync")
+    assert br"$x\ast y=7$" in main.read_bytes()
+    request(root, "clean")
+    change(draft, "eq_one", "eq_missing")
+    before = snapshot(root)
+    request(root, "error", action="sync")
+    assert snapshot(root) == before
+
+
+def conflicting(root):
+    creation(root)
+    main, part, draft = (root / p for p in (ENTRY, PART, DRAFT))
+    change(main, "short", "tiny")
+    change(draft, "short", "long")
+    change(part, "answer", "proof")
+    change(draft, "answer", "claim")
+    before = snapshot(root)
+    conflict = request(root, "conflict", action="sync")
+    assert [(c["tex"], c["yumark"]) for c in conflict["conflicts"]] == [
+        ("tiny", "long"), ("proof", "claim"),
+    ]
+    assert snapshot(root) == before
+    choices = ["tex", "yumark"]
+    request(root, "error", choices=choices)
+    plan = request(root, "ready", ticket=conflict["ticket"], choices=choices)
+    change(part, "Last", "Final")
+    fresh = snapshot(root)
+    apply(root, "error", plan, choices=choices)
+    assert snapshot(root) == fresh
+    conflict = request(root, "conflict")
+    plan = request(root, "ready", ticket=conflict["ticket"], choices=choices)
+    apply(root, "applied", plan, choices=choices)
+    assert b"tiny" in main.read_bytes() and b"tiny" in draft.read_bytes()
+    assert b"claim" in part.read_bytes() and b"claim" in draft.read_bytes()
+    assert b"Final paragraph" in draft.read_bytes()
+    request(root, "clean")
+
+
+def follow(root):
+    creation(root)
+    part, draft = root / PART, root / DRAFT
+    # Replacement, not an in-place write, as in an external checkout.
+    temporary = part.with_suffix(".new")
+    temporary.write_bytes(part.read_bytes().replace(b"answer", b"claim"))
+    temporary.replace(part)
+    status = request(root, "tracked", DRAFT, "status")
+    assert status["changed"] == [PART] and not status["local"]
+    automatic = dict(paired_only=True, follow=status["version"])
+    plan = request(root, "ready", DRAFT, **automatic)
+    assert not any(f["path"].endswith(".tex") for f in plan["files"])
+    change(part, "claim", "argument")
+    before = snapshot(root)
+    apply(root, "error", plan, DRAFT, **automatic)
+    assert snapshot(root) == before
+    status = request(root, "tracked", DRAFT, "status")
+    automatic["follow"] = status["version"]
+    plan = request(root, "ready", DRAFT, **automatic)
+    original = part.read_bytes()
+    apply(root, "applied", plan, DRAFT, **automatic)
+    assert part.read_bytes() == original and b"argument" in draft.read_bytes()
+    request(root, "clean")
+    change(draft, "paragraph", "observation")
+    change(part, "argument", "assertion")
+    status = request(root, "tracked", DRAFT, "status")
+    assert status["local"]
+    main = root / ENTRY
+    tex = main.read_bytes()
+    for old, new in [("assertion", "assertion"), ("assertion", "conclusion")]:
+        if old != new:
+            change(part, old, new)
+        incoming = part.read_bytes()
+        status = request(root, "tracked", DRAFT, "status")
+        automatic = dict(paired_only=True, follow=status["version"])
+        plan = request(root, "ready", DRAFT, **automatic)
+        assert plan["outgoing"]
+        apply(root, "applied", plan, DRAFT, **automatic)
+        assert part.read_bytes() == incoming and main.read_bytes() == tex
+        assert new.encode() in draft.read_bytes() and b"observation" in draft.read_bytes()
+        assert request(root, "tracked", DRAFT, "status")["local"]
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == tex.replace(b"paragraph", b"observation")
+    request(root, "clean", DRAFT)
+    change(draft, "conclusion", "lemma")
+    change(part, "conclusion", "remark")
+    status = request(root, "tracked", DRAFT, "status")
+    before = snapshot(root)
+    request(root, "conflict", DRAFT, follow=status["version"], paired_only=True)
+    assert snapshot(root) == before
+    part.unlink()
+    status = request(root, "tracked", DRAFT, "status")
+    assert status["missing"] == [PART]
+    before = snapshot(root)
+    request(root, "error", DRAFT, "sync")
+    assert snapshot(root) == before
+
+
+def ownership(root):
+    fixture(root)
+    draft = root / DRAFT
+    draft.write_bytes(b"unrelated")
+    before = snapshot(root)
+    request(root, "error", action="sync")
+    assert snapshot(root) == before
+    draft.unlink()
+    request(root, "applied", action="sync")
+    second = "原稿/another.tex"
+    (root / second).write_bytes((root / ENTRY).read_bytes())
+    request(root, "applied", second, "sync")
+    before = snapshot(root)
+    assert "複数" in request(root, "error", PART, "sync")["error"]
+    assert snapshot(root) == before
+    # An older version of the v1 map has no "sync" member.
+    path = root / MAP
+    data = json.loads(path.read_bytes())
+    del data["sync"]
+    path.write_bytes(json.dumps(data).encode())
+    relocated = root / DRAFT.split("/")[0]
+    status = request(relocated, "tracked", draft.name, "status")
+    assert not status["changed"] and not status["missing"]
+    assert "sections/proof.tex" in status["inputs"]
+    request(relocated, "applied", draft.name, "sync")
+    request(relocated, "clean", draft.name)
+
+
+def auxiliary(root):
+    folder = (root / ENTRY).parent
+    folder.mkdir(parents=True)
+    sty, bib = folder / "localstyle.sty", folder / "refs.bib"
+    sty.write_bytes(br"\newcommand{\spaceA}{\mathbb{R}}" + b"\n")
+    bib.write_bytes(b"@book{key, author={Ada}, title={First Book}, year={2020}}\n")
+    (root / ENTRY).write_bytes(br"""\documentclass{amsart}
+\usepackage{localstyle}
+\begin{document}
+Here is $\spaceA$ and \cite{key}.
+\bibliography{refs}
+\end{document}
+""")
+    request(root, "applied", action="sync")
+    change(sty, "mathbb{R}", "mathbb{Q}")
+    change(bib, "First Book", "Second Book")
+    status = request(root, "tracked", DRAFT, "status")
+    assert {Path(key).name for key in status["changed"]} == {sty.name, bib.name}
+    automatic = dict(paired_only=True, follow=status["version"])
+    plan = request(root, "ready", **automatic)
+    apply(root, "applied", plan, **automatic)
+    assert b"bb(Q)" in (root / DRAFT).read_bytes()
+    exported = root / (DRAFT + ".bib")
+    assert b"Second Book" in exported.read_bytes()
+    change(exported, "Second Book", "Personal Book")
+    change(bib, "Second Book", "Third Book")
+    before = snapshot(root)
+    request(root, "error", action="sync")
+    assert snapshot(root) == before
+
+
+def preview(root):
+    fixture(root)
+    style, bib = "原稿/mylocal.sty", "原稿/refs.bib"
+    (root / style).write_text(r"\newcommand{\A}{\mathbb{R}}", encoding="utf8")
+    (root / bib).write_text("@book{a,title={Original}}\n", encoding="utf8")
+    # The disk copy does not include the chapter yet.
+    change(root / ENTRY, r"\input{sections/proof}", "Unused.")
+    saved = snapshot(root)
+    main = DOCUMENT.replace(r"\usepackage", r"\usepackage{mylocal}" + "\n" + r"\usepackage")
+    main = main.replace(r"\end{document}", r"Here is $\A$ and \cite{a}.\bibliography{refs}\end{document}")
+    dirty = {ENTRY: main, PART: PROOF.replace("Last", "Unsaved"),
+             style: r"\newcommand{\A}{\mathbb{Q}}", bib: "@book{a,title={Updated}}\n"}
+    def inspect(path=PART, **extra):
+        return request(root, "preview", path, "preview", buffers=dirty, **extra)
+    result = inspect()
+    assert result["entry"] == ENTRY and result["draft"] == DRAFT
+    assert set(dirty) <= set(result["inputs"])
+    draft = result["files"]["main.yu"]
+    assert "Unsaved paragraph" in draft and "bb(Q)" in draft
+    assert "Updated" in result["files"]["main.yu.bib"]
+    assert result["originals"][PART] == dirty[PART]
+    pdf = inspect(format="pdf")
+    assert pdf["entry"] == ENTRY and sorted(pdf["inputs"]) == sorted(result["inputs"])
+    assert "files" not in pdf and base64.b64decode(pdf["pdf"], validate=True).startswith(b"%PDF-")
+    assert result["spans"][PART] and result["spans"][ENTRY]
+    for path, spans in result["spans"].items():
+        for a, b, c, d in spans:
+            assert dirty[path].encode()[a:b] == draft.encode()[c:d]
+    dirty[ENTRY] = main.replace(r"\input{sections/proof}", "Separate.")
+    assert inspect()["entry"] == PART
+    dirty[PART] = DOCUMENT.replace(r"\input{sections/proof}", "Independent.")
+    assert inspect()["entry"] == PART
+    for name in ("../outside.tex", "原稿/../outside.tex", "原稿/missing.tex", MAP):
+        request(root, "error", action="preview", buffers={name: "ignored"})
+    request(root, "error", path="../outside.tex", action="preview")
+    request(root, "error", action="preview", buffers={PART:"\x00"})
+    request(root, "error", action="preview", format="write")
+    # CLI previews may write a new PDF but cannot replace the author's PDF.
+    target = root / "原稿/main.pdf"
+    cmd = [SERVER, "--tex-preview", "--root", root, root / ENTRY]
+    assert subprocess.check_output(cmd, timeout=120).startswith(b"%PDF-")
+    cmd += ["--output", target]
+    subprocess.run(cmd, check=True, timeout=120)
+    assert target.read_bytes().startswith(b"%PDF-")
+    target.write_bytes(b"Keep the author's original")
+    assert subprocess.run(cmd, capture_output=True, timeout=120).returncode
+    assert target.read_bytes() == b"Keep the author's original"
+    target.unlink()
+    assert snapshot(root) == saved
+
+
+def example(root):
+    source = Path(__file__).resolve().parents[1] / "examples/tex-sync"
+    entry, style, chapter = "main.tex", "distances.sty", "sections/proof.tex"
+    for name in (entry, style, chapter):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes((source / name).read_bytes())
+    originals = snapshot(root)
+    result = request(root, "preview", chapter, "preview")
+    assert snapshot(root) == originals
+    draft = root / "main.yu"
+    text = result["files"][draft.name]
+    assert r"\literal(" not in text and "bb(R)" in text and "cal(F)" in text
+    assert text.count(r"\author:") == 2 and r"\section_title(" in text
+    if canvas := os.environ.get("FUZUKUE_YUMARK_CANVAS"):
+        export = dict(entry=draft.name, files={}, sources=[text, text])
+        output = subprocess.check_output(
+            [canvas, "--latex-source"], input=json.dumps(export).encode(), timeout=90,
+        )
+        latex = json.loads(output)["sources"][0]
+        assert latex.count(r"\author{") == 2 and latex.count(r"\section{") == 2, latex
+        assert r"\emph{sharp}" in latex and r"\begin{proof}" in latex
+        assert latex.index(r"\newpage") < latex.index(r"\section{Proof")
+    request(root, "applied", entry, "sync")
+    change(draft, "Interchanging", "Swapping")
+    request(root, "applied", draft.name, "sync")
+    for name, raw in originals.items():
+        expected = raw.replace(b"Interchanging", b"Swapping") if name == chapter else raw
+        assert (root / name).read_bytes() == expected, name
+    change(root / chapter, "nearest point", "closest point")
+    request(root, "applied", entry, "sync")
+    assert b"closest point" in draft.read_bytes() and b"Swapping" in draft.read_bytes()
+    request(root, "clean", draft.name)
+    before = (root / chapter).read_bytes()
+    change(draft, "B. Author", "B. Second")
+    request(root, "applied", draft.name, "sync")
+    assert (root / entry).read_bytes() == originals[entry].replace(b"B. Author", b"B. Second")
+    assert (root / style).read_bytes() == originals[style]
+    assert (root / chapter).read_bytes() == before
+    request(root, "clean", entry)
+
+
+def desktop(root):
+    """Exercise the desktop wire protocol, including shared state after a pull."""
+    creation(root)
+    main, draft, part = root / ENTRY, root / DRAFT, root / PART
+    desktop_api = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
+    file = "原稿/" + DRAFT  # workspace name precedes nested document paths
+    with desktop_api["server"](SERVER, root, root.parent / "desktop-home") as address, \
+            desktop_api["client"](address) as api:
+        def sync(action, expect="tex_sync", **args):
+            result = api("sync_tex", expect, file=file, base=base, command={"action": action, **args})
+            return result.get("report")
+
+        initial = api("sync", "snapshot", file=file)
+        assert initial["tex"]
+        base = initial["known"]["source"]
+        for _ in range(3):
+            assert not sync("status")["changed"]
+        change(part, "Last", "Next")
+        watched = sync("status")
+        assert watched["changed"] == [PART]
+        change(part, "Next", "More")
+        sync("follow", "error", version=watched["version"])
+        before = main.read_bytes(), part.read_bytes()
+        result = sync("follow", version=sync("status")["version"])
+        assert result["status"] == "applied" and not result["outgoing"]
+        assert b"More paragraph" in draft.read_bytes() and before == (main.read_bytes(), part.read_bytes())
+        sync("sync", "error")  # stale desktop revision
+        latest = api("sync", "snapshot", file=file)
+        base = latest["known"]["source"]
+        assert "More paragraph" in latest["source"]
+        base = api("save", "saved", file=file, base=base,
+                   source=latest["source"].replace("short", "long"))["revision"]
+        change(main, "short", "tiny")
+        conflict = sync("follow", version=sync("status")["version"])
+        assert conflict["status"] == "conflict"
+        assert conflict["conflicts"][0]["yumark"] == "long"
+        assert conflict["conflicts"][0]["tex"] == "tiny"
+        assert sync("sync", ticket=conflict["ticket"], choices=["yumark"])["status"] == "applied"
+        assert b"long" in main.read_bytes() and b"long" in draft.read_bytes()
+        assert sync("sync")["status"] == "clean"
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
+        for case in (preview, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
+            case(Path(tmp).resolve() / case.__name__)
+            print(case.__name__, "OK", flush=True)

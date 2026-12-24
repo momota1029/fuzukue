@@ -2,6 +2,15 @@
 //! arguments editable, including inline formulas and a second author.
 use super::*;
 
+pub(in super::super) fn author_line(authors: &[String]) -> Option<String> {
+    let (last, rest) = authors.split_last()?;
+    Some(match rest {
+        [] => last.to_owned(),
+        [first] => format!("{first} and {last}"),
+        _ => format!("{}, and {last}", rest.join(", ")),
+    })
+}
+
 /// Split only real author boundaries. A nested affiliation or an accent
 /// cannot create an extra author, even if its argument contains \and.
 pub(super) fn authors(mut s: &str) -> Option<Vec<&str>> {
@@ -140,12 +149,16 @@ impl Credits {
     }
 
     pub(super) fn authors(&self) -> Option<String> {
-        let (last, rest) = self.authors.split_last()?;
-        Some(match rest {
-            [] => last.to_owned(),
-            [first] => format!("{first} and {last}"),
-            _ => format!("{}, and {last}", rest.join(", ")),
-        })
+        author_line(&self.authors)
+    }
+
+    pub(super) fn separate_authors(&self) -> Option<Vec<String>> {
+        // Short running heads and multiline names can belong to the whole
+        // group. Keep those together until their boundaries are explicit.
+        (self.authors.len() > 1
+            && self.short_authors.iter().all(Option::is_none)
+            && self.authors.iter().all(|a| !a.contains(r"\\")))
+        .then(|| self.authors.clone())
     }
 
     pub(super) fn extract_thanks(&mut self, mut s: &str) -> String {

@@ -106,6 +106,7 @@ impl Book {
         path: &str,
         source: &str,
         allow_missing: bool,
+        preview: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<Option<Self>> {
         let current = header(source);
         if current.class || current.body.is_some() {
@@ -133,8 +134,12 @@ impl Book {
                 if scanned > 256 || bytes > 16 * 1024 * 1024 {
                     return Ok(None);
                 }
-                let Ok(root) = project.tex(&candidate) else {
-                    continue;
+                let root = match preview.and_then(|b| b.get(&candidate)) {
+                    Some(text) => text.clone(),
+                    None => match project.tex(&candidate) {
+                        Ok(text) => text,
+                        Err(_) => continue,
+                    },
                 };
                 bytes += root.len();
                 if !root.contains(r"\documentclass")
@@ -152,7 +157,12 @@ impl Book {
                 if expanded > 24 {
                     return Ok(None);
                 }
-                let Ok(mut book) = Self::read_entry(project, &candidate, allow_missing) else {
+                let Ok(mut book) = Self::read_buffers(
+                    project,
+                    &candidate,
+                    allow_missing,
+                    preview.cloned().unwrap_or_default(),
+                ) else {
                     continue;
                 };
                 let Some(parts) = book.parts.get(path) else {
@@ -170,6 +180,16 @@ impl Book {
                     book.files.get(path) == Some(&super::stamp(source)),
                     "{path} が更新されました"
                 );
+                // For live previews retain all chapters and source spans.
+                // An ambiguous parent must never silently select one edition.
+                if preview.is_some() {
+                    if selected.is_some() {
+                        return Ok(None);
+                    }
+                    book.parent = Some(candidate);
+                    selected = Some((book, 0, 0, String::new()));
+                    continue;
+                }
                 let merged;
                 let body = if let [part] = parts.as_slice() {
                     &book.tex[part.clone()]
@@ -207,6 +227,9 @@ impl Book {
                 selected = Some((book, start, end, body));
             }
             if let Some((mut book, start, end, body)) = selected {
+                if preview.is_some() {
+                    return Ok(Some(book));
+                }
                 // All consulted files stay in the revision manifest. The
                 // editable body and its map only cover the selected subtree.
                 let Some(common) = common else {
@@ -264,6 +287,9 @@ impl Book {
                 return Ok(Some(part));
             }
             if dir.is_empty() {
+                if preview.is_some() {
+                    return Ok(None);
+                }
                 return Ok(super::series::recognize(project, path, source)
                     .or_else(|| super::series::companion(project, path, source, allow_missing)));
             }

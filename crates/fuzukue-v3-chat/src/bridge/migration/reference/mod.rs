@@ -214,7 +214,7 @@ impl<'a> Reference<'a> {
             }
         } else {
             ensure!(
-                d.pages.abs_diff(doc.pages.len()) <= usize::from(d.movable),
+                compatible_pages(d.pages, doc.pages.len(), d.movable),
                 "Page count mismatch"
             );
             pages.extend(&doc.pages);
@@ -251,6 +251,25 @@ impl<'a> Reference<'a> {
         }
         Ok(Self { pages, math, tags })
     }
+}
+
+// Keep this budget in step with the guide decoder. At most one page
+// per twenty, and never more than four. Text agreement is checked in
+// both directions before moving a line to a different page.
+fn compatible_pages(natural: usize, reference: usize, movable: bool) -> bool {
+    natural == reference
+        || movable && natural.abs_diff(reference) <= (natural.min(reference) / 20).clamp(1, 4)
+}
+
+#[test]
+fn bound_movable_page_counts() {
+    assert!(compatible_pages(2, 2, false));
+    assert!(!compatible_pages(3, 2, false));
+    assert!(compatible_pages(3, 2, true));
+    assert!(!compatible_pages(39, 41, true));
+    assert!(compatible_pages(54, 56, true));
+    assert!(compatible_pages(64, 62, true));
+    assert!(!compatible_pages(127, 122, true));
 }
 
 fn fit(doc: &read::Document, raw: Value) -> Result<(String, Value)> {

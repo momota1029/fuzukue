@@ -205,6 +205,187 @@ jsarticle(margin=20, manuscript::get())
     return prefix + "\\newpage()\n\n".join(pages)
 
 
+def locator_manuscript():
+    prefix = continuous_manuscript().split("...", 1)[0] + "...\n\n"
+    sections = [
+        "# 距離空間\n\n二点の間の距離を考える。",
+        "# 三角不等式\n\n$d(x,z) <= d(x,y) + d(y,z)$",
+        "# 写像の合成\n\n連続写像の合成は連続である。",
+        "# 確率測度\n\n有限集合上の一様分布を例にとる。",
+        "# 近似と極限\n\n関数列の極限を考える。",
+        "# 補足と展望\n\n可測集合の族を $mathcal(F)$ と書く。",
+    ]
+    return prefix + "\n\n\\newpage()\n\n".join(sections) + "\n"
+
+
+def control_click(a, b):
+    code = x.XKeysymToKeycode(display, x.XStringToKeysym(b"Control_L"))
+    xt.XTestFakeKeyEvent(display, code, 1, 0)
+    click(a, b)
+    xt.XTestFakeKeyEvent(display, code, 0, 0)
+    x.XFlush(display)
+
+
+def exercise_locator(path):
+    def read_region(box):
+        return sp.check_output([
+            "import", "-window", "root", "-crop", box, "-depth", "8", "rgb:-",
+        ])
+
+    def position(mark=True):
+        if mark:
+            # The stripe on the left edge of the actual rendered page.
+            wait(lambda: bytes.fromhex("128365") * 3 in read_region("22x110+614+397"),
+                 "source marker in preview")
+        return read_region("42x18+743+55")
+
+    time.sleep(4 * PACE)
+    shot("locate-start")
+    click(912, 64)
+    time.sleep(.5 * PACE)
+    shot("locate-source")
+    first = position(False)
+    key("Control_L", "End")
+    shot("locate-end")
+    key("Control_L", "s", delay=.7)
+    shot("locate-saved")
+    last = position()
+    control_click(368, 300)
+    time.sleep(.6)
+    shot("locate-math")
+    second = position()
+    click(375, 539)
+    shot("locate-plain")
+    assert position(False) == second, "ordinary click scrolled the preview"
+    key("End")
+    paste("ここに追記。")
+    wait(lambda: "ここに追記。" in path.read_text(), "save from source")
+    time.sleep(.65 * PACE)
+    shot("locate-auto")
+    fourth = position()
+    assert len({first, second, fourth, last}) == 4, "source jumps selected the same page"
+    key("Control_L", "z")
+    wait(lambda: "ここに追記。" not in path.read_text(), "undo on the same editor")
+    control_click(382, 780)
+    time.sleep(.6)
+    shot("locate-final")
+    assert position() == last, "final math formula should be on the last page"
+    click(870, 63)
+    time.sleep(.4)
+    shot("locate-hidden")
+    control_click(362, 300)
+    time.sleep(.8)
+    shot("locate-shown")
+    assert position() == second, "clicking in code-only view must open the paper"
+    click(1238, 20)
+    shot("locate-settings")
+    click(482, 235)
+    click(1006, 64)
+    time.sleep(.5)
+    click(375, 539)
+    key("End")
+    paste("手動。")
+    wait(lambda: "手動。" in path.read_text(), "save with automatic preview disabled")
+    time.sleep(.9)
+    shot("locate-disabled")
+    assert position(False) == second, "autosave should respect manual mode"
+    key("Control_L", "z")
+    wait(lambda: "手動。" not in path.read_text(), "undo with follow disabled")
+    control_click(375, 539)
+    time.sleep(.7)
+    shot("locate-manual")
+    assert position() == fourth, "manual jump should still work"
+    assert path.read_text() == locator_manuscript()
+
+
+def tex_pair(root):
+    draft = root / PAPER
+    draft.unlink()
+    entry = draft.with_suffix(".tex")
+    entry.write_text(r"""\documentclass{amsart}
+\usepackage{amsmath,amssymb}
+\title{A note on metric spaces}
+\author{Author A and Author B}
+\begin{document}
+\maketitle
+\section{A simple bound}
+This is a short paragraph about a metric space $X$.
+\input{sections/proof}
+\end{document}
+""")
+    part = root / "sections/proof.tex"
+    part.parent.mkdir()
+    part.write_text(r"""\begin{proof}
+The proof follows from the triangle inequality.
+\[
+  d(x,z) \le d(x,y) + d(y,z).
+\]
+\end{proof}
+""")
+    sp.run([os.environ["V3SERVER"], "--tex-sync", "--root", str(root), str(entry)],
+           check=True, timeout=90, stdout=sp.DEVNULL)
+    assert draft.is_file()
+
+
+def exercise_tex_sync(root):
+    draft, part = root / PAPER, root / "sections/proof.tex"
+    entry = draft.with_suffix(".tex")
+    original = entry.read_bytes()
+    time.sleep(4 * PACE)
+    shot("tex-sync-open")
+    part.write_text(part.read_text().replace("The proof", "The conclusion"))
+    wait(lambda: "The conclusion" in draft.read_text(), "external TeX follow", timeout=20)
+    time.sleep(1.1 * PACE)
+    shot("tex-sync-follow")
+    assert entry.read_bytes() == original
+    click(912, 64)
+    time.sleep(.6)
+    key("Control_L", "a")
+    paste(draft.read_text().replace("short", "long"))
+    wait(lambda: "long" in draft.read_text(), "save local draft")
+    assert entry.read_bytes() == original
+    entry.write_text(entry.read_text().replace("short", "tiny"))
+    time.sleep(5 * PACE)
+    assert "tiny" in entry.read_text() and "long" in draft.read_text()
+    shot("tex-sync-badge")
+    click(766, 63)
+    time.sleep(.8)
+    shot("tex-sync-choose")
+    click(342, 340)
+    wait(lambda: "long" in entry.read_text(), "choose the Yumark edit")
+    assert entry.read_bytes() == original.replace(b"short", b"long")
+    assert "The conclusion" in draft.read_text() and "The conclusion" in part.read_text()
+    time.sleep(.7 * PACE)
+    shot("tex-sync-done")
+    click(1238, 20)
+    shot("tex-sync-settings")
+    click(491, 296)  # notify
+    click(1006, 64)
+    saved = draft.read_bytes()
+    part.write_text(part.read_text().replace("The conclusion", "The assertion"))
+    time.sleep(5 * PACE)
+    assert draft.read_bytes() == saved, "notification mode must not import changes"
+    shot("tex-sync-notify")
+    click(766, 63)
+    wait(lambda: "The assertion" in draft.read_text(), "acknowledge a TeX update", timeout=20)
+    click(1238, 20)
+    click(554, 296)  # off
+    shot("tex-sync-off")
+    click(1006, 64)
+    saved = draft.read_bytes()
+    part.write_text(part.read_text().replace("The assertion", "The estimate"))
+    time.sleep(5 * PACE)
+    assert draft.read_bytes() == saved, "off must not update the paired draft"
+    shot("tex-sync-paused")
+    click(1238, 20)
+    click(401, 296)  # resume
+    click(1006, 64)
+    wait(lambda: "The estimate" in draft.read_text(), "resume following", timeout=20)
+    assert entry.read_bytes() == original.replace(b"short", b"long")
+    time.sleep(.8 * PACE)
+    shot("tex-sync-resumed")
+
+
 def exercise_continuous(path):
     def wheel(steps):
         move(732, 670)
@@ -2367,6 +2548,12 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / name).write_bytes((yu / "examples" / example / "main.yu").read_bytes())
     diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
     pages = os.environ.get("V3_SHOT_PAGES") == "1"
+    locate = os.environ.get("V3_SHOT_PAGES") == "locate"
+    tex_sync = os.environ.get("V3_SHOT_TEX_SYNC") == "1"
+    if tex_sync:
+        tex_pair(root)
+    if locate:
+        (root / PAPER).write_text(locator_manuscript())
     if pages:
         (root / PAPER).write_text(continuous_manuscript())
     if diagram:
@@ -2457,6 +2644,8 @@ with tempfile.TemporaryDirectory() as tmp:
         if dock or mixed or keys is not None:
             extras.extend(["--name", "WSL" if development else "Windows"])
         cli = mock_github(d) if starters or login else {}
+        if locate and os.environ.get("V3_SHOT_REMOTE_PREVIEW") == "1":
+            cli["FUZUKUE_YUMARK_CANVAS"] = ""
         if login:
             (d / "offline/mode").write_text("signed-out")
         # Earlier click scenarios exercise a saved, narrow sidebar.
@@ -2881,6 +3070,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     for t in api("list", "files")["threads"]
                     if t["key"] == ":dialogue"
                 )["archived"]
+            elif tex_sync:
+                exercise_tex_sync(root)
+            elif locate:
+                exercise_locator(root / PAPER)
             elif pages:
                 exercise_continuous(root / PAPER)
             elif diagram:

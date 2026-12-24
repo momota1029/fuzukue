@@ -294,10 +294,16 @@ impl Book {
             }
             // Optional style files do not consume the manuscript's input
             // budget or turn an otherwise readable paper into a hard error.
-            let source = project
-                .input_bytes(&path, false, crate::bridge::InputKind::Style)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
+            let source = self
+                .buffers
+                .get(&path)
+                .cloned()
+                .or_else(|| {
+                    project
+                        .input_bytes(&path, false, crate::bridge::InputKind::Style)
+                        .ok()
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                })
                 .filter(|s| !s.contains('\0') && s.len() + self.styles.bytes <= 4 * 1024 * 1024);
             let Some(source) = source else {
                 self.styles.skipped.insert(path.clone());

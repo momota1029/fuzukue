@@ -3,6 +3,7 @@ pub mod cards;
 pub mod layout;
 pub mod math;
 pub mod memory;
+pub mod merge;
 pub mod migration;
 pub mod replica;
 pub mod skills;
@@ -416,6 +417,13 @@ pub enum Request {
         project: String,
         query: cards::CardQuery,
     },
+    /// The server resolves the active manuscript under its registered
+    /// folder. A client cannot select arbitrary source or output paths.
+    SyncTex {
+        file: String,
+        base: String,
+        command: migration::TexCommand,
+    },
     ListMigration {
         file: String,
         project: String,
@@ -612,6 +620,13 @@ pub enum Request {
         x: u32,
         y: u32,
     },
+    /// A byte in the already composed entry file, after source normalization.
+    Locate {
+        file: String,
+        base: String,
+        current: u64,
+        offset: usize,
+    },
     View {
         file: String,
         base: String,
@@ -647,6 +662,9 @@ pub enum Reply {
     },
     Cards {
         page: Box<cards::CardPage>,
+    },
+    TexSync {
+        report: migration::TexReport,
     },
     MigrationFiles {
         paths: Vec<String>,
@@ -743,6 +761,9 @@ pub enum Reply {
     },
     Conflict,
     View(View),
+    Located {
+        site: Option<PreviewSite>,
+    },
     ViewExpired,
     Export {
         bytes: String,
@@ -770,6 +791,8 @@ pub struct Known {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tex: bool,
     /// Number of older turns to prepend to this page. Never delete them
     /// when a single response would exceed the transport limit.
     #[serde(default)]
@@ -941,6 +964,26 @@ pub struct Worker {
     pub started: bool,
     pub report: Option<String>,
 }
+/// Zero-based page and a rectangle in points, measured from its top left.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreviewSite {
+    pub page: usize,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+impl PreviewSite {
+    pub fn valid(self, count: usize) -> bool {
+        self.page < count
+            && [self.left, self.right, self.top, self.bottom]
+                .into_iter()
+                .all(f32::is_finite)
+            && self.left <= self.right
+            && self.top <= self.bottom
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct View {
     pub revision: u64,

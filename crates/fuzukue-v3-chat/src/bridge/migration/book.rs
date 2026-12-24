@@ -14,6 +14,15 @@ use super::syntax::{command, group, opaque};
 use super::{ensure, json, stamp, Context, Project, Result, Value};
 use std::collections::BTreeMap;
 
+/// Original byte ranges in expansion order. A normalized snapshot is
+/// not an editable source and can never substitute for these ranges.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct Leaf {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+}
+
 // A submission wrapper can choose one of two spellings of the same
 // input. Only accept a literal inclusion in each branch, with no other
 // commands. The selected name still goes through the normal resolver.
@@ -54,6 +63,10 @@ fn input_extension(name: &str) -> &'static str {
 #[derive(Default)]
 pub(super) struct Book {
     pub tex: String,
+    // Only populated by an editor preview. A migration, a diff or any
+    // revalidation for a write always uses the actual files.
+    buffers: BTreeMap<String, String>,
+    pub(super) leaves: Vec<Leaf>,
     pub(super) parent: Option<String>,
     shared_parents: Vec<String>,
     alternatives: std::collections::BTreeSet<String>,
@@ -205,6 +218,11 @@ fn unique_records(text: &str) -> (String, Vec<String>) {
 }
 
 impl Book {
+    pub(super) fn is_document(source: &str) -> bool {
+        let header = context::header(source);
+        header.class || header.body.is_some()
+    }
+
     pub fn cards(project: &Project, entry: &str, edition: u64) -> Result<Self> {
         ensure!(
             fuzukue_v3::leaf(entry) == "structure.yaml",
@@ -241,7 +259,7 @@ impl Book {
     }
     pub fn read_with_options(project: &Project, path: &str, allow_missing: bool) -> Result<Self> {
         let source = project.tex(path)?;
-        if let Some(part) = Self::part(project, path, &source, allow_missing)? {
+        if let Some(part) = Self::part(project, path, &source, allow_missing, None)? {
             return Ok(part);
         }
         let mut book = Self::read_entry(project, path, allow_missing)?;
@@ -252,8 +270,40 @@ impl Book {
     }
 
     fn read_entry(project: &Project, path: &str, allow_missing: bool) -> Result<Self> {
+        Self::read_buffers(project, path, allow_missing, BTreeMap::new())
+    }
+
+    /// Preview the enclosing document only if its current include graph
+    /// uniquely selects it. The editor can have unsaved changes on either
+    /// side of an include, including a newly added or removed input.
+    pub(super) fn preview(
+        project: &Project,
+        path: String,
+        buffers: &BTreeMap<String, String>,
+    ) -> Result<(String, Self)> {
+        let source = match buffers.get(&path) {
+            Some(s) => s.clone(),
+            None => project.tex(&path)?,
+        };
+        if let Some(mut book) = Self::part(project, &path, &source, true, Some(buffers))? {
+            if let Some(entry) = book.parent.take() {
+                return Ok((entry, book));
+            }
+        }
+        let mut book = Self::read_buffers(project, &path, true, buffers.clone())?;
+        book.examples = super::normalize::definitions_sheet(&book.tex);
+        Ok((path, book))
+    }
+
+    fn read_buffers(
+        project: &Project,
+        path: &str,
+        allow_missing: bool,
+        buffers: BTreeMap<String, String>,
+    ) -> Result<Self> {
         let mut book = Self {
             allow_missing,
+            buffers,
             ..Self::default()
         };
         book.include(project, path, false)?;
@@ -464,7 +514,9 @@ impl Book {
     fn file(&mut self, project: &Project, path: &str, bib: bool) -> Result<String> {
         self.reads += 1;
         ensure!(self.reads <= 512, "読み込みは512回までです");
-        let text = if bib {
+        let text = if let Some(text) = self.buffers.get(path) {
+            text.clone()
+        } else if bib {
             ensure!(path.to_ascii_lowercase().ends_with(".bib"), "Expected .bib");
             String::from_utf8(project.read_bytes(path, false)?)?
         } else if !self.stack.is_empty()
@@ -855,6 +907,20 @@ impl Book {
         Ok(())
     }
 
+    fn copy_part(&mut self, path: &str, limit: Option<usize>, start: &str, remaining: usize) {
+        let text = &start[..start.len() - remaining];
+        self.tex.push_str(text);
+        if let Some(end) = limit {
+            if !text.is_empty() && path.to_ascii_lowercase().ends_with(".tex") {
+                self.leaves.push(Leaf {
+                    path: path.to_owned(),
+                    start: end - start.len(),
+                    end: end - remaining,
+                });
+            }
+        }
+    }
+
     fn include(&mut self, project: &Project, path: &str, subfile: bool) -> Result<()> {
         ensure!(
             self.stack.len() < 32 && !self.stack.iter().any(|p| p == path),
@@ -870,12 +936,15 @@ impl Book {
             .flatten();
         self.hooks |= hooked.is_some();
         let mut rest = hooked.as_deref().unwrap_or(&source);
+        // A hook can synthesize text, which has no unique reverse address.
+        let mut limit = hooked.is_none().then_some(source.len());
         if subfile {
             if let Some((_, body)) = rest.split_once(r"\begin{document}") {
                 rest = body
                     .split_once(r"\end{document}")
                     .context("subfile の終端がありません")?
                     .0;
+                limit = limit.map(|total| total - body.len() + rest.len());
             }
         }
         let mut depth = 0usize;
@@ -897,7 +966,7 @@ impl Book {
                         );
                         self.amsrefs = true;
                         self.bib.push_str(&records);
-                        self.tex.push_str(&start[..start.len() - rest.len()]);
+                        self.copy_part(path, limit, start, rest.len());
                         self.tex.push_str("\n\\nocite{*}\n");
                         rest = after;
                         start = after;
@@ -910,7 +979,7 @@ impl Book {
                     .flatten()
                 {
                     if let Some(expanded) = replacement {
-                        self.tex.push_str(&start[..start.len() - rest.len()]);
+                        self.copy_part(path, limit, start, rest.len());
                         self.tex.push_str(&expanded);
                         start = after;
                     }
@@ -996,7 +1065,7 @@ impl Book {
                             }
                         }
                     } else {
-                        self.tex.push_str(&start[..start.len() - rest.len()]);
+                        self.copy_part(path, limit, start, rest.len());
                         if !name.trim().is_empty() || cmd != "include" {
                             let file = self.relative(project, name, input_extension(name))?;
                             if self.allow_missing
@@ -1044,7 +1113,7 @@ impl Book {
                 rest = &rest[ch.len_utf8()..];
             }
         }
-        self.tex.push_str(start);
+        self.copy_part(path, limit, start, 0);
         self.parts
             .entry(path.to_owned())
             .or_default()

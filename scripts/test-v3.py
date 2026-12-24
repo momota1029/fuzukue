@@ -339,12 +339,18 @@ def check_cached_pages(address):
         assert full["cached"] and full["count"] == 4
         assert len(json.loads(full["info"])["slides"]) == 4
         req = dict(file=file, base=base, current=full["revision"])
+        target = paper.encode().rindex("本文".encode())
+        b("locate", "view_expired", offset=target, **req)
+        hit = a("locate", "located", offset=target, **req)["site"]
+        assert hit["page"] == 3 and hit["top"] < hit["bottom"], hit
         b("view", "view_expired", page=2, **req)
         for wrong in (dict(base="outdated"), dict(current=0), dict(file=FILE)):
             a("view", "view_expired", page=2, **(req | wrong))
+            a("locate", "view_expired", offset=target, **(req | wrong))
         current = b("save", "saved", file=file, base=base,
                     source=paper.replace("Text", "Updated"))["revision"]
         a("view", "error", file=file, base=base, page=1)
+        assert a("locate", "located", offset=target, **req)["site"] == hit
         for index in (3, 1, 2):
             page = a("view", "view", page=index, **req)
             assert page["cached"] and "info" not in page
@@ -395,9 +401,12 @@ def check_cached_pages(address):
         assert saved["info"] and saved["frame"]["paths"]
         assert not saved["frame"]["patch"]
         following = dict(file=file, base=changed, current=saved["revision"])
+        offset = paper.encode().index(b"Text 3")
+        assert c("locate", "located", offset=offset, **following)["site"]["page"] == 2
         replay = c("view", "view", page=2, **following)
         assert "info" not in replay and replay["frame"] == saved["frame"]
         d("save", "saved", file=file, base=changed, source=paper.replace("Text", "New"))
+        assert c("locate", "located", offset=target, **following)["site"] == hit
         for n in (0, 1, 3):
             part = c("view", "view", page=n, **following)
             assert part["revision"] == saved["revision"] and "info" not in part

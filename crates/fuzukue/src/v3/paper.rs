@@ -19,8 +19,10 @@ mod layout {
 
     use engine as slides;
     pub use engine::{image_names, Canvas, Page};
+    pub(crate) use mapping::preview_offset;
     pub use placement::Placement;
     pub use sheet::{Action, Paper};
 }
 
+pub(crate) use layout::preview_offset;
 pub use layout::{image_names, Action, Canvas, Page, Paper, Placement};

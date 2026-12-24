@@ -1,4 +1,4 @@
-use crate::{Files, View};
+use crate::{Files, PreviewSite, View};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -537,6 +537,28 @@ impl Composer {
                 && s.revision == revision
                 && s.delivered == Some(revision)
         })
+    }
+
+    /// Locate a source byte without touching the compositor's canvas or outline baseline.
+    pub fn locate_current(&mut self, revision: u64, offset: usize) -> Result<Option<PreviewSite>> {
+        let s = self.session.as_mut().context("missing preview")?;
+        ensure!(
+            s.info.is_some() && s.revision == revision && s.delivered == Some(revision),
+            "outdated preview"
+        );
+        let reply = s.host.request(json!({
+            "op": "locate", "revision": revision, "file": crate::leaf(&s.entry), "offset": offset
+        }))?;
+        if let Some(error) = reply.get("error") {
+            bail!("{error}");
+        }
+        let hit = reply.get("hit").context("missing source location")?;
+        if hit.is_null() {
+            return Ok(None);
+        }
+        let site: PreviewSite = serde_json::from_value(hit["placement"].clone())?;
+        ensure!(site.valid(s.count), "invalid source location");
+        Ok(Some(site))
     }
 
     /// Request a different page in the same accepted book. No file copies,

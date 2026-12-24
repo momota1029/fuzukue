@@ -56,7 +56,7 @@ mod file_dialog;
 mod folder_copy;
 mod language;
 mod manuscripts;
-mod merge;
+use fuzukue_v3::merge;
 mod models;
 mod paper;
 mod permissions;
@@ -324,6 +324,9 @@ struct Desk {
     resume: bool,
     app_event: Option<Value>,
     render: Option<Renderer>,
+    editor_options: view::EditorOptions,
+    tex: view::TexState,
+    source_jump: Option<view::SourceJump>,
     redraw: bool,
     draw_id: u64,
     page: usize,
@@ -455,6 +458,7 @@ impl Desk {
         };
         cx.subscribe_in(&source, w, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
+                this.tex.modified(this.dirty(cx));
                 this.edited();
                 cx.notify();
             }
@@ -508,6 +512,9 @@ impl Desk {
             layout: view::Layout::load(&config.profile),
             comments: view::Comments::default(),
             permissions: permissions::load(&config.profile),
+            editor_options: view::EditorOptions::load(&config.profile),
+            tex: Default::default(),
+            source_jump: None,
             automatic_turns: Default::default(),
             config,
             apps,
@@ -669,12 +676,14 @@ impl Desk {
     }
     fn busy(&self) -> bool {
         self.exporting
+            || self.tex.writing
             || self.pending.is_some()
             || self.sending
             || self.unconfirmed.is_some()
             || self.app_reply.is_some()
     }
     fn edited(&mut self) {
+        self.source_jump = None;
         self.editing = Instant::now();
         self.invalidate()
     }
@@ -799,6 +808,7 @@ impl Desk {
         self.more_panels = false;
         self.insert_open = false;
         self.known = Default::default();
+        self.tex = Default::default();
         self.frame = Default::default();
         self.app_inputs.clear();
         self.app_state.clear();
@@ -836,6 +846,7 @@ impl Desk {
         self.retry_preview = None;
         self.page = 0;
         self.pages = 0;
+        self.source_jump = None;
         self.draw_id += 1;
         self.redraw = false;
         self.paper.update(cx, |p, cx| p.clear(w, cx));

@@ -1,0 +1,255 @@
+//! Keep the native editor focused while locating a source byte in the
+//! displayed book. A pending jump never owns a copy of the manuscript.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+const FILE: &str = "editor.json";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Follow {
+    Update,
+    Notify,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub(crate) struct EditorOptions {
+    pub preview_on_save: bool,
+    pub tex: Follow,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            preview_on_save: true,
+            tex: Follow::Update,
+        }
+    }
+}
+
+impl EditorOptions {
+    pub(crate) fn load(profile: &Path) -> Self {
+        std::fs::read(profile.join(FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, profile: &Path) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(profile)?;
+        serde_json::to_writer_pretty(&mut tmp, &self)?;
+        tmp.persist(profile.join(FILE))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceJump {
+    offset: usize,
+    pub explicit: bool,
+    retried: bool,
+}
+
+impl Desk {
+    fn change_editor_options(&mut self, change: impl FnOnce(&mut EditorOptions)) {
+        let mut options = self.editor_options;
+        change(&mut options);
+        if let Err(e) = options.save(&self.config.profile) {
+            self.status = e.to_string();
+            return;
+        }
+        if self.editor_options.tex != options.tex {
+            self.tex.reset_watch();
+        }
+        self.editor_options = options;
+        if !options.preview_on_save && self.source_jump.is_some_and(|j| !j.explicit) {
+            self.source_jump = None;
+        }
+    }
+
+    pub(super) fn editor_options(&self, cx: &Cx) -> AnyElement {
+        let follow = self.editor_options.preview_on_save;
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        };
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(label(tr!("v3-preview-follow")))
+                    .child(btn(
+                        "preview-follow",
+                        tr!("v3-preview-save"),
+                        follow,
+                        cx,
+                        |s, _, _| s.change_editor_options(|o| o.preview_on_save = true),
+                    ))
+                    .child(btn(
+                        "preview-manual",
+                        tr!("v3-preview-click"),
+                        !follow,
+                        cx,
+                        |s, _, _| s.change_editor_options(|o| o.preview_on_save = false),
+                    )),
+            )
+            .child(label(tr!("v3-preview-hint", key = shortcut)))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .mt_1()
+                    .child(label(tr!("v3-tex-sync-watch")))
+                    .children(
+                        [
+                            (
+                                "tex-watch-update",
+                                Follow::Update,
+                                tr!("v3-tex-sync-update"),
+                            ),
+                            (
+                                "tex-watch-notify",
+                                Follow::Notify,
+                                tr!("v3-tex-sync-notify"),
+                            ),
+                            ("tex-watch-off", Follow::Off, tr!("v3-tex-sync-off")),
+                        ]
+                        .into_iter()
+                        .map(|(id, value, name)| {
+                            btn(
+                                id,
+                                name,
+                                self.editor_options.tex == value,
+                                cx,
+                                move |s, _, _| s.change_editor_options(|o| o.tex = value),
+                            )
+                        }),
+                    ),
+            )
+            .child(label(tr!("v3-tex-sync-hint")))
+            .into_any_element()
+    }
+
+    pub(super) fn request_jump(&mut self, explicit: bool, w: &mut Window, cx: &mut Cx) {
+        if self.known.source.is_empty()
+            || !self.foreground
+            || self.dialogue()
+            || self.special()
+            || !self.panes.code()
+            || self.paper.read(cx).composing()
+            || w.has_marked_text(cx)
+        {
+            return;
+        }
+        if explicit && !self.panes.paper() {
+            self.set_panes(Panes::Both, w, cx);
+        }
+        if !self.panes.paper()
+            || (!explicit
+                && (!self.editor_options.preview_on_save
+                    || self.source_jump.is_some()
+                    || self.paper.read(cx).on_paper()
+                    || !self.source.read(cx).focus_handle(cx).is_focused(w)
+                    || self.dirty(cx)))
+        {
+            return;
+        }
+        self.source_jump = Some(SourceJump {
+            offset: self.source.read(cx).cursor(),
+            explicit,
+            retried: false,
+        });
+        self.next_sync = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn saved_cursor(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.request_jump(false, w, cx);
+    }
+
+    pub(crate) fn locate_cursor(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(job) = self.source_jump else { return };
+        if self.special()
+            || self.dialogue()
+            || self.paper.read(cx).on_paper()
+            || (!job.explicit
+                && (!self.source.read(cx).focus_handle(cx).is_focused(w)
+                    || self.source.read(cx).cursor() != job.offset))
+        {
+            self.source_jump = None;
+            return;
+        }
+        let Some(mut renderer) = self.render.take() else {
+            return;
+        };
+        let id = self.draw_id;
+        cx.spawn_in(w, async move |desk, cx| {
+            let (renderer, location) = smol::unblock(move || {
+                let r = renderer.locate(job.offset);
+                (renderer, r)
+            })
+            .await;
+            let _ = desk.update_in(cx, |s, w, cx| {
+                let expired = !renderer.has_preview();
+                s.render = Some(renderer);
+                if s.source_jump != Some(job) || s.draw_id != id || s.redraw {
+                    return;
+                }
+                if expired && !job.retried {
+                    s.source_jump = Some(SourceJump {
+                        retried: true,
+                        ..job
+                    });
+                    s.invalidate();
+                    return;
+                }
+                s.source_jump = None;
+                if !s.foreground
+                    || s.dialogue()
+                    || s.special()
+                    || !s.panes.paper()
+                    || s.paper.read(cx).on_paper()
+                    || w.has_marked_text(cx)
+                    || (!job.explicit && s.source.read(cx).cursor() != job.offset)
+                {
+                    return;
+                }
+                if let Ok(Some(site)) = location {
+                    if site.valid(s.pages)
+                        && s.paper
+                            .update(cx, |p, cx| p.reveal(site, job.explicit, w, cx))
+                    {
+                        s.page = site.page;
+                        s.draw_nearby(w, cx);
+                        cx.notify();
+                        return;
+                    }
+                }
+                if job.explicit {
+                    s.status = tr!("v3-preview-no-location").into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn editor_choices_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = EditorOptions::load(dir.path());
+        assert!(opts.preview_on_save);
+        opts.preview_on_save = false;
+        opts.tex = Follow::Notify;
+        opts.save(dir.path()).unwrap();
+        assert_eq!(EditorOptions::load(dir.path()), opts);
+    }
+}

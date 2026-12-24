@@ -4,7 +4,7 @@
 mod archive;
 use crate::store;
 use anyhow::{ensure, Context, Result};
-use fuzukue_v3::{layout::Composer, Files, View};
+use fuzukue_v3::{layout::Composer, Files, PreviewSite, View};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
@@ -230,6 +230,42 @@ impl Reader {
         book.last_reader = id;
         self.accepted = Some(view.revision);
         Ok(view)
+    }
+
+    /// As with page(), a locator belongs to the reader's accepted snapshot.
+    /// Some(None) means the book is valid but has no mapped content.
+    pub fn locate(
+        &self,
+        library: &Library,
+        file: &str,
+        base: &str,
+        revision: u64,
+        offset: usize,
+    ) -> Result<Option<Option<PreviewSite>>> {
+        let Some((key, open)) = &self.open else {
+            return Ok(None);
+        };
+        if self.accepted != Some(revision) || key.file != file || key.source != base {
+            return Ok(None);
+        }
+        let mut book = open.lock().unwrap();
+        if let Status::Archived(replay) = &book.state {
+            if replay.revision != revision {
+                return Ok(None);
+            }
+            if let Some(site) = library.archive.locate(key, offset) {
+                return Ok(Some(Some(site)));
+            }
+            // The target is outside the pages retained by the cache.
+            // Restore exactly this edition, preserving per-reader outline delivery.
+            if let Some(view) = book.activate(key, 0)? {
+                library.archive.save(&mut book.recorder, key, &view);
+            }
+        }
+        if !book.composer.has_view(file, base, revision) {
+            return Ok(None);
+        }
+        book.composer.locate_current(revision, offset).map(Some)
     }
 
     pub fn page(

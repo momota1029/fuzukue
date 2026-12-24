@@ -317,6 +317,7 @@ impl Desk {
                     .update(cx, |p, cx| p.close_unfocused_formula(w, cx));
             }
             self.language_tick(cx);
+            self.tex_tick(w, cx);
         }
         if self.tabs.close_after_save.is_some_and(|edit| {
             edit != self.editing || marked || !self.online || !self.conflicts.is_empty()
@@ -325,6 +326,7 @@ impl Desk {
         }
         let settled = !marked
             && (self.tabs.close_after_save.is_some()
+                || self.source_jump.is_some_and(|j| j.explicit)
                 || self.editing.elapsed() > Duration::from_millis(190));
         if !marked {
             if let Some(reply) = self.app_reply.take() {
@@ -385,7 +387,10 @@ impl Desk {
                 self.run_app(w, cx);
             }
         }
-        if self.sync_busy || !self.conflicts.is_empty() || (self.exporting && is_draft(&self.file))
+        if self.sync_busy
+            || self.tex.writing
+            || !self.conflicts.is_empty()
+            || (self.exporting && is_draft(&self.file))
         {
             return;
         }
@@ -536,6 +541,7 @@ impl Desk {
                                     if s.source.as_ref() == Some(&sent) {
                                         this.known.source = s.known.source.clone();
                                         this.set_base(sent);
+                                        this.saved_cursor(w, cx);
                                         if this.remote {
                                             this.invalidate()
                                         }
@@ -607,6 +613,7 @@ impl Desk {
                                         this.known.source = revision;
                                         this.set_base(src);
                                         this.status.clear();
+                                        this.saved_cursor(w, cx);
                                         if this.tabs.close_after_save.take() == Some(this.editing)
                                             && !this.dirty(cx)
                                             && !this.special()
@@ -770,6 +777,11 @@ impl Desk {
     }
     fn apply(&mut self, mut s: Snapshot, w: &mut Window, cx: &mut Cx) {
         self.previous = s.previous;
+        if self.tex.paired != s.tex {
+            self.tex = view::TexState::default();
+            self.tex.paired = s.tex;
+            cx.notify();
+        }
         if self.previous.is_none() && !is_dialogue(&self.file) {
             s.chat = s.chat.map(|_| vec![]);
             s.inbox = None;
@@ -893,13 +905,18 @@ impl Desk {
         cx.notify()
     }
     pub(super) fn go_page(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        self.source_jump = None;
         self.page = i;
         if !self.paper.update(cx, |p, cx| p.jump(i, w, cx)) {
             self.invalidate()
         }
     }
 
-    fn draw_nearby(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn draw_nearby(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.source_jump.is_some() {
+            self.locate_cursor(w, cx);
+            return;
+        }
         enum Update {
             Resize(std::sync::Arc<gpui_kit::RenderImage>),
             Neighbour(paper::Page),
@@ -994,7 +1011,10 @@ impl Desk {
                         this.page = page.index;
                         this.pages = page.count;
                         this.sheet = (page.width_pt, page.height_pt);
-                        this.paper.update(cx, |p, cx| p.show(page, w, cx))
+                        this.paper.update(cx, |p, cx| p.show(page, w, cx));
+                        if this.foreground && this.panes.paper() && this.source_jump.is_some() {
+                            this.locate_cursor(w, cx);
+                        }
                     }
                     Err(e) => {
                         if e.downcast_ref::<std::io::Error>().is_some() {

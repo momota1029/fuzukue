@@ -187,9 +187,14 @@ impl Paper {
 
     pub fn focus_source(&mut self, cx: &mut Context<Self>) {
         self.cancel_turn(cx);
+        self.close_formula();
         self.motion = Motion::default();
         self.clicked = None;
         cx.notify();
+    }
+
+    pub fn on_paper(&self) -> bool {
+        self.motion.active
     }
 
     pub fn composing(&self) -> bool {
@@ -201,6 +206,10 @@ impl Paper {
     }
 
     fn follow_formula(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.motion.active {
+            self.close_formula();
+            return false;
+        }
         let Some(page) = self.page.as_ref() else {
             return false;
         };

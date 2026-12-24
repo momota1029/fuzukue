@@ -462,7 +462,7 @@ impl Document {
         if !f.source.is_empty() {
             self.emit(r"\srctag{");
             self.paragraph();
-            self.render(f.source, depth + 1)?;
+            self.render_source(f.source, depth + 1)?;
             self.paragraph();
             self.emit("}");
             self.paragraph();

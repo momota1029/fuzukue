@@ -1,6 +1,7 @@
 //! One column and one real scroll offset. Only construct the few sheets
 //! intersecting the viewport and a small margin on each side.
 use super::*;
+use fuzukue_v3::PreviewSite;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,69 @@ const GAP: f32 = 16.;
 const PREFETCH: usize = 2;
 const MAX_VISIBLE: usize = 24;
 const NEIGHBOUR_WIDTH: u32 = 1152;
+
+#[derive(Clone, Copy)]
+struct Reveal {
+    site: PreviewSite,
+    explicit: bool,
+    shown: Option<Instant>,
+}
+
+impl Reveal {
+    // In-page coordinates are fractions. Keep a visible line in place
+    // during autosave. An explicit navigation centers it on taller sheets.
+    fn scroll(self, step: f32, top: f32, height: f32) -> Option<f32> {
+        let page = step * self.site.page as f32;
+        let first = page + self.site.top * (step - GAP);
+        let last = page + self.site.bottom * (step - GAP);
+        if !self.explicit && first >= top + 12. && last <= top + height - 32. {
+            return None;
+        }
+        Some(
+            (0.5 * (first + last - height))
+                .max(page - 0.5 * height.min(step) + 1.)
+                .max(0.),
+        )
+    }
+
+    fn marker(self) -> Div {
+        let site = self.site;
+        let height = (site.bottom - site.top).clamp(0.006, 0.08);
+        div()
+            .absolute()
+            .left_0()
+            .w_full()
+            .top(relative(site.top))
+            .h(relative(height))
+            .bg(gpui_kit::rgba(0x26b89820))
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(site.left))
+                    .h_full()
+                    .min_w(px(3.))
+                    .w(relative(site.right - site.left))
+                    .bg(gpui_kit::rgba(0x099d7827))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(relative(1.))
+                            .left_0()
+                            .w_full()
+                            .h(px(1.))
+                            .bg(rgb(0x126759)),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .h_full()
+                    .w(px(4.))
+                    .bg(rgb(0x128365)),
+            )
+    }
+}
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct Band {
@@ -56,6 +120,7 @@ pub(super) struct Stack {
     band: Band,
     step: f32,
     jump: Option<usize>,
+    reveal: Option<Reveal>,
     // Only a viewport change can request focus. Background work finishing
     // must not steal it from a page the writer just clicked or edited.
     pending: Option<usize>,
@@ -70,6 +135,7 @@ impl Stack {
         *self = Self::default();
     }
     pub(super) fn updated(&mut self, page: &Page, old: Option<&Page>, cx: &mut App) {
+        self.reveal = None;
         if old.is_none_or(|p| p.index != page.index) {
             self.jump = Some(page.index);
             self.pending = None;
@@ -145,12 +211,14 @@ impl Paper {
         let page = self.stack.pages.remove(&index).unwrap();
         self.stack.pages.insert(old.index, old);
         self.install(page, w, cx);
+        self.start_marker(index, cx);
         self.stack.trim(cx);
         cx.emit(Action::Visible(index));
         true
     }
 
     pub fn jump(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.stack.reveal = None;
         self.stack.pending = None;
         self.stack.jump = Some(index);
         cx.notify();
@@ -159,8 +227,7 @@ impl Paper {
         }
         // A distant page is a cache miss, not a document change. Allow
         // the same viewport worker to fetch it from the accepted book.
-        if self.stack.step > 0.
-            && !self.composing()
+        if !self.composing()
             && self.drag.is_none()
             && self.selecting.is_none()
             && self.formula.is_none()
@@ -179,6 +246,59 @@ impl Paper {
         false
     }
 
+    pub fn reveal(
+        &mut self,
+        mut site: PreviewSite,
+        explicit: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(page) = &self.page else { return false };
+        if !site.valid(page.count) || page.width_pt <= 0. || page.height_pt <= 0. {
+            return false;
+        }
+        site.left = (site.left / page.width_pt).clamp(0., 1.);
+        site.right = (site.right / page.width_pt).clamp(site.left, 1.);
+        site.top = (site.top / page.height_pt).clamp(0., 1.);
+        site.bottom = (site.bottom / page.height_pt).clamp(site.top, 1.);
+        if !self.jump(site.page, w, cx) {
+            self.stack.jump = None;
+            return false;
+        }
+        self.stack.reveal = Some(Reveal {
+            site,
+            explicit,
+            shown: None,
+        });
+        if self.page.as_ref().is_some_and(|p| p.index == site.page) {
+            self.start_marker(site.page, cx);
+        }
+        true
+    }
+
+    fn start_marker(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(mark) = self
+            .stack
+            .reveal
+            .as_mut()
+            .filter(|m| m.site.page == index && m.shown.is_none())
+        else {
+            return;
+        };
+        let start = Instant::now();
+        mark.shown = Some(start);
+        cx.spawn(async move |paper, cx| {
+            smol::Timer::after(Duration::from_millis(2100)).await;
+            let _ = paper.update(cx, |p, cx| {
+                if p.stack.reveal.is_some_and(|m| m.shown == Some(start)) {
+                    p.stack.reveal = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Return an (accepted revision, page, width, resize-only) job.
     pub fn page_job(&self) -> Option<(u64, usize, u32, bool)> {
         let active = self.page.as_ref()?;
@@ -191,6 +311,20 @@ impl Paper {
                 .get(&i)
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
         };
+        if let Some(i) = self
+            .stack
+            .pending
+            .filter(|&i| i < active.count && i != active.index && ready(i))
+        {
+            if !self
+                .stack
+                .pages
+                .get(&i)
+                .is_some_and(|p| same_book(active, p))
+            {
+                return Some((revision, i, width, false));
+            }
+        }
         if !crisp(active, width) && ready(active.index) {
             return Some((revision, active.index, width, true));
         }
@@ -314,7 +448,39 @@ impl Paper {
 
 impl Render for Paper {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mark = self.stack.reveal;
         let Some(page) = self.page.as_ref().filter(|p| p.count > 1) else {
+            if let Some(mark) = mark {
+                let jump = self.stack.jump.take().is_some();
+                let handle = self.scroll.clone();
+                let sheet = self.sheet(cx).child(mark.marker());
+                return div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .child(sheet)
+                    .on_prepaint(move |bounds, w, cx| {
+                        if !jump {
+                            return;
+                        }
+                        let view = handle.bounds();
+                        let top = f32::from(view.top() - bounds.top());
+                        if let Some(y) = mark.scroll(
+                            f32::from(bounds.size.height) + GAP,
+                            top,
+                            f32::from(view.size.height),
+                        ) {
+                            let scroll = handle.clone();
+                            w.defer(cx, move |w, _| {
+                                let mut offset = scroll.offset();
+                                offset.y = -px(y).min(scroll.max_offset().y);
+                                scroll.set_offset(offset);
+                                w.refresh();
+                            });
+                        }
+                    })
+                    .into_any_element();
+            }
             return self.sheet(cx).into_any_element();
         };
         let count = page.count;
@@ -353,9 +519,18 @@ impl Render for Paper {
                 let new_step = (f32::from(bounds.size.width) * aspect + GAP).max(GAP + 1.);
                 let viewport = handle.bounds();
                 let top = f32::from(viewport.top() - bounds.top());
+                // Page coordinates exclude the preview pane's outer padding.
+                // The scroll handle includes it. Otherwise a heading near
+                // the top of a short sheet may activate the preceding one.
+                let inset = -f32::from(handle.offset().y) - top;
                 let resize = (new_step - step).abs() > 0.1;
                 let y = jump
-                    .map(|i| i as f32 * new_step)
+                    .and_then(|i| match mark {
+                        Some(m) if m.site.page == i => {
+                            m.scroll(new_step, top, f32::from(viewport.size.height))
+                        }
+                        _ => Some(i as f32 * new_step),
+                    })
                     .or_else(|| resize.then(|| -f32::from(handle.offset().y) * new_step / step));
                 let seen = Band::new(
                     count,
@@ -373,7 +548,12 @@ impl Render for Paper {
                             }
                             if let Some(y) = y {
                                 let mut pos = scroll.offset();
-                                pos.y = -px(y.max(0.));
+                                let pad = if jump.is_some() && mark.is_some() {
+                                    inset
+                                } else {
+                                    0.
+                                };
+                                pos.y = -px((y + pad).max(0.));
                                 scroll.set_offset(pos);
                             }
                             this.observed(seen, new_step, w, cx);
@@ -389,7 +569,9 @@ impl Render for Paper {
                 .w_full()
                 .h(px(step - GAP));
             stack = stack.child(if i == active {
-                sheet.child(self.sheet(cx))
+                sheet
+                    .child(self.sheet(cx))
+                    .children(mark.filter(|m| m.site.page == i).map(Reveal::marker))
             } else {
                 sheet.child(self.neighbour(i, cx))
             });
@@ -401,6 +583,26 @@ impl Render for Paper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_distant_line_is_centered_once_and_does_not_pull_on_autosave() {
+        let mut reveal = Reveal {
+            site: PreviewSite {
+                page: 312,
+                left: 0.3,
+                right: 0.4,
+                top: 0.8,
+                bottom: 0.82,
+            },
+            explicit: true,
+            shown: None,
+        };
+        let y = reveal.scroll(1016., 0., 500.).unwrap();
+        assert_eq!(y, 312. * 1016. + 560.);
+        assert_eq!(Band::new(428, 1016., y, 500.).focus, 312);
+        reveal.explicit = false;
+        assert_eq!(reveal.scroll(1016., y - 50., 500.), None);
+        assert_eq!(reveal.scroll(1016., 0., 500.), Some(y));
+    }
     #[test]
     fn page_boundary_has_both_pages_and_a_small_working_set() {
         let first = Band::new(428, 1000., 0., 730.);

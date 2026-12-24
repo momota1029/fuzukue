@@ -92,6 +92,7 @@ impl Document {
                     chrono::DateTime::from_timestamp(t, 0).map(|d| d.date_naive())
                 })
                 .unwrap_or_else(|| chrono::Local::now().date_naive());
+            self.day = Some(day);
             let japanese = self.layout.js.as_ref().is_some_and(|j| !j.xe && !j.english);
             let date = day.format(if japanese {
                 "%Y年%-m月%-d日"

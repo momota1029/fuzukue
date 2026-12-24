@@ -17,6 +17,9 @@ V3_SHOT_REMOTE_ROOTS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-roots
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=reimport bash scripts/shot.sh --fuzukue-v3 /tmp/v3-reimport
 V3_SHOT_PAGES=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pages
+V3_SHOT_PAGES=locate bash scripts/shot.sh --fuzukue-v3 /tmp/v3-locate
+V3_SHOT_PAGES=locate V3_SHOT_REMOTE_PREVIEW=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-locate
+V3_SHOT_TEX_SYNC=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tex-sync
 V3_SHOT_DEVELOPMENT=defaults bash scripts/shot.sh --fuzukue-v3 /tmp/v3-defaults
 ```
 
@@ -36,6 +39,17 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 ビルド先は [worker-cargo.sh](../scripts/worker-cargo.sh) で共有します。
 ビルド済みの同じ版を繰り返し撮る場合は、`V3_SKIP_BUILD=1` を設定できます。
 別の場所にあるバイナリを使う場合は `V3SERVER` と `V3CLIENT` に実行ファイルのフルパスを指定します。
+
+### 原稿から紙面への移動と双方向同期を確認する
+
+`locate-saved.png` では保存後の最終ページ、`locate-math.png` では Ctrl＋クリックした
+数式の行、`locate-auto.png` では自動保存後の第 4 ページを確認できます。通常のクリックで
+動かないこと、紙面を隠した状態や［手動のみ］でも明示的な移動が働くことを検査します。
+
+`tex-sync-follow.png` では外部で変わった証明、`tex-sync-choose.png` では同じ単語への
+二つの変更を表示します。片方を選んだ後、親原稿が一語だけ変わり証明の変更も残ることを
+検査します。`tex-sync-notify.png`、`tex-sync-paused.png`、`tex-sync-resumed.png`
+の順に［通知のみ］、［オフ］、［自動で取り込む］へ切り替え、反映の有無を確認できます。
 
 ### 対話と手元のアプリを確認する
 

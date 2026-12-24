@@ -5,7 +5,9 @@ mod media;
 mod normalize;
 mod reference;
 mod reimport;
+mod sync;
 pub use reference::{pdf_figure_size, pdf_preview, serve_tex_pdf};
+pub use sync::tex_sync;
 mod syntax;
 use super::{collation, project_component, Project};
 use anyhow::{ensure, Context, Result};
@@ -354,8 +356,35 @@ impl Project {
             manifest["tokens"] = json!(doc.markers);
             response["map"]["project"] = manifest;
         }
-        let map = response["map"].take();
+        let mut map = response["map"].take();
         let source = response["source"].as_str().context("Empty draft")?;
+        if folder.is_empty() && path.to_ascii_lowercase().ends_with(".tex") {
+            // Keep the v1 map usable by older viewers. Sync never reads
+            // editable destinations from a map received from disk.
+            let leaves = book
+                .leaves
+                .iter()
+                .filter(|leaf| book.parent.is_none() || leaf.path == path)
+                .collect::<Vec<_>>();
+            map["sync"] = json!({
+                "version": 1, "entry": path, "leaves": leaves,
+                "projection": stamp(source), "revision": stamp(source),
+                "generated": {}
+            });
+            if doc.markers.iter().any(|token| token == r"\today()") {
+                map["sync"]["day"] = json!(doc.day.map(|day| day.to_string()));
+            }
+            if changed {
+                let generated = &mut map["sync"]["generated"];
+                generated[fuzukue_v3::leaf(&outputs.snapshot)] = json!(stamp(&doc.text));
+                if !book.bib.is_empty() {
+                    generated[&outputs.bibliography] = json!(stamp(&book.bib));
+                }
+                for (file, bytes) in &book.media.files {
+                    generated[file] = json!(stamp(bytes));
+                }
+            }
+        }
         ensure!(
             source.len() <= 4 * 1024 * 1024 && serde_json::to_vec(&map)?.len() <= 23 * 1024 * 1024,
             "書き出し用の下書きまたは対応表のサイズが範囲外です"
@@ -1261,6 +1290,32 @@ After both paths
     }
 
     #[test]
+    fn ams_page_break_preserves_a_numbered_heading_with_a_reference() -> Result<()> {
+        let src = r"\documentclass{amsart}
+\begin{document}
+\section{Statement}\label{sec:statement}
+The first section.
+\newpage
+\section{Proof of Section~\ref{sec:statement}}\label{sec:proof}
+The second section.
+\end{document}";
+        let doc = normalize::Document::parse(src, false)?;
+        assert!(doc.markers.iter().any(|m| m == r"\newpage()"));
+        assert!(!doc.markers.iter().any(|m| m == r"\parthead{"));
+        verify_layout_pages(
+            src,
+            &[
+                r"\newpage()",
+                r"\section_title(",
+                "sec_proof",
+                "numbered=true",
+                r"\number_ref:sec_statement;",
+            ],
+            2,
+        )
+    }
+
+    #[test]
     fn nested_slide_panel_keeps_its_heading_and_number() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass[aspectratio=169,t]{beamer}
@@ -1431,7 +1486,8 @@ Text.
 \end{document}",
             &[
                 r#"\title(short="Short Poincaré"){An article}"#,
-                r"\author: Alice Smith and Bob Jones",
+                r"\author: Alice Smith",
+                r"\author: Bob Jones",
                 r"\date: Winter 2026.",
                 r"\subject(year=2010)",
                 r"\keywords: Concentration, $ L^2 $ spaces.",
@@ -2439,6 +2495,40 @@ open/.style={box,thick,dashed},arrow/.style={-{Stealth[length=2mm]},thick}]
 \end{picture}
 \end{document}";
         verify_layout_fixture(s, &[r"\drawing(", "line(pt(", "circle(pt(", "polyline("])
+    }
+
+    #[test]
+    fn slide_sources_keep_nested_language_choices_and_section_locators() -> Result<()> {
+        let input = r"\documentclass{beamer}
+\usepackage{talkstyle}
+\newif\ifsecond\secondfalse
+\newcommand{\T}[2]{\ifsecond#2\else#1\fi}
+\newcommand{\captionnote}{\T{Outer}{Inner}}
+\begin{document}
+\begin{frame}{Source}
+\srctag{\T{First \captionnote}{Second \captionnote} \where{$\S$4.1} \figtag{Fig.7B}}
+\end{frame}
+\end{document}";
+        for (condition, chosen, unused) in [
+            ("false", "First Outer", "Inner"),
+            ("true", "Second Inner", "Outer"),
+        ] {
+            let src = input.replace("secondfalse", &format!("second{condition}"));
+            let doc = normalize::Document::parse(&src, false)?;
+            let body = doc.text.split_once(r"\begin{document}").unwrap().1;
+            assert!(!body.contains(unused), "{body}");
+            assert!(body.contains(chosen), "{body}");
+            for name in [r"\where{$\S$4.1}", r"\figtag{Fig.7B}"] {
+                assert!(
+                    doc.notes.iter().any(|n| n.contains(name)),
+                    "{:?}",
+                    doc.notes
+                );
+                assert!(!doc.text.contains(name));
+            }
+            verify_layout_fixture(&src, &[chosen, "$ section $4.1", "Fig.7B"])?;
+        }
+        Ok(())
     }
 
     #[test]

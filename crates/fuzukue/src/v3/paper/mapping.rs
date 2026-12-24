@@ -168,16 +168,28 @@ pub(super) fn original_offset(text: &str) -> impl Fn(usize) -> Option<usize> {
 }
 
 fn bom_len(text: &str) -> usize {
-    if text.starts_with('\u{feff}') {
-        '\u{feff}'.len_utf8()
+    text.len() - text.trim_start_matches('\u{feff}').len()
+}
+
+/// The typesetter sees normalized UTF-8 and lowered quoted bindings. A caret
+/// on an invisible initial BOM or between CR and LF has no visual extent.
+pub(crate) fn preview_offset(text: &str, cursor: usize) -> Option<usize> {
+    let before = text.get(..cursor)?;
+    let cursor = if before.ends_with('\r') && text[cursor..].starts_with('\n') {
+        cursor - 1
     } else {
-        0
-    }
+        cursor.max(bom_len(text))
+    };
+    Some(normalized_range(text, cursor..cursor)?.start)
 }
 
 pub(super) fn normalized_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let bom = bom_len(text);
-    let math = fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text));
+    let math = if text.contains("'$") {
+        fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text))
+    } else {
+        Default::default()
+    };
     let offset = |n| {
         let before = text.get(bom..n)?;
         if before.ends_with('\r') && text[n..].starts_with('\n') {
@@ -188,7 +200,14 @@ pub(super) fn normalized_range(text: &str, range: Range<usize>) -> Option<Range<
     if range.start > range.end {
         return None;
     }
-    Some(offset(range.start)?..offset(range.end)?)
+    let first = offset(range.start)?;
+    Some(
+        first..if range.is_empty() {
+            first
+        } else {
+            offset(range.end)?
+        },
+    )
 }
 
 pub(super) fn hit(sites: &[Site], x: f32, y: f32) -> Option<&Site> {
@@ -202,6 +221,26 @@ pub(super) fn hit(sites: &[Site], x: f32, y: f32) -> Option<&Site> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preview_positions_ignore_byte_order_marks_and_crlf_and_keep_utf8_boundaries() {
+        let src = "\u{feff}\u{feff}前\r\n$mathcal(F) * alpha$\r\n後";
+        assert_eq!(preview_offset(src, 0), Some(0));
+        assert_eq!(preview_offset(src, 7), None);
+        assert_eq!(
+            preview_offset(src, src.find('\n').unwrap()),
+            Some("前".len())
+        );
+        for key in ["前", "mathcal", "*", "alpha", "後"] {
+            let original = src.find(key).unwrap();
+            let n = preview_offset(src, original).unwrap();
+            assert_eq!(original_offset(src)(n), Some(original));
+        }
+        assert_eq!(
+            preview_offset(src, src.len()),
+            Some(fuzukue_v3::layout::normalize(src).len())
+        );
+    }
 
     #[test]
     fn input_aliases_keep_their_source_positions() {

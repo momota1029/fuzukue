@@ -6,7 +6,7 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.13) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Dialogue, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.14) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Dialogue, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
 Upgrade once by hand from preview.6 or earlier on Windows, or preview.4 or earlier on macOS and WSL. After that, installed desktops check GitHub Releases on startup and apply verified updates on exit. **Settings → Memory** also lets you disable updates or opt into successful main builds with the GitHub CLI. Each machine updates separately.
 
@@ -15,6 +15,15 @@ With preview.6 or later on both ends, you can [register remote workspaces](docs/
 Use the offline demo to edit a sample or export a PDF. To use Codex, sign in to the Codex CLI on the server. Charges may apply. Codex can read registered desktop workspaces and selected materials during a conversation.
 
 In the current development build, select a project and send `/tex papers/talk.tex`. The desktop saves `papers/talk.yu` and its source map next to the original even if some formulas need work. Ask for edits in the same chat. For a preview use `/tex --review papers/talk.tex`. The menu above the composer controls review, editing and command execution per conversation. [Project workflow](docs/experiments/project-dialogue.md)
+
+## Write with LaTeX collaborators
+
+[Preview a TeX manuscript or synchronize two editable files](docs/tex-sync.md).
+With preview.14, open a `.tex` file in VS Code, Zed or Neovim to typeset it
+with Yumark, including unsaved changes. Preview leaves the source folder
+untouched. To edit either version, sync once and keep the adjacent `.yu` and
+`.yu.map.json`. The desktop follows incoming changes to paired manuscripts.
+Use **Sync TeX** to send your edits back to the original chapters.
 
 ## Build from source
 

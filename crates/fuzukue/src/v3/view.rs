@@ -1,5 +1,9 @@
 use super::*;
 mod chat_files;
+mod editor;
+pub(crate) use editor::{EditorOptions, SourceJump};
+mod tex;
+pub(crate) use tex::TexState;
 mod development;
 pub(crate) use development::Changes;
 mod projects;
@@ -137,12 +141,14 @@ impl Desk {
         let shortcut = cx.intercept_keystrokes(move |event, w, cx| {
             let key = &event.keystroke;
             let mods = key.modifiers;
+            let save_on_mac =
+                cfg!(target_os = "macos") && mods.platform && !mods.control && key.key == "s";
             if !matches!(
                 (key.key.as_str(), mods.shift),
                 ("l" | "w" | "s" | "m" | "space", false) | ("t", true)
-            ) || !mods.control
+            ) || !(mods.control || save_on_mac)
                 || mods.alt
-                || mods.platform
+                || (mods.platform && !save_on_mac)
                 || w.window_handle().window_id() != window_id
                 || w.has_active_dialog(cx)
                 || w.has_marked_text(cx)
@@ -174,6 +180,16 @@ impl Desk {
                     "t" => this.reopen_last(w, cx),
                     "w" => this.close_tab(&this.file.clone(), w, cx),
                     "s" if is_draft(&this.file) => this.choose_manuscript(true, w, cx),
+                    "s" if !this.dialogue()
+                        && this.panes.code()
+                        && this.source.read(cx).focus_handle(cx).is_focused(w)
+                        && !this.paper.read(cx).on_paper() =>
+                    {
+                        this.next_sync = Instant::now();
+                        if this.editor_options.preview_on_save {
+                            this.request_jump(true, w, cx);
+                        }
+                    }
                     "l" if !this.file.is_empty() => {
                         this.chatting = true;
                         w.focus(&this.prompt.read(cx).focus_handle(cx), cx);
@@ -192,6 +208,9 @@ impl Desk {
             return;
         }
         self.panes = panes;
+        if !panes.code() || !panes.paper() {
+            self.source_jump = None;
+        }
         if panes.code() {
             self.paper.update(cx, |p, cx| p.focus_source(cx));
             self.source.update(cx, |editor, cx| editor.focus(w, cx));
@@ -1221,6 +1240,26 @@ impl Desk {
                 .when(!self.panes.code(), |d| {
                     d.absolute().left_0().top_0().w(px(1.)).opacity(0.)
                 })
+                .when(self.panes.code(), |d| {
+                    d.on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(|s, event: &gpui_kit::MouseDownEvent, w, cx| {
+                            if w.has_marked_text(cx) {
+                                return;
+                            }
+                            s.paper.update(cx, |p, cx| p.focus_source(cx));
+                            s.source_jump = None;
+                            let m = event.modifiers;
+                            if event.click_count == 1
+                                && !m.alt
+                                && !m.shift
+                                && (m.control || (cfg!(target_os = "macos") && m.platform))
+                            {
+                                s.request_jump(true, w, cx);
+                            }
+                        }),
+                    )
+                })
                 .child(code),
         );
         if !self.panes.paper() {
@@ -1350,6 +1389,9 @@ impl Desk {
         }
     }
     fn workspace(&self, cx: &Cx) -> AnyElement {
+        if let Some(review) = self.tex_review(cx) {
+            return review;
+        }
         if let Some(form) = &self.market {
             return form.clone().into_any_element();
         }
@@ -1697,6 +1739,7 @@ impl Desk {
     }
     pub(super) fn special(&self) -> bool {
         self.settings
+            || self.tex.reviewing()
             || self.library.is_some()
             || self.migration.is_some()
             || self.writing_cards.is_some()
@@ -2044,6 +2087,7 @@ impl Desk {
                         |s, _, _| s.insert_open = !s.insert_open,
                     ))
                 })
+                .when(self.tex.paired, |d| d.child(self.tex.button(cx)))
                 .child(symbol(
                     "save-manuscript",
                     tr!("v3-save-as"),
@@ -2594,6 +2638,7 @@ impl Render for Desk {
             } else if let Some(models) = &self.models {
                 panel = panel.child(models.clone());
             } else {
+                panel = panel.child(self.editor_options(cx));
                 if let Some(host) = self.workspace.upgrade() {
                     let updates = &host.read(cx).updates;
                     let mut row = h_flex()

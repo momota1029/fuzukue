@@ -49,7 +49,7 @@ impl Document {
     // Select an argument only if the declaration is exactly a projection
     // or a choice of projections using a known switch. The name may vary
     // between preambles. Non-selected branches need no expansion.
-    pub(super) fn selected_argument<'s>(
+    pub(in crate::bridge::migration::normalize) fn selected_argument<'s>(
         &self,
         cmd: &str,
         mut rest: &'s str,

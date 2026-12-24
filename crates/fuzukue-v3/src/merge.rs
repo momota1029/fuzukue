@@ -69,7 +69,16 @@ pub fn relocate(old: &str, new: &str, selection: Range<usize>) -> Range<usize> {
     let mut edits = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(15);
     if old.len().max(new.len()) > 1 << 20
-        || changes(&mut edits, old, new, 0, false, true, deadline).is_none()
+        || changes(
+            &mut edits,
+            old,
+            new,
+            0,
+            false,
+            Level::Lines(false),
+            deadline,
+        )
+        .is_none()
     {
         // A unique unchanged paragraph is still a useful anchor. Otherwise
         // retain the nearest valid byte offsets.
@@ -139,6 +148,18 @@ fn snap(text: &str, range: Range<usize>) -> Range<usize> {
 
 /// For individual decisions, concatenate clean spans and one choice per conflict.
 pub fn chunks(base: &str, local: &str, remote: &str) -> Vec<Merge> {
+    merge_parts(base, local, remote, false)
+}
+
+/// TeX and Yumark contributors may rewrite a whole identifier or word in
+/// different ways. Never splice the prefix of one spelling onto the end
+/// of another. For example short -> long and short -> tiny must expose
+/// the two complete choices, even though short and tiny share a t.
+pub fn manuscript_chunks(base: &str, local: &str, remote: &str) -> Vec<Merge> {
+    merge_parts(base, local, remote, true)
+}
+
+fn merge_parts(base: &str, local: &str, remote: &str, words: bool) -> Vec<Merge> {
     if local == remote || remote == base {
         return vec![Merge::Clean(local.to_owned())];
     }
@@ -146,8 +167,8 @@ pub fn chunks(base: &str, local: &str, remote: &str) -> Vec<Merge> {
         return vec![Merge::Clean(remote.to_owned())];
     }
     // A partial or timed-out diff cannot justify an automatic merge.
-    let deadline = Instant::now() + Duration::from_millis(75);
-    try_merge(base, local, remote, deadline).unwrap_or_else(|| {
+    let deadline = Instant::now() + Duration::from_millis(if words { 2000 } else { 75 });
+    try_merge(base, local, remote, words, deadline).unwrap_or_else(|| {
         vec![Merge::Conflict {
             local: local.to_owned(),
             remote: remote.to_owned(),
@@ -239,25 +260,32 @@ fn hunks(old: &[&str], new: &[&str], ops: &[DiffOp]) -> Vec<Hunk> {
     out
 }
 
+#[derive(Clone, Copy)]
+enum Level {
+    Lines(bool),
+    Words,
+    Graphemes,
+}
+
 fn changes<'a>(
     edits: &mut Vec<Edit<'a>>,
     base: &str,
     text: &'a str,
     offset: usize,
     local: bool,
-    lines: bool,
+    level: Level,
     deadline: Instant,
 ) -> Option<()> {
-    fn tokens(s: &str, lines: bool) -> Option<Vec<&str>> {
-        let v: Vec<_> = if lines {
-            s.split_inclusive('\n').take(MAX_TOKENS + 1).collect()
-        } else {
-            s.graphemes(true).take(MAX_TOKENS + 1).collect()
+    fn tokens(s: &str, level: Level) -> Option<Vec<&str>> {
+        let v: Vec<_> = match level {
+            Level::Lines(_) => s.split_inclusive('\n').take(MAX_TOKENS + 1).collect(),
+            Level::Words => s.split_word_bounds().take(MAX_TOKENS + 1).collect(),
+            Level::Graphemes => s.graphemes(true).take(MAX_TOKENS + 1).collect(),
         };
         (v.len() <= MAX_TOKENS).then_some(v)
     }
-    let old = tokens(base, lines)?;
-    let new = tokens(text, lines)?;
+    let old = tokens(base, level)?;
+    let new = tokens(text, level)?;
     let mut diff = Replace::new(Capture::new());
     diff_slices_deadline(Algorithm::Myers, &mut diff, &old, &new, Some(deadline)).ok()?;
     let ops = diff.into_inner().into_ops();
@@ -271,14 +299,18 @@ fn changes<'a>(
     for (i, (a, b)) in hunks.iter().enumerate() {
         let range = offset + before[a.start]..offset + before[a.end];
         let replacement = &text[after[b.start]..after[b.end]];
-        if lines && !a.is_empty() && !b.is_empty() {
+        if let (Level::Lines(words), false, false) = (level, a.is_empty(), b.is_empty()) {
             changes(
                 edits,
                 &base[before[a.start]..before[a.end]],
                 replacement,
                 range.start,
                 local,
-                false,
+                if words {
+                    Level::Words
+                } else {
+                    Level::Graphemes
+                },
                 deadline,
             )?;
             continue;
@@ -318,13 +350,38 @@ fn changes<'a>(
     Some(())
 }
 
-fn try_merge(base: &str, local: &str, remote: &str, deadline: Instant) -> Option<Vec<Merge>> {
-    if [base, local, remote].iter().any(|s| s.len() > (1 << 20)) {
+fn try_merge(
+    base: &str,
+    local: &str,
+    remote: &str,
+    words: bool,
+    deadline: Instant,
+) -> Option<Vec<Merge>> {
+    if [base, local, remote]
+        .iter()
+        .any(|s| s.len() > if words { 4 << 20 } else { 1 << 20 })
+    {
         return None;
     }
     let mut edits = Vec::new();
-    changes(&mut edits, base, local, 0, true, true, deadline)?;
-    changes(&mut edits, base, remote, 0, false, true, deadline)?;
+    changes(
+        &mut edits,
+        base,
+        local,
+        0,
+        true,
+        Level::Lines(words),
+        deadline,
+    )?;
+    changes(
+        &mut edits,
+        base,
+        remote,
+        0,
+        false,
+        Level::Lines(words),
+        deadline,
+    )?;
     edits.sort_by_key(|e| e.footprint.start);
 
     let mut parts = Vec::new();
@@ -560,6 +617,18 @@ mod tests {
         let local = format!("x{big}");
         let remote = format!("{big}y");
         check(&big, &local, &remote, conflict(&local, &remote));
-        assert!(try_merge("abc", "xbc", "aby", Instant::now()).is_none());
+        assert!(try_merge("abc", "xbc", "aby", false, Instant::now()).is_none());
+    }
+
+    #[test]
+    fn manuscript_conflicts_offer_complete_alternatives() {
+        assert_eq!(
+            manuscript_chunks("is a short lemma", "was a long lemma", "is a tiny result"),
+            vec![clean("was a "), conflict("long", "tiny"), clean(" result")]
+        );
+        assert_eq!(
+            manuscript_chunks("第1節の結論", "第2節の結論", "第1節の仮説"),
+            vec![clean("第2節の仮説")]
+        );
     }
 }

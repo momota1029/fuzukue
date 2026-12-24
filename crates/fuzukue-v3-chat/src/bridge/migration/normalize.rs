@@ -11,6 +11,7 @@ mod changes;
 mod citations;
 mod commands;
 mod credits;
+pub(super) use credits::author_line;
 mod crossrefs;
 mod definitions;
 mod pipeline;
@@ -136,6 +137,7 @@ pub(super) struct Document {
     picture_width: Option<f64>,
     picture: scene::picture::Settings,
     talkstyle: bool,
+    in_source: bool,
     running_title: Option<String>,
     ams_manual: bool,
     captions: floats::Captions,
@@ -1314,6 +1316,15 @@ impl Document {
             if field == "date" && self.layout.ams.is_some() {
                 continue;
             }
+            if field == "author" && self.layout.ams.is_some() {
+                if let Some(authors) = self.credits.separate_authors() {
+                    for author in authors {
+                        let name = self.credits.extract_thanks(&metadata_lines(&author));
+                        self.front("author", &name, depth)?;
+                    }
+                    continue;
+                }
+            }
             if let Some(value) = self.metadata.get(field).cloned() {
                 let value = metadata_lines(&value);
                 let value = if self.layout.ams.is_some() && matches!(field, "title" | "author") {
@@ -2400,6 +2411,10 @@ impl Document {
             }
             let following_heading = if !self.slides
                 && is_page_break(cmd)
+                // AMS has a page control and numbered inline headings.
+                // Combining these into a lecture title loses the section
+                // counter when the title contains a formula or reference.
+                && (self.layout.ams.is_none() || self.layout.custom_head)
                 && !self.layout.js.as_ref().is_some_and(|j| j.columns)
             {
                 command(t.trim_start()).filter(|(name, tail)| {
@@ -4181,7 +4196,11 @@ impl Document {
                             r"\textcolor(154,168,182)["
                         });
                     }
-                    self.render(body, depth + 1)?;
+                    if cmd == "srctag" {
+                        self.render_source(body, depth + 1)?;
+                    } else {
+                        self.render(body, depth + 1)?;
+                    }
                     if tinted {
                         self.emit("]");
                     }
@@ -4662,14 +4681,17 @@ impl Document {
                     self.paragraph();
                 }
                 "clearpage" | "cleardoublepage"
-                    if self.layout.js.as_ref().is_some_and(|js| js.columns) =>
+                    if self.layout.ams.is_some()
+                        || self.layout.js.as_ref().is_some_and(|js| js.columns) =>
                 {
                     self.paragraph();
                     self.emit(r#"\clearpage()"#);
                     self.paragraph();
                 }
                 "clearpage" | "newpage" | "cleardoublepage"
-                    if self.layout.js.is_some() || self.captions.live =>
+                    if self.layout.js.is_some()
+                        || self.layout.ams.is_some()
+                        || self.captions.live =>
                 {
                     self.paragraph();
                     self.emit(r"\newpage()");
@@ -4678,7 +4700,7 @@ impl Document {
                 "pagebreak" if !self.macros.contains_key(cmd) && !self.slides => {
                     let (priority, tail) = option(t).unwrap_or(("4", t));
                     match priority.trim() {
-                        "4" if self.layout.js.is_some() => {
+                        "4" if self.layout.js.is_some() || self.layout.ams.is_some() => {
                             self.paragraph();
                             self.emit(r"\newpage()");
                             self.paragraph();
@@ -5131,6 +5153,12 @@ impl Document {
                         let result = self.wrapper(name, t, depth);
                         self.expanding.remove(name);
                         result?
+                    } else if let Some((choice, rest)) = self.selected_argument(name, t) {
+                        // A nested selector consumes its own arguments. Its
+                        // declaration is a projection, so evaluating just the
+                        // chosen argument cannot recurse into the declaration.
+                        self.render(choice, depth + 1)?;
+                        Some(rest)
                     } else {
                         None
                     };
@@ -5163,9 +5191,18 @@ impl Document {
                     next = end;
                 }
                 _ => {
-                    let after = group(skip_option(t)).map_or(t, |p| p.1);
-                    self.text.push_str(&s[..s.len() - after.len()]);
-                    next = after;
+                    if let Some((label, tail)) = self.source_locator(cmd, t) {
+                        self.notes.insert(format!(
+                            "出典の表示名だけを使用（定義不明のため装飾・リンクを確認）: {}",
+                            &s[..s.len() - tail.len()]
+                        ));
+                        self.render(label, depth + 1)?;
+                        next = tail;
+                    } else {
+                        let after = group(skip_option(t)).map_or(t, |p| p.1);
+                        self.text.push_str(&s[..s.len() - after.len()]);
+                        next = after;
+                    }
                 }
             }
             s = next;

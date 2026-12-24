@@ -9,8 +9,8 @@ use tokio::{
 
 mod bridge;
 pub use bridge::{
-    destination, pdf_figure_size, pdf_preview, project_component, serve_tex_pdf, Bridge, Desktop,
-    Project, TexExport,
+    destination, pdf_figure_size, pdf_preview, project_component, serve_tex_pdf, tex_sync, Bridge,
+    Desktop, Project, TexExport,
 };
 mod codex;
 mod demo;

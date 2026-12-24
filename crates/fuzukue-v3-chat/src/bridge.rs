@@ -12,7 +12,7 @@ use anyhow::{bail, ensure, Context, Result};
 use fuzukue_v3::{
     wire::Endpoint, Reply, Request, Suggestion, TabTools, WorkspaceOp, WorkspaceQuery,
 };
-pub use migration::{pdf_figure_size, pdf_preview, serve_tex_pdf, TexExport};
+pub use migration::{pdf_figure_size, pdf_preview, serve_tex_pdf, tex_sync, TexExport};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{

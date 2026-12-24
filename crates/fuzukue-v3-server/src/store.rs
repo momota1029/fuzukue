@@ -819,6 +819,13 @@ impl Store {
             turns
         });
         Ok(Reply::Snapshot(Box::new(Snapshot {
+            tex: !is_dialogue(file)
+                && !fuzukue_v3::is_draft(file)
+                && self.folders.manuscript(file).is_ok_and(|p| {
+                    p.with_extension("yu.map.json")
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file())
+                }),
             previous: Some(previous),
             earlier: if changed { index.earlier } else { 0 },
             source: (known.source != k.source).then_some(text),

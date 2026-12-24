@@ -1,0 +1,34 @@
+\documentclass[11pt,letterpaper]{amsart}
+\usepackage{amsmath,amssymb}
+\usepackage{distances}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}[section]
+\title{Distance to a set}
+\author{A. Author}
+\author{B. Author}
+
+\begin{document}
+\begin{abstract}
+We show that the distance to a set changes by at most the distance travelled.
+\end{abstract}
+\maketitle
+
+\section{A bound independent of the set}\label{sec:bound}
+Let $\F$ be the family of nonempty subsets of $\R$. For $A\in\F$ define
+\begin{equation}\label{eq:distance}
+  d_A(x) = \inf_{a\in A} |x-a|.
+\end{equation}
+
+\begin{theorem}\label{thm:distance}
+For every $A\in\F$ and all $x,y\in\R$,
+\[
+  |d_A(x)-d_A(y)| \leq |x-y|.
+\]
+\end{theorem}
+
+The bound is \emph{sharp}. For $A=\{0\}$, take $x=0$ and $y=1$.
+
+\newpage
+\input{sections/proof}
+\end{document}

@@ -1,19 +1,33 @@
 //! A \pageref outside the selected chapter belongs to the whole book.
 //! Recreate the parent from its inputs. Never trust an adjacent .yu, an
 //! old .aux file, or the physical page index of a different edition.
+mod cache;
 use super::{pdf_figure_size, stamp, BTreeMap, Context, Host, Project, Result, TexExport, Value};
 use std::sync::{Arc, Mutex, OnceLock};
 type Index = BTreeMap<String, String>;
 type Cell = Arc<OnceLock<Option<Index>>>;
 
-fn cached(changes: Value) -> Result<Index> {
+fn folio(page: &str) -> bool {
+    (1..=32).contains(&page.len()) && page.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn cached(changes: Value, map: &Value) -> Result<Index> {
     // Share only final folios, never the draft or a source file. The
     // request includes the manuscript, bibliography, PDF adjustments
     // and measured figure sizes. A new edit invalidates the entry.
     static CACHE: Mutex<Vec<(String, Cell)>> = Mutex::new(Vec::new());
     let fonts = std::env::var("YUMARK_FONTS")?;
     let canvas = std::env::var("FUZUKUE_YUMARK_CANVAS")?;
-    let key = stamp(serde_json::to_vec(&(&fonts, &canvas, &changes))?);
+    let labels = map["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["target"].as_str())
+        .collect::<Vec<_>>();
+    let revision = cache::engine(&canvas, &fonts);
+    let key = stamp(serde_json::to_vec(&(
+        &fonts, &canvas, &revision, &changes, &labels,
+    ))?);
     let cell = {
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, cell)) = cache.iter().find(|(hash, _)| hash == &key) {
@@ -27,7 +41,7 @@ fn cached(changes: Value) -> Result<Index> {
             cell
         }
     };
-    let result = cell.get_or_init(|| {
+    let build = || {
         let mut host = Host::launch(
             "FUZUKUE_YUMARK_CANVAS",
             &["--reference-index", "main.yu", &fonts, ""],
@@ -47,11 +61,18 @@ fn cached(changes: Value) -> Result<Index> {
             let Some(page) = target["page"].as_str() else {
                 continue;
             };
-            if (1..=32).contains(&page.len()) && page.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            if folio(page) {
                 pages.insert(key.clone(), page.to_owned());
             }
         }
         Some(pages)
+    };
+    let result = cell.get_or_init(|| {
+        if revision.is_some() {
+            cache::reuse(&key, &labels, build)
+        } else {
+            build()
+        }
     });
     if result.is_none() {
         CACHE
@@ -107,7 +128,7 @@ impl Project {
         if let Some(guide) = map["layout_guide"].as_str() {
             files.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide.to_owned());
         }
-        let pages = cached(super::changes(&source, &files))?;
+        let pages = cached(super::changes(&source, &files), &map)?;
         Ok(index(&map, &pages))
     }
 }

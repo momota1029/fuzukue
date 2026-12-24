@@ -6,7 +6,7 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.13)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.14)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
 
 Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度手動で更新してください。以降は起動時に公開版を確認し、終了後に適用します。［設定］→［記憶］で[自動更新の停止や開発版への切り替え](docs/experiments/fuzukue-v3.md#自動更新)ができます。
 
@@ -15,6 +15,8 @@ Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度
 デモではオフラインで原稿を編集し、PDF を書き出せます。Codex を使う場合はサーバー側の Codex CLI にログインします。契約に応じて利用料がかかります。対話中に AI が登録済みの作業領域や選んだ資料を参照できます。
 
 ［対話］→［プロジェクト］でフォルダを選び、［TeX 一括移行］を開くと、[複数の原稿をまとめて Yumark に移行](docs/experiments/project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)できます。分割原稿や Beamer は親の TeX を選びます。保存した原稿は［対話で編集］から差分を確認して修正できます。
+
+共著者と TeX を使い続ける場合は、[TeX の直接プレビューと同期](docs/tex-sync.md)を使えます。VS Code、Zed、Neovim で `.tex` を開いたまま紙面を確認できます。Yumark 側でも編集する場合だけ、隣に `.yu` と対応表を作ります。［執筆］では、保存または Ctrl＋クリック（Mac では ⌘＋クリック）で編集箇所に対応する紙面を表示できます。
 
 ## ソースからのビルド
 

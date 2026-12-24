@@ -154,6 +154,29 @@ impl Renderer {
         Ok(page)
     }
 
+    pub fn locate(&mut self, cursor: usize) -> Result<Option<fuzukue_v3::PreviewSite>> {
+        let (revision, source, _) = self.displayed.as_ref().context("missing preview")?;
+        let (file, remote) = self.last.as_ref().context("missing preview file")?;
+        let offset = paper::preview_offset(source, cursor).context("invalid source position")?;
+        if !remote {
+            return self.composer.locate_current(*revision, offset);
+        }
+        match self.transport.call(Request::Locate {
+            file: file.clone(),
+            base: self.source_key.clone(),
+            current: *revision,
+            offset,
+        })? {
+            Reply::Located { site } => Ok(site),
+            Reply::ViewExpired => {
+                self.displayed = None;
+                self.last = None;
+                bail!("preview session expired")
+            }
+            _ => bail!("invalid location reply"),
+        }
+    }
+
     pub fn adjacent(&mut self, revision: u64, index: usize, width: u32) -> Result<paper::Page> {
         let (accepted, source, cached) = self.displayed.clone().context("missing preview")?;
         ensure!(accepted == revision, "outdated preview");

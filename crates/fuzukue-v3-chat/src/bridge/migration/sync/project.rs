@@ -1,0 +1,371 @@
+//! Re-import a candidate from an isolated copy of just the inputs read by
+//! the current converter. A computed patch is never an authority to write
+//! anything. It must reproduce the merged manuscript first.
+use super::super::book::Leaf;
+use super::{
+    files::{self, Batch, Files},
+    patch, *,
+};
+use fuzukue_v3::{layout::Host, leaf};
+use std::collections::BTreeMap;
+
+pub(super) struct Import {
+    pub source: String,
+    pub map: Value,
+    pub generated: Files,
+}
+
+// Importing the same TeX on another day must not edit a published
+// date. The original guide may have used the PDF's date. Older maps
+// only contain the expanded title field and the generated token.
+fn previous_day(previous: &Value) -> Option<chrono::NaiveDate> {
+    if let Some(day) = previous["sync"]["day"].as_str() {
+        return day.parse().ok();
+    }
+    if !previous["project"]["tokens"]
+        .as_array()?
+        .iter()
+        .any(|s| s == r"\today()")
+    {
+        return None;
+    }
+    let date = previous["draft"]["source"]
+        .as_str()?
+        .lines()
+        .find_map(|line| line.strip_prefix(r"\date: "))?
+        .trim()
+        .trim_end_matches('.');
+    ["%Y年%m月%d日", "%B %d, %Y"]
+        .iter()
+        .find_map(|format| chrono::NaiveDate::parse_from_str(date, format).ok())
+}
+
+impl Import {
+    pub fn open(
+        project: &Project,
+        entry: &str,
+        figures: &[String],
+        previous: &Value,
+    ) -> Result<Self> {
+        let options = TexExport {
+            images: true,
+            allow_missing: true,
+            day: previous_day(previous),
+            reusable_figures: figures,
+            ..Default::default()
+        };
+        let (folder, source, map) =
+            project.document_export_config(entry, String::new(), options)?;
+        let (text, mut generated) = project.verify_export(&folder, &source, &map, true)?;
+        for (name, text) in text {
+            generated.insert(name, text.into_bytes());
+        }
+        Ok(Self {
+            source,
+            map,
+            generated,
+        })
+    }
+
+    pub fn inputs(&self) -> Result<BTreeMap<String, String>> {
+        let mut inputs = BTreeMap::new();
+        if let Some(project) = self.map.get("project") {
+            for group in ["inputs", "media"] {
+                if let Some(files) = project.get(group) {
+                    inputs.extend(serde_json::from_value::<BTreeMap<String, String>>(
+                        files.clone(),
+                    )?);
+                }
+            }
+        } else {
+            let origin = &self.map["origin"];
+            inputs.insert(
+                origin["path"]
+                    .as_str()
+                    .context("原本がありません")?
+                    .to_owned(),
+                origin["revision"]
+                    .as_str()
+                    .context("原本の版がありません")?
+                    .to_owned(),
+            );
+        }
+        Ok(inputs)
+    }
+
+    pub fn capture(&self, project: &Project, entry: &str, batch: &mut Batch) -> Result<()> {
+        let mut total = 0usize;
+        for (path, hash) in self.inputs()? {
+            let bytes = files::input(project, &path)?;
+            ensure!(
+                stamp(&bytes) == hash,
+                "入力が更新されたか UTF-8 以外の原本です: {path}"
+            );
+            total += bytes.len();
+            ensure!(total <= 192 << 20, "同期用の入力が大きすぎます");
+            batch.pins.insert(path.clone(), Some(hash));
+            batch.old.insert(path, bytes);
+        }
+        ensure!(batch.old.contains_key(entry), "親原稿を特定できません");
+        Ok(())
+    }
+
+    fn render_pair(&self, target: &str) -> Result<[String; 2]> {
+        let entry = leaf(
+            self.map["draft"]["path"]
+                .as_str()
+                .context("原稿名がありません")?,
+        );
+        let mut files = BTreeMap::new();
+        for (file, data) in &self.generated {
+            if file.ends_with(".bib") {
+                files.insert(file, std::str::from_utf8(data)?);
+            }
+        }
+        let mut host = Host::launch("FUZUKUE_YUMARK_CANVAS", &["--latex-source"])?.for_batch();
+        let result =
+            host.request(json!({"entry":entry,"files":files,"sources":[&self.source,target]}))?;
+        if let Some(error) = result["error"].as_str() {
+            bail!("{error}");
+        }
+        Ok(serde_json::from_value(result["sources"].clone())?)
+    }
+
+    pub fn project(
+        &self,
+        project: &Project,
+        entry: &str,
+        batch: &Batch,
+        target: &str,
+    ) -> Result<(Import, Files)> {
+        let leaves: Vec<Leaf> = serde_json::from_value(self.map["sync"]["leaves"].clone())?;
+        let mut texts = BTreeMap::new();
+        for part in &leaves {
+            if !texts.contains_key(&part.path) {
+                let bytes = batch
+                    .old
+                    .get(&part.path)
+                    .context("読み込まれていない入力です")?;
+                texts.insert(part.path.clone(), std::str::from_utf8(bytes)?.to_owned());
+            }
+        }
+        let check = |before: &str, after: &str, tex| -> Result<(Import, Files)> {
+            let edits = patch::transfer(before, after, &texts, &leaves, tex, &self.map)?;
+            ensure!(!edits.is_empty(), "対応する TeX の変更がありません");
+            let mut changed = BTreeMap::new();
+            for edit in edits.into_iter().rev() {
+                let new = changed
+                    .entry(edit.path.clone())
+                    .or_insert_with(|| texts[&edit.path].clone());
+                new.replace_range(edit.start..edit.end, &edit.text);
+            }
+            let files: Files = changed
+                .into_iter()
+                .map(|(k, v)| (k, v.into_bytes()))
+                .collect();
+            self.roundtrip(project, entry, batch, files, target, tex)
+        };
+        // Small literal edits preserve arbitrary commands in the surrounding
+        // text. A structural edit can require the AMS printer for both sides.
+        match check(&self.source, target, false) {
+            Ok(ok) => Ok(ok),
+            Err(first) => {
+                let [before, after] = self
+                    .render_pair(target)
+                    .with_context(|| format!("TeX の差分に変換できません: {first}"))?;
+                if before == after {
+                    // A local spelling change already has the same structured
+                    // TeX. Do not churn the coauthor's file or its line endings.
+                    return Ok((
+                        Import {
+                            source: self.source.clone(),
+                            map: self.map.clone(),
+                            generated: self.generated.clone(),
+                        },
+                        Files::new(),
+                    ));
+                }
+                // A Japanese word can change the *exporter's* choice of
+                // engine, fonts and packages. Never push those incidental
+                // changes into the author's preamble. The full document,
+                // including the class and declarations, is still verified
+                // by roundtrip before any edit can be committed.
+                let after = match (
+                    before.split_once(r"\begin{document}"),
+                    after.split_once(r"\begin{document}"),
+                ) {
+                    (Some((a, _)), Some((b, body)))
+                        if a.lines().next() != b.lines().next()
+                            && a.starts_with("% !TeX program = ")
+                            && b.starts_with("% !TeX program = ") =>
+                    {
+                        format!(r"{a}\begin{{document}}{body}")
+                    }
+                    _ => after,
+                };
+                check(&before, &after, true)
+                    .with_context(|| format!("原本を保ったまま変更できません: {first}"))
+            }
+        }
+    }
+
+    fn roundtrip(
+        &self,
+        project: &Project,
+        entry: &str,
+        batch: &Batch,
+        changes: Files,
+        target: &str,
+        structural: bool,
+    ) -> Result<(Import, Files)> {
+        let temp = tempfile::tempdir()?;
+        // Preserve the project basename for manuscripts moved between machines.
+        let root = temp
+            .path()
+            .join(project.root.file_name().context("作業フォルダが不正です")?);
+        fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        let mut inputs = self.inputs()?;
+        for (path, revision) in &mut inputs {
+            let bytes = changes.get(path).unwrap_or(&batch.old[path]);
+            *revision = stamp(bytes);
+            let dest = root.join(path);
+            fs::create_dir_all(dest.parent().context("入力先が不正です")?)?;
+            fs::write(dest, bytes)?;
+        }
+        // Reserve the same adjacent image names in both copies, including
+        // numbers already in use by the author.
+        let directory = entry.rsplit_once('/').map_or("", |p| p.0);
+        let mut reuse = Vec::new();
+        if self.map["project"]["media_outputs"].is_array() {
+            let prefix = super::super::media::prefix(entry);
+            for file in fs::read_dir(project.resolve(directory)?)? {
+                let name = file?.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if !name.starts_with(&format!("{prefix}figure-")) || !project_component(name) {
+                    continue;
+                }
+                let dest = root.join(directory).join(name);
+                if dest.exists() {
+                    continue;
+                }
+                if let Some(bytes) = self.generated.get(name) {
+                    fs::write(&dest, bytes)?;
+                    reuse.push(name.to_owned());
+                } else {
+                    fs::File::create_new(dest)?;
+                }
+            }
+        }
+        let copy = Project {
+            label: String::new(),
+            private: root.join(".state"),
+            root,
+            library: None,
+        };
+        let fresh = Self::open(&copy, entry, &reuse, &self.map)?;
+        ensure!(
+            fresh.inputs()? == inputs,
+            "依存ファイルの構成が変わる変更は自動反映できません"
+        );
+        if !equivalent(&fresh.source, target) {
+            // Spacing within a formula, alternative ways to spell a dash,
+            // etc. can normalize to different source with the same tree.
+            // Compare the two complete, structured printouts in that case.
+            let same = if structural {
+                let [before, after] = fresh.render_pair(target)?;
+                same_printout(&before, &after)
+            } else {
+                false
+            };
+            if !same {
+                let n = fresh
+                    .source
+                    .lines()
+                    .zip(target.lines())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+                    + 1;
+                bail!("書き戻した TeX を再変換しても同じ Yumark になりません（{n} 行付近）");
+            }
+        }
+        Ok((fresh, changes))
+    }
+}
+
+// Compare printed output, accounting for the AMS importer's display line.
+// The actual TeX still has separate author declarations. Only adjacent,
+// unadorned names before \maketitle can be joined for comparison.
+fn same_printout(imported: &str, edited: &str) -> bool {
+    if imported == edited {
+        return true;
+    }
+    if ["verbatim", "lstlisting", "minted"]
+        .iter()
+        .any(|name| edited.contains(&format!("\\begin{{{name}}}")))
+    {
+        return false;
+    }
+    let mut original = imported.lines().map(str::trim_end);
+    let mut target = edited.lines().map(str::trim_end).peekable();
+    let mut ams = false;
+    while let Some(line) = target.next() {
+        if line.starts_with(r"\documentclass") {
+            ams = line.ends_with("{amsart}") || line.ends_with("{amsbook}");
+        } else if line == r"\maketitle" {
+            ams = false;
+        }
+        let Some(old) = original.next() else {
+            return false;
+        };
+        if line == old {
+            continue;
+        }
+        if !ams || !old.starts_with(r"\author{") {
+            return false;
+        }
+        fn plain(line: &str) -> Option<&str> {
+            let name = line.strip_prefix(r"\author{")?.strip_suffix('}')?;
+            (!name.is_empty() && !name.contains(['\\', '{', '}', '%', '$'])).then_some(name)
+        }
+        let Some(first) = plain(line) else {
+            return false;
+        };
+        let mut authors = vec![first.to_owned()];
+        while let Some(author) = target.peek().and_then(|s| plain(s)) {
+            authors.push(author.to_owned());
+            target.next();
+        }
+        if authors.len() < 2
+            || super::super::normalize::author_line(&authors).as_deref() != plain(old)
+        {
+            return false;
+        }
+    }
+    original.next().is_none()
+}
+
+// Whitespace around paragraph boundaries and editor comments can differ.
+// Keep line boundaries, quoted strings and the contents of math intact.
+pub(super) fn equivalent(a: &str, b: &str) -> bool {
+    fn normal(s: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut blank = false;
+        for line in s.lines().map(str::trim_end) {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            if line.is_empty() {
+                blank = true;
+                continue;
+            }
+            if blank && !out.is_empty() {
+                out.push("");
+            }
+            blank = false;
+            out.push(line);
+        }
+        out
+    }
+    a == b || normal(a) == normal(b)
+}

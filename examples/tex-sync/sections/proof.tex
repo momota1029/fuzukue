@@ -1,0 +1,16 @@
+\section{Proof of Theorem~\ref{thm:distance}}
+
+\begin{proof}
+Fix $a\in A$. The triangle inequality gives
+\[
+  d_A(x) \leq |x-a| \leq |x-y| + |y-a|.
+\]
+Taking the infimum over $a$ and using \eqref{eq:distance}, we obtain
+\[
+  d_A(x)-d_A(y) \leq |x-y|.
+\]
+% Keep this comment next to the last step.
+Interchanging $x$ and $y$ gives the reverse bound.
+\end{proof}
+
+In particular, the function is continuous. No step requires a nearest point in the set.

@@ -6,6 +6,7 @@ mod inbox;
 mod local_codex;
 mod preview;
 mod store;
+mod tex_sync;
 mod workspaces;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -72,6 +73,26 @@ impl Server {
                 let root = self.selected_project(&file, &project)?;
                 Ok(Reply::Cards {
                     page: Box::new(root.cards(&query)?),
+                })
+            }
+            Request::SyncTex {
+                file,
+                base,
+                command,
+            } => {
+                // Importing can take time. Release the store before reading
+                // dependencies so chat, editing and preview stay available.
+                let folders = self.folders();
+                let physical = folders.manuscript(&file)?;
+                let (area, path) = file.split_once('/').unwrap_or((fuzukue_v3::PRIMARY, &file));
+                let project = folders.project(area)?;
+                ensure!(
+                    project.root.join(path) == physical && path.ends_with(".yu"),
+                    "公開された原稿を開いてください"
+                );
+                Ok(Reply::TexSync {
+                    report: project
+                        .sync_manuscript(path, &base, command, || self.store.lock().unwrap())?,
                 })
             }
             Request::ListMigration { file, project } => {
@@ -314,6 +335,14 @@ impl Server {
                     composer.place(&file, &source, &inputs, revision, page, panel, x, y)
                 })?))
             }
+            Request::Locate {
+                file,
+                base,
+                current,
+                offset,
+            } => Ok(reader
+                .locate(&self.previews, &file, &base, current, offset)?
+                .map_or(Reply::ViewExpired, |site| Reply::Located { site })),
             Request::View {
                 file,
                 base,
@@ -641,6 +670,15 @@ impl Server {
     }
 }
 fn main() -> Result<()> {
+    match std::env::args_os()
+        .nth(1)
+        .and_then(|a| a.into_string().ok())
+        .as_deref()
+    {
+        Some("--tex-sync") => return tex_sync::run(),
+        Some("--tex-preview") => return tex_sync::preview(),
+        _ => {}
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--measure-tex-pdf")) {
         return fuzukue_v3_chat::serve_tex_pdf();
     }

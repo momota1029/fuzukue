@@ -1,6 +1,6 @@
 //! Keep a small collection of already requested sheets after the last
 //! reader disconnects. Never retain a renderer, database or source file.
-use super::{Edition, View};
+use super::{Edition, PreviewSite, View};
 use serde::{de::IgnoredAny, Deserialize};
 use serde_json::Value;
 use std::{
@@ -23,6 +23,26 @@ pub(super) struct Recorder {
 #[derive(Deserialize)]
 struct Content {
     pages: Vec<Vec<Item>>,
+    #[serde(default)]
+    map: Option<Sources>,
+}
+
+#[derive(Deserialize)]
+struct Sources {
+    file: String,
+    entries: Vec<Origin>,
+}
+#[derive(Deserialize)]
+struct Origin {
+    file: Option<String>,
+    source: std::ops::Range<usize>,
+    placement: PreviewSite,
+    kind: String,
+}
+struct Span {
+    source: std::ops::Range<usize>,
+    site: PreviewSite,
+    embedding: bool,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -37,6 +57,7 @@ struct Sheet {
     page: usize,
     count: usize,
     frame: Vec<u8>,
+    spans: Box<[Span]>,
     paths: Vec<(u32, Arc<str>)>,
     bytes: usize,
 }
@@ -81,12 +102,33 @@ impl Recorder {
                 }
             }
         }
+        // Keep a bounded index of entry-file spans. In particular, do not
+        // interpret a byte offset into a child module as a hit in the root.
+        let spans = content
+            .map
+            .into_iter()
+            .flat_map(|map| {
+                map.entries.into_iter().filter_map(move |entry| {
+                    (entry.file.as_deref().unwrap_or(&map.file) == fuzukue_v3::leaf(&key.file)
+                        && !entry.source.is_empty()
+                        && entry.placement.page == view.page
+                        && entry.placement.valid(view.count))
+                    .then_some(Span {
+                        source: entry.source,
+                        site: entry.placement,
+                        embedding: entry.kind == "embedding",
+                    })
+                })
+            })
+            .collect::<Box<[_]>>();
+        bytes += std::mem::size_of_val(&*spans);
         (bytes <= LIMIT).then(|| Sheet {
             key: key.clone(),
             info: self.info.clone(),
             page: view.page,
             count: view.count,
             frame,
+            spans,
             paths,
             bytes,
         })
@@ -133,6 +175,30 @@ impl Recent {
 pub(super) struct Archive(Arc<Mutex<Recent>>);
 
 impl Archive {
+    pub(super) fn locate(&self, key: &Edition, offset: usize) -> Option<PreviewSite> {
+        let sheets: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .sheets
+            .iter()
+            .filter(|s| s.key == *key)
+            .cloned()
+            .collect();
+        let complete = sheets.len() == sheets.first()?.count;
+        // Match the compositor's nearest, then shortest rule. An enclosing
+        // block alone is not proof of the right page in a partial cache.
+        sheets
+            .iter()
+            .flat_map(|s| s.spans.iter())
+            .filter(|span| complete || (!span.embedding && span.source.contains(&offset)))
+            .min_by_key(|span| {
+                let closest = offset.clamp(span.source.start, span.source.end - 1);
+                (offset.abs_diff(closest), span.source.len(), span.site.page)
+            })
+            .map(|span| span.site)
+    }
+
     pub(super) fn save(&self, recorder: &mut Recorder, key: &Edition, view: &View) {
         if let Some(sheet) = recorder.record(key, view) {
             self.0.lock().unwrap().insert(sheet, LIMIT);
@@ -205,6 +271,54 @@ mod tests {
             },
             frame: json!({"view":data.to_string(),"paths":paths,"patch":false}),
         }
+    }
+
+    #[test]
+    fn navigate_reopened_pages_without_a_compositor_or_child_file_hits() {
+        let library = Library::default();
+        let mut recorder = Recorder::default();
+        let k = key();
+        for n in 0..3 {
+            let mut view = frame(n);
+            let rect = json!({"page":n,"left":8,"right":12,"top":26,"bottom":37});
+            let mut content: Value =
+                serde_json::from_str(view.frame["view"].as_str().unwrap()).unwrap();
+            content["map"] = json!({"file":"demo.yu","entries":[
+                {"source":{"start":2,"end":3},"placement":rect,"file":"child.yu","kind":"literal"},
+                {"source":{"start":0,"end":5},"placement":rect,"kind":"embedding"},
+                {"source":{"start":2*n,"end":2*n+2},"placement":rect,"kind":"literal"}
+            ]});
+            view.frame["view"] = Value::String(content.to_string());
+            library.archive.save(&mut recorder, &k, &view);
+            if n == 0 {
+                assert!(library.archive.locate(&k, 2).is_none());
+            }
+        }
+        let mut reader = Reader::default();
+        let view = reader
+            .view(
+                &library,
+                &k.file,
+                &k.source,
+                "hello",
+                &Files::new(),
+                0,
+                None,
+            )
+            .unwrap();
+        let loc =
+            |base: &str, rev, offset| reader.locate(&library, &k.file, base, rev, offset).unwrap();
+        assert!(loc("old", view.revision, 2).is_none());
+        assert!(loc(&k.source, view.revision + 1, 2).is_none());
+        assert_eq!(loc(&k.source, view.revision, 2).flatten().unwrap().page, 1);
+        assert_eq!(loc(&k.source, view.revision, 6).flatten().unwrap().page, 2);
+        assert!(
+            reader
+                .page(&library, &k.file, &k.source, view.revision, 1, None)
+                .unwrap()
+                .unwrap()
+                .cached
+        );
     }
 
     #[test]

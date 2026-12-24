@@ -1,8 +1,58 @@
-//! Read-only view of the optional math records in a Yumark v1 migration map.
+//! Manuscript synchronization and the optional math records in a v1 map.
 //! Keep the original JSON for saving and verification by the converter.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TexSide {
+    Tex,
+    Yumark,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TexCommand {
+    Status,
+    Follow {
+        version: String,
+    },
+    Sync {
+        #[serde(default)]
+        ticket: Option<String>,
+        #[serde(default)]
+        choices: Vec<TexSide>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TexConflict {
+    pub left: String,
+    pub right: String,
+    pub tex: String,
+    pub yumark: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TexReport {
+    Unpaired,
+    Tracked {
+        version: String,
+        changed: Vec<String>,
+        missing: Vec<String>,
+        local: bool,
+    },
+    Conflict {
+        ticket: String,
+        conflicts: Vec<TexConflict>,
+    },
+    Clean,
+    Applied {
+        outgoing: bool,
+    },
+}
 
 #[derive(Deserialize)]
 pub struct MathReport {

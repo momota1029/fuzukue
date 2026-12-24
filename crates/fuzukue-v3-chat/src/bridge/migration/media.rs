@@ -19,7 +19,7 @@ pub(super) struct Media {
 
 // TeX export must be able to use the new name as a literal filename.
 // Keep it distinct from other manuscripts sharing the same directory.
-fn prefix(entry: &str) -> String {
+pub(super) fn prefix(entry: &str) -> String {
     let leaf = fuzukue_v3::leaf(entry);
     let stem = leaf.rsplit_once('.').map_or(leaf, |s| s.0);
     if (1..=96).contains(&stem.len())

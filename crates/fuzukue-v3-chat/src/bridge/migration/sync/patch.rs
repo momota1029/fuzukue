@@ -1,0 +1,622 @@
+//! Project only changes to an existing TeX file. The unchanged parts of
+//! the source, including comments, macro spellings, package options and
+//! whitespace, never pass through a TeX printer.
+use super::super::book::Leaf;
+mod commands;
+use anyhow::{bail, ensure, Context, Result};
+use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    time::{Duration, Instant},
+};
+
+const MAX_TOKENS: usize = 450_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(super) struct Patch {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Token<'a> {
+    value: &'a str,
+    offset: usize,
+    leaf: usize,
+    math: bool,
+}
+impl Token<'_> {
+    fn end(self) -> usize {
+        self.offset + self.value.len()
+    }
+}
+
+fn lex<'a>(
+    s: &'a str,
+    base: usize,
+    leaf: usize,
+    tex: bool,
+    out: &mut Vec<Token<'a>>,
+) -> Result<()> {
+    let mut tail = s;
+    let mut math = false;
+    while let Some(c) = tail.chars().next() {
+        let begin = s.len() - tail.len();
+        if c.is_whitespace() {
+            tail = tail.trim_start();
+            continue;
+        }
+        if tex && c == '%' {
+            tail = tail.split_once('\n').map_or("", |(_, rest)| rest);
+            continue;
+        }
+        if !tex
+            && tail.starts_with("//")
+            && (begin == 0 || s[..begin].ends_with(char::is_whitespace))
+        {
+            tail = tail.split_once('\n').map_or("", |(_, rest)| rest);
+            continue;
+        }
+        tail = &tail[c.len_utf8()..];
+        let alphabet = |x: char| x.is_ascii_alphabetic() || x == '@';
+        if !tex
+            && c == '#'
+            && !math
+            && (begin == 0 || s[..begin].ends_with('\n'))
+            && tail.trim_start_matches('#').starts_with(':')
+        {
+            // A Yumark heading carries the key before the title. The TeX
+            // label follows it. Don't align the key across the heading.
+            tail = tail.trim_start_matches(|ch: char| !ch.is_whitespace());
+        } else if c == '$' {
+            if let Some(rest) = tail.strip_prefix('$') {
+                tail = rest;
+            }
+            math = !math;
+        } else if c == '\\' {
+            if tail.starts_with(alphabet) {
+                tail = tail.trim_start_matches(alphabet);
+            } else if let Some(sym) = tail.chars().next() {
+                tail = &tail[sym.len_utf8()..];
+            }
+        } else if c.is_ascii_alphabetic() {
+            tail = tail.trim_start_matches(|v: char| v.is_ascii_alphabetic());
+        } else if c.is_ascii_digit() {
+            tail = tail.trim_start_matches(|v: char| v.is_ascii_digit());
+        }
+        ensure!(
+            out.len() < MAX_TOKENS,
+            "同期対象の語数が多すぎます。章ごとに同期してください"
+        );
+        let value = &s[begin..s.len() - tail.len()];
+        out.push(Token {
+            value,
+            offset: base + begin,
+            leaf,
+            math,
+        });
+    }
+    Ok(())
+}
+
+fn tokens(s: &str, tex: bool) -> Result<Vec<Token<'_>>> {
+    let mut result = Vec::new();
+    lex(s, 0, 0, tex, &mut result)?;
+    Ok(result)
+}
+
+fn diff(old: &[Token<'_>], new: &[Token<'_>]) -> Result<Vec<DiffOp>> {
+    let a: Vec<_> = old.iter().map(|t| t.value).collect();
+    let b: Vec<_> = new.iter().map(|t| t.value).collect();
+    let until = Instant::now() + Duration::from_secs(3);
+    let ops = capture_diff_slices_deadline(Algorithm::Patience, &a, &b, Some(until));
+    ensure!(
+        Instant::now() < until,
+        "対応する語を特定できませんでした。変更量を小さくしてください"
+    );
+    Ok(ops)
+}
+
+fn aligned(old: &[Token<'_>], raw: &[Token<'_>]) -> Result<Vec<Option<usize>>> {
+    let mut hits = vec![None; old.len()];
+    for op in diff(old, raw)? {
+        if op.tag() == DiffTag::Equal {
+            for (left, right) in op.old_range().zip(op.new_range()) {
+                hits[left] = Some(right);
+            }
+        }
+    }
+    // Normalized key separators are only interchangeable *inside* a
+    // matching label/ref command and between already aligned neighbours.
+    let mut opened = None;
+    for (i, group) in old.windows(3).enumerate() {
+        match group[0].value {
+            "{" => opened = Some(i),
+            "}" => opened = None,
+            _ => {}
+        }
+        if group[1].value != "_" || hits[i + 1].is_some() {
+            continue;
+        }
+        let (Some(at), Some(end)) = (hits[i], hits[i + 2]) else {
+            continue;
+        };
+        if end != at + 2 || raw[at + 1].value != ":" {
+            continue;
+        }
+        let Some(brace) = opened else {
+            continue;
+        };
+        if brace > 0
+            && matches!(
+                old[brace - 1].value,
+                r"\label" | r"\ref" | r"\eqref" | r"\pageref" | r"\autoref" | r"\cref"
+            )
+            && hits[brace].is_some()
+            && hits[brace - 1].is_some()
+        {
+            hits[i + 1] = Some(at + 1);
+        }
+    }
+    Ok(hits)
+}
+
+fn part<'a>(src: &'a str, toks: &[Token<'_>], span: Range<usize>) -> &'a str {
+    if span.is_empty() {
+        ""
+    } else {
+        &src[toks[span.start].offset..toks[span.end - 1].end()]
+    }
+}
+
+fn separator(text: &str, left: Option<Token<'_>>, right: Option<Token<'_>>) -> &'static str {
+    match (left, right) {
+        (Some(a), Some(b)) if a.leaf == b.leaf && a.end() < b.offset => {
+            let gap = &text[a.end()..b.offset];
+            if !gap.trim().is_empty() {
+                ""
+            } else if gap.matches('\n').count() >= 2 {
+                "\n\n"
+            } else if gap.contains('\n') {
+                "\n"
+            } else {
+                " "
+            }
+        }
+        _ => "",
+    }
+}
+
+fn literal(text: &str) -> String {
+    let mut s = String::new();
+    for c in text.chars() {
+        match c {
+            // Preserve math tokens. An edit that needs different markup
+            // will take the checked LaTeX path after round-trip validation.
+            '%' | '#' | '&' => {
+                s.push('\\');
+                s.push(c);
+            }
+            '–' => s.push_str("--"),
+            '—' => s.push_str("---"),
+            _ => s.push(c),
+        }
+    }
+    s
+}
+
+// TeX consumes the entire control word. Replacing '+' in 'x+y' with
+// '\ast' must not produce the unrelated command '\asty'.
+fn joins_control_word(left: &str, right: &str) -> bool {
+    let letter = |c: char| c.is_ascii_alphabetic() || c == '@';
+    if !right.starts_with(letter) {
+        return false;
+    }
+    let head = left.trim_end_matches(letter);
+    head.len() != left.len() && head.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
+}
+
+struct Correspondence<'a> {
+    new: Vec<Token<'a>>,
+    raw: Vec<Token<'a>>,
+    hits: Vec<Option<usize>>,
+    files: &'a BTreeMap<String, String>,
+    leaves: &'a [Leaf],
+    target: &'a str,
+    tex: bool,
+}
+
+impl<'a> Correspondence<'a> {
+    fn locate(&self, change: DiffOp) -> Result<Patch> {
+        let before = change.old_range();
+        let after = change.new_range();
+        let old_prev = before
+            .start
+            .checked_sub(1)
+            .and_then(|i| self.hits[i])
+            .map(|i| self.raw[i]);
+        let old_next = self
+            .hits
+            .get(before.end)
+            .copied()
+            .flatten()
+            .map(|i| self.raw[i]);
+        let next = |i: usize| self.new.get(i).copied();
+        let prev = |i: usize| i.checked_sub(1).and_then(next);
+        let input = part(self.target, &self.new, after.clone());
+        ensure!(!input.contains('\0'), "無効な文字が含まれています");
+        if !self.tex {
+            // Never insert an unprinted Yumark math word (e.g. dot, cal,
+            // subset) as LaTeX letters. Keep simple number corrections local.
+            let in_math = prev(after.start).is_some_and(|t| t.math);
+            ensure!(
+                !input.contains('$') && (!in_math || input.chars().all(|c| c.is_ascii_digit())),
+                "数式の構造変換が必要です"
+            );
+        }
+        let mut text = if self.tex {
+            input.to_owned()
+        } else {
+            literal(input)
+        };
+        let (leaf, mut start, mut end) = if !before.is_empty() {
+            let first = self.hits[before.start].context("TeX の変更元が不明です")?;
+            let last = first + before.len() - 1;
+            ensure!(
+                self.hits[before.clone()]
+                    .iter()
+                    .copied()
+                    .eq((first..=last).map(Some)),
+                "TeX の変更範囲が連続していません"
+            );
+            let a = self.raw[first];
+            let b = self.raw[last];
+            ensure!(a.leaf == b.leaf, "変更が複数の原本にまたがっています");
+            let file = &self.files[&self.leaves[a.leaf].path];
+            for pair in self.raw[first..=last].windows(2) {
+                let gap = &file[pair[0].end()..pair[1].offset];
+                ensure!(gap.trim().is_empty(), "変更範囲に TeX のコメントがあります");
+            }
+            (a.leaf, a.offset, b.end())
+        } else {
+            // Use a neighbouring token in the same text run. Do not cross
+            // a label argument, comment, environment delimiter or input.
+            let left = separator(self.target, prev(after.start), next(after.start));
+            let right = separator(self.target, prev(after.end), next(after.end));
+            let prev_space = !left.is_empty();
+            let next_space = !right.is_empty();
+            // When wrapping existing words, keep the original separator
+            // outside the group. Two adjacent groups can share a single
+            // insertion at the boundary: "a b" -> "a} \textbf{b".
+            if self.tex {
+                if let (Some(a), Some(b)) = (old_prev, old_next) {
+                    if let Some(patch) = self.wrap_gap(a, b, input, left, right) {
+                        return Ok(patch);
+                    }
+                }
+            }
+            let use_right = match (old_prev, old_next) {
+                (None, None) => bail!("TeX の挿入位置が不明です"),
+                (None, _) => true,
+                (_, None) => false,
+                (Some(a), Some(b)) => {
+                    let neighbours = a.leaf == b.leaf
+                        && a.end() <= b.offset
+                        && self.files[&self.leaves[a.leaf].path][a.end()..b.offset]
+                            .trim()
+                            .is_empty();
+                    if self.tex
+                        && b.value == r"\maketitle"
+                        && input.starts_with(r"\begin{abstract}")
+                    {
+                        // In AMS output the authors may follow \begin{document}
+                        // even when the original declares them in the preamble.
+                        true
+                    } else if left.contains('\n') != right.contains('\n') {
+                        right.contains('\n')
+                    } else {
+                        neighbours
+                            && next_space
+                            && !matches!(b.value, "}" | "]" | "$" | "." | "," | "。" | "、")
+                            || !neighbours && !prev_space && next_space
+                    }
+                }
+            };
+            if use_right {
+                let b = old_next.context("挿入位置が見つかりません")?;
+                if right != " "
+                    || !self.tex
+                    || (b.value == "$" && b.math)
+                    || !matches!(b.value, "$" | "}" | "=" | "+" | "-" | "," | ".")
+                {
+                    text.push_str(right);
+                }
+                (b.leaf, b.offset, b.offset)
+            } else {
+                let a = old_prev.context("挿入位置が見つかりません")?;
+                if left != " "
+                    || !self.tex
+                    || (a.value == "$" && !a.math)
+                    || !matches!(a.value, "$" | "{" | "=" | "+" | "-")
+                {
+                    text.insert_str(0, left);
+                }
+                (a.leaf, a.end(), a.end())
+            }
+        };
+        let file = &self.leaves[leaf];
+        let src = &self.files[&file.path];
+        // Remove at most one separator, respecting source line breaks.
+        if text.is_empty() && !before.is_empty() {
+            if src[end..file.end].starts_with(' ')
+                && (src[file.start..start].ends_with(char::is_whitespace)
+                    || start == file.start
+                    || src[file.start..start].ends_with('{'))
+            {
+                end += 1;
+            } else if src[file.start..start].ends_with(' ')
+                && src[end..file.end].starts_with(['.', ',', '。', '、', '}'])
+            {
+                start -= 1;
+            }
+        }
+        let right = &src[end..];
+        if joins_control_word(&src[..start], if text.is_empty() { right } else { &text }) {
+            text.insert(0, ' ');
+        }
+        if joins_control_word(&text, right) {
+            text.push(' ');
+        }
+        if src.contains("\r\n") {
+            text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        ensure!(
+            self.tex
+                || !text.contains('\\')
+                || text
+                    .replace(r"\%", "")
+                    .replace(r"\#", "")
+                    .replace(r"\&", "")
+                    .find('\\')
+                    .is_none(),
+            "Yumark のコマンドには構造変換が必要です"
+        );
+        Ok(Patch {
+            path: file.path.clone(),
+            start,
+            end,
+            text,
+        })
+    }
+
+    fn wrap_gap(
+        &self,
+        a: Token<'_>,
+        b: Token<'_>,
+        input: &str,
+        left: &str,
+        right: &str,
+    ) -> Option<Patch> {
+        if a.math || b.math || a.leaf != b.leaf || a.end() >= b.offset || input.contains('\n') {
+            return None;
+        }
+        let path = &self.leaves[a.leaf].path;
+        let gap = &self.files[path][a.end()..b.offset];
+        if !gap.trim().is_empty() || gap.matches('\n').count() >= 2 {
+            return None;
+        }
+        let (start, end, text) = match (left, right) {
+            (" ", "") if input.ends_with('{') => (b.offset, b.offset, input.to_owned()),
+            ("", " ") if input.starts_with('}') => (a.end(), a.end(), input.to_owned()),
+            ("", "") if input.starts_with('}') && input.ends_with('{') => {
+                let (end, start) = input.split_once(' ')?;
+                if !end.ends_with('}') || !start.starts_with('\\') {
+                    return None;
+                }
+                (a.end(), b.offset, format!("{end}{gap}{start}"))
+            }
+            _ => return None,
+        };
+        Some(Patch {
+            path: path.clone(),
+            start,
+            end,
+            text,
+        })
+    }
+}
+
+pub(super) fn transfer(
+    before: &str,
+    after: &str,
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+    tex: bool,
+    map: &serde_json::Value,
+) -> Result<Vec<Patch>> {
+    let (before, after) = if tex {
+        (before, after)
+    } else {
+        let (head, a) = before
+            .split_once("\n...\n")
+            .context("Yumark の本文が見つかりません")?;
+        let (other, b) = after
+            .split_once("\n...\n")
+            .context("Yumark の本文が見つかりません")?;
+        ensure!(head == other, "ヘッダーの変更には構造変換が必要です");
+        (a, b)
+    };
+    let old = tokens(before, tex)?;
+    let new = tokens(after, tex)?;
+    let ops = diff(&old, &new)?;
+    let changes: Vec<_> = ops
+        .iter()
+        .copied()
+        .filter(|op| op.tag() != DiffTag::Equal)
+        .collect();
+    ensure!(changes.len() <= 2048, "一度に同期する差分が多すぎます");
+    let raw = source_tokens(files, leaves)?;
+    let hits = aligned(&old, &raw)?;
+    let reverse = Correspondence {
+        new,
+        raw,
+        hits,
+        files,
+        leaves,
+        target: after,
+        tex,
+    };
+    let mut macros = None;
+    let mut patches = Vec::with_capacity(changes.len());
+    for op in changes {
+        match reverse.locate(op) {
+            Ok(patch) => patches.push(patch),
+            Err(error) if tex => {
+                let spans =
+                    macros.get_or_insert_with(|| commands::Expansions::new(&ops, old.len(), map));
+                let patch = spans.edit(&reverse, op).ok_or(error)?;
+                patches.push(patch);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    patches.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));
+    patches.dedup();
+    ensure!(patches.windows(2).all(|v| v[0].path!=v[1].path || (v[0].end<=v[1].start && v[0].start!=v[1].start)),
+        "同じ原本範囲に異なる変更が重なっています");
+    Ok(patches)
+}
+
+fn source_tokens<'a>(
+    files: &'a BTreeMap<String, String>,
+    leaves: &[Leaf],
+) -> Result<Vec<Token<'a>>> {
+    let mut raw = Vec::new();
+    for (i, leaf) in leaves.iter().enumerate() {
+        let section = files
+            .get(&leaf.path)
+            .and_then(|s| s.get(leaf.start..leaf.end))
+            .context("原本の範囲を読み取れません")?;
+        lex(section, leaf.start, i, true, &mut raw)?;
+    }
+    Ok(raw)
+}
+
+pub(super) type Spans = BTreeMap<String, Vec<[usize; 4]>>;
+
+#[test]
+fn math_edits_keep_control_words_and_outside_prose_separate() -> Result<()> {
+    assert!(joins_control_word(r"$x\alpha", "y"));
+    assert!(!joins_control_word(r"$x\\alpha", "y"));
+    assert!(!joins_control_word(r"$x\alpha", " y"));
+    assert!(!joins_control_word(r"$x\alpha", "2"));
+    let text = "For $x+y$.";
+    let files = BTreeMap::from([("part.tex".into(), text.into())]);
+    let leaves = [Leaf {
+        path: "part.tex".into(),
+        start: 0,
+        end: text.len(),
+    }];
+    let mut original = text.to_owned();
+    for patch in transfer(
+        "For $ x + y $.",
+        r"For $ x \ast y $ we have $ z $.",
+        &files,
+        &leaves,
+        true,
+        &serde_json::Value::Null,
+    )?
+    .into_iter()
+    .rev()
+    {
+        original.replace_range(patch.start..patch.end, &patch.text);
+    }
+    assert_eq!(original, r"For $x\ast y$ we have $ z $.");
+    Ok(())
+}
+
+#[test]
+fn inline_groups_wrap_only_the_word_preserving_author_whitespace() -> Result<()> {
+    let text = "a\tshort\r\n  paragraph today.";
+    let files = BTreeMap::from([("part.tex".into(), text.into())]);
+    let leaves = [Leaf {
+        path: "part.tex".into(),
+        start: 0,
+        end: text.len(),
+    }];
+    for (after, expected) in [
+        (
+            r"a \emph{short} paragraph today.",
+            "a\t\\emph{short}\r\n  paragraph today.",
+        ),
+        (
+            r"a \emph{short} \textbf{paragraph} today.",
+            "a\t\\emph{short}\r\n  \\textbf{paragraph} today.",
+        ),
+    ] {
+        let mut original = text.to_owned();
+        for p in transfer(
+            "a short paragraph today.",
+            after,
+            &files,
+            &leaves,
+            true,
+            &serde_json::Value::Null,
+        )?
+        .into_iter()
+        .rev()
+        {
+            original.replace_range(p.start..p.end, &p.text);
+        }
+        assert_eq!(original, expected);
+    }
+    Ok(())
+}
+
+/// Bidirectional UTF-8 anchors for viewing, never for committing a patch.
+/// Coalesce uninterrupted literal runs, including matching whitespace.
+pub(super) fn positions(
+    notation: &fuzukue_v3::math::Notation,
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+    report: &serde_json::Value,
+) -> Result<(Spans, Spans)> {
+    let draft = &notation.text;
+    let start = draft.find("\n...\n").map_or(0, |i| i + 5);
+    let mut output = vec![];
+    lex(&draft[start..], start, 0, false, &mut output)?;
+    let input = source_tokens(files, leaves)?;
+    let mut spans = Spans::new();
+    let mut pairs = Vec::new();
+    for op in diff(&input, &output)? {
+        if op.tag() != DiffTag::Equal {
+            continue;
+        }
+        for (a, b) in op.old_range().zip(op.new_range()) {
+            pairs.push((a, b));
+            let src = input[a];
+            let dest = output[b];
+            let path = &leaves[src.leaf].path;
+            if !spans.contains_key(path) {
+                spans.insert(path.clone(), vec![]);
+            }
+            let lines = spans.get_mut(path).unwrap();
+            if let Some(prev) = lines.last_mut() {
+                if src.offset >= prev[1]
+                    && src.offset - prev[1] == dest.offset - prev[3]
+                    && files[path][prev[1]..src.offset] == draft[prev[3]..dest.offset]
+                {
+                    prev[1] = src.end();
+                    prev[3] = dest.end();
+                    continue;
+                }
+            }
+            lines.push([src.offset, src.end(), dest.offset, dest.end()]);
+        }
+    }
+    let commands = commands::anchors(notation, report, leaves, &input, &output, &pairs);
+    Ok((spans, commands))
+}

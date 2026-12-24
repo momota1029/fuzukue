@@ -160,6 +160,16 @@ pub(super) fn assign(
         }
     }
     let target: usize = dst.values().map(Vec::len).sum();
+    // Text anchors don't include math boxes. A PDF does include their
+    // scripts. Keep all glyphs in the alignment, but also measure the
+    // agreement of the two bodies without the smaller script sizes.
+    let body_size = |p: Point| 4 * p.size >= 3 * d.em;
+    let full_size = dst
+        .values()
+        .flatten()
+        .filter(|(_, p)| body_size(*p))
+        .count();
+    let mut full_matches = 0;
     // A long article can drift by two sheets in the middle and still
     // finish on the same page. Keep the tight local band for short works.
     let drift = if movable {
@@ -205,7 +215,8 @@ pub(super) fn assign(
             }
             p.anchors.insert(i, point);
             if body {
-                matched += 1
+                matched += 1;
+                full_matches += usize::from(body_size(point));
             }
         }
     }
@@ -214,10 +225,16 @@ pub(super) fn assign(
         "Insufficient text agreement"
     );
     ensure!(
-        d.pages == pdf.pages.len() || pagination_agrees(matched, total, target, latin),
-        "Different pagination"
+        d.pages == pdf.pages.len()
+            || pagination_agrees(matched, total, target, latin)
+            || latin && prose_agrees(matched, total, full_matches, full_size),
+        "Different pagination ({matched}/{total}, target {target}, Latin {latin})"
     );
     Ok((matched, total))
+}
+
+fn prose_agrees(matched: usize, total: usize, body_matches: usize, body_size: usize) -> bool {
+    matched * 10 >= 9 * total && body_matches * 4 >= 3 * total.max(body_size)
 }
 
 fn pagination_agrees(matched: usize, total: usize, target: usize, latin: bool) -> bool {
@@ -229,6 +246,14 @@ fn pagination_agrees(matched: usize, total: usize, target: usize, latin: bool) -
         } else {
             matched * 10 >= 9 * target
         }
+}
+
+#[test]
+fn scripts_cannot_stand_in_for_missing_prose() {
+    assert!(prose_agrees(97, 100, 90, 120));
+    assert!(!prose_agrees(97, 100, 89, 120));
+    assert!(!prose_agrees(97, 100, 74, 85));
+    assert!(!prose_agrees(89, 100, 80, 90));
 }
 
 #[test]
