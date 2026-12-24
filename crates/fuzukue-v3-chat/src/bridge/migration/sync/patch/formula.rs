@@ -8,6 +8,37 @@ fn number(value: &Value) -> Option<usize> {
     value.as_u64()?.try_into().ok()
 }
 
+// A save can strip trailing spaces, replace CRLF or remove a final
+// blank line. The importer records offsets in the *original* bytes.
+// Walk both texts without allocating a second, normalized manuscript.
+fn changed_letter(before: &str, after: &str) -> Option<(usize, char)> {
+    let mut other = after.trim_ascii_end().lines();
+    let mut offset = 0;
+    let mut change = None;
+    for line in before.trim_ascii_end().split_inclusive('\n') {
+        let old = line.trim_ascii_end().as_bytes();
+        let new = other.next()?.trim_ascii_end().as_bytes();
+        if old != new {
+            if change.is_some() || old.len() != new.len() {
+                return None;
+            }
+            let i = old.iter().zip(new).position(|(a, b)| a != b)?;
+            if !old[i].is_ascii_alphabetic()
+                || !new[i].is_ascii_alphabetic()
+                || old[i + 1..] != new[i + 1..]
+            {
+                return None;
+            }
+            change = Some((offset + i, char::from(new[i])));
+        }
+        offset += line.len();
+    }
+    if other.next().is_some() {
+        return None;
+    }
+    change
+}
+
 pub(super) fn variable(
     before: &str,
     after: &str,
@@ -15,19 +46,7 @@ pub(super) fn variable(
     leaves: &[Leaf],
     map: &Value,
 ) -> Option<Patch> {
-    if before.len() != after.len() {
-        return None;
-    }
-    let byte = before
-        .bytes()
-        .zip(after.bytes())
-        .position(|(a, b)| a != b)?;
-    if !before.as_bytes()[byte].is_ascii_alphabetic()
-        || !after.as_bytes()[byte].is_ascii_alphabetic()
-        || before[byte + 1..] != after[byte + 1..]
-    {
-        return None;
-    }
+    let (byte, replacement) = changed_letter(before, after)?;
     let old = &before[byte..byte + 1];
     let formula = map["math"]["formulas"].as_array()?.iter().find(|row| {
         number(&row["yu_start"]).is_some_and(|start| start <= byte)
@@ -80,7 +99,7 @@ pub(super) fn variable(
             path: path.clone(),
             start: at + offset,
             end: at + offset + 1,
-            text: after[byte..byte + 1].into(),
+            text: replacement.to_string(),
         });
     }
     found
@@ -113,5 +132,30 @@ fn variables_respect_control_words_byte_offsets_and_ambiguous_formulas() {
     }
     for text in [r"$\P$", r"$\mathcal{P}_P$", r"$\mathcal Q$"] {
         assert!(example(text, text, 0, text.len()).is_none());
+    }
+}
+
+#[test]
+fn keep_original_byte_offset_when_an_editor_trims_lines_on_save() {
+    let raw = "式の説明  \r\n\r\n項 │ $ cal(P) $ \t\r\n終わり\r\n\r\n";
+    let tidy = "式の説明\n\n項 │ $ cal(Z) $\n終わり\n";
+    assert_eq!(
+        changed_letter(raw, tidy),
+        Some((raw.find('P').unwrap(), 'Z'))
+    );
+    assert_eq!(
+        changed_letter(tidy, raw),
+        Some((tidy.find('Z').unwrap(), 'P'))
+    );
+    for other in [
+        tidy.replace('Z', "P"),
+        tidy.replace("cal", "Cal"),
+        tidy.replace("項 ", "項"),
+        tidy.replace("\n\n", "\n"),
+        tidy.replace("終わり", "終えり"),
+        tidy.replace('Z', "9"),
+        format!("{tidy}追記"),
+    ] {
+        assert_eq!(changed_letter(raw, &other), None);
     }
 }

@@ -501,6 +501,15 @@ finite star & $\mathcal P_\lambda^\star$ \tabularnewline
     assert br"\mathcal P_\lambda^\star" in before
     assert (root / "frames.tex").read_bytes() == before.replace(br"\mathcal P", br"\mathcal Z")
     assert (root / "main.tex").read_bytes() == main
+    # Emulate an editor that changes line endings and trims spaces on save.
+    manuscript = root / "main.yu"
+    tidy = b"\r\n".join(line.rstrip() for line in manuscript.read_bytes().splitlines()).rstrip() + b"\r\n"
+    tidy = tidy.replace(b"cal(Z)", b"cal(Q)")
+    manuscript.write_bytes(tidy)
+    request(root, "applied", "main.yu", "sync")
+    assert manuscript.read_bytes() == tidy
+    assert (root / "frames.tex").read_bytes() == before.replace(br"\mathcal P", br"\mathcal Q")
+    assert (root / "main.tex").read_bytes() == main
     request(root, "clean", "main.tex")
 
 
