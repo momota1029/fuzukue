@@ -7,12 +7,38 @@ use super::{
     patch, *,
 };
 use fuzukue_v3::{layout::Host, leaf};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ffi::OsStr, path::Path};
+use tempfile::TempDir;
 
 pub(super) struct Import {
     pub source: String,
     pub map: Value,
     pub generated: Files,
+}
+
+// A redirected Windows TEMP can allow file I/O but reject canonicalization.
+// Validate the empty copy before putting any manuscript bytes there. Keep
+// the original folder name for manuscripts moved between machines.
+fn verification_copy(
+    name: &OsStr,
+    scratch: &Path,
+    fallback: Option<&Path>,
+) -> std::io::Result<(TempDir, PathBuf)> {
+    let create = |base: &Path| {
+        let temp = tempfile::Builder::new()
+            .prefix("fuzukue-tex-")
+            .tempdir_in(base)?;
+        let root = temp.path().join(name);
+        fs::create_dir(&root)?;
+        Ok((temp, root.canonicalize()?))
+    };
+    match create(scratch) {
+        Err(error) => match fallback.filter(|p| p.is_absolute() && *p != scratch) {
+            Some(dir) => create(dir),
+            None => Err(error),
+        },
+        ok => ok,
+    }
 }
 
 // Importing the same TeX on another day must not edit a published
@@ -218,13 +244,16 @@ impl Import {
         target: &str,
         structural: bool,
     ) -> Result<(Import, Files)> {
-        let temp = tempfile::tempdir()?;
-        // Preserve the project basename for manuscripts moved between machines.
-        let root = temp
-            .path()
-            .join(project.root.file_name().context("作業フォルダが不正です")?);
-        fs::create_dir(&root)?;
-        let root = root.canonicalize()?;
+        #[cfg(windows)]
+        let fallback = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let fallback: Option<PathBuf> = None;
+        let (_temp, root) = verification_copy(
+            project.root.file_name().context("作業フォルダが不正です")?,
+            &std::env::temp_dir(),
+            fallback.as_deref(),
+        )
+        .context("TeX の再変換を確認する一時フォルダを開けません")?;
         let mut inputs = self.inputs()?;
         for (path, revision) in &mut inputs {
             let bytes = changes.get(path).unwrap_or(&batch.old[path]);
@@ -368,4 +397,30 @@ pub(super) fn equivalent(a: &str, b: &str) -> bool {
         out
     }
     a == b || normal(a) == normal(b)
+}
+
+#[test]
+fn verification_uses_a_private_copy_even_when_temp_is_unavailable() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let base = home.path().canonicalize()?;
+    let scratch = base.join("temp");
+    let local = base.join("local");
+    fs::create_dir(&local)?;
+    fs::write(&scratch, "not a directory")?;
+    let name = OsStr::new("分割 原稿");
+    assert!(verification_copy(name, &scratch, None).is_err());
+    assert!(verification_copy(name, &scratch, Some(Path::new("."))).is_err());
+    let (guard, root) = verification_copy(name, &scratch, Some(&local))?;
+    assert!(root.starts_with(&local));
+    assert_eq!(root.file_name(), Some(name));
+    assert_eq!(root, root.canonicalize()?);
+    fs::write(root.join("proof.tex"), "edited")?;
+    drop(guard);
+    assert!(local.read_dir()?.next().is_none());
+    assert_eq!(fs::read_to_string(&scratch)?, "not a directory");
+    fs::remove_file(&scratch)?;
+    fs::create_dir(&scratch)?;
+    let (_guard, root) = verification_copy(name, &scratch, Some(&local))?;
+    assert!(root.starts_with(&scratch));
+    Ok(())
 }
