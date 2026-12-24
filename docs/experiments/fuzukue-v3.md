@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
-2026-12-23 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-この版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/72208e438f4bbfea2d17a3a10023645fe6db71c5) の `yumark-app desk-v3` と
+2026-12-24 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
+この版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/f63b78db367e859b73a442f0a35e23dca64f4872) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -9,7 +9,7 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.12](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.12) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.13](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.13) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。開発の操作は［対話］にまとまっている。
 [チャットを選ぶ](#チャットを選ぶ)と、この端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
@@ -66,7 +66,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.12/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.13/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -84,7 +84,7 @@ Windows x64 の PowerShell で実行する。WSL を使わず Windows だけで�
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.12/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.13/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -167,14 +167,20 @@ Linux では `~/.local/share/fuzukue-v3/client` がプロファイルになる�
 
 preview.2 でログイン済みでも送信直後に `exit code: 2` になった場合は、preview.3 以降に更新して再度送信する。
 初回の送信前に、サーバーが `codex exec --help` で `--no-subagents` に対応するかを判定する。
-通常の対話では、対応する Codex app-server から回答本文を受け取り、生成中の内容を同期する。
-作業報告や編集案は途中表示に含めず、確定した回答を履歴に保存する。
+対応する Codex app-server から回答本文を受け取り、生成中の内容を同期する。
+モデルが話した途中経過と確定した回答は履歴に残す。内部の推論や未確定の編集データは表示しない。
 CLI が非対応の場合や、利用者の追加 MCP・プロバイダー設定などを分離できない場合は、
 依頼を渡す前に従来の `codex exec` に切り替え、完了後に回答を表示する。
+
 中断できる作業中は、入力欄が空なら［中断］、本文または添付があれば送信ボタンを表示する。
-作業中も送信ボタンまたは Ctrl + Enter（Mac は ⌘ Enter）で追加の依頼を送信待ちにできる。
-入力欄の上で個別に取り消せる。送信待ちはクライアントのメモリ内に会話ごとに保持し、終了時に破棄する。
-同じ会話を開いて同期し、前の依頼が終了すると先頭から順に送る。開発の作業先が変わった場合は元の選択に戻るまで送らない。
+［作業中に補足を送る］と表示されている間は、送信ボタンまたは Ctrl + Enter（Mac は ⌘ Enter）で
+進行中の Codex に追加の指示や資料を渡せる。元の依頼の権限と作業先を使う。
+Codex が同じ作業で受信すると、途中報告の間に［作業中の補足］が残る。
+添付はこの対話の inbox に追加し、起動中の MCP から必要なものだけ読める。
+終了と行き違った場合や受信を確認できなかった場合は、入力内容とエラーを表示する。
+再送前に履歴を確かめる。入力内容が後から別の依頼として自動で送られることはない。
+デモ、直接の `/tex`、非対応の CLI、担当者の調査中など、Codex の本体に届かない間は補足を送れない。
+
 ［対話］の開発作業では Codex から届くメッセージと回答本文を生成中から同期し、会話と右の作業一覧に表示する。
 ファイル変更を表示し、コマンドの終了コードだけの行は省く。
 従来の `codex exec` では、メッセージが一つ完成するごとに表示する。途中の本文は履歴に保存しない。
@@ -297,7 +303,25 @@ Ctrl+Shift+T は接続先をまたいで直前に閉じたタブを戻す。
 
 紙面とコードを両方表示すると、左がコード、右が紙面になる。片方を隠すともう片方が中央全体を使う。
 最後の一つを隠す操作で反対側に切り替わる。どの表示でも原稿と取り消し履歴は一つ。
+文書の紙面は縦一列に並ぶ。ページの境界でスクロールを止めず、見えているページとその前後を順に描く。
+隣のページでも本文をクリックするとその位置から編集できる。スライドは一枚ずつ表示する。
+文字の入力はまず編集行に反映し、組版後に折り返しとページ位置を更新する。
 紙面を隠している間はプレビューの更新を休む。コードの変更は保存され、紙面を開き直すと追いつく。
+
+見えている範囲と前後 2 ページから不足分を 1 ページずつ取得する。たとえば 100〜102 ページが
+見えているときの取得範囲は 98〜104 ページ。未表示のページへ直接移動しても途中のページは取得しない。
+この範囲は表示データに対するもので、初回の組版や編集後の改ページ・相互参照の計算は原稿全体に及ぶ。
+
+サーバーで組版する場合、初回に本文と組版用ファイルの版を照合する。同じ原稿と依存ファイルを
+開いている人がいれば、その版の組版結果を共有する。紙面全体の情報は初回に受け取る。
+スクロール中は表示中の版とページ番号を指定して描画命令と編集位置を受け取り、原稿を
+読み直さない。別の端末で保存されると、編集中の版とそれまで読んでいた版が分かれる。
+接続が切れた場合は再照合する。最後の利用者が閉じると、その版の組版プロセスを終了する。
+直近に配信した完全なページはサーバーのメモリに残る（合計 64 MiB 相当、最大 512 ページ）。
+同じ原稿を開き直すと、記録のあるページは組版せずに返す。記録のないページに移ったときや、
+スライドを動かすとき、書き出すときにその版の組版を再開する。
+この記録はファイルには保存しない。サーバーの再起動後は新たに組版する。
+旧版のサーバーに接続したときは従来のページ取得手順を使う。
 
 紙面の本文をクリックした後の ↑ と ↓ は、編集できる行のうち元の横位置に近い所へ移る。
 Shift を押しながら動かすと選択を拡張する。文書は次のページや前のページへ進み、
@@ -685,7 +709,7 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
 
 ## 紙面と同期の制約
 
-- 原稿は公開フォルダ内の UTF-8 の `.yu`（最大 1 MiB）。同じ階層の他の `.yu`、`.bib`、`.toml`、
+- 原稿は公開フォルダ内の UTF-8 の `.yu`（最大 4 MiB）。同じ階層の他の `.yu`、`.bib`、`.toml`、
   `.txt`、`.csv` は組版用にまとめて端末にも渡す。UTF-8 以外のファイルと単体で 4 MiB を超えるファイルは除く。
   組版用に渡す上限は合計 4 MiB、256 件。
 - 入力直後の本文は端末で仮に折り返す。端末に組版プログラムと書体のフォルダを指定すると、そのまま端末で組版する。指定がそろっていない場合は保存後のサーバーの組版結果を使う。
@@ -783,7 +807,7 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `APPS_REV` に固定している。[TeX 移行用の組版エンジン](../../tools/tex-layout/README.md)を全環境で使う。ビルドには公開権限を渡さない。
-公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.12`。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.13`。
 `main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の5ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
@@ -799,7 +823,7 @@ Windows 用 ZIP、通常の Mac 版 2 本、カード編集用の `cards-macos-2
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py --cards input staged v3.0.0-preview.12
+python3 -B scripts/release/prepare-v3.py --cards input staged v3.0.0-preview.13
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 
