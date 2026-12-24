@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.14 以降](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.14) を
+[Fuzukue v3.0.0-preview.15 以降](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.15) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -93,7 +93,7 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 
 ### 同じ章を複数回使うスライドと図のラベル
 
-preview.14 の後の開発版では、Beamer で同じ章を複数回読み込む場合に、
+preview.15 では、Beamer で同じ章を複数回読み込む場合に、
 各回の `\newif` の値に応じて表示される範囲を、スライド順に対応付けます。
 たとえば最初は解説、2 回目は証明を表示する同じファイルで、証明の文を編集すると、
 書き戻す先は証明を記した分岐内です。分岐自体は維持されます。
