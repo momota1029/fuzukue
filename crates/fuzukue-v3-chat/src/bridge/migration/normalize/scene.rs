@@ -1189,6 +1189,33 @@ mod tests {
     }
 
     #[test]
+    fn single_run_labels_keep_their_anchor_when_the_text_changes() {
+        let pic = r"\begin{tikzpicture}
+        \draw (0,0) rectangle (8,4);
+        \node at (4,2) {short};
+        \end{tikzpicture}";
+        let render = |input: &str| drawing(input, "", [0; 3], "", false, None, None).unwrap();
+        for (option, expected) in [
+            ("", "text_at(size="),
+            ("anchor=west", r#"text_at(align="start","#),
+            ("anchor=east", r#"text_at(align="end","#),
+            ("right", r#"text_at(align="start","#),
+            ("left", r#"text_at(align="end","#),
+        ] {
+            let node = if option.is_empty() {
+                r"\node".to_owned()
+            } else {
+                format!(r"\node[{option}]")
+            };
+            let source = pic.replace(r"\node", &node);
+            let before = render(&source);
+            let after = render(&source.replace("short", "longer text"));
+            assert!(before.contains(expected), "{option}: {before}");
+            assert_eq!(before.replace("short", "longer text"), after, "{option}");
+        }
+    }
+
+    #[test]
     fn editable_labels_and_bounded_loops() {
         let preamble = r"\newcommand{\Family}[1]{\Gamma_{#1}}";
         let pic = r"\begin{tikzpicture}

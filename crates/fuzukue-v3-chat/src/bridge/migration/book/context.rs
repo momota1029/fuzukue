@@ -2,7 +2,9 @@
 //! document whose literal include graph actually visits this path. For
 //! multiple editions, intersect declarations without choosing a parent.
 use super::super::normalize::Common;
-use super::{command, ensure, group, opaque, Book, Project, Result};
+use super::{command, ensure, group, opaque, Book, Leaf, Project, Result};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 #[derive(Default)]
 pub(super) struct Header {
@@ -40,13 +42,18 @@ pub(super) fn header(source: &str) -> Header {
 // \newif switches to select a different section of the file each time.
 // Retain only declarations and assignments that affect this fragment.
 // Never pick an arbitrary occurrence or duplicate an identical one.
-fn appearances(tex: &str, parts: &[std::ops::Range<usize>]) -> Option<String> {
-    use std::collections::{BTreeMap, BTreeSet};
+type Switches<'a> = BTreeMap<&'a str, bool>;
+
+fn each_appearance<'a>(
+    tex: &'a str,
+    parts: &[Range<usize>],
+    mut visit: impl FnMut(&str, &'a str, &Switches<'a>) -> Option<()>,
+) -> Option<()> {
     let mut values = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut at = 0;
-    let mut out = String::new();
     for part in parts {
+        let mut declarations = String::new();
         let mut s = tex.get(at..part.start)?;
         let body = tex.get(part.clone())?;
         at = part.end;
@@ -73,7 +80,7 @@ fn appearances(tex: &str, parts: &[std::ops::Range<usize>]) -> Option<String> {
                     }
                     if body.contains(&format!(r"\{name}")) {
                         values.insert(key, false);
-                        out.push_str(&format!("\\newif\\{name}\n"));
+                        declarations.push_str(&format!("\\newif\\{name}\n"));
                     }
                 }
                 s = t;
@@ -88,7 +95,16 @@ fn appearances(tex: &str, parts: &[std::ops::Range<usize>]) -> Option<String> {
         if values.is_empty() || !seen.insert(values.clone()) {
             return None;
         }
-        for (key, flag) in &values {
+        visit(&declarations, body, &values)?;
+    }
+    Some(())
+}
+
+fn appearances(tex: &str, parts: &[Range<usize>]) -> Option<String> {
+    let mut out = String::new();
+    each_appearance(tex, parts, |declarations, body, values| {
+        out.push_str(declarations);
+        for (key, flag) in values {
             out.push_str(&format!("\\{key}{flag}\n"));
         }
         out.push_str(body);
@@ -96,11 +112,136 @@ fn appearances(tex: &str, parts: &[std::ops::Range<usize>]) -> Option<String> {
         if out.len() > 4 * 1024 * 1024 {
             return None;
         }
-    }
+        Some(())
+    })?;
     Some(out)
 }
 
+// Limit this to top-level literal switches. Leave unfamiliar conditions,
+// mutations within the body and unbalanced groups to normal alignment.
+fn visible_spans(source: &str, values: &Switches<'_>) -> Option<Vec<Range<usize>>> {
+    let len = source.len();
+    let mut text = source;
+    let mut spans = vec![];
+    let mut start = 0;
+    let mut active = true;
+    let mut stack = vec![];
+    let mut switched = false;
+    while let Some(i) = text.find(['%', '\\', '{', '}', '$']) {
+        text = &text[i..];
+        if let Some(tail) = opaque(text).or_else(|| super::super::syntax::math(text).map(|m| m.3)) {
+            text = tail;
+            continue;
+        }
+        if text.starts_with('{') {
+            text = group(text)?.1;
+            continue;
+        }
+        let pos = len - text.len();
+        let (cmd, tail) = command(text)?;
+        text = tail;
+        let was_active = active;
+        if let Some(key) = cmd.strip_prefix("if") {
+            if stack.len() >= 32 {
+                return None;
+            }
+            stack.push((active, false));
+            active &= *values.get(key)?;
+            switched = true;
+        } else if cmd == "else" {
+            let (outer, seen) = stack.last_mut()?;
+            if *seen {
+                return None;
+            }
+            *seen = true;
+            active = *outer && !active;
+        } else if cmd == "fi" {
+            active = stack.pop()?.0;
+        } else if cmd == "newif"
+            || cmd
+                .strip_suffix("true")
+                .or_else(|| cmd.strip_suffix("false"))
+                .is_some_and(|key| values.contains_key(key))
+        {
+            return None;
+        } else {
+            continue;
+        }
+        if was_active && !source[start..pos].trim().is_empty() {
+            spans.push(start..pos);
+        }
+        if spans.len() > 4096 {
+            return None;
+        }
+        start = len - text.len();
+    }
+    if !stack.is_empty() || !switched {
+        return None;
+    }
+    if !source[start..].trim().is_empty() {
+        spans.push(start..len);
+    }
+    Some(spans)
+}
+
 impl Book {
+    // A repeated Beamer include need not be a repetition on paper. Keep
+    // literal addresses in *display* order for both navigation and edits.
+    // Only split whole unmodified inputs, never assembled subtrees.
+    pub(super) fn split_switched_leaves(&mut self) {
+        let mut replacements = BTreeMap::new();
+        // Each pass scans the prefix before the last occurrence. Bound
+        // both the repeated scanning and the size of the resulting map.
+        let mut budget = 32 << 20;
+        let mut span_budget = 8192usize;
+        for (path, parts) in &self.parts {
+            if parts.len() < 2 || !path.to_ascii_lowercase().ends_with(".tex") {
+                continue;
+            }
+            let cost = parts.last().unwrap().end;
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            let mut leaves = self
+                .leaves
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.path == *path);
+            let mut selections = vec![];
+            let ok = each_appearance(&self.tex, parts, |_, body, values| {
+                let (index, leaf) = leaves.next()?;
+                if leaf.start != 0
+                    || leaf.end != body.len()
+                    || self.files.get(path)? != &super::stamp(body)
+                {
+                    return None;
+                }
+                let spans = visible_spans(body, values)?;
+                span_budget = span_budget.checked_sub(spans.len())?;
+                selections.push((index, spans));
+                Some(())
+            });
+            if ok.is_some() && leaves.next().is_none() {
+                replacements.extend(selections);
+            }
+        }
+        if replacements.is_empty() {
+            return;
+        }
+        for (index, leaf) in std::mem::take(&mut self.leaves).into_iter().enumerate() {
+            if let Some(spans) = replacements.remove(&index) {
+                self.leaves.extend(spans.into_iter().map(|r| Leaf {
+                    path: leaf.path.clone(),
+                    start: r.start,
+                    end: r.end,
+                }));
+            } else {
+                self.leaves.push(leaf);
+            }
+        }
+    }
+
     pub(super) fn part(
         project: &Project,
         path: &str,

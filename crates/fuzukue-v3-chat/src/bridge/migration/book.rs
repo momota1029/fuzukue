@@ -313,6 +313,7 @@ impl Book {
             ..Self::default()
         };
         book.include(project, path, false)?;
+        book.split_switched_leaves();
         if book.tex.contains(r"\input") || book.tex.contains(r"\lstinputlisting") {
             book.load_snippets(project, path)?;
         }

@@ -358,6 +358,58 @@ fn repeated_switches_must_distinguish_each_inclusion() -> Result<()> {
 }
 
 #[test]
+fn repeated_frame_spans_follow_the_active_branch_in_presentation_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = root(&dir);
+    let slides = r"\iflate\ifthird 三番目\else 二番目\fi\else 最初の式 $x\iff y$\fi";
+    let main = r"\documentclass{beamer}\newif\iflate\newif\ifthird
+\begin{document}
+\input{frames}\latetrue\input{frames}\thirdtrue\input{frames}
+\end{document}";
+    fs::write(dir.path().join("frames.tex"), slides)?;
+    fs::write(dir.path().join("main.tex"), main)?;
+    for entry in ["main.tex", "frames.tex"] {
+        let book = Book::read(&project, entry)?;
+        let leaves: Vec<_> = book
+            .leaves
+            .iter()
+            .filter(|v| v.path == "frames.tex")
+            .map(|v| slides[v.start..v.end].trim())
+            .collect();
+        assert_eq!(leaves, [r"最初の式 $x\iff y$", "二番目", "三番目"]);
+    }
+    // The same offsets must apply to a live buffer with changed byte lengths.
+    let edited = slides.replace("三番目", "三番目の説明");
+    let (_, book) = Book::preview(
+        &project,
+        "frames.tex".into(),
+        &std::collections::BTreeMap::from([("frames.tex".into(), edited.clone())]),
+    )?;
+    let last = book
+        .leaves
+        .iter()
+        .rev()
+        .find(|v| v.path == "frames.tex")
+        .unwrap();
+    assert_eq!(edited[last.start..last.end].trim(), "三番目の説明");
+    // A missing switch definition or a mutation in the included file
+    // prevents interpreting it as a set of disjoint slices.
+    for extra in [r"\ifunknown other\fi", r"\latetrue", r"\iflate", r"\else"] {
+        let unknown = format!("{slides}{extra}");
+        fs::write(dir.path().join("frames.tex"), &unknown)?;
+        let book = Book::read(&project, "main.tex")?;
+        let leaves: Vec<_> = book
+            .leaves
+            .iter()
+            .filter(|v| v.path == "frames.tex")
+            .map(|v| &unknown[v.start..v.end])
+            .collect();
+        assert_eq!(leaves, [&unknown; 3]);
+    }
+    Ok(())
+}
+
+#[test]
 fn archived_external_names_require_a_unique_sibling_and_all_referenced_labels() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let project = root(&dir);

@@ -8,7 +8,13 @@ struct Run {
     text: String,
     shift: i8,
 }
+enum Anchor {
+    West,
+    Center,
+    East,
+}
 pub(super) struct Label {
+    anchor: Anchor,
     rows: Vec<Vec<Run>>,
     size: f64,
     pub width: f64,
@@ -261,7 +267,16 @@ impl Label {
             rows.push(row);
         }
         let height = size * 1.26 * rows.len() as f64;
+        let positioned = |side| super::has(opts, side) || super::value(opts, side).is_some();
+        let anchor = if positioned("right") || super::has(opts, "anchor=west") {
+            Anchor::West
+        } else if positioned("left") || super::has(opts, "anchor=east") {
+            Anchor::East
+        } else {
+            Anchor::Center
+        };
         Some(Self {
+            anchor,
             rows,
             width: w,
             height,
@@ -281,10 +296,18 @@ impl Label {
                     let text = part.trim_end_matches(['≼', '≽']);
                     let u = size(r);
                     if !text.is_empty() {
-                        let at = scene.pt((x, y));
+                        // Keep a TikZ pin stable when the line is edited.
+                        // Composite labels still need explicit pen positions.
+                        let (align, at) = match self.anchor {
+                            _ if row.len() != 1 || text != r.text => ("align=\"start\",", x),
+                            Anchor::West => ("align=\"start\",", x),
+                            Anchor::Center => ("", p.0),
+                            Anchor::East => ("align=\"end\",", x + width(text) * u),
+                        };
+                        let at = scene.pt((at, y));
                         let _ = writeln!(
                             code,
-                            "    text_at(align=\"start\",size={:.0},ink={ink},{at},\"{text}\")",
+                            "    text_at({align}size={:.0},ink={ink},{at},\"{text}\")",
                             u * scene.scale
                         );
                         x += width(text) * u;

@@ -441,6 +441,60 @@ Last sentence.
     request(root, "clean", "main.tex")
 
 
+def switched_slides(root):
+    root.mkdir()
+    main = rb"""\documentclass{beamer}
+\usepackage{tikz}
+\newif\iflate
+\begin{document}
+\input{frames}
+\latetrue
+\input{frames}
+\end{document}
+"""
+    frames = r"""\iflate
+\begin{frame}{Second}
+A different part of the proof.
+\end{frame}
+\else
+\begin{frame}{First}
+最初の証明の結論を述べる。
+\begin{tikzpicture}
+\draw (0,0) rectangle (8,4);
+\node at (4,2) {A node label};
+\end{tikzpicture}
+\end{frame}
+\fi
+""".replace("\n", "\r\n").encode()
+    (root / "main.tex").write_bytes(main)
+    (root / "frames.tex").write_bytes(frames)
+    baseline = snapshot(root)
+    view = request(root, "preview", "frames.tex", "preview")
+    assert view["entry"] == "main.tex" and snapshot(root) == baseline
+    spans = view["spans"]["frames.tex"]
+    draft = view["files"]["main.yu"].encode()
+    for word in ("結論".encode(), b"different"):
+        pos = frames.index(word)
+        expected = draft.index(word)
+        assert any(a <= pos < b and c + pos - a == expected for a, b, c, _ in spans)
+    request(root, "applied", "main.tex", "sync")
+    change(root / "main.yu", "証明の結論", "証明の重要な結論")
+    change(root / "frames.tex", "different", "revised")
+    request(root, "applied", "main.yu", "sync")
+    expected = frames.replace("証明の結論".encode(), "証明の重要な結論".encode()).replace(
+        b"different", b"revised")
+    assert (root / "frames.tex").read_bytes() == expected
+    assert b"revised" in (root / "main.yu").read_bytes()
+    before = (root / "main.yu").read_bytes()
+    assert b"text_at(" in before
+    change(root / "main.yu", "A node label", "A longer node label")
+    request(root, "applied", "main.yu", "sync")
+    assert (root / "frames.tex").read_bytes() == expected.replace(b"A node label", b"A longer node label")
+    assert (root / "main.yu").read_bytes() == before.replace(b"A node label", b"A longer node label")
+    assert (root / "main.tex").read_bytes() == main
+    request(root, "clean", "main.tex")
+
+
 def outline(root):
     # Comparing only visible text misses an insertion into the first
     # argument: hyperref would still use the old outline.
@@ -541,6 +595,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, fragments, hooks, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
+        for case in (preview, fragments, hooks, switched_slides, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
