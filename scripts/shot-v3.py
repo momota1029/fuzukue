@@ -721,7 +721,7 @@ def exercise_project(api, directory):
         click(27, 842)
         time.sleep(.9)
         shot("cards-yu-return")
-        click(844, 63)
+        click(883, 63)  # Cards after the conversation has a title
         time.sleep(.9)
         shot("cards-yu-versions")
         click(902, 63)
@@ -1711,13 +1711,13 @@ def exercise_starters(api, directory):
     shot("check")
     assert not path.exists() and not writes()
     if skills == "issue":
-        click(363, 520)
+        click(363, 579)  # 本体に Issue を送る
         time.sleep(1)
         shot("core-issue")
         assert not writes() and current()["source"] == before
         print("v3 desktop: core issue form opened without publishing")
         return
-    click(313, 420)
+    click(313, 478)  # 公開 Fork を作成して連携 (offline fixture)
     if os.environ.get("V3_SHOT_SKILLS"):
         time.sleep(1.5)
         shot("link-result")
@@ -2345,21 +2345,22 @@ def exercise_models(addr, settings):
     time.sleep(0.5)
     click(458, 121)
     time.sleep(0.8)
-    click(855, 230)
-    click(380, 301)  # General
-    click(940, 231)
-    click(930, 300)  # Medium
-    click(953, 300)
-    click(350, 430)
-    click(290, 578)  # Book
-    click(575, 430)
+    model_y, rule_y = 293, 492
+    click(855, model_y)
+    click(380, model_y + 71)  # General
+    click(940, model_y)
+    click(930, model_y + 69)  # Medium
+    click(953, 358)  # Add a rule
+    click(350, rule_y)
+    click(290, rule_y + 148)  # Book
+    click(575, rule_y)
     shot("models-task")
-    click(411, 607)  # Revision
-    click(814, 430)
-    click(644, 493)  # Editor
-    click(925, 430)
+    click(411, rule_y + 177)  # Revision
+    click(814, rule_y)
+    click(644, rule_y + 63)  # Editor
+    click(925, rule_y)
     shot("models-effort")
-    click(899, 522)  # High
+    click(899, rule_y + 92)  # High
     click(980, 830)
     expected = {
         "default": "model-general",
@@ -2378,8 +2379,8 @@ def exercise_models(addr, settings):
         "model selection",
     )
     shot("models-saved")
-    click(810, 430)
-    click(655, 466)  # Changing the model resets its effort.
+    click(810, rule_y)
+    click(655, rule_y + 36)  # Changing the model resets its effort.
     click(979, 830)
     rule = expected["rules"][0]
     rule.update(model="model-general")
