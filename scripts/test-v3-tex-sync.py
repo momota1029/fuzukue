@@ -455,6 +455,9 @@ def switched_slides(root):
     frames = r"""\iflate
 \begin{frame}{Second}
 A different part of the proof.
+\begin{tabular}{ll}
+finite star & $\mathcal P_\lambda^\star$ \tabularnewline
+\end{tabular}
 \end{frame}
 \else
 \begin{frame}{First}
@@ -491,6 +494,12 @@ A different part of the proof.
     request(root, "applied", "main.yu", "sync")
     assert (root / "frames.tex").read_bytes() == expected.replace(b"A node label", b"A longer node label")
     assert (root / "main.yu").read_bytes() == before.replace(b"A node label", b"A longer node label")
+    assert (root / "main.tex").read_bytes() == main
+    before = (root / "frames.tex").read_bytes()
+    change(root / "main.yu", "cal(P)", "cal(Z)")
+    request(root, "applied", "main.yu", "sync")
+    assert br"\mathcal P_\lambda^\star" in before
+    assert (root / "frames.tex").read_bytes() == before.replace(br"\mathcal P", br"\mathcal Z")
     assert (root / "main.tex").read_bytes() == main
     request(root, "clean", "main.tex")
 

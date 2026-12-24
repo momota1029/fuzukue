@@ -4,6 +4,7 @@
 use super::super::book::Leaf;
 mod align;
 mod commands;
+mod formula;
 use anyhow::{bail, ensure, Context, Result};
 use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
 use std::{
@@ -456,6 +457,11 @@ pub(super) fn transfer(
     tex: bool,
     map: &serde_json::Value,
 ) -> Result<Vec<Patch>> {
+    if !tex {
+        if let Some(edit) = formula::variable(before, after, files, leaves, map) {
+            return Ok(vec![edit]);
+        }
+    }
     let (before, after) = if tex {
         (before, after)
     } else {
