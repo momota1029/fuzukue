@@ -31,9 +31,10 @@ def extract(repo, dest):
         subprocess.run(
             ["git", "-C", repo, "archive", "--format=tar", REVISION, "--",
              "Cargo.toml", "Cargo.lock", ".cargo", "rustfmt.toml", "LICENSE-APACHE",
-             "LICENSE-MIT", "crates", "apps", "lib", "examples", "web/playground/fonts", "tools/xtask",
-             "tools/tex-layout",
-             "notes/verification/2026-12-16-type-sharing/quotation.yu", "tools/script-time/filtered.yu",
+             # Cargo needs manifests of optional path dependencies during
+             # resolution, including tools outside the workspace members.
+             "LICENSE-MIT", "crates", "apps", "lib", "examples", "web/playground/fonts", "tools",
+             "notes/verification/2026-12-16-type-sharing/quotation.yu",
              "notes/verification/yumark-amsmath-fractions.yu", "notes/verification/yumark-fences.yu"],
             stdout=tar, check=True,
         )
