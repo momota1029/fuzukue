@@ -13,13 +13,13 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.16](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.14) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.16](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.15) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.14/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.15/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
-`extension.toml` のあるフォルダーを選びます。LaTeX 言語拡張と `yulang-lsp` の preview.14 以降も必要です。
+`extension.toml` のあるフォルダーを選びます。LaTeX 言語拡張と `yulang-lsp` の preview.15 以降も必要です。
 すでに PATH 上にある版が優先される場合は、`lsp.yulang.binary.path` に新版の実行ファイルを指定します。
 
 ## 紙面を見るだけの場合
@@ -40,6 +40,10 @@ Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev 
   `:YumarkPreviewStop` で更新を終了し、一時 PDF を削除します。
 - Fuzukue の［執筆］では、ソースの Ctrl＋クリック（Mac は ⌘＋クリック）で紙面の該当行を示します。
   左右に並べている場合は自動保存でも追従します。［設定］の［ソースから紙面へ］で［手動のみ］に切り替えられます。
+
+長い本は、両方の原稿で一度だけ現れる語や記号の並びを手がかりに、章の途中からでも位置を照合します。
+同じ表現が繰り返される箇所や、マクロが長い表を生成する箇所では近くの本文に移動することがあります。
+位置の照合ができない場合でもプレビューを開けます。書き戻しでは候補を再変換し、内容を照合します。
 
 TeX を直接プレビューしてもプロジェクト内には何も作りません。
 TeX 処理系や外部コマンドを実行せず、対応している命令とローカル定義を読み取って Yumark が組版します。
