@@ -144,6 +144,7 @@ impl Workspace {
         self.active = server;
         self.desks[server].update(cx, |next, cx| {
             next.foreground = true;
+            next.permissions = permissions::load(&next.config.profile);
             next.layout = layout;
             next.appearance = appearance;
             next.next_sync = Instant::now();

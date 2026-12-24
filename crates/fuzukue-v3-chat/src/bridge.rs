@@ -21,6 +21,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, PartialEq)]
+enum InputKind {
+    Project,
+    Style,
+    Attachment,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Project {
     pub label: String,
@@ -149,8 +156,12 @@ impl Project {
                 let (folder, source, map) = self.card_document(deck)?;
                 Ok(json!({"folder":folder,"source":source,"map":map}))
             }
-            WorkspaceOp::TexDocument { path, revision } => {
-                let (folder, source, map) = self.document_draft(path)?;
+            WorkspaceOp::TexDocument {
+                path,
+                revision,
+                overwrite,
+            } => {
+                let ((folder, source, map), previous) = self.prepare_document(path, *overwrite)?;
                 ensure!(
                     map["project"]["inputs"]
                         .get(path)
@@ -158,7 +169,7 @@ impl Project {
                         == revision,
                     "TeX changed, read again"
                 );
-                Ok(json!({"folder":folder,"source":source,"map":map}))
+                Ok(json!({"folder":folder,"source":source,"map":map,"previous":previous}))
             }
             WorkspaceOp::CheckNew { name } => {
                 ensure!(
@@ -172,6 +183,12 @@ impl Project {
         }
     }
     fn resolve(&self, rel: &str) -> Result<PathBuf> {
+        self.resolve_input(rel, InputKind::Project)
+    }
+    // Only the TeX dependency loader may visit an explicitly named style
+    // in a local skill's assets. Keep listing, ordinary reads and writes
+    // on the normal project boundary, including every hidden directory.
+    fn resolve_input(&self, rel: &str, kind: InputKind) -> Result<PathBuf> {
         ensure!(rel.len() <= 4096, "Project path too long");
         let mut path = self.root.clone();
         ensure!(
@@ -181,9 +198,24 @@ impl Project {
             "Project unavailable"
         );
         if !rel.is_empty() {
-            for name in rel.split('/') {
+            let skill_style = kind == InputKind::Style
+                && rel
+                    .strip_prefix(".agents/skills/")
+                    .and_then(|path| path.split_once('/'))
+                    .is_some_and(|(_, asset)| asset.starts_with("assets/"))
+                && matches!(
+                    rel.rsplit_once('.').map(|p| p.1),
+                    Some("sty" | "def" | "cls")
+                );
+            for (i, name) in rel.split('/').enumerate() {
+                // A paper can have a local literature/reference/ tree.
+                // Only explicit listing or figure inputs may read it.
+                // The root reference directory and the configured library
+                // stay separate, including for these dependencies.
+                let local_reference = kind == InputKind::Attachment && i != 0;
                 ensure!(
-                    project_component(name) && !name.eq_ignore_ascii_case("reference"),
+                    (skill_style && i == 0 || project_component(name))
+                        && (local_reference || !name.eq_ignore_ascii_case("reference")),
                     "Bad project path"
                 );
                 path.push(name);
@@ -262,11 +294,20 @@ impl Project {
         )
     }
     fn read_bytes(&self, rel: &str, pdf: bool) -> Result<Vec<u8>> {
-        let path = self.resolve(rel)?;
+        self.input_bytes(rel, pdf, InputKind::Project)
+    }
+    fn attachment(&self, rel: &str) -> Result<PathBuf> {
+        self.resolve_input(rel, InputKind::Attachment)
+    }
+    fn read_attachment(&self, rel: &str, pdf: bool) -> Result<Vec<u8>> {
+        self.input_bytes(rel, pdf, InputKind::Attachment)
+    }
+    fn input_bytes(&self, rel: &str, pdf: bool, kind: InputKind) -> Result<Vec<u8>> {
+        let path = self.resolve_input(rel, kind)?;
         let mut bytes = vec![];
         let file = fs::File::open(&path)?;
         ensure!(
-            file.metadata()?.is_file() && path == self.resolve(rel)?,
+            file.metadata()?.is_file() && path == self.resolve_input(rel, kind)?,
             "File unavailable"
         );
         let limit = if pdf {
@@ -482,8 +523,8 @@ impl Bridge {
             if propose {
                 tool("project_card_document", "Propose a new, editable Yumark manuscript in structure.yaml reading order, preserving card IDs and proof locations in its source map. Pass the exact deck from project_cards (empty string for root). Excludes working notes and unplaced cards. Never edits cards or existing manuscripts. Report draft.cards counts. Requires human review.",
                     json!({"workspace":target,"deck":{"type":"string"}}),required(vec!["deck"]));
-                tool("project_tex_document", "Convert a complete TeX or Beamer entry, including literal project inputs. Pass its project_read revision. Automatically checks a matching compiled PDF, including output/. Report the reference_pdf status. Propose a sibling .yu file with the same stem and a .yu.map.json alongside the TeX entry. No overwrites. No TeX execution.",
-                    json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"}}),required(vec!["path","revision"]));
+                tool("project_tex_document", "Convert a complete TeX or Beamer entry, including literal project inputs. Pass its project_read revision. Automatically checks a matching compiled PDF, including output/. Report the reference_pdf status. Propose a sibling .yu file with the same stem and a .yu.map.json alongside the TeX entry. No TeX execution.",
+                    json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"overwrite":{"type":"boolean","description":"Only when the user requests replacing an earlier import. Back up the previous .yu and map before updating the same paths. Defaults to false."}}),required(vec!["path","revision"]));
                 tool("project_edit", "Propose changes to one existing .yu, .tex, .sty, .cls, .inc, .def, .md, .markdown, .bib, .bibtex or .lean file. Use project_read revision. Give unique non-overlapping exact excerpts and replacements against that revision, all changes in one call. Human review required.",
                     json!({"workspace":target,"path":{"type":"string"},"revision":{"type":"string"},"replacements":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"properties":{"before":{"type":"string","minLength":1},"after":{"type":"string"}},"required":["before","after"]}}}),required(vec!["path","revision","replacements"]));
                 tool("project_tex_draft", "Propose one TeX section as a new folder containing main.yu and main.yu.map.json. Pass revision and section start from project_tex_sections. The optional draft.math summary counts converted and literal formulas, generated definitions and uses, and groups formulas by kind and failure reason. A person reviews both files before saving. Does not confirm translations.",
@@ -674,11 +715,13 @@ impl Bridge {
                     WorkspaceOp::TexDocument {
                         path: field("path")?.into(),
                         revision: field("revision")?.into(),
+                        overwrite: args["overwrite"] == true,
                     }
                 };
                 let mut draft = self.query(&project, operation)?;
                 Suggestion::Migration {
                     project,
+                    previous: serde_json::from_value(draft["previous"].take())?,
                     folder: draft["folder"].as_str().context("Missing folder")?.into(),
                     source: draft["source"].as_str().context("Missing draft")?.into(),
                     map: draft["map"].take(),
@@ -704,6 +747,7 @@ impl Bridge {
                 ensure!(map["items"].is_array(), "Missing correspondence map");
                 Suggestion::Migration {
                     project: workspace,
+                    previous: None,
                     folder,
                     source,
                     map,
@@ -732,7 +776,12 @@ impl Bridge {
                 outcome["changes"] = json!(edit.replacements.len());
             }
         }
-        if let Suggestion::Migration { map, .. } = &proposal {
+        if let Suggestion::Migration { map, previous, .. } = &proposal {
+            if let Some(base) = previous {
+                outcome["overwriting"] = json!(true);
+                outcome["previous_edited"] = json!(base.edited);
+                outcome["backup_directory"] = json!("Fuzukue-backups");
+            }
             let items = map["items"]
                 .as_array()
                 .context("Missing correspondence map")?;

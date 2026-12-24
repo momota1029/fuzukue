@@ -280,6 +280,13 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
     }
     let clean = strip_comments(body);
     let (spec, body) = option(&clean).unwrap_or(("", &clean));
+    let expanded;
+    let body = if body.contains(r"\foreach") {
+        expanded = super::loops::expand(body)?;
+        expanded.as_str()
+    } else {
+        body
+    };
     let mut axes = Axes::new([js.mag() * CM; 2]);
     let mut scale = 1.;
     let mut styles = BTreeMap::new();

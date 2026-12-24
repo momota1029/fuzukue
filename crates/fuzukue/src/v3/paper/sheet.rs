@@ -7,21 +7,25 @@ use super::{
     placement::{self, Drag, Placement},
     reflow,
 };
+use crate::compared::Compared;
 use gpui_kit::{
     base::{input::RopeExt as _, ElementExt as _},
     canvas,
     component::input::{EditorState, InputEvent},
     div, img,
     prelude::*,
-    px, relative, rgb, rgba, App, Bounds, Context, Entity, EntityInputHandler, EventEmitter,
+    px, relative, rgb, App, Bounds, Context, Div, Entity, EntityInputHandler, EventEmitter,
     ExternalPaths, Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, RenderImage, Subscription, Window,
+    ObjectFit, Pixels, Point, RenderImage, Stateful, Subscription, Window,
 };
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
 #[path = "ime_tests.rs"]
 mod ime_tests;
+
+#[path = "stack.rs"]
+mod stack;
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -36,14 +40,19 @@ pub enum Action {
     OpenSource,
     /// A visual arrow crossed the edge of this manuscript page.
     SwitchPage(usize),
+    /// An already rendered page became active. Nothing needs rebuilding.
+    Visible(usize),
 }
 
 pub struct Paper {
     measured: Rc<Cell<Option<(u32, std::time::Instant)>>>,
     input: Entity<EditorState>,
     page: Option<Page>,
+    stack: stack::Stack,
     generation: u64,
     local: Option<reflow::Projection>,
+    composed_text: Compared,
+    projected_text: Compared,
     // Index into the last checked page, independent of edits in a projection.
     formula: Option<usize>,
     marked: Option<Range<usize>>,
@@ -149,6 +158,7 @@ impl Paper {
         .detach();
         cx.on_release(|this, cx| {
             this.discard_drag(None, cx);
+            this.stack.clear(cx);
             if let Some(page) = this.page.take() {
                 cx.drop_image(page.image, None);
             }
@@ -158,8 +168,11 @@ impl Paper {
             measured: Rc::default(),
             input,
             page: None,
+            stack: Default::default(),
             generation: 0,
             local: None,
+            composed_text: Default::default(),
+            projected_text: Default::default(),
             formula: None,
             marked: None,
             advances: Default::default(),
@@ -197,7 +210,7 @@ impl Paper {
         let inside = |span: &Range<usize>| span.start < selection.start && selection.end < span.end;
         if self.formula.is_some() {
             if let Some(local) = &self.local {
-                if input.text() == local.source.as_str() {
+                if self.projected_text.matches(input.text(), &local.source) {
                     let mut sites = local.sites.iter().filter(|s| s.kind == Kind::Spelling);
                     if let Some(first) = sites.next() {
                         let last = sites.last().unwrap_or(first);
@@ -208,7 +221,9 @@ impl Paper {
                 }
             }
         }
-        let next = if selection.is_empty() && input.text() == &*page.source {
+        let mut source = None;
+        let next = if selection.is_empty() && self.composed_text.matches(input.text(), &page.source)
+        {
             page.sites
                 .iter()
                 .enumerate()
@@ -219,7 +234,7 @@ impl Paper {
             formula::changed(
                 &page.source,
                 page.sites[i].range.clone(),
-                &input.text().to_string(),
+                source.insert(input.text().to_string()),
             )
             .filter(inside)
             .map(|span| (i, span))
@@ -231,12 +246,13 @@ impl Paper {
             if let Some(projection) = formula::project(
                 page,
                 &page.sites[i],
-                input.text().to_string(),
+                source.unwrap_or_else(|| input.text().to_string()),
                 span,
                 head,
                 widths,
             ) {
                 self.local = Some(projection);
+                self.projected_text.remember(input.text());
                 self.formula = Some(i);
                 self.clicked = None;
                 self.motion.follow.set(true);
@@ -250,6 +266,7 @@ impl Paper {
     fn close_formula(&mut self) {
         if self.formula.take().is_some() {
             self.local = None;
+            self.projected_text.clear();
             self.clicked = None;
         }
     }
@@ -285,17 +302,22 @@ impl Paper {
         if self
             .local
             .as_ref()
-            .is_some_and(|local| state.text() == local.source.as_str())
+            .is_some_and(|local| self.projected_text.matches(state.text(), &local.source))
         {
             return;
         }
         self.local = self.page.as_ref().and_then(|page| {
-            if state.text() == &*page.source {
+            if self.composed_text.matches(state.text(), &page.source) {
                 return None;
             }
             let widths = self.advances.get_or_init(|| ink::ascii_advances(cx));
             reflow::project_measured(page, state.text().to_string(), state.cursor(), None, widths)
         });
+        if self.local.is_some() {
+            self.projected_text.remember(state.text());
+        } else {
+            self.projected_text.clear();
+        }
     }
 
     pub fn insert_at(&self, index: usize, after: bool, cx: &App) -> Option<(usize, usize)> {
@@ -305,7 +327,7 @@ impl Paper {
             || self.drag.is_some()
             || !page.features.place
             || !input.is_editable()
-            || input.text() != page.source.as_ref()
+            || !self.composed_text.matches(input.text(), &page.source)
         {
             return None;
         }
@@ -394,6 +416,7 @@ impl Paper {
     }
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.motion = Motion::default();
+        self.stack.clear(cx);
         self.scroll.set_offset(Default::default());
         self.discard_page(window, cx);
     }
@@ -401,6 +424,8 @@ impl Paper {
     fn discard_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.local = None;
+        self.composed_text.clear();
+        self.projected_text.clear();
         self.formula = None;
         self.selecting = None;
         self.discard_drag(Some(window), cx);
@@ -412,6 +437,11 @@ impl Paper {
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.stack.updated(&page, self.page.as_ref(), cx);
+        self.install(page, window, cx);
+    }
+
+    fn install(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let turn = self.motion.turn.take();
         let saved = self.clicked.and_then(|(head, i)| {
             let site = self.sites(cx)?.get(i)?;
@@ -560,12 +590,17 @@ impl Paper {
 
     fn contents(&self, cx: &App) -> Option<(&str, &[Site])> {
         let page = self.page.as_ref()?;
-        let (text, sites) = self
-            .local
-            .as_ref()
-            .map(|l| (l.source.as_str(), l.sites.as_slice()))
-            .unwrap_or((&page.source, &page.sites));
-        (self.input.read(cx).text() == text).then_some((text, sites))
+        let input = self.input.read(cx).text();
+        match &self.local {
+            Some(l) => self
+                .projected_text
+                .matches(input, &l.source)
+                .then_some((&l.source, &l.sites)),
+            None => self
+                .composed_text
+                .matches(input, &page.source)
+                .then_some((&page.source, &page.sites)),
+        }
     }
 
     fn select(
@@ -785,7 +820,7 @@ impl Paper {
         let input = self.input.read(cx);
         if !held
             || !input.is_editable()
-            || input.text() != page.source.as_ref()
+            || !self.composed_text.matches(input.text(), &page.source)
             || window.has_marked_text(cx)
         {
             return self.discard_drag(Some(window), cx);
@@ -826,7 +861,7 @@ impl Paper {
         let state = self.input.read(cx);
         if self.drag.is_some()
             || !state.is_editable()
-            || state.text() != page.source.as_ref()
+            || !self.composed_text.matches(state.text(), &page.source)
             || window.has_marked_text(cx)
         {
             return;
@@ -891,8 +926,8 @@ fn capture(area: Area, cx: &Context<Paper>) -> impl IntoElement {
     .size(px(0.))
 }
 
-impl Render for Paper {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Paper {
+    fn sheet(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let measured = self.measured.clone();
         let mut sheet = div()
             .id("yumark-sheet")
@@ -908,7 +943,11 @@ impl Render for Paper {
                 }
             });
         let Some(page) = &self.page else { return sheet };
-        sheet = sheet.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+        let generation = self.generation;
+        sheet = sheet.on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+            if generation != this.generation {
+                return;
+            }
             this.cancel_turn(cx);
             this.motion = Motion::default();
             this.clicked = None;
@@ -990,57 +1029,15 @@ impl Render for Paper {
                 }
             }
         }
-        // Mark the editable spelling, including both delimiters. The
-        // tint follows the actual projected rows, even on a wrapped line.
-        if self.formula.is_some() {
-            for s in sites.iter().filter(|s| s.kind == Kind::Spelling) {
-                sheet = sheet.child(
-                    div()
-                        .absolute()
-                        .left(relative(s.left))
-                        .top(relative(s.top))
-                        .w(relative(s.right - s.left))
-                        .h(relative(s.bottom - s.top))
-                        .bg(rgba(0x147c6920))
-                        .border_b_1()
-                        .border_color(rgb(0x469c88)),
-                );
-            }
-        }
         let input = self.input.read(cx);
         let selection = input.selected_range();
-        if let Some(mark) = &self.marked {
-            for s in sites.iter().filter(|s| {
-                s.kind != Kind::Embedding && mark.start < s.range.end && s.range.start < mark.end
-            }) {
-                sheet = sheet.child(
-                    div()
-                        .absolute()
-                        .left(relative(s.left))
-                        .top(relative(s.top))
-                        .w(relative(s.right - s.left))
-                        .h(relative(s.bottom - s.top))
-                        .border_b_1()
-                        .border_color(rgb(0x126759)),
-                );
-            }
-        }
-        if !selection.is_empty() {
-            for s in sites.iter().filter(|s| {
-                s.kind != Kind::Embedding
-                    && selection.start < s.range.end
-                    && s.range.start < selection.end
-            }) {
-                sheet = sheet.child(
-                    div()
-                        .absolute()
-                        .left(relative(s.left))
-                        .top(relative(s.top))
-                        .w(relative(s.right - s.left))
-                        .h(relative(s.bottom - s.top))
-                        .bg(rgba(0x2977ef68)),
-                );
-            }
+        if self.formula.is_some() || self.marked.is_some() || !selection.is_empty() {
+            sheet = sheet.child(ink::highlights(
+                sites,
+                self.formula.is_some(),
+                self.marked.as_ref(),
+                &selection,
+            ));
         }
         // cursor() returns the end of the entire preedit. Its active
         // selection can be inside the phrase during conversion.

@@ -4,11 +4,12 @@ mod development;
 mod folders;
 mod inbox;
 mod local_codex;
+mod preview;
 mod store;
 mod workspaces;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use fuzukue_v3::{layout::Composer, wire, Reply, Request};
+use fuzukue_v3::{wire, Reply, Request};
 use fuzukue_v3_chat::Config;
 use std::{
     net::{SocketAddr, TcpListener},
@@ -28,6 +29,7 @@ struct Server {
     local_rpc: bool,
     desktop: Option<String>,
     store: Arc<Mutex<Store>>,
+    previews: preview::Library,
     home: PathBuf,
     space: String,
     demo: bool,
@@ -52,7 +54,7 @@ impl Server {
 
     fn process(
         &self,
-        composer: &mut Composer,
+        reader: &mut preview::Reader,
         r: Request,
         relay: &mut Option<workspaces::Relay>,
     ) -> Result<Reply> {
@@ -82,10 +84,12 @@ impl Server {
                 file,
                 project,
                 path,
+                overwrite,
             } => {
                 let root = self.selected_project(&file, &project)?;
-                let (folder, source, map) = root.document_draft(&path)?;
+                let ((folder, source, map), previous) = root.prepare_document(&path, overwrite)?;
                 Ok(Reply::MigrationDraft {
+                    previous,
                     folder,
                     source,
                     map,
@@ -163,6 +167,15 @@ impl Server {
                     &name,
                 )
             }
+            Request::Steer {
+                file,
+                app_id,
+                id,
+                key,
+                note_id,
+                message,
+                attachments,
+            } => self.steer(file, app_id, id, key, note_id, message, attachments),
             Request::CancelTurn { file, app_id, id } => {
                 let room = if fuzukue_v3::is_dialogue(&file) {
                     String::new()
@@ -175,7 +188,7 @@ impl Server {
                     .unwrap()
                     .remove(&(file, room, id))
                     .context("この依頼はすでに終了しています")?;
-                handle.abort();
+                handle.abort.abort();
                 Ok(Reply::Accepted)
             }
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
@@ -270,7 +283,7 @@ impl Server {
                     store::key(&files)? == inputs,
                     "組版用ファイルが更新されました"
                 );
-                let bytes =
+                let bytes = reader.export(&self.previews, &file, &base, &inputs, |composer| {
                     composer.export_with_images(&file, &source, &files, &format, |names| {
                         // The request for images comes after compilation. Verify
                         // the manuscript and companion files again under the lock.
@@ -281,7 +294,8 @@ impl Server {
                             "組版用ファイルが更新されました"
                         );
                         store.export_images(&file, names)
-                    })?;
+                    })
+                })?;
                 Ok(Reply::Export {
                     bytes: STANDARD.encode(bytes),
                 })
@@ -296,20 +310,34 @@ impl Server {
                 y,
             } => {
                 let (source, inputs) = self.store.lock().unwrap().layout(&file, &base)?;
-                Ok(Reply::View(composer.place(
-                    &file, &source, &inputs, revision, page, panel, x, y,
-                )?))
+                Ok(Reply::View(reader.place(revision, |composer| {
+                    composer.place(&file, &source, &inputs, revision, page, panel, x, y)
+                })?))
             }
             Request::View {
                 file,
                 base,
                 page,
                 previous,
+                current,
             } => {
+                if let Some(revision) = current {
+                    // Keep scrolling the displayed snapshot even if a file
+                    // changes on disk. Sync will explicitly request the new one.
+                    return Ok(reader
+                        .page(&self.previews, &file, &base, revision, page, previous)?
+                        .map_or(Reply::ViewExpired, Reply::View));
+                }
                 let (source, inputs) = self.store.lock().unwrap().layout(&file, &base)?;
-                Ok(Reply::View(
-                    composer.view(&file, &source, &inputs, page, previous)?,
-                ))
+                Ok(Reply::View(reader.view(
+                    &self.previews,
+                    &file,
+                    &base,
+                    &source,
+                    &inputs,
+                    page,
+                    previous,
+                )?))
             }
             r => {
                 let mut s = self.store.lock().unwrap();
@@ -376,6 +404,7 @@ impl Server {
                         file,
                         key,
                         workspace,
+                        previous,
                         folder,
                         source,
                         map,
@@ -392,7 +421,13 @@ impl Server {
                                 "プロジェクトが変更されました"
                             );
                         }
-                        s.folders.save_migration(&workspace, &folder, &source, &map)
+                        s.folders.save_migration(
+                            &workspace,
+                            &folder,
+                            &source,
+                            &map,
+                            previous.as_ref(),
+                        )
                     }
                     Request::SaveWorkspace {
                         key,
@@ -563,7 +598,7 @@ impl Server {
         }
     }
     fn serve(&self, mut pipe: wire::Pipe) -> Result<()> {
-        let mut layout = Composer::default();
+        let mut layout = preview::Reader::default();
         let mut copy: Option<folders::FolderCopy> = None;
         loop {
             let r = wire::read(&mut pipe)?;
@@ -756,6 +791,7 @@ fn main() -> Result<()> {
         desktop,
         space,
         store: Arc::new(Mutex::new(store)),
+        previews: Default::default(),
         home,
         demo,
         development,

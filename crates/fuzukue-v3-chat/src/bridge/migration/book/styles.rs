@@ -1,6 +1,9 @@
 //! Only read literal dependencies inside this project. A style contributes
 //! declarations in TeX load order; its implementation is never a manuscript.
-use super::super::{normalize, syntax::option};
+use super::super::{
+    normalize,
+    syntax::{branch, option},
+};
 use super::{command, group, opaque, project_component, Book, Project, Result};
 use std::collections::BTreeSet;
 
@@ -9,10 +12,16 @@ pub(super) struct Styles {
     pub loaded: BTreeSet<String>,
     pub warnings: BTreeSet<String>,
     dirs: Vec<String>,
+    switches: std::collections::BTreeMap<String, bool>,
+    setters: std::collections::BTreeMap<String, usize>,
     base: Option<(String, String)>,
     probes: usize,
     bytes: usize,
     skipped: BTreeSet<String>,
+}
+
+fn options(t: &str) -> &str {
+    option(t).map_or("", |p| p.0)
 }
 
 fn package<'a>(cmd: &str, t: &'a str) -> Option<(&'static str, &'a str, &'a str)> {
@@ -29,7 +38,8 @@ fn safe(s: &str) -> bool {
     s.len() <= 1024
         && !s.contains(['{', '}', '%', '#', '~'])
         && s.split('/').all(|p| {
-            matches!(p, "." | "..") || project_component(p) && !p.eq_ignore_ascii_case("reference")
+            matches!(p, "." | ".." | ".agents")
+                || project_component(p) && !p.eq_ignore_ascii_case("reference")
         })
 }
 
@@ -156,7 +166,7 @@ impl Book {
             } else {
                 no
             };
-            self.style_block(project, &folder, &side, 0, &mut out)?;
+            self.style_block(project, &folder, &side, "", 0, &mut out)?;
             return Ok(Some((tail, Some(out))));
         }
         if let Some((file, ext, after)) = (cmd == "input")
@@ -165,7 +175,7 @@ impl Book {
             .filter(|(_, ext, _)| matches!(*ext, "sty" | "cls" | "def"))
         {
             let loaded = self.styles.loaded.len();
-            self.load_packages(project, &folder, file, ext, 0, &mut out)?;
+            self.load_packages(project, &folder, file, ext, "", 0, &mut out)?;
             if loaded == self.styles.loaded.len()
                 && !self.styles.loaded.iter().any(|name| name.ends_with(file))
             {
@@ -176,10 +186,10 @@ impl Book {
             return Ok(Some((after, Some(out))));
         }
         let tail = if let Some((ext, names, tail)) = package(cmd, t) {
-            self.load_packages(project, &folder, names, ext, 0, &mut out)?;
+            self.load_packages(project, &folder, names, ext, options(t), 0, &mut out)?;
             tail
         } else if let Some((names, tail)) = theme(cmd, t) {
-            self.load_packages(project, &folder, &names, "sty", 0, &mut out)?;
+            self.load_packages(project, &folder, &names, "sty", options(t), 0, &mut out)?;
             tail
         } else {
             return Ok(None);
@@ -233,19 +243,24 @@ impl Book {
                 break;
             }
             self.styles.probes += 1;
-            if project.resolve(&path).is_ok_and(|p| p.is_file()) {
+            if project
+                .resolve_input(&path, crate::bridge::InputKind::Style)
+                .is_ok_and(|p| p.is_file())
+            {
                 return Some(path);
             }
         }
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn load_packages(
         &mut self,
         project: &Project,
         folder: &str,
         names: &str,
         ext: &str,
+        requested: &str,
         depth: usize,
         out: &mut String,
     ) -> Result<()> {
@@ -280,7 +295,7 @@ impl Book {
             // Optional style files do not consume the manuscript's input
             // budget or turn an otherwise readable paper into a hard error.
             let source = project
-                .read_bytes(&path, false)
+                .input_bytes(&path, false, crate::bridge::InputKind::Style)
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .filter(|s| !s.contains('\0') && s.len() + self.styles.bytes <= 4 * 1024 * 1024);
@@ -299,7 +314,7 @@ impl Book {
             self.styles.loaded.insert(path.clone());
             let folder = path.rsplit_once('/').map_or("", |p| p.0);
             let source = normalize::strip_comments(&source);
-            self.style_block(project, folder, &source, depth + 1, out)?;
+            self.style_block(project, folder, &source, requested, depth + 1, out)?;
         }
         Ok(())
     }
@@ -309,6 +324,7 @@ impl Book {
         project: &Project,
         folder: &str,
         mut rest: &str,
+        requested: &str,
         depth: usize,
         out: &mut String,
     ) -> Result<()> {
@@ -318,6 +334,15 @@ impl Book {
                 .insert("スタイルの入れ子が深すぎます".into());
             return Ok(());
         }
+        // Interpret finite, declared option actions only in their own package.
+        // The selected declarations and switches are also needed by macros
+        // expanded later, inside the manuscript.
+        let mut actions = Vec::new();
+        let opts = requested
+            .split(',')
+            .map(str::trim)
+            .take(256)
+            .collect::<Vec<_>>();
         while !rest.is_empty() {
             if let Some(after) = opaque(rest) {
                 rest = after;
@@ -326,6 +351,76 @@ impl Book {
             if let Some((cmd, t)) = command(rest) {
                 if cmd == "endinput" {
                     break;
+                }
+                if cmd == "DeclareOption" {
+                    if let Some((_, tail)) = t.strip_prefix('*').and_then(group) {
+                        rest = tail;
+                        continue;
+                    }
+                    if let Some((name, body, tail)) = group(t)
+                        .and_then(|(name, t)| group(t).map(|(body, tail)| (name, body, tail)))
+                    {
+                        if let Some(i) = opts.iter().position(|s| *s == name.trim()) {
+                            if actions.len() < 256 {
+                                actions.push((i, body));
+                            }
+                        }
+                        rest = tail;
+                        continue;
+                    }
+                }
+                if cmd == "ProcessOptions" {
+                    rest = if let Some(tail) = t.strip_prefix('*') {
+                        actions.sort_by_key(|p| p.0);
+                        tail
+                    } else {
+                        t
+                    };
+                    for (_, body) in actions.drain(..) {
+                        self.style_block(project, folder, body, requested, depth + 1, out)?;
+                    }
+                    continue;
+                }
+                if let Some((flag, after)) = (cmd == "newif")
+                    .then(|| command(t.trim_start()))
+                    .flatten()
+                    .and_then(|(name, tail)| {
+                        name.strip_prefix("if")
+                            .filter(|f| !f.is_empty())
+                            .map(|f| (f, tail))
+                    })
+                {
+                    self.styles.switches.insert(flag.into(), false);
+                    out.push_str(&format!("\n\\newif\\if{flag}\n"));
+                    rest = after;
+                    continue;
+                }
+                if let Some(value) = cmd
+                    .strip_suffix("true")
+                    .or_else(|| cmd.strip_suffix("false"))
+                    .and_then(|flag| self.styles.switches.get_mut(flag))
+                {
+                    *value = cmd.ends_with("true");
+                    out.push_str(&format!("\n\\{cmd}\n"));
+                    rest = t;
+                    continue;
+                }
+                if let Some(&take) = cmd
+                    .strip_prefix("if")
+                    .and_then(|f| self.styles.switches.get(f))
+                {
+                    if let Some((yes, no, after)) = branch(t, &self.styles.switches) {
+                        self.style_block(
+                            project,
+                            folder,
+                            if take { yes } else { no },
+                            requested,
+                            depth + 1,
+                            out,
+                        )?;
+                        rest = after;
+                        continue;
+                    }
                 }
                 if let Some((ext, names, after)) = package(cmd, t) {
                     if matches!(cmd, "LoadClass" | "LoadClassWithOptions")
@@ -356,13 +451,19 @@ impl Book {
                         out.push_str(&t[..t.len() - after.len()]);
                         out.push('\n');
                     }
-                    self.load_packages(project, folder, names, ext, depth, out)?;
+                    let opts =
+                        if matches!(cmd, "RequirePackageWithOptions" | "LoadClassWithOptions") {
+                            requested
+                        } else {
+                            options(t)
+                        };
+                    self.load_packages(project, folder, names, ext, opts, depth, out)?;
                     rest = after;
                 } else if let Some((names, after)) = theme(cmd, t) {
                     out.push('\n');
                     out.push_str(&rest[..rest.len() - after.len()]);
                     out.push('\n');
-                    self.load_packages(project, folder, &names, "sty", depth, out)?;
+                    self.load_packages(project, folder, &names, "sty", options(t), depth, out)?;
                     rest = after;
                 } else if let Some((dirs, after)) = (cmd == "def").then(|| input_path(t)).flatten()
                 {
@@ -371,7 +472,7 @@ impl Book {
                 } else if let Some((file, ext, after)) =
                     (cmd == "input").then(|| style_input(t)).flatten()
                 {
-                    self.load_packages(project, folder, file, ext, depth, out)?;
+                    self.load_packages(project, folder, file, ext, "", depth, out)?;
                     rest = after;
                 } else if let Some((test, yes, no, after)) =
                     (cmd == "IfFileExists").then(|| conditional(t)).flatten()
@@ -381,9 +482,22 @@ impl Book {
                     } else {
                         no
                     };
-                    self.style_block(project, folder, side, depth + 1, out)?;
+                    self.style_block(project, folder, side, requested, depth + 1, out)?;
                     rest = after;
                 } else if let Some(after) = normalize::style_declaration(rest) {
+                    if let Some((key, arity)) = normalize::style_setter(rest) {
+                        self.styles.setters.insert(key.into(), arity);
+                    }
+                    out.push('\n');
+                    out.push_str(&rest[..rest.len() - after.len()]);
+                    out.push('\n');
+                    rest = after;
+                } else if let Some(after) = self
+                    .styles
+                    .setters
+                    .get(cmd)
+                    .and_then(|n| (0..*n).try_fold(t, |s, _| group(s).map(|p| p.1)))
+                {
                     out.push('\n');
                     out.push_str(&rest[..rest.len() - after.len()]);
                     out.push('\n');
@@ -424,6 +538,7 @@ fn local_path(path: &str) -> Option<String> {
             ".." => {
                 parts.pop()?;
             }
+            ".agents" if parts.is_empty() => parts.push(part),
             p if project_component(p) && !p.eq_ignore_ascii_case("reference") => parts.push(p),
             _ => return None,
         }

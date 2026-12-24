@@ -84,6 +84,46 @@ def message(phase, text):
     notify("item/agentMessage/delta", itemId=phase, delta=text)
     notify("item/completed", item=dict(item, text=text))
 
+def receive_supplements(cwd):
+    import select
+    if not (cwd / "hold").exists():
+        return []
+    # Start a notification, then block halfway through its JSON line. The
+    # stdin select in the real bridge must not lose the prefix on a send.
+    item = dict(id="progress-2", type="agentMessage", phase="commentary", text="次は検査の結果を確認するよ。")
+    event = json.dumps(dict(method="item/completed", params=dict(threadId="dialog", turnId="t", item=item)))
+    print(event[:35], end="", flush=True)
+    split = True
+    notes = []
+    for _ in range(1200):
+        if not (cwd / "hold").exists():
+            break
+        if not select.select([sys.stdin], [], [], .05)[0]:
+            continue
+        frame = json.loads(sys.stdin.readline())
+        if split:
+            print(event[35:], flush=True)
+            split = False
+        assert frame["method"] == "turn/steer", frame
+        params = frame["params"]
+        text = params["input"][0]["text"]
+        assert params == dict(threadId="dialog", expectedTurnId="t", input=[{"type":"text","text":text}])
+        if text.startswith("受信拒否を再現"):
+            emit(dict(id=frame["id"], error=dict(code=-1, message="not active")))
+        elif text == "別の作業":
+            emit(dict(id=frame["id"], result=dict(turnId="other")))
+        else:
+            assert text not in notes
+            notes.append(text)
+            emit(dict(id=frame["id"], result=dict(turnId="t")))
+            if "inbox/" in text:
+                message("commentary", "添付も確認するよ。")
+            else:
+                message("commentary", "「" + text + "」の件も確認するよ。")
+    if split:
+        print(event[35:], flush=True)
+    return notes
+
 def run(params, cwd):
     assert params["approvalPolicy"] == "never"
     prompt = params["input"][0]["text"]
@@ -112,15 +152,14 @@ def run(params, cwd):
             assert sp.run(program, cwd=cwd, stderr=sp.DEVNULL).returncode == 1
             notify("item/completed", item=dict(type="reasoning", text="not public"))
             message("commentary", "answer.py が 41 を返すのを再現したよ。42 に直して再検査するね。")
-            for _ in range(1200):
-                if not (cwd / "hold").exists():
-                    break
-                time.sleep(.05)
+            supplements = receive_supplements(cwd)
             script = cwd / "answer.py"
             script.write_text(script.read_text().replace("41", "42 # fixed"))
             sp.run(program, cwd=cwd, check=True)
             (notes / "result.txt").write_text("42")
             reply = "answer.py を修正して、42 を返すことを確認したよ。"
+            if supplements:
+                reply += " 追記「" + "」「".join(s.split("\n\n[Attachments")[0] or "添付" for s in supplements) + "」も確認したよ。"
     message("final_answer", json.dumps(dict(reply=reply, edits=[]), ensure_ascii=False))
     notify("turn/completed", turn={"id": "t", "status": "completed"})
 
@@ -270,6 +309,63 @@ def unified(server):
         print("dialogue: previous development history, full access with/without folders, app edits, progress, normal mode and restart passed")
 
 
+def steering(server):
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        root, state = d / "documents", d / "state"
+        fake = fixture(d, root, unified=True)
+        keys = {}
+        hold = root / "example/hold"
+        hold.touch()
+        with v3["server"](server, root, state, desktop=keys, codex=fake) as addr, v3["client"](addr) as api:
+            file = prepare(api, keys, submit=False)
+            key = next(iter(keys.values()))
+            api("ask", "accepted", file=file, id="live", message="answer を修正して", permission="auto",
+                commands=dict(workspaces=folders), desktop=dict(key=key, peers=[]))
+            for _ in range(200):
+                active = api("sync", "snapshot", file=file)["chat"][-1]
+                if active.get("steerable") and "answer.py が 41" in str(active.get("progress")):
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError(active)
+            note = dict(file=file, app_id="studio", id="live", key=key, note_id="a", message="結果をもう一度確認して")
+            for invalid in (dict(key=""), dict(id="one"), dict(file=":other"), dict(note_id=""),
+                            dict(message="  "), dict(message="a" * 16385), dict(message="受信拒否を再現"),
+                            dict(message="別の作業")):
+                api("steer", "error", **dict(note, **invalid))
+            upload = dict(name="note.txt", data="SGVsbG8=")
+            api("steer", "error", **dict(note, attachments=[dict(upload, name="../note.txt")]))
+            api("steer", "error", **dict(note, message="受信拒否を再現", attachments=[upload]))
+            assert not api("sync", "snapshot", file=file)["inbox"]
+            api("steer", "accepted", **note)
+            api("steer", "accepted", **note)  # lost reply, same id
+            api("steer", "error", **dict(note, message="変更"))
+            second = dict(note, note_id="b", message="検査結果をまとめて", attachments=[upload])
+            api("steer", "accepted", **second)
+            api("steer", "accepted", **second)
+            api("steer", "error", **dict(second, attachments=[dict(upload, data="WA==")]))
+            live = api("sync", "snapshot", file=file)["chat"]
+            assert len(live) == 2 and live[-1]["id"] == "live" and live[-1]["steerable"], live
+            a, b = live[-1]["supplements"]
+            assert a["message"] == note["message"] and b["message"] == second["message"]
+            assert b["attachments"] == ["note.txt"] and not a.get("attachments")
+            assert api("sync", "snapshot", file=file)["inbox"][0]["name"] == "note.txt"
+            assert 0 < a["after"] < b["after"]
+            assert "次は検査の結果を確認するよ。" in str(live[-1]["progress"][:a["after"]])
+            assert not (root / "notes/result.txt").exists()
+            hold.unlink()
+            history = v3["until_complete"](api, "live", file)["chat"]
+            assert len(history) == 2 and history[-1]["phase"] == "done", history
+            assert all(x["message"] in history[-1]["reply"] for x in (a, b))
+            assert not history[-1].get("steerable") and "not public" not in str(history)
+            api("steer", "error", **dict(note, note_id="late"))
+        with v3["server"](server, root, state, desktop={}, codex=fake) as addr, v3["client"](addr) as api:
+            assert api("sync", "snapshot", file=file)["chat"] == history
+            assert api("sync", "snapshot", file=file)["inbox"][0]["bytes"] == 5
+        print("dialogue: live supplements, partial frame, rejection, duplicate, late input and restart passed")
+
+
 def standalone(server):
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -291,4 +387,5 @@ def standalone(server):
 if __name__ == "__main__":
     test(sys.argv[1])
     unified(sys.argv[1])
+    steering(sys.argv[1])
     standalone(sys.argv[1])

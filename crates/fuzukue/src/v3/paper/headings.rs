@@ -4,7 +4,7 @@
 //! paragraph byte ranges, separator glyph and source boundaries agree.
 use super::{
     canvas::Canvas,
-    mapping::{Kind, Site},
+    mapping::{Kind, Offsets, Site},
 };
 use std::ops::Range;
 
@@ -12,12 +12,16 @@ pub(super) fn sites(
     canvas: &Canvas,
     name: &str,
     source: &str,
+    offsets: &Offsets,
     width: f32,
     height: f32,
 ) -> Vec<Site> {
     let mut result = Vec::new();
     let mut spans = Vec::new();
-    let mut origins = canvas.map().with_paragraph_bytes(name, source).peekable();
+    let mut origins = canvas
+        .map()
+        .with_paragraph_bytes(name, source, offsets)
+        .peekable();
     while let Some((site, bytes)) = origins.next() {
         if site.kind != Kind::Embedding || source.as_bytes()[site.range.start] != b'#' {
             result.push(site);

@@ -3,6 +3,12 @@ pub const MAX_YUMARK_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 /// A transient layout hint, never a file created next to the manuscript.
 pub const MEDIA_INPUT: &str = ".yumark-media";
 
+/// Intrinsic dimensions are used for in-flow figures and the clipping
+/// rectangle of placed slide images. They never change the manuscript.
+pub fn needs_dimensions(source: &str) -> bool {
+    source.contains(r"\graphic(") || source.contains(r"\image_at(")
+}
+
 #[derive(Default)]
 pub struct Dimensions(std::collections::BTreeMap<String, (u32, u32)>);
 
@@ -44,7 +50,7 @@ pub fn measure_attachments(
     assets: &std::collections::BTreeMap<String, Vec<u8>>,
     pdf_size: impl Fn(&[u8]) -> Option<(u32, u32)>,
 ) {
-    if source.contains(r"\graphic(") {
+    if needs_dimensions(source) {
         let mut sizes = Dimensions::default();
         for (name, data) in assets {
             if pdf_figure(name) {
@@ -98,4 +104,26 @@ pub fn matches_image(name: &str, bytes: &[u8]) -> bool {
         } else {
             bytes.starts_with(b"\xff\xd8\xff")
         }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn placed_images_and_article_figures_share_the_same_header_measurements() {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(37, 41)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let assets = std::collections::BTreeMap::from([("fig.png".into(), bytes.into_inner())]);
+        for source in [
+            r#"\graphic("fig.png")"#,
+            r#"\image_at(trim=crop(0, 0, 0.2, 0), 1, 2, 30, 20, "fig.png")"#,
+        ] {
+            let mut inputs = crate::Files::new();
+            measure_attachments(source, &mut inputs, &assets, |_| None);
+            assert_eq!(inputs[MEDIA_INPUT], r#"{"fig.png":[37,41]}"#);
+        }
+        assert!(!needs_dimensions("A manuscript without figures"));
+    }
 }

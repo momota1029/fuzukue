@@ -351,23 +351,72 @@ fn difference(a: &str, b: &str, head: usize) -> Option<(Range<usize>, Range<usiz
     if a == b {
         return None;
     }
-    let mut start = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-    if head < start && a[head..].ends_with(&b[head..]) {
-        start = head;
+    // The changed paragraph can be megabytes away from either end. Skip
+    // equal blocks with slice comparisons and scan at most one block by byte.
+    const BLOCK: usize = 2048;
+    let prefix = a
+        .as_bytes()
+        .chunks_exact(BLOCK)
+        .zip(b.as_bytes().chunks_exact(BLOCK))
+        .take_while(|(x, y)| x == y)
+        .count()
+        * BLOCK;
+    let mut start = prefix
+        + a.as_bytes()[prefix..]
+            .iter()
+            .zip(&b.as_bytes()[prefix..])
+            .take_while(|(x, y)| x == y)
+            .count();
+    // In a run of identical graphemes, the common prefix can extend past
+    // the caret. An insertion ends at the caret, a deletion starts there.
+    if let Some(at) = head.checked_sub(b.len().saturating_sub(a.len())) {
+        if at < start
+            && a.is_char_boundary(at)
+            && b.is_char_boundary(head)
+            && a[at..].ends_with(&b[head..])
+        {
+            start = at;
+        }
     }
     while !a.is_char_boundary(start) || !b.is_char_boundary(start) {
         start -= 1;
     }
-    let mut suffix = a[start..]
-        .bytes()
-        .rev()
-        .zip(b[start..].bytes().rev())
+    let left = &a.as_bytes()[start..];
+    let right = &b.as_bytes()[start..];
+    let tail = left
+        .rchunks_exact(BLOCK)
+        .zip(right.rchunks_exact(BLOCK))
         .take_while(|(x, y)| x == y)
-        .count();
+        .count()
+        * BLOCK;
+    let mut suffix = tail
+        + left[..left.len() - tail]
+            .iter()
+            .rev()
+            .zip(right[..right.len() - tail].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
     while !a.is_char_boundary(a.len() - suffix) || !b.is_char_boundary(b.len() - suffix) {
         suffix -= 1;
     }
     Some((start..a.len() - suffix, start..b.len() - suffix))
+}
+
+#[test]
+fn compare_long_unicode_text_and_repeated_edits() {
+    let before = "あ".repeat(1750);
+    let after = "🙂".repeat(2003);
+    let at = before.len();
+    for (old, new) in [("一", "丁"), ("", "🙂"), ("令和", ""), ("", "改行\n")] {
+        let a = format!("{before}{old}{after}");
+        let b = format!("{before}{new}{after}");
+        assert_eq!(
+            difference(&a, &b, at + new.len()),
+            Some((at..at + old.len(), at..at + new.len()))
+        );
+    }
+    assert_eq!(difference("あああ", "ああ", 3), Some((3..6, 3..3)));
+    assert_eq!(difference("ああ", "あああ", 6), Some((3..3, 3..6)));
 }
 
 // Match Yumark's spacing::classify at literal cluster boundaries. Commands

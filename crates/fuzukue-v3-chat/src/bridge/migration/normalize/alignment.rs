@@ -95,7 +95,11 @@ pub(super) fn single_column(s: &str) -> bool {
         })
 }
 
-pub(super) fn rows(mut s: &str) -> Option<Vec<&str>> {
+pub(super) fn rows(s: &str) -> Option<Vec<&str>> {
+    row_slices(s, false)
+}
+
+fn row_slices(mut s: &str, keep_gap: bool) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let mut first = s;
     let mut stack = Vec::new();
@@ -125,7 +129,9 @@ pub(super) fn rows(mut s: &str) -> Option<Vec<&str>> {
                     out.push(row);
                 }
                 s = rest.strip_prefix('*').unwrap_or(rest);
-                s = ams::after_break(s);
+                if !keep_gap {
+                    s = ams::after_break(s);
+                }
                 first = s;
             }
             "intertext" | "shortintertext" if stack.is_empty() => return None,
@@ -139,6 +145,288 @@ pub(super) fn rows(mut s: &str) -> Option<Vec<&str>> {
         out.push(first.trim());
     }
     Some(out)
+}
+
+fn columns(mut s: &str) -> Option<Vec<&str>> {
+    let mut cells = Vec::new();
+    let mut first = s;
+    while let Some(i) = s.find(['\\', '{', '&']) {
+        s = &s[i..];
+        if let Some(rest) = s.strip_prefix('&') {
+            cells.push(first[..first.len() - s.len()].trim());
+            first = rest;
+            s = rest;
+        } else if s.starts_with('{') {
+            s = group(s)?.1;
+        } else {
+            let (cmd, t) = command(s)?;
+            if cmd == "begin" {
+                let (env, t) = group(t)?;
+                s = super::environments::parts(t, env)?.1;
+            } else {
+                s = t;
+            }
+        }
+    }
+    cells.push(first.trim());
+    Some(cells)
+}
+
+// Look through an invisible opening delimiter only for the two layouts
+// that rcases can reproduce. Keep complex arrays on the normal path.
+pub(super) fn right_cases(s: &str) -> Option<(Vec<Vec<&str>>, &str)> {
+    let s = s.trim_start().strip_prefix('.')?.trim_start();
+    let (env, body) = group(s.strip_prefix(r"\begin")?)?;
+    let (body, tail) = super::environments::parts(body, env)?;
+    let ("right", right) = command(tail.trim_start())? else {
+        return None;
+    };
+    let ("}" | "rbrace", tail) = command(right.trim_start())? else {
+        return None;
+    };
+    let (width, body) = match env {
+        "aligned" if !body.trim_start().starts_with('[') => (2, body),
+        "array" => {
+            let (spec, rows) = group(body)?;
+            if spec.trim() != "l" {
+                return None;
+            }
+            (1, rows)
+        }
+        _ => return None,
+    };
+    let mut result = Vec::new();
+    for row in row_slices(body, true)? {
+        if (!result.is_empty() && ams::after_break(row) != row)
+            || [
+                r"\label",
+                r"\tag",
+                r"\nonumber",
+                r"\notag",
+                r"\hline",
+                r"\multicolumn",
+            ]
+            .iter()
+            .any(|name| row.contains(name))
+        {
+            return None;
+        }
+        let cells = columns(row)?;
+        if cells.len() != width || cells.iter().any(|s| s.is_empty()) {
+            return None;
+        }
+        result.push(cells);
+    }
+    (!result.is_empty()).then_some((result, tail))
+}
+
+struct ArrayCell<'a> {
+    span: usize,
+    body: &'a str,
+}
+
+struct ArrayRow<'a> {
+    gap: Option<String>,
+    rule: bool,
+    cells: Vec<ArrayCell<'a>>,
+}
+
+pub(super) struct Array<'a> {
+    spec: String,
+    rows: Vec<ArrayRow<'a>>,
+}
+
+// Turn @{} into a zero-width column boundary. Inserted math such as
+// @{\quad\Longrightarrow\quad} is a real, editable cell between two
+// zero-width boundaries. Keep track of source columns for \multicolumn.
+struct ArrayColumns<'a> {
+    spec: String,
+    positions: Vec<usize>,
+    before: Vec<Option<&'a str>>,
+}
+
+impl<'a> ArrayColumns<'a> {
+    fn read(mut s: &'a str) -> Option<Self> {
+        let mut spec = String::new();
+        let mut positions = Vec::new();
+        let mut before = Vec::new();
+        let mut separator = None;
+        let mut n = 0;
+        while !s.trim_start().is_empty() {
+            s = s.trim_start();
+            let ch = s.chars().next()?;
+            s = &s[ch.len_utf8()..];
+            match ch {
+                'l' | 'c' | 'r' => {
+                    positions.push(n);
+                    n += 1;
+                    before.push(separator.take());
+                    spec.push(ch);
+                }
+                '|' | '@' if !spec.ends_with(['|', '@']) => {
+                    spec.push(ch);
+                    if ch == '@' {
+                        let (value, tail) = group(s)?;
+                        s = tail;
+                        if !value.trim().is_empty() {
+                            if n == 0
+                                || value.len() > 128
+                                || value.contains(['&', ';', '#'])
+                                || value.contains(r"\\")
+                            {
+                                return None;
+                            }
+                            separator = Some(value.trim());
+                            spec.push_str("c@");
+                            n += 1;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+            if n > 64 {
+                return None;
+            }
+        }
+        if n == 0 || separator.is_some() {
+            return None;
+        }
+        Some(Self {
+            spec,
+            positions,
+            before,
+        })
+    }
+
+    fn cells(&self, row: &'a str) -> Option<Vec<ArrayCell<'a>>> {
+        let mut cells = Vec::new();
+        let mut pos = 0usize;
+        for raw in columns(row)? {
+            if let Some(body) = *self.before.get(pos)? {
+                cells.push(ArrayCell { span: 1, body });
+            }
+            if let Some(("multicolumn", rest)) = command(raw) {
+                let (n, rest) = group(rest)?;
+                let (align, rest) = group(rest)?;
+                let (body, rest) = group(rest)?;
+                let count = n.trim().parse::<usize>().ok()?;
+                if count < 2
+                    || count > self.positions.len() - pos
+                    || align.trim() != "c"
+                    || body.trim().is_empty()
+                    || !rest.trim().is_empty()
+                {
+                    return None;
+                }
+                let span = self.positions[pos + count - 1] - self.positions[pos] + 1;
+                cells.push(ArrayCell { span, body });
+                pos += count;
+            } else {
+                cells.push(ArrayCell { span: 1, body: raw });
+                pos += 1;
+            }
+        }
+        if pos != self.positions.len() || cells.iter().all(|v| v.body.is_empty()) {
+            return None;
+        }
+        Some(cells)
+    }
+}
+
+fn array_gap(s: &str) -> Option<String> {
+    let s = s.trim();
+    for (unit, limit) in [("pt", 100.), ("mm", 35.), ("em", 10.)] {
+        if let Some(amount) = s.strip_suffix(unit) {
+            let amount = amount.trim();
+            if !amount
+                .strip_prefix(['+', '-'])
+                .unwrap_or(amount)
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'.')
+            {
+                return None;
+            }
+            let n = amount.parse::<f64>().ok()?;
+            let rounded = (n * 1000.).round() / 1000.;
+            if !n.is_finite() || n.abs() > limit || (n - rounded).abs() > 1e-8 {
+                return None;
+            }
+            return Some(if n == 0. {
+                String::new()
+            } else if unit == "pt" {
+                rounded.to_string()
+            } else {
+                format!("{rounded}{unit}")
+            });
+        }
+    }
+    None
+}
+
+impl<'a> Array<'a> {
+    pub fn read(spec: &'a str, body: &'a str) -> Option<Self> {
+        let format = ArrayColumns::read(spec)?;
+        let mut rows = Vec::new();
+        for (i, raw) in row_slices(body, true)?.into_iter().enumerate() {
+            let mut row = raw;
+            let mut gap = None;
+            if let Some((opt, rest)) =
+                super::option(raw).filter(|_| i > 0 && ams::after_break(raw) != raw)
+            {
+                let length = array_gap(opt)?;
+                if !length.is_empty() {
+                    gap = Some(length);
+                }
+                row = rest.trim_start();
+            }
+            let mut rule = false;
+            if let Some(("hline" | "toprule" | "bottomrule" | "midrule", tail)) = command(row) {
+                rule = true;
+                row = tail.trim_start();
+            }
+            let cells = if row.is_empty() {
+                if i == 0 || !rule && gap.is_none() {
+                    return None;
+                }
+                Vec::new()
+            } else {
+                format.cells(row)?
+            };
+            rows.push(ArrayRow { gap, rule, cells });
+        }
+        if rows.is_empty() || rows[..rows.len() - 1].iter().any(|r| r.cells.is_empty()) {
+            return None;
+        }
+        Some(Self {
+            spec: format.spec,
+            rows,
+        })
+    }
+
+    pub fn write(&self, doc: &mut Document, depth: usize) -> Result<()> {
+        // A preceding \quad or \qquad becomes a named Yumark space.
+        doc.atom(&format!(" array(\"{}\"", self.spec));
+        for row in &self.rows {
+            if let Some(n) = &row.gap {
+                doc.atom(&format!("; rowgap({n})"));
+            }
+            if row.rule {
+                doc.atom("; hline");
+            }
+            for (i, cell) in row.cells.iter().enumerate() {
+                doc.atom(if i == 0 { "; " } else { " & " });
+                if cell.span > 1 {
+                    doc.atom(&format!("colspan({}; ", cell.span));
+                }
+                doc.math_cell(cell.body, depth + 1)?;
+                if cell.span > 1 {
+                    doc.atom(")");
+                }
+            }
+        }
+        doc.atom(") ");
+        Ok(())
+    }
 }
 
 impl Document {
@@ -183,6 +471,47 @@ impl Document {
 }
 
 #[cfg(test)]
+#[test]
+fn array_cells_respect_groups_and_inner_grids() {
+    let grid = Array::read(
+        "c|c",
+        r"& a\\[3pt] \hline \text{A \& B}&\begin{matrix}0&1\\1&0\end{matrix}\\\hline",
+    )
+    .unwrap();
+    assert_eq!(grid.rows.len(), 3);
+    assert_eq!(
+        grid.rows[0]
+            .cells
+            .iter()
+            .map(|c| c.body)
+            .collect::<Vec<_>>(),
+        ["", "a"]
+    );
+    assert_eq!(grid.rows[1].gap.as_deref(), Some("3"));
+    assert!(grid.rows[1].rule);
+    assert_eq!(grid.rows[1].cells.len(), 2);
+    assert!(grid.rows[2].rule && grid.rows[2].cells.is_empty());
+    let diagram = Array::read(
+        r"@{}c@{\quad\Longrightarrow\quad}c@{}",
+        r"x&y\\[-1mm]\multicolumn{2}{c}{x+y}",
+    )
+    .unwrap();
+    assert_eq!(diagram.spec, "@c@c@c@");
+    assert_eq!(diagram.rows[0].cells[1].body, r"\quad\Longrightarrow\quad");
+    assert_eq!(diagram.rows[1].cells[0].span, 3);
+    assert_eq!(diagram.rows[1].gap.as_deref(), Some("-1mm"));
+    for row in [
+        r"a&b\\[100em]c&d",
+        r"\multicolumn{3}{c}{x}",
+        r"x&\multicolumn{2}{c}{y}",
+        r"a&b\\[-1.0052pt]c&d",
+    ] {
+        assert!(Array::read("cc", row).is_none());
+    }
+    assert!(Array::read("cc", r"a&b\\c").is_none());
+    assert!(Array::read("c|c", r"a&b\\[2ex]c&d").is_none());
+}
+
 #[test]
 fn respects_groups_and_inner_grid() {
     assert_eq!(

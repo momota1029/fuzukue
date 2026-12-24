@@ -809,7 +809,11 @@ impl Layout {
                 && !content.contains(r"\image(")
                 && !content.contains(r"\drawing(")
             {
-                if self.theme.as_ref().is_some_and(|t| t.precise() || t.talk) || self.screen.classic
+                if self
+                    .theme
+                    .as_ref()
+                    .is_some_and(|t| t.precise() || t.talk || t.flow)
+                    || self.screen.classic
                 {
                     continue;
                 }

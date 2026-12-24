@@ -5,13 +5,19 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
 // Leave room for base64 and the JSON envelope in one 32 MiB wire frame.
 const MAX_EXPORT: usize = 20 * 1024 * 1024;
 const MAX_LINE: u64 = 32 * 1024 * 1024;
+// Page baselines can outlive a compositor when two readers split after an edit.
+// A patch from a different process in this server must never match such a page.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
 /// Virtual canvas input. Never create a sibling file with this name.
 pub const REFERENCE_INPUT: &str = ".yumark-reference";
@@ -232,11 +238,18 @@ struct Session {
     entry: String,
     sent: Files,
     info: Option<String>,
+    count: usize,
+    source_key: String,
     revision: u64,
     delivered: Option<u64>,
 }
 #[derive(Default)]
-pub struct Composer(Option<Session>, Option<String>, bool);
+pub struct Composer {
+    session: Option<Session>,
+    fonts: Option<String>,
+    batch: bool,
+    reserved: Option<u64>,
+}
 pub fn normalize(text: &str) -> String {
     text.trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
@@ -255,12 +268,28 @@ impl Composer {
     /// Use an alternate bundle for this session only. Other open
     /// manuscripts retain their own font metrics and page offsets.
     pub fn with_fonts(path: String) -> Self {
-        Self(None, Some(path), false)
+        Self {
+            fonts: Some(path),
+            ..Self::default()
+        }
+    }
+
+    /// Give a reopened, pre-rendered book a fresh patch namespace. A first
+    /// cache miss starts a new process for exactly that same revision.
+    pub fn deferred() -> (Self, u64) {
+        let id = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+        (
+            Self {
+                reserved: Some(id),
+                ..Self::default()
+            },
+            id,
+        )
     }
     /// Select the book export deadline without changing any live session.
     pub fn for_batch(mut self) -> Self {
-        self.2 = true;
-        self.0 = None;
+        self.batch = true;
+        self.session = None;
         self
     }
     /// A remote drag is scoped to the same open book on the same connection.
@@ -277,7 +306,7 @@ impl Composer {
         x: u32,
         y: u32,
     ) -> Result<View> {
-        let s = self.0.as_ref().context("missing slide preview")?;
+        let s = self.session.as_ref().context("missing slide preview")?;
         ensure!(
             s.entry == file && s.sent == normalized_files(file, source, inputs),
             "原稿か組版用ファイルが更新されました"
@@ -295,16 +324,16 @@ impl Composer {
         x: u32,
         y: u32,
     ) -> Result<View> {
-        let s = self.0.as_ref().context("missing slide preview")?;
+        let s = self.session.as_ref().context("missing slide preview")?;
         ensure!(
             s.info.is_some() && s.revision == revision && s.delivered == Some(revision),
             "outdated slide preview"
         );
-        let mut s = self.0.take().unwrap();
+        let mut s = self.session.take().unwrap();
         let mut frame = s
             .host
             .request(json!({"op":"place","revision":revision,"panel":panel,"x":x,"y":y}))?;
-        self.0 = Some(s);
+        self.session = Some(s);
         if let Some(error) = frame.get("error") {
             bail!("{error}")
         }
@@ -327,6 +356,7 @@ impl Composer {
             page,
             count,
             info,
+            cached: false,
             frame,
         })
     }
@@ -338,23 +368,25 @@ impl Composer {
         inputs: &Files,
         op: Operation,
     ) -> Result<Session> {
-        if self.0.as_ref().is_none_or(|s| s.entry != file) {
+        if self.session.as_ref().is_none_or(|s| s.entry != file) {
             let fonts = self
-                .1
+                .fonts
                 .clone()
                 .or_else(|| std::env::var("YUMARK_FONTS").ok())
                 .context("YUMARK_FONTS が未設定")?;
             let host = Host::launch("FUZUKUE_YUMARK_CANVAS", &[crate::leaf(file), &fonts, ""])?;
-            self.0 = Some(Session {
-                host: if self.2 { host.for_batch() } else { host },
+            self.session = Some(Session {
+                host: if self.batch { host.for_batch() } else { host },
                 entry: file.to_owned(),
                 sent: Files::new(),
                 info: None,
+                count: 0,
+                source_key: String::new(),
                 revision: 0,
                 delivered: None,
             });
         }
-        let mut s = self.0.take().unwrap();
+        let mut s = self.session.take().unwrap();
         let next = normalized_files(file, source, inputs);
         if s.info.is_none() || next != s.sent {
             let mut changes = BTreeMap::new();
@@ -373,7 +405,10 @@ impl Composer {
                     changes.insert(key, None);
                 }
             }
-            s.revision += 1;
+            s.revision = self
+                .reserved
+                .take()
+                .unwrap_or_else(|| NEXT_REVISION.fetch_add(1, Ordering::Relaxed));
             let (reply, _) = s.host.exchange(
                 json!({"op":"build","revision":s.revision,"changes":changes,"english":false}),
                 op,
@@ -381,9 +416,17 @@ impl Composer {
             s.sent = next;
             s.info = reply["info"].as_str().map(str::to_owned);
             if let Some(e) = reply.get("error") {
-                self.0 = Some(s);
+                s.info = None;
+                self.session = Some(s);
                 bail!("{e}")
             }
+            #[derive(serde::Deserialize)]
+            struct Header {
+                count: usize,
+            }
+            let info = s.info.as_deref().context("missing frame info")?;
+            s.count = serde_json::from_str::<Header>(info)?.count;
+            ensure!(s.count > 0, "空の紙面");
         }
         ensure!(s.info.is_some(), "missing frame info");
         Ok(s)
@@ -427,7 +470,7 @@ impl Composer {
                 Operation::Export
             },
         )?;
-        self.0 = Some(s);
+        self.session = Some(s);
         if op == "pdf" && reply.get("error").is_some() {
             if let Some(names) = reply.get_mut("required_images") {
                 let names: Vec<String> = serde_json::from_value(names.take())?;
@@ -435,12 +478,12 @@ impl Composer {
                 // A missing file is recoverable. Keep the frame and patch
                 // baseline alive while the caller obtains the buffers.
                 let images = resolve(&names)?;
-                let mut s = self.0.take().unwrap();
+                let mut s = self.session.take().unwrap();
                 (reply, bytes) = s.host.exchange(
                     json!({"op":"pdf_with_images","revision":s.revision,"images":images}),
                     Operation::Pdf,
                 )?;
-                self.0 = Some(s);
+                self.session = Some(s);
             }
         }
         if let Some(error) = reply.get("error") {
@@ -478,25 +521,87 @@ impl Composer {
         previous: Option<u64>,
     ) -> Result<View> {
         let mut s = self.prepare(file, source, inputs, Operation::Preview(source.len()))?;
-        let info = s.info.clone().context("missing frame info")?;
-        let count = serde_json::from_str::<Value>(&info)?["count"]
-            .as_u64()
-            .context("missing page count")? as usize;
-        ensure!(count > 0, "空の紙面");
+        let reset = previous.is_none() || previous != s.delivered;
+        // The server validates this exact (pre-normalization) revision.
+        s.source_key = crate::stamp(source);
+        self.read_page(s, page, previous, reset, true)
+    }
+
+    /// Only the connection that received the full preview owns this book.
+    /// A request for any other revision must start with another checked view.
+    pub fn has_view(&self, file: &str, base: &str, revision: u64) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s.entry == file
+                && s.source_key == base
+                && s.info.is_some()
+                && s.revision == revision
+                && s.delivered == Some(revision)
+        })
+    }
+
+    /// Request a different page in the same accepted book. No file copies,
+    /// normalization or rebuild, and the client still has the glyph cache.
+    pub fn view_current(
+        &mut self,
+        revision: u64,
+        page: usize,
+        previous: Option<u64>,
+    ) -> Result<View> {
+        self.read_current(revision, page, previous, false)
+    }
+
+    /// On a reader switch, send every required outline for this page.
+    /// The text and geometry of the frozen edition remain unchanged.
+    pub fn read_current(
+        &mut self,
+        revision: u64,
+        page: usize,
+        previous: Option<u64>,
+        reset: bool,
+    ) -> Result<View> {
+        let session = self.session.as_ref().context("missing preview")?;
+        ensure!(
+            session.info.is_some()
+                && session.revision == revision
+                && session.delivered == Some(revision),
+            "outdated preview"
+        );
+        let session = self.session.take().unwrap();
+        // Outline delivery is per session, patch bases are per page.
+        self.read_page(session, page, previous, reset, false)
+    }
+
+    fn read_page(
+        &mut self,
+        mut s: Session,
+        page: usize,
+        previous: Option<u64>,
+        reset: bool,
+        send_info: bool,
+    ) -> Result<View> {
+        let count = s.count;
+        let info = if send_info {
+            s.info.clone().context("missing frame info")?
+        } else {
+            String::new()
+        };
+        // The caller's baseline belongs to the requested page. When an
+        // edit removes it, return a full replacement for the new last page.
+        let previous = previous.filter(|_| page < count);
         let page = page.min(count - 1);
         let revision = s.revision;
-        let reset = previous.is_none() || previous != s.delivered;
         let frame=s.host.request(json!({"op":"view","revision":revision,"first":page,"end":page+1,"base":previous,"reset":reset}))?;
         if let Some(e) = frame.get("error") {
             bail!("{e}")
         }
         s.delivered = Some(revision);
-        self.0 = Some(s);
+        self.session = Some(s);
         Ok(View {
             revision,
             page,
             count,
             info,
+            cached: true,
             frame,
         })
     }
@@ -505,6 +610,28 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS"]
+    fn shortening_a_book_never_patches_the_removed_pages_baseline() -> Result<()> {
+        let mut book = Composer::default();
+        let files = Files::default();
+        let first = "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::*\nuse std::mark::js::*\nuse std::mark::print::*\njsarticle(margin=20, manuscript::get())\n...\n\n最初の本文。\n";
+        let two = format!("{first}\n\\newpage()\n\n次の本文。\n");
+        let second = book.view("paper.yu", &two, &files, 1, None)?;
+        assert_eq!((second.page, second.count), (1, 2));
+        let other = book.view_current(second.revision, 0, None)?;
+        assert_eq!(other.page, 0);
+        assert!(second.cached && !second.info.is_empty() && other.info.is_empty());
+        assert!(book.has_view("paper.yu", &crate::stamp(&two), second.revision));
+        assert!(!book.has_view("other.yu", &crate::stamp(&two), second.revision));
+        assert!(!book.has_view("paper.yu", &crate::stamp(first), second.revision));
+        let shorter = book.view("paper.yu", first, &files, 1, Some(second.revision))?;
+        assert_eq!((shorter.page, shorter.count), (0, 1));
+        assert_eq!(shorter.frame["patch"], false);
+        assert!(!book.has_view("paper.yu", &crate::stamp(&two), second.revision));
+        Ok(())
+    }
 
     #[test]
     fn exporting_after_a_cold_start_leaves_preview_deadlines_alone() {

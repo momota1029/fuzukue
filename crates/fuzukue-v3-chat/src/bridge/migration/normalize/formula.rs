@@ -1,4 +1,5 @@
 use super::*;
+mod labels;
 
 /// Some PDF workflows wrap the original ordering relation to make its
 /// copied text unambiguous. A native relation already provides that text.
@@ -437,6 +438,13 @@ fn inferences(mut input: &str) -> Option<Vec<Rule<'_>>> {
     (!rules.is_empty()).then_some(rules)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MathContext {
+    Sequence,
+    Argument,
+    ArrayCell,
+}
+
 impl Document {
     fn rule_group(&mut self, lines: &[&str]) -> Result<()> {
         if lines.len() > 1 {
@@ -449,7 +457,7 @@ impl Document {
             if i > 0 {
                 self.atom("; ");
             }
-            self.formula_body(line.trim(), 1, true)?;
+            self.formula_body(line.trim(), 1, MathContext::Argument)?;
         }
         if lines.len() > 1 {
             self.atom(")");
@@ -629,7 +637,7 @@ impl Document {
             if i > 0 {
                 self.atom(",\n  ");
             }
-            self.formula_body(line, 0, true)?;
+            self.formula_body(line, 0, MathContext::Argument)?;
         }
         self.atom(if multline { ")\n" } else { ")" });
         Ok(true)
@@ -643,9 +651,13 @@ impl Document {
         self.text.push_str(&format!("\\text{{{token}}}"));
     }
     pub(super) fn math_text(&mut self, s: &str, depth: usize) -> Result<()> {
-        self.formula_body(s, depth, false)
+        self.formula_body(s, depth, MathContext::Sequence)
     }
-    fn formula_body(&mut self, mut s: &str, depth: usize, argument: bool) -> Result<()> {
+    pub(super) fn math_cell(&mut self, s: &str, depth: usize) -> Result<()> {
+        self.formula_body(s, depth, MathContext::ArrayCell)
+    }
+    fn formula_body(&mut self, mut s: &str, depth: usize, context: MathContext) -> Result<()> {
+        let argument = context == MathContext::Argument;
         ensure!(depth < 48, "数式の入れ子が深すぎます");
         let wrap = depth == 0
             && self.layout.ams.is_none()
@@ -723,7 +735,9 @@ impl Document {
             if s.starts_with(')') {
                 parens = parens.saturating_sub(1);
             }
-            if matches!(grid.last(), Some(&"gathered" | &"stack")) {
+            if matches!(grid.last(), Some(&"gathered" | &"stack"))
+                || grid.is_empty() && context == MathContext::ArrayCell
+            {
                 if let Some(rest) = s.strip_prefix(';') {
                     self.atom(r#" ";" "#);
                     s = rest;
@@ -874,7 +888,7 @@ impl Document {
                             _ => "scriptscript",
                         };
                         self.atom(&format!(" {name}("));
-                        self.formula_body(part, depth + 1, true)?;
+                        self.formula_body(part, depth + 1, MathContext::Argument)?;
                         self.atom(") ");
                     }
                     s = rest;
@@ -949,6 +963,13 @@ impl Document {
                     s = after;
                     continue;
                 }
+            }
+            if let Some((chosen, rest)) = self.selected_argument(cmd, t) {
+                self.text.push('{');
+                self.formula_body(chosen, depth + 1, MathContext::Argument)?;
+                self.text.push('}');
+                s = rest;
+                continue;
             }
             if let Some(after) = self.external_list(cmd, t, true) {
                 s = after;
@@ -1066,7 +1087,12 @@ impl Document {
                         let label = self.enter_annotation(cmd, &expanded);
                         // An expanded macro inside a function argument
                         // can introduce commas (for example a typing context).
-                        self.formula_body(&expanded, depth + 1, argument && !nested)?;
+                        let ctx = if argument && nested {
+                            MathContext::Sequence
+                        } else {
+                            context
+                        };
+                        self.formula_body(&expanded, depth + 1, ctx)?;
                         self.stack_macro = label;
                         if expanded.trim_end().ends_with(char::is_alphabetic)
                             && after.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -1682,41 +1708,46 @@ impl Document {
                     let (env, next) = group(t).unwrap();
                     if env == "array" && cmd == "begin" {
                         if let Some((spec, content)) = group(next) {
-                            if let Some((rows, tail)) = environments::parts(content, "array")
-                                .filter(|p| p.0.contains(r"\begin{array}"))
-                            {
-                                let divider = spec
-                                    .split_once("@{")
-                                    .and_then(|(_, v)| v.split_once('}'))
-                                    .map_or(r"\quad", |p| p.0);
-                                let mut cells = rows.trim();
-                                while !cells.is_empty() {
-                                    if let Some(t) = cells
-                                        .strip_prefix(r"\begin{array}")
-                                        .and_then(group)
-                                        .and_then(|p| environments::parts(p.1, "array"))
-                                    {
-                                        self.atom(" stack(");
-                                        for (i, row) in t.0.split(r"\\").enumerate() {
-                                            if i > 0 {
-                                                self.atom("; ");
-                                            }
-                                            let row =
-                                                if i > 0 { ams::after_break(row) } else { row };
-                                            self.math_text(row.trim(), depth + 1)?;
-                                        }
-                                        self.atom(") ");
-                                        cells = t.1.trim_start();
-                                    } else if let Some(t) = cells.strip_prefix('&') {
-                                        self.math_text(divider, depth + 1)?;
-                                        cells = t.trim_start();
-                                    } else {
-                                        self.math_text(cells, depth + 1)?;
-                                        break;
-                                    }
+                            if let Some((rows, tail)) = environments::parts(content, "array") {
+                                if let Some(array) = alignment::Array::read(spec, rows) {
+                                    array.write(self, depth)?;
+                                    s = tail;
+                                    continue;
                                 }
-                                s = tail;
-                                continue;
+                                if rows.contains(r"\begin{array}") {
+                                    let divider = spec
+                                        .split_once("@{")
+                                        .and_then(|(_, v)| v.split_once('}'))
+                                        .map_or(r"\quad", |p| p.0);
+                                    let mut cells = rows.trim();
+                                    while !cells.is_empty() {
+                                        if let Some(t) = cells
+                                            .strip_prefix(r"\begin{array}")
+                                            .and_then(group)
+                                            .and_then(|p| environments::parts(p.1, "array"))
+                                        {
+                                            self.atom(" stack(");
+                                            for (i, row) in t.0.split(r"\\").enumerate() {
+                                                if i > 0 {
+                                                    self.atom("; ");
+                                                }
+                                                let row =
+                                                    if i > 0 { ams::after_break(row) } else { row };
+                                                self.math_text(row.trim(), depth + 1)?;
+                                            }
+                                            self.atom(") ");
+                                            cells = t.1.trim_start();
+                                        } else if let Some(t) = cells.strip_prefix('&') {
+                                            self.math_text(divider, depth + 1)?;
+                                            cells = t.trim_start();
+                                        } else {
+                                            self.math_text(cells, depth + 1)?;
+                                            break;
+                                        }
+                                    }
+                                    s = tail;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1801,18 +1832,20 @@ impl Document {
                             next
                         };
                     } else if env == "subarray" && cmd == "begin" && group(next).is_some() {
-                        let (_, rows) = group(next).unwrap();
+                        let (alignment, rows) = group(next).unwrap();
                         if let Some((rows, rest)) = rows.split_once(r"\end{subarray}") {
-                            self.text.push_str(r"\begin{array}{l}");
+                            self.text.push_str(r"\begin{subarray}{");
+                            self.text.push_str(alignment.trim());
+                            self.text.push('}');
                             self.text.push_str(rows);
-                            self.text.push_str(r"\end{array}");
+                            self.text.push_str(r"\end{subarray}");
                             s = rest;
                         } else {
                             self.text.push_str(raw);
                         }
                     } else if env == "array" && cmd == "begin" && group(next).is_some() {
                         let (_, body) = group(next).unwrap();
-                        if let Some((rows, tail)) = body.split_once(r"\end{array}") {
+                        if let Some((rows, tail)) = super::environments::parts(body, "array") {
                             let rows = rows
                                 .replace(r"\hline", " ")
                                 .replace(r"\midrule", " ")
@@ -1865,7 +1898,7 @@ impl Document {
                 "boxed" if arg(t).is_some() => {
                     let (v, after) = arg(t).unwrap();
                     self.text.push_str(r"\boxed{");
-                    self.formula_body(v, depth + 1, true)?;
+                    self.formula_body(v, depth + 1, MathContext::Argument)?;
                     self.text.push('}');
                     s = after;
                 }
@@ -1888,11 +1921,11 @@ impl Document {
                         self.text.push_str(raw);
                         if !below.trim().is_empty() {
                             self.text.push('[');
-                            self.formula_body(below, depth + 1, true)?;
+                            self.formula_body(below, depth + 1, MathContext::Argument)?;
                             self.text.push(']');
                         }
                         self.text.push('{');
-                        self.formula_body(above, depth + 1, true)?;
+                        self.formula_body(above, depth + 1, MathContext::Argument)?;
                         self.text.push('}');
                         s = tail;
                         continue;
@@ -1920,7 +1953,7 @@ impl Document {
                     let sign = if cmd == "underbrace" { '_' } else { '^' };
                     self.text.push_str(raw);
                     self.text.push('{');
-                    self.formula_body(v, depth + 1, true)?;
+                    self.formula_body(v, depth + 1, MathContext::Argument)?;
                     self.text.push('}');
                     s = after;
                     if let Some((label, tail)) = after.trim_start().strip_prefix(sign).and_then(arg)
@@ -1928,7 +1961,7 @@ impl Document {
                         if !label.trim().is_empty() {
                             self.text.push(sign);
                             self.text.push('{');
-                            self.formula_body(label, depth + 1, true)?;
+                            self.formula_body(label, depth + 1, MathContext::Argument)?;
                             self.text.push('}');
                         }
                         s = tail;
@@ -1936,10 +1969,9 @@ impl Document {
                 }
                 "substack" if group(t).is_some() => {
                     let (body, tail) = group(t).unwrap();
-                    self.text.push_str(r"\begin{array}{l}");
-                    let body = body.replace(r"\varnothing", r"\emptyset");
+                    self.text.push_str(r"\substack{");
                     self.text.push_str(&body.replace(r"{\rm ", r"\mathrm{"));
-                    self.text.push_str(r"\end{array}");
+                    self.text.push('}');
                     s = tail;
                 }
                 "mathring" => self.text.push_str(r"\overset{\circ}"),
@@ -2006,6 +2038,23 @@ impl Document {
                 "Pr" | "deg" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
                 "varnothing" => self.text.push_str(r"\emptyset "),
                 "left" => {
+                    if let Some((rows, tail)) = alignment::right_cases(t) {
+                        self.atom(" rcases(");
+                        for (i, row) in rows.iter().enumerate() {
+                            if i > 0 {
+                                self.atom("; ");
+                            }
+                            for (j, cell) in row.iter().enumerate() {
+                                if j > 0 {
+                                    self.atom(" & ");
+                                }
+                                self.math_cell(cell, depth + 1)?;
+                            }
+                        }
+                        self.atom(") ");
+                        s = tail;
+                        continue;
+                    }
                     fences.push(t.starts_with('.'));
                     if let Some(rest) = t.strip_prefix('.') {
                         s = rest;
@@ -2198,169 +2247,6 @@ impl Document {
         self.atom(",");
         self.math_label(note, depth + 1)?;
         self.atom(") ");
-        Ok(())
-    }
-
-    // TeX accepts a text command as the entire argument of an unbraced
-    // script. Keep all of its runs (including nested math) under the script.
-    fn math_label(&mut self, body: &str, depth: usize) -> Result<()> {
-        let script = self.text.trim_end().ends_with(['^', '_']);
-        if script {
-            self.text.push('{');
-        }
-        self.math_label_runs(body, depth)?;
-        if script {
-            self.text.push('}');
-        }
-        Ok(())
-    }
-
-    fn math_label_runs(&mut self, mut body: &str, depth: usize) -> Result<()> {
-        ensure!(depth < 48, "数式注記が深すぎます");
-        let mut label = String::new();
-        while !body.is_empty() {
-            if let Some((cmd, t)) = command(body) {
-                match cmd {
-                    _ if self.macros.get(cmd).is_some_and(|(n, v)| {
-                        *n == 0 && v.trim() == r"\reflectbox{$\rightsquigarrow$}"
-                    }) =>
-                    {
-                        if !label.is_empty() {
-                            self.text.push_str(&format!("\\text{{{label}}}"));
-                            label.clear();
-                        }
-                        self.atom(" ⇜ ");
-                        body = t;
-                        continue;
-                    }
-                    _ if super::accent(cmd, t).is_some() => {
-                        let (c, tail) = super::accent(cmd, t).unwrap();
-                        label.push(c);
-                        body = tail;
-                        continue;
-                    }
-                    "textup" | "textnormal" | "textsl" | "textit" | "textbf" | "textsf"
-                    | "textrm" | "texttt" | "textsc" | "emph" | "mbox" | "hbox" | "uline"
-                    | "uwave" | "uuline"
-                        if group(t).is_some() =>
-                    {
-                        let (inner, next) = group(t).unwrap();
-                        if !label.is_empty() {
-                            self.text.push_str(&format!("\\text{{{label}}}"));
-                            label.clear();
-                        }
-                        self.math_label(inner, depth + 1)?;
-                        body = next;
-                        continue;
-                    }
-                    "color" if group(t).is_some() => {
-                        body = group(t).unwrap().1.trim_start();
-                        continue;
-                    }
-                    "em" | "small" | "scriptsize" | "footnotesize" | "bfseries" | "itshape"
-                    | "normalfont" | "rmfamily" => {
-                        body = t.trim_start();
-                        continue;
-                    }
-                    "cn" if group(t)
-                        .is_some_and(|(v, _)| v.bytes().all(|c| c.is_ascii_alphabetic())) =>
-                    {
-                        let (name, tail) = group(t).unwrap();
-                        if !label.is_empty() {
-                            self.text.push_str(&format!("\\text{{{label}}}"));
-                            label.clear()
-                        }
-                        self.atom(&format!(r#" "\\{name}" "#));
-                        body = tail;
-                        continue;
-                    }
-                    "cite" if group(skip_option(t)).is_some() => {
-                        let (key, tail) = group(skip_option(t)).unwrap();
-                        let loc = option(t).map_or("", |p| p.0).replace(r"\S", "§");
-                        label.push_str(&format!("[{key} {loc}]"));
-                        body = tail;
-                        self.notes.insert("数式内の引用を文献キーで表示".into());
-                        continue;
-                    }
-                    "myref" | "autoref" | "eqref" | "ref" | "pageref" | "cref" | "Cref"
-                        if group(t).is_some() =>
-                    {
-                        let (key, tail) = group(t).unwrap();
-                        if cmd == "pageref" {
-                            label.push_str(key);
-                            self.notes.insert("式内のページ参照をラベル名で表示".into());
-                        } else {
-                            label.push_str(&self.math_link(cmd, key));
-                        }
-                        body = tail;
-                        continue;
-                    }
-                    "go" if group(t).and_then(|p| group(p.1)).is_some() => {
-                        let (key, t) = group(t).unwrap();
-                        let (text, t) = group(t).unwrap();
-                        label.push_str(text);
-                        body = t;
-                        self.notes.insert(format!("式内のリンク先: {key}"));
-                        continue;
-                    }
-                    "," => {
-                        label.push(' ');
-                        body = t;
-                        continue;
-                    }
-                    " " => {
-                        label.push(' ');
-                        body = t;
-                        continue;
-                    }
-                    "%" => {
-                        if !label.is_empty() {
-                            self.text.push_str(&format!("\\text{{{label}}}"));
-                            label.clear();
-                        }
-                        self.atom(r#""\u{25}""#);
-                        body = t;
-                        continue;
-                    }
-                    "S" => {
-                        label.push('§');
-                        body = t;
-                        continue;
-                    }
-                    _ if font(cmd).is_some() => {
-                        body = t.trim_start();
-                        continue;
-                    }
-                    _ => (),
-                }
-            }
-            if let Some((_, inner, _, tail)) = math(body) {
-                if !label.is_empty() {
-                    self.text.push_str(&format!("\\text{{{label}}}"));
-                    label.clear();
-                }
-                self.formula_body(inner, depth + 1, true)?;
-                body = tail;
-                continue;
-            }
-            let c = body.chars().next().unwrap();
-            if c == '\r' || c == '\n' {
-                let next = body[c.len_utf8()..].trim_start();
-                if !next.is_empty()
-                    && !label.ends_with(jsclasses::japanese)
-                    && !label.ends_with(' ')
-                {
-                    label.push(' ');
-                }
-                body = next;
-                continue;
-            }
-            label.push(if c == '~' || c == '\t' { ' ' } else { c });
-            body = &body[c.len_utf8()..];
-        }
-        if !label.is_empty() {
-            self.text.push_str(&format!("\\text{{{label}}}"));
-        }
         Ok(())
     }
 }

@@ -2,6 +2,7 @@
 //! reader. Never run TeX, search TEXINPUTS or follow paths from a saved map.
 mod amsrefs;
 mod context;
+mod paths;
 mod related;
 mod series;
 mod styles;
@@ -35,7 +36,11 @@ fn alternatives(t: &str) -> Option<(&str, &str, &str)> {
     let (yes, t) = group(t)?;
     let (no, t) = group(t)?;
     let original = single(yes)?;
-    (probe.trim() == original).then_some((original, single(no)?, t))
+    fn key(path: &str) -> &str {
+        let path = path.trim().trim_start_matches("./");
+        path.strip_suffix(".tex").unwrap_or(path)
+    }
+    (key(probe) == key(original)).then_some((original, single(no)?, t))
 }
 
 fn input_extension(name: &str) -> &'static str {
@@ -50,6 +55,8 @@ fn input_extension(name: &str) -> &'static str {
 pub(super) struct Book {
     pub tex: String,
     pub(super) parent: Option<String>,
+    shared_parents: Vec<String>,
+    alternatives: std::collections::BTreeSet<String>,
     definitions: Option<String>,
     companion: Option<String>,
     examples: Option<String>,
@@ -60,6 +67,7 @@ pub(super) struct Book {
     pub bib: String,
     files: BTreeMap<String, String>,
     styles: styles::Styles,
+    paths: paths::Names,
     listings: BTreeMap<String, String>,
     snippets: BTreeMap<String, String>,
     listing_bytes: usize,
@@ -327,6 +335,7 @@ impl Book {
                 images: self.media.names.clone(),
                 listings: self.listings.clone(),
                 snippets: self.snippets.clone(),
+                alternatives: self.alternatives.clone(),
             },
             self.external.clone(),
             &self.missing_inputs,
@@ -377,6 +386,15 @@ impl Book {
                 "分割原稿の共通定義と参照番号を親原稿から取得: {entry}"
             ));
         }
+        if !self.shared_parents.is_empty() {
+            doc.notes
+                .insert("複数の親原稿から一致する宣言だけを取得。親ごとの参照番号は未確定".into());
+            if !self.alternatives.is_empty() {
+                doc.notes.insert(
+                    "言語などを切り替える両方の文を保持。second_version で表示を選択".into(),
+                );
+            }
+        }
         if let Some(path) = &self.companion {
             doc.notes.insert(format!("同じ組の全断片の参照先が一致したカード原稿から共通定義と番号を取得: {path}。直接の読み込み関係はないため版を照合"));
         }
@@ -412,6 +430,9 @@ impl Book {
         }
         if let Some(parent) = &self.parent {
             m["parent"] = json!(parent);
+        }
+        if !self.shared_parents.is_empty() {
+            m["shared_parents"] = json!(self.shared_parents);
         }
         if let Some(companion) = &self.companion {
             m["card_context"] = json!(companion);
@@ -717,6 +738,7 @@ impl Book {
         if !matches!(
             ext.to_ascii_lowercase().as_str(),
             "py" | "jl"
+                | "txt"
                 | "r"
                 | "m"
                 | "c"
@@ -741,14 +763,34 @@ impl Book {
         ) {
             return Ok(());
         }
-        let Ok(path) = self.relative(project, name, "") else {
+        let path = if name.split('/').any(|p| p.eq_ignore_ascii_case("reference")) {
+            let name = name.trim_start_matches("./");
+            if !name.split('/').all(project_component)
+                || name
+                    .split('/')
+                    .next()
+                    .is_some_and(|p| p.eq_ignore_ascii_case("reference"))
+            {
+                return Ok(());
+            }
+            let local = self
+                .stack
+                .first()
+                .and_then(|p| p.rsplit_once('/'))
+                .map(|(dir, _)| format!("{dir}/{name}"));
+            local
+                .filter(|path| project.attachment(path).is_ok())
+                .unwrap_or_else(|| name.to_owned())
+        } else if let Ok(path) = self.relative(project, name, "") {
+            path
+        } else {
             return Ok(());
         };
-        if !project.resolve(&path).is_ok_and(|p| p.is_file()) {
+        if !project.attachment(&path).is_ok_and(|p| p.is_file()) {
             return Ok(());
         }
         self.reads += 1;
-        let Ok(bytes) = project.read_bytes(&path, false) else {
+        let Ok(bytes) = project.read_attachment(&path, false) else {
             return Ok(());
         };
         if bytes.len() > 1024 * 1024 || self.listing_bytes + bytes.len() > 4 * 1024 * 1024 {
@@ -844,6 +886,9 @@ impl Book {
                 continue;
             }
             if let Some((cmd, tail)) = command(rest) {
+                if depth == 0 {
+                    self.paths.observe(rest, cmd);
+                }
                 if depth == 0 && cmd == "begin" {
                     if let Some((records, after)) = amsrefs::list(rest) {
                         ensure!(
@@ -892,13 +937,20 @@ impl Book {
                 let alternate = (depth == 0 && cmd == "IfFileExists")
                     .then(|| alternatives(tail))
                     .flatten();
+                let expanded = if depth == 0 && matches!(cmd, "input" | "include" | "subfile") {
+                    group(tail).and_then(|(name, _)| self.paths.expand(name))
+                } else {
+                    None
+                };
                 if depth == 0
                     && (alternate.is_some()
                         || matches!(
                             cmd,
                             "input" | "include" | "subfile" | "bibliography" | "addbibresource"
                         ))
-                    && !(cmd == "input" && group(tail).is_some_and(|(name, _)| name.contains('\\')))
+                    && !(cmd == "input"
+                        && expanded.is_none()
+                        && group(tail).is_some_and(|(name, _)| name.contains('\\')))
                 {
                     let (name, after) = if let Some((primary, fallback, after)) = alternate {
                         let first = self.relative(project, primary, input_extension(primary))?;
@@ -918,6 +970,7 @@ impl Book {
                             format!("{path}: \\{cmd} のファイル名を確認してください")
                         })?
                     };
+                    let name = expanded.as_deref().unwrap_or(name);
                     if matches!(cmd, "bibliography" | "addbibresource") {
                         for name in name.split(',').filter(|name| !name.trim().is_empty()) {
                             let file = self.relative(project, name, ".bib")?;

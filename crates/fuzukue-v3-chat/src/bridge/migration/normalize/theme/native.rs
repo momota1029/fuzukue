@@ -244,6 +244,19 @@ pub(in super::super) fn writer(
     if !line.starts_with("write_configured ") && line != "write_presentation" {
         return false;
     }
+    if theme.is_some_and(|t| t.flow) {
+        changes.push(Change {
+            start: 0,
+            end: 0,
+            insert: "use std::mark::beamer::theme::*\nuse std::mark::beamer::flow::*\n".into(),
+        });
+        changes.push(Change {
+            start: prefix.len() - line.len(),
+            end: prefix.len() + GET.len(),
+            insert: "flow(manuscript::get())".into(),
+        });
+        return true;
+    }
     if let Some(t) = theme.filter(|t| t.talk) {
         let mut args = Options::default();
         if !t.tabs.is_empty() {

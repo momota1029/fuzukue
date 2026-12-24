@@ -7,12 +7,16 @@ use super::*;
 struct Brush {
     pen: Pen,
     arrow: i32,
+    tips: Option<&'static str>,
     pattern: &'static str,
     brace: Option<(i32, i32)>,
 }
 impl Brush {
     fn line(&self, name: &'static str, last: bool) -> Call {
         let mut c = Call::new(name);
+        if let Some(tips) = self.tips {
+            c.string("tips", tips);
+        }
         if last && self.arrow > 0 {
             c.option("arrow", pt(self.arrow));
         }
@@ -57,6 +61,8 @@ impl Plot<'_> {
                 "loosely dashed" => b.pattern = "loose",
                 "densely dotted" => b.pattern = "dotted",
                 "decorate" => decorate = true,
+                "<->" => b.tips = Some("both"),
+                "|<->|" => b.tips = Some("measure"),
                 "->" | "-{Latex}" => b.arrow = self.length("4.8pt")?,
                 _ if part.starts_with("-{Latex[") => {
                     let body = part.strip_prefix("-{Latex[length=")?.strip_suffix("]}")?;
@@ -103,6 +109,16 @@ impl Plot<'_> {
             return None;
         }
         b.pen = nodes::style(self.js, self.src, opts, matches!(cmd, "draw" | "filldraw"))?;
+        if b.tips.is_some()
+            && (b.arrow != 0
+                || decorate
+                || !b.pattern.is_empty()
+                || b.pen.width == 0
+                || b.pen.fill.is_some()
+                || cmd != "draw")
+        {
+            return None;
+        }
         if matches!(cmd, "fill" | "filldraw") && b.pen.fill.is_none() {
             b.pen.fill = Some(b.pen.stroke);
         }
@@ -232,6 +248,11 @@ impl Plot<'_> {
         use Endpoint::{Anchor, Point as At};
         let b = self.brush(cmd, opts)?;
         let axes = self.graph.axes;
+        // A paired arrow currently connects two literal points. Applying it
+        // to each leg of a polyline would add tips inside the drawing.
+        if b.tips.is_some() && !s.contains("--") {
+            return None;
+        }
         if s.trim_start().starts_with("plot") {
             return self.plot(&b, s);
         }
@@ -290,6 +311,15 @@ impl Plot<'_> {
                 rest = tail;
             }
             let last = rest.is_empty();
+            if b.tips.is_some()
+                && (count != 1
+                    || !last
+                    || elbow.is_some()
+                    || curve.is_some()
+                    || !matches!((&a, &z), (At(_), At(_))))
+            {
+                return None;
+            }
             if elbow.is_some() && (curve.is_some() || note.is_some() || b.brace.is_some()) {
                 return None;
             }

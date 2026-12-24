@@ -5,6 +5,7 @@ Check manuscript and desktop Markdown reads against what reached each model requ
 """
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -23,6 +24,10 @@ REPLY = "原稿を確認しました。"
 UPDATE = "root.tex から本文を読み込む箇所が見つかったよ。次に式を変換するね。"
 
 
+ADDITION = "数式の変換も確認して。"
+REFERENCE = "onlyInTheNewAttachment"
+
+
 class Model(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_error(404)
@@ -33,16 +38,43 @@ class Model(BaseHTTPRequestHandler):
             return
         body = self.rfile.read(int(self.headers["Content-Length"]))
         exposed = MARKER.encode() in body
-        self.server.observed.append(exposed)
+        # The CLI may interrupt an HTTP response already in progress and
+        # resample with the new input. Its task and MCP session stay live.
+        if self.server.card_start is None and len(self.server.observed) in (8, 9):
+            items = json.loads(body)["input"]
+            self.server.addition_seen |= any(
+                item.get("role") == "user" and ADDITION in str(item.get("content"))
+                for item in items
+            )
+            if len(self.server.observed) == 8 and not self.server.addition_seen:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                assert self.server.heard.wait(15)
+                try:
+                    self.wfile.write(b'data: {"type":"response.created","response":{"id":"interrupted"}}\n\n'
+                                     b'data: {"type":"response.completed","response":{"id":"interrupted"}}\n\n')
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+        read_file = self.server.card_start is None and len(self.server.observed) == 8 and not self.server.attached
+        if read_file:
+            assert self.server.addition_seen and b"inbox/review.md" in body and REFERENCE.encode() not in body
+            self.server.attached = True
+        else:
+            self.server.observed.append(exposed)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        turn = len(self.server.observed)
+        turn = 900 if read_file else len(self.server.observed)
         if turn in (10, 13) and self.server.card_start is None:
             output = [v["output"] for v in json.loads(body)["input"] if v.get("type") == "function_call_output"][-1]
             self.server.receipts.append(output)
         native = self.server.native
-        if native and turn == native[0] + 1:
+        if read_file:
+            item = {"type": "function_call", "namespace": "mcp__fuzukue", "name": "workspace_read",
+                    "arguments": json.dumps({"name":"inbox/review.md"}), "call_id":"read_late", "id":"fc_late"}
+        elif native and turn == native[0] + 1:
             assert b"exec_command" in body
             item = {
                 "type": "function_call", "name": "exec_command",
@@ -91,6 +123,7 @@ class Model(BaseHTTPRequestHandler):
                 if turn == 9:
                     # Hold the next call until the coordinator's own words
                     # have reached the client, independently of the final JSON.
+                    assert REFERENCE in str(replies.pop()), replies
                     assert "sent" in str(replies.pop()), replies
                     assert self.server.heard.wait(15)
                 stamp = re.search(r'[0-9a-f]{64}', str(replies[-1]))
@@ -257,7 +290,13 @@ g(y)&=\frac{1}{1+y}
         while True:
             turn = call("sync", "snapshot", file=thread)["chat"][-1]
             assert turn["id"] == "tex-cli" and turn["phase"] == "planning", turn
-            if {"kind": "message", "text": UPDATE} in turn.get("progress", []):
+            if not api.heard.is_set() and {"kind": "message", "text": UPDATE} in turn.get("progress", []):
+                # While the model is still waiting on the progress call,
+                # inject text into the actual active Codex turn.
+                assert turn.get("steerable"), turn
+                call("steer", "accepted", file=thread, id="tex-cli", app_id="", key=key,
+                     note_id="math", message=ADDITION,
+                     attachments=[dict(name="review.md",data=base64.b64encode(REFERENCE.encode()).decode())])
                 api.heard.set()
             if any(p["kind"] == "tex_ready" for p in turn.get("progress", [])):
                 break
@@ -272,6 +311,9 @@ g(y)&=\frac{1}{1+y}
         api.heard.set()
         api.migration.set()
     turn = v3["until_complete"](call, "tex-cli", thread)["chat"][-1]
+    assert api.addition_seen and api.attached and not turn.get("steerable"), turn
+    assert turn["supplements"][0]["attachments"] == ["review.md"]
+    assert [s["message"] for s in turn["supplements"]] == [ADDITION]
     assert [p["text"] for p in turn["progress"] if p["kind"] == "message"] == [UPDATE]
     assert not turn.get("suggestions") and turn["phase"] == "done", turn
     entry = root / "root.yu"
@@ -289,7 +331,7 @@ g(y)&=\frac{1}{1+y}
     assert entry.read_text() == draft.replace("標本の説明", "標本平均の説明"), (turn, api.receipts[-1])
     assert len(api.receipts) == 2 and all(re.search(r'"applied":\s*true', str(r)) for r in api.receipts), api.receipts
     assert (root / "root.tex").read_text() == original and (root / "body.tex").read_text() == body
-    print("v3 Codex CLI: jsarticle migration, coordinator message before conversion, automatic save and edit during MCP passed")
+    print("v3 Codex CLI: jsarticle migration, live steering and attached file on the open MCP session, automatic save and edit during MCP passed")
 
 
 def exercise_cards(root, call, v3, api, key):
@@ -435,6 +477,7 @@ def main():
         api.native = None
         api.resume = Event()
         api.migration = Event()
+        api.addition_seen = api.attached = False
         api.heard = Event()
         thread = Thread(target=api.serve_forever, daemon=True)
         thread.start()

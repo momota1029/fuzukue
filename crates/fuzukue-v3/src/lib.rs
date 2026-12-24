@@ -175,7 +175,7 @@ pub struct TabTools {
     pub tools: Vec<Value>,
 }
 
-/// Pinned by the initiating desktop when a dialogue turn is queued. The
+/// Pinned by the initiating desktop when a dialogue turn starts. The
 /// server resolves aliases again and compares them with the thread before use.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommandContext {
@@ -215,6 +215,15 @@ impl PermissionMode {
     }
 }
 
+/// Existing sibling files pinned before a user-requested reimport. Never
+/// interpret any path supplied here as a destination. Recompute from the entry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MigrationBase {
+    pub files: std::collections::BTreeMap<String, String>,
+    pub edited: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Suggestion {
@@ -237,6 +246,8 @@ pub enum Suggestion {
     },
     Migration {
         project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<MigrationBase>,
         /// Empty for an entry-adjacent draft, otherwise a new directory.
         folder: String,
         source: String,
@@ -313,6 +324,8 @@ pub enum WorkspaceOp {
     TexDocument {
         path: String,
         revision: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        overwrite: bool,
     },
     CheckNew {
         name: String,
@@ -411,6 +424,8 @@ pub enum Request {
         file: String,
         project: String,
         path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        overwrite: bool,
     },
     ApplyProjectEdit {
         file: String,
@@ -422,6 +437,8 @@ pub enum Request {
         file: String,
         key: Option<String>,
         workspace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<MigrationBase>,
         /// Empty saves the verified draft next to its TeX entry.
         folder: String,
         source: String,
@@ -529,6 +546,18 @@ pub enum Request {
         app_id: String,
         id: String,
     },
+    /// Address a currently running turn. Never start a new one on failure.
+    Steer {
+        file: String,
+        app_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        key: String,
+        note_id: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Upload>,
+    },
     Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission: Option<PermissionMode>,
@@ -588,6 +617,10 @@ pub enum Request {
         base: String,
         page: usize,
         previous: Option<u64>,
+        /// Read just this page from the accepted layout on this connection.
+        /// Omit on the first request, and when talking to an older host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current: Option<u64>,
     },
     Export {
         file: String,
@@ -622,6 +655,8 @@ pub enum Reply {
         folder: String,
         source: String,
         map: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<MigrationBase>,
     },
     Library {
         path: String,
@@ -708,6 +743,7 @@ pub enum Reply {
     },
     Conflict,
     View(View),
+    ViewExpired,
     Export {
         bytes: String,
     },
@@ -797,8 +833,22 @@ pub enum ChatUpdate {
     Unknown,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Supplement {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+    pub message: String,
+    /// Number of progress entries preceding this user message.
+    pub after: usize,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steerable: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supplements: Vec<Supplement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<PermissionMode>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -838,6 +888,35 @@ pub struct Turn {
     pub phase: Phase,
     pub tasks: Vec<Worker>,
 }
+
+impl Supplement {
+    pub fn input(&self) -> String {
+        if self.attachments.is_empty() {
+            return self.message.clone();
+        }
+        let names = self
+            .attachments
+            .iter()
+            .map(|n| format!("inbox/{n}"))
+            .collect::<Vec<_>>();
+        format!(
+            "{}\n\n[Attachments available via workspace_read: {}]",
+            self.message,
+            serde_json::json!(names)
+        )
+    }
+}
+
+impl Turn {
+    pub fn user_message(&self) -> String {
+        let mut message = self.message.clone();
+        for extra in &self.supplements {
+            message.push_str("\n\n");
+            message.push_str(&extra.input());
+        }
+        message
+    }
+}
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -867,7 +946,11 @@ pub struct View {
     pub revision: u64,
     pub page: usize,
     pub count: usize,
+    /// On a hit the caller already has the immutable book metadata.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub info: String,
+    #[serde(default)]
+    pub cached: bool,
     pub frame: Value,
 }
 

@@ -1,4 +1,4 @@
-//! Desk drafts and queued follow-ups share the same raw Markdown input.
+//! Desk drafts and live supplements share the same raw Markdown input.
 use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{

@@ -5,6 +5,7 @@ import ctypes as C
 import json
 import os
 import runpy
+import select
 import shutil
 import subprocess as sp
 import sys
@@ -78,7 +79,7 @@ def wait(fn, why, timeout=10):
         time.sleep(0.15)
 
 
-def exercise_tex_batch(root, automatic=False):
+def exercise_tex_batch(root, automatic=False, overwrite=False):
     sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["TEX_MATH"]
     originals = {"main.tex": sample, "sub/main.tex": sample.replace("A lemma", "Another lemma")}
     (root / "sub").mkdir()
@@ -113,7 +114,128 @@ def exercise_tex_batch(root, automatic=False):
         assert mapping["draft"]["source"] == draft
         assert ("Another lemma" if source.startswith("sub/") else "A lemma") in draft
     assert seen == set(originals)
+    if overwrite:
+        target = root / "main.yu"
+        edited = target.read_text() + "\n移行後に手元で追記した文。\n"
+        target.write_text(edited)
+        before = (root / "main.yu.map.json").read_bytes()
+        tex = originals["main.tex"].replace("A lemma", "Updated theorem")
+        (root / "main.tex").write_text(tex)
+        click(1007, 63)
+        click(647, 63)
+        time.sleep(.7)
+        click(337, 840)  # back up and overwrite
+        click(924, 145)
+        shot("tex-reimport")
+        click(966, 843)
+        wait(lambda: all(list(p.glob("Fuzukue-backups/*/main.yu")) and
+                         (p / "main.yu").is_file() for p in (root, root / "sub")),
+             "two sibling migrations backed up", timeout=30)
+        shot("tex-overwritten")
+        old, = root.glob("Fuzukue-backups/*/main.yu")
+        assert old.read_text() == edited
+        assert (old.parent / "main.yu.map.json").read_bytes() == before
+        assert "Updated theorem" in target.read_text() and "追記" not in target.read_text()
+        assert "Another lemma" in (root / "sub/main.yu").read_text()
+        assert (root / "main.tex").read_text() == tex
+        assert json.loads((root / "main.yu.map.json").read_bytes())["draft"]["source"] == target.read_text()
+        print("v3 UI: two migrations replaced with the edited draft and map preserved")
     print("v3 UI: two independent drafts saved with the same input filename, automatic =", automatic)
+
+
+def exercise_permission_defaults(directory, api):
+    record = directory / "local/chat-permissions.json"
+    time.sleep(2.2)
+    click(1238, 18)
+    time.sleep(.8)
+    click(434, 183)
+    shot("permission-choices")
+    click(481, 354)
+    wait(lambda: record.exists() and json.loads(record.read_text()).get("default") == "allow_all",
+         "global permission")
+    shot("default-permission")
+    click(1010, 65)
+    click(27, 842)
+    time.sleep(.9)
+    click(892, 776)
+    shot("inherited")
+    choose_permission(directory, 688, "plan")
+    previous = json.loads(record.read_text())
+    count = len(api("list", "files")["threads"])
+    click(222, 63)
+    click(127, 102)
+    wait(lambda: len(api("list", "files")["threads"]) > count, "new thread")
+    time.sleep(.9)
+    click(892, 776)
+    shot("new-permission")
+    assert json.loads(record.read_text()) == previous
+    key("Escape")
+    click(140, 190)
+    time.sleep(.6)
+    click(876, 776)
+    shot("permission-override")
+    click(727, 603)
+    wait(lambda: json.loads(record.read_text()) == {"default": "allow_all"}, "reset override")
+    shot("permission-reset")
+    print("v3 UI: inherit, override, open a new thread, reset an existing thread")
+
+
+def continuous_manuscript():
+    prefix = """use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::*
+use std::mark::ams::theorem::*
+use std::mark::js::*
+use std::mark::print::*
+
+jsarticle(margin=20, manuscript::get())
+
+...
+
+"""
+    titles = ["写像と距離", "三角不等式", "有界な関数", "確率測度", "近似と極限",
+              "連続な曲線", "関数の合成", "補足と展望"]
+    pages = []
+    for i, name in enumerate(titles, 1):
+        head = f"# {name}\n\nここは第{i}ページの本文。紙面を続けて読む。\n\n"
+        pages.append(head + "".join(
+            f"この段落では、空間の二点を結ぶ経路を考える。距離は常に非負であり、"
+            f"互いに異なる二点の距離がゼロになることはない。第{i}章の例{j}。\n\n"
+            for j in range(1, 18)))
+    return prefix + "\\newpage()\n\n".join(pages)
+
+
+def exercise_continuous(path):
+    def wheel(steps):
+        move(732, 670)
+        for _ in range(abs(steps)):
+            for k in (1, 0):
+                xt.XTestFakeButtonEvent(display, 5 if steps > 0 else 4, k, 0)
+            x.XFlush(display)
+            time.sleep(.033 * PACE)
+        time.sleep(.7 * PACE)
+
+    source = continuous_manuscript()
+    time.sleep(5 * PACE)
+    shot("first-page")
+    wheel(10)
+    shot("first-boundary")
+    click(427, 676)
+    for k in "abcxyz":
+        key(k, delay=.045)
+    wait(lambda: "abcxyz" in path.read_text(), "paper input")
+    text = path.read_text()
+    assert text.replace("abcxyz", "", 1) == source
+    assert text.index("# 三角不等式") < text.index("abcxyz") < text.index("# 有界な関数")
+    time.sleep(.8)
+    shot("second-page-edit")
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == source, "undo on the second page")
+    wheel(19)
+    shot("later-pages")
+    wheel(-19)
+    shot("second-page-undo")
+    print("v3 UI: one column, edit and undo on the lower page across a boundary")
 
 
 def choose_permission(directory, y, name):
@@ -192,8 +314,8 @@ def exercise_project(api, directory):
         shot("plan")
         assert tex.read_text().startswith(r"\documentclass")
         return
-    if scenario == "auto-batch":
-        exercise_tex_batch(directory / "papers/study", automatic=True)
+    if scenario in ("auto-batch", "reimport"):
+        exercise_tex_batch(directory / "papers/study", automatic=True, overwrite=scenario == "reimport")
         return
     if scenario == "vector":
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-diagnostics.py"))
@@ -844,11 +966,13 @@ clip = gtk.gtk_clipboard_get(ptr(gtk.gdk_atom_intern_static_string(b"CLIPBOARD")
 pix = gtk.gdk_pixbuf_new_from_file(os.fsencode(sys.argv[1]),None)
 assert pix
 gtk.gtk_clipboard_set_image(ptr(clip),ptr(pix))
+print("ready", flush=True)
 gtk.gtk_main()
 """
-    with sp.Popen([sys.executable, "-c", owner, path]) as process:
+    with sp.Popen([sys.executable, "-c", owner, path], stdout=sp.PIPE) as process:
         try:
-            time.sleep(0.6)
+            assert select.select([process.stdout], [], [], 10 * PACE)[0], "start image clipboard"
+            assert process.stdout.readline().strip() == b"ready"
             assert process.poll() is None
             key("Control_L", "v", delay=0.6)
         finally:
@@ -2128,6 +2252,7 @@ def exercise_chat(folder):
     run = folder / "desk"
     with ThreadingHTTPServer(("127.0.0.1", 0), fixture["Model"]) as api:
         api.observed = []
+        api.native = api.card_start = None
         thread = Thread(target=api.serve_forever, daemon=True)
         thread.start()
         try:
@@ -2241,6 +2366,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, example in [(PAPER, "yumark_structure"), (SLIDES, "yumark_slides")]:
         (root / name).write_bytes((yu / "examples" / example / "main.yu").read_bytes())
     diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
+    pages = os.environ.get("V3_SHOT_PAGES") == "1"
+    if pages:
+        (root / PAPER).write_text(continuous_manuscript())
     if diagram:
         # A self-contained test manuscript from test-jsclasses.py.
         (root / PAPER).write_bytes(Path(diagram).read_bytes())
@@ -2378,6 +2506,8 @@ with tempfile.TemporaryDirectory() as tmp:
             )
         client = start_client()
         try:
+            if development:
+                wait(first_project_frame, "first rendered dialogue workspace", timeout=90)
             if updates:
                 time.sleep(4)
                 click(1238, 20)
@@ -2495,6 +2625,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(923, 387)
                 wait(lambda: settings()["launch"] is None, "reset choice")
                 print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
+            elif development == "defaults":
+                exercise_permission_defaults(d, api)
             elif development == "local":
                 time.sleep(2)
                 click(27, 842)
@@ -2548,6 +2680,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(659, 62)  # Work folders
                 time.sleep(1)
                 click(883, 776)
+                shot("development-permissions")
                 choose_permission(d, 712, "auto")
                 click(450, 826)
                 hold = root / "example/hold"
@@ -2558,25 +2691,56 @@ with tempfile.TemporaryDirectory() as tmp:
                     api("sync", "snapshot", file=":dialogue")["chat"][-1].get("progress")
                 ), "development preview")
                 time.sleep(1)
-                paste("取り消す依頼")
-                key("Control_L", "Return", delay=0.5)
-                click(986, 742)  # Cancel the only queued request.
-                click(450, 826)
+                def dev_messages():
+                    return api("sync", "snapshot", file=":dialogue")["chat"]
+
+                def supplements():
+                    history = dev_messages()
+                    assert len(history) == 2
+                    return [note["message"] for note in history[-1].get("supplements", [])]
+
+                paste("受信拒否を再現")
+                key("Control_L", "Return", delay=0.7)
+                shot("development-rejected")
+                assert not supplements()
+                key("Control_L", "a")
                 paste("結果をもう一度確認して")
                 shot("development-send")
                 click(1000, 826)  # Send replaces Stop while composing.
+                wait(lambda: supplements()==["結果をもう一度確認して"], "button steers active work")
+                time.sleep(.6)
                 click(450, 826)
                 paste("検査結果をまとめて")
                 key("Control_L", "Return", delay=0.5)
-                def dev_messages():
-                    return [t["message"] for t in api("sync", "snapshot", file=":dialogue")["chat"]]
-                assert len(dev_messages()) == 2
+                wait(lambda: supplements()==["結果をもう一度確認して", "検査結果をまとめて"],
+                     "keyboard steers same work")
+                assert not (root / "notes/result.txt").exists()
+                time.sleep(1)
+                if development == "attachments":
+                    image = d / "late.png"
+                    image.write_bytes(base64.b64decode(helpers["PNG"]))
+                    click(440, 828)
+                    paste_image(image)
+                    shot("development-paste")
+                    assert not api("sync", "snapshot", file=":dialogue")["inbox"]
+                    key("Control_L", "Return", delay=.8)
+                    wait(lambda: len(supplements())==3, "file-only supplement")
+                    snapshot = api("sync", "snapshot", file=":dialogue")
+                    [item] = snapshot["inbox"]
+                    assert item["mime"] == "image/png"
+                    assert dev_messages()[-1]["supplements"][-1]["attachments"] == [item["name"]]
+                    time.sleep(.7)
+                    shot("development-attachment")
                 shot("development-stream")
                 hold.unlink()
                 wait(lambda: (root / "notes/result.txt").exists(), "development turn")
-                wait(lambda: dev_messages()[2:] == ["結果をもう一度確認して", "検査結果をまとめて"], "queued turns in order")
+                wait(lambda: dev_messages()[-1]["phase"]=="done", "same turn completed")
+                assert all(text in dev_messages()[-1]["reply"] for text in supplements())
                 time.sleep(1)
                 shot("development")
+                if development == "attachments":
+                    print("dialogue: pasted image in same running task passed")
+                    sys.exit(0)
                 click(1096, 477)
                 time.sleep(1)
                 shot("development-diff")
@@ -2606,8 +2770,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(.6)
                 click(1176, 477)
                 wait(lambda: folders_now() == [], "remove folder")
-                assert len(dev_messages()) == 4
-                print("dialogue: old history, edit, stream, queue, diff and folder changes passed")
+                assert len(dev_messages()) == 2
+                print("dialogue: old history, edit, stream, live steering, diff and folder changes passed")
             elif desktop_chat:
                 time.sleep(6)
                 click(26, 842)
@@ -2717,6 +2881,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     for t in api("list", "files")["threads"]
                     if t["key"] == ":dialogue"
                 )["archived"]
+            elif pages:
+                exercise_continuous(root / PAPER)
             elif diagram:
                 time.sleep(4)
                 page = api("sync", "snapshot", file=PAPER, app_id="studio")

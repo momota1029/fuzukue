@@ -1,10 +1,11 @@
 //! Temporary paint over the last typeset page while the next one is pending.
 //! The canvas contributes no hitbox. Selection remains owned by the sheet.
-use std::sync::Arc;
+use super::mapping::{Kind, Site};
+use std::{ops::Range, sync::Arc};
 
 use gpui_kit::{
-    canvas, fill, font, point, rgb, size, App, Bounds, ContentMask, IntoElement, ObjectFit, Pixels,
-    RenderImage, SharedString, Styled, TextAlign, TextRun, Window,
+    canvas, fill, font, point, px, rgb, rgba, size, App, Bounds, ContentMask, IntoElement,
+    ObjectFit, Pixels, RenderImage, SharedString, Styled, TextAlign, TextRun, Window,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +111,113 @@ impl Rect {
             ),
         )
     }
+}
+
+// The caret remains an element for scroll-following. The selection,
+// spelling and IME marks are paint only, with no per-glyph layout nodes.
+pub(super) fn highlights(
+    sites: &[Site],
+    spelling: bool,
+    marked: Option<&Range<usize>>,
+    selection: &Range<usize>,
+) -> impl IntoElement {
+    let formula = if spelling {
+        stripes(sites.iter().filter(|s| s.kind == Kind::Spelling))
+    } else {
+        Vec::new()
+    };
+    let span = |r: &Range<usize>| {
+        stripes(sites.iter().filter(|s| {
+            s.kind != Kind::Embedding && r.start < s.range.end && s.range.start < r.end
+        }))
+    };
+    let marked = marked.map(span).unwrap_or_default();
+    let selected = if selection.is_empty() {
+        Vec::new()
+    } else {
+        span(selection)
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let underline = |mut rect: Bounds<Pixels>| {
+                    rect.origin.y = rect.bottom() - px(1.);
+                    rect.size.height = px(1.);
+                    rect
+                };
+                for region in formula {
+                    let r = region.on(bounds);
+                    window.paint_quad(fill(r, rgba(0x147c6920)));
+                    window.paint_quad(fill(underline(r), rgb(0x469c88)));
+                }
+                for region in marked {
+                    window.paint_quad(fill(underline(region.on(bounds)), rgb(0x126759)));
+                }
+                for region in selected {
+                    window.paint_quad(fill(region.on(bounds), rgba(0x2977ef68)));
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+// Join touching rectangles only. A change of baseline, a gap between
+// columns or the extra height of an inline formula all start a new strip.
+fn stripes<'a>(sites: impl Iterator<Item = &'a Site>) -> Vec<Rect> {
+    let mut regions = Vec::<Rect>::new();
+    for s in sites {
+        if s.left >= s.right || s.top >= s.bottom {
+            continue;
+        }
+        if let Some(last) = regions.last_mut() {
+            if last.top == s.top
+                && last.bottom == s.bottom
+                && last.right >= s.left
+                && last.left <= s.right
+            {
+                last.left = last.left.min(s.left);
+                last.right = last.right.max(s.right);
+                continue;
+            }
+        }
+        regions.push(Rect {
+            left: s.left,
+            top: s.top,
+            right: s.right,
+            bottom: s.bottom,
+        });
+    }
+    regions
+}
+
+#[test]
+fn touching_highlights_share_paint_without_crossing_lines_or_columns() {
+    let site = |left, right, top| Site {
+        range: 0..1,
+        kind: Kind::Spelling,
+        paragraph: 0,
+        row: 0,
+        left,
+        right,
+        top,
+        bottom: top + 0.04,
+    };
+    let cells = [
+        site(0.1, 0.2, 0.),
+        site(0.2, 0.3, 0.),
+        site(0.05, 0.1, 0.),
+        site(0.7, 0.8, 0.),
+        site(0.7, 0.8, 0.1),
+        site(0.8, 0.8, 0.1),
+    ];
+    let runs = stripes(cells.iter());
+    assert_eq!(runs.len(), 3);
+    assert_eq!((runs[0].left, runs[0].right), (0.05, 0.3));
+    assert_eq!((runs[1].left, runs[2].top), (0.7, 0.1));
 }
 
 fn family() -> &'static str {

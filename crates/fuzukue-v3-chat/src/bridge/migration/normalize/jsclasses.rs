@@ -27,6 +27,7 @@ pub(super) struct Japanese {
     pub xe: bool,
     pub columns: bool,
     pub secnumdepth: i8,
+    document_equations: bool,
     pub abstract_name: String,
     pub paragraph_mark: String,
     pub proof_name: Option<String>,
@@ -147,7 +148,7 @@ fn geom_options(s: &str) -> impl Iterator<Item = &str> {
     .map(str::trim)
 }
 
-fn setting<'a>(s: &'a str, cmd: &str, name: &str) -> Option<&'a str> {
+pub(super) fn setting<'a>(s: &'a str, cmd: &str, name: &str) -> Option<&'a str> {
     s.split(cmd)
         .skip(1)
         .filter_map(group)
@@ -1119,7 +1120,8 @@ impl Japanese {
                 0.,
             );
         }
-        if class != Class::Article && super::numbering::by_section(&clean) {
+        let section_equations = super::numbering::by_section(&clean);
+        if class != Class::Article && section_equations {
             args.push("section_equations=true".into());
         }
         if s.split_once(r"\def\tagform@").is_some_and(|(_, t)| {
@@ -1130,18 +1132,37 @@ impl Japanese {
             args.push("sans_tags=true".into());
         }
         param(&mut args, "jot", set(r"\jot", 3. * pt) / pt, 3.);
-        param(
-            &mut args,
-            "display_above",
-            above / pt,
-            (if xe { topskip } else { 1.1 * em }) / pt,
-        );
-        param(
-            &mut args,
-            "display_below",
-            below / pt,
-            (if xe { topskip } else { 0.9 * em }) / pt,
-        );
+        let elastic = |name| {
+            let raw = setting(initial, r"\setlength", name)
+                .or_else(|| setting(s, r"\setlength", name))?;
+            display_flex(raw, &units)
+        };
+        let pair = elastic(r"\abovedisplayskip")
+            .zip(elastic(r"\belowdisplayskip"))
+            .filter(|((plus, minus), (p, m))| {
+                !xe && close(above, below) && close(*plus, *p) && close(*minus, *m)
+            });
+        if let Some(((plus, minus), _)) = pair {
+            args.push(format!(
+                "display_spacing=({}, {}, {})",
+                decimal(above / pt),
+                decimal(plus / pt),
+                decimal(minus / pt)
+            ));
+        } else {
+            param(
+                &mut args,
+                "display_above",
+                above / pt,
+                (if xe { topskip } else { 1.1 * em }) / pt,
+            );
+            param(
+                &mut args,
+                "display_below",
+                below / pt,
+                (if xe { topskip } else { 0.9 * em }) / pt,
+            );
+        }
         param(&mut args, "short_above", above_short / pt, 0.);
         param(
             &mut args,
@@ -1202,6 +1223,7 @@ impl Japanese {
             xe,
             columns,
             secnumdepth,
+            document_equations: class == Class::Article && !section_equations,
             abstract_name,
             paragraph_mark,
             proof_name,
@@ -1225,11 +1247,74 @@ fn set_length(s: &str, name: &str, u: &Units) -> Option<f64> {
     setting(s, r"\setlength", name).and_then(|x| u.length(x))
 }
 
+/// A symmetric, finite TeX glue is one editable length in Yumark. Do not
+/// manufacture elasticity for rigid skips or partially read infinite glue.
+fn display_flex(raw: &str, units: &Units) -> Option<(f64, f64)> {
+    let mut fields = raw.split_ascii_whitespace();
+    let natural = units.length(fields.next()?)?;
+    if !(0.0..=120.).contains(&natural) {
+        return None;
+    }
+    let mut grow = None;
+    let mut shrink = None;
+    while let Some(op) = fields.next() {
+        let slot = match op {
+            "plus" if grow.is_none() && shrink.is_none() => &mut grow,
+            "minus" if shrink.is_none() => &mut shrink,
+            _ => return None,
+        };
+        *slot = Some(
+            units
+                .length(fields.next()?)
+                .filter(|v| (0.0..=120.).contains(v))?,
+        );
+    }
+    (grow.is_some() || shrink.is_some()).then_some((grow.unwrap_or(0.), shrink.unwrap_or(0.)))
+}
+
+#[test]
+fn paired_display_glue_preserves_stretch_and_shrink() {
+    let class = r"\documentclass[uplatex,nomag*,11pt]{jsarticle}";
+    let body = r"\setlength{\abovedisplayskip}{7pt plus 2pt minus 1pt}
+\setlength{\belowdisplayskip}{7pt plus 2pt minus 1pt}";
+    let writer = |body: &str| {
+        Japanese::read(class, body)
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    let out = writer(body);
+    assert!(
+        out.contains("display_spacing=(7, 2, 1)") && !out.contains("display_above="),
+        "{out}"
+    );
+    for unsupported in [
+        body.replacen("2pt", "3pt", 1),
+        body.replace("2pt", "1fil"),
+        body.replace("2pt", "-2pt"),
+        body.replace("2pt", "600pt"),
+    ] {
+        let out = writer(&unsupported);
+        assert!(
+            !out.contains("display_spacing=") && out.contains("display_above=7"),
+            "{out}"
+        );
+    }
+}
+
 impl Japanese {
     /// Keep the public span representation. The old renderer ignores layout
     /// annotations, and still renders the ordinary page, headings and rule.
     pub fn writer(&self, map: &serde_json::Value) -> String {
         let mut args = self.args.clone();
+        if self.document_equations
+            && map["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|item| item["kind"] == "equation")
+        {
+            args.push(r#"equations="document""#.into());
+        }
         if !self.foot_keys.is_empty() {
             let mut labels = std::collections::BTreeMap::new();
             for item in map["items"].as_array().into_iter().flatten() {

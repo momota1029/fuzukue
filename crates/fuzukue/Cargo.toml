@@ -66,6 +66,8 @@ ttf-parser = "0.25"
 svgtypes = "0.16"
 tiny-skia = "0.11"
 markdown = "1.0.0"
+# Same text store as gpui-base. Retain cheap snapshots across repaints.
+ropey = "=2.0.0-beta.1"
 serde = { version = "1", features = ["derive", "rc"] }
 url = "2"
 serde_json = "1"

@@ -65,6 +65,39 @@ def migrate(call, root, key):
     call("ask", "error", id="direct", message=command, permission="confirm", **scope)
     assert not (study / "paper-2.yu").exists()
     assert target.read_text() == changed
+    # An explicit reimport can replace an edited draft, never a similarly
+    # named document. Review pins all the old files, even after a restart.
+    sidecar = study / "paper.yu.map.json"
+    archive = study / "Fuzukue-backups"
+    initial_map = sidecar.read_bytes()
+    (study / "paper.tex").write_text(tex.replace("First", "Second"))
+    call("preview_migration", "error", path="paper.tex", **scope)
+    turn = send("review-replace", "accept_edits", "/tex --review --overwrite paper.tex")
+    record = turn["suggestions"][0]
+    assert record["previous"]["edited"] and "Second" in record["source"]
+    assert not archive.exists() and target.read_text() == changed
+    packet = dict(file=thread, workspace=scope["project"],
+                  **{k: record[k] for k in ("folder", "source", "map", "previous")})
+    call("save_migration", "error", **{**packet, "previous": dict(edited=True, files={"paper.tex": "bad"})})
+    target.write_text(changed + "more")
+    call("save_migration", "error", **packet)
+    assert target.read_text() == changed + "more" and not archive.exists()
+    target.write_text(changed)
+    turn = send("reimport", "accept_edits", "/tex --overwrite paper.tex")
+    assert "Fuzukue-backups" in turn["reply"] and not turn.get("suggestions"), turn
+    assert "Second" in target.read_text() and "追記" not in target.read_text()
+    assert json.loads(sidecar.read_bytes())["draft"]["source"] == target.read_text()
+    old, = archive.iterdir()
+    assert (old / target.name).read_text() == changed
+    assert (old / sidecar.name).read_bytes() == initial_map
+    call("save_migration", "error", **packet)
+    assert list(archive.iterdir()) == [old]
+    (study / "other.tex").write_text(tex)
+    (study / "other.yu").write_text("handwritten")
+    call("preview_migration", "error", path="other.tex", overwrite=True, **scope)
+    (study / "other.yu.map.json").write_bytes(initial_map)
+    call("preview_migration", "error", path="other.tex", overwrite=True, **scope)
+    assert (study / "other.yu").read_text() == "handwritten"
     for mode in ("auto", "allow_all"):
         (study / (mode + ".tex")).write_text(tex)
         turn = send("write-" + mode, mode, "/tex " + mode + ".tex", desktop=dict(key=key, peers=[]))

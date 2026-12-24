@@ -120,6 +120,8 @@ pub(super) struct Rpc {
     _job: std::os::windows::io::OwnedHandle,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    // A concurrent steering request can interrupt a read mid-frame.
+    partial: Vec<u8>,
 }
 impl Rpc {
     pub(super) async fn start(cmd: &mut Command) -> Result<Self> {
@@ -135,6 +137,7 @@ impl Rpc {
         let mut rpc = Rpc {
             input: child.stdin.take().context("missing CLI input")?,
             output: BufReader::new(child.stdout.take().context("missing CLI output")?),
+            partial: Vec::new(),
             _child: child,
             #[cfg(unix)]
             _group,
@@ -151,7 +154,7 @@ impl Rpc {
             .await?;
         Ok(rpc)
     }
-    async fn send(&mut self, body: Value) -> Result<()> {
+    pub(super) async fn send(&mut self, body: Value) -> Result<()> {
         let mut line = serde_json::to_vec(&body)?;
         line.push(b'\n');
         self.input.write_all(&line).await?;
@@ -169,14 +172,18 @@ impl Rpc {
         }
     }
     pub(super) async fn read(&mut self) -> Result<Value> {
-        let mut data = Vec::new();
+        const LIMIT: usize = 5 * 1024 * 1024;
         (&mut self.output)
-            .take(5 * 1024 * 1024)
-            .read_until(b'\n', &mut data)
+            .take((LIMIT - self.partial.len()) as u64)
+            .read_until(b'\n', &mut self.partial)
             .await?;
-        ensure!(data.last() == Some(&b'\n'), "Incomplete Codex response");
-        let message: Value =
-            serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("Invalid Codex frame"))?;
+        ensure!(
+            self.partial.last() == Some(&b'\n'),
+            "Incomplete Codex response"
+        );
+        let message: Value = serde_json::from_slice(&self.partial)
+            .map_err(|_| anyhow::anyhow!("Invalid Codex frame"))?;
+        self.partial.clear();
         ensure!(
             message["id"].is_null() || message["method"].is_null(),
             "Unexpected Codex request"

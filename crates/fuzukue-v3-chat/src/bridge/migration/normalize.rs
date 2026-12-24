@@ -5,13 +5,18 @@ use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod alignment;
+mod blocks;
+mod callout;
 mod changes;
 mod citations;
 mod commands;
 mod credits;
 mod crossrefs;
 mod definitions;
+mod pipeline;
+mod shared;
 pub(super) use definitions::definitions_sheet;
+pub(super) use shared::Common;
 mod external;
 pub(super) use external::Catalog;
 mod ams;
@@ -49,6 +54,7 @@ pub(super) const CARD_BOUNDARY: &str = "%\u{e002}\n";
 
 #[derive(Default)]
 pub(super) struct Resources {
+    pub alternatives: BTreeSet<String>,
     pub images: BTreeMap<String, String>,
     pub listings: BTreeMap<String, String>,
     pub snippets: BTreeMap<String, String>,
@@ -56,7 +62,10 @@ pub(super) struct Resources {
 
 #[derive(Default)]
 pub(super) struct Document {
+    alternatives: BTreeSet<String>,
+    alternatives_used: bool,
     difference: bool,
+    contents_depth: u8,
     pub card_offsets: Option<Vec<usize>>,
     pub text: String,
     pub notes: BTreeSet<String>,
@@ -99,6 +108,9 @@ pub(super) struct Document {
     claims: usize,
     claim_numbers: BTreeMap<String, usize>,
     breakable_gaps: BTreeSet<usize>,
+    list_boundaries: BTreeSet<usize>,
+    list_defaults: lists::Defaults,
+    list_depth: usize,
     table_ends: BTreeSet<usize>,
     pub highlight_used: bool,
     flatten_highlights: bool,
@@ -117,12 +129,14 @@ pub(super) struct Document {
     pub(super) placed_images: BTreeSet<String>,
     attached: bool,
     frame_number: usize,
+    balance_depth: usize,
     overlay_step: usize,
     relative_step: usize,
     picture_height: Option<f64>,
     picture_width: Option<f64>,
     picture: scene::picture::Settings,
     talkstyle: bool,
+    running_title: Option<String>,
     ams_manual: bool,
     captions: floats::Captions,
     caption_env: Option<bool>,
@@ -300,6 +314,24 @@ fn declaration(s: &str) -> Option<Declaration<'_>> {
 fn skip_option(s: &str) -> &str {
     option(s).map_or(s, |(_, t)| t)
 }
+
+// An undelimited path prefix is data, not a request to expand arbitrary
+// definitions. Report incompatible redeclarations as well, so that the
+// previous value cannot leak into a later input.
+pub(super) fn path_definition(s: &str) -> Option<(&str, Option<&str>, bool)> {
+    if let Some(d) = declaration(s) {
+        return Some((
+            d.name,
+            (d.count == 0).then_some(d.body),
+            d.cmd == "providecommand",
+        ));
+    }
+    let ("def" | "gdef", tail) = command(s)? else {
+        return None;
+    };
+    let (name, tail) = command(tail.trim_start())?;
+    Some((name, group(tail).map(|p| p.0), false))
+}
 fn overlay(s: &str) -> (&str, &str) {
     s.strip_prefix('<')
         .and_then(|t| t.split_once('>'))
@@ -376,6 +408,25 @@ fn font(cmd: &str) -> Option<u8> {
 
 // Read complete declarations only. Implementation code such as file I/O,
 // package hooks and unmatched groups must not reach the document body.
+// A local package may define and immediately initialize a keyed table
+// of sizes. Preserve just these literal calls alongside the declarations.
+pub(super) fn style_setter(s: &str) -> Option<(&str, usize)> {
+    let d = declaration(s)?;
+    if d.default.is_some() || !(1..=4).contains(&d.count) {
+        return None;
+    }
+    let rest = d
+        .body
+        .trim_start()
+        .strip_prefix(r"\expandafter")?
+        .trim_start()
+        .strip_prefix(r"\def")?
+        .trim_start()
+        .strip_prefix(r"\csname")?;
+    rest.split_once(r"\endcsname")?;
+    Some((d.name, d.count))
+}
+
 pub(super) fn style_declaration(s: &str) -> Option<&str> {
     if let Some(decl) = declaration(s) {
         return Some(decl.tail);
@@ -384,6 +435,7 @@ pub(super) fn style_declaration(s: &str) -> Option<&str> {
     let unstar = t.strip_prefix('*').unwrap_or(t);
     Some(match cmd {
         "newtheorem" => skip_option(group(skip_option(group(unstar)?.1))?.1),
+        "setlist" => group(skip_option(unstar))?.1,
         "DeclareMathOperator" => group(arg(unstar)?.1)?.1,
         "theoremstyle" | "graphicspath" | "geometry" | "setbeamersize" | "setbeameroption" => {
             group(t)?.1
@@ -403,7 +455,9 @@ pub(super) fn style_declaration(s: &str) -> Option<&str> {
         "numberwithin" | "counterwithin" | "colorlet" | "setlength" => group(group(t)?.1)?.1,
         "definecolor" | "crefname" | "Crefname" => group(group(group(t)?.1)?.1)?.1,
         "def" | "gdef" | "long" | "newenvironment" | "renewenvironment" | "provideenvironment"
-        | "newcolumntype" | "newcounter" => Document::default().register(cmd, t)?,
+        | "newtcolorbox" | "renewtcolorbox" | "newcolumntype" | "newcounter" => {
+            Document::default().register(cmd, t)?
+        }
         _ => return None,
     })
 }
@@ -610,6 +664,7 @@ impl Document {
             images: resources.images,
             listings: resources.listings,
             snippets: resources.snippets,
+            alternatives: resources.alternatives,
             external,
             missing_inputs: !missing.is_empty(),
             pending: missing
@@ -703,6 +758,12 @@ impl Document {
                             rest = after;
                             continue;
                         }
+                    }
+                }
+                if cmd == "setlist" {
+                    if let Some(tail) = doc.list_defaults.declare(t) {
+                        rest = tail;
+                        continue;
                     }
                 }
                 if cmd == "theoremstyle" {
@@ -832,6 +893,19 @@ impl Document {
         {
             let opts = option(class).map_or("", |p| p.0);
             let kind = group(skip_option(class)).map_or("", |p| p.0);
+            // The native classes choose different depths. A TeX contents
+            // lists unlabelled divisions, too. Do not synthesize source IDs.
+            doc.contents_depth = match kind {
+                "jsbook" | "ltjsbook" | "bxjsbook" | "jsreport" | "ltjsreport" | "bxjsreport" => 1,
+                "amsart" | "jsarticle" | "bxjsarticle" | "ltjsarticle" | "book" | "report" => 2,
+                _ => 3,
+            };
+            if let Some(n) = jsclasses::setting(class, r"\setcounter", "tocdepth")
+                .and_then(|s| s.trim().parse::<u8>().ok())
+                .filter(|n| (1..=3).contains(n))
+            {
+                doc.contents_depth = n;
+            }
             if kind == "IEEEtran" {
                 for key in ["compsoc", "captionsoff", "peerreview", "conference"] {
                     doc.switches.insert(
@@ -2166,6 +2240,16 @@ impl Document {
                     continue;
                 }
             }
+            if let Some((first, second, rest)) = self.language_pair(cmd, t) {
+                self.alternatives_used = true;
+                self.emit(r"\alternate_text[");
+                self.render_title(first, depth + 1)?;
+                self.emit("][");
+                self.render_title(second, depth + 1)?;
+                self.emit("]");
+                s = rest;
+                continue;
+            }
             if let Some(after) = self.set_property(cmd, t) {
                 s = after;
                 continue;
@@ -2177,6 +2261,8 @@ impl Document {
                         | "gdef"
                         | "expandafter"
                         | "newenvironment"
+                        | "newtcolorbox"
+                        | "renewtcolorbox"
                         | "provideenvironment"
                         | "renewenvironment"
                         | "newcolumntype"
@@ -2333,6 +2419,13 @@ impl Document {
             };
             let (cmd, t) = following_heading.unwrap_or((cmd, t));
             let mut next = t;
+            if cmd == "tikz" && self.slides {
+                if let Some((markup, tail)) = talk::badge(t, &self.text[..self.preamble_end]) {
+                    self.emit(markup);
+                    s = tail;
+                    continue;
+                }
+            }
             if let Some(theme) = &mut self.layout.theme {
                 theme.observe(self.frame_number, cmd, t);
             }
@@ -2437,6 +2530,7 @@ impl Document {
                     self.paragraph();
                     self.start_frame();
                     self.text.push_str(r"\begin{frame}{}");
+                    self.place_running_title(depth)?;
                     self.paragraph();
                     self.emit(r"\Huge[");
                     self.render_title(title, depth + 1)?;
@@ -2474,6 +2568,7 @@ impl Document {
                     if wrap {
                         self.start_frame();
                         self.text.push_str("\n\\begin{frame}{}\n");
+                        self.place_running_title(depth)?;
                     }
                     self.make_title(depth)?;
                     if wrap {
@@ -2502,6 +2597,7 @@ impl Document {
                     self.frame_label(t);
                     if !body.trim_start().starts_with(r"\frametitle") {
                         self.text.push_str("{}");
+                        self.place_running_title(depth)?;
                     }
                     self.text.push('\n');
                     self.render(body, depth + 1)?;
@@ -2527,6 +2623,7 @@ impl Document {
                     self.render_title(title, depth + 1)?;
                     if cmd == "frametitle" {
                         self.text.push('}');
+                        self.place_running_title(depth)?;
                     } else if talk {
                         self.emit("]");
                     }
@@ -2601,7 +2698,11 @@ impl Document {
                     if open
                         && kind == "columns"
                         && (self.layout.screen.classic
-                            || self.layout.theme.as_ref().is_some_and(|t| t.precise()))
+                            || self
+                                .layout
+                                .theme
+                                .as_ref()
+                                .is_some_and(|t| t.precise() || t.flow))
                     {
                         if let Some(after) = self.slide_columns(tail, depth)? {
                             s = after;
@@ -2616,6 +2717,18 @@ impl Document {
                     }
                     if open {
                         if let Some(after) = self.defined_environment(kind, tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open && matches!(kind, "algorithm" | "multicols") {
+                        if let Some(after) = self.structured_block(kind, tail, depth)? {
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open && kind == "tcolorbox" {
+                        if let Some(after) = self.callout(tail, depth)? {
                             s = after;
                             continue;
                         }
@@ -2655,10 +2768,15 @@ impl Document {
                         }
                     }
                     if open
-                        && self.layout.js.is_some()
+                        && !self.slides
                         && self.lists.is_empty()
                         && matches!(kind, "enumerate" | "itemize")
                     {
+                        if let Some((list, after)) = lists::Sequence::read(self, kind, tail) {
+                            list.write(self, depth)?;
+                            s = after;
+                            continue;
+                        }
                         if let Some((items, after)) = lists::Items::read(self, kind, tail) {
                             items.write(self, depth, 0)?;
                             s = after;
@@ -2789,7 +2907,9 @@ impl Document {
                                                         self.text
                                                             .push_str(&format!("　{}", index + 1));
                                                     }
-                                                    self.text.push_str("}\n\\footnotesize ");
+                                                    self.text.push('}');
+                                                    self.place_running_title(depth)?;
+                                                    self.text.push_str("\n\\footnotesize ");
                                                     self.render(page, depth + 1)?;
                                                     self.text.push_str("\n\\end{frame}\n\n");
                                                 }
@@ -2840,6 +2960,16 @@ impl Document {
                                 }
                             }
                             self.text.push('\n');
+                            if !next.trim_start().starts_with(r"\frametitle") {
+                                self.place_running_title(depth)?;
+                            }
+                            if self.talkstyle && self.layout.theme.is_some() {
+                                if let Some((body, _)) = next.split_once(r"\end{frame}") {
+                                    if self.talk_panels(body, depth + 1)? {
+                                        next = &next[body.len()..];
+                                    }
+                                }
+                            }
                         }
                         "proof"
                             if open
@@ -3757,7 +3887,12 @@ impl Document {
                 }
                 "tableofcontents" if !self.slides => {
                     self.paragraph();
-                    self.emit(r"\contents()");
+                    let depth = self.contents_depth;
+                    if depth == 0 {
+                        self.emit(r"\contents()");
+                    } else {
+                        self.emit(&format!(r"\contents(depth={depth})()"));
+                    }
                     self.paragraph();
                 }
                 "refstepcounter" if group(t).is_some_and(|p| p.0 == "section") => {
@@ -3814,6 +3949,21 @@ impl Document {
                         self.set_body_face((self.body_face.0, Some(gap)));
                     } else {
                         self.notes.insert("段落間隔の長さを確認".into());
+                    }
+                    next = tail;
+                }
+                "setcounter" if group(t).is_some_and(|(name, _)| name.trim() == "tocdepth") => {
+                    let (_, tail) = group(t).unwrap();
+                    let (value, tail) = group(tail).context("Missing contents depth")?;
+                    if let Some(n) = value
+                        .trim()
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|n| (1..=3).contains(n))
+                    {
+                        self.contents_depth = n;
+                    } else {
+                        self.notes.insert("目次の深さを確認".into());
                     }
                     next = tail;
                 }
@@ -3979,6 +4129,21 @@ impl Document {
                     let (starter, tail) = group(tail).unwrap();
                     self.notes
                         .insert(format!("スライドの案内: {topic} / {starter}"));
+                    next = tail;
+                }
+                "talktag"
+                    if self.layout.theme.as_ref().is_some_and(|t| t.talk || t.flow)
+                        && self.macros.get(cmd).is_some_and(|(n, body)| {
+                            *n == 1
+                                && matches!(body.trim(), r"\gdef\tstag{#1}" | r"\gdef\fstag{#1}")
+                        })
+                        && group(t).is_some() =>
+                {
+                    let (label, tail) = group(t).unwrap();
+                    self.running_title = Some(label.to_owned());
+                    if self.inside_frame() {
+                        self.place_running_title(depth)?;
+                    }
                     next = tail;
                 }
                 "talktag" if self.talkstyle && !self.inside_frame() && group(t).is_some() => {
@@ -4248,6 +4413,41 @@ impl Document {
                     let part = &t[..t.len() - tail.len()];
                     self.formula("$", &format!("\\stackon{part}"), "$")?;
                     next = tail;
+                }
+                "columnbreak" if self.balance_depth > 0 => {
+                    self.paragraph();
+                    self.emit(r"\column_break()");
+                    self.paragraph();
+                    next = skip_option(t);
+                }
+                "makebox" | "framebox" if let Some((spec, body, after)) = callout::text_box(t) => {
+                    if cmd == "framebox" {
+                        self.emit(r"\framed[");
+                    }
+                    self.emit(format!(r"\inline_box{spec}["));
+                    self.render(body, depth + 1)?;
+                    self.emit("]");
+                    if cmd == "framebox" {
+                        self.emit("]");
+                    }
+                    next = after;
+                }
+                "fbox"
+                    if (!self.slides
+                        || self.layout.theme.as_ref().is_some_and(|t| t.talk || t.flow))
+                        && let Some((body, after)) = group(t)
+                        && !body.is_empty()
+                        && !body.contains("\n\n")
+                        && !body.contains(r"\begin")
+                        && !body.contains(r"\par")
+                        && !body.contains(r"\\")
+                        && !body.contains(r"\[")
+                        && !body.contains("$$") =>
+                {
+                    self.emit(r"\framed[");
+                    self.render_title(body, depth + 1)?;
+                    self.emit("]");
+                    next = after;
                 }
                 "underline" | "uline" | "uuline" | "uwave" | "sout"
                     if self.layout.js.is_some() && group(t).is_some() =>
@@ -4535,7 +4735,12 @@ impl Document {
                     } else {
                         "section"
                     };
-                    self.emit(format!(r#"\appendix("{level}")"#));
+                    let short = if level == "ja" && self.statements.short_appendix(t) {
+                        "short=true, "
+                    } else {
+                        ""
+                    };
+                    self.emit(format!(r#"\appendix({short}"{level}")"#));
                     self.paragraph();
                 }
                 "par" | "clearpage" | "newpage" | "cleardoublepage" | "linebreak" | "newline"
@@ -4740,6 +4945,14 @@ impl Document {
                 }
                 "strut" | "ttfamily" => {
                     self.notes.insert(format!("文字組みを確認: \\{cmd}"));
+                }
+                "dotfill" | "hrulefill" => {
+                    self.emit(if cmd == "dotfill" {
+                        r"\dotfill()"
+                    } else {
+                        r"\rulefill()"
+                    });
+                    next = jsclasses::after_control_word(t);
                 }
                 "hfill" if self.talkstyle || self.layout.js.is_some() => {
                     self.emit(r"\hfill()");
@@ -5093,6 +5306,22 @@ impl Document {
 
     fn wrapper<'a>(&mut self, cmd: &str, tail: &'a str, depth: usize) -> Result<Option<&'a str>> {
         let (n, body) = self.macros[cmd].clone();
+        // A fixed bilingual annotation is still a call to the author's
+        // selector. Keep its actual branch, including nested emphasis.
+        if n == 0
+            && cmd != "T"
+            && self.macros.get("T").is_some_and(|(n, _)| *n == 2)
+            && command(body.trim()).is_some_and(|(name, t)| {
+                name == "T"
+                    && group(t)
+                        .and_then(|(_, t)| group(t))
+                        .is_some_and(|(_, rest)| rest.is_empty())
+            })
+            && !body.contains(&format!("\\{cmd}"))
+        {
+            self.render(&body, depth + 1)?;
+            return Ok(Some(tail));
+        }
         if n == 0 && self.layout.js.is_some() && scene::picture::empty_top_line(&body) {
             // A zero-height picture starts at the first baseline, even
             // when the author establishes it with an empty preceding box.
@@ -5160,10 +5389,6 @@ impl Document {
             self.render(&body, depth + 1)?;
             return Ok(Some(tail));
         }
-        if n == 0 && body.contains("査読前") {
-            self.text.push_str("査読前　");
-            return Ok(Some(tail));
-        }
         if n > 9 || body.len() > 16384 {
             return Ok(None);
         }
@@ -5181,6 +5406,31 @@ impl Document {
             };
             args.push(a);
             rest = t;
+        }
+        if self.slides
+            && self.inside_frame()
+            && cmd == "crumb"
+            && n == 1
+            && body
+                .trim()
+                .strip_prefix(r"\gdef")
+                .and_then(|s| command(s.trim_start()))
+                .is_some_and(|(_, t)| group(t) == Some(("#1", "")))
+        {
+            // The template normally paints this global value in a
+            // header. Keep rich labels visible in a standalone frame.
+            self.snapshot(&environments::substitute(&body, &args).unwrap_or_default());
+            self.paragraph();
+            self.emit(r"\fontsize(leading=9.0, 7.5)[");
+            self.render_title(args[0], depth + 1)?;
+            self.emit("]");
+            self.paragraph();
+            return Ok(Some(rest));
+        }
+        if self.layout.theme.as_ref().is_some_and(|theme| theme.flow)
+            && self.flow_command(cmd, &body, &args, depth)?
+        {
+            return Ok(Some(rest));
         }
         if self.reading_wrapper(cmd, &body, &args, depth)? {
             return Ok(Some(rest));
@@ -5460,12 +5710,14 @@ impl Document {
             self.paragraph();
         } else if n == 0 && body.contains(r"$\square$") {
             self.text.push_str(r"　$\square$");
-        } else if n > 0
+        } else if (n > 0 || body.contains(r"\fbox{") && !body.contains(&format!("\\{cmd}")))
             && (body.contains("color")
                 || body
                     .strip_prefix('{')
                     .and_then(|s| command(s.trim_start()))
-                    .is_some_and(|(name, _)| font(name).is_some())
+                    .is_some_and(|(name, t)| {
+                        font(name).is_some() || self.leading_font(name, t).is_some()
+                    })
                 || body.contains("text")
                 || body.contains("scriptsize")
                 || body.starts_with(r"\stackon")

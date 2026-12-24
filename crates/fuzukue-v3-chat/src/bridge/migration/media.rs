@@ -72,9 +72,9 @@ fn candidates<'a>(root: &str, raw: &'a str) -> Vec<&'a str> {
     let clean = raw.trim().trim_start_matches("./");
     if clean.len() > 1024
         || clean.contains(['\\', '%', '#', '{', '}', ':'])
-        || clean
-            .split('/')
-            .any(|x| !super::project_component(x) || x.eq_ignore_ascii_case("reference"))
+        || clean.split('/').enumerate().any(|(i, x)| {
+            !super::project_component(x) || i == 0 && x.eq_ignore_ascii_case("reference")
+        })
     {
         return vec![];
     }
@@ -211,6 +211,7 @@ impl Book {
         project: &Project,
         entry: &str,
         siblings: bool,
+        reusable: &[String],
     ) -> Result<()> {
         if !self.tex.contains("includegraphics") && !self.tex.contains(r"\begin{gdpage}") {
             return Ok(());
@@ -253,7 +254,7 @@ impl Book {
                     break 'images;
                 }
                 ensure!(attempts <= MAX_SEARCH, "画像の探索回数が上限を超えました");
-                let Ok(data) = project.read_bytes(&input, kind == "pdf") else {
+                let Ok(data) = project.read_attachment(&input, kind == "pdf") else {
                     missing.insert(input);
                     continue;
                 };
@@ -290,6 +291,18 @@ impl Book {
                     let name = format!("{prefix}figure-{number}.{kind}");
                     if let Some(folder) = &parent {
                         match folder.join(&name).symlink_metadata() {
+                            // Reuse an earlier figure only if every byte is
+                            // unchanged. A modified figure keeps its name.
+                            Ok(m)
+                                if reusable.contains(&name)
+                                    && m.is_file()
+                                    && super::super::plain(&m)
+                                    && m.len() == bytes.len() as u64
+                                    && std::fs::read(folder.join(&name))
+                                        .is_ok_and(|b| b == bytes) =>
+                            {
+                                ()
+                            }
                             Ok(_) => continue,
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                             Err(e) => return Err(e.into()),

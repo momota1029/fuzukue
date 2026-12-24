@@ -100,44 +100,31 @@ pub fn conversation<T: 'static>(
             .mx_auto()
             .py(px(16.))
             .gap(px(10.))
-            .child(
-                div().w_full().min_w_0().flex().justify_end().child(
-                    crate::chat_ui::style_user_bubble(
-                        v_flex()
-                            .id(format!("v3-question-{}", turn.id))
-                            .gap_2()
-                            .min_w_0()
-                            .max_w(gpui_kit::relative(0.82))
-                            .px_4()
-                            .py_3()
-                            .bg(rgb(SOFT)),
-                        gpui_kit::rems(0.75),
-                    )
-                    .when(turn.message != "📎" || turn.attachments.is_empty(), |d| {
-                        d.child(markup::message(
-                            format!("v3-user-{}", turn.id),
-                            turn.message.clone(),
-                            true,
-                        ))
-                    })
-                    .children(turn.attachments.iter().map(|name| {
-                        h_flex()
-                            .gap_1()
-                            .text_color(rgb(GREEN))
-                            .child(
-                                Icon::default()
-                                    .data(include_bytes!("../../assets/icons/file-text.svg"))
-                                    .small(),
-                            )
-                            .child(div().min_w_0().truncate().child(name.clone()))
-                    })),
-                ),
-            );
+            .child(user_bubble(
+                &turn.id,
+                &turn.message,
+                &turn.attachments,
+                false,
+            ));
         let has_commentary = turn
             .progress
             .iter()
             .any(|u| matches!(u, fuzukue_v3::ChatUpdate::Message { .. }));
-        for (index, update) in turn.progress.iter().enumerate() {
+        let mut supplements = turn.supplements.iter().peekable();
+        for index in 0..=turn.progress.len() {
+            while let Some(note) =
+                supplements.next_if(|s| s.after.min(turn.progress.len()) <= index)
+            {
+                entry = entry.child(user_bubble(
+                    &format!("{}-{}", turn.id, note.id),
+                    &note.message,
+                    &note.attachments,
+                    true,
+                ));
+            }
+            let Some(update) = turn.progress.get(index) else {
+                break;
+            };
             if let fuzukue_v3::ChatUpdate::Message { text } = update {
                 entry = entry.child(div().min_w_0().child(markup::message(
                     format!("v3-comment-{}-{index}", turn.id),
@@ -374,6 +361,51 @@ fn add_migration_counts(
         report.push(' ');
         report.push_str(&tr!("v3-progress-tex-unresolved", count = count));
     }
+}
+
+fn user_bubble(id: &str, message: &str, attachments: &[String], supplement: bool) -> Div {
+    div().w_full().min_w_0().flex().justify_end().child(
+        crate::chat_ui::style_user_bubble(
+            v_flex()
+                .id(format!("v3-question-{id}"))
+                .min_w_0()
+                .max_w(gpui_kit::relative(0.82))
+                .px_4()
+                .when(supplement, |d| d.py_2().gap_1())
+                .when(!supplement, |d| d.py_3().gap_2())
+                .bg(rgb(SOFT)),
+            gpui_kit::rems(0.75),
+        )
+        .when(supplement, |d| {
+            d.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.))
+                    .child(tr!("v3-steer-note")),
+            )
+        })
+        .when(
+            attachments.is_empty() || !message.trim().is_empty() && message != "📎",
+            |d| {
+                d.child(markup::message(
+                    format!("v3-user-{id}"),
+                    message.to_owned(),
+                    true,
+                ))
+            },
+        )
+        .children(attachments.iter().map(|name| {
+            h_flex()
+                .gap_1()
+                .text_color(rgb(GREEN))
+                .child(
+                    Icon::default()
+                        .data(include_bytes!("../../assets/icons/file-text.svg"))
+                        .small(),
+                )
+                .child(div().min_w_0().truncate().child(name.clone()))
+        })),
+    )
 }
 
 fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<String> {

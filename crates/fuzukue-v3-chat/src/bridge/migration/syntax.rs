@@ -95,6 +95,27 @@ pub(super) fn arg(s: &str) -> Option<(&str, &str)> {
     }
     Some(s.split_at(s.chars().next()?.len_utf8()))
 }
+// Commas and slashes in a braced label do not separate fields.
+pub(super) fn fields(mut s: &str, delim: char) -> Option<Vec<&str>> {
+    let mut result = Vec::new();
+    let mut rest = s;
+    while !rest.is_empty() {
+        if let Some(t) = rest.strip_prefix(delim) {
+            result.push(s[..s.len() - rest.len()].trim());
+            s = t;
+            rest = t;
+        } else if rest.starts_with('{') {
+            rest = group(rest)?.1;
+        } else if let Some((_, t)) = command(rest) {
+            rest = t;
+        } else {
+            rest = &rest[rest.chars().next()?.len_utf8()..];
+        }
+    }
+    result.push(s.trim());
+    Some(result)
+}
+
 pub(super) fn math(s: &str) -> Option<(&str, &str, &str, &str)> {
     let (left, right) = [
         ("$$", "$$"),

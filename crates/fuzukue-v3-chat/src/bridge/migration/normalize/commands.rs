@@ -426,7 +426,7 @@ impl Document {
     // Snapshot an author's literal counter at this call site. Deferring
     // the lookup would make all references point to the final result.
     // Unknown or computed counters remain visible as unresolved input.
-    fn snapshot(&mut self, expanded: &str) -> bool {
+    pub(super) fn snapshot(&mut self, expanded: &str) -> bool {
         let Some((op, tail)) = command(expanded) else {
             return false;
         };

@@ -315,7 +315,10 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     } else if !full {
         command.args(["-c", "sandbox_workspace_write.network_access=false"]);
     }
-    let workspace = if !selecting && !web && workspace_available {
+    let workspace = if !selecting
+        && !web
+        && (workspace_available || drafts.is_some() && config.steering.is_some() && options.remote)
+    {
         Some(attach_workspace(&mut command, config, input, propose)?)
     } else {
         None
@@ -540,6 +543,8 @@ fn attach_workspace(
     let path = workspace.path().join("turn.json");
     #[derive(Serialize)]
     struct WorkspaceFile<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        additions: Option<&'a std::path::Path>,
         bridge: &'a crate::Bridge,
         propose: bool,
         inbox: &'a std::collections::BTreeMap<String, super::InboxFile>,
@@ -553,6 +558,11 @@ fn attach_workspace(
     serde_json::to_writer(
         &mut file,
         &WorkspaceFile {
+            additions: config
+                .steering
+                .as_ref()
+                .map(crate::Steering::directory)
+                .transpose()?,
             bridge: &config.bridge,
             propose,
             inbox: &config.inbox,

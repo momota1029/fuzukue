@@ -721,6 +721,21 @@ def check_bibliography(api, root):
     assert all(p.is_file() for p in outputs)
     assert "Worked example" in outputs[-1].read_text()
     assert bib.read_text() == text and original.read_text() == tex
+    old = {p.name: p.read_bytes() for p in outputs}
+    (original.parent / "intro.tex").write_text("A new study.")
+    second = api("preview_migration", "migration_draft", overwrite=True, **query)
+    assert not second["previous"]["edited"]
+    assert set(second["previous"]["files"]) == set(old)
+    packet = dict(file=THREAD, workspace=PROJECT, folder="", previous=second["previous"],
+                  source=second["source"], map=second["map"])
+    outputs[-1].write_text("newer bibliography")
+    api("save_migration", "error", **packet)
+    outputs[-1].write_bytes(old[outputs[-1].name])
+    api("save_migration", "saved", **packet)
+    assert "A new study." in outputs[0].read_text()
+    assert bib.read_text() == text and original.read_text() == tex
+    backup, = (original.parent / "Fuzukue-backups").iterdir()
+    assert {p.name: p.read_bytes() for p in backup.iterdir()} == old
     file = PROJECT + "/" + dest
     known = api("sync", "snapshot", file=file)["known"]
     v3["export"](api, file, known, "pdf")
@@ -1234,7 +1249,12 @@ def check_unresolved_references(api, root):
     for ref in (r"\ref{thm:limit}", r"\eqref{eq:bound}", r"\pageref{thm:limit}",
                 r"\ref{sec_intro}", r"\pageref{sec_intro}"):
         assert ref in latex, ref
-    assert r"\fontfamily{\sfdefault}" in latex and "García と Łukasz" in latex
+    # jsclasses sets its own section font. Keep names as T1 characters
+    # and let the class format the original structural commands.
+    assert latex.startswith("% !TeX program = uplatex\n") and "]{jsarticle}" in latex
+    assert r"\usepackage[T1]{fontenc}" in latex and r"\usepackage{lmodern}" in latex
+    assert r"\section{García と Łukasz}\label{sec_intro}" in latex
+    assert r"\renewcommand{\section}" not in latex
     # The generic article path uses only two Japanese fonts by default.
     article = root / "names.tex"
     article.write_text(MISSING_REFS.replace("jsarticle", "article"))

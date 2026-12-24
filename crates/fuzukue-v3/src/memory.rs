@@ -185,7 +185,7 @@ pub fn remember_in(home: &Path, file: &str, app: &str, turn: &Turn) -> Result<()
                 } else {
                     stamp(serde_json::to_vec(&(app, &turn.id))?)
                 },
-                message: turn.message.clone(),
+                message: turn.user_message(),
                 reply: turn.reply.clone(),
             })?,
         )?;

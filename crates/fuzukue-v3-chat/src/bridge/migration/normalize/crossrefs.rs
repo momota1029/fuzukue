@@ -379,6 +379,17 @@ impl Document {
     // An explicit hypertarget can also denote a point *within* a slide.
     // Let the ordinary frame importer handle numbered frame labels.
     pub(super) fn link_target(&mut self, key: &str, number: Option<&str>) -> bool {
+        let Some(key) = self.register_target(key, number.is_some()) else {
+            return false;
+        };
+        if let Some(number) = number {
+            self.emit(format!(r#"\anchor(number = "{number}", "{key}")"#));
+        } else {
+            self.emit(format!(r#"\anchor("{key}")"#));
+        }
+        true
+    }
+    pub(super) fn register_target(&mut self, key: &str, numbered: bool) -> Option<String> {
         let expanded = self.expanded_key(key);
         let key = expanded.as_deref().unwrap_or(key);
         if key.is_empty()
@@ -390,15 +401,12 @@ impl Document {
             || self.captions.get(key).is_some()
             || !self.crossrefs.page_anchors.insert(key.into())
         {
-            return false;
+            return None;
         }
-        if let Some(number) = number {
+        if numbered {
             self.crossrefs.fixed.insert(key.into());
-            self.emit(format!(r#"\anchor(number = "{number}", "{key}")"#));
-        } else {
-            self.emit(format!(r#"\anchor("{key}")"#));
         }
-        true
+        Some(key.to_owned())
     }
 
     // Resolve after rendering so a page link can precede its destination.

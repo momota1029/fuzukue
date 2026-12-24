@@ -94,7 +94,7 @@ impl Map {
     /// Coordinates are fractions of the rendered page, independent of zoom.
     /// Ranges are bytes of the actual editor text, including any BOM or CRLFs.
     pub fn for_source(&self, name: &str, text: &str) -> Vec<Site> {
-        self.with_paragraph_bytes(name, text)
+        self.with_paragraph_bytes(name, text, &Offsets::new(text))
             .map(|(site, _)| site)
             .collect()
     }
@@ -105,14 +105,14 @@ impl Map {
         &'a self,
         name: &'a str,
         text: &'a str,
+        offsets: &'a Offsets,
     ) -> impl Iterator<Item = (Site, &'a Range<usize>)> + 'a {
-        let original = original_offset(text);
         self.entries.iter().filter_map(move |e| {
             let p = &e.placement;
             if e.file.as_deref().unwrap_or(&self.file) != name || p.page != self.page {
                 return None;
             }
-            let range = original(e.source.start)?..original(e.source.end)?;
+            let range = offsets.original(e.source.start)?..offsets.original(e.source.end)?;
             if range.is_empty() || text.get(range.clone()).is_none() {
                 return None;
             }
@@ -133,17 +133,38 @@ impl Map {
     }
 }
 
+/// All pages in one revision share the same normalized source coordinates.
+pub(super) struct Offsets {
+    bom: usize,
+    breaks: Vec<usize>,
+    math: fuzukue_v3::math::Notation,
+}
+
+impl Offsets {
+    pub(super) fn new(text: &str) -> Self {
+        let bom = bom_len(text);
+        let mut math = if text.contains("'$") {
+            fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text))
+        } else {
+            Default::default()
+        };
+        // Only the replacement boundaries are used for hit testing.
+        math.text = String::new();
+        let mut breaks = Vec::new();
+        for (i, _) in text[bom..].match_indices("\r\n") {
+            breaks.push(i + 1 - breaks.len());
+        }
+        Self { bom, breaks, math }
+    }
+    fn original(&self, offset: usize) -> Option<usize> {
+        let offset = self.math.original(offset)?;
+        offset.checked_add(self.bom + self.breaks.partition_point(|&n| n <= offset))
+    }
+}
+
 pub(super) fn original_offset(text: &str) -> impl Fn(usize) -> Option<usize> {
-    let bom = bom_len(text);
-    let math = fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(text));
-    let mut breaks = Vec::new();
-    for (i, _) in text[bom..].match_indices("\r\n") {
-        breaks.push(i + 1 - breaks.len());
-    }
-    move |offset: usize| {
-        let offset = math.original(offset)?;
-        offset.checked_add(bom + breaks.partition_point(|&n| n <= offset))
-    }
+    let offsets = Offsets::new(text);
+    move |offset| offsets.original(offset)
 }
 
 fn bom_len(text: &str) -> usize {

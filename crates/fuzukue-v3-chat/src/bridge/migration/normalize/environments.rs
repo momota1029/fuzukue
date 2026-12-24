@@ -16,6 +16,14 @@ impl Definitions {
         (env.arity == 0).then_some(env.open.as_str())
     }
 
+    pub(super) fn wraps_panel(&self, name: &str) -> bool {
+        self.environments.get(name).is_some_and(|env| {
+            env.arity == 0
+                && env.open.trim_start().starts_with(r"\begin{tbox}")
+                && env.close.trim() == r"\end{tbox}"
+        })
+    }
+
     pub(super) fn minipage(&self, name: &str) -> Option<&str> {
         let env = self.environments.get(name)?;
         if env.arity != 0 || env.close.trim() != r"\end{minipage}" {
@@ -176,7 +184,8 @@ impl Document {
                 self.switches.insert(flag.into(), false);
                 Some(tail)
             }
-            "newenvironment" | "renewenvironment" | "provideenvironment" | "newcolumntype" => {
+            "newenvironment" | "renewenvironment" | "provideenvironment" | "newcolumntype"
+            | "newtcolorbox" | "renewtcolorbox" => {
                 let (key, t) = group(t.trim_start_matches('*'))?;
                 let (n, t) = option(t).unwrap_or(("0", t));
                 let arity: usize = n.trim().parse().ok()?;
@@ -194,7 +203,19 @@ impl Document {
                 }
                 let (default, t) = option(t).map_or((None, t), |(s, t)| (Some(s.to_owned()), t));
                 let (open, t) = group(t)?;
-                let (close, t) = group(t)?;
+                let (open, close, t) = if matches!(cmd, "newtcolorbox" | "renewtcolorbox") {
+                    if key == "tcolorbox" || (arity == 0 && default.is_some()) {
+                        return None;
+                    }
+                    (
+                        format!(r"\begin{{tcolorbox}}[{}]", strip_comments(open)),
+                        r"\end{tcolorbox}".into(),
+                        t,
+                    )
+                } else {
+                    let (close, t) = group(t)?;
+                    (strip_comments(open), strip_comments(close), t)
+                };
                 if !key.contains('\\')
                     && (cmd != "provideenvironment"
                         || !self.extensions.environments.contains_key(key))
@@ -204,8 +225,8 @@ impl Document {
                         Environment {
                             arity,
                             default,
-                            open: strip_comments(open),
-                            close: strip_comments(close),
+                            open,
+                            close,
                         },
                     );
                 }
@@ -278,6 +299,17 @@ impl Document {
         let Some(def) = self.extensions.environments.get(name).cloned() else {
             return Ok(None);
         };
+        if name == "tbox"
+            && def.arity == 2
+            && def.default.is_some()
+            && def.open.starts_with(r"\begin{tcolorbox}[")
+            && def.open.contains("title={#2}")
+            && (def.open.contains("colback=tspanel") || def.open.contains("colback=fpanel"))
+        {
+            if let Some(tail) = self.talk_box(s, depth)? {
+                return Ok(Some(tail));
+            }
+        }
         let mut args = vec![];
         let mut t = s;
         for i in 0..def.arity {

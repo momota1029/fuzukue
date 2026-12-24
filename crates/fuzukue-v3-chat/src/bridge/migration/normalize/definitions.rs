@@ -1,5 +1,6 @@
 //! A shared preamble by itself has no pages. Show each math command in
 //! use, so the normal formula translator can also emit editable definitions.
+//! Commands for text and drawings are documented without executing the example.
 //! Decline the whole sheet as soon as we encounter any manuscript content.
 use super::{command, declaration, group, opaque, option, skip_option, strip_comments};
 use std::collections::BTreeMap;
@@ -8,6 +9,26 @@ use std::fmt::Write;
 fn abstract_in(hook: &str) -> Option<&str> {
     let (_, text) = hook.split_once(r"\begin{abstract}")?;
     Some(text.split_once(r"\end{abstract}")?.0.trim())
+}
+
+fn text_body(body: &str) -> bool {
+    [
+        r"\tikz",
+        r"\bfseries",
+        r"\csname",
+        r"\begingroup",
+        r"\hyperref",
+        r"\expandafter",
+        r"\gdef",
+        r"\edef",
+        r"\fontsize",
+        r"\includegraphics",
+        r"\href",
+        r"\fbox",
+        r"\makebox",
+    ]
+    .iter()
+    .any(|cmd| body.contains(cmd))
 }
 
 fn math_body(name: &str, body: &str) -> bool {
@@ -28,6 +49,7 @@ fn math_body(name: &str, body: &str) -> bool {
 pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
     let mut s = source.trim_start_matches('\u{feff}').trim_start();
     let mut calls = BTreeMap::new();
+    let mut examples = BTreeMap::new();
     let mut theorem = BTreeMap::new();
     let mut title = false;
     let mut summary = None;
@@ -42,12 +64,16 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
             } else if d.count <= 9
                 && d.name.len() <= 96
                 && d.name.bytes().all(|b| b.is_ascii_alphabetic())
-                && math_body(d.name, strip_comments(d.body).trim())
             {
-                calls.insert(
-                    d.name,
-                    d.count.checked_sub(usize::from(d.default.is_some()))?,
-                );
+                let body = strip_comments(d.body);
+                let n = d.count.checked_sub(usize::from(d.default.is_some()))?;
+                if text_body(&body) {
+                    examples.insert(d.name, n);
+                    calls.remove(d.name);
+                } else if math_body(d.name, body.trim()) {
+                    calls.insert(d.name, n);
+                    examples.remove(d.name);
+                }
             }
             s = d.tail.trim_start();
         } else {
@@ -108,11 +134,11 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
             }
             .trim_start();
         }
-        if calls.len() + theorem.len() > 512 {
+        if calls.len() + examples.len() + theorem.len() > 512 {
             return None;
         }
     }
-    if calls.is_empty() && theorem.is_empty() {
+    if calls.is_empty() && examples.is_empty() && theorem.is_empty() {
         return None;
     }
     let mut body = String::new();
@@ -139,7 +165,29 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
             writeln!(body, "\\texttt{{{name}}}　{label}\n").ok()?;
         }
     }
+    if !examples.is_empty() {
+        body.push_str("\\section*{本文・図のコマンド例}\n\n");
+        for (name, n) in examples {
+            let args = (1..=n).map(|i| format!("{{{i}}}")).collect::<String>();
+            writeln!(body, "\\verb|\\{name}{args}|\n").ok()?;
+        }
+    }
     Some(body)
+}
+
+#[test]
+fn text_commands_are_never_tested_as_formulas() {
+    let sheet = definitions_sheet(
+        r"\newcommand{\heading}[1]{{\bfseries #1}}
+        \newcommand{\pointer}{\tikz \draw (0,0)--(1,1);}
+        \newcommand{\tablevalue}[1]{\csname row@#1\endcsname}
+        \newcommand{\detail}[1]{\hyperref[detail:#1]{#1}}",
+    )
+    .unwrap();
+    for name in ["heading", "pointer", "tablevalue", "detail"] {
+        assert!(sheet.contains(&format!(r"\verb|\{name}")));
+    }
+    assert!(!sheet.contains('$'));
 }
 
 #[test]

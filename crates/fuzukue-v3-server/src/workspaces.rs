@@ -174,8 +174,9 @@ pub(crate) fn apply(
             folder,
             source,
             map,
+            previous,
             ..
-        } => folders.save_migration(name, folder, source, map)?,
+        } => folders.save_migration(name, folder, source, map, previous.as_ref())?,
         Suggestion::Manuscript {
             name: leaf, source, ..
         } => {

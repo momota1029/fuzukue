@@ -15,6 +15,8 @@ pub use bridge::{
 mod codex;
 mod demo;
 mod models;
+mod steering;
+pub use steering::{Delivery, Steering};
 mod workspace;
 pub use workspace::{serve_workspace, InboxFile};
 
@@ -37,6 +39,7 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    steering: Option<Steering>,
     permission: fuzukue_v3::PermissionMode,
     roots: Vec<(String, PathBuf)>,
     local_cli: bool,
@@ -57,6 +60,12 @@ pub struct Config {
 }
 
 impl Config {
+    /// One fresh handle per visible turn, never part of a shared profile.
+    pub fn with_steering(mut self, steering: Steering) -> Self {
+        self.steering = Some(steering);
+        self
+    }
+
     pub fn with_access(
         mut self,
         mode: fuzukue_v3::PermissionMode,
@@ -124,6 +133,7 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            steering: None,
             permission: fuzukue_v3::PermissionMode::Confirm,
             roots: vec![],
             local_cli: false,
@@ -166,6 +176,11 @@ pub struct Input {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
+    /// The coordinator is listening for additional user input.
+    Steering(bool),
+    /// Codex acknowledged this specific turn. The caller records the
+    /// message before acknowledging the desktop.
+    Supplement(Delivery),
     /// One model for the whole turn. Empty means the CLI default.
     Model(String),
     Effort(String),
@@ -441,6 +456,9 @@ async fn execute(
         });
     }
 
+    if let Some(handle) = &config.steering {
+        handle.extend(&mut Arc::get_mut(&mut input).context("shared input")?.message);
+    }
     let mut workers = JoinSet::new();
     for (index, task) in plan.tasks.iter().cloned().enumerate() {
         let config = config.clone();

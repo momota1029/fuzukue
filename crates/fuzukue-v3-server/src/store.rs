@@ -222,6 +222,25 @@ fn tuning(home: &Path, basic: &fuzukue_v3::Models) -> Result<PathBuf> {
 }
 
 impl Store {
+    pub(super) fn attach_supplement(
+        &self,
+        room: &mut Conversation,
+        uploads: Vec<(fuzukue_v3::InboxItem, Vec<u8>)>,
+    ) -> Result<()> {
+        if !uploads.is_empty() {
+            for (item, _) in &uploads {
+                if !room.inbox.contains(item) {
+                    ensure!(
+                        !room.inbox.iter().any(|old| old.name == item.name),
+                        "添付の名前が変わりました"
+                    );
+                    room.inbox.push(item.clone());
+                }
+            }
+            super::inbox::persist(&self.home, room, uploads)?;
+        }
+        Ok(())
+    }
     pub fn models(&self, legacy: bool) -> Result<Reply> {
         let models = if legacy {
             basic(&self.models)
@@ -586,11 +605,12 @@ impl Store {
     fn inputs(&self, file: &str, source: &str, revision: &str) -> Result<Files> {
         let mut out = Files::new();
         let mut sizes = fuzukue_v3::yumark_images::Dimensions::default();
-        let figures: std::collections::HashSet<_> = if source.contains(r"\graphic(") {
-            source.split('"').filter(|s| figure(s)).take(256).collect()
-        } else {
-            Default::default()
-        };
+        let figures: std::collections::HashSet<_> =
+            if fuzukue_v3::yumark_images::needs_dimensions(source) {
+                source.split('"').filter(|s| figure(s)).take(256).collect()
+            } else {
+                Default::default()
+            };
         let mut total = 0;
         let path = self.folders.manuscript(file)?;
         let file = fuzukue_v3::leaf(file);
@@ -683,6 +703,7 @@ impl Store {
                 let t = room.turns.last_mut().unwrap();
                 t.phase = Phase::Failed;
                 t.cancellable = false;
+                t.steerable = false;
                 t.reply = "サーバーの終了で処理が中断されました。原稿を確認してください。".into();
             }
             self.commit(file, doc)?;

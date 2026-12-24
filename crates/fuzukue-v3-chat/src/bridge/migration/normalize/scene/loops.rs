@@ -35,26 +35,7 @@ fn substitute(mut body: &str, vars: &[&str], values: &[&str]) -> Option<String> 
     Some(out)
 }
 
-// Commas and slashes in a braced label do not separate fields.
-pub(super) fn fields(mut s: &str, delim: char) -> Option<Vec<&str>> {
-    let mut result = Vec::new();
-    let mut rest = s;
-    while !rest.is_empty() {
-        if let Some(t) = rest.strip_prefix(delim) {
-            result.push(s[..s.len() - rest.len()].trim());
-            s = t;
-            rest = t;
-        } else if rest.starts_with('{') {
-            rest = group(rest)?.1;
-        } else if let Some((_, t)) = command(rest) {
-            rest = t;
-        } else {
-            rest = &rest[rest.chars().next()?.len_utf8()..];
-        }
-    }
-    result.push(s.trim());
-    Some(result)
-}
+pub(super) use super::super::fields;
 
 fn values(list: &str) -> Option<Vec<String>> {
     let parts = fields(list, ',')?;

@@ -2136,6 +2136,7 @@ dependencies = [
  "ratex-layout",
  "ratex-parser",
  "ratex-types",
+ "ropey",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",

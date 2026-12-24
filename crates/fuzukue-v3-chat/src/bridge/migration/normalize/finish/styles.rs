@@ -203,6 +203,114 @@ pub(super) fn palette(preamble: &str, header: &str, edits: &mut [Change], extra:
     }
 }
 
+// Only the writer's complete openings are eligible. Avoid changing the
+// user's examples or treating arbitrary content as a program fragment.
+pub(super) fn boxes(header: &str, edits: &mut [Change], extra: &mut String) {
+    let mut uses = BTreeMap::<String, Vec<usize>>::new();
+    for (i, edit) in edits.iter().enumerate() {
+        let Some(spec) = edit
+            .insert
+            .strip_prefix(r"\callout(")
+            .and_then(|s| s.strip_suffix(")["))
+        else {
+            continue;
+        };
+        if spec.len() < 512
+            && spec
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b",. =()".contains(&c))
+        {
+            uses.entry(spec.into()).or_default().push(i);
+        }
+    }
+    let mut groups = uses
+        .into_iter()
+        .filter(|(s, set)| set.len() > 1 || s.len() > 64)
+        .collect::<Vec<_>>();
+    groups.sort_by_key(|(_, set)| (std::cmp::Reverse(set.len()), set[0]));
+    for (spec, set) in groups.into_iter().take(24) {
+        let root = if spec.contains("bar=true") {
+            "side_note"
+        } else {
+            "note_box"
+        };
+        let Some(name) = (1..=48)
+            .map(|i| {
+                if i == 1 {
+                    root.to_owned()
+                } else {
+                    format!("{root}_{i}")
+                }
+            })
+            .find(|name| binding_available(header, extra, name))
+        else {
+            continue;
+        };
+        extra.push_str(&format!("my {name} = callout({spec})\n"));
+        for index in set {
+            edits[index].insert = format!(r"\{name}[");
+        }
+    }
+}
+
+pub(super) fn badges(preamble: &str, header: &str, edits: &mut [Change], extra: &mut String) {
+    let mut names = BTreeMap::new();
+    for part in preamble.split(r"\definecolor{").skip(1) {
+        let Some((key, t)) = part.split_once('}') else {
+            continue;
+        };
+        if key.len() > 32
+            || !key.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            continue;
+        }
+        if let Some((model, t)) = group(t) {
+            if let Some([r, g, b]) = group(t).and_then(|(v, _)| theme::explicit(model, v)) {
+                names.entry(format!("fill=({r},{g},{b})")).or_insert(key);
+            }
+        }
+    }
+    let mut aliases = BTreeMap::<String, String>::new();
+    for edit in edits {
+        let Some((style, label)) = edit
+            .insert
+            .strip_prefix(r"\badge(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.rsplit_once(", "))
+        else {
+            continue;
+        };
+        let Some(label) = label
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .filter(|s| (1..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        else {
+            continue;
+        };
+        let fill = style.split_once(", ").map_or(style, |p| p.0);
+        let Some(key) = names.get(fill) else {
+            continue;
+        };
+        if !aliases.contains_key(style) {
+            if aliases.len() >= 24 {
+                continue;
+            }
+            let name = format!("{key}_badge");
+            if !binding_available(header, extra, &name)
+                || !style.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'(' | b')' | b' ' | b'=' | b',')
+                })
+            {
+                continue;
+            }
+            extra.push_str(&format!("my {name} = badge({style})\n"));
+            aliases.insert(style.to_owned(), name);
+        }
+        edit.insert = format!(r#"\{}("{label}")"#, aliases[style]);
+    }
+}
+
 // The Beamer importer has already chosen a design size for each
 // paragraph. Recover its class-relative name after layout has finished
 // merging adjacent paragraphs and resizing any crowded frames.

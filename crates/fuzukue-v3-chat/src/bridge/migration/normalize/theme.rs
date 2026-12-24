@@ -136,6 +136,7 @@ pub(super) struct Theme {
     block_inks: [Color; 3],
     rounded: [Option<(Color, Color)>; 3],
     pub(super) talk: bool,
+    pub(super) flow: bool,
     pub(super) appendix: Option<usize>,
     restart: bool,
     override_total: Option<usize>,
@@ -162,11 +163,16 @@ impl Theme {
             color(source, v)
         };
         let talk = source.contains("talkstyle}");
+        let flow = !talk
+            && source.contains("flowstyle}")
+            && source.contains(r"\newcommand{\flowbox}")
+            && source.contains(r"\newcommand{\flowarrow}");
         let palette = |k| if talk { color(source, k) } else { None };
         let fg = setting("normal text", "fg").or_else(|| palette("tstext"))?;
         let bg = setting("normal text", "bg").or_else(|| palette("tsbg"))?;
         let rules = super::frame_rules::Rules::read(source).filter(|_| !talk);
-        if rules.is_none()
+        if !flow
+            && rules.is_none()
             && fg.iter().map(|&c| c as u16).sum::<u16>()
                 <= bg.iter().map(|&c| c as u16).sum::<u16>()
         {
@@ -225,11 +231,12 @@ impl Theme {
         Some(Self {
             screen,
             talk,
+            flow,
             labels: [
                 setting("itemize item", "fg").unwrap_or(item),
                 setting("enumerate item", "fg").unwrap_or(item),
             ],
-            style: if talk {
+            style: if talk || flow {
                 None
             } else {
                 typography::Style::read(source, screen, fg, accent, rules.is_some())

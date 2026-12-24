@@ -6,6 +6,7 @@ struct Row {
     path: String,
     selected: bool,
     draft: Option<(String, Value)>,
+    previous: Option<fuzukue_v3::MigrationBase>,
     folder: String,
     destination: String,
     error: Option<String>,
@@ -15,6 +16,7 @@ struct Row {
 pub(crate) struct Migration {
     pub(crate) project: String,
     automatic: bool,
+    overwrite: bool,
     rows: Vec<Row>,
     filter: Entity<InputState>,
     review: Option<Review>,
@@ -78,6 +80,18 @@ impl Migration {
                     .map_or_else(String::new, |(source, map)| {
                         format!("{}  ·  {}", conversion_counts(source, map), row.destination)
                     })
+            };
+            let note = if let Some(base) = &row.previous {
+                let status = if row.saved {
+                    tr!("v3-tex-archived")
+                } else if base.edited {
+                    tr!("v3-tex-edited")
+                } else {
+                    tr!("v3-tex-overwrite")
+                };
+                format!("{status}  ·  {note}")
+            } else {
+                note
             };
             items.push((
                 id,
@@ -212,7 +226,9 @@ impl Migration {
         let prepared = self.prepared;
         panel
             .child(
-                label(if self.automatic {
+                label(if self.overwrite {
+                    tr!("v3-tex-overwrite-detail")
+                } else if self.automatic {
                     tr!("v3-tex-automatic")
                 } else if prepared {
                     tr!("v3-tex-review-pairs")
@@ -261,6 +277,23 @@ impl Migration {
             .child(
                 h_flex()
                     .gap_2()
+                    .when(!prepared && !busy, |d| {
+                        d.child(btn(
+                            "tex-overwrite",
+                            if self.overwrite {
+                                tr!("v3-tex-overwrite-on")
+                            } else {
+                                tr!("v3-tex-overwrite")
+                            },
+                            self.overwrite,
+                            cx,
+                            |s, _, _| {
+                                if let Some(m) = &mut s.migration {
+                                    m.overwrite = !m.overwrite;
+                                }
+                            },
+                        ))
+                    })
                     .when(prepared, |d| {
                         d.child(label(tr!("v3-tex-total", saved = saved, errors = errors)))
                     })
@@ -277,7 +310,9 @@ impl Migration {
                     .when(!busy && count > 0, |d| {
                         d.child(btn(
                             "tex-run",
-                            if prepared {
+                            if self.overwrite && (prepared || self.automatic) {
+                                tr!("v3-tex-replace-pairs", count = count)
+                            } else if prepared {
                                 tr!("v3-tex-save-pairs", count = count)
                             } else if self.automatic {
                                 tr!("v3-tex-convert-save", count = count)
@@ -321,6 +356,7 @@ impl Desk {
                                 .detach();
                             s.migration = Some(Migration {
                                 automatic: s.chat_permission().is_some_and(|p| p.automatic()),
+                                overwrite: false,
                                 project,
                                 filter,
                                 prepared: false,
@@ -333,6 +369,7 @@ impl Desk {
                                         path,
                                         selected: false,
                                         draft: None,
+                                        previous: None,
                                         folder: String::new(),
                                         destination: String::new(),
                                         error: None,
@@ -400,6 +437,7 @@ impl Desk {
                         let (source, map) = row.draft.as_ref()?;
                         Request::SaveMigration {
                             file,
+                            previous: row.previous.clone(),
                             key: None,
                             workspace: project.clone(),
                             folder: row.folder.clone(),
@@ -411,6 +449,7 @@ impl Desk {
                             file,
                             project: project.clone(),
                             path: row.path.clone(),
+                            overwrite: m.overwrite,
                         }
                     })
                 });
@@ -418,11 +457,13 @@ impl Desk {
                 let server = endpoint.clone();
                 let mut reply = smol::unblock(move || server.book_connection().call(req)).await;
                 let mut destination = None;
+                let mut archived = None;
                 if automatic {
                     if let Ok(Reply::MigrationDraft {
                         folder,
                         source,
                         map,
+                        previous,
                     }) = &reply
                     {
                         let Ok(Some(file)) = desk.update_in(cx, |s, _, _| {
@@ -434,8 +475,10 @@ impl Desk {
                             break;
                         };
                         destination = map["draft"]["path"].as_str().map(str::to_owned);
+                        archived = previous.clone();
                         let request = Request::SaveMigration {
                             file,
+                            previous: previous.clone(),
                             key: None,
                             workspace: project.clone(),
                             folder: folder.clone(),
@@ -458,7 +501,9 @@ impl Desk {
                             folder,
                             source,
                             map,
+                            previous,
                         }) if !save => {
+                            row.previous = previous;
                             row.destination = map["draft"]["path"]
                                 .as_str()
                                 .unwrap_or("main.yu")
@@ -469,6 +514,7 @@ impl Desk {
                         Ok(Reply::Saved { .. }) if save || automatic => {
                             if let Some(path) = destination {
                                 row.destination = path;
+                                row.previous = archived;
                             }
                             row.saved = true;
                             row.draft = None;

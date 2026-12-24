@@ -1258,14 +1258,9 @@ impl Desk {
                 .flex_none()
                 .child(self.paper.clone()),
         );
-        let handle = scroll::Pages::new(
-            self.paper.read(cx).scroll_handle(),
-            self.page,
-            self.pages,
-            self.seek.clone(),
-        );
+        let handle = self.paper.read(cx).scroll_handle();
         panes
-            .child(scroll::frame(canvas, &handle))
+            .child(scroll::frame(canvas, handle))
             .into_any_element()
     }
     fn approve(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -2032,14 +2027,12 @@ impl Desk {
                     },
                 )
                 .when(self.panes.paper() && self.pages > 1, |d| {
-                    d.child(btn("prev", "‹", false, cx, |s, _, _| {
-                        s.page = s.page.saturating_sub(1);
-                        s.invalidate()
+                    d.child(btn("prev", "‹", false, cx, |s, w, cx| {
+                        s.go_page(s.page.saturating_sub(1), w, cx)
                     }))
                     .child(label(format!("{} / {}", self.page + 1, self.pages)))
-                    .child(btn("next", "›", false, cx, |s, _, _| {
-                        s.page = (s.page + 1).min(s.pages - 1);
-                        s.invalidate()
+                    .child(btn("next", "›", false, cx, |s, w, cx| {
+                        s.go_page((s.page + 1).min(s.pages - 1), w, cx)
                     }))
                 })
                 .when(self.paper.read(cx).slides(), |d| {
@@ -2104,73 +2097,45 @@ impl Desk {
             let files = self.uploads.pending(&self.room_key());
             let loading = self.uploads.loading(&self.room_key());
             let busy = self.pending.is_some() || self.sending;
-            let send_label = if self.queueing() {
-                tr!("v3-queue")
+            let room = self.room_key();
+            let target = self.supplement_target().map(str::to_owned);
+            let key_target = target.clone();
+            let key_room = room.clone();
+            let steering = self.supplement_sending();
+            let blocked = target.is_some()
+                && (!self.accepts_supplement() || !self.uploads.supported && !files.is_empty());
+            let send_label = if steering {
+                tr!("v3-steering")
+            } else if target.is_some() {
+                tr!("v3-steer")
             } else {
                 tr!("v3-send")
             };
-            if let Some(queue) = self.queued.get(&self.room_key()).filter(|q| !q.is_empty()) {
-                let mut rows = v_flex()
-                    .id("queued-asks")
-                    .max_h(px(110.))
-                    .overflow_y_scroll();
-                for (index, queued) in queue.iter().enumerate() {
-                    let sync::Operation::Ask {
-                        message,
-                        attachments,
-                        ..
-                    } = &queued.op
-                    else {
-                        continue;
-                    };
-                    let title = if message.trim().is_empty() {
-                        format!("📎 {}", attachments.len())
+            let notice = self
+                .supplements
+                .get(&room)
+                .and_then(|p| p.error.clone())
+                .or_else(|| {
+                    if steering {
+                        Some(tr!("v3-steering").to_owned())
+                    } else if target.is_none() {
+                        None
+                    } else if !self.uploads.supported && !files.is_empty() {
+                        Some(tr!("v3-attachment-upgrade").to_owned())
+                    } else if blocked {
+                        Some(tr!("v3-steer-unavailable").to_owned())
                     } else {
-                        message.clone()
-                    };
-                    rows = rows.child(
-                        h_flex()
-                            .flex_none()
-                            .gap_2()
-                            .child(label(tr!("v3-queued")))
-                            .child(div().flex_1().min_w_0().truncate().child(title))
-                            .when(!busy && queued.held, |row| {
-                                row.child(btn(
-                                    "retry-queued",
-                                    tr!("v3-retry-queued"),
-                                    true,
-                                    cx,
-                                    |s, _, _| {
-                                        let key = s.room_key();
-                                        if let Some(first) =
-                                            s.queued.get_mut(&key).and_then(|q| q.front_mut())
-                                        {
-                                            first.held = false;
-                                        }
-                                    },
-                                ))
-                            })
-                            .when(!busy, |row| {
-                                row.child(btn(
-                                    &format!("cancel-queued-{index}"),
-                                    tr!("v3-cancel"),
-                                    false,
-                                    cx,
-                                    move |s, _, _| {
-                                        let key = s.room_key();
-                                        if let Some(queue) = s.queued.get_mut(&key) {
-                                            queue.remove(index);
-                                        }
-                                    },
-                                ))
-                            }),
-                    );
-                }
-                d = d.child(rows);
-            }
+                        Some(tr!("v3-steer").to_owned())
+                    }
+                });
             let has_content =
                 !files.is_empty() || !self.prompt.read(cx).text().to_string().trim().is_empty();
-            let enabled = has_content && !busy && !loading && self.online;
+            let enabled = has_content
+                && (!busy || target.is_some())
+                && !loading
+                && self.online
+                && !steering
+                && !blocked;
             let stop = self
                 .chat
                 .last()
@@ -2181,6 +2146,7 @@ impl Desk {
                 .px(px(20.))
                 .pb_2()
                 .gap_1()
+                .when_some(notice, |d, text| d.child(label(text).whitespace_normal()))
                 .when(loading, |d| d.child(label(tr!("v3-loading-attachments"))))
                 .when(!files.is_empty(), |d| {
                     d.child(self.attachment_chips(cx))
@@ -2297,13 +2263,13 @@ impl Desk {
                                 .justify_center()
                                 .flex_1()
                                 .min_w_0()
-                                .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                                .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                                     if event.keystroke.key == "enter"
                                         && !event.keystroke.modifiers.shift
                                         && (event.keystroke.modifiers.control
                                             || event.keystroke.modifiers.platform)
                                     {
-                                        s.ask(w, cx);
+                                        s.submit_to(&key_room, key_target.as_deref(), w, cx);
                                         cx.stop_propagation();
                                     }
                                 }))
@@ -2334,7 +2300,9 @@ impl Desk {
                                 .disabled(!enabled)
                                 .tooltip(send_label)
                                 .accessibility_label(send_label)
-                                .on_click(cx.listener(|s, _, w, cx| s.ask(w, cx)))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.submit_to(&room, target.as_deref(), w, cx)
+                                }))
                         }),
                 );
         } else {
@@ -2615,7 +2583,10 @@ impl Render for Desk {
                             },
                         )),
                 )
-                .child(line());
+                .child(line())
+                .when(self.tabs.chat_permissions.is_some(), |d| {
+                    d.child(self.permission_defaults(cx))
+                });
             if self.style_open {
                 panel = panel.child(self.appearance_panel(cx))
             } else if self.github.open {

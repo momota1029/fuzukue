@@ -1,4 +1,4 @@
-//! Local chat permissions are pinned when a request is queued. A model
+//! Local chat permissions are pinned when a request is sent. A model
 //! response, a project file or a remote conversation cannot select a mode.
 use super::*;
 use anyhow::ensure;
@@ -11,6 +11,17 @@ use std::{collections::BTreeMap, path::Path};
 
 pub(super) type Choices = BTreeMap<String, PermissionMode>;
 const FILE: &str = "chat-permissions.json";
+// Room keys are hex digests. A named key cannot alias an imported thread.
+const LOCAL_DEFAULT: &str = "default";
+
+fn resolve(choices: &Choices, key: &str, scope: &str, native: bool) -> PermissionMode {
+    choices
+        .get(key)
+        .or_else(|| choices.get(scope))
+        .copied()
+        .filter(|mode| native || !mode.commands())
+        .unwrap_or_default()
+}
 
 pub(super) fn load(profile: &Path) -> Choices {
     std::fs::read(profile.join(FILE))
@@ -175,13 +186,85 @@ impl Desk {
 
     pub(super) fn chat_permission(&self) -> Option<PermissionMode> {
         let native = self.tabs.chat_permissions?;
-        Some(
-            self.permissions
-                .get(&self.permission_key(&self.room_key()))
-                .copied()
-                .filter(|p| !p.commands() || native)
-                .unwrap_or_default(),
-        )
+        Some(resolve(
+            &self.permissions,
+            &self.permission_key(&self.room_key()),
+            &self.default_scope(),
+            native,
+        ))
+    }
+
+    // A local desktop selection applies across its projects and apps. Each
+    // external connection has an independent default on the same device.
+    fn default_scope(&self) -> String {
+        if roots::key(&self.config.endpoint).is_some() {
+            LOCAL_DEFAULT.into()
+        } else {
+            format!("default:{}", self.permission_key("@default"))
+        }
+    }
+
+    pub(super) fn permission_defaults(&self, cx: &Cx) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        let scope = self.default_scope();
+        let native = self.tabs.chat_permissions == Some(true);
+        let current = resolve(&self.permissions, &scope, &scope, native);
+        let (label, detail) = labels(current);
+        let caption = if scope == LOCAL_DEFAULT {
+            tr!("v3-permission-default-local")
+        } else {
+            tr!("v3-permission-default-server")
+        };
+        gpui_kit::component::h_flex()
+            .w_full()
+            .gap_3()
+            .child(caption)
+            .child(
+                Button::new("permission-default")
+                    .label(format!("{label}  ▾"))
+                    .accessibility_label(format!("{caption} · {label}"))
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopLeft, move |mut menu, _, _| {
+                        menu = menu.label(caption.to_owned());
+                        for mode in PermissionMode::LEVELS {
+                            if !native && mode.commands() {
+                                continue;
+                            }
+                            let (name, explanation) = labels(mode);
+                            let desk = owner.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("{name}　{explanation}"))
+                                    .checked(current == mode)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = desk.update(cx, |s, cx| s.choose_default(mode, cx));
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            )
+            .child(gpui_kit::div().flex_1().min_w_0().text_sm().child(format!(
+                "{}　{}",
+                detail,
+                tr!("v3-permission-default-hint")
+            )))
+    }
+
+    fn choose_default(&mut self, mode: PermissionMode, cx: &mut Cx) {
+        if mode.commands() && self.tabs.chat_permissions != Some(true) {
+            return;
+        }
+        let mut choices = load(&self.config.profile);
+        choices.insert(self.default_scope(), mode);
+        choices.remove(&self.permission_key("@new-dialogue"));
+        self.persist_choices(choices);
+        cx.notify();
+    }
+
+    fn reset_permission(&mut self, cx: &mut Cx) {
+        let mut choices = load(&self.config.profile);
+        choices.remove(&self.permission_key(&self.room_key()));
+        self.persist_choices(choices);
+        cx.notify();
     }
 
     fn persist_choices(&mut self, choices: Choices) {
@@ -193,19 +276,21 @@ impl Desk {
         };
         if let Err(error) = save() {
             self.status = error.to_string();
+            return;
         }
         self.permissions = choices;
     }
 
-    // Inherit only at creation on this launcher. Opening or restoring a
-    // thread (including a legacy development thread) never expands its grant.
+    // Compatibility with the old "new dialogue" pin. Once the user picks
+    // a default, unpinned threads follow it without copying it into a room.
     pub(super) fn inherit_dialogue_permission(&mut self, thread: &str) {
         if roots::key(&self.config.endpoint).is_none() || self.tabs.chat_permissions != Some(true) {
             return;
         }
         let mut choices = load(&self.config.profile);
         let key = self.permission_key(thread);
-        if choices.get(&self.permission_key("@new-dialogue")) == Some(&PermissionMode::AllowAll)
+        if !choices.contains_key(&self.default_scope())
+            && choices.get(&self.permission_key("@new-dialogue")) == Some(&PermissionMode::AllowAll)
             && !choices.contains_key(&key)
         {
             choices.insert(key, PermissionMode::AllowAll);
@@ -219,7 +304,10 @@ impl Desk {
         }
         let mut choices = load(&self.config.profile);
         choices.insert(self.permission_key(&self.room_key()), mode);
-        if self.tab_app().is_empty() && roots::key(&self.config.endpoint).is_some() {
+        if !choices.contains_key(&self.default_scope())
+            && self.tab_app().is_empty()
+            && roots::key(&self.config.endpoint).is_some()
+        {
             let key = self.permission_key("@new-dialogue");
             if mode == PermissionMode::AllowAll {
                 choices.insert(key, mode);
@@ -235,6 +323,11 @@ impl Desk {
         let owner = cx.weak_entity();
         let native = self.tabs.chat_permissions == Some(true);
         let (label, detail) = labels(current);
+        let scope = self.default_scope();
+        let inherited = !self
+            .permissions
+            .contains_key(&self.permission_key(&self.room_key()));
+        let default = labels(resolve(&self.permissions, &scope, &scope, native)).0;
         Button::new("chat-permission")
             .ghost()
             .h(px(28.))
@@ -243,6 +336,14 @@ impl Desk {
             .accessibility_label(format!("{} · {label}", tr!("v3-chat-permissions")))
             .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, _, _| {
                 menu = menu.label(tr!("v3-chat-permissions").to_owned());
+                let desk = owner.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(format!("{}　{default}", tr!("v3-permission-inherit")))
+                        .checked(inherited)
+                        .on_click(move |_, _, cx| {
+                            let _ = desk.update(cx, |s, cx| s.reset_permission(cx));
+                        }),
+                );
                 for mode in PermissionMode::LEVELS {
                     if !native && mode.commands() {
                         continue;
@@ -251,7 +352,7 @@ impl Desk {
                     let desk = owner.clone();
                     menu = menu.item(
                         PopupMenuItem::new(format!("{label}　{detail}"))
-                            .checked(current == mode)
+                            .checked(!inherited && current == mode)
                             .on_click(move |_, _, cx| {
                                 let _ = desk.update(cx, |s, cx| s.choose_permission(mode, cx));
                             }),
@@ -260,4 +361,27 @@ impl Desk {
                 menu
             })
     }
+}
+
+#[test]
+fn defaults_follow_settings_for_open_and_new_threads_but_respect_overrides() {
+    use PermissionMode::*;
+    let mut choices = Choices::new();
+    let read = |c: &Choices, k: &str| resolve(c, k, LOCAL_DEFAULT, true);
+    assert_eq!(read(&choices, "old"), AcceptEdits);
+    choices.insert("locked".into(), Plan);
+    for mode in PermissionMode::LEVELS {
+        choices.insert(LOCAL_DEFAULT.into(), mode);
+        assert_eq!(read(&choices, "old"), mode);
+        assert_eq!(read(&choices, "new"), mode);
+        assert_eq!(read(&choices, "locked"), Plan);
+        assert_eq!(
+            resolve(&choices, "remote", "default:other", true),
+            AcceptEdits
+        );
+    }
+    choices.insert(LOCAL_DEFAULT.into(), AllowAll);
+    assert_eq!(resolve(&choices, "old", LOCAL_DEFAULT, false), AcceptEdits);
+    choices.remove("locked");
+    assert_eq!(read(&choices, "locked"), AllowAll);
 }

@@ -49,10 +49,94 @@ fn wsl_apps_path(path: &str, distro: &str) -> Option<String> {
 }
 
 type TurnKey = (String, String, String);
+pub(super) struct Active {
+    pub abort: tokio::task::AbortHandle,
+    steering: chat::Steering,
+    desktop_only: bool,
+    development: bool,
+    sending: std::sync::Mutex<()>,
+}
 pub(super) type Running =
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<TurnKey, tokio::task::AbortHandle>>>;
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<TurnKey, std::sync::Arc<Active>>>>;
 
 impl Server {
+    #[allow(clippy::too_many_arguments)]
+    pub fn steer(
+        &self,
+        file: String,
+        app: String,
+        turn: String,
+        key: String,
+        id: String,
+        message: String,
+        attachments: Vec<fuzukue_v3::Upload>,
+    ) -> Result<Reply> {
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 128
+                && (!message.trim().is_empty() || !attachments.is_empty())
+                && message.len() <= 16384,
+            "補足の本文または識別子が不正です"
+        );
+        let room = if fuzukue_v3::is_dialogue(&file) {
+            String::new()
+        } else {
+            app
+        };
+        let active = self
+            .running
+            .lock()
+            .unwrap()
+            .get(&(file.clone(), room.clone(), turn.clone()))
+            .cloned()
+            .context("この作業は終了しています。補足は送信していません。")?;
+        if active.development {
+            self.authorize_development(&key)?;
+        }
+        ensure!(
+            !active.desktop_only || self.desktop.as_deref() == Some(&key),
+            "この作業への補足は依頼した端末からのみ送れます。"
+        );
+        let _one = active
+            .sending
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("補足を送信中です。"))?;
+        let pending = {
+            let mut doc = self.store.lock().unwrap().doc(&file)?;
+            let pending = super::inbox::prepare(doc.room_mut(&room)?, attachments)?;
+            let t = doc
+                .room(&file, &room)
+                .and_then(|r| r.turns.last())
+                .filter(|t| t.id == turn)
+                .context("補足の送信先が変わりました。")?;
+            if let Some(old) = t.supplements.iter().find(|s| s.id == id) {
+                ensure!(
+                    old.message == message
+                        && old
+                            .attachments
+                            .iter()
+                            .eq(pending.iter().map(|(a, _)| &a.name)),
+                    "同じ識別子の補足が存在します"
+                );
+                return Ok(Reply::Accepted);
+            }
+            ensure!(
+                t.phase.active() && t.steerable,
+                "この作業は現在、補足を受け付けていません。"
+            );
+            ensure!(
+                t.supplements.len() < 128
+                    && message.len() + t.supplements.iter().map(|s| s.message.len()).sum::<usize>()
+                        <= 256 * 1024,
+                "この作業の補足が上限に達しました。"
+            );
+            pending
+        };
+        // Keep polling, ordinary edits and cancellation independent of the RPC.
+        active.steering.deliver(id, message, pending)?;
+        Ok(Reply::Accepted)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn ask(
         &self,
@@ -86,6 +170,8 @@ impl Server {
         } else {
             message
         };
+        let desktop_only = local_cli || desktop.is_some();
+        let command_access = permission.commands() || development.is_some();
         let mut store = self.store.lock().unwrap();
         ensure!(
             fuzukue_v3::is_dialogue(&file)
@@ -350,14 +436,19 @@ impl Server {
             .filter(|t| t.phase != Phase::Failed)
             .take(10)
             .take_while(|t| {
-                let len = t.message.len() + t.reply.len();
+                let len = t.message.len()
+                    + t.reply.len()
+                    + t.supplements
+                        .iter()
+                        .map(|s| s.input().len() + 2)
+                        .sum::<usize>();
                 if len > remaining {
                     return false;
                 }
                 remaining -= len;
                 true
             })
-            .map(|t| (t.message.clone(), t.reply.clone()))
+            .map(|t| (t.user_message(), t.reply.clone()))
             .collect::<Vec<_>>();
         history.reverse();
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
@@ -378,8 +469,10 @@ impl Server {
         let app_id = references
             .as_ref()
             .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());
+        let steering = chat::Steering::default();
         let config = store
             .configured(self.chat.clone(), app_id)
+            .with_steering(steering.clone())
             .with_access(permission, roots)
             .with_local_cli(local_cli, apps)
             .with_journal(journal)
@@ -423,10 +516,16 @@ impl Server {
             .await
         });
         let key = (file.clone(), room.clone(), id.clone());
-        self.running
-            .lock()
-            .unwrap()
-            .insert(key.clone(), runner.abort_handle());
+        self.running.lock().unwrap().insert(
+            key.clone(),
+            std::sync::Arc::new(Active {
+                abort: runner.abort_handle(),
+                steering,
+                desktop_only,
+                development: command_access,
+                sending: std::sync::Mutex::new(()),
+            }),
+        );
         drop(store);
         self.runtime.spawn(async move {
             let _permit = permit;
@@ -517,6 +616,16 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         .context("inactive turn")?;
     match event {
         Event::Draft(_) => unreachable!(),
+        Event::Steering(available) => t.steerable = available,
+        Event::Supplement(mut delivery) => {
+            delivery.note.after = t.progress.len();
+            t.supplements.push(delivery.note.clone());
+            let result = store
+                .attach_supplement(doc.room_mut(app)?, std::mem::take(&mut delivery.uploads))
+                .and_then(|_| store.commit(file, doc));
+            delivery.recorded(result.is_ok());
+            return result;
+        }
         Event::Progress(update) => {
             if t.progress.last() == Some(&update) {
                 return Ok(());
@@ -528,6 +637,11 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
                     .position(|step| !matches!(step, fuzukue_v3::ChatUpdate::Message { .. }))
                 {
                     t.progress.remove(i);
+                    for note in &mut t.supplements {
+                        if note.after > i {
+                            note.after -= 1;
+                        }
+                    }
                 }
             }
             t.progress.push(update);
@@ -572,6 +686,7 @@ fn stopped(store: &mut Store, file: &str, app: &str, id: &str) -> Result<()> {
         .context("inactive turn")?;
     t.phase = Phase::Failed;
     t.cancellable = false;
+    t.steerable = false;
     t.stopped = true;
     t.reply = "依頼を中断しました。".into();
     store.commit(file, doc)
@@ -592,6 +707,7 @@ fn finish(
         .filter(|t| t.id == id && t.phase.active())
         .context("inactive turn")?;
     t.cancellable = false;
+    t.steerable = false;
     match result {
         Err(e) => {
             t.phase = Phase::Failed;

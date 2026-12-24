@@ -25,11 +25,6 @@ fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
     });
 }
 
-pub(super) struct QueuedAsk {
-    pub op: Operation,
-    pub held: bool,
-}
-
 #[derive(Clone)]
 pub enum Operation {
     Stop(String),
@@ -308,19 +303,6 @@ impl Desk {
             return;
         }
         let marked = self.paper.read(cx).composing() || (self.foreground && w.has_marked_text(cx));
-        if let Some(page) = self.seek.take() {
-            if !marked
-                && self.foreground
-                && !self.dialogue()
-                && !self.paper.read(cx).editing_formula(self.page)
-                && page < self.pages
-                && page != self.page
-            {
-                self.page = page;
-                self.invalidate();
-                cx.notify();
-            }
-        }
         if !marked
             && self.foreground
             && !self.checking_apps
@@ -379,7 +361,7 @@ impl Desk {
                     })
                     .detach();
                 } else if self.layout_error.is_empty() {
-                    self.resize_paper(w, cx);
+                    self.draw_nearby(w, cx);
                 }
             }
             if !marked
@@ -553,7 +535,7 @@ impl Desk {
                                 if let Some(sent) = this.unconfirmed.take() {
                                     if s.source.as_ref() == Some(&sent) {
                                         this.known.source = s.known.source.clone();
-                                        this.base = sent;
+                                        this.set_base(sent);
                                         if this.remote {
                                             this.invalidate()
                                         }
@@ -562,7 +544,6 @@ impl Desk {
                                 }
                                 this.apply(s, w, cx);
                                 this.finish_automatic_turn(w, cx);
-                                this.advance_queue(cx);
                             }
                             Response::Operation(op, result) => {
                                 match (op, result) {
@@ -580,7 +561,8 @@ impl Desk {
                                     }
                                     (Operation::UndoRecord(_), Reply::Accepted) => {}
                                     (
-                                        create @ (Operation::CreateThread | Operation::CreateResearch),
+                                        create @ (Operation::CreateThread
+                                        | Operation::CreateResearch),
                                         Reply::Thread { thread },
                                     ) => {
                                         let index = if !thread.app().is_empty() {
@@ -623,7 +605,7 @@ impl Desk {
                                     (Operation::Save(src), Reply::Saved { revision }) => {
                                         this.unconfirmed = None;
                                         this.known.source = revision;
-                                        this.base = src;
+                                        this.set_base(src);
                                         this.status.clear();
                                         if this.tabs.close_after_save.take() == Some(this.editing)
                                             && !this.dirty(cx)
@@ -655,17 +637,12 @@ impl Desk {
                                         Reply::Accepted,
                                     ) => {
                                         let key = this.room_key();
-                                        let queued = this.queued.get_mut(&key).is_some_and(|q| {
-                                            if matches!(q.front().map(|a| &a.op), Some(Operation::Ask { id: first, .. }) if *first == id) {
-                                                q.pop_front();
-                                                true
-                                            } else { false }
-                                        });
                                         if permission.is_some_and(|p| p.automatic()) {
                                             this.automatic_turns.insert(id.clone());
                                         }
                                         this.sent_turn = Some(id);
-                                        if !queued { this.uploads.accept(&key, &attachments); }
+                                        this.supplements.remove(&key);
+                                        this.uploads.accept(&key, &attachments);
                                         if !attachments.is_empty() {
                                             this.uploads.close_preview();
                                             this.inbox = "@files".into();
@@ -674,7 +651,7 @@ impl Desk {
                                             this.last_list =
                                                 Instant::now() - Duration::from_secs(5);
                                         }
-                                        if !queued && this.prompt.read(cx).text() == message.as_str()
+                                        if this.prompt.read(cx).text() == message.as_str()
                                             && !w.has_marked_text(cx)
                                         {
                                             this.prompt.update(cx, |e, cx| e.set_value("", w, cx));
@@ -684,17 +661,36 @@ impl Desk {
                                         this.status.clear();
                                     }
                                     (Operation::Proposal(id), Reply::SkillProposal { source }) => {
-                                        let Some(turn) = this.chat.iter().find(|t| t.id == id) else {return;};
-                                        let Some(key) = turn.skill_edit else {return;};
-                                        let Some(base) = turn.skill_bases.get(&key) else {return;};
-                                        let original = app_skills::effective(&this.config.profile,key,this.apps[0].origin.as_ref());
-                                        let diff = original.ok().flatten().filter(|s| stamp(s) == *base).map(|s| submission::Change::new(base,s,source.clone()));
+                                        let Some(turn) = this.chat.iter().find(|t| t.id == id)
+                                        else {
+                                            return;
+                                        };
+                                        let Some(key) = turn.skill_edit else {
+                                            return;
+                                        };
+                                        let Some(base) = turn.skill_bases.get(&key) else {
+                                            return;
+                                        };
+                                        let original = app_skills::effective(
+                                            &this.config.profile,
+                                            key,
+                                            this.apps[0].origin.as_ref(),
+                                        );
+                                        let diff = original
+                                            .ok()
+                                            .flatten()
+                                            .filter(|s| stamp(s) == *base)
+                                            .map(|s| {
+                                                submission::Change::new(base, s, source.clone())
+                                            });
                                         this.review = Some(Review {
                                             checkout: local_apps::selected(&this.config.profile),
-                                            skill: Some((key,base.clone())),
+                                            skill: Some((key, base.clone())),
                                             manuscript: None,
-                                            id, source: input(w,cx,&source),
-                                            full: diff.is_none(),diff,
+                                            id,
+                                            source: input(w, cx, &source),
+                                            full: diff.is_none(),
+                                            diff,
                                         });
                                     }
                                     (Operation::Proposal(id), Reply::Proposal { source }) => {
@@ -772,38 +768,6 @@ impl Desk {
         })
         .detach()
     }
-    // Only a fresh snapshot can confirm the preceding turn has finished.
-    fn advance_queue(&mut self, cx: &mut Cx) {
-        let key = self.room_key();
-        if self.busy()
-            || self.archive.is_some()
-            || self.known.source.is_empty()
-            || self.chat.last().is_none_or(|t| t.phase.active())
-        {
-            return;
-        }
-        let development = self.development().cloned();
-        let Some(queue) = self.queued.get_mut(&key) else {
-            return;
-        };
-        // An acknowledgement may have been lost during a disconnect.
-        queue.retain(
-            |q| !matches!(&q.op, Operation::Ask {id,..} if self.chat.iter().any(|t| &t.id == id)),
-        );
-        let Some(front) = queue.front_mut() else {
-            return;
-        };
-        if !front.held
-            && matches!(&front.op, Operation::Ask {development: folders,..} if *folders == development)
-        {
-            // Keep a copy until acceptance. Never retry an uncertain send automatically.
-            front.held = true;
-            self.pending = Some(front.op.clone());
-            self.next_sync = Instant::now();
-            cx.notify();
-        }
-    }
-
     fn apply(&mut self, mut s: Snapshot, w: &mut Window, cx: &mut Cx) {
         self.previous = s.previous;
         if self.previous.is_none() && !is_dialogue(&self.file) {
@@ -853,7 +817,7 @@ impl Desk {
                     rebase(&self.source, &merged, w, cx);
                 }
             }
-            self.base = source;
+            self.set_base(source);
             self.known.source = s.known.source;
             self.invalidate()
         }
@@ -879,6 +843,7 @@ impl Desk {
             }
             self.chat.truncate(s.earlier);
             self.chat.extend(chat);
+            self.confirm_supplement(w, cx);
             self.known.chat = s.known.chat;
             self.known.history = s.known.history;
         }
@@ -927,13 +892,21 @@ impl Desk {
         }
         cx.notify()
     }
-    fn resize_paper(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(width) = self.paper.read(cx).resize_target() else {
+    pub(super) fn go_page(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        self.page = i;
+        if !self.paper.update(cx, |p, cx| p.jump(i, w, cx)) {
+            self.invalidate()
+        }
+    }
+
+    fn draw_nearby(&mut self, w: &mut Window, cx: &mut Cx) {
+        enum Update {
+            Resize(std::sync::Arc<gpui_kit::RenderImage>),
+            Neighbour(paper::Page),
+        }
+        let Some((revision, index, width, resize)) = self.paper.read(cx).page_job() else {
             return;
         };
-        if self.render.as_ref().and_then(|r| r.canvas.width_px()) == Some(width) {
-            return;
-        }
         let Some(mut renderer) = self.render.take() else {
             return;
         };
@@ -941,17 +914,44 @@ impl Desk {
         let sheet = self.sheet;
         cx.spawn_in(w, async move |view, cx| {
             let (renderer, result) = smol::unblock(move || {
-                let result = renderer.canvas.resize(width, sheet);
+                let result = if resize && renderer.canvas.base(index) == Some(revision) {
+                    renderer
+                        .canvas
+                        .resize(index, width, sheet)
+                        .map(Update::Resize)
+                } else {
+                    renderer
+                        .adjacent(revision, index, width)
+                        .map(Update::Neighbour)
+                };
                 (renderer, result)
             })
             .await;
             let _ = view.update_in(cx, |this, w, cx| {
                 this.render = Some(renderer);
-                if id == this.draw_id {
-                    // Keep the old texture if the new allocation failed.
-                    if let Ok(image) = result {
-                        this.paper.update(cx, |p, cx| p.replace_image(image, w, cx));
+                if id != this.draw_id || this.redraw {
+                    return;
+                }
+                if result.is_err() && this.render.as_ref().is_some_and(|r| !r.has_preview()) {
+                    this.invalidate();
+                    return;
+                }
+                let ok = result.is_ok();
+                this.paper.update(cx, |p, cx| match result {
+                    Ok(Update::Resize(image)) if this.page == index => {
+                        p.replace_image(image, w, cx)
                     }
+                    Ok(Update::Resize(_)) => (),
+                    Ok(Update::Neighbour(page)) => p.remember(page, w, cx),
+                    Err(_) => p.page_failed(index),
+                });
+                if ok
+                    && this.foreground
+                    && this.panes.paper()
+                    && !this.paper.read(cx).composing()
+                    && !w.has_marked_text(cx)
+                {
+                    this.draw_nearby(w, cx);
                 }
             });
         })

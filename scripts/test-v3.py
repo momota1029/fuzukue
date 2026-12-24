@@ -326,6 +326,85 @@ def check_research(a, b):
     assert a("sync", "snapshot", file=book)["source"].endswith("changed")
 
 
+def check_cached_pages(address):
+    # A different client may save a new revision while a reader scrolls.
+    # The next page must come from the accepted book, never a mix of both.
+    file = "stream.yu"
+    paper = SLIDE.split("\\slide")[0] + "\n\n".join(
+        rf"\slide[Page {i}]{{Text {i} 本文}}" for i in range(1, 5)
+    )
+    with client(address) as a, client(address) as b:
+        base = a("create", "saved", file=file, source=paper)["revision"]
+        full = a("view", "view", file=file, base=base, page=0)
+        assert full["cached"] and full["count"] == 4
+        assert len(json.loads(full["info"])["slides"]) == 4
+        req = dict(file=file, base=base, current=full["revision"])
+        b("view", "view_expired", page=2, **req)
+        for wrong in (dict(base="outdated"), dict(current=0), dict(file=FILE)):
+            a("view", "view_expired", page=2, **(req | wrong))
+        current = b("save", "saved", file=file, base=base,
+                    source=paper.replace("Text", "Updated"))["revision"]
+        a("view", "error", file=file, base=base, page=1)
+        for index in (3, 1, 2):
+            page = a("view", "view", page=index, **req)
+            assert page["cached"] and "info" not in page
+            frame = page["frame"]
+            view = json.loads(frame["view"])
+            assert view["first"] == index and len(view["pages"]) == 1
+            [runs] = frame["selection"]
+            text = "".join(item[-1] for item in runs)
+            assert "Text" in text and "Updated" not in text, text
+        newer = a("view", "view", file=file, base=current, page=1)
+        assert newer["info"] and newer["revision"] != full["revision"]
+        a("view", "view_expired", page=0, **req)
+        # A second checked reader joins the already built second edition.
+        # Its own first page and every reader switch need complete outlines.
+        same = b("view", "view", file=file, base=current, page=1)
+        assert same["revision"] == newer["revision"] > 1
+        assert same["frame"]["paths"] and same["info"] == newer["info"]
+        shared = dict(file=file, base=current, current=same["revision"])
+        for reader in (a, b):
+            part = reader("view", "view", page=1, **shared)
+            assert "info" not in part and part["frame"]["paths"]
+            assert not part["frame"]["patch"]
+        # Writing at A must leave the edition held by B available.
+        changed = a("save", "saved", file=file, base=current, source=paper)["revision"]
+        forked = a("view", "view", file=file, base=changed, page=2, previous=newer["revision"])
+        assert forked["revision"] > newer["revision"] and not forked["frame"]["patch"]
+        a("view", "view_expired", page=3, **shared)
+        kept = b("view", "view", page=3, **shared)
+        [runs] = kept["frame"]["selection"]
+        assert "Updated" in "".join(item[-1] for item in runs)
+        # A client without range support gets full metadata as before.
+        assert a("view", "view", file=file, base=changed, page=2)["info"]
+        # Prime a separate book with just one sheet. A switch of books
+        # releases the last live composer before the next client connects.
+        other = "reopen.yu"
+        key = a("create", "saved", file=other, source=paper)["revision"]
+        first = a("view", "view", file=other, base=key, page=2)
+        a("view", "view", file=file, base=changed, page=2)
+
+    # Only page 2 has been viewed on the latest connection. Reopen it,
+    # then ask for an uncached page while another reader saves an edit.
+    # The server restores the exact archived version, including glyphs.
+    with client(address) as c, client(address) as d:
+        file, changed = other, key
+        saved = c("view", "view", file=file, base=changed, page=2)
+        assert saved["revision"] > first["revision"]
+        assert saved["frame"]["view"] == first["frame"]["view"]
+        assert saved["info"] and saved["frame"]["paths"]
+        assert not saved["frame"]["patch"]
+        following = dict(file=file, base=changed, current=saved["revision"])
+        replay = c("view", "view", page=2, **following)
+        assert "info" not in replay and replay["frame"] == saved["frame"]
+        d("save", "saved", file=file, base=changed, source=paper.replace("Text", "New"))
+        for n in (0, 1, 3):
+            part = c("view", "view", page=n, **following)
+            assert part["revision"] == saved["revision"] and "info" not in part
+            [runs] = part["frame"]["selection"]
+            assert "Text" in "".join(run[-1] for run in runs)
+
+
 def check_exports(root, client):
     # Export a book directly on a fresh revision, without first viewing a page.
     file = "main.yu"
@@ -555,6 +634,7 @@ def main():
             )
             check_restart(after, latest)
             check_exports(root, after)
+            check_cached_pages(address)
             with client(address) as peer:
                 check_journal(after, peer)
                 check_research(after, peer)

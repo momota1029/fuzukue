@@ -4,6 +4,7 @@ mod book;
 mod media;
 mod normalize;
 mod reference;
+mod reimport;
 pub use reference::{pdf_figure_size, pdf_preview, serve_tex_pdf};
 mod syntax;
 use super::{collation, project_component, Project};
@@ -15,6 +16,8 @@ use serde_json::{json, Value};
 #[derive(Default, Clone, Copy)]
 pub struct TexExport<'a> {
     pub images: bool,
+    /// Only unchanged copies produced by an earlier sibling migration are reusable.
+    pub reusable_figures: &'a [String],
     /// Continue for absent literal includes and bibliography resources.
     pub allow_missing: bool,
     pub guide: Option<&'a str>,
@@ -150,6 +153,14 @@ impl Project {
     }
 
     pub fn document_draft(&self, path: &str) -> Result<(String, String, Value)> {
+        self.prepare_document(path, false).map(|(draft, _)| draft)
+    }
+
+    pub fn prepare_document(
+        &self,
+        path: &str,
+        overwrite: bool,
+    ) -> Result<((String, String, Value), Option<fuzukue_v3::MigrationBase>)> {
         ensure!(
             path.to_ascii_lowercase().ends_with(".tex"),
             "Select a TeX source"
@@ -159,7 +170,13 @@ impl Project {
         // An absent literal include should not prevent the rest of a paper
         // from becoming editable. Invalid paths, unreadable inputs and
         // cycles remain errors. Recheck the same input set before saving.
+        let (previous, figures) = if overwrite {
+            self.previous_migration(path)?
+        } else {
+            (None, Vec::new())
+        };
         let options = TexExport {
+            reusable_figures: &figures,
             images: true,
             allow_missing: true,
             ..TexExport::default()
@@ -178,13 +195,27 @@ impl Project {
             }
         }
         for file in files {
+            if figures.contains(&file)
+                && draft.2["project"]["media_outputs"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|name| name == &file))
+            {
+                // The host re-reads and compares figure bytes at commit.
+                continue;
+            }
+            if previous
+                .as_ref()
+                .is_some_and(|base| base.files.contains_key(fuzukue_v3::leaf(&file)))
+            {
+                continue;
+            }
             match parent.join(fuzukue_v3::leaf(&file)).symlink_metadata() {
-                Ok(_) => anyhow::bail!("{file} は既にあります。上書きせずに移行を止めました"),
+                Ok(_) => anyhow::bail!("{file} は既にあります。上書きせずに移行を止めました。以前に移行した原稿なら「退避して上書き」または /tex --overwrite {path} で再移行できます"),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(self.automatic_reference(path, draft, options))
+        Ok((self.automatic_reference(path, draft, options), previous))
     }
 
     /// Convert in memory. The caller chooses and exclusively creates the
@@ -235,6 +266,7 @@ impl Project {
     ) -> Result<(String, String, Value)> {
         let TexExport {
             images,
+            reusable_figures,
             guide,
             day,
             allow_missing,
@@ -260,7 +292,7 @@ impl Project {
         };
         book.load_parent_pages(self);
         if images {
-            book.load_media(self, path, folder.is_empty())?;
+            book.load_media(self, path, folder.is_empty(), reusable_figures)?;
         }
         self.convert_book(path, folder, outputs, book, guide, day)
     }
@@ -444,7 +476,13 @@ impl Project {
             };
             book.load_parent_pages(self);
             if images {
-                book.load_media(self, entry, folder.is_empty())?;
+                let figures: Vec<String> = info["media_outputs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect();
+                book.load_media(self, entry, folder.is_empty(), &figures)?;
             }
             let mut manifest = book.manifest(entry);
             let flatten = info["flatten_highlights"] == true;
@@ -904,13 +942,13 @@ Value \Mean{} and \cite{one,unavailable}.
         std::fs::write(&img, b"\x89PNG\r\n\x1a\nA")?;
         let mut book = book::Book::read(&p, "a.tex")?;
         assert_eq!(book.document(false)?.pending.len(), 1);
-        book.load_media(&p, "a.tex", false)?;
+        book.load_media(&p, "a.tex", false, &[])?;
         assert!(book.document(false)?.pending.is_empty());
         assert!(book.media.files.contains_key("figure-1.png"));
         let before = book.manifest("a.tex");
         std::fs::write(&img, b"\x89PNG\r\n\x1a\nB")?;
         let mut updated = book::Book::read(&p, "a.tex")?;
-        updated.load_media(&p, "a.tex", false)?;
+        updated.load_media(&p, "a.tex", false, &[])?;
         assert_ne!(before, updated.manifest("a.tex"));
         Ok(())
     }
@@ -935,7 +973,7 @@ Value \Mean{} and \cite{one,unavailable}.
             std::fs::write(p.root.join(name), b"\x89PNG\r\n\x1a\nA")?;
         }
         let mut book = book::Book::read(&p, entry)?;
-        book.load_media(&p, entry, true)?;
+        book.load_media(&p, entry, true, &[])?;
         let name = book.media.files.keys().next().unwrap();
         assert!(name.starts_with("slide-") && name.ends_with("-figure-1.png") && name.is_ascii());
         assert_eq!(book.media.files.len(), 1);
@@ -943,9 +981,17 @@ Value \Mean{} and \cite{one,unavailable}.
         let doc = book.document(false)?;
         assert_eq!(doc.pending, [r"\includegraphics{unused.png}"]);
         assert_eq!(doc.markers.iter().filter(|s| s.contains(name)).count(), 2);
+        let copies = std::slice::from_ref(name);
+        std::fs::write(p.root.join(name), &book.media.files[name])?;
+        let mut normal = book::Book::read(&p, entry)?;
+        normal.load_media(&p, entry, true, &[])?;
+        assert!(!normal.media.files.contains_key(name));
+        let mut reimport = book::Book::read(&p, entry)?;
+        reimport.load_media(&p, entry, true, copies)?;
+        assert_eq!(reimport.media.files, book.media.files);
         std::fs::write(p.root.join(name), b"older figure")?;
         let mut retry = book::Book::read(&p, entry)?;
-        retry.load_media(&p, entry, true)?;
+        retry.load_media(&p, entry, true, copies)?;
         assert!(retry
             .media
             .files
@@ -976,7 +1022,7 @@ Value \Mean{} and \cite{one,unavailable}.
             );
             file(entry, tex.as_bytes())?;
             let mut book = book::Book::read(&p, entry)?;
-            book.load_media(&p, entry, false)?;
+            book.load_media(&p, entry, false, &[])?;
             Ok(book)
         };
         let root = b"\x89PNG\r\n\x1a\nA";
@@ -1169,6 +1215,131 @@ After both paths
             pages
         );
         Ok(())
+    }
+
+    #[test]
+    fn named_colored_boxes_accept_defaults_and_local_options() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{article}
+            \newtcolorbox{remarkbox}[2][]{title={#2},colback=green!4,colframe=blue,#1}
+            \begin{document}
+            \begin{remarkbox}{Sample $A$}One $x$.\end{remarkbox}
+            \begin{remarkbox}[colback=red!4]{Again}Two $y$.\end{remarkbox}
+            \end{document}",
+            &[
+                "fill=(245,255,245)",
+                "fill=(255,245,245)",
+                "[Sample $",
+                "[Again]",
+                "One $",
+                "Two $",
+            ],
+        )
+    }
+
+    #[test]
+    fn running_slide_labels_and_inline_chips_do_not_create_extra_pages() -> Result<()> {
+        verify_layout_pages(
+            r"\documentclass[aspectratio=169,11pt,t]{beamer}
+            \usepackage{talkstyle}
+            \newcommand{\talktag}[1]{\gdef\tstag{#1}}
+            \newcommand{\chip}[1]{{\color{tsamber}\fbox{\fontsize{7}{8.5}\selectfont\strut#1}}}
+            \begin{document}
+            \talktag{Shape $x$}
+            \begin{frame}{Shapes}\chip{$\S$}\end{frame}
+            \talktag{}
+            \begin{frame}\frametitle{End}Note.\end{frame}
+            \end{document}",
+            &[
+                r"\running_title[Shape $",
+                r"\running_title[]",
+                r"\framed[\fontsize(7.0)[",
+                "Note.",
+            ],
+            2,
+        )
+    }
+
+    #[test]
+    fn nested_slide_panel_keeps_its_heading_and_number() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[aspectratio=169,t]{beamer}
+            \usepackage{talkstyle}
+            \definecolor{tsgold}{HTML}{B26109}
+            \newtcolorbox{tbox}[2][]{title={#2},colback=tspanel,#1}
+            \newenvironment{steps}{\begin{tbox}{Sketch}\fontsize{8}{11}\selectfont}{\end{tbox}}
+            \begin{document}
+            \begin{frame}{Method}
+            \begin{steps}
+            \tikz[baseline=(n.base)]\node[circle,fill=tsgold,text=white,font=\fontsize{6}{6}\selectfont\bfseries](n){3}; Step $x$.
+            \end{steps}
+            \srctag{Origin}
+            \end{frame}
+            \end{document}",
+            &[
+                r"\tbox(size=8.0, lead=11.0)[Sketch]",
+                "my tsgold_badge = badge(",
+                r#"\tsgold_badge("3")"#,
+                r"\srctag{",
+            ],
+        )
+    }
+
+    #[test]
+    fn index_columns_boxed_text_and_leaders_are_editable() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{multicol,tcolorbox}
+\begin{document}
+\makebox[2cm][l]{Left} \hrulefill \makebox[2cm][r]{Right}
+
+\begin{multicols}{2}
+Parameter $k$ \dotfill 12
+\columnbreak
+Parameter $n$ \dotfill 18
+\end{multicols}
+\begin{tcolorbox}[colback=red!5,title={A $p$}]Alpha $x$.\end{tcolorbox}
+\begin{tcolorbox}[colback=red!5,title={B $q$}]Beta $y$.\end{tcolorbox}
+\end{document}",
+            &[
+                r"\inline_box(",
+                r#"align="left""#,
+                r#"align="right""#,
+                r"\rulefill()",
+                r"\dotfill()",
+                r"\multicols(2){",
+                r"\column_break()",
+                "my note_box = callout(",
+                r"\note_box[A $",
+                r"\note_box[B $",
+            ],
+        )
+    }
+
+    #[test]
+    fn numbered_algorithm_steps_retain_their_label_and_reference() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+Algorithm~\ref{alg:one} on p.~\pageref{alg:one}.
+\begin{algorithm}[H]
+\caption{Map $P$}\label{alg:one}
+\begin{algorithmic}[1]
+\Require $x$ in $S$
+\State Apply $P$.
+\State \Return $y$
+\end{algorithmic}
+\end{algorithm}
+\end{document}",
+            &[
+                r#"\algorithm(label = "alg:one", numbered=true)"#,
+                r#"\anchor_ref("alg:one")"#,
+                r#"\anchor_page("alg:one")"#,
+                r"\state[Apply",
+                r"\requirement[",
+                r"\return_value[",
+            ],
+        )
     }
 
     #[test]
@@ -1515,6 +1686,160 @@ x=z\label{eq:one}
     }
 
     #[test]
+    fn japanese_diagrams_keep_math_and_double_arrows_as_coordinates() -> Result<()> {
+        let input = r"\documentclass[uplatex,nomag*,12pt]{jsarticle}
+\usepackage{tikz}
+\definecolor{mist}{HTML}{EFF5FA}
+\definecolor{ink}{HTML}{172E52}
+\begin{document}
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm,every node/.style={font=\small}]
+  \fill[mist,rounded corners=4pt] (.05,.12) rectangle (6.53,1.53);
+  \foreach \x/\lab in {1/{A},5/{B}}{\node[ink] at (\x,1.1) {$\lab_r$};}
+  \draw[ink,thick,<->] (2,1.1)--(4,1.1) node[above,midway]{$\phi$};
+  \draw[ink,|<->|] (1,.45)--(5,.45);
+\end{tikzpicture}
+\end{center}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\sketch",
+                r"\panel(",
+                r#"\segment(tips="both""#,
+                r#"\segment(tips="measure""#,
+                r"\pin(",
+                "A_r",
+                "B_r",
+                "phi",
+            ],
+        )
+    }
+
+    #[test]
+    fn math_arrays_do_not_turn_into_alignments_or_lose_their_rules() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\[
+ \begin{array}{c|lc}
+      &i\in J &j\in K\\ \hline
+ T(t) & B_0   & A+\frac{t}{1-t}\\[2pt]
+ T_0(t) & A   & x
+ \end{array}
+\]
+\[
+P\qquad\begin{array}{@{}c@{\quad\Longrightarrow\quad}c@{}}
+  \begin{array}{c}a\\[-1mm]b\end{array} & c;\\[-0.2em]
+  \multicolumn{2}{c}{a+b=c}
+\end{array}
+\]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"array("c|lc";"#,
+                "; hline;",
+                "; rowgap(2);",
+                r#"wide array("@c@c@c@";"#,
+                "; rowgap(-1mm);",
+                r#"";""#,
+                "; rowgap(-0.2em);",
+                "colspan(3;",
+                "T(t)",
+                "T_0(t)",
+            ],
+        )
+    }
+
+    #[test]
+    fn japanese_theorems_share_only_the_counter_not_the_face() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{amsthm}
+\newtheorem{theorem}{定理}[section]
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{定義}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{注意}
+\begin{document}
+\section{準備}
+\begin{theorem}Italic.\end{theorem}
+\begin{definition}Upright.\end{definition}
+\begin{remark}Note.\end{remark}
+\end{document}",
+            &[
+                r#"newtheorem("定理", "theorem", "section")"#,
+                r#"newtheorem(style="definition", "定義", "theorem", "section")"#,
+                r#"newtheorem(style="remark", "注意", "theorem", "section")"#,
+            ],
+        )
+    }
+    #[test]
+    fn contents_depth_is_independent_of_section_labels() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+\tableofcontents
+\section{Introduction}
+\subsection{Warm-up}
+Hello.
+\subsection{The map $f$}\label{sec:main}
+See \ref{sec:main}.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[r"\contents(depth=2)()", "# Introduction", "## Warm-up"],
+        )?;
+        for input in [
+            input.replace(
+                r"\begin{document}",
+                r"\setcounter{tocdepth}{1}\begin{document}",
+            ),
+            input.replace(
+                r"\tableofcontents",
+                r"\setcounter{tocdepth}{1}\tableofcontents",
+            ),
+            input.replace("amsart", "jsbook"),
+        ] {
+            let doc = normalize::Document::parse(&input, false)?;
+            assert!(
+                doc.markers.iter().any(|s| s == r"\contents(depth=1)()"),
+                "{:?}",
+                doc.markers
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn ams_list_keeps_its_counter_and_style_across_display_math() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{enumitem}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\begin{theorem}
+Assume the following.
+\begin{enumerate}[label=\textup{(\roman*)}]
+\item First.
+\item For every $x$,
+\[ x=x. \]
+The same holds for $y$.
+\item Finally.
+\end{enumerate}
+\end{theorem}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\enumerate(label="(i)"){"#,
+                "1. First.",
+                "2. For every",
+                "The same holds",
+                "3. Finally.",
+            ],
+        )
+    }
+
+    #[test]
     fn list_inside_statement_retains_page_targets_in_the_item() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsthm,enumitem}
@@ -1534,6 +1859,76 @@ x=z\label{eq:one}
                 r#"\anchor("it:one")"#,
                 r#"\anchor_page("it:one")"#,
                 r"\number_ref:lem_one",
+                r#"\enumerate(label="(a)"){"#,
+                "2. もう一つの項目。",
+            ],
+        )
+    }
+
+    #[test]
+    fn inline_box_macro_keeps_its_size_and_following_theorem_paragraph() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsthm}
+\newtheorem{theorem}{Theorem}
+\newcommand{\status}{{\normalfont\footnotesize\fbox{確認中}}\ }
+\begin{document}
+\begin{theorem}\label{thm:x}
+\status
+
+続きの段落。
+\end{theorem}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[r"\footnotesize[\framed[確認中]]", "\n\n続きの段落。"],
+        )
+    }
+
+    #[test]
+    fn proof_trailing_paragraph_is_distinct_from_a_single_line_break() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{amsthm}
+\renewcommand{\proofname}{証明}
+\begin{document}
+\begin{proof}一つ目。
+\end{proof}
+\begin{proof}二つ目。
+
+\end{proof}
+\end{document}",
+            &[r"\proof{一つ目。", r"\proof(separate=true){二つ目。"],
+        )
+    }
+
+    #[test]
+    fn js_appendix_keeps_japanese_heading_and_short_counter_declarations() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsthm,amsmath,enumitem}
+\newtheorem{theorem}{定理}[section]
+\newtheorem{lemma}[theorem]{補題}
+\numberwithin{equation}{section}
+\setlist[enumerate]{leftmargin=2em,itemsep=.25em,topsep=.4em}
+\begin{document}
+\appendix
+\renewcommand{\thetheorem}{\Alph{section}.\arabic{theorem}}
+\renewcommand{\theequation}{\Alph{section}.\arabic{equation}}
+\section{準備}\label{app}
+\begin{lemma}\label{lem}
+\begin{enumerate}
+\item[(i)] $x$ を取る。
+\[x=x.\]
+\item[(ii)] 結論を得る。
+\end{enumerate}
+\end{lemma}
+\begin{equation}\label{eq:test}x=x.\end{equation}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\appendix(short=true, "ja")"#,
+                r#"\enumerate(label="(i)", spacing=0.25, margin=2, around=0.4){"#,
+                "2. 結論を得る。",
             ],
         )
     }
@@ -1793,7 +2188,8 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
                 "size=11",
                 "sheetscale=1.095",
                 "margin=21.9",
-                r#"\tag("1")"#,
+                r#"equations="document""#,
+                "$$:eq_a1",
             ],
         )
     }
@@ -1852,7 +2248,9 @@ After the list.
         verify_layout_fixture(
             input,
             &[
-                "jsarticle(size=11, margin=20, magnify=false, fixed=true,",
+                "jsarticle(\n    size=11,\n    margin=20,\n    magnify=false,\n    fixed=true,",
+                r#"equations="document""#,
+                "$$:eq_x",
                 r"\subtitle{",
                 r#"\section_title(numbered=true, ref="sec_k")[空間 $"#,
                 r"\number_ref:sec_k",
@@ -2044,6 +2442,25 @@ open/.style={box,thick,dashed},arrow/.style={-{Stealth[length=2mm]},thick}]
     }
 
     #[test]
+    fn bilingual_annotations_choose_the_declared_text_and_keep_proof_destinations() -> Result<()> {
+        let input = r"\documentclass{article}
+\newif\ifsecond\secondtrue
+\newcommand{\choosewords}[2]{\ifsecond #2\else #1\fi}
+\begin{document}
+$X_{\text{\choosewords{unused}{対象}}}$ and $\text{CO_2}$.
+\[ A \overset{?}{=} B\quad\text{\urilink{~/paper/proofs.html}{B.5}{↗}\proofmark{B.6}} \]
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        assert!(!doc.text.contains("unused"));
+        assert!(doc.text.contains("↗B.6"), "{}", doc.text);
+        assert!(doc
+            .notes
+            .iter()
+            .any(|note| note.contains("proofs.html#B.5")));
+        verify_layout_fixture(input, &["対象", r#""CO"_"#, r#"overset("?",=)"#, "↗B.6"])
+    }
+
+    #[test]
     fn unbraced_script_labels_and_ams_relations_are_editable() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsmath,amssymb,mathtools}
@@ -2083,7 +2500,8 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
                 "underset(beta,overset(n,arrow.l.double.long))",
                 "arrow.l.r.double.long",
                 "arrow.l.r.long",
-                r#"\tag("1")"#,
+                r#"equations="document""#,
+                "$$:eq_test",
             ],
         )
     }
@@ -2269,8 +2687,8 @@ y \in \R \tag{B}
 \end{equation}
 \end{document}",
             &[
-                r#"cal(E) \label("eq_first")"#,
-                r#"bb(R) \label("eq_second")"#,
+                "$$:eq_first\nx in cal(E)\n$$",
+                r#"bb(R) \label("eq_second") \tag("B")"#,
             ],
         )
     }
@@ -2404,6 +2822,17 @@ Normal again.
         verify_layout_fixture(input, &[r#"\tag("2.3")"#, "説明", "続き", "boxed(cal(X)"])
     }
     #[test]
+    fn right_braced_conditions_preserve_rows_and_alignment() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\begin{document}
+\[\left.\begin{aligned}x &\le a,\\y &= b\end{aligned}\right\}\quad\Rightarrow z\]
+\[\left.\begin{array}{l}p\\q\end{array}\right\rbrace\]
+\end{document}",
+            &["rcases(x", "rcases(p", "=> z"],
+        )
+    }
+    #[test]
     fn ams_braces_and_arrow_labels_remain_editable() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsmath}
@@ -2452,6 +2881,34 @@ See \eqref{eq:one}.
                 "stack(x,y; z,w)",
                 "f(x,y)",
                 "Big(bar)",
+            ],
+        )
+    }
+
+    #[test]
+    fn js_equations_preserve_group_counters_across_headings_and_explicit_tags() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\section{First}
+\begin{equation}\label{eq:a}
+\begin{aligned}
+x &= 1 \\
+  &= 2-1
+\end{aligned}
+\end{equation}
+\begin{equation*}\tag{K}\label{eq:k}y=2\end{equation*}
+\section{Second}
+\begin{equation}\label{eq:b}z=3\end{equation}
+\eqref{eq:a} \eqref{eq:b}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"equations="document""#,
+                "$$:eq_a",
+                r#"\tag("K")"#,
+                "$$:eq_b",
             ],
         )
     }
@@ -2735,7 +3192,7 @@ c &=& d
             r#"op("w-lim")"#,
             "subset.neq",
             "matrix(1, 2; 3, 4)",
-            "stack(",
+            "substack(",
             "root(n, x_i)",
             "frac(1,2)_3",
             "dfrac(",

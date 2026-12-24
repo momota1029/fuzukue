@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::{
     canvas,
-    mapping::{original_offset, Site},
+    mapping::{original_offset, Offsets, Site},
     raster, reflow,
 };
 
@@ -43,6 +43,16 @@ pub fn image_names(frame: &serde_json::Value) -> Result<Vec<String>> {
 pub struct Canvas {
     state: canvas::Canvas,
     images: raster::Images,
+    book: Option<Accepted>,
+}
+
+/// Metadata and the offset map belong to the whole accepted book. Only
+/// the page's display list and glyph metrics change while scrolling.
+struct Accepted {
+    revision: u64,
+    source: std::sync::Weak<str>,
+    offsets: Offsets,
+    book: canvas::Book,
 }
 
 #[derive(Default)]
@@ -64,9 +74,9 @@ pub struct Page {
     pub(super) source: Arc<str>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(transparent)]
-pub(super) struct Slides(Vec<Slide>);
+pub(super) struct Slides(Arc<[Slide]>);
 
 #[derive(Deserialize)]
 struct Slide {
@@ -79,7 +89,7 @@ struct Slide {
 impl Slides {
     fn validate(&self, pages: usize) -> Result<()> {
         let mut next = 0;
-        for slide in &self.0 {
+        for slide in self.0.iter() {
             ensure!(
                 slide.first == next && next < slide.end && slide.end <= pages,
                 "Invalid slide range"
@@ -132,7 +142,14 @@ impl Canvas {
 
     /// Repaint the accepted display list, preserving its patch base and map.
     /// Resizing or moving between monitors does not need a typesetter request.
-    pub fn resize(&mut self, width: u32, sheet: (f32, f32)) -> Result<Arc<RenderImage>> {
+    pub fn resize(
+        &mut self,
+        page: usize,
+        width: u32,
+        sheet: (f32, f32),
+    ) -> Result<Arc<RenderImage>> {
+        ensure!(self.state.base(page).is_some(), "outdated resize");
+        self.state.select(page);
         self.set_width(Some(width));
         self.state.rasterize(sheet, &self.images)
     }
@@ -178,6 +195,7 @@ impl Canvas {
 
     /// Supply the original editor text. Its CRLFs and BOM need not match
     /// the normalized input used by the typesetter.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn draw(
         &mut self,
@@ -189,37 +207,76 @@ impl Canvas {
         frame: serde_json::Value,
         images: &HashMap<String, Vec<u8>>,
     ) -> Result<Page> {
-        let mut book: canvas::Book = serde_json::from_str(info)?;
+        self.draw_shared(revision, page, name, source.into(), info, frame, images)
+            .await
+    }
+
+    /// Nearby pages share the immutable text backing their hit maps.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn draw_shared(
+        &mut self,
+        revision: u64,
+        page: usize,
+        name: &str,
+        source: Arc<str>,
+        info: &str,
+        frame: serde_json::Value,
+        images: &HashMap<String, Vec<u8>>,
+    ) -> Result<Page> {
+        if !info.is_empty() {
+            let book: canvas::Book = serde_json::from_str(info)?;
+            book.slides.validate(book.count)?;
+            self.book = Some(Accepted {
+                revision,
+                source: Arc::downgrade(&source),
+                offsets: Offsets::new(&source),
+                book,
+            });
+        }
+        let accepted = self
+            .book
+            .as_ref()
+            .filter(|a| a.revision == revision && a.source.ptr_eq(&Arc::downgrade(&source)))
+            .context("Missing preview metadata")?;
+        let book = &accepted.book;
         ensure!(page < book.count, "Invalid paper page index");
-        book.slides.validate(book.count)?;
         self.images.update(images);
         let image = self
             .state
             .draw_with_images(
                 revision,
                 page,
-                &book,
+                book,
                 serde_json::from_value(frame)?,
                 &mut self.images,
             )
             .await?;
-        if let Some(area) = &mut book.area {
+        let mut area = book.area.clone();
+        if let Some(area) = &mut area {
             area.glyphs = self.state.text_metrics();
         }
+        let offsets = &accepted.offsets;
         Ok(Page {
             image,
-            sites: super::headings::sites(&self.state, name, source, book.width, book.height),
-            source: source.into(),
+            sites: super::headings::sites(
+                &self.state,
+                name,
+                &source,
+                offsets,
+                book.width,
+                book.height,
+            ),
+            source,
             features: Features {
                 revision,
                 place: !book.slides.0.is_empty(),
             },
-            slides: book.slides,
+            slides: book.slides.clone(),
             index: page,
             count: book.count,
             width_pt: book.width,
             height_pt: book.height,
-            area: book.area,
+            area,
         })
     }
 }
@@ -266,11 +323,11 @@ mod tests {
         let before = smol::block_on(canvas.draw(1, 0, "main.yu", "", info, frame(false), &images))?;
         assert!(red(&before, 10usize) >= 250);
         assert_eq!(red(&before, 30), 255);
-        let scaled = canvas.resize(1800, (before.width_pt, before.height_pt))?;
+        let scaled = canvas.resize(0, 1800, (before.width_pt, before.height_pt))?;
         assert_eq!(scaled.size(0).width.0, 1800);
         assert_eq!(scaled.size(0).height.0, 45);
         assert_eq!(scaled.as_bytes(0).unwrap()[(1800 * 15 + 45) * 4 + 2], 255);
-        canvas.resize(1200, (before.width_pt, before.height_pt))?;
+        canvas.resize(0, 1200, (before.width_pt, before.height_pt))?;
         assert_eq!(canvas.base(0), Some(1));
         images.insert("赤.png".to_owned(), image(12, image::ImageFormat::Png)?);
         let after = smol::block_on(canvas.draw(2, 0, "main.yu", "", info, frame(true), &images))?;
@@ -279,6 +336,33 @@ mod tests {
         assert!(
             smol::block_on(canvas.draw(3, 0, "main.yu", "", info, frame(true), &images)).is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn adjacent_pages_share_book_metadata_only_for_the_accepted_source() -> Result<()> {
+        let mut canvas = Canvas::default();
+        let source: Arc<str> = "a page".into();
+        let info = r#"{"width":90,"height":105,"count":2,"slides":[{"first":0,"end":2}]}"#;
+        let mut draw = |revision, index, source, info: &str| {
+            let frame = json!({"patch":false,"paths":[],"view":json!({"first":index,"pages":[[]]}).to_string()});
+            smol::block_on(canvas.draw_shared(
+                revision,
+                index,
+                "main.yu",
+                source,
+                info,
+                frame,
+                &HashMap::new(),
+            ))
+        };
+        assert!(draw(1, 0, source.clone(), "").is_err());
+        let first = draw(1, 0, source.clone(), info)?;
+        let second = draw(1, 1, source.clone(), "")?;
+        assert_eq!(second.count, 2);
+        assert!(Arc::ptr_eq(&first.slides.0, &second.slides.0));
+        assert!(draw(2, 1, source.clone(), "").is_err());
+        assert!(draw(1, 1, Arc::from("a page"), "").is_err());
         Ok(())
     }
 

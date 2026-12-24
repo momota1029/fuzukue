@@ -11,6 +11,51 @@ fn root(tmp: &tempfile::TempDir) -> Project {
 }
 
 #[test]
+fn explicit_listings_and_figures_can_live_under_a_papers_local_reference() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut p = root(&temp);
+    let entry = "papers/a/main.tex";
+    let dir = "papers/a/literature/reference";
+    let code = format!("{dir}/data.txt");
+    fs::create_dir_all(p.root.join(dir))?;
+    fs::write(p.root.join(&code), "first\nsecond\n")?;
+    fs::write(p.root.join(dir).join("plot.png"), b"\x89PNG\r\n\x1a\nA")?;
+    fs::create_dir_all(p.root.join("reference"))?;
+    fs::write(p.root.join("reference/data.txt"), "not a dependency")?;
+    fs::write(
+        p.root.join(entry),
+        r"\documentclass{beamer}
+\begin{document}
+\begin{frame}{Program}
+\lstinputlisting[firstline=2]{literature/reference/data.txt}
+\end{frame}
+\begin{frame}{Graph}
+\includegraphics{literature/reference/plot.png}
+\end{frame}
+\end{document}",
+    )?;
+    let read = |project: &Project| -> Result<Book> {
+        let mut book = Book::read(project, entry)?;
+        book.load_media(project, entry, false, &[])?;
+        Ok(book)
+    };
+    let book = read(&p)?;
+    assert!(book.document(false)?.pending.is_empty());
+    assert!(book.manifest(entry)["inputs"][&code].is_string());
+    assert!(book.media.files.contains_key("figure-1.png"));
+    assert!(p.resolve(&code).is_err());
+    assert!(p.attachment("reference/data.txt").is_err());
+    fs::write(p.root.join(&code), "first\nthird\n")?;
+    assert_ne!(book.manifest(entry), read(&p)?.manifest(entry));
+    p.library = Some(p.root.join(dir));
+    assert!(p.attachment(&code).is_err());
+    let denied = read(&p)?;
+    assert!(denied.media.files.is_empty() && denied.listings.is_empty());
+    assert_eq!(denied.document(false)?.pending.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_shared_style_can_be_above_the_paper_but_stays_inside_the_project() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let project = root(&dir);
@@ -432,5 +477,217 @@ fn a_missing_style_does_not_hide_unknown_or_malformed_picture_commands() -> Resu
     assert!(doc.markers.iter().any(|m| m.ends_with("[Editable]")));
     assert!(doc.markers.iter().any(|m| m.ends_with("[Last]")));
     assert!(doc.notes.iter().any(|m| m.contains("gdbeamer.sty")));
+    Ok(())
+}
+
+#[test]
+fn directory_constants_link_sections_and_reject_nonliteral_reassignments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let p = root(&dir);
+    fs::create_dir(p.root.join("sections"))?;
+    let parent = r"\documentclass{article}
+\newcommand{\pieces}{sections}
+\input{\pieces/defs}
+\begin{document}
+\input{\pieces{}/topic}
+\end{document}";
+    fs::write(p.root.join("main.tex"), parent)?;
+    fs::write(
+        p.root.join("sections/defs.tex"),
+        r"\newcommand{\U}{\mathcal{U}}",
+    )?;
+    fs::write(p.root.join("sections/topic.tex"), r"Chapter $x\in\U$")?;
+    let part = Book::read(&p, "sections/topic.tex")?;
+    assert_eq!(part.parent.as_deref(), Some("main.tex"));
+    assert!(part.tex.contains(r"\newcommand{\U}"));
+    let mut names = super::paths::Names::default();
+    names.observe(r"\def\prefix{sections}", "def");
+    assert_eq!(names.expand(r"\prefix/a").as_deref(), Some("sections/a"));
+    names.observe(r"\def\prefix{\unknown}", "def");
+    assert!(names.expand(r"\prefix/a").is_none());
+    names.observe(r"\def\prefix{../outside}", "def");
+    assert!(names.expand(r"\prefix/a").is_none());
+    Ok(())
+}
+
+#[test]
+fn local_packages_can_initialize_named_font_sizes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = root(&dir);
+    fs::write(
+        project.root.join("layout.sty"),
+        r"\newcommand{\store}[3]{\expandafter\def\csname label@#1\endcsname{\fontsize{#2}{#3}\selectfont}}
+        \newcommand{\face}[1]{\csname label@#1\endcsname}
+        \store{credit}{7}{8.5}\store{big}{14}{16}",
+    )?;
+    fs::write(
+        project.root.join("file.tex"),
+        r"\documentclass{beamer}\usepackage{layout}
+        \begin{document}\begin{frame}{Title}
+        {\face{credit}Data} {\face{big}Text}
+        \end{frame}\end{document}",
+    )?;
+    let book = Book::read(&project, "file.tex")?;
+    let doc = book.document(false)?;
+    assert!(book.tex.contains(r"\store{credit}{7}{8.5}"));
+    assert!(!doc
+        .text
+        .split_once(r"\begin{document}")
+        .unwrap()
+        .1
+        .contains(r"\face"));
+    Ok(())
+}
+
+#[test]
+fn style_options_select_the_same_branch_in_dependencies_and_in_text() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = root(&dir);
+    let styles = ".agents/skills/lectures/assets/slides";
+    let assets = project.root.join(styles);
+    fs::create_dir_all(&assets)?;
+    fs::create_dir_all(project.root.join("chapters"))?;
+    let path = "chapters/intro.tex";
+    fs::write(
+        assets.join("bundle.sty"),
+        r"\newif\ifnative\nativefalse
+\DeclareOption{local}{\nativetrue}
+\DeclareOption{other}{\nativefalse}
+\ProcessOptions\relax
+\ifnative\RequirePackage[ja]{language}\else\RequirePackage[en]{language}\fi",
+    )?;
+    fs::write(
+        assets.join("language.sty"),
+        r"\newif\ifjapanese
+\DeclareOption{ja}{\japanesetrue}
+\DeclareOption{en}{\japanesefalse}
+\ProcessOptions*
+\newcommand{\alternative}[2]{\ifjapanese#2\else#1\fi}
+\ifjapanese\newcommand{\which}{LOCAL}\else\newcommand{\which}{OTHER}\fi",
+    )?;
+    for (opt, yes, no, tag) in [
+        ("local", "円", "circle", "LOCAL"),
+        ("other", "circle", "円", "OTHER"),
+    ] {
+        fs::write(
+            project.root.join(path),
+            format!(
+                r"\documentclass{{beamer}}
+\usepackage[{opt}]{{../{styles}/bundle}}
+\begin{{document}}
+\begin{{frame}}{{\alternative{{English}}{{日本語}}}}
+\which\ \alternative{{circle $a$}}{{円 $b$}}
+\end{{frame}}
+\end{{document}}"
+            ),
+        )?;
+        let book = Book::read(&project, path)?;
+        assert_eq!(
+            book.manifest(path)["styles"].as_array().unwrap().len(),
+            2,
+            "{}",
+            book.tex
+        );
+        let doc = book.document(false)?;
+        // The scanner intentionally retains the original declaration for
+        // math conversion. Every call in the visible body must be resolved.
+        let body = doc.text.split_once(r"\begin{document}").unwrap().1;
+        let (title, math) = if opt == "local" {
+            ("日本語", "$b$")
+        } else {
+            ("English", "$a$")
+        };
+        assert!(
+            body.contains(yes)
+                && !body.contains(no)
+                && body.contains(tag)
+                && body.contains(title)
+                && body.contains(math)
+                && !body.contains(r"\alternative"),
+            "{}\n{}",
+            book.tex,
+            doc.text
+        );
+    }
+    for denied in [
+        "SKILL.md",
+        "assets/example.tex",
+        "assets/.hidden/file.sty",
+        "secret.sty",
+        "assets/../other.sty",
+    ] {
+        let rel = format!(".agents/skills/lectures/{denied}");
+        let path = project.root.join(&rel);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, "private")?;
+        assert!(project
+            .resolve_input(&rel, crate::bridge::InputKind::Style)
+            .is_err());
+    }
+    assert!(project
+        .read_bytes(&format!("{styles}/bundle.sty"), false)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn shared_sections_keep_only_common_definitions_and_both_language_arguments() -> Result<()> {
+    let root_dir = tempfile::tempdir()?;
+    let p = root(&root_dir);
+    fs::create_dir(p.root.join("pieces"))?;
+    for (name, flag, font) in [
+        ("one", "firsttrue", "mathcal"),
+        ("two", "firstfalse", "mathbb"),
+    ] {
+        fs::write(
+            p.root.join(format!("{name}.tex")),
+            format!(
+                r"\documentclass{{article}}
+\newif\iffirst\{flag}
+\newcommand{{\lang}}[2]{{\iffirst#2\else#1\fi}}
+\newcommand{{\Space}}{{\mathbb{{R}}}}
+\newcommand{{\Different}}{{\{font}{{N}}}}
+\begin{{document}}
+\input{{pieces/a}}
+\end{{document}}"
+            ),
+        )?;
+    }
+    let path = "pieces/a.tex";
+    fs::write(
+        p.root.join(path),
+        r"\section{\lang{Title}{表題}}
+\lang{English $A \in \Space$}{日本語 $B \in \Space$}",
+    )?;
+    let shared = Book::read(&p, path)?;
+    assert!(shared.parent.is_none());
+    assert_eq!(shared.shared_parents, ["one.tex", "two.tex"]);
+    assert!(shared.tex.contains(r"\newcommand{\Space}"));
+    assert!(!shared.tex.contains(r"\Different"));
+    let doc = shared.document(false)?;
+    assert!(
+        doc.text.contains("English") && doc.text.contains("日本語"),
+        "{}",
+        doc.text
+    );
+    if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_some() {
+        let (folder, text, map) = p.document_draft(path)?;
+        for word in [
+            "English",
+            "日本語",
+            "bb(R)",
+            r"\alternate_text[",
+            "my second_version = false",
+        ] {
+            assert!(text.contains(word), "{text}");
+        }
+        assert!(!text.contains(r"\literal("), "{text}");
+        p.verify_migration(&folder, &text, &map)?;
+        fs::write(
+            p.root.join("two.tex"),
+            r"\documentclass{article}\begin{document}\input{pieces/a}\end{document}",
+        )?;
+        assert!(p.verify_migration(&folder, &text, &map).is_err());
+    }
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! Direct, review-only commands for named TeX entries and cards. Use the same
+//! Direct commands for named TeX entries and cards. Use the same
 //! project host, revision, conversion, progress and queue as a model call.
 //! Only the current user message can invoke it, never history or a file.
 use super::{collect, progress, Bridge};
@@ -49,7 +49,7 @@ fn usage(bridge: &Bridge) -> String {
     } else {
         "元の TeX の隣に置く .yu と対応表の変更案を作ります。保存には確認が必要です。"
     };
-    format!("対象のプロジェクトは {shown}{rest} です。\n/tex {} :: papers/talk.tex のように、名前と相対パスを指定してください。{save}複数の原稿には［TeX 一括移行］を使えます。",names[0])
+    format!("対象のプロジェクトは {shown}{rest} です。\n/tex {} :: papers/talk.tex のように、名前と相対パスを指定してください。{save}以前の移行結果を退避して置き換えるには /tex --overwrite を使います。複数の原稿には［TeX 一括移行］を使えます。",names[0])
 }
 
 fn workspace<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
@@ -80,13 +80,37 @@ fn target<'a>(bridge: &'a Bridge, arg: &'a str) -> Option<(&'a str, &'a str)> {
     Some((name, path))
 }
 
-fn propose(bridge: &Bridge, name: &str, path: &str, review: bool, queue: &Path) -> Result<Value> {
+fn flags(mut arg: &str) -> (&str, bool, bool) {
+    let (mut review, mut overwrite) = (false, false);
+    while let Some((flag, rest)) = arg.split_once(char::is_whitespace) {
+        match flag {
+            "--review" => review = true,
+            "--overwrite" => overwrite = true,
+            "--" => {
+                arg = rest.trim_start();
+                break;
+            }
+            _ => break,
+        }
+        arg = rest.trim_start();
+    }
+    (arg, review, overwrite)
+}
+
+fn propose(
+    bridge: &Bridge,
+    name: &str,
+    path: &str,
+    review: bool,
+    overwrite: bool,
+    queue: &Path,
+) -> Result<Value> {
     let read = bridge.call(
         &json!({"name":"project_read","arguments":{"workspace":name,"path":path}}),
         Some(queue),
     )?;
     let revision = read["revision"].as_str().context("Missing revision")?;
-    bridge.call(&json!({"name":"project_tex_document","arguments":{"workspace":name,"path":path,"revision":revision,"review":review}}),Some(queue))
+    bridge.call(&json!({"name":"project_tex_document","arguments":{"workspace":name,"path":path,"revision":revision,"review":review,"overwrite":overwrite}}),Some(queue))
 }
 
 // A blocking host can outlive a cancelled request. Keep the temporary
@@ -136,10 +160,7 @@ pub(crate) async fn direct(
     else {
         return Ok(None);
     };
-    let arg = s.trim();
-    let review = arg.strip_prefix("--review ").map(str::trim);
-    let arg = review.unwrap_or(arg);
-    let review = review.is_some();
+    let (arg, review, overwrite) = flags(s.trim());
     let Some((name, path)) = target(&config.bridge, arg) else {
         let prefix = if arg.is_empty() {
             ""
@@ -151,7 +172,7 @@ pub(crate) async fn direct(
     let name = name.to_owned();
     let path = path.to_owned();
     let report = match request(config, tx, move |bridge, queue| {
-        propose(bridge, &name, &path, review, queue)
+        propose(bridge, &name, &path, review, overwrite, queue)
     })
     .await
     {
@@ -215,10 +236,18 @@ pub(crate) async fn direct(
         ));
     }
     reply.push_str(&warning);
+    if report["overwriting"] == true {
+        if report["previous_edited"] == true {
+            reply.push_str("\n前回の移行後に編集された原稿です。");
+        }
+        reply.push_str(if applied {
+            "\n元の .yu と対応表を同じフォルダの Fuzukue-backups に退避して上書きしました。"
+        } else {
+            "\n保存時に元の .yu と対応表を同じフォルダの Fuzukue-backups に退避して上書きします。"
+        });
+    }
     if !applied && report["save_on_completion"] != true {
-        reply.push_str(
-        "\nまだ保存していません。［変更案を見る］で内容を確認し、［新規保存］を選んでください。",
-        );
+        reply.push_str("\nまだ保存していません。［変更案を見る］から内容を確認して保存できます。");
     }
     Ok(Some(response(reply)))
 }
@@ -227,6 +256,25 @@ pub(crate) async fn direct(
 mod tests {
     use super::*;
     use crate::bridge::{Desktop, Project};
+    #[test]
+    fn reimport_flags_are_explicit_and_independent() {
+        assert_eq!(
+            flags("d/--overwrite a.tex"),
+            ("d/--overwrite a.tex", false, false)
+        );
+        assert_eq!(
+            flags("--review --overwrite doc.tex"),
+            ("doc.tex", true, true)
+        );
+        assert_eq!(
+            flags("--overwrite --review   book :: a b.tex"),
+            ("book :: a b.tex", true, true)
+        );
+        assert_eq!(
+            flags("-- --overwrite foo.tex"),
+            ("--overwrite foo.tex", false, false)
+        );
+    }
     #[test]
     fn explicit_paths_only() {
         let mut bridge = Bridge::default().with_desktop(Desktop {

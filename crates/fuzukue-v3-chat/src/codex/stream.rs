@@ -16,6 +16,7 @@ pub(super) struct Session {
     rpc: Rpc,
     thread: String,
     policy: Value,
+    steering: Option<crate::Steering>,
 }
 
 pub(super) async fn connect(
@@ -117,6 +118,7 @@ pub(super) async fn connect(
             rpc,
             thread: opened["thread"]["id"].as_str()?.to_owned(),
             policy,
+            steering: config.steering.clone(),
         })
     })
     .await
@@ -128,6 +130,7 @@ pub(super) async fn answer(
         mut rpc,
         thread,
         policy,
+        steering,
     }: Session,
     prompt: &str,
     schema: Value,
@@ -148,6 +151,7 @@ pub(super) async fn answer(
     let turn = started["turn"]["id"]
         .as_str()
         .context("Missing Codex turn")?;
+    let mut live = live::Input::start(steering, &thread, turn, tx).await;
     let mut item = String::new();
     let mut draft = String::new();
     let mut last = None;
@@ -155,7 +159,7 @@ pub(super) async fn answer(
     let mut completed_answer = false;
     let mut commentary = None;
     loop {
-        let frame = rpc.read().await?;
+        let frame = live.frame(&mut rpc).await?;
         let p = &frame["params"];
         if p["threadId"] != thread {
             continue;
@@ -240,6 +244,7 @@ pub(super) async fn answer(
                 super::report_activity(&p["item"], tx);
             }
             Some("turn/completed") if p["turn"]["id"] == turn => {
+                live.close(&mut rpc).await;
                 ensure!(
                     p["turn"]["status"] == "completed",
                     "Codex turn did not complete"
@@ -254,6 +259,8 @@ pub(super) async fn answer(
         }
     }
 }
+
+mod live;
 
 // Only expose a top-level reply. In particular, synthesis can put edits
 // before reply, and an edit may itself contain arbitrary JSON.

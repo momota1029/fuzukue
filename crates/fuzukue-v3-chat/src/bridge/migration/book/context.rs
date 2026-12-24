@@ -1,5 +1,7 @@
 //! A standalone section may depend on the enclosing paper. Only accept a
-//! document whose literal include graph actually visits this path.
+//! document whose literal include graph actually visits this path. For
+//! multiple editions, intersect declarations without choosing a parent.
+use super::super::normalize::Common;
 use super::{command, ensure, group, opaque, Book, Project, Result};
 
 #[derive(Default)]
@@ -114,7 +116,9 @@ impl Book {
         let mut bytes = 0;
         let mut expanded = 0;
         loop {
-            let mut selected = None;
+            let mut selected: Option<(Self, usize, usize, String)> = None;
+            let mut common = None;
+            let mut same_body = true;
             let Ok(entries) = project.entries(dir, false) else {
                 return Ok(None);
             };
@@ -162,9 +166,6 @@ impl Book {
                     // a section. Do not manufacture a body or title for it.
                     continue;
                 }
-                if selected.is_some() {
-                    return Ok(None);
-                }
                 ensure!(
                     book.files.get(path) == Some(&super::stamp(source)),
                     "{path} が更新されました"
@@ -178,16 +179,89 @@ impl Book {
                 } else {
                     return Ok(None);
                 };
-                let preamble = &book.tex[..start];
-                book.external.parent(&book.tex);
+                // Include top-level declarations in an earlier chapter (a
+                // common arrangement in shared slide decks). Ordinary body
+                // content, references and layout are never copied.
+                let declarations = &book.tex[..parts[0].start];
+                if let Some((other, _, end, first_body)) = &mut selected {
+                    common
+                        .get_or_insert_with(|| Common::read(&other.tex[..*end]))
+                        .intersect(declarations);
+                    same_body &= first_body == body;
+                    if let Some(name) = other.parent.take() {
+                        other.shared_parents.push(name);
+                    }
+                    other.shared_parents.push(candidate);
+                    for (file, version) in book.files {
+                        if let Some(previous) = other.files.insert(file.clone(), version.clone()) {
+                            ensure!(previous == version, "{file} が更新されました");
+                        }
+                    }
+                    other.styles.loaded.extend(book.styles.loaded);
+                    other.styles.warnings.extend(book.styles.warnings);
+                    continue;
+                }
+                let body = body.to_owned();
+                let end = declarations.len();
+                book.parent = Some(candidate);
+                selected = Some((book, start, end, body));
+            }
+            if let Some((mut book, start, end, body)) = selected {
                 // All consulted files stay in the revision manifest. The
                 // editable body and its map only cover the selected subtree.
-                book.tex = format!("{preamble}\n{body}\n\\end{{document}}\n");
-                book.parent = Some(candidate);
-                selected = Some(book);
-            }
-            if selected.is_some() {
-                return Ok(selected);
+                let Some(common) = common else {
+                    book.external.parent(&book.tex);
+                    let prior = &book.tex[start..end];
+                    let extra = if [
+                        r"\newcommand",
+                        r"\renewcommand",
+                        r"\providecommand",
+                        r"\Declare",
+                        r"\def",
+                        r"\gdef",
+                        r"\newif",
+                        r"\definecolor",
+                    ]
+                    .iter()
+                    .any(|cmd| prior.contains(cmd))
+                    {
+                        Common::read(prior).source().0
+                    } else {
+                        String::new()
+                    };
+                    let head = &book.tex[..start];
+                    let preamble = match head.strip_suffix(r"\begin{document}") {
+                        Some(before) if !extra.is_empty() => {
+                            format!("{before}\n{extra}\\begin{{document}}")
+                        }
+                        _ => format!("{head}{extra}"),
+                    };
+                    book.tex = format!("{preamble}\n{body}\n\\end{{document}}\n");
+                    return Ok(Some(book));
+                };
+                let (prelude, alternatives) = common.source();
+                if prelude.is_empty() {
+                    return Ok(None);
+                }
+                let mut part = Self::read_entry(project, path, allow_missing)?;
+                part.shared_parents = book.shared_parents;
+                part.shared_parents.sort();
+                part.alternatives = alternatives;
+                for (file, version) in book.files {
+                    if let Some(previous) = part.files.insert(file.clone(), version.clone()) {
+                        ensure!(previous == version, "{file} が更新されました");
+                    }
+                }
+                part.styles.loaded.extend(book.styles.loaded);
+                part.styles.warnings.extend(book.styles.warnings);
+                if same_body {
+                    part.tex = body;
+                }
+                part.tex = format!(
+                    "{prelude}\n\\begin{{document}}\n{}\n\\end{{document}}\n",
+                    part.tex
+                );
+                return Ok(Some(part));
             }
             if dir.is_empty() {
                 return Ok(super::series::recognize(project, path, source)

@@ -20,6 +20,7 @@ mod chat_start;
 #[path = "../chat_ui.rs"]
 #[allow(dead_code)]
 mod chat_ui;
+mod compared;
 mod forge;
 #[path = "../i18n.rs"]
 #[allow(dead_code)]
@@ -61,6 +62,7 @@ mod paper;
 mod permissions;
 mod picture;
 mod recall;
+mod steer;
 mod sync;
 mod view;
 mod workspace;
@@ -296,6 +298,7 @@ struct Desk {
     file: String,
     known: Known,
     base: String,
+    saved_text: compared::Compared,
     inputs: Files,
     chat: Vec<Turn>,
     sent_turn: Option<String>,
@@ -323,7 +326,6 @@ struct Desk {
     render: Option<Renderer>,
     redraw: bool,
     draw_id: u64,
-    seek: view::scroll::Seek,
     page: usize,
     pages: usize,
     sheet: (f32, f32),
@@ -363,7 +365,7 @@ struct Desk {
     status: String,
     layout_error: String,
     app_error: String,
-    queued: HashMap<String, std::collections::VecDeque<sync::QueuedAsk>>,
+    supplements: HashMap<String, steer::Pending>,
     pending: Option<sync::Operation>,
     sending: bool,
     exporting: bool,
@@ -461,10 +463,8 @@ impl Desk {
         cx.subscribe_in(&paper, w, |this, _, event: &paper::Action, w, cx| {
             match event.clone() {
                 paper::Action::OpenSource => this.panes = view::Panes::Both,
-                paper::Action::SwitchPage(i) => {
-                    this.page = i;
-                    this.invalidate()
-                }
+                paper::Action::SwitchPage(i) => this.go_page(i, w, cx),
+                paper::Action::Visible(i) => this.page = i,
                 paper::Action::Drop { path, x, y, at } => this.drop_image(path, (x, y), at, w, cx),
             }
             cx.notify();
@@ -519,6 +519,7 @@ impl Desk {
             rename: None,
             known: Default::default(),
             base: String::new(),
+            saved_text: Default::default(),
             market: None,
             submission: None,
             github: Default::default(),
@@ -544,7 +545,6 @@ impl Desk {
             app_event: None,
             redraw: false,
             draw_id: 0,
-            seek: Default::default(),
             page: 0,
             pages: 0,
             sheet: (0., 0.),
@@ -579,7 +579,7 @@ impl Desk {
             status,
             layout_error: String::new(),
             app_error: String::new(),
-            queued: Default::default(),
+            supplements: Default::default(),
             pending: None,
             sending: false,
             exporting: false,
@@ -684,7 +684,14 @@ impl Desk {
         self.draw_id += 1;
     }
     fn dirty(&self, cx: &Cx) -> bool {
-        !self.known.source.is_empty() && self.source.read(cx).text() != self.base.as_str()
+        !self.known.source.is_empty()
+            && !self
+                .saved_text
+                .matches(self.source.read(cx).text(), &self.base)
+    }
+    fn set_base(&mut self, source: String) {
+        self.saved_text.clear();
+        self.base = source;
     }
     fn room_key(&self) -> String {
         self.key_for(&self.file, self.active)
@@ -795,7 +802,7 @@ impl Desk {
         self.frame = Default::default();
         self.app_inputs.clear();
         self.app_state.clear();
-        self.base.clear();
+        self.set_base(String::new());
         self.chat.clear();
         self.sent_turn = None;
         self.uploads.switch();
@@ -827,7 +834,6 @@ impl Desk {
         self.app_error.clear();
         self.layout_error.clear();
         self.retry_preview = None;
-        self.seek = Default::default();
         self.page = 0;
         self.pages = 0;
         self.draw_id += 1;
@@ -858,10 +864,10 @@ impl Desk {
     }
     fn schedule(&mut self, op: sync::Operation, cx: &mut Cx) {
         // An autosave may still be in flight when the user presses Send.
-        let can_queue = matches!(op, sync::Operation::Ask { .. })
+        let can_submit = matches!(op, sync::Operation::Ask { .. })
             && self.pending.is_none()
             && (!self.sending || self.unconfirmed.is_some());
-        if can_queue || !self.busy() {
+        if can_submit || !self.busy() {
             self.pending = Some(op);
             self.next_sync = Instant::now();
             self.status.clear();
@@ -980,18 +986,6 @@ impl Desk {
         .detach();
         self.submission = Some(form)
     }
-    fn queueing(&self) -> bool {
-        self.chat.last().is_some_and(|t| t.phase.active())
-            || self
-                .sent_turn
-                .as_ref()
-                .is_some_and(|id| !self.chat.iter().any(|t| &t.id == id))
-            || self
-                .queued
-                .get(&self.room_key())
-                .is_some_and(|q| !q.is_empty())
-    }
-
     fn ask(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.writing_cards.is_some() || self.archive.is_some() {
             return;
@@ -999,6 +993,10 @@ impl Desk {
         if !is_dialogue(&self.file) && self.previous.is_none() && !self.known.source.is_empty() {
             self.status = tr!("v3-chat-upgrade").into();
             cx.notify();
+            return;
+        }
+        if self.supplement_target().is_some() || self.supplement_sending() {
+            self.send_supplement(w, cx);
             return;
         }
         let message = self.prompt.read(cx).text().to_string();
@@ -1114,20 +1112,7 @@ impl Desk {
                 selected,
                 id: format!("{:032x}", rand::random::<u128>()),
             };
-            if self.queueing() {
-                let key = self.room_key();
-                if let sync::Operation::Ask { attachments, .. } = &op {
-                    self.uploads.accept(&key, attachments);
-                }
-                self.queued
-                    .entry(key)
-                    .or_default()
-                    .push_back(sync::QueuedAsk { op, held: false });
-                self.prompt.update(cx, |e, cx| e.set_value("", w, cx));
-                cx.notify();
-            } else {
-                self.schedule(op, cx);
-            }
+            self.schedule(op, cx);
         }
     }
     fn drop_image(

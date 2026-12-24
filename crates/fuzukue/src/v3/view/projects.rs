@@ -417,7 +417,15 @@ impl TaskReview {
                     )
                     .child(btn(
                         "apply-task",
-                        if self.ticket.is_some()
+                        if matches!(
+                            &self.request,
+                            Request::SaveMigration {
+                                previous: Some(_),
+                                ..
+                            }
+                        ) {
+                            tr!("v3-tex-overwrite")
+                        } else if self.ticket.is_some()
                             || matches!(&self.request, Request::ApplyProjectEdit { .. })
                         {
                             tr!("v3-apply-action")
@@ -428,6 +436,16 @@ impl TaskReview {
                         cx,
                         |s, w, cx| s.commit_task(false, w, cx),
                     )),
+            )
+            .when(
+                matches!(
+                    &self.request,
+                    Request::SaveMigration {
+                        previous: Some(_),
+                        ..
+                    }
+                ),
+                |d| d.child(label(tr!("v3-tex-overwrite-detail")).whitespace_normal()),
             )
             .child(self.body.render(|s| Some(&mut s.task.as_mut()?.body), cx))
             .into_any_element()
@@ -825,6 +843,7 @@ impl Desk {
                 folder,
                 source,
                 map,
+                previous,
             } => {
                 let Some((server, workspace)) = self.project_target(&project, cx) else {
                     self.status = tr!("v3-tab-expired").into();
@@ -852,6 +871,7 @@ impl Desk {
                     request: Request::SaveMigration {
                         file: self.file.clone(),
                         key,
+                        previous,
                         workspace,
                         folder,
                         source,

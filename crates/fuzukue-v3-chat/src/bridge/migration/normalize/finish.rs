@@ -19,12 +19,7 @@ impl Document {
             old,
             &reply["map"],
             &self.text[..self.preamble_end],
-            self.layout.custom_head
-                || self
-                    .layout
-                    .js
-                    .as_ref()
-                    .is_some_and(|j| j.class == jsclasses::Class::Article),
+            &self.layout,
             &mut changes,
         );
         // Generated math atoms can call AMS functions even when the
@@ -79,6 +74,9 @@ impl Document {
             }
         }
         let mut helper = String::new();
+        if self.alternatives_used {
+            helper.push_str("my second_version = false\nmy alternate_text(a: _ -> [typography] phrase, b: _ -> [typography] phrase) =\n    if second_version: in_text b else: in_text a\n\n");
+        }
         let nocite = self.markers.iter().any(|m| m.starts_with(r"\nocite("));
         for (command, name) in &self.stacks {
             helper.push_str(&format!("my {name} = {command}\n"));
@@ -109,7 +107,7 @@ impl Document {
             &reply["map"],
             &mut changes,
             &mut helper,
-            self.layout.ams.is_some(),
+            self.layout.ams.is_some() || self.layout.js.is_some(),
         );
         let aligned = self.markers.iter().any(|m| m.starts_with(r"\align{"));
         let mut inline_spaces = BTreeSet::new();
@@ -549,7 +547,10 @@ impl Document {
                     };
                 format!("{before}{insert}{after}")
             } else if !in_literal
-                && matches!(insert.as_str(), "1. " | "- ")
+                && (insert == "- "
+                    || insert
+                        .strip_suffix(". ")
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
                 && (rest.trim_start().starts_with("$$")
                     || self
                         .markers
@@ -562,6 +563,17 @@ impl Document {
                 // An item can consist solely of a display. Give the native
                 // list marker a zero-width inline body before that display.
                 format!("{insert}\\glue(0)")
+            } else {
+                insert
+            };
+            // A theorem or proof may have folded every original blank
+            // line into a space. Keep the list wrapper, each item and
+            // its closing brace on separate block boundaries.
+            let insert = if !in_literal
+                && self.list_boundaries.contains(&id)
+                && !old[..at].trim_end_matches([' ', '\t']).ends_with("\n\n")
+            {
+                format!("\n\n{insert}")
             } else {
                 insert
             };
@@ -715,6 +727,13 @@ impl Document {
             );
         }
         styles::palette(
+            &self.text[..self.preamble_end],
+            header,
+            &mut changes,
+            &mut helper,
+        );
+        styles::boxes(header, &mut changes, &mut helper);
+        styles::badges(
             &self.text[..self.preamble_end],
             header,
             &mut changes,

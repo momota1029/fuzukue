@@ -93,6 +93,12 @@ impl Statements {
             .into_iter()
             .map(|(at, v)| (position(at), v))
             .collect();
+        // Page links and other deferred fields can change the length
+        // of text before the statement. Move the closing boundary too.
+        self.continued = std::mem::take(&mut self.continued)
+            .into_iter()
+            .map(position)
+            .collect();
     }
 
     pub(super) fn style(&mut self, value: &str) {
@@ -147,6 +153,32 @@ impl Statements {
         self.declarations.insert(kind.into(), (title, family));
     }
 
+    // Keep the jsarticle heading prefix but omit it from counters only
+    // if every relevant section counter has the matching declaration.
+    pub(super) fn short_appendix(&self, mut text: &str) -> bool {
+        let mut changed = super::BTreeSet::new();
+        while let Some(decl) = super::declaration(text.trim_start()) {
+            let Some(name) = decl.name.strip_prefix("the") else {
+                break;
+            };
+            if decl.count != 0
+                || decl.cmd != "renewcommand"
+                || decl.body.split_whitespace().collect::<String>()
+                    != format!(r"\Alph{{section}}.\arabic{{{name}}}")
+            {
+                break;
+            }
+            changed.insert(name);
+            text = decl.tail;
+        }
+        changed.contains("equation")
+            && self
+                .declarations
+                .values()
+                .filter_map(|(_, family)| family.strip_prefix("texsec-"))
+                .all(|name| changed.contains(name))
+    }
+
     pub(super) fn alphabetic(&mut self, name: &str, value: &str) {
         let Some(kind) = name.strip_prefix("the") else {
             return;
@@ -171,7 +203,7 @@ impl Statements {
         map: &Value,
         changes: &mut Vec<Change>,
         helper: &mut String,
-        ams: bool,
+        styled_theorems: bool,
     ) {
         if let Some(caption) = &self.proof {
             helper.push_str(&format!(
@@ -322,7 +354,7 @@ impl Statements {
                     let style = self
                         .styles
                         .get(kind)
-                        .filter(|_| ams && step.is_none())
+                        .filter(|_| styled_theorems && step.is_none())
                         .map_or_else(String::new, |s| format!("style=\"{s}\", "));
                     helper.push_str(&format!(
                         "my {cmd} = {constructor}({style}\"{}\", \"{series}\", \"{within}\")\n",
@@ -485,17 +517,25 @@ impl Document {
         let name = js.proof_name.as_deref().unwrap_or("Proof");
         let (heading, body) = option(body).unwrap_or((name, body));
         let heading = heading.trim().to_owned();
+        // A blank line before \end{proof} ends horizontal mode. In
+        // amsthm this gives the QED mark a paragraph of its own.
+        let separate = body
+            .trim_end_matches([' ', '\t', '\r'])
+            .strip_suffix('\n')
+            .is_some_and(|s| s.trim_end_matches([' ', '\t', '\r']).ends_with('\n'))
+            || body.trim_end().ends_with(r"\par");
         let body = body.trim();
         let default = self.statements.proof.get_or_insert_with(|| name.to_owned());
         let manual = body.contains(r"\qedhere");
-        let list_end = body.ends_with(r"\end{itemize}") || body.ends_with(r"\end{enumerate}");
         let rich = jsclasses::literal(&heading).is_none() || heading.ends_with(['.', '!', '?']);
         let mut opts = vec![];
         if !rich && &heading != default {
             opts.push(format!("title=\"{}\"", verbatim::quoted(&heading, false)));
         }
-        if manual || list_end {
+        if manual {
             opts.push("mark=false".into());
+        } else if separate {
+            opts.push("separate=true".into());
         }
         let args = if opts.is_empty() {
             String::new()
@@ -516,6 +556,7 @@ impl Document {
             .strip_prefix(r"\begin")
             .and_then(group)
             .filter(|(kind, _)| matches!(*kind, "enumerate" | "itemize"))
+            .filter(|(kind, tail)| super::lists::Sequence::read(self, kind, tail).is_none())
             .and_then(|(kind, tail)| super::lists::Items::read(self, kind, tail));
         if let Some((mut list, rest)) = leading {
             list.lead(self, depth, true)?;
@@ -524,14 +565,6 @@ impl Document {
             self.render(rest.trim(), depth + 1)?;
         } else {
             self.render(body, depth + 1)?;
-        }
-        if !manual && list_end {
-            // A list returns to vertical mode, so the final box
-            // starts a fresh line at the full proof width.
-            self.paragraph();
-            self.emit(r#"\flow("qed-row")"#);
-            self.paragraph();
-            self.emit(r"\qed()");
         }
         self.paragraph();
         self.emit("}");
@@ -623,6 +656,7 @@ impl Document {
             .strip_prefix(r"\begin")
             .and_then(group)
             .filter(|(kind, _)| matches!(*kind, "enumerate" | "itemize"))
+            .filter(|(kind, tail)| super::lists::Sequence::read(self, kind, tail).is_none())
             .and_then(|(kind, tail)| super::lists::Items::read(self, kind, tail));
         if let Some((mut list, rest)) = leading {
             self.emit(r"\glue(200)");
@@ -654,9 +688,23 @@ impl Document {
 fn statement_end(body: &str, declarations: &Statements) -> usize {
     let mut rest = body;
     while !rest.is_empty() {
+        // The first paragraph is read as an inline theorem heading.
+        // A blank line or \par starts a real paragraph in its body.
+        if rest
+            .strip_prefix('\n')
+            .is_some_and(|s| s.trim_start_matches([' ', '\r', '\t']).starts_with('\n'))
+        {
+            return body.len() - rest.len();
+        }
         if let Some(t) = super::opaque(rest) {
             rest = t;
             continue;
+        }
+        if rest.starts_with('{') {
+            if let Some((_, tail)) = group(rest) {
+                rest = tail;
+                continue;
+            }
         }
         if let Some((l, inside, _, t)) = super::math(rest) {
             if matches!(
@@ -679,14 +727,15 @@ fn statement_end(body: &str, declarations: &Statements) -> usize {
             }
             rest = t;
         } else if let Some((cmd, t)) = super::command(rest) {
-            if cmd == "begin"
-                && group(t).is_some_and(|(kind, _)| {
-                    declarations.has(kind)
-                        || matches!(
-                            kind,
-                            "proof" | "enumerate" | "itemize" | "tabular" | "longtable"
-                        )
-                })
+            if cmd == "par"
+                || cmd == "begin"
+                    && group(t).is_some_and(|(kind, _)| {
+                        declarations.has(kind)
+                            || matches!(
+                                kind,
+                                "proof" | "enumerate" | "itemize" | "tabular" | "longtable"
+                            )
+                    })
             {
                 return body.len() - rest.len();
             }

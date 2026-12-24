@@ -140,18 +140,22 @@ impl Numbers {
         old: &str,
         map: &Value,
         preamble: &str,
-        notes: bool,
+        layout: &super::layout::Layout,
         changes: &mut Vec<Change>,
     ) -> BTreeMap<String, String> {
         let mut references = BTreeMap::new();
         let by_section = by_section(preamble);
-        // amsart owns a live document counter. One explicit tag
-        // must not freeze unrelated numbers throughout the document.
+        // amsart and the Japanese writers own live counters. Moving a
+        // group label onto its last row would also change an aligned
+        // equation into an align with the number below the middle.
         let ams = strip_comments(preamble)
             .split_once(r"\documentclass")
             .and_then(|(_, t)| group(super::skip_option(t)))
             .is_some_and(|(class, _)| class == "amsart");
-        let numbered = !ams && (notes || !self.tags.is_empty()) && !by_section;
+        let numbered = !ams
+            && layout.js.is_none()
+            && (layout.custom_head || !self.tags.is_empty())
+            && !by_section;
         if !numbered && self.links.is_empty() && self.tags.is_empty() {
             return references;
         }

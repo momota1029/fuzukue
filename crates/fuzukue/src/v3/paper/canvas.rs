@@ -159,9 +159,44 @@ pub(super) struct Canvas {
     shown: Option<(u64, usize)>,
     marks: Vec<Mark>,
     map: Map,
+    // Keep the recently visible display lists, but just one outline cache.
+    // A background page must not evict the baseline of the page being edited.
+    recent: std::collections::VecDeque<DisplayList>,
+}
+
+struct DisplayList {
+    revision: u64,
+    page: usize,
+    marks: Vec<Mark>,
+    map: Map,
 }
 
 impl Canvas {
+    pub(super) fn select(&mut self, page: usize) {
+        if self.shown.is_some_and(|(_, i)| i == page) {
+            return;
+        }
+        let wanted = self
+            .recent
+            .iter()
+            .position(|p| p.page == page)
+            .and_then(|i| self.recent.remove(i));
+        if let Some((revision, page)) = self.shown.take() {
+            self.recent.push_front(DisplayList {
+                revision,
+                page,
+                marks: std::mem::take(&mut self.marks),
+                map: std::mem::take(&mut self.map),
+            });
+            self.recent.truncate(7);
+        }
+        if let Some(saved) = wanted {
+            self.shown = Some((saved.revision, saved.page));
+            self.marks = saved.marks;
+            self.map = saved.map;
+        }
+    }
+
     // Keep the glyph origin, baseline and actual em in paper coordinates.
     // The provisional editor can then match a title or a run in a mixed row.
     #[allow(dead_code)]
@@ -207,6 +242,12 @@ impl Canvas {
         self.shown
             .filter(|&(_, index)| index == page)
             .map(|(revision, _)| revision)
+            .or_else(|| {
+                self.recent
+                    .iter()
+                    .find(|p| p.page == page)
+                    .map(|p| p.revision)
+            })
     }
 
     #[cfg(test)]
@@ -232,6 +273,7 @@ impl Canvas {
         for (key, data) in frame.paths {
             self.glyphs.insert(key, Glyph::parse(&data)?);
         }
+        self.select(page);
         if frame.patch {
             let mut view: View<Patch<Mark>> = serde_json::from_str(&frame.view)?;
             ensure!(
@@ -355,7 +397,7 @@ impl Canvas {
     }
 }
 
-fn raster_size(w: f32, h: f32, width_px: Option<u32>) -> (u32, u32, f32) {
+pub(super) fn raster_size(w: f32, h: f32, width_px: Option<u32>) -> (u32, u32, f32) {
     // One physical pixel per texel up to 300% on the 900 logical pixel
     // sheet. Keep the previous cap for clients without a measured viewport.
     let (max_w, max_h) = match width_px {
@@ -456,6 +498,14 @@ mod tests {
         assert_eq!(pixel(&image, 55), [0, 0, 0, 255]);
         assert_eq!(canvas.base(0), Some(1));
         assert_eq!(canvas.base(1), None);
+        let next = Frame {
+            paths: vec![],
+            view: r#"{"first":1,"pages":[[[2,10,20,10,16711680]]]}"#.into(),
+            patch: false,
+        };
+        canvas.draw(1, 1, &book, next).unwrap();
+        assert_eq!(canvas.base(0), Some(1));
+        assert_eq!(canvas.base(1), Some(1));
         let patch = |end: usize| {
             Frame {
             paths: vec![],

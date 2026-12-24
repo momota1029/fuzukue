@@ -10,6 +10,7 @@ use fuzukue_v3::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub struct AppEngine {
@@ -94,6 +95,7 @@ pub struct Renderer {
     images: HashMap<String, Vec<u8>>,
     last: Option<(String, bool)>,
     source_key: String,
+    displayed: Option<(u64, Arc<str>, bool)>,
 }
 pub struct Draw {
     pub width_px: Option<u32>,
@@ -113,9 +115,11 @@ impl Renderer {
             images: Default::default(),
             last: None,
             source_key: String::new(),
+            displayed: None,
         }
     }
     pub fn draw(&mut self, r: &Draw) -> Result<paper::Page> {
+        self.displayed = None;
         let key = (r.file.clone(), r.remote);
         if self.last.take().as_ref() != Some(&key) {
             self.canvas = Default::default();
@@ -130,6 +134,7 @@ impl Renderer {
                 base: r.revision.clone(),
                 page: r.page,
                 previous,
+                current: None,
             })?
             else {
                 bail!("invalid view")
@@ -139,10 +144,66 @@ impl Renderer {
             self.composer
                 .view(&r.file, &r.source, &r.inputs, r.page, previous)?
         };
+        let source = Arc::<str>::from(r.source.as_str());
+        let revision = view.revision;
+        let cached = view.cached;
+        let page = self.paint(&r.file, source.clone(), view)?;
+        self.last = Some(key);
+        self.displayed = Some((revision, source, cached));
+        self.source_key.clone_from(&r.revision);
+        Ok(page)
+    }
+
+    pub fn adjacent(&mut self, revision: u64, index: usize, width: u32) -> Result<paper::Page> {
+        let (accepted, source, cached) = self.displayed.clone().context("missing preview")?;
+        ensure!(accepted == revision, "outdated preview");
+        let (file, remote) = self.last.clone().context("missing preview file")?;
+        let previous = self.canvas.base(index);
+        let view = if remote {
+            match self.transport.call(Request::View {
+                file: file.clone(),
+                base: self.source_key.clone(),
+                page: index,
+                previous,
+                current: cached.then_some(revision),
+            })? {
+                Reply::View(view) => view,
+                Reply::ViewExpired => {
+                    // A reconnect discarded the compositor and its outline
+                    // cache. Only a checked new view can restart the stream.
+                    self.displayed = None;
+                    self.last = None;
+                    bail!("preview session expired")
+                }
+                _ => bail!("invalid view"),
+            }
+        } else {
+            self.composer.view_current(revision, index, previous)?
+        };
+        ensure!(
+            view.page == index
+                && view.revision == revision
+                && (previous.is_some() || view.frame["patch"] == false),
+            "outdated page"
+        );
+        self.canvas.set_width(Some(width));
+        self.paint(&file, source, view)
+    }
+
+    pub fn has_preview(&self) -> bool {
+        self.displayed.is_some()
+    }
+
+    fn paint(
+        &mut self,
+        file: &str,
+        source: Arc<str>,
+        view: fuzukue_v3::View,
+    ) -> Result<paper::Page> {
         for name in paper::image_names(&view.frame)? {
             if !self.images.contains_key(&name) {
                 let Reply::Image { bytes } = self.transport.call(Request::Image {
-                    file: r.file.clone(),
+                    file: file.to_owned(),
                     name: name.clone(),
                 })?
                 else {
@@ -158,24 +219,29 @@ impl Renderer {
                 );
             }
         }
-        let page = smol::block_on(self.canvas.draw(
+        smol::block_on(self.canvas.draw_shared(
             view.revision,
             view.page,
-            fuzukue_v3::leaf(&r.file),
-            &r.source,
+            fuzukue_v3::leaf(file),
+            source,
             &view.info,
             view.frame,
             &self.images,
-        ))?;
-        self.last = Some(key);
-        self.source_key.clone_from(&r.revision);
-        Ok(page)
+        ))
     }
 
     pub fn place(
         &mut self,
         ticket: paper::Placement,
     ) -> Result<std::sync::Arc<gpui_kit::RenderImage>> {
+        // A prefetched neighbour can own the last raster display list.
+        if self.canvas.base(ticket.page) != Some(ticket.revision) {
+            self.adjacent(
+                ticket.revision,
+                ticket.page,
+                self.canvas.width_px().unwrap_or(1200),
+            )?;
+        }
         let (file, remote) = self.last.as_ref().context("missing slide preview")?;
         ensure!(
             self.canvas.base(ticket.page) == Some(ticket.revision),

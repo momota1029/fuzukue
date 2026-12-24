@@ -15,6 +15,9 @@ Xvfb、XTest、xsel、ImageMagick の `import` と `compare` が必要です。
 ```sh
 V3_SHOT_REMOTE_ROOTS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-roots
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
+V3_SHOT_PROJECT=1 V3_SHOT_TEX=reimport bash scripts/shot.sh --fuzukue-v3 /tmp/v3-reimport
+V3_SHOT_PAGES=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pages
+V3_SHOT_DEVELOPMENT=defaults bash scripts/shot.sh --fuzukue-v3 /tmp/v3-defaults
 ```
 
 この例は実際に［対話］からフォルダを開き、別の階層にある同名の TeX 原稿を二つ選びます。
@@ -43,6 +46,9 @@ V3_SHOT_DEVELOPMENT=local scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-dialogue
 テスト用の接続先とアプリのコピーを使い、開発履歴、権限の切り替え、アプリの編集を確認します。
 `dialogue-pr.png` には送信前の依頼文、`dialogue-reloaded.png` には再読込後のラベルと入力済みのメモが写ります。
 このシナリオでは GitHub に送信しません。`V3_SHOT_DEVELOPMENT=1` では従来の開発履歴と Git 差分も検査します。
+作業中に補足を拒否されたときの入力欄は `development-rejected.png`、同じ作業にボタンとキーボードで
+補足した結果は `development-stream.png` で確認できます。
+`V3_SHOT_DEVELOPMENT=attachments` は、さらに画像だけを貼り付け、送信前後の inbox と会話を照合します。
 
 ## シナリオを追加する
 
