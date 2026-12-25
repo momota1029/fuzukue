@@ -4,26 +4,26 @@ use super::*;
 use fuzukue_v3::{Phase, Turn, Worker};
 use gpui_kit::{point, EntityInputHandler as _};
 
-fn turns(count: usize) -> Vec<Turn> {
-    (0..count)
-        .map(|i| Turn {
-            id: format!("t{i}"),
-            message: format!("第{i}章の議論を見直して、記号の表記をそろえて。"),
-            reply: "## 見直した点\n\n空間 $\\Omega$ 上の測度について、**表記**を統一した。\n\n- 仮定を先に述べる\n- $x^2 + y^2$ を評価する\n\n".repeat(4),
-            phase: Phase::Done,
-            tasks: vec![Worker {
-                task: format!("Command · {i}"),
-                report: Some("- `main.yu`\n- ok\n".repeat(6)),
-                ..Default::default()
-            }],
-            ..Default::default()
-        })
-        .collect()
-}
-
 #[test]
 #[ignore = "timing"]
 fn keystroke_time_by_length() {
+    fn turns(count: usize) -> Vec<Turn> {
+        (0..count)
+            .map(|i| Turn {
+                id: format!("t{i}"),
+                message: format!("第{i}章の議論を見直して、記号の表記をそろえて。"),
+                reply: "## 見直した点\n\n空間 $\\Omega$ 上の測度について、**表記**を統一した。\n\n- 仮定を先に述べる\n- $x^2 + y^2$ を評価する\n\n".repeat(4),
+                phase: Phase::Done,
+                tasks: vec![Worker {
+                    task: format!("Command · {i}"),
+                    report: Some("- `main.yu`\n- ok\n".repeat(6)),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect()
+    }
+
     crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
