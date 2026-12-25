@@ -74,31 +74,15 @@ pub(super) async fn connect(
     timeout(Duration::from_secs(15), async {
         let mut rpc = Rpc::start(&mut cmd).await.ok()?;
         // A full-access local dialogue intentionally inherits the user's CLI
-        // setup. Other turns still need exec's --ignore-user-config for
-        // providers, MCP servers, instructions, plugins and other overrides.
+        // setup. Other turns switch off its MCP servers, plugins and notifier.
+        // Providers, instructions and unknown overrides still need exec's
+        // --ignore-user-config.
         if !personal {
             let profile = rpc
                 .call(2, "config/read", json!({"includeLayers":true}))
                 .await
                 .ok()?;
-            for layer in profile["layers"].as_array()? {
-                if layer["name"]["type"] != "sessionFlags"
-                    && layer["config"].as_object()?.keys().any(|key| {
-                        !matches!(
-                            key.as_str(),
-                            "projects"
-                                | "notice"
-                                | "tui"
-                                | "model"
-                                | "model_reasoning_effort"
-                                | "service_tier"
-                                | "history"
-                        )
-                    })
-                {
-                    return None;
-                }
-            }
+            isolate(&profile, &mut params)?;
         }
         if !config.models.default.is_empty() {
             params["model"] = json!(config.models.default);
@@ -123,6 +107,92 @@ pub(super) async fn connect(
     })
     .await
     .ok()?
+}
+
+/// Keep the streaming connection for an ordinary CLI profile without
+/// letting its tools into this turn. None selects the exec fallback.
+fn isolate(profile: &Value, params: &mut Value) -> Option<()> {
+    for layer in profile["layers"].as_array()? {
+        if layer["name"]["type"] == "sessionFlags" {
+            continue;
+        }
+        for (key, value) in layer["config"].as_object()? {
+            match key.as_str() {
+                // Display and account preferences, or values that this
+                // connection already sets for itself and verifies.
+                "projects"
+                | "notice"
+                | "tui"
+                | "desktop"
+                | "windows"
+                | "marketplaces"
+                | "model"
+                | "model_reasoning_effort"
+                | "model_reasoning_summary"
+                | "model_verbosity"
+                | "personality"
+                | "service_tier"
+                | "history"
+                | "approval_policy"
+                | "approvals_reviewer"
+                | "sandbox_mode"
+                | "sandbox_workspace_write"
+                | "web_search"
+                | "features"
+                | "file_opener"
+                | "check_for_update_on_startup"
+                | "suppress_unstable_features_warning" => {}
+                "notify" => params["config"]["notify"] = json!([]),
+                "mcp_servers" => {
+                    for name in value.as_object()?.keys() {
+                        // A server named fuzukue would merge with the one for
+                        // this turn. Other names must be plain path segments.
+                        if name == "fuzukue"
+                            || !name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        {
+                            return None;
+                        }
+                        // A nested table would replace the session's whole
+                        // mcp_servers table, including fuzukue itself.
+                        params["config"][format!("mcp_servers.{name}.enabled")] = json!(false);
+                    }
+                }
+                "plugins" => {
+                    for name in value.as_object()?.keys() {
+                        params["config"]["plugins"][name]["enabled"] = json!(false);
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(())
+}
+
+/// Codex's own public diagnostic. This is never model or tool output.
+pub(super) fn failure(error: &Value) -> anyhow::Error {
+    let detail: String = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(1000)
+        .collect();
+    let summary = match error["codexErrorInfo"].as_str() {
+        Some("usageLimitExceeded") => "Codex の利用上限に達しました。",
+        Some("rateLimitExceeded" | "serverOverloaded") => "Codex が混み合っています。",
+        Some("unauthorized") => "Codex へのログインを確認してください。",
+        Some("modelNotFound") => "選択したモデルを利用できません。",
+        Some("contextWindowExceeded") => "会話と資料がモデルの上限を超えました。",
+        _ => "Codex の処理が完了しませんでした。",
+    };
+    if detail.trim().is_empty() {
+        anyhow::anyhow!(summary)
+    } else {
+        anyhow::anyhow!("{summary}\n{}", detail.trim())
+    }
 }
 
 pub(super) async fn answer(
@@ -245,10 +315,9 @@ pub(super) async fn answer(
             }
             Some("turn/completed") if p["turn"]["id"] == turn => {
                 live.close(&mut rpc).await;
-                ensure!(
-                    p["turn"]["status"] == "completed",
-                    "Codex turn did not complete"
-                );
+                if p["turn"]["status"] != "completed" {
+                    return Err(failure(&p["turn"]["error"]));
+                }
                 ensure!(
                     !development || completed_answer,
                     "Missing final development answer"
@@ -288,6 +357,53 @@ fn preview(raw: &str) -> Option<String> {
         skip.next()?.ok()?;
         fields = value[skip.byte_offset()..].trim_start().strip_prefix(',')?;
     }
+}
+
+#[test]
+fn ordinary_profiles_stream_without_their_tools() {
+    let profile = |config: Value| {
+        json!({"layers":[
+            {"name":{"type":"sessionFlags"}, "config":{"mcp_servers":{"fuzukue":{}}}},
+            {"name":{"type":"user"}, "config":config}
+        ]})
+    };
+    let mut params = json!({"config":{"sandbox_workspace_write":{"network_access":false}}});
+    isolate(
+        &profile(json!({
+            "personality":"friendly", "notify":["program"], "features":{"apps":true},
+            "mcp_servers":{"my-tool":{"command":"x"}}, "plugins":{"a@b":{"enabled":true}}
+        })),
+        &mut params,
+    )
+    .unwrap();
+    assert_eq!(
+        params["config"],
+        json!({
+            "sandbox_workspace_write":{"network_access":false}, "notify":[],
+            "mcp_servers.my-tool.enabled":false, "plugins":{"a@b":{"enabled":false}}
+        })
+    );
+    for config in [
+        json!({"model_provider":"custom"}),
+        json!({"developer_instructions":"custom"}),
+        json!({"hooks":{}}),
+        json!({"mcp_servers":{"fuzukue":{"command":"x"}}}),
+        json!({"mcp_servers":{"with.dot":{"command":"x"}}}),
+    ] {
+        assert!(isolate(&profile(config), &mut json!({})).is_none());
+    }
+}
+
+#[test]
+fn failures_keep_the_reason_and_reset_time() {
+    let error = json!({"codexErrorInfo":"usageLimitExceeded", "message":"Try again at 6:59 AM."});
+    assert_eq!(
+        failure(&error).to_string(),
+        "Codex の利用上限に達しました。\nTry again at 6:59 AM."
+    );
+    let error = json!({"codexErrorInfo":{"httpConnectionFailed":{}}, "message":"x".repeat(5000)});
+    assert!(failure(&error).to_string().chars().count() < 1100);
+    assert!(!failure(&Value::Null).to_string().contains('\n'));
 }
 
 #[test]

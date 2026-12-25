@@ -215,7 +215,13 @@ def fixture(folder, api):
     home = folder / "home"
     home.mkdir()
     (home / ".codex").mkdir()
-    (home / ".codex/config.toml").write_text('service_tier="fast"\n')
+    (home / ".codex/config.toml").write_text(
+        'service_tier="fast"\npersonality="friendly"\n'
+        f'notify=["touch", {json.dumps(str(folder / "notified"))}]\n'
+        '[mcp_servers.personal-tool]\ncommand="touch"\n'
+        f'args=[{json.dumps(str(folder / "personal-tool"))}]\n'
+        '[plugins."sample@local"]\nenabled=true\n'
+    )
     url = f"http://127.0.0.1:{api.server_port}/v1"
     options = []
     for option in (
@@ -457,6 +463,10 @@ def exercise(folder, binary, api):
                 if env.get("FUZUKUE_YUMARK_CANVAS") and env.get("YUMARK_FONTS"):
                     exercise_tex(folder / "lab", call, v3, api, key)
                 exercise_cards(folder / "lab", call, v3, api, key)
+                # A full-access command may use the personal setup, but none
+                # of the isolated turns above may start it.
+                assert not (folder / "personal-tool").exists()
+                assert not (folder / "notified").exists()
                 exercise_commands(root, call, v3, api, key)
         finally:
             timer.cancel()

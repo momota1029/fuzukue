@@ -182,7 +182,7 @@ mod cli {
     }
 
     #[tokio::test]
-    async fn custom_mcp_configuration_falls_back_before_submission() {
+    async fn custom_provider_falls_back_before_submission() {
         let _guard = MOCK.lock().await;
         let (dir, config) = mock();
         fs::write(dir.path().join("stream"), "").unwrap();
@@ -192,6 +192,25 @@ mod cli {
             .unwrap();
         assert_eq!(out.reply, "Earlier answer");
         assert!(!dir.path().join("submitted").exists());
+    }
+
+    #[tokio::test]
+    async fn configured_mcp_servers_keep_streaming_and_report_the_usage_limit() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        for marker in ["stream", "profile", "limit"] {
+            fs::write(dir.path().join(marker), "").unwrap();
+        }
+        let error = run(config, input("stream"), discard_events())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("利用上限") && error.contains("6:59 AM"),
+            "{error}"
+        );
+        assert!(dir.path().join("submitted").exists());
+        assert!(!dir.path().join("plan").exists());
     }
 
     #[tokio::test]

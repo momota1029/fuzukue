@@ -208,11 +208,12 @@ def main():
             if message == "章の推敲":
                 stages += ["worker", "worker", "synthesize"]
             expected_calls = [[message, s, expected] for s in stages]
-            if select:
-                expected_calls.insert(0, [message, "select", PREFERENCES["default"]])
             if efforts:
                 for entry in expected_calls:
-                    entry.append("medium" if entry[1] == "select" else "high")
+                    entry.append("high")
+            if select:
+                # The selector precedes every answer and always stays cheap.
+                expected_calls.insert(0, [message, "select", PREFERENCES["default"], "low"])
             assert calls == expected_calls, calls
             return turn
 

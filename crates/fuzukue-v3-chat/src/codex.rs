@@ -281,7 +281,13 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     if options.no_subagents && !personal {
         command.arg("--no-subagents");
     }
-    set_model(&mut command, config)?;
+    if selecting {
+        // This runs before every answer. A one-integer classification does
+        // not need the reasoning effort chosen for the answer itself.
+        set_model(&mut command, &config.models.default, "low")?;
+    } else {
+        set_model(&mut command, &config.models.default, &config.models.effort)?;
+    }
     for option in [
         "approval_policy=\"never\"",
         if web || full {
@@ -520,14 +526,14 @@ impl Drop for Group {
     }
 }
 
-fn set_model(command: &mut Command, config: &Config) -> Result<()> {
-    if !config.models.default.is_empty() {
-        command.arg("--model").arg(&config.models.default);
+fn set_model(command: &mut Command, model: &str, effort: &str) -> Result<()> {
+    if !model.is_empty() {
+        command.arg("--model").arg(model);
     }
-    if !config.models.effort.is_empty() {
+    if !effort.is_empty() {
         command.arg("-c").arg(format!(
             "model_reasoning_effort={}",
-            serde_json::to_string(&config.models.effort)?
+            serde_json::to_string(effort)?
         ));
     }
     Ok(())
@@ -668,7 +674,7 @@ pub(super) async fn develop(
             .arg("-c")
             .arg(format!("sandbox_workspace_write.network_access={network}"));
     }
-    set_model(&mut command, config)?;
+    set_model(&mut command, &config.models.default, &config.models.effort)?;
     let _workspace = attach_workspace(&mut command, config, input, false)?;
     command.arg("-");
     configure_cli(&mut command, dir.path());

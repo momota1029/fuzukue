@@ -48,11 +48,17 @@ if args[0] == "app-server":
             respond({})
         elif method == "config/read":
             if (record / "custom").exists():
-                respond({"layers": [{"name": {"type": "user"}, "config": {"mcp_servers": {}}}]})
+                respond({"layers": [{"name": {"type": "user"}, "config": {"model_provider": "custom"}}]})
+            elif (record / "profile").exists():
+                respond({"layers": [{"name": {"type": "user"}, "config": {
+                    "mcp_servers": {"slow": {"command": "x"}}, "notify": ["x"]}}]})
             else:
                 respond({"layers": [{"name": {"type": "user"}, "config": {"service_tier": "fast"}}]})
         elif method == "thread/start":
             assert req["params"]["ephemeral"]
+            if (record / "profile").exists():
+                assert req["params"]["config"] == {
+                    "mcp_servers.slow.enabled": False, "notify": []}
             if dev:
                 assert Path(req["params"]["cwd"]).samefile(record)
                 assert req["params"]["sandbox"] == "workspace-write"
@@ -80,6 +86,10 @@ if args[0] == "app-server":
                 break
             assert "reply" in req["params"]["outputSchema"]["required"]
             respond({"turn": {"id": "active"}})
+            if (record / "limit").exists():
+                event("turn/completed", turn={"id": "active", "status": "failed", "error": {
+                    "message": "Try again at 6:59 AM.", "codexErrorInfo": "usageLimitExceeded"}})
+                break
             event("item/completed", turnId="active", item={"type":"reasoning","text":"private"})
             event("item/started", turnId="active", item={"type":"agentMessage", "id":"secret"})
             event("item/agentMessage/delta", turnId="active", itemId="secret", delta="not confirmed public")
@@ -155,6 +165,7 @@ if phase == "select":
     assert set(data["input"]) == {"message", "app"}
     assert set(stage) == {"phase", "conditions"}
     assert "mcp_servers" not in " ".join(args)
+    assert [a for a in args if a.startswith("model_reasoning_effort=")][-1].endswith('"low"')
     assert "Earlier answer" not in prompt and "private" not in prompt
     assert model is None or model not in prompt
     assert "compromise" in prompt and "global" in prompt and "app-specific" in prompt

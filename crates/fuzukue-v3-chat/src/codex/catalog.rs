@@ -166,6 +166,9 @@ impl Rpc {
         loop {
             let mut message = self.read().await?;
             if message["id"] == id {
+                if !message["error"].is_null() {
+                    return Err(super::stream::failure(&message["error"]));
+                }
                 ensure!(message["result"].is_object(), "Codex RPC failed");
                 return Ok(message["result"].take());
             }
