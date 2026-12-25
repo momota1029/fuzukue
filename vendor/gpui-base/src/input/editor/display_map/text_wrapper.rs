@@ -184,11 +184,47 @@ fn wrap_with_hint(
                     if start == 0 { px(0.) } else { indent_width },
                 ))
             };
+            // Search outward from the hint. After an edit it is usually off by
+            // no more than the characters just typed.
             if let Some(ix) = near {
                 let count = candidates.partition_point(|&end| end <= ix);
-                if (count == 0 || fits(candidates[count - 1]) == Some(true))
-                    && (count == candidates.len() || fits(candidates[count]) == Some(false))
-                {
+                let mut around = || {
+                    let mut step = 1;
+                    let (mut low, mut high) = if count == 0 || fits(candidates[count - 1])? {
+                        let mut low = count;
+                        loop {
+                            if low == candidates.len() {
+                                return Some(low);
+                            }
+                            let next = (low + step).min(candidates.len());
+                            if !fits(candidates[next - 1])? {
+                                break (low, next);
+                            }
+                            low = next;
+                            step *= 2;
+                        }
+                    } else {
+                        let mut high = count;
+                        loop {
+                            let next = high.saturating_sub(step);
+                            if next == 0 || fits(candidates[next - 1])? {
+                                break (next, high);
+                            }
+                            high = next;
+                            step *= 2;
+                        }
+                    };
+                    while low + 1 < high {
+                        let mid = (low + high) / 2;
+                        if fits(candidates[mid - 1])? {
+                            low = mid;
+                        } else {
+                            high = mid;
+                        }
+                    }
+                    Some(low)
+                };
+                if let Some(count) = around() {
                     return Some(count);
                 }
             }
@@ -659,7 +695,33 @@ impl TextWrapper {
         self.update_wrapped(changed_text, range, new_text, false, cx);
     }
 
-    /// Only width changes reuse rows and measurements; edits, fonts, tab stops and inline metrics remeasure.
+    /// The rows of a line edited in place, as offsets into the changed text.
+    /// Their ends are where to look for the new ones.
+    fn edited_rows(&self, range: &Range<usize>, new_text: &Rope) -> Vec<Range<usize>> {
+        let row = self.text.offset_to_point(range.start).row;
+        if new_text.lines_len() > 1 || self.text.offset_to_point(range.end).row != row {
+            return Vec::new();
+        }
+        let Some(line) = self.line(row) else {
+            return Vec::new();
+        };
+        let start = self.text.line_start_offset(row);
+        let moved = |ix: usize| {
+            let ix = start + ix;
+            if ix <= range.start {
+                ix
+            } else {
+                range.start + new_text.len() + ix.saturating_sub(range.end)
+            }
+        };
+        line.wrapped_lines
+            .iter()
+            .map(|row| moved(row.start)..moved(row.end))
+            .collect()
+    }
+
+    /// Width changes also reuse rows. Edits reuse measurements, which depend only on the text
+    /// measured; [`Self::update_all`] drops them for a new font, tab stop or indent.
     fn update_wrapped(
         &mut self,
         changed_text: &Rope,
@@ -676,9 +738,11 @@ impl TextWrapper {
         let font_decorations = self.font_decorations.clone();
         let font_decoration_scale = self.font_decoration_scale;
         let measurements = self.width_measurements.clone();
-        if !reuse_widths {
-            measurements.borrow_mut().clear();
-        }
+        let edited = if reuse_widths {
+            Vec::new()
+        } else {
+            self.edited_rows(range, new_text)
+        };
         let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
         let font = self.font.clone();
         let font_size = self.font_size;
@@ -794,6 +858,20 @@ impl TextWrapper {
                         }
                         width
                     };
+                    if plain && !edited.is_empty() {
+                        return wrap_with_hint(
+                            line_str,
+                            wrap_width,
+                            wrapping_indent,
+                            |start, _| {
+                                let start = line_start + start;
+                                let row = edited.partition_point(|row| row.start <= start);
+                                let row = &edited[row.checked_sub(1)?];
+                                Some((row.end + (start - row.start)).saturating_sub(line_start))
+                            },
+                            |r| measure(r, &[]),
+                        );
+                    }
                     if plain {
                         // Bound the one-off shape and leave narrow views, long
                         // pastes and divider drags on the local prefix search.
@@ -1094,6 +1172,7 @@ impl TextWrapper {
     ///
     /// If the `text` is the same as the current text, do nothing.
     fn update_all(&mut self, text: &Rope, cx: &mut App) {
+        self.width_measurements.borrow_mut().clear();
         self.update(text, &(0..text.len()), &text, cx);
     }
 

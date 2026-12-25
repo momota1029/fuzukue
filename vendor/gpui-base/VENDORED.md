@@ -17,3 +17,5 @@ Whole-document replacements in plain text retain the rows outside the edit.
 A collapsed editor defers wrapping until it has a positive content width.
 The source editor restores the displaced text and selection when an IME
 cancels an implicit replacement.
+An edit inside a wrapped line keeps measured widths and searches for each
+break near the previous one.

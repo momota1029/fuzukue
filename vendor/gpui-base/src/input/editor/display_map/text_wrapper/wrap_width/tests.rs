@@ -231,6 +231,64 @@ fn whole_manuscript_edit_reuses_only_unchanged_plain_rows(cx: &mut TestAppContex
     });
 }
 
+/// Typing, deleting and IME replacement anywhere in a long paragraph match a cold layout.
+#[gpui::test]
+fn edits_in_a_wrapped_paragraph_match_a_cold_layout(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let paragraph = "確率空間の仮定 the proof of fi e\u{301} lemma 👩‍💻 を、".repeat(20);
+        for indent in [WrappingIndent::Same, WrappingIndent::None] {
+            for source in [
+                format!("前\n{paragraph}\n後"),
+                format!("    {}", "x".repeat(700)),
+                String::new(),
+            ] {
+                let mut text = Rope::from(source.as_str());
+                let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(180.)));
+                wrapper.wrapping_indent = indent;
+                wrapper.prepare_if_need(&text, cx);
+                let mut at = 0;
+                for (step, insert) in ["あ", " ", "", "longer words here ", "\n", "", "字", "。"]
+                    .iter()
+                    .cycle()
+                    .take(120)
+                    .enumerate()
+                {
+                    at = (at + step * 37) % (text.len() + 1);
+                    let source = text.to_string();
+                    let start = source.floor_char_boundary(at);
+                    // Every other edit replaces up to a few characters.
+                    let end = source.ceil_char_boundary((start + step % 2 * 7).min(source.len()));
+                    text.replace(start..end, insert);
+                    wrapper.update(&text, &(start..end), &Rope::from(*insert), cx);
+                    assert_cold(&wrapper, cx);
+                }
+            }
+        }
+    });
+}
+
+/// Adding a character near the end of a paragraph measures that part, not all of it.
+#[test]
+fn a_hint_off_by_one_needs_few_measurements() {
+    let text = "仮定".repeat(400);
+    let mut probes = 0;
+    let checked = super::super::wrap_with_hint(
+        &text,
+        px(630.),
+        WrappingIndent::Same,
+        |start, _| Some(start + 41 * 3),
+        |r| {
+            probes += 1;
+            measure(&text[r])
+        },
+    );
+    assert_eq!(
+        checked.boundaries,
+        measured_wrap_boundaries(&text, px(630.), WrappingIndent::Same, measure)
+    );
+    assert!(probes <= 4 * (checked.boundaries.len() + 1), "{probes}");
+}
+
 /// A fresh wrapper with the same source and rendering inputs is the uncached layout oracle.
 fn assert_cold(cached: &TextWrapper, cx: &mut App) {
     let mut cold = TextWrapper::new(cached.font.clone(), cached.font_size, cached.wrap_width);

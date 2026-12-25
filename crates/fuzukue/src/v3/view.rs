@@ -14,7 +14,7 @@ mod comments;
 mod github;
 mod insert;
 mod layout;
-use crate::appearance::rgb;
+use crate::{appearance::rgb, rows::Rows};
 pub(crate) use comments::Comments;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::Focusable as _;
@@ -834,7 +834,7 @@ impl Desk {
                 .into_any_element(),
         }
     }
-    fn inbox(&self, width: f32, cx: &mut Cx) -> AnyElement {
+    fn inbox(&self, width: f32, w: &mut Window, cx: &mut Cx) -> AnyElement {
         let mut tabs = layout::strip();
         let mut panels = Vec::new();
         let mut content = None;
@@ -1017,7 +1017,7 @@ impl Desk {
                     },
                 ))
             })
-            .child(content.unwrap_or_else(|| self.tasks(cx)))
+            .child(content.unwrap_or_else(|| self.tasks(w, cx)))
             .when(
                 !self.special()
                     && self.active == 1
@@ -1662,32 +1662,67 @@ impl Desk {
             .unwrap_or_else(|| self.document(cx))
     }
 
-    fn tasks(&self, cx: &Cx) -> AnyElement {
-        let mut list = v_flex()
+    fn tasks(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        let list = v_flex()
             .id("todo")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_4()
-            .gap_3();
-        let mut any = false;
-        for turn in self.chat.iter().rev().filter(|t| {
-            !t.tasks.is_empty()
-                || matches!(
-                    t.phase,
-                    fuzukue_v3::Phase::Proposed | fuzukue_v3::Phase::Failed
-                )
-        }) {
-            any = true;
-            list = list.child(
-                div()
-                    .text_size(px(14.))
-                    .font_semibold()
-                    .whitespace_normal()
-                    .child(turn.message.clone()),
-            );
+            .p_4();
+        let turns: Vec<_> = self
+            .chat
+            .iter()
+            .rev()
+            .filter(|t| {
+                !t.tasks.is_empty()
+                    || matches!(
+                        t.phase,
+                        fuzukue_v3::Phase::Proposed | fuzukue_v3::Phase::Failed
+                    )
+            })
+            .collect();
+        let key = format!("tasks-{}", self.room_key());
+        if turns.is_empty() {
+            return scroll::Panel {
+                id: key,
+                body: list
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_color(rgb(MUTED))
+                            .child(icon!("v3-todo"))
+                            .child(tr!("v3-no-tasks")),
+                    )
+                    .child(label(tr!("v3-tasks-hint")).whitespace_normal()),
+            }
+            .into_any_element();
+        }
+        let rows = Rows::new(
+            &key,
+            turns.iter().map(|t| t.id.as_str()),
+            |i, _| px(60. + 80. * turns[i].tasks.len() as f32),
+            None,
+            w,
+            cx,
+        );
+        let mut entries = Vec::with_capacity(rows.range.len());
+        for turn in &turns[rows.range.clone()] {
+            let mut entry = v_flex()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .gap_3()
+                .pb_3()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_semibold()
+                        .whitespace_normal()
+                        .child(turn.message.clone()),
+                );
             if turn.phase.active() && !turn.reply.is_empty() {
-                list = list.child(
+                entry = entry.child(
                     div()
                         .flex_none()
                         .whitespace_normal()
@@ -1695,14 +1730,14 @@ impl Desk {
                 );
             }
             for (n, task) in conversation::visible_tasks(turn) {
-                list = list.child(
+                entry = entry.child(
                     conversation::task(format!("inbox-{}-{n}", turn.id), task, turn.phase)
                         .flex_none(),
                 );
             }
             if turn.phase == fuzukue_v3::Phase::Proposed {
                 let id = turn.id.clone();
-                list = list.child(btn(
+                entry = entry.child(btn(
                     &format!("task-{id}"),
                     if turn.skill_edit.is_some() {
                         tr!("v3-skill-proposal")
@@ -1716,26 +1751,20 @@ impl Desk {
                     move |s, w, cx| s.show_proposal(id.clone(), None, w, cx),
                 ));
             } else if turn.phase == fuzukue_v3::Phase::Failed {
-                list = list.child(label(turn.reply.clone()).whitespace_normal());
+                entry = entry.child(label(turn.reply.clone()).whitespace_normal());
             }
-            list = list.child(line());
+            entries.push(rows.row(entry.child(line())));
         }
-        if !any {
-            list = list
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .text_color(rgb(MUTED))
-                        .child(icon!("v3-todo"))
-                        .child(tr!("v3-no-tasks")),
-                )
-                .child(label(tr!("v3-tasks-hint")).whitespace_normal());
-        }
-        scroll::Panel {
-            id: format!("tasks-{}", self.room_key()),
-            body: list,
-        }
-        .into_any_element()
+        let handle = rows.scroll.clone();
+        let list = rows.fill(list, entries).track_scroll(&handle);
+        v_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(rows.settle())
+            .child(scroll::frame(list, &handle))
+            .into_any_element()
     }
     pub(super) fn special(&self) -> bool {
         self.settings
@@ -2719,6 +2748,7 @@ impl Render for Desk {
                 } else {
                     None
                 },
+                w,
                 cx,
             )
         } else {
@@ -2810,7 +2840,7 @@ impl Render for Desk {
                     .relative()
                     .child(self.rail(left, cx))
                     .child(center)
-                    .child(self.inbox(right, cx))
+                    .child(self.inbox(right, w, cx))
                     .child(layout::handle(true, left, cx))
                     .child(layout::handle(false, right, cx))
                     .when(self.layout.dragging(), |d| d.child(layout::capture(cx))),

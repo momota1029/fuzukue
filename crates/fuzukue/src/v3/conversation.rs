@@ -4,7 +4,7 @@ mod diagram;
 mod headless;
 mod markup;
 
-use crate::appearance::rgb;
+use crate::{appearance::rgb, rows::Rows};
 use fuzukue_v3::{Phase, Turn, Worker};
 use gpui_kit::{
     base::{ElementExt as _, Scrollbar, ScrollbarMode, StyledExt as _, TextSelectionScopeId},
@@ -14,7 +14,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, AnyElement, App, ClipboardItem, Context, Div, RenderOnce, SharedString, Stateful, Window,
+    px, AnyElement, ClipboardItem, Context, Div, Pixels, SharedString, Window,
 };
 
 pub(super) const WIDTH: f32 = 900.;
@@ -24,48 +24,6 @@ const GREEN: u32 = 0x126759;
 const SOFT: u32 = 0xe5f3ee;
 const RULE: u32 = 0xe1e8e5;
 
-// Keep a single selection across messages without borrowing the host Desk
-// while its render method is running. The identity survives chat polling.
-#[derive(IntoElement)]
-struct Transcript {
-    history: Stateful<Div>,
-    key: String,
-    show_sent: bool,
-}
-
-impl RenderOnce for Transcript {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scope = *window
-            .use_keyed_state(format!("v3-history-selection-{}", self.key), cx, |_, _| {
-                TextSelectionScopeId::new()
-            })
-            .read(cx);
-        let scroll = window
-            .use_keyed_state(format!("v3-history-scroll-{}", self.key), cx, |_, _| {
-                gpui_kit::ScrollHandle::new()
-            })
-            .read(cx)
-            .clone();
-        // Before layout these offsets describe the previous frame. Follow the
-        // tail on first open, on our own send or if we were already reading it.
-        if self.show_sent || scroll.max_offset().y + scroll.offset().y <= px(1.) {
-            scroll.scroll_to_bottom();
-        }
-        v_flex()
-            .relative()
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(
-                self.history
-                    .track_scroll(&scroll)
-                    .text_selection_region(scope),
-            )
-            .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always))
-    }
-}
-
 pub fn conversation<T: 'static>(
     key: &str,
     turns: &[Turn],
@@ -73,9 +31,10 @@ pub fn conversation<T: 'static>(
     demo: bool,
     app: &str,
     proposal: Option<fn(&mut T, String, Option<usize>, &mut Window, &mut Context<T>)>,
+    window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
-    let mut history = v_flex()
+    let history = v_flex()
         .id(format!("v3-conversation-{key}"))
         .w_full()
         .flex_1()
@@ -90,7 +49,23 @@ pub fn conversation<T: 'static>(
         return history.child(empty(key, demo, app)).into_any_element();
     }
 
-    for turn in turns {
+    // Keep a single selection across messages. The identity survives chat
+    // polling. Older messages are laid out when they come near the viewport.
+    let scope = *window
+        .use_keyed_state(format!("v3-history-selection-{key}"), cx, |_, _| {
+            TextSelectionScopeId::new()
+        })
+        .read(cx);
+    let rows = Rows::new(
+        key,
+        turns.iter().map(|t| t.id.as_str()),
+        |i, width| estimate(&turns[i], width),
+        Some(show_sent),
+        window,
+        cx,
+    );
+    let mut entries = Vec::with_capacity(rows.range.len());
+    for turn in &turns[rows.range.clone()] {
         let reply = SharedString::from(turn.reply.clone());
         let mut entry = v_flex()
             .flex_none()
@@ -260,14 +235,40 @@ pub fn conversation<T: 'static>(
         if !reply.is_empty() {
             entry = entry.child(header(turn, reply));
         }
-        history = history.child(entry);
+        entries.push(rows.row(entry));
     }
-    Transcript {
-        history,
-        key: key.to_owned(),
-        show_sent,
-    }
-    .into_any_element()
+    let scroll = rows.scroll.clone();
+    let history = rows
+        .fill(history, entries)
+        .track_scroll(&scroll)
+        .text_selection_region(scope);
+    v_flex()
+        .relative()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(rows.settle())
+        .child(history)
+        .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always))
+        .into_any_element()
+}
+
+/// A rough height, replaced by the real one when the turn is laid out.
+fn estimate(turn: &Turn, width: Pixels) -> Pixels {
+    let columns = ((width.min(px(WIDTH)) - px(40.)) / px(11.)).max(8.) as usize;
+    let updates = turn.progress.iter().filter_map(|u| match u {
+        fuzukue_v3::ChatUpdate::Message { text } => Some(text.as_str()),
+        _ => None,
+    });
+    let lines: usize = std::iter::once(turn.message.as_str())
+        .chain(turn.supplements.iter().map(|s| s.message.as_str()))
+        .chain(updates)
+        .chain([turn.reply.as_str()])
+        .flat_map(str::lines)
+        .map(|line| 1 + line.chars().count() / columns)
+        .sum();
+    px(110. + 22. * lines as f32)
 }
 
 fn empty(key: &str, demo: bool, app: &str) -> Div {

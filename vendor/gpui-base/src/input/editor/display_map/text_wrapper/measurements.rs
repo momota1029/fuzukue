@@ -43,7 +43,7 @@ impl WidthMeasurements {
         width
     }
 
-    /// Text/font/tab-size/indent/inline updates delimit reuse; old measurements cannot survive.
+    /// Font, tab-size and indent updates delimit reuse; old measurements cannot survive.
     pub(super) fn clear(&mut self) {
         self.widths.clear();
         self.order.clear();

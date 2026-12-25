@@ -35,6 +35,7 @@ mod materials;
 #[allow(dead_code, unused_imports)]
 mod math_render;
 mod roots;
+mod rows;
 #[allow(dead_code)]
 mod sizes;
 mod starter;
@@ -44,6 +45,8 @@ mod tabs;
 #[path = "../test_app.rs"]
 #[allow(dead_code)]
 mod test_app;
+#[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
+mod typing;
 mod update;
 mod uploads;
 
