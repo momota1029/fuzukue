@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.15 以降](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.15) を
+[Fuzukue v3.0.0-preview.17](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.17) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -13,9 +13,9 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.16](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.15) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.18](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.17) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.15/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.17/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
@@ -106,6 +106,12 @@ TikZ の短いラベルには、文字を足しても中央や左右の基準点
 最後の一字だけを置き換えられます。直接置き換えるのは、本文中の式と変数がそれぞれ
 一意に特定できる場合に限ります。エディターが保存時に行末の空白を削ったり、
 改行コードを変えたりしても、元の TeX の空白と改行は保ちます。変更後は再変換して照合します。
+
+開発版では本文と表の変数を一度に直して同期できます。たとえば本文に一語を足し、
+同じ表の二つの式で `cal(P)` と `cal(B)` を `cal(X)` と `cal(Y)` に変更したとします。
+原本の書き方が `\mathcal P` と `\mathcal{B}` なら、`\mathcal X` と `\mathcal{Y}` になります。
+括弧や空白は維持します。変更先を確定できない場合は、本文だけを先に書き戻すこともありません。
+preview.17 で表の編集を含む同期が止まる場合は、編集済みの原稿を別に残し、本文と変数を分けて同期します。
 
 古い対応表を使っている場合は、両側を保存し、親原稿を一度同期してから編集を始めます。
 

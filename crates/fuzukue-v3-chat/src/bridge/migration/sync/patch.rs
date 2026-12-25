@@ -462,6 +462,7 @@ pub(super) fn transfer(
             return Ok(vec![edit]);
         }
     }
+    let document = before;
     let (before, after) = if tex {
         (before, after)
     } else {
@@ -506,7 +507,12 @@ pub(super) fn transfer(
                 let patch = spans.edit(&reverse, op).ok_or(error)?;
                 patches.push(patch);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                let start = document.len() - before.len();
+                let patch =
+                    formula::in_diff(document, start, &old, &reverse, op, map).ok_or(error)?;
+                patches.push(patch);
+            }
         }
     }
     patches.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));

@@ -1,7 +1,7 @@
 //! A flattened table may have few matches with its TeX source. Use the
-//! fresh importer's formula span for a single literal variable. The
+//! fresh importer's formula spans for literal variable edits. The
 //! projected change must still pass the full re-import in project.rs.
-use super::{tokens, BTreeMap, Leaf, Patch};
+use super::{tokens, BTreeMap, Correspondence, DiffOp, Leaf, Patch, Token};
 use serde_json::Value;
 
 fn number(value: &Value) -> Option<usize> {
@@ -47,7 +47,47 @@ pub(super) fn variable(
     map: &Value,
 ) -> Option<Patch> {
     let (byte, replacement) = changed_letter(before, after)?;
-    let old = &before[byte..byte + 1];
+    project(before, byte, replacement, files, leaves, map)
+}
+
+// A save can also include changes outside this equation. Diff offsets
+// are relative to the imported body, while the map uses the full file.
+// Resolve bytes in the old text even if earlier edits moved the new token.
+pub(super) fn in_diff(
+    document: &str,
+    body_start: usize,
+    old: &[Token<'_>],
+    view: &Correspondence<'_>,
+    op: DiffOp,
+    map: &Value,
+) -> Option<Patch> {
+    let ([from], [to]) = (&old[op.old_range()], &view.new[op.new_range()]) else {
+        return None;
+    };
+    let letter =
+        |t: &Token<'_>| t.math && t.value.len() == 1 && t.value.as_bytes()[0].is_ascii_alphabetic();
+    if !letter(from) || !letter(to) {
+        return None;
+    }
+    project(
+        document,
+        body_start + from.offset,
+        char::from(to.value.as_bytes()[0]),
+        view.files,
+        view.leaves,
+        map,
+    )
+}
+
+fn project(
+    before: &str,
+    byte: usize,
+    replacement: char,
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+    map: &Value,
+) -> Option<Patch> {
+    let old = before.get(byte..byte + 1)?;
     let formula = map["math"]["formulas"].as_array()?.iter().find(|row| {
         number(&row["yu_start"]).is_some_and(|start| start <= byte)
             && number(&row["yu_end"]).is_some_and(|end| byte < end)
@@ -157,5 +197,50 @@ fn keep_original_byte_offset_when_an_editor_trims_lines_on_save() {
         format!("{tidy}追記"),
     ] {
         assert_eq!(changed_letter(raw, &other), None);
+    }
+}
+
+#[test]
+fn find_several_variables_after_a_prose_edit_in_the_same_save() {
+    use serde_json::json;
+    let header = "---\n名前\n...\n";
+    let first = "$ cal(P) $";
+    let second = "$ cal(Q) $";
+    let before = format!("{header}ここにある表。   \n値 │ {first} │ {second}\n");
+    let after = format!("{header}ここにある新しい表。\n値 │ $ cal(X) $ │ $ cal(Y) $\n");
+    let path = String::from("表.tex");
+    let source = r"ここにある表。 値 & $\mathcal P$ & $\mathcal{Q}$";
+    let files = BTreeMap::from([(path.clone(), source.to_owned())]);
+    let leaves = [Leaf {
+        path,
+        start: 0,
+        end: source.len(),
+    }];
+    let formula = |ink: &str, tex: &str| {
+        let pos = before.find(ink).unwrap();
+        let start = source.find(tex).unwrap();
+        json!({"kind":"inline","item":0,"start":start,"end":start+tex.len(),
+            "yu_start":pos,"yu_end":pos+ink.len()})
+    };
+    let map = json!({
+        "items":[{"start":0,"original":source}],
+        "math":{"formulas":[formula(first,r"$\mathcal P$"),formula(second,r"$\mathcal{Q}$")]}
+    });
+    let changes = super::transfer(&before, &after, &files, &leaves, false, &map).unwrap();
+    assert_eq!(changes.len(), 3);
+    let mut actual = source.to_owned();
+    for patch in changes.iter().rev() {
+        assert_eq!(patch.path, "表.tex");
+        actual.replace_range(patch.start..patch.end, &patch.text);
+    }
+    assert_eq!(
+        actual,
+        r"ここにある新しい表。 値 & $\mathcal X$ & $\mathcal{Y}$"
+    );
+    for invalid in [
+        after.replace("cal(Y)", "cal(dot)"),
+        after.replace("cal(X)", "cal(XX)"),
+    ] {
+        assert!(super::transfer(&before, &invalid, &files, &leaves, false, &map).is_err());
     }
 }

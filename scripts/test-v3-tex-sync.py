@@ -457,6 +457,7 @@ def switched_slides(root):
 A different part of the proof.
 \begin{tabular}{ll}
 finite star & $\mathcal P_\lambda^\star$ \tabularnewline
+other row & $\mathcal{B}_\lambda$ \tabularnewline
 \end{tabular}
 \end{frame}
 \else
@@ -511,6 +512,28 @@ finite star & $\mathcal P_\lambda^\star$ \tabularnewline
     assert (root / "frames.tex").read_bytes() == before.replace(br"\mathcal P", br"\mathcal Q")
     assert (root / "main.tex").read_bytes() == main
     request(root, "clean", "main.tex")
+
+    # One save can shift both formula offsets and change several variables.
+    # Keep the two original spellings, including the unbraced argument.
+    edited = tidy.replace(b"revised part", b"revised initial part")
+    edited = edited.replace(b"cal(Q)", b"cal(X)").replace(b"cal(B)", b"cal(Y)")
+    manuscript.write_bytes(edited)
+    request(root, "applied", "main.yu", "sync")
+    expected = before.replace(b"revised part", b"revised initial part")
+    expected = expected.replace(br"\mathcal P", br"\mathcal X").replace(br"\mathcal{B}", br"\mathcal{Y}")
+    assert b"initial part" in expected and br"\mathcal{Y}" in expected
+    assert (root / "frames.tex").read_bytes() == expected
+    assert (root / "main.tex").read_bytes() == main
+    assert manuscript.read_bytes() == edited
+    request(root, "clean", "main.tex")
+
+    # An unfinished formula must not leave the other edits half applied.
+    broken = edited.replace(b"initial part", b"final part")
+    broken = broken.replace(b"cal(X)", b"cal(K)").replace(b"cal(Y)", b"cal(")
+    manuscript.write_bytes(broken)
+    unchanged = snapshot(root)
+    request(root, "error", "main.yu", "sync")
+    assert snapshot(root) == unchanged
 
 
 def outline(root):
