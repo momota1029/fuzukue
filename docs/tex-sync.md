@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.18](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.18) を
+[Fuzukue v3.0.0-preview.19](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.19) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。

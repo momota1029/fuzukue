@@ -45,6 +45,7 @@ Codex 接続時は自然文でも依頼できる。作業中にモデルが伝�
    元のブランチを切り替えず、リモートへの push も行わない。管理用の参照は `refs/fuzukue/topics/` に置く。
 5. 報告と差分を確かめ、最新の結果で［取込を確認］→［変更を取り込む］を選ぶ。元の作業ツリーには
    その話題の変更を未ステージで反映する。元のブランチが先に進んだ場合は隔離したコピーで三者統合する。
+   取り込めるのは同じ対話の最新の完了結果だけなので、複数のリポジトリで作業するときは対話を分ける。
    競合、別のブランチへの切り替え、話題ブランチの外部変更、別の作業ツリーでの使用があれば取り込みを止める。
    先行予約の「完了」は話題ブランチでの完了を指す。別の話題で差分が必要なら、取り込んでコミットしてから開始する。
 
@@ -324,7 +325,7 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
+1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.19/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.19/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
    `.tar.gz` を展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
 2. `カードを編集.command` を開く。初回は原稿を含むフォルダを選ぶ。
    複数の原稿を扱う場合は `writing` の親フォルダを選ぶ。コピー元に書き込みは行わない。
@@ -341,10 +342,10 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.11) から
-[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-v3-macos-arm64.tar.gz)、
-[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-v3-macos-x86_64.tar.gz)、
-[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.11/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
+[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.19) から
+[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.19/fuzukue-v3-macos-arm64.tar.gz)、
+[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.19/fuzukue-v3-macos-x86_64.tar.gz)、
+[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.19/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
 Mac の例では既存のアプリと別のフォルダに置く。
 スクリプトを保存した場所から、パスを実際の環境に合わせて実行する。
 
