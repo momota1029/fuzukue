@@ -122,6 +122,14 @@ fn compact(text: &str, length: usize) -> String {
     label.replace(['\n', '\r'], " ")
 }
 
+fn job_action(job: &Job, change: Change) -> Action {
+    Action::Change {
+        id: job.id.clone(),
+        generation: job.generation,
+        change,
+    }
+}
+
 fn control(
     id: impl Into<String>,
     label: impl Into<String>,
@@ -191,6 +199,48 @@ impl Desk {
         }
         self.office.close();
         self.visit(self.servers.current, file, w, cx);
+    }
+
+    pub(super) fn turn_stop_button(&self, turn: &str, cx: &Cx) -> Option<Button> {
+        // A queued turn can only be stopped via the owning desktop's work board.
+        // Chat and board snapshots may arrive in either order after a retry.
+        let action = if turn.starts_with("office/") {
+            if !self.office.enabled {
+                return None;
+            }
+            let job = self.office.board.jobs.iter().find(|job| {
+                job.managed
+                    && job.status == Status::Running
+                    && job.file == self.file
+                    && job.turn == turn
+            })?;
+            Some(job_action(job, Change::Cancel))
+        } else {
+            None
+        };
+        let room = self.room_key();
+        let turn = turn.to_owned();
+        Some(
+            sizes::touch_button(format!("stop-turn-{room:?}-{turn:?}"))
+                .label(tr!("v3-stop"))
+                .outline()
+                .disabled(if action.is_some() {
+                    self.office.busy
+                } else {
+                    self.busy()
+                })
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if !s.foreground || s.room_key() != room || s.supplement_target() != Some(&turn)
+                    {
+                        return;
+                    }
+                    if let Some(action) = &action {
+                        s.office_request(action.clone(), w, cx);
+                    } else {
+                        s.schedule(sync::Operation::Stop(turn.clone()), cx);
+                    }
+                })),
+        )
     }
 
     pub(super) fn poll_office(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -266,6 +316,9 @@ impl Desk {
                     Err(e) => {
                         if !poll || s.office.open {
                             s.office.error = e.to_string();
+                            if !s.office.open {
+                                w.push_notification(s.office.error.clone(), cx);
+                            }
                         }
                     }
                     Ok(board) if plan => s.office_planned(board.routes, cx),

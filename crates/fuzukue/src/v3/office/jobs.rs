@@ -39,7 +39,7 @@ pub(super) fn notification(previous: &Board, current: &Board) -> Option<String> 
     let known: HashMap<_, _> = previous
         .jobs
         .iter()
-        .map(|job| ((&job.id, &job.turn), job.status))
+        .map(|job| ((&job.id, job.generation, &job.turn), job.status))
         .collect();
     let new: Vec<_> = current
         .jobs
@@ -47,7 +47,7 @@ pub(super) fn notification(previous: &Board, current: &Board) -> Option<String> 
         .filter(|job| {
             unread(job)
                 && job.status != Status::Cancelled
-                && known.get(&(&job.id, &job.turn)) != Some(&job.status)
+                && known.get(&(&job.id, job.generation, &job.turn)) != Some(&job.status)
         })
         .collect();
     match new.as_slice() {
@@ -118,22 +118,11 @@ pub(super) fn dependencies(
 
 impl Desk {
     fn job_change(&self, job: &Job, label: &'static str, change: Change, cx: &Cx) -> Button {
-        let id = job.id.clone();
-        control(
-            format!("office-{id}-{change:?}"),
-            label,
-            cx,
-            move |s, w, cx| {
-                s.office_request(
-                    Action::Change {
-                        id: id.clone(),
-                        change: change.clone(),
-                    },
-                    w,
-                    cx,
-                );
-            },
-        )
+        let id = format!("office-{}-{}-{change:?}", job.id, job.generation);
+        let action = job_action(job, change);
+        control(id, label, cx, move |s, w, cx| {
+            s.office_request(action.clone(), w, cx);
+        })
         .disabled(self.office.busy)
     }
 
@@ -166,27 +155,27 @@ impl Desk {
                 actions.child(self.job_change(job, tr!("v3-office-hold"), Change::Hold, cx))
             };
             let id = job.id.clone();
+            let generation = job.generation;
             let choices = dependencies(&self.office.board.jobs, &id, &job.after);
             if !choices.is_empty() {
                 actions = actions.child(select(
-                    format!("office-after-{id}"),
+                    format!("office-after-{id}-{generation}"),
                     format!("{} · {}", tr!("v3-office-after"), job.after.len()),
                     choices,
                     cx,
                     move |s, other, w, cx| {
-                        let Some(job) = s.office.board.jobs.iter().find(|j| j.id == id) else {
+                        let Some(job) = s
+                            .office
+                            .board
+                            .jobs
+                            .iter()
+                            .find(|j| j.id == id && j.generation == generation)
+                        else {
                             return;
                         };
                         let mut after = job.after.clone();
                         toggle(&mut after, other);
-                        s.office_request(
-                            Action::Change {
-                                id: id.clone(),
-                                change: Change::After(after),
-                            },
-                            w,
-                            cx,
-                        );
+                        s.office_request(job_action(job, Change::After(after)), w, cx);
                     },
                 ));
             }
@@ -479,6 +468,20 @@ mod tests {
         assert!(notification(&complete, &complete).is_none());
         complete.jobs[0].seen = true;
         assert!(notification(&board, &complete).is_none());
+    }
+
+    #[test]
+    fn a_retry_failing_before_launch_is_a_new_notice_but_a_stop_is_not() {
+        let mut previous = Board::default();
+        previous.jobs.push(Job {
+            status: Status::Attention,
+            ..Default::default()
+        });
+        let mut current = previous.clone();
+        current.jobs[0].generation += 1;
+        assert!(notification(&previous, &current).is_some());
+        current.jobs[0].status = Status::Cancelled;
+        assert!(notification(&previous, &current).is_none());
     }
 
     #[test]

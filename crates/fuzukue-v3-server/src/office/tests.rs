@@ -49,10 +49,15 @@ fn request(server: &Server, action: Action) -> Result<Board> {
 }
 
 fn change(server: &Server, id: &str, change: Change) -> Result<Board> {
+    change_at(server, id, 0, change)
+}
+
+fn change_at(server: &Server, id: &str, generation: u64, change: Change) -> Result<Board> {
     request(
         server,
         Action::Change {
             id: id.into(),
+            generation,
             change,
         },
     )
@@ -233,7 +238,10 @@ fn interrupted_or_unrecorded_attempts_need_explicit_retry() -> Result<()> {
     assert!(change(&server, "a", Change::Dismiss)?.jobs[0].seen);
     server.dispatch()?;
     assert!(server.idle());
-    change(&server, "a", Change::Retry)?;
+    let queued = change(&server, "a", Change::Retry)?;
+    assert_eq!(queued.jobs[0].generation, first.generation + 1);
+    assert!(queued.jobs[0].turn.is_empty());
+    assert!(change_at(&server, "a", first.generation, Change::Cancel).is_err());
     server.dispatch()?;
     let retry = request(&server, Action::List)?;
     assert_ne!(retry.jobs[0].turn, first.turn);
@@ -243,7 +251,10 @@ fn interrupted_or_unrecorded_attempts_need_explicit_retry() -> Result<()> {
     assert!(server
         .stop_turn((job.file.clone(), String::new(), job.turn.clone()), false)
         .is_err());
-    change(&server, "a", Change::Cancel)?;
+    assert_eq!(job.generation, queued.jobs[0].generation);
+    assert!(change_at(&server, "a", first.generation, Change::Cancel).is_err());
+    assert!(!server.running.lock().unwrap().is_empty());
+    change_at(&server, "a", job.generation, Change::Cancel)?;
     assert!(server.running.lock().unwrap().is_empty());
     Ok(())
 }
@@ -613,6 +624,7 @@ fn legacy_queue_and_explicit_remember_forget_survive_restart() -> Result<()> {
     entry.remove("answer");
     entry.remove("answer_to");
     for key in [
+        "generation",
         "branch",
         "integrated",
         "can_integrate",
@@ -630,6 +642,7 @@ fn legacy_queue_and_explicit_remember_forget_survive_restart() -> Result<()> {
     let (_runtime, server) = host(dir.path())?;
     let board = request(&server, Action::List)?;
     assert_eq!(board.jobs[0].status, Status::Held);
+    assert_eq!(board.jobs[0].generation, 0);
     assert_eq!(board.team.budget.tokens, 0);
     assert!(board.team.notes.is_empty());
     Ok(())
@@ -683,6 +696,8 @@ fn a_queued_answer_never_drifts_to_an_intervening_turn() -> Result<()> {
     )?
     .jobs;
     assert_eq!(jobs[0].status, Status::Blocked);
+    assert_eq!(jobs[0].generation, 1);
+    assert!(change(&server, "choice", Change::Cancel).is_err());
     {
         let mut store = server.store.lock().unwrap();
         let mut doc = store.doc(&file)?;
@@ -704,7 +719,7 @@ fn a_queued_answer_never_drifts_to_an_intervening_turn() -> Result<()> {
     let board = request(&server, Action::List)?;
     assert_eq!(board.jobs[0].status, Status::Attention);
     assert!(board.jobs[0].detail.contains("対話が更新"));
-    assert!(change(&server, "choice", Change::Retry).is_err());
+    assert!(change_at(&server, "choice", jobs[0].generation, Change::Retry).is_err());
     assert_eq!(
         server
             .store

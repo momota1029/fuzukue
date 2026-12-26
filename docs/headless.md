@@ -72,6 +72,7 @@ V3_SHOT_DEVELOPMENT=local scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-dialogue
 このシナリオでは GitHub に送信しません。`V3_SHOT_DEVELOPMENT=1` では従来の開発履歴と Git 差分も検査します。
 作業中に補足を拒否されたときの入力欄は `development-rejected.png`、同じ作業にボタンとキーボードで
 補足した結果は `development-stream.png` で確認できます。
+補足ボタンを押したまま作業が終わっても、ボタンを離したときに新規の依頼が始まらないことも検査します。
 `V3_SHOT_DEVELOPMENT=attachments` は、さらに画像だけを貼り付け、送信前後の inbox と会話を照合します。
 
 ### 応対役と Git 作業の分担
@@ -118,6 +119,7 @@ python3 -B scripts/test-v3-team.py /path/to/fuzukue-v3-server
 ```sh
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-plus bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-plus
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-stop bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-stop
 python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
 ```
 
@@ -129,6 +131,9 @@ python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
 予約と判断待ち（`office-queue.png`）、重複した担当範囲の待機（`office-progress.png`）を確認します。
 `office-preview.png` と `office-branch.png` は一時ホームの模擬履歴を取り込む前後です。
 窓を閉じた後に先行作業を完了させ、待機していた予約の終了まで検査します。
+`office-stop` では、対話で補足を書きかけのまま再試行中の予約を停止します（`office-stop.png`）。
+停止後も下書きが残り（`office-stopped.png`）、別の予約は完了することを確認します。
+通信検査では、再試行前の古い停止操作が届いても、新しい試行と別の予約が続くことを確認します。
 モデルや検査の共通設定は `V3_SHOT_DEVELOPMENT=agents` の `agents-review.png` で確認できます。
 
 ### すべて閉じて更新
