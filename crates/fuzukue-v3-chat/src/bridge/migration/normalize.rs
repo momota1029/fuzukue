@@ -1247,7 +1247,32 @@ impl Document {
         self.paragraph();
     }
     fn vertical_space(&mut self, value: &str) {
-        if let Some(mp) = self.layout.js.as_ref().and_then(|j| j.space(value)) {
+        if self.slides && self.layout.measured_frame() {
+            // Both an explicit vertical skip and the optional length of
+            // a line break contribute to the next measured row.
+            if let Some(d) = layout::points(value).filter(|n| n.abs() <= 64.) {
+                self.paragraph();
+                let unit = |suffix: &str| {
+                    value
+                        .trim()
+                        .strip_suffix(suffix)?
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                };
+                let (name, value) = if let Some(mm) = unit("mm") {
+                    ("vspace", mm)
+                } else if let Some(cm) = unit("cm") {
+                    ("vspace", cm * 10.)
+                } else if let Some(pt) = unit("pt") {
+                    ("vskip", pt)
+                } else {
+                    ("slide_gap", (d * 1000.).round() / 1000.)
+                };
+                self.emit(format!(r"\{name}({})", theme::native::number(value)));
+                self.paragraph();
+            }
+        } else if let Some(mp) = self.layout.js.as_ref().and_then(|j| j.space(value)) {
             self.paragraph();
             self.emit(jsclasses::space_call(mp));
             self.paragraph();
@@ -2562,23 +2587,7 @@ impl Document {
                     if self.layout.screen.classic
                         || self.layout.theme.as_ref().is_some_and(|t| t.precise())
                     {
-                        if let Some(d) = layout::points(v).filter(|n| n.abs() <= 64.) {
-                            self.paragraph();
-                            let unit = |suffix: &str| {
-                                v.trim().strip_suffix(suffix)?.trim().parse::<f64>().ok()
-                            };
-                            let (name, value) = if let Some(mm) = unit("mm") {
-                                ("vspace", mm)
-                            } else if let Some(cm) = unit("cm") {
-                                ("vspace", cm * 10.)
-                            } else if let Some(pt) = unit("pt") {
-                                ("vskip", pt)
-                            } else {
-                                ("slide_gap", (d * 1000.).round() / 1000.)
-                            };
-                            self.emit(format!(r"\{name}({})", theme::native::number(value)));
-                            self.paragraph();
-                        }
+                        self.vertical_space(v);
                     } else if tail.trim_start().starts_with('{') {
                         self.layout.space(v);
                         if self.talkstyle && self.frame_number == 1 {
@@ -2776,15 +2785,7 @@ impl Document {
                             self.table = previous;
                         }
                     }
-                    if open
-                        && kind == "columns"
-                        && (self.layout.screen.classic
-                            || self
-                                .layout
-                                .theme
-                                .as_ref()
-                                .is_some_and(|t| t.precise() || t.flow))
-                    {
+                    if open && kind == "columns" && self.layout.measured_frame() {
                         if let Some(after) = self.slide_columns(tail, depth)? {
                             s = after;
                             continue;
@@ -4868,7 +4869,12 @@ impl Document {
                         }
                     }
                 }
-                "centering" | "raggedleft" | "raggedright" if self.picture_width.is_some() => {
+                "centering" | "raggedleft" | "raggedright"
+                    if self.picture_width.is_some()
+                        || (self.slides
+                            && self.layout.measured_frame()
+                            && t.trim_start().starts_with(r"\includegraphics")) =>
+                {
                     self.table.centered = cmd == "centering";
                     self.paragraph();
                     self.emit(match cmd {
@@ -4948,7 +4954,12 @@ impl Document {
                                 )
                             });
                     let raw = resolved.as_deref().unwrap_or(original);
-                    if let Some(name) = self.images.get(raw).filter(|_| !self.slides).cloned() {
+                    if let Some(name) = self
+                        .images
+                        .get(raw)
+                        .filter(|_| !self.slides || self.layout.measured_frame())
+                        .cloned()
+                    {
                         self.placed_images.insert(name.clone());
                         let options = option(t).map_or("", |p| p.0);
                         let mut args = vec![];

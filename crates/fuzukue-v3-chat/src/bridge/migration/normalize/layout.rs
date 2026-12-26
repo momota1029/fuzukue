@@ -351,6 +351,12 @@ fn headers(preamble: &str) -> Option<String> {
 }
 
 impl Layout {
+    /// The native Beamer layout measures the text and graphics of a frame
+    /// together. Explicit picture panels keep their own coordinates.
+    pub(super) fn measured_frame(&self) -> bool {
+        self.screen.classic || self.theme.as_ref().is_some_and(|t| t.precise() || t.flow)
+    }
+
     pub(super) fn dimensions(&self) -> Option<&Dimensions> {
         self.js.as_deref().or(self.article.as_ref())
     }

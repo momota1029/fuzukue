@@ -40,11 +40,22 @@ SLIDE_IMAGES = r"""\documentclass{beamer}
 \begin{document}
 \begin{frame}{収束の図}
 数列 $a_n = 1/n$ を図で見る。
-\includegraphics[width=.8\textwidth]{plot.png}
+\centering
+\includegraphics[width=.8\textwidth]{plot.png}\\[.1cm]
+\small 図の下の説明。
 \end{frame}
 \begin{frame}{もう一度}
 同じ図で確かめる。
 \includegraphics{plot.png}
+\end{frame}
+\begin{frame}{横に並べる}
+\begin{columns}[T]
+\column{.48\textwidth}
+\centering
+\includegraphics[width=\linewidth]{plot.png}
+\column{.48\textwidth}
+右側の説明。
+\end{columns}
 \end{frame}
 \end{document}
 """
@@ -950,7 +961,12 @@ def check_slide_images(api, root):
     assert turn["phase"] == "done" and "画像を 1 点" in turn["reply"], turn["reply"]
     (draft,) = turn["suggestions"]
     source, mapping = draft["source"], draft["map"]
-    assert source.count(r'\image("plots-figure-1.png")') == 2
+    assert r'\graphic(width=80, "plots-figure-1.png")' in source, source
+    assert r'\graphic("plots-figure-1.png")' in source and r"\place(" not in source
+    assert source.count(r"\graphic(") == 3 and source.count(r"\column(") == 2, source
+    assert source.index(r"\graphic(") < source.index(r"\vspace(1.0)") < source.index("図の下の説明")
+    assert source.index("図の下の説明") < source.index(r"\columns(")
+    assert source.index(r"\column(") < source.rindex(r"\graphic(") < source.rindex(r"\column(")
     assert mapping["project"]["media_outputs"] == [dest.name]
     assert list(mapping["project"]["media"]) == ["sub/fig/plot.png"]
     assert not mapping["project"]["pending"] and not dest.exists() and not target.exists()
@@ -969,7 +985,8 @@ def check_slide_images(api, root):
                       project=PROJECT, path="sub/plots.tex")
     spare = folder / "plots-figure-2.png"
     assert alternative["map"]["project"]["media_outputs"] == [spare.name]
-    assert alternative["source"].count(r'\image("plots-figure-2.png")') == 2
+    assert alternative["source"].count('plots-figure-2.png') == 3
+    assert r"\place(" not in alternative["source"]
     assert not spare.exists()
     api("save_migration", "error", **save)
     assert dest.read_bytes() == b"previous" and not list(folder.glob("plots.yu*"))
@@ -978,9 +995,12 @@ def check_slide_images(api, root):
     assert image.read_bytes() == dest.read_bytes() == original
     assert target.read_bytes() == source.encode() and entry.read_bytes() == SLIDE_IMAGES.encode()
     file = PROJECT + "/sub/plots.yu"
-    known = api("sync", "snapshot", file=file)["known"]
+    snap = api("sync", "snapshot", file=file)
+    assert json.loads(snap["inputs"][".yumark-media"]) == {dest.name: [16, 8]}
+    assert not (folder / ".yumark-media").exists()
+    known = snap["known"]
     assert b"/Image" in v3["export"](api, file, known, "pdf")
-    assert v3["export"](api, file, known, "tex").count(dest.name) == 2
+    assert v3["export"](api, file, known, "tex").count(dest.name) == 3
     print("Chat migration, shared image, stale input, conflict, PDF and TeX passed")
 
 

@@ -73,12 +73,11 @@ fn read(screen: Screen, raw: &str) -> Option<(char, bool, Vec<Column<'_>>)> {
                 .map_or(after.len(), |p| p.0);
             after.split_at(i)
         };
-        // A TikZ drawing can occupy a line in a column. Absolute image
-        // panels and nested columns still use the picture path.
+        // A drawing or an in-flow image can occupy its own line in a
+        // column. Nested columns still use the picture path.
         if body.trim().is_empty()
             || [
                 r"\begin{columns}",
-                r"\includegraphics",
                 r"\begin{beamercolorbox}",
                 r"\begin{frame}",
                 r"\end{frame}",
