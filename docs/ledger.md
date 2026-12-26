@@ -42,3 +42,50 @@ downloads_dir = "/home/alice/Downloads"
 - `read_ledger_attempts {key}` は一行の試行記録を返す。
 
 作業役は未取得の資料を未取得と書き、その内容を推測で補わない。台帳の画面はクライアントとサーバーの双方がプロトコル 26 以上に対応すると開ける。
+
+## 文献の選別結果を照合する
+
+`fuzukue-cards literature` で、資料の版と選別条件が判断したときと同じかを確かめる。
+台帳、取得済みファイル、選別記録を読み取るだけで、サーバーや資料庫の画面には自動で接続しない。
+リポジトリのルートから[選別記録の例](../examples/lab/references/selection.toml)を試せる。
+
+```sh
+fuzukue-cards --root examples/lab literature check references/selection.toml
+```
+
+### 選別記録を作る
+
+1. TOML の先頭に `schema = 1` と書く。`[libraries]` で文献庫 ID にワークスペース（`--root`）からの相対パスを割り当てる。
+   `lab = "."` なら `examples/lab/references/ledger.toml` を読む。一度決めた ID を別の文献庫に割り当て直さない。
+2. `[[items]]` に文献庫 ID（`library`）、台帳のキー（`item`）、空でない選別条件（`criteria`）を書く。
+   文献庫が違えば同じキーも別の項目になる。`consumers = ["method:one", "writing:two"]` のように利用先のラベルを付けられる。ここに書いていない利用先は自動で探さない。
+3. `check` の標準出力にある JSON の `items` で、各項目の現在の版を確認する。
+   `evidence_sha256` は台帳の `acquired.file` が指すファイルの生バイト、`criteria_sha256` は選別条件の文字列を UTF-8 にしたバイト列の SHA-256。
+   ファイルは各プロジェクトの `references/` 以下に置き、台帳にはプロジェクトからの相対パスを書く。台帳とファイルが一致しない場合、`evidence_sha256` は `null` になる。
+4. 資料と条件を読んで判断したら、`[[decisions]]` に同じ `library` と `item`、採用なら `decision = "include"`、除外なら `decision = "exclude"` と書き、確認した二つの SHA-256 を同名の欄に写す。
+   各組の判断は 1 件とし、過去の版は Git などで管理する。
+
+### 要確認の理由を読む
+
+`check` は判断を再利用できるときだけ `decision` に採否を返す。`null` の項目は `reasons` を確認する。
+要確認の項目とその利用先だけを読むには `check references/selection.toml --review-only` とする。
+
+| 理由 | 確認すること |
+| --- | --- |
+| `no_decision` | まだ判断の記録がない。 |
+| `missing_basis` | 判断時の SHA-256 がそろっていない。 |
+| `evidence_unavailable` | 文献庫や台帳が手元にない、未取得などの理由で資料をたどれない。他の文献庫の照合は続ける。 |
+| `ledger_mismatch` | 実ファイルの SHA-256 が台帳の記録と異なる。 |
+| `evidence_changed` | 資料の版が判断時と異なる。 |
+| `criteria_changed` | 選別条件が判断時と異なる。 |
+
+### 教材用に出典を取り出す
+
+```sh
+fuzukue-cards --root examples/lab literature cite references/selection.toml lab concentration-notes
+```
+
+`cite` は文献庫 ID と項目 ID で指定した 1 件を再照合する。採用の判断を再利用できる場合だけ、出典（`source`）と、台帳にあれば利用条件（`license`、`terms_url`）を JSON で返す。
+出典と利用条件のリンクには、認証情報・クエリ・フラグメントを含まない HTTP(S) URL を使う。
+出典や利用条件の変更は二つの SHA-256 では検出できない。これらを選別に使った場合は変更時に判断を見直す。
+公開するリンクと利用条件を確認し、原文や図を教材に転載できるかは個別に判断する。

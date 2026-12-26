@@ -1,0 +1,17 @@
+schema = 1
+
+[libraries]
+lab = "."
+
+[[items]]
+library = "lab"
+item = "concentration-notes"
+criteria = "合成例では、本文に「Fixture notes」を含む資料を採用する。"
+consumers = ["papers/levy-families", "books/concentration-notes"]
+
+[[decisions]]
+library = "lab"
+item = "concentration-notes"
+decision = "include"
+evidence_sha256 = "b2ae5dc1ff304b036ecffe766ebddb3a7b360be952c903cf01718c04fa2eb956"
+criteria_sha256 = "195f77da0a9aaff704caa9606c8b0c8792b224fa1e529c76da2e9cfb16bcd0d3"
