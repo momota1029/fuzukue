@@ -65,7 +65,19 @@ pub fn conversation<T: 'static>(
         cx,
     );
     let mut entries = Vec::with_capacity(rows.range.len());
-    for turn in &turns[rows.range.clone()] {
+    // Keep at most one extra parser on each side of the laid-out rows.
+    // Short replies are parsed synchronously by TextView when they return.
+    let nearby = rows.range.start.saturating_sub(1)..(rows.range.end + 1).min(turns.len());
+    for index in nearby {
+        let turn = &turns[index];
+        let in_range = rows.range.contains(&index);
+        if !in_range && turn.reply.len() <= 4 * 1024 {
+            continue;
+        }
+        let answer = markup::Answer::new(key, turn, window, cx);
+        if !in_range {
+            continue;
+        }
         let reply = SharedString::from(turn.reply.clone());
         let mut entry = v_flex()
             .flex_none()
@@ -134,10 +146,13 @@ pub fn conversation<T: 'static>(
             entry = entry.child(header(turn, SharedString::default()));
         }
 
-        if !reply.is_empty() {
-            entry = entry.child(div().id(format!("v3-answer-{}", turn.id)).min_w_0().child(
-                markup::message(format!("v3-reply-{}", turn.id), reply.clone(), false),
-            ));
+        if let Some(answer) = answer {
+            entry = entry.child(
+                div()
+                    .id(format!("v3-answer-{}", turn.id))
+                    .min_w_0()
+                    .child(answer.view()),
+            );
         }
         if let Some(note) = &turn.journal {
             entry = entry.child(

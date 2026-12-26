@@ -458,11 +458,6 @@ thread_local! {
     static SWEPT_AT_DROPS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Dead entries (states that were dropped without a final paint, e.g. a
-/// replaced document) are swept once the table grows past this many, or by
-/// the UI cleanup task after an [`InlineState`] was dropped.
-const RETAINED_SWEEP_AT: usize = 4096;
-
 /// How many [`InlineState`]s have been dropped. States drop on whichever
 /// thread lets go of them last (the background parse included), so this is a
 /// global count; each thread's table remembers the count it last swept at
@@ -537,16 +532,19 @@ fn has_retained_layout(state: &Arc<Mutex<InlineState>>) -> bool {
 }
 
 fn sweep_retained_layouts() {
+    // A large document can keep thousands of live layouts. Scanning them on
+    // every hand-over makes a frame quadratic. Only a drop can free an entry.
+    let dropped = DROPPED_STATES.load(Ordering::Acquire);
+    if SWEPT_AT_DROPS.get() == dropped {
+        return;
+    }
     RETAINED_LAYOUTS.with(|layouts| {
-        let mut layouts = layouts.borrow_mut();
-        // Read before sweeping: a state dropped during the sweep wakes another
-        // cleanup and must not be acknowledged by this pass.
-        let dropped = DROPPED_STATES.load(Ordering::Acquire);
-        if dropped != SWEPT_AT_DROPS.get() || layouts.len() >= RETAINED_SWEEP_AT {
-            layouts.retain(|_, retained| retained.state.strong_count() > 0);
-            SWEPT_AT_DROPS.set(dropped);
-        }
+        layouts
+            .borrow_mut()
+            .retain(|_, retained| retained.state.strong_count() > 0);
     });
+    // Drops during this pass still need to wake a subsequent sweep.
+    SWEPT_AT_DROPS.set(dropped);
 }
 
 fn retain_layout(

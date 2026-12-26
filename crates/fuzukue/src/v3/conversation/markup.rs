@@ -6,11 +6,13 @@ use crate::appearance::rgb;
 use crate::{math_render, sizes::touch_button};
 use fuzukue_rich_document::chat::{reply_parts, Diagram, ReplyPart};
 use gpui_kit::{
-    base::text::{Link, MarkdownExtensions, MarkdownNode, SelectionFormat, TextView},
+    base::text::{
+        Link, MarkdownExtensions, MarkdownNode, SelectionFormat, TextView, TextViewState,
+    },
     component::{button::ButtonVariants as _, tooltip::Tooltip},
     div,
     prelude::*,
-    px, ClipboardItem,
+    px, App, ClipboardItem, Entity, Window,
 };
 use std::ops::Range;
 use url::Url;
@@ -18,8 +20,44 @@ use url::Url;
 const BLOCK: &str = "v3-diagram";
 
 pub(super) fn message(id: String, text: impl Into<gpui_kit::SharedString>, user: bool) -> TextView {
-    TextView::markdown(id.clone(), text)
-        .w_full()
+    style(TextView::markdown(id.clone(), text), id, user)
+}
+
+// Keep the parser for a long answer alive just outside the layout range.
+// A newly mounted TextView would otherwise have a provisional height until
+// background parsing finished, moving the text under the reader's pointer.
+pub(super) struct Answer {
+    id: String,
+    state: Entity<TextViewState>,
+}
+
+impl Answer {
+    pub fn new(
+        key: &str,
+        turn: &fuzukue_v3::Turn,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Self> {
+        if turn.reply.is_empty() {
+            return None;
+        }
+        let id = format!("v3-reply-{}", turn.id);
+        let state = window.use_keyed_state(format!("v3-markdown-{key}-{id}"), cx, |_, cx| {
+            TextViewState::markdown_for_immediate_layout("", extensions(&id, false), cx)
+        });
+        // set_text compares with the requested source, which may be ahead
+        // of the displayed one when an append is still being parsed.
+        state.update(cx, |view, cx| view.set_text(&turn.reply, cx));
+        Some(Self { id, state })
+    }
+
+    pub fn view(self) -> TextView {
+        style(TextView::new(&self.state), self.id, false)
+    }
+}
+
+fn style(view: TextView, id: String, user: bool) -> TextView {
+    view.w_full()
         .min_w_0()
         .markdown_extensions(extensions(&id, user))
         .selection_format(SelectionFormat::Markdown)
