@@ -2,7 +2,7 @@
 //! The TeX reader may return an indented body instead. Convert just those
 //! arguments before expanding markers, while the reader's item boundaries
 //! still delimit the body (which can span paragraphs and displayed math).
-use super::{Change, Context, Document, Result, Value};
+use super::{Change, Context, Document, Pass, Result, Value};
 
 impl Document {
     pub(super) fn delimit_arguments(&self, reply: &mut Value) -> Result<()> {
@@ -83,6 +83,6 @@ impl Document {
                 });
             }
         }
-        Self::rewrite(reply, changes, "", false)
+        Self::rewrite(reply, changes, Pass::Delimit)
     }
 }

@@ -483,6 +483,17 @@ fn synchronize<G>(
     } else {
         canonical.clone()
     };
+    let local = local.replace("\r\n", "\n");
+    let (canonical, saved, local) = if canonical != incoming.source
+        && local != incoming.source
+        && saved != incoming.source
+        && (canonical != saved || saved != local)
+    {
+        super::normalize::Document::indented_versions(&previous, &canonical, &saved, &local)?
+            .unwrap_or((canonical, saved, local))
+    } else {
+        (canonical, saved, local)
+    };
     let remote = merge::manuscript_chunks(&canonical, &saved, &incoming.source)
         .into_iter()
         .map(|piece| match piece {
@@ -490,7 +501,7 @@ fn synchronize<G>(
             Merge::Conflict { remote, .. } => remote,
         })
         .collect::<String>();
-    let parts = merge::manuscript_chunks(&saved, &local.replace("\r\n", "\n"), &remote);
+    let parts = merge::manuscript_chunks(&saved, &local, &remote);
     let mut conflicts = Vec::new();
     for part in &parts {
         if let Merge::Conflict { local, remote } = part {

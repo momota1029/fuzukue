@@ -186,6 +186,87 @@ def split_roundtrip(root):
     request(root, "clean")
 
 
+def indented_roundtrip(root):
+    fixture(root)
+    main, part, draft, mapping = (root / p for p in (ENTRY, PART, DRAFT, MAP))
+    source = r"""% 共著者のコメント  x=2
+\begin{theorem}[Basic]\label{thm:one}
+    Let $x=2$. Then $x^2=4$.
+\end{theorem}
+\begin{proof}
+    The argument has two parts.
+    \begin{enumerate}
+        \item Fix an integer $n$.
+        \item Use the formula $z=1$ over $\R$.
+    \end{enumerate}
+    \begin{equation}\label{eq:one}
+       x^2 = 2 \cdot 2.
+    \end{equation}
+\end{proof}
+After the proof.
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    part.write_bytes(source)
+    request(root, "applied", action="sync")
+    original = draft.read_bytes()
+    assert part.read_bytes() == source
+    assert r"""\proof:
+    The argument has two parts.
+
+    \enumerate:
+        1. Fix an integer $ n $.
+
+        2. Use the formula $ z=1 $ over $ bb(R) $.
+
+    $$:eq_one
+        x^2=2 dot 2.
+    $$
+
+After the proof.""".encode() in original
+    data = json.loads(mapping.read_bytes())
+    assert data["draft"]["source"].encode() == original
+    for f in data["math"]["formulas"]:
+        item = data["items"][f["item"]]
+        assert item["yu_start"] <= f["yu_start"] < f["yu_end"] <= item["yu_end"]
+        assert original[f["yu_start"]:f["yu_end"]].startswith(b"$")
+        for call in f["uses"]:
+            assert original[call["yu_start"]:call["yu_end"]] == b"bb(R)"
+    change(draft, "an integer", "a positive integer")
+    change(draft, "z=1", "w=1")
+    change(main, "short paragraph", "revised paragraph")
+    before = main.read_bytes()
+    request(root, "applied", PART, "sync")
+    assert main.read_bytes() == before
+    assert part.read_bytes() == source.replace(
+        b"an integer", b"a positive integer").replace(b"z=1", b"w=1")
+    assert b"revised paragraph" in draft.read_bytes()
+    assert b"        2. Use the formula $ w=1 $" in draft.read_bytes()
+    request(root, "clean", DRAFT)
+
+    # This occurrence of x is in a labelled display. Its TeX source uses
+    # literal tabs, CRLF and spaces which the importer has normalized.
+    before_part = part.read_bytes()
+    change(draft, "x^2=2 dot 2.", "t^2=2 dot 2.")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == before
+    assert part.read_bytes() == before_part.replace(b"x^2 = 2 ", b"t^2 = 2 ")
+    assert b"        t^2=2 dot 2." in draft.read_bytes()
+    request(root, "clean", DRAFT)
+
+    # In a list a continuation needs an extra level. It is local spelling,
+    # so the coauthor's TeX should stay byte-identical even on the next sync.
+    source_pair = main.read_bytes(), part.read_bytes()
+    change(draft, "Fix a positive", "Fix\n        a positive")
+    unchanged = snapshot(root)
+    line = draft.read_text(encoding="utf-8").split("Fix\n", 1)[0].count("\n") + 2
+    assert f"{line} 行目" in request(root, "error", DRAFT, "sync")["error"]
+    assert snapshot(root) == unchanged
+    change(draft, "Fix\n        a positive", "Fix\n            a positive")
+    request(root, "applied", DRAFT, "sync")
+    request(root, "clean", DRAFT)
+    assert source_pair == (main.read_bytes(), part.read_bytes())
+    assert b"Fix\n            a positive" in draft.read_bytes()
+
+
 def commands(root):
     fixture(root)
     main, part, draft = (root / p for p in (ENTRY, PART, DRAFT))
@@ -1044,6 +1125,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, indented_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

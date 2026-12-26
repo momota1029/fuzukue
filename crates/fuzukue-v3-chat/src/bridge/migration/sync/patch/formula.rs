@@ -92,9 +92,6 @@ fn project(
         number(&row["yu_start"]).is_some_and(|start| start <= byte)
             && number(&row["yu_end"]).is_some_and(|end| byte < end)
     })?;
-    if formula["kind"] != "inline" {
-        return None;
-    }
     let start = number(&formula["yu_start"])?;
     let ink = before.get(start..number(&formula["yu_end"])?)?;
     let item = map["items"].get(number(&formula["item"])?)?;
@@ -102,6 +99,13 @@ fn project(
     let span = number(&formula["start"])?.checked_sub(base)?
         ..number(&formula["end"])?.checked_sub(base)?;
     let tex = item["original"].as_str()?.get(span)?;
+    match formula["kind"].as_str()? {
+        "equation" | "display" => {
+            return display(ink, byte - start, tex, replacement, files, leaves);
+        }
+        "inline" => {}
+        _ => return None,
+    }
     // Only take a whole letter in math, never part of a control word.
     let sole = |text: &str, is_tex: bool| {
         if text.len() > 4096
@@ -143,6 +147,156 @@ fn project(
         });
     }
     found
+}
+
+// A displayed equation in the map may have flattened TeX line endings,
+// indentation and tabs. Match the complete token sequence inside one
+// literal delimiter pair. Patch one byte of the original, never the
+// normalized snapshot. The normal roundtrip check still has to succeed.
+fn display(
+    ink: &str,
+    byte: usize,
+    tex: &str,
+    replacement: char,
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+) -> Option<Patch> {
+    if ink.len().max(tex.len()) > 4096 || tex.contains(['%', '\u{e000}']) {
+        return None;
+    }
+    let old = ink.get(byte..byte + 1)?;
+    let body = ink.strip_prefix("$$")?.strip_suffix("$$")?;
+    let body = if body.starts_with(':') {
+        body.split_once('\n')?.1
+    } else {
+        body
+    };
+    let only = |ts: &[Token<'_>]| {
+        let mut hit = None;
+        let mut iter = ts.iter().enumerate();
+        while let Some((i, token)) = iter.next() {
+            if token.value == r"\label" {
+                // A label such as eq:x is part of the matching context,
+                // but the x inside it is never the variable to edit.
+                if iter.next()?.1.value != "{" {
+                    return None;
+                }
+                loop {
+                    match iter.next()?.1.value {
+                        "}" => break,
+                        "{" => return None,
+                        _ => {}
+                    }
+                }
+            } else if token.value == old && hit.replace((i, token.offset)).is_some() {
+                return None;
+            }
+        }
+        hit
+    };
+    if ink.len() - 2 - body.len() + only(&tokens(body, false).ok()?)?.1 != byte {
+        return None;
+    }
+    let numbered = (r"\begin{equation}", r"\end{equation}");
+    let bracket = (r"\[", r"\]");
+    let dollars = ("$$", "$$");
+    let star = (r"\begin{equation*}", r"\end{equation*}");
+    let (open, close) = [numbered, bracket, dollars, star]
+        .into_iter()
+        .find(|(a, b)| tex.starts_with(a) && tex.ends_with(b))?;
+    let inner = tex.strip_prefix(open)?.strip_suffix(close)?;
+    let expected = tokens(inner, true).ok()?;
+    let (index, _) = only(&expected)?;
+    let mut found = None;
+    for leaf in leaves {
+        let source = files.get(&leaf.path)?;
+        let active = source.get(leaf.start..leaf.end)?;
+        // The importer spells an unnumbered equation as \[ ... \].
+        for (left, right) in [(open, close)]
+            .into_iter()
+            .chain(((open, close) == bracket).then_some(star))
+        {
+            for (at, _) in active.match_indices(left) {
+                let first = at + left.len();
+                let limit = active.floor_char_boundary(first + 8192 + right.len());
+                let Some((raw, _)) = active[first..limit].split_once(right) else {
+                    continue;
+                };
+                if raw.contains('%')
+                    || source[..leaf.start + at].ends_with('\\')
+                    || source[..leaf.start + at].rsplit('\n').next()?.contains('%')
+                {
+                    continue;
+                }
+                let actual = tokens(raw, true).ok()?;
+                if !actual
+                    .iter()
+                    .map(|t| t.value)
+                    .eq(expected.iter().map(|t| t.value))
+                {
+                    continue;
+                }
+                if found.is_some() {
+                    return None;
+                }
+                let start = leaf.start + first + actual[index].offset;
+                found = Some(Patch {
+                    path: leaf.path.clone(),
+                    start,
+                    end: start + 1,
+                    text: replacement.to_string(),
+                });
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn display_letters_match_literal_delimiters_and_keep_source_spacing() {
+    let ink = "$$:eq_x\n        x^2=2 dot 2.\n    $$";
+    let mapped = r"\begin{equation}\label{eq:x}  x^2=2 \cdot 2. \end{equation}";
+    let original = "\\begin{equation}\\label{eq:x}\r\n\t x^2 = 2 \\cdot 2.\r\n\\end{equation}";
+    let project = |source: &str, formula: &str, tex: &str| {
+        let path = "part.tex".to_owned();
+        let files = BTreeMap::from([(path.clone(), source.to_owned())]);
+        let leaf = Leaf {
+            path,
+            start: 0,
+            end: source.len(),
+        };
+        display(
+            formula,
+            formula.find("x^").unwrap(),
+            tex,
+            't',
+            &files,
+            &[leaf],
+        )
+    };
+    let hit = project(original, ink, mapped).unwrap();
+    assert_eq!(hit.start, original.find("x^").unwrap());
+    assert_eq!(hit.end, hit.start + 1);
+    assert_eq!(hit.text, "t");
+    for source in [
+        format!("%{original}"),
+        original.repeat(2),
+        original.replace("x^", "\\x^"),
+    ] {
+        assert!(project(&source, ink, mapped).is_none());
+    }
+    let plain = "$$ x^2=4 $$";
+    for (source, tex) in [
+        (r"\[ x^2 = 4 \]", r"\[x^2=4\]"),
+        (r"\begin{equation*} x^2 = 4 \end{equation*}", r"\[x^2=4\]"),
+        ("$$ x^2=4 $$", "$$x^2=4$$"),
+    ] {
+        assert_eq!(
+            project(source, plain, tex).unwrap().start,
+            source.find("x^").unwrap()
+        );
+    }
+    assert!(project("$$x^2=x$$", "$$ x^2=x $$", "$$x^2=x$$").is_none());
 }
 
 #[test]

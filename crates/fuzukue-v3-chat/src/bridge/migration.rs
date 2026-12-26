@@ -1276,7 +1276,7 @@ See Theorem~\ref{thm:first}.
 \end{document}",
             &[
                 "my thm = newtheorem",
-                "\\thm(ref=\"thm_first\", title=\"A\u{a0}bound\")",
+                "\\thm(ref=\"thm_first\", title=\"A\u{a0}bound\"):\n    First paragraph",
                 r"\number_ref:thm_first;",
                 r"$$ x in\Meas; $$",
                 "Second paragraph.",
@@ -1424,7 +1424,7 @@ The second section.
                 r"\tbox(size=8.0, lead=11.0)[Sketch]",
                 "my tsgold_badge = badge(",
                 r#"\tsgold_badge("3")"#,
-                r"\srctag{",
+                r"\srctag:",
             ],
         )
     }
@@ -1451,7 +1451,7 @@ Parameter $n$ \dotfill 18
                 r#"align="right""#,
                 r"\rulefill()",
                 r"\dotfill()",
-                r"\multicols(2){",
+                r"\multicols(2):",
                 r"\column_break()",
                 "my note_box = callout(",
                 r"\note_box[A $",
@@ -1551,7 +1551,7 @@ Words.
 \node[above] at (2,1) {$x$};
 \end{tikzpicture}
 \end{document}",
-            &[r"\sketch(x=0.75, y=0.74, scale=1.095){", r"\pin(", "(4, 2)"],
+            &[r"\sketch(x=0.75, y=0.74, scale=1.095):", r"\pin(", "(4, 2)"],
         )
     }
 
@@ -1601,10 +1601,10 @@ Then \[ x^2 = x.\qedhere \]
 \begin{proof}[Another proof]Use the definition.\end{proof}
 \end{document}",
             &[
-                r"\proof{\proof_heading[",
+                "\\proof:\n    \\proof_heading[",
                 r"\number_ref:lem_base;",
                 r"\qed_here()",
-                r#"\proof(title="Another proof"){"#,
+                r#"\proof(title="Another proof"):"#,
             ],
         )
     }
@@ -1634,7 +1634,7 @@ In running text \begin{equation}\label{eq:three} z=3.\end{equation}
                 r#"newtheorem("Lemma", "lemma", "section")"#,
                 r#"newtheorem(style="definition", "Definition", "lemma", "section")"#,
                 r#"newtheorem(style="remark", "Remark", "lemma", "section")"#,
-                r"\proof{",
+                r"\proof:",
                 r#"\tag("E")"#,
                 r#"\tag("B2")"#,
                 r"\paren_ref:eq_one",
@@ -1891,8 +1891,8 @@ x=z\label{eq:one}
         verify_layout_fixture(
             input,
             &[
-                r#"\proposition(ref="thm_p_first", title="条件"){"#,
-                r"\align{",
+                r#"\proposition(ref="thm_p_first", title="条件"):"#,
+                r"\align:",
                 "次の条件",
                 "eq_one",
             ],
@@ -2044,7 +2044,7 @@ The same holds for $y$.
         verify_layout_fixture(
             input,
             &[
-                r#"\enumerate(label="(i)"){"#,
+                r#"\enumerate(label="(i)"):"#,
                 "1. First.",
                 "2. For every",
                 "The same holds",
@@ -2073,7 +2073,7 @@ The same holds for $y$.
                 r#"\anchor("it:one")"#,
                 r#"\anchor_page("it:one")"#,
                 r"\number_ref:lem_one",
-                r#"\enumerate(label="(a)"){"#,
+                r#"\enumerate(label="(a)"):"#,
                 "2. もう一つの項目。",
             ],
         )
@@ -2094,7 +2094,7 @@ The same holds for $y$.
 \end{document}";
         verify_layout_fixture(
             input,
-            &[r"\footnotesize[\framed[確認中]]", "\n\n続きの段落。"],
+            &[r"\footnotesize[\framed[確認中]]", "\n\n    続きの段落。"],
         )
     }
 
@@ -2111,7 +2111,10 @@ The same holds for $y$.
 
 \end{proof}
 \end{document}",
-            &[r"\proof{一つ目。", r"\proof(separate=true){二つ目。"],
+            &[
+                "\\proof:\n    一つ目。",
+                "\\proof(separate=true):\n    二つ目。",
+            ],
         )
     }
 
@@ -2141,7 +2144,7 @@ The same holds for $y$.
             input,
             &[
                 r#"\appendix(short=true, "ja")"#,
-                r#"\enumerate(label="(i)", spacing=0.25, margin=2, around=0.4){"#,
+                r#"\enumerate(label="(i)", spacing=0.25, margin=2, around=0.4):"#,
                 "2. 結論を得る。",
             ],
         )
@@ -2176,7 +2179,8 @@ $\noteabove{$x+y$}{$x,y$ の和}\le 1$
         verify_layout_fixture(
             input,
             &[
-                r"\minipages(widths=(0.46, 0.47), divider=true){",
+                r"\my left_pane:",
+                r"\minipages(widths=(0.46, 0.47), divider=true, left_pane):",
                 r"\double_underline[",
                 r"\wavy_underline[",
                 "my noteabove = stackon(gap = 0.108, lap = true, color = ink(20, 90, 200))",
@@ -2287,7 +2291,7 @@ sec:b}.
                 "Erdős と Świat",
                 "Müller",
                 r#"\code("author@example.invalid")"#,
-                r"\authors{",
+                r"\authors:",
                 r"Müller\thanks[First　",
                 r"Smith\thanks[Second　Note]",
             ],
@@ -2361,7 +2365,7 @@ Text.
         verify_layout_fixture(
             input,
             &[
-                r"\center{",
+                r"\center:",
                 "\\breakline()",
                 "separator(color = ink(23, 46, 82), 543.188, 0.764)",
             ],
@@ -2465,7 +2469,7 @@ After the list.
                 "jsarticle(\n    size=11,\n    margin=20,\n    magnify=false,\n    fixed=true,",
                 r#"equations="document""#,
                 "$$:eq_x",
-                r"\subtitle{",
+                r"\subtitle:",
                 r#"\section_title(numbered=true, ref="sec_k")[空間 $"#,
                 r"\number_ref:sec_k",
                 r"\paren_ref:eq_x",
@@ -2894,7 +2898,7 @@ P(A)&=x\tag{\color{blue}{2.1}}\\
 P(B)&=y\tag{\text{4'}}
 \end{aligned}\]
 \end{document}",
-            &[r"\align{", r#"\tag("2.1")"#, r#"\tag("4'")"#],
+            &[r"\align:", r#"\tag("2.1")"#, r#"\tag("4'")"#],
         )
     }
 
@@ -2935,7 +2939,7 @@ y \in \R \tag{B}
 \end{equation}
 \end{document}",
             &[
-                "$$:eq_first\nx in cal(E)\n$$",
+                "$$:eq_first\n    x in cal(E)\n$$",
                 r#"bb(R) \label("eq_second") \tag("B")"#,
             ],
         )
@@ -2996,10 +3000,10 @@ Normal again.
             input,
             &[
                 r"\Large[Important]",
-                r"\fontsize(20.0){",
+                r"\fontsize(20.0):",
                 "dfrac(1,dfrac(1,2))",
-                r"\Large{",
-                r"\footnotesize{",
+                r"\Large:",
+                r"\footnotesize:",
                 "Normal again.",
             ],
         )
@@ -3122,8 +3126,8 @@ Normal again.
 See \eqref{eq:one}.
 \end{document}",
             &[
-                "$$:\nmultline(",
-                "$$:eq_one\nmultline(",
+                "$$:\n    multline(",
+                "$$:eq_one\n    multline(",
                 "gather(",
                 "gathered(x,y; y,z)",
                 "stack(x,y; z,w)",
@@ -3224,14 +3228,15 @@ See $\eqref{eq:later}$.
         verify_layout_fixture(
             input,
             &[
-                r"\split_columns(0.5, 0.46){",
-                r"\tbox[Left]{",
-                r"\tbox[Right]{",
-                r"\closing{",
+                r"\my left_pane:",
+                r"\split_columns(0.5, 0.46, left_pane):",
+                r"\tbox[Left]:",
+                r"\tbox[Right]:",
+                r"\closing:",
                 "talk(",
-                r#"\frame(section = "1 Overview", short = "1")[Heading]{"#,
+                r#"\frame(section = "1 Overview", short = "1")[Heading]:"#,
                 r"\framesubtitle[Subtitle]",
-                r"\srctag{",
+                r"\srctag:",
                 "Results",
                 "Subtitle",
                 "Takeaway",

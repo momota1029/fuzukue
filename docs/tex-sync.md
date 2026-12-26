@@ -164,6 +164,50 @@ preview.17 で表の編集を含む同期が止まる場合は、編集済みの
 
 古い対応表を使っている場合は、両側を保存し、親原稿を一度同期してから編集を始めます。
 
+## 生成したソースの字下げ
+
+preview.18 より後の開発版では、TeX から生成する Yumark の複数行の本文を
+1 段につき空白 4 個で下げます。証明の中のリストや別行数式では、その中身がさらに 1 段下がります。
+証明の次の段落に移るときは、行頭に戻します。
+
+```yu
+\proof:
+    We use two elementary observations.
+
+    \enumerate:
+        1. Expand the square of the sum.
+
+        2. Collect the remaining terms as a square.
+```
+
+リストの途中でソースだけを折り返すときは、続きの行を項目よりもう 1 段深く字下げします。
+項目と同じ字下げに戻すと、その行からは別の段落になります。
+
+```yu
+\enumerate:
+    1. Expand the square
+        of the sum.
+    2. Collect the terms.
+```
+
+Yumark から新しく TeX を書き出すと、環境の中は空白 2 個ずつ下がります。
+見出しは行頭に置き、`verbatim` の中の空白は保ちます。
+
+```tex
+\begin{proof}
+  We use two elementary observations.
+  \begin{enumerate}
+    \item Expand the square of the sum.
+    \item Collect the remaining terms as a square.
+  \end{enumerate}
+\end{proof}
+```
+
+共著者の TeX に修正を返すときは［同期］を使います。元の TeX のタブや改行コードはそのまま残ります。
+既存の組を開発版に移すときは、両方を保存して親原稿で同期し、差分を確認してから次の編集を始めます。
+旧版の証明で語句や変数を編集していても、行と区切りを対応付けられれば、字下げの変更を先にそろえてから本文を比較します。
+別行数式の変数を 1 文字置き換える場合も、対応する式と変数の位置を特定し、再変換で結果を照合します。
+
 ## 文字と表の組み方
 
 AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズに従います。

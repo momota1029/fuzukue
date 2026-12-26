@@ -1,4 +1,5 @@
 mod arguments;
+mod indent;
 mod styles;
 use super::*;
 use fuzukue_v3::stamp;
@@ -9,6 +10,12 @@ pub(super) struct Change {
     pub end: usize,
     pub insert: String,
 }
+enum Pass<'a> {
+    Delimit,
+    Expand { suffix: &'a str, bibliography: bool },
+    Indent,
+}
+
 impl Document {
     /// Apply generated syntax and rebase *all* nested Yumark spans. Keep
     /// half-open UTF-8 ranges usable by the independent --check-map reader.
@@ -799,15 +806,27 @@ impl Document {
             );
             reply["map"]["citation_keys"] = json!(keys);
         }
-        Self::rewrite(reply, changes, &suffix, bib.is_some())
+        Self::rewrite(
+            reply,
+            changes,
+            Pass::Expand {
+                suffix: &suffix,
+                bibliography: bib.is_some(),
+            },
+        )?;
+        let source = reply["source"].as_str().context("Missing draft")?;
+        let changes = indent::manuscript(source, &reply["map"])?;
+        Self::rewrite(reply, changes, Pass::Indent)
     }
 
-    fn rewrite(
-        reply: &mut Value,
-        mut changes: Vec<Change>,
-        suffix: &str,
-        bibliography: bool,
-    ) -> Result<()> {
+    fn rewrite(reply: &mut Value, mut changes: Vec<Change>, pass: Pass<'_>) -> Result<()> {
+        let (suffix, bibliography) = match pass {
+            Pass::Expand {
+                suffix,
+                bibliography,
+            } => (suffix, bibliography),
+            Pass::Delimit | Pass::Indent => ("", false),
+        };
         changes.sort_by_key(|c| (c.start, c.end));
         if changes.is_empty() && suffix.is_empty() {
             return Ok(());
@@ -833,16 +852,16 @@ impl Document {
         }
         source.push_str(&old[last..]);
         source.push_str(suffix);
-        let shift = |v: &mut Value, before_insert: bool| -> Result<()> {
+        let offset = |v: &Value, before_insert: bool| -> Result<usize> {
             let byte = v.as_u64().context("Invalid source map offset")? as usize;
             let n = delta.partition_point(|&(end, insert, _)| {
                 end < byte || (end == byte && !(before_insert && insert))
             });
-            if n > 0 {
-                *v = json!(byte
-                    .checked_add_signed(delta[n - 1].2)
-                    .context("Invalid shifted offset")?);
-            }
+            byte.checked_add_signed(if n == 0 { 0 } else { delta[n - 1].2 })
+                .context("Invalid shifted offset")
+        };
+        let shift = |v: &mut Value, before_insert: bool| -> Result<()> {
+            *v = json!(offset(v, before_insert)?);
             Ok(())
         };
         let spans = |v: &mut Value| -> Result<()> {
@@ -850,9 +869,25 @@ impl Document {
             shift(&mut v["yu_end"], false)
         };
         let map = &mut reply["map"];
+        let items = map["items"].as_array_mut().context("Missing items")?;
+        let mut ranges = items
+            .iter()
+            .map(|item| {
+                Ok((
+                    offset(&item["yu_start"], false)?,
+                    offset(&item["yu_end"], false)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if matches!(pass, Pass::Indent) && !indent::delimiters(&source, &mut ranges) {
+            // If several markers would have to share a single byte, keep
+            // the explicit arguments and the verified ranges intact.
+            return Ok(());
+        }
         let mut bytes = Vec::new();
-        for block in map["items"].as_array_mut().context("Missing items")? {
-            spans(block)?;
+        for (block, (i, j)) in items.iter_mut().zip(ranges) {
+            block["yu_start"] = json!(i);
+            block["yu_end"] = json!(j);
             for key in ["start", "end", "yu_start", "yu_end"] {
                 bytes.extend_from_slice(
                     &block[key]
@@ -861,8 +896,6 @@ impl Document {
                         .to_be_bytes(),
                 );
             }
-            let i = block["yu_start"].as_u64().unwrap() as usize;
-            let j = block["yu_end"].as_u64().unwrap() as usize;
             if let Some(reasons) = block["review"].as_array_mut() {
                 if !source[i..j].contains("\\literal(") {
                     reasons.retain(|v| v != "literal TeX");

@@ -251,8 +251,14 @@ impl Import {
                     }
                     _ => after,
                 };
-                check(&before, &after, true)
-                    .with_context(|| format!("原本を保ったまま変更できません: {first}"))
+                check(&before, &after, true).with_context(|| {
+                    if let Some(line) = detached_list_line(&self.source, target) {
+                        return format!(
+                            "Yumark の {line} 行目はリストの続きではなく別の段落になります。同じ項目を折り返す場合は、この行を項目の先頭より 1 段深く字下げしてください"
+                        );
+                    }
+                    format!("原本を保ったまま変更できません: {first}")
+                })
             }
         }
     }
@@ -342,6 +348,36 @@ impl Import {
         }
         Ok((fresh, changes))
     }
+}
+
+// A continuation line needs a deeper margin than its list marker. Only
+// suggest indentation for a single recognizable wrap. Do not silently
+// flatten a separate paragraph or change the author's manuscript.
+fn detached_list_line(source: &str, target: &str) -> Option<usize> {
+    let mut original = source.lines();
+    let mut edited = target.lines().enumerate();
+    while let (Some(old), Some((i, line))) = (original.next(), edited.next()) {
+        if old == line {
+            continue;
+        }
+        let body = line.trim_start_matches([' ', '\t']);
+        let marker = body.split_ascii_whitespace().next()?;
+        if marker != "-"
+            && !marker
+                .strip_suffix('.')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        let (_, next) = edited.next()?;
+        let rest = next.trim_start_matches([' ', '\t']);
+        return (!rest.is_empty()
+            && next.len() - rest.len() <= line.len() - body.len()
+            && old.strip_prefix(line)?.strip_prefix(' ')? == rest
+            && original.eq(edited.map(|(_, s)| s)))
+        .then_some(i + 2);
+    }
+    None
 }
 
 // Compare printed output, accounting for the AMS importer's display line.
