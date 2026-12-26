@@ -109,8 +109,20 @@ fn only_substitute_unescaped_macro_parameters() {
     assert!(substitute("#3", &["one", "two"]).is_none());
 }
 
+pub(super) fn parts<'a>(s: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    scan(s, name, |_| {})
+}
+
+// An inner proof owns its own QED. It must neither close the enclosing
+// proof nor suppress the mark that belongs to the enclosing proof.
+pub(super) fn proof_parts(s: &str) -> Option<(&str, &str, bool)> {
+    let mut manual = false;
+    let (body, tail) = scan(s, "proof", |cmd| manual |= cmd == "qedhere")?;
+    Some((body, tail, manual))
+}
+
 // Consume the matching \end, skipping literal examples and nested instances.
-pub(super) fn parts<'a>(mut s: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+fn scan<'a>(mut s: &'a str, name: &str, mut outer: impl FnMut(&str)) -> Option<(&'a str, &'a str)> {
     let start = s;
     let mut nested = 0usize;
     while !s.is_empty() {
@@ -132,12 +144,32 @@ pub(super) fn parts<'a>(mut s: &'a str, name: &str) -> Option<(&'a str, &'a str)
                     continue;
                 }
             }
+            if nested == 0 {
+                outer(cmd);
+            }
             s = t;
         } else {
             s = &s[s.chars().next()?.len_utf8()..];
         }
     }
     None
+}
+
+#[test]
+fn nested_proof_marks_belong_to_their_own_environment() {
+    let input = r"Start. % \qedhere\end{proof}
+\verb|\qedhere|
+\begin{proof}[Part]
+  \[a=b.\qedhere\]
+\end{proof}
+Finish.\end{proof} Next.";
+    let (body, tail, manual) = proof_parts(input).unwrap();
+    assert!(body.ends_with("Finish.") && body.contains(r"\end{proof}"));
+    assert_eq!(tail, " Next.");
+    assert!(!manual);
+    let inner = body.split_once(r"\begin{proof}").unwrap().1;
+    assert!(proof_parts(inner).unwrap().2);
+    assert!(proof_parts(r"\begin{proof}x\end{proof}").is_none());
 }
 
 impl Document {

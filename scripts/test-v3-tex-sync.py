@@ -267,6 +267,121 @@ After the proof.""".encode() in original
     assert b"Fix\n            a positive" in draft.read_bytes()
 
 
+def equation_rows(root):
+    fixture(root)
+    main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
+    source = r"""\documentclass[uplatex]{jsarticle}
+\usepackage{amsmath,amsthm}
+\begin{document}
+\section{Open}
+\begin{proof}
+    We start here.
+    \begin{equation}\label{eq:pair}
+        \begin{aligned}
+            x&= k + 1 \\
+            y&= z - 2
+        \end{aligned}
+    \end{equation}
+    Done.
+\end{proof}
+
+\begin{multline}\label{eq:long}
+    p+q+r\\
+    =h+j\\
+    -g
+\end{multline}
+See \eqref{eq:pair} and \eqref{eq:long}. % coauthor
+\end{document}
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    original = draft.read_bytes()
+    assert main.read_bytes() == source
+    assert r"""\proof:
+    We start here.
+
+    $$:eq_pair
+        x & =k+1 \
+        y & =z-2
+    $$
+
+    Done.""".encode() in original
+    assert r"""$$:eq_long
+    multline(p+q+r,
+      =h+j,
+      -g)
+$$""".encode() in original
+    assert b"\n\n\n\n" not in original
+    data = json.loads(mapping.read_bytes())
+    assert len(data["math"]["formulas"]) == 2
+    for f in data["math"]["formulas"]:
+        span = original[f["yu_start"]:f["yu_end"]]
+        assert span.startswith(b"$$:eq_") and span.endswith(b"$$")
+    # Change one variable in the second row while a coauthor edits the proof.
+    change(draft, "z-2", "v-2")
+    change(main, "We start", "We begin")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"We start", b"We begin").replace(b"z - 2", b"v - 2")
+    assert main.read_bytes() == source
+    assert b"    We begin here." in draft.read_bytes()
+    change(draft, "h+j", "h+m")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == source.replace(b"h+j", b"h+m")
+    assert json.loads(mapping.read_bytes())["draft"]["source"].encode() == draft.read_bytes()
+    request(root, "clean", DRAFT)
+
+
+def cases_and_matrices(root):
+    fixture(root)
+    main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
+    source = r"""\documentclass{amsart}
+\usepackage{amsmath,amssymb}
+\newcommand{\R}{\mathbb R}
+\begin{document}
+\section{Notes}
+\begin{proof}
+    Fix a variable.
+    \begin{equation}\label{eq:pair}
+        h(x) = \begin{cases}
+          \frac{1}{2} & x < 0,\\
+          x + y & x \in \R.
+        \end{cases}
+    \end{equation}
+    A matrix
+    \[
+        A = \begin{pmatrix} x & y \\ z & w \end{pmatrix}.
+    \]
+\end{proof}
+See \eqref{eq:pair}.
+\end{document}
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    yu = draft.read_text(encoding="utf-8")
+    assert r"""        h(x)= cases(
+            frac(1,2) & x<0 "," ,
+            x+y & x in bb(R).
+        )""" in yu
+    assert """        A= mat(
+            x, y;
+            z, w
+        ) .""" in yu
+    formulas = json.loads(mapping.read_bytes())["math"]["formulas"]
+    calls = [u for f in formulas for u in f["uses"]]
+    assert len(calls) == 1
+    use = calls[0]
+    assert yu.encode()[use["yu_start"]:use["yu_end"]] == b"bb(R)"
+    change(draft, "x+y", "x+r")
+    change(main, "Fix a variable", "Select a variable")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"Fix a variable", b"Select a variable").replace(b"x + y", b"x + r")
+    assert main.read_bytes() == source
+    change(draft, "z, w", "q, w")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == source.replace(b"z & w", b"q & w")
+    request(root, "clean", DRAFT)
+
+
 def commands(root):
     fixture(root)
     main, part, draft = (root / p for p in (ENTRY, PART, DRAFT))
@@ -1125,6 +1240,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, indented_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, indented_roundtrip, equation_rows, cases_and_matrices, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

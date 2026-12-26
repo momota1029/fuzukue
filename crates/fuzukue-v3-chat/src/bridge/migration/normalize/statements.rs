@@ -516,7 +516,7 @@ impl Document {
 
     // amsthm opens a trivlist. Its heading and the QED box both belong
     // to the running text, including when a proof starts on a new line.
-    pub(super) fn js_proof(&mut self, body: &str, depth: usize) -> Result<()> {
+    pub(super) fn js_proof(&mut self, body: &str, depth: usize, manual: bool) -> Result<()> {
         let js = self.layout.js.as_ref().unwrap();
         let name = js.proof_name.as_deref().unwrap_or("Proof");
         let (heading, body) = option(body).unwrap_or((name, body));
@@ -530,7 +530,6 @@ impl Document {
             || body.trim_end().ends_with(r"\par");
         let body = body.trim();
         let default = self.statements.proof.get_or_insert_with(|| name.to_owned());
-        let manual = body.contains(r"\qedhere");
         let rich = jsclasses::literal(&heading).is_none() || heading.ends_with(['.', '!', '?']);
         let mut opts = vec![];
         if !rich && &heading != default {

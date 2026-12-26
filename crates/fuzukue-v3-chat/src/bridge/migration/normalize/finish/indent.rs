@@ -91,6 +91,9 @@ fn layout(
     Ok(changes)
 }
 
+mod spacing;
+mod tables;
+pub(super) use spacing::spacing;
 mod upgrade;
 
 enum Action<'a> {

@@ -613,7 +613,9 @@ impl Document {
             || body.contains(r"\tag")
             || body.contains(r"\notag")
             || body.contains(r"\nonumber")
-            || !plain && (self.layout.ams.is_none() || self.macros.contains_key("theequation"))
+            || !plain
+                && (self.layout.ams.is_none() && self.layout.js.is_none()
+                    || self.macros.contains_key("theequation"))
         {
             return Ok(false);
         }
@@ -639,7 +641,8 @@ impl Document {
             }
             self.formula_body(line, 0, MathContext::Argument)?;
         }
-        self.atom(if multline { ")\n" } else { ")" });
+        // An equation label already moves the final $$ to its own line.
+        self.atom(if multline && plain { ")\n" } else { ")" });
         Ok(true)
     }
 

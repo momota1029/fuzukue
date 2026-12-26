@@ -3138,6 +3138,61 @@ See \eqref{eq:one}.
     }
 
     #[test]
+    fn inner_claim_does_not_flatten_the_enclosing_proof() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex]{jsarticle}
+\usepackage{amsmath,amsthm}
+\newtheorem{claim}{Claim}
+\begin{document}
+\begin{proof}
+Outer.
+\begin{claim}A claim.\end{claim}
+\begin{proof}[Step]
+Inside.
+\end{proof}
+The conclusion.
+\end{proof}
+After.
+\end{document}",
+            &[
+                "\\proof:\n    Outer.",
+                "    \\proof(title=\"Step\"):\n        Inside.",
+                "    The conclusion.\n\nAfter.",
+            ],
+        )
+    }
+
+    #[test]
+    fn japanese_multline_keeps_the_group_label_and_source_rows() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex]{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\begin{multline}\label{eq:one}
+    a+b+c\\
+    =d+e\\
+    +f
+\end{multline}
+\begin{equation}\label{eq:two}
+    \begin{aligned}
+    x &= y+1\\
+    & = z
+    \end{aligned}
+\end{equation}
+\begin{align*}x&=a\\ & =b\end{align*}
+See \eqref{eq:one} and \eqref{eq:two}.
+\end{document}",
+            &[
+                "$$:eq_one\n    multline(a+b+c,\n      =d+e,\n      +f)\n$$",
+                "$$:eq_two\n    x & =y+1 \\\n    & =z\n$$",
+                "\\align:\n    $$ x & =a $$\n\n    $$ & =b $$\n\nSee",
+                r"\paren_ref:eq_one;",
+                r"\paren_ref:eq_two;",
+            ],
+        )
+    }
+
+    #[test]
     fn js_equations_preserve_group_counters_across_headings_and_explicit_tags() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsmath}

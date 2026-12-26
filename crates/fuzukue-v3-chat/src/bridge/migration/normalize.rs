@@ -3038,10 +3038,10 @@ impl Document {
                                     .js
                                     .as_ref()
                                     .is_some_and(|js| js.proof_name.is_some())
-                                && let Some((body, after)) = tail.split_once(r"\end{proof}")
-                                && !body.contains(r"\begin{proof}") =>
+                                && let Some((body, after, manual)) =
+                                    environments::proof_parts(tail) =>
                         {
-                            self.js_proof(body, depth)?;
+                            self.js_proof(body, depth, manual)?;
                             next = after;
                         }
                         "proof"

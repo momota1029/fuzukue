@@ -193,3 +193,111 @@ fn distinct_closing_items_keep_their_own_line_breaks() {
     }
     assert!(ranges.windows(2).all(|w| w[0].1 == w[1].0));
 }
+
+fn spaced(source: &str, map: &Value) -> String {
+    let mut result = source.to_owned();
+    let mut changes = spacing(source, map);
+    changes.sort_by_key(|c| c.start);
+    for c in changes.into_iter().rev() {
+        result.replace_range(c.start..c.end, &c.insert);
+    }
+    result
+}
+
+#[test]
+fn display_rows_inherit_the_margin_without_splitting_calls_or_strings() {
+    let apply = |s: &str| {
+        let start = s.find("$$").unwrap();
+        let end = s.rfind("$$").unwrap() + 2;
+        spaced(
+            s,
+            &json!({"math":{"formulas":[{"kind":"display","yu_start":start,"yu_end":end}]}}),
+        )
+    };
+    let before = r#"\proof:
+    $$ \Gauss;(x) & = "a \ b" \  & = z \ & = 0 $$
+Outside."#;
+    let after = r#"\proof:
+    $$
+        \Gauss;(x) & = "a \ b" \
+        & = z \
+        & = 0
+    $$
+Outside."#;
+    assert_eq!(apply(before), after);
+    assert_eq!(apply(after), after);
+
+    let labelled = "$$:eq_pair\n    x &=1 \\ & =z\n$$";
+    let expected = "$$:eq_pair\n    x &=1 \\\n    & =z\n$$";
+    assert_eq!(apply(labelled), expected);
+    assert_eq!(apply(expected), expected);
+    let prose = "    A sentence. \t  \n\n    $$ x=y $$";
+    assert_eq!(apply(prose), "    A sentence.\n\n    $$ x=y $$");
+    for text in [
+        "  \n\n$$ x=y $$",
+        "Code  \n$$ x=y $$",
+        "Keep. \n\n$$ x=y $$ and text",
+    ] {
+        assert_eq!(apply(text), text);
+    }
+    let inline = r#"A $$ x \ y $$ in prose."#;
+    assert_eq!(apply(inline), inline);
+}
+
+#[test]
+fn spare_paragraph_breaks_respect_mapped_closings_and_the_odd_newline() {
+    let source = "my a = 1\n\n\n\n...\n\n\n\nFirst\n\n\n\n\nNext\n\n\n\n\n\nAfter";
+    let at = source.find("Next").unwrap() + 4;
+    let items = (0..3)
+        .map(|n| json!({"yu_start":at+n,"yu_end":at+n+1}))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        spaced(source, &json!({"items":items})),
+        "my a = 1\n\n\n\n...\n\nFirst\n\n\nNext\n\n\n\nAfter"
+    );
+}
+
+#[test]
+fn multiline_cases_and_nested_matrices_follow_their_argument_boundaries() {
+    let apply = |s: &str| {
+        let start = s.find("$$").unwrap();
+        let end = s.rfind("$$").unwrap() + 2;
+        spaced(
+            s,
+            &json!({"math":{"formulas":[{"kind":"display","yu_start":start,"yu_end":end}]}}),
+        )
+    };
+    let compact = r#"    $$ f(x)=cases(mat(1,frac(a,b); 3,4) & x in \R;, "a,b" & x<0,) $$"#;
+    let long = r#"    $$
+        f(x)=cases(
+            mat(
+                1,frac(a,b);
+                3,4
+            ) & x in \R;,
+            "a,b" & x<0,
+        )
+    $$"#;
+    assert_eq!(apply(compact), long);
+    assert_eq!(apply(long), long);
+    let labelled = r#"$$:pair
+    bmat(\R; + x,0;0,"\u{3b}") + mat(1,2)
+$$"#;
+    let expanded = r#"$$:pair
+    bmat(
+        \R; + x,0;
+        0,"\u{3b}"
+    ) + mat(1,2)
+$$"#;
+    assert_eq!(apply(labelled), expanded);
+    assert_eq!(apply(expanded), expanded);
+    for s in [
+        r#"$$ "cases(a,b)" + mat(a,b) $$"#,
+        r"$$ \cases(x,y) $$",
+        r"$$ cases(a,) $$",
+        r"$$ substack(i;j) $$",
+        r"$$ cases(a,b $$",
+        r"Text $$ mat(a;b) $$ here.",
+    ] {
+        assert_eq!(apply(s), s);
+    }
+}

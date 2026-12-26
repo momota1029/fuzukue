@@ -816,6 +816,11 @@ impl Document {
         )?;
         let source = reply["source"].as_str().context("Missing draft")?;
         let changes = indent::manuscript(source, &reply["map"])?;
+        Self::rewrite(reply, changes, Pass::Indent)?;
+        // A nested display gets its final margin only after its enclosing
+        // block is indented. Its rows share that margin on continuation.
+        let source = reply["source"].as_str().context("Missing draft")?;
+        let changes = indent::spacing(source, &reply["map"]);
         Self::rewrite(reply, changes, Pass::Indent)
     }
 
