@@ -112,6 +112,7 @@ jobs:
           cargo build --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml --bin fuzukue-v3-client
           if [[ $RUNNER_OS == Windows ]]; then
             cargo test --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml --test windows_update
+            powershell.exe -NoProfile -NonInteractive -STA -File scripts/test-v3-tray.ps1 -Server target/release/fuzukue-v3-server.exe
           fi
       - name: Stage Windows programs
         if: runner.os == 'Windows'
@@ -151,6 +152,7 @@ jobs:
           python3 -B scripts/test-v3-permissions.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-cards.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-tls.py "$PWD/target/release/fuzukue-v3-server"
+          python3 -B scripts/test-v3-session.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-development.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-agents.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-office.py "$PWD/target/release/fuzukue-v3-server"

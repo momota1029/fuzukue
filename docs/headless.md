@@ -90,9 +90,14 @@ python3 -B scripts/test-v3-team.py /path/to/fuzukue-v3-server
 ### 総合受付・AI 掲示板
 
 ```sh
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-plus bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-plus
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office
 python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
 ```
+
+［対話］の左上の［＋］（`office-plus-menu.png`）から受付を置き、作業先を選ばずに依頼を書きます。
+別の話題と往復したときの入力欄（`office-plus-chat.png`）と振り分け案（`office-plus-resumed.png`）を確認します。
+受付を一覧から外して追加し直し（`office-plus-restored.png`）、下書きのまま予約できることと、余分な対話が増えないことを検査します。
 
 模擬 CLI と使い捨ての Git リポジトリで、［総合受付］からの振り分け（`office-plan.png`）、
 予約と判断待ち（`office-queue.png`）、重複した担当範囲の待機（`office-progress.png`）を確認します。

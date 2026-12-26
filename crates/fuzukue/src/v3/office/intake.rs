@@ -161,10 +161,11 @@ impl Desk {
             self.office.error = tr!("v3-agent-unreadable").into();
             return;
         }
-        let target = self
-            .threads
-            .iter()
-            .find(|t| t.key == self.file && !t.archived && t.app().is_empty());
+        // A pinned intake is an independent topic. The chat behind it must
+        // never supply an implicit workspace, model override or permission.
+        let target = self.threads.iter().find(|t| {
+            !self.office.in_rail() && t.key == self.file && !t.archived && t.app().is_empty()
+        });
         let route = Route {
             title: target.map_or_else(|| compact(&message, 24), |t| t.title.clone()),
             file: target.map_or_else(String::new, |t| t.key.clone()),
@@ -618,7 +619,11 @@ impl Desk {
                             .disabled(self.office.busy || text.is_empty()),
                         ),
                 )
-                .child(hint(tr!("v3-office-help")))
+                .child(hint(if self.office.in_rail() {
+                    tr!("v3-office-rail-help")
+                } else {
+                    tr!("v3-office-help")
+                }))
                 .child(
                     div().id("office-input").h(px(115.)).flex_none().child(
                         Textarea::new(input)

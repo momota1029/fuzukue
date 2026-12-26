@@ -31,6 +31,34 @@ pub type Pipe = Box<dyn Channel>;
 pub fn read<T: DeserializeOwned>(io: &mut Pipe) -> Result<T> {
     let mut length = [0; 4];
     io.read_exact(&mut length)?;
+    read_frame(io, length)
+}
+
+/// A hidden desk can be silent indefinitely. Only wait between complete
+/// requests. The first request, partial frames and replies keep their deadlines.
+pub fn next_request(io: &mut Pipe) -> Result<Request> {
+    let mut length = [0; 4];
+    loop {
+        match io.read_exact(&mut length[..1]) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
+    io.read_exact(&mut length[1..])?;
+    read_frame(io, length)
+}
+
+fn read_frame<T: DeserializeOwned>(io: &mut Pipe, length: [u8; 4]) -> Result<T> {
     let n = u32::from_be_bytes(length) as usize;
     ensure!((1..=LIMIT).contains(&n), "frame size out of range");
     let mut data = vec![0; n];

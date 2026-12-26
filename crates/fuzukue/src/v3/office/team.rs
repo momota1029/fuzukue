@@ -137,13 +137,6 @@ impl Desk {
         .disabled(self.office.busy)
     }
 
-    fn new_goal(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.show_office(Page::Intake, w, cx);
-        if let Some(input) = &self.office.draft {
-            input.update(cx, |e, cx| e.focus(w, cx));
-        }
-    }
-
     pub(super) fn team_page(&self, cx: &Cx) -> Div {
         let team = &self.office.board.team;
         let jobs = &self.office.board.jobs;
@@ -181,7 +174,7 @@ impl Desk {
                         .when(self.can_reserve_team(), |row| {
                             row.child(
                                 control("team-new", tr!("v3-team-new"), cx, |s, w, cx| {
-                                    s.new_goal(w, cx)
+                                    s.open_intake(w, cx)
                                 })
                                 .disabled(self.office.busy),
                             )

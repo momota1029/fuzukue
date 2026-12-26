@@ -8,6 +8,7 @@ mod local_codex;
 mod office;
 mod preview;
 mod reception;
+mod session;
 mod store;
 mod tex_sync;
 mod workspaces;
@@ -674,11 +675,10 @@ impl Server {
             }
         }
     }
-    fn serve(&self, mut pipe: wire::Pipe) -> Result<()> {
+    fn serve(&self, mut connection: session::Connection, mut r: Request) -> Result<()> {
         let mut layout = preview::Reader::default();
         let mut copy: Option<folders::FolderCopy> = None;
         loop {
-            let r = wire::read(&mut pipe)?;
             let mut relay = None;
             let reply = (|| -> Result<Reply> {
                 match r {
@@ -710,19 +710,32 @@ impl Server {
                     message: format!("{e:#}"),
                 }
             });
-            wire::write(&mut pipe, &reply)?;
+            wire::write(&mut connection.pipe, &reply)?;
             if let Some(calls) = relay {
-                return workspaces::relay(&mut pipe, calls);
+                return workspaces::relay(&mut connection.pipe, calls);
             }
+            r = connection.next(copy.is_some())?;
         }
     }
 }
 fn main() -> Result<()> {
+    let mut reply = session::Announcement::default();
+    let result = run(&mut reply);
+    if let Err(error) = &result {
+        if reply.0.is_some() {
+            reply.send(&format!("ERROR {error:#}"))?;
+        }
+    }
+    result
+}
+
+fn run(reply: &mut session::Announcement) -> Result<()> {
     match std::env::args_os()
         .nth(1)
         .and_then(|a| a.into_string().ok())
         .as_deref()
     {
+        Some("--session-status" | "--stop-session") => return session::probe(),
         Some("--tex-sync") => return tex_sync::run(),
         Some("--tex-preview") => return tex_sync::preview(),
         _ => {}
@@ -797,6 +810,9 @@ fn main() -> Result<()> {
     let (mut root, mut home, mut tls, mut codex, mut demo) = (None, None, None, None, false);
     let mut extra = Vec::new();
     let mut desktop = None;
+    let mut reuse = false;
+    let mut keep_alive = false;
+    let mut client_tls = None;
     let mut development = false;
     let mut manage_workspaces = false;
     let mut agents = false;
@@ -805,6 +821,10 @@ fn main() -> Result<()> {
         match option.as_str() {
             "--development"=>development=true,
             "--manage-workspaces"=>manage_workspaces=true,
+            "--reuse" => reuse = true,
+            "--ready-file" => reply.0 = Some(path()?),
+            "--client-tls" => client_tls = Some(path()?),
+            "--keep-alive" => keep_alive = true,
             "--desktop" => desktop=Some(format!("{:032x}",rand::random::<u128>())),
             "--folder" => extra.push(args.next().context("--folder NAME=DIR")?),
             "--root" => root = Some(path()?),
@@ -815,7 +835,7 @@ fn main() -> Result<()> {
             "--local-codex" => codex = Some(local_codex::find().context("No local Codex CLI. Set FUZUKUE_SERVER_CODEX to the full executable path.")?),
             "--demo" => demo = true,
             "--connect" | "--listen" => addr = args.next().context("expected ip:port")?.parse()?,
-            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] [--development] [--manage-workspaces] (--demo | --agents | --codex EXE | --local-codex)"),
+            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] [--keep-alive | --desktop [--reuse [--client-tls DIR]]] [--development] [--manage-workspaces] (--demo | --agents | --codex EXE | --local-codex)"),
         }
     }
     let home = home.context("--home DIR")?;
@@ -846,6 +866,21 @@ fn main() -> Result<()> {
     if agents {
         codex = local_codex::find();
     }
+    ensure!(!reuse || desktop.is_some(), "--reuse requires --desktop");
+    ensure!(reply.0.is_none() || reuse, "--ready-file requires --reuse");
+    ensure!(
+        client_tls.is_none() || reuse,
+        "--client-tls requires --reuse"
+    );
+    ensure!(
+        !keep_alive || desktop.is_none(),
+        "--keep-alive is for standalone servers"
+    );
+    let root = root.context("--root DIR")?;
+    let Some(lock) = session::acquire(&home, &root, reuse, demo, client_tls.as_deref(), reply)?
+    else {
+        return Ok(());
+    };
     let chat = if let Some(path) = codex {
         ensure!(
             path.is_absolute() && path.is_file(),
@@ -863,7 +898,8 @@ fn main() -> Result<()> {
         }
         _ => chat,
     };
-    let mut store = Store::open(&root.context("--root DIR")?, &home)?;
+    let owner = same_file::Handle::from_file(lock.try_clone()?)?;
+    let mut store = Store::open_locked(&root, &home, lock)?;
     store.folders.register(extra)?;
     if desktop.is_some() || manage_workspaces {
         store.folders.restore_workspaces(manage_workspaces)?;
@@ -907,29 +943,11 @@ fn main() -> Result<()> {
         runtime: runtime.handle().clone(),
         jobs: Arc::new(Semaphore::new(MAX_JOBS)),
     };
-    if let Some(key) = &server.desktop {
+    let published = session::publish(&server, tls.is_some(), reply, owner)?;
+    if server.desktop.is_some() {
         server.start_office();
-        println!("LISTEN {} {key}", socket.local_addr()?);
-    } else {
-        println!("LISTEN {}", socket.local_addr()?);
     }
-    let limit = Arc::new(Semaphore::new(24));
-    for stream in socket.incoming() {
-        let stream = stream?;
-        let Ok(permit) = limit.clone().try_acquire_owned() else {
-            continue;
-        };
-        let server = server.clone();
-        let listener = listener.clone();
-        std::thread::spawn(move || {
-            let _permit = permit;
-            let result = listener.accept(stream).and_then(|pipe| server.serve(pipe));
-            if let Err(e) = result {
-                if e.downcast_ref::<std::io::Error>().is_none() {
-                    eprintln!("connection: {e:#}");
-                }
-            }
-        });
-    }
-    Ok(())
+    runtime.block_on(session::listen(
+        &server, socket, listener, keep_alive, &published,
+    ))
 }

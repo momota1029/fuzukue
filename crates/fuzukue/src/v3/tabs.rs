@@ -119,11 +119,17 @@ pub(super) struct Tabs {
     drafts: Vec<String>,
     owners: std::collections::BTreeMap<String, String>,
     pub show_history: bool,
+    pub office_pinned: bool,
     pub close_after_save: Option<Instant>,
 }
 
 impl Tabs {
     fn restore(&mut self, session: Session) {
+        self.office_pinned = Self::read_settings(session.path.with_extension("office.json"))
+            .unwrap_or_else(|e| {
+                eprintln!("loading the front desk pin: {e:#}");
+                false
+            });
         self.path = Some(session.path);
         self.active = session.active;
         for (app, saved) in session.rails {
@@ -213,6 +219,16 @@ impl Tabs {
             self.agent_default = run;
         }
         Ok(())
+    }
+
+    // Only explicit changes to the pin write it. A second window may have
+    // changed the open manuscripts or the pin since this window started.
+    pub fn pin_office(&mut self, pinned: bool) {
+        self.office_pinned = pinned;
+        let Some(path) = &self.path else { return };
+        if let Err(e) = Self::write_settings(&path.with_extension("office.json"), &pinned) {
+            eprintln!("saving the front desk pin: {e:#}");
+        }
     }
 
     fn save(&self) {
@@ -403,9 +419,10 @@ impl Desk {
         is_dialogue(&self.file) && self.apps[self.active].key == "research"
     }
     pub fn open_dialogue(&mut self, w: &mut Window, cx: &mut Cx) {
-        if !self.tabs.initialized {
+        if !self.tabs.initialized || w.has_marked_text(cx) {
             return;
         }
+        self.office.leave_rail();
         // A closed final conversation must only be restored from the archive.
         let open = self
             .threads
@@ -417,6 +434,8 @@ impl Desk {
             .or_else(|| open.into_iter().next())
         {
             self.switch(t.key.clone(), 0, w, cx)
+        } else if self.office.enabled && self.tabs.office_pinned {
+            self.open_rail_office(false, w, cx);
         } else if self.can_close(cx) {
             self.schedule(sync::Operation::CreateThread, cx)
         }
@@ -436,6 +455,9 @@ impl Desk {
         cx: &Cx,
     ) -> Vec<(usize, String, String, bool)> {
         let mut rows = Vec::new();
+        // A pinned front desk can be selected from another connection while a
+        // manuscript is still open behind it. Always list the requested rail.
+        let app = if global { "" } else { self.tab_app() };
         let Some(host) = self.workspace.upgrade() else {
             return rows;
         };
@@ -453,7 +475,7 @@ impl Desk {
                 }
             };
             if history {
-                for key in desk.tabs.archived(self.tab_app()) {
+                for key in desk.tabs.archived(app) {
                     let text = if is_dialogue(key) {
                         title(
                             desk.threads
@@ -467,9 +489,9 @@ impl Desk {
                     rows.push((server, key.clone(), text, false));
                 }
             } else {
-                if global || self.tab_app() == "research" {
+                if global || app == "research" {
                     for t in &desk.threads {
-                        if t.app() == self.tab_app() && !desk.tabs.closed(self.tab_app(), &t.key) {
+                        if t.app() == app && !desk.tabs.closed(app, &t.key) {
                             rows.push((server, t.key.clone(), title(&t.title), t.running));
                         }
                     }
@@ -479,7 +501,7 @@ impl Desk {
                 }
                 rows.extend(
                     desk.tabs
-                        .open(self.tab_app())
+                        .open(app)
                         .iter()
                         .map(|key| (server, key.clone(), key.clone(), false)),
                 );
@@ -590,6 +612,54 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinning_an_office_survives_restart_without_creating_or_archiving_a_thread() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("tabs.json");
+        std::fs::write(&path, br#"{"active":null,"rails":{}}"#)?;
+        let mut tabs = Tabs::default();
+        tabs.restore(Session::read(path.clone())?);
+        assert!(!tabs.office_pinned);
+        tabs.pin_office(true);
+        tabs.pin_office(true);
+        let mut restored = Tabs::default();
+        restored.restore(Session::read(path.clone())?);
+        assert!(restored.office_pinned);
+        assert!(restored.open("").is_empty() && restored.archived("").is_empty());
+        let mut other = Tabs::default();
+        other.restore(Session::read(profile.path().join("other.json"))?);
+        assert!(!other.office_pinned);
+        restored.pin_office(false);
+        restored.restore(Session::read(path)?);
+        assert!(!restored.office_pinned && restored.rails.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn pinning_an_office_and_saving_manuscripts_in_other_windows_are_independent() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("tabs.json");
+        let open_window = || -> Result<Tabs> {
+            let mut tabs = Tabs::default();
+            tabs.restore(Session::read(path.clone())?);
+            Ok(tabs)
+        };
+
+        let mut first = open_window()?;
+        let mut second = open_window()?;
+        first.pin_office(true);
+        second.activate("writing", "a.yu");
+        let mut third = open_window()?;
+        assert!(third.office_pinned);
+        first.pin_office(false);
+        assert_eq!(open_window()?.open("writing"), &["a.yu"]);
+        third.activate("writing", "b.yu");
+        let restored = open_window()?;
+        assert!(!restored.office_pinned);
+        assert_eq!(restored.open("writing"), &["a.yu", "b.yu"]);
+        Ok(())
+    }
+
     #[test]
     fn agent_choices_follow_the_local_server_and_thread_and_reset_individually() -> Result<()> {
         let profile = tempfile::tempdir()?;

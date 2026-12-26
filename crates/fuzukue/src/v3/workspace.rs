@@ -140,6 +140,7 @@ impl Workspace {
         w.blur(cx);
         let (layout, appearance) = self.desks[self.active].update(cx, |old, _| {
             old.foreground = false;
+            old.office.leave_rail();
             (old.layout.clone(), old.appearance.clone())
         });
         self.active = server;
@@ -195,6 +196,7 @@ impl Workspace {
         };
         self.activate(server, w, cx);
         self.desks[server].update(cx, |desk, cx| {
+            desk.office.leave_rail();
             let restore =
                 is_dialogue(&key) && desk.tabs.closed(&app, &key) && desk.tabs.thread_settings;
             let same_tab = key == desk.file && index == desk.active;
@@ -252,6 +254,7 @@ impl Desk {
         if self.exporting || w.has_marked_text(cx) || self.paper.read(cx).composing() {
             return;
         }
+        self.office.leave_rail();
         let app = self.apps[index].key.clone();
         let server = self.servers.current;
         self.with_workspace(w, cx, move |s, w, cx| {
@@ -347,6 +350,7 @@ impl Desk {
             s.activate(server, w, cx);
             s.desks[server].update(cx, |desk, cx| {
                 if desk.can_close(cx) {
+                    desk.office.leave_rail();
                     desk.schedule(op, cx);
                 }
             });
@@ -357,7 +361,11 @@ impl Desk {
         if w.has_marked_text(cx) || self.paper.read(cx).composing() {
             return;
         }
-        let app = self.tab_app().to_owned();
+        let app = if self.office.in_rail() {
+            String::new()
+        } else {
+            self.tab_app().to_owned()
+        };
         self.with_workspace(w, cx, move |s, w, cx| {
             let blocked = s.desks[server].update(cx, |d, cx| {
                 d.close_in(&app, &key, w, cx);

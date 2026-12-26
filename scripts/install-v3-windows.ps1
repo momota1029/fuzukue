@@ -128,6 +128,8 @@ if ($update) { Assert-V3Install $destination }
 $wsl = Test-Path -LiteralPath "$PSScriptRoot\Start-WSL.cmd" -PathType Leaf
 $required = @(
     'Start.exe', 'Start.cmd', 'data\scripts\fuzukue-v3.ps1',
+    'data\scripts\fuzukue-v3-local-tray.ps1', 'data\scripts\fuzukue-v3-tray-ui.ps1',
+    'data\scripts\fuzukue-v3-tray-control.ps1',
     'data\target\release\fuzukue-v3-server.exe',
     'data\target\release\yulang-lsp.exe', 'data\target\release\yumark-app.exe', 'data\target\release\examples\yumark_canvas.exe',
     'data\fonts\latinmodern-math.otf', 'data\fonts\HaranoAjiMincho-Regular.otf',

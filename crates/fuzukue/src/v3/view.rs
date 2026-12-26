@@ -46,6 +46,7 @@ macro_rules! icon {
             .with_size(px(16.))
     };
 }
+mod reception;
 mod tree;
 pub(crate) use tree::Tree;
 
@@ -233,7 +234,7 @@ impl Desk {
             .overflow_y_scroll()
             .px(px(10.))
             .gap_1();
-        let global = self.tab_app().is_empty();
+        let global = self.office.in_rail() || self.tab_app().is_empty();
         let history = self.tabs.show_history;
         let entries = self.entries(global, history, cx);
         let mixed = self.servers.items.len() > 1;
@@ -250,7 +251,8 @@ impl Desk {
         for (server, key, title, running) in entries {
             let close_key = key.clone();
             let title = title.strip_prefix(fuzukue_v3::DRAFT).unwrap_or(&title);
-            let selected = server == self.servers.current && self.file == key;
+            let selected =
+                !self.office.in_rail() && server == self.servers.current && self.file == key;
             files = files.child(
                 h_flex()
                     .id(format!("file-{server}-{key}"))
@@ -328,7 +330,7 @@ impl Desk {
         let mut count = 0;
         let mut readable = 0;
         let chat = is_dialogue(&self.file);
-        if !history {
+        if !history && !self.office.in_rail() {
             if let Some(host) = self.workspace.upgrade() {
                 for (i, desk) in host.read(cx).desks.iter().enumerate() {
                     let other = if self.servers.current == i {
@@ -390,7 +392,7 @@ impl Desk {
                 }
             }
         }
-        if !history && !chat && roots::available(&self.servers) {
+        if !history && !chat && !self.office.in_rail() && roots::available(&self.servers) {
             files = files.child(self.add_workspace("rail-add", false, cx));
         }
         let mut pane = v_flex()
@@ -456,6 +458,9 @@ impl Desk {
                         },
                     )),
             )
+            .when(global && !history, |pane| {
+                pane.children(self.pinned_offices(cx))
+            })
             .child(files)
             .when(chat && !history && count > 0, |d| {
                 d.child(
@@ -471,14 +476,17 @@ impl Desk {
                         }),
                 )
             })
-            .when(chat && !history && roots::available(&self.servers), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .child(self.add_workspace("chat-add", false, cx)),
-                )
-            });
+            .when(
+                chat && !history && !self.office.in_rail() && roots::available(&self.servers),
+                |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .child(self.add_workspace("chat-add", false, cx)),
+                    )
+                },
+            );
         if self.apps_open {
             let mut menu = v_flex()
                 .id("enabled")
@@ -510,7 +518,11 @@ impl Desk {
                 |s, w, cx| s.acquire(w, cx),
             )));
         }
-        if self.layout.invite && self.apps[0].origin.is_none() && !self.apps_open {
+        if self.layout.invite
+            && self.apps[0].origin.is_none()
+            && !self.apps_open
+            && !self.office.in_rail()
+        {
             pane = pane.child(self.github_invite(cx));
         }
         // Reserve slots for global chat and the app menu.
@@ -558,7 +570,12 @@ impl Desk {
             },
             self.apps_open,
             cx,
-            |s, _, _| s.apps_open = !s.apps_open,
+            |s, w, cx| {
+                if !w.has_marked_text(cx) {
+                    s.office.leave_rail();
+                    s.apps_open = !s.apps_open;
+                }
+            },
         )))
         .into_any_element()
     }
@@ -610,7 +627,9 @@ impl Desk {
         };
 
         let desk = cx.weak_entity();
-        let title = if global {
+        let title = if global && !self.office_links(cx).is_empty() {
+            tr!("v3-office-new-menu")
+        } else if global {
             tr!("v3-new-chat")
         } else {
             tr!("v3-new")
@@ -648,6 +667,26 @@ impl Desk {
                                     });
                                 }),
                         );
+                    }
+                    for link in owner.read(cx).office_links(cx) {
+                        let label = if servers.items.len() > 1 {
+                            format!("{} · {}", tr!("v3-office"), link.name)
+                        } else {
+                            tr!("v3-office").to_owned()
+                        };
+                        let desk = desk.clone();
+                        menu = menu.item(PopupMenuItem::new(label).icon(icon!("inbox")).on_click(
+                            move |_, w, cx| {
+                                let _ = desk.update(cx, |s, cx| {
+                                    s.office_at(
+                                        link.target.clone(),
+                                        reception::OfficeAction::Intake,
+                                        w,
+                                        cx,
+                                    );
+                                });
+                            },
+                        ));
                     }
                 } else {
                     if desk.upgrade().is_some_and(|d| {
@@ -2452,7 +2491,7 @@ impl Desk {
     fn title(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         use gpui_kit::{assets::IconName, MouseButton, WindowControlArea as Area};
         let drag = w.use_keyed_state("v3-title-drag", cx, |_, _| std::cell::Cell::new(false));
-        let title = if self.tab_app().is_empty() {
+        let title = if self.office.in_rail() || self.tab_app().is_empty() {
             tr!("v3-dialogue").to_owned()
         } else {
             self.apps[self.active].name.clone()
@@ -2523,7 +2562,7 @@ impl Desk {
                 self.settings,
                 cx,
                 |s, w, cx| {
-                    s.office.open = false;
+                    s.office.close();
                     s.settings = !s.settings;
                     s.style_open = false;
                     s.github.open = false;
@@ -2628,7 +2667,21 @@ impl Render for Desk {
                 .text_size(px(14.))
                 .bg(rgb(PAPER))
                 .child(self.title(w, cx))
-                .child(self.office_screen(cx));
+                .child(if self.office.in_rail() {
+                    let (left, _) = self.layout.widths(w);
+                    h_flex()
+                        .relative()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.rail(left, cx))
+                        .child(self.office_screen(cx))
+                        .child(layout::handle(true, left, cx))
+                        .when(self.layout.dragging(), |d| d.child(layout::capture(cx)))
+                        .into_any_element()
+                } else {
+                    self.office_screen(cx)
+                });
         }
         if self.prompt.read(cx).focus_handle(cx).is_focused(w) && !self.special() {
             self.chatting = true

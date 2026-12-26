@@ -1,5 +1,5 @@
-//! The desktop owns the input pipe. Closing it asks the WSL launcher to
-//! release its server and its per-launch executable copies.
+//! The WSL launcher owns its temporary executable copies. The server can
+//! outlive this window when another desktop is still connected.
 use super::*;
 use std::{
     io::{BufRead, BufReader},
@@ -10,18 +10,20 @@ use std::{
 pub(super) struct Service {
     pub addr: SocketAddr,
     key: Option<String>,
+    attached: bool,
     child: Option<Child>,
 }
 impl Service {
     pub fn attach(&mut self) {
         if let Some(key) = self.key.take() {
-            roots::attach(self.addr, key)
+            roots::attach(self.addr, key);
+            self.attached = true;
         }
     }
 }
 impl Drop for Service {
     fn drop(&mut self) {
-        if self.key.is_none() {
+        if self.attached {
             roots::detach(self.addr);
         }
         if let Some(mut child) = self.child.take() {
@@ -33,19 +35,23 @@ impl Drop for Service {
     }
 }
 
-fn announcement(line: &str) -> Option<(SocketAddr, String)> {
+fn announcement(line: &str) -> Option<(SocketAddr, Option<String>)> {
     let mut words = line.split_whitespace();
-    if words.next() != Some("LISTEN") {
-        return None;
-    }
+    let mode = words.next()?;
     let addr = words.next()?.parse::<SocketAddr>().ok()?;
     let key = words.next()?;
-    (words.next().is_none()
-        && addr.ip().is_loopback()
-        && addr.port() != 0
-        && key.len() == 32
-        && key.bytes().all(|b| b.is_ascii_hexdigit()))
-    .then(|| (addr, key.into()))
+    if words.next().is_some() || !addr.ip().is_loopback() || addr.port() == 0 {
+        return None;
+    }
+    // A separately launched local server has no desktop privileges. TLS
+    // endpoints must be registered explicitly with a client identity.
+    match mode {
+        "LISTEN" if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Some((addr, Some(key.into())))
+        }
+        "CONNECT" if key == "plain" => Some((addr, None)),
+        _ => None,
+    }
 }
 pub(super) fn start(dir: &Path, codex: bool) -> Result<Service> {
     ensure!(
@@ -86,7 +92,8 @@ pub(super) fn start(dir: &Path, codex: bool) -> Result<Service> {
     };
     Ok(Service {
         addr,
-        key: Some(key),
+        key,
+        attached: false,
         child: Some(child),
     })
 }
@@ -100,5 +107,18 @@ mod tests {
         assert!(announcement(&format!("LISTEN 127.0.0.1:321 {key}")).is_some());
         assert!(announcement(&format!("LISTEN 192.0.2.1:321 {key}")).is_none());
         assert!(announcement("LISTEN 127.0.0.1:321").is_none());
+        assert_eq!(
+            announcement("CONNECT 127.0.0.1:321 plain"),
+            Some(("127.0.0.1:321".parse().unwrap(), None))
+        );
+        for line in [
+            "CONNECT 127.0.0.1:321 tls",
+            "CONNECT 192.0.2.1:321 plain",
+            "CONNECT 127.0.0.1:0 plain",
+            "CONNECT 127.0.0.1:321 plain extra",
+            "LISTEN 127.0.0.1:321 plain",
+        ] {
+            assert!(announcement(line).is_none());
+        }
     }
 }

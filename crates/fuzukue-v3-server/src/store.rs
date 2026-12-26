@@ -322,21 +322,20 @@ impl Store {
         )
     }
 
+    #[cfg(test)]
     pub fn open(root: &Path, home: &Path) -> Result<Self> {
-        fs::create_dir_all(home)?;
+        let lock = crate::session::lock(home)?;
+        lock.try_lock()?;
+        Self::open_locked(root, home, lock)
+    }
+
+    pub fn open_locked(root: &Path, home: &Path, lock: File) -> Result<Self> {
         let root = root.canonicalize()?;
         let home = home.canonicalize()?;
         ensure!(
             root.is_dir() && root != home,
             "原稿と履歴には別のフォルダを指定してください"
         );
-        let lock = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(home.join("server.lock"))?;
-        lock.try_lock()
-            .context("この保存先を使用中のサーバーがあります")?;
         let binding = home.join("root");
         let id = root.to_string_lossy();
         if binding.try_exists()? {

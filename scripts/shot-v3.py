@@ -2795,6 +2795,14 @@ with tempfile.TemporaryDirectory() as tmp:
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=team_fixture(d, root)
         )
+    elif development == "office-plus":
+        dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
+        os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
+        os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
+        keys = {}
+        primary = helpers["server"](
+            os.environ["V3SERVER"], root, d / "home", desktop=keys, agents=True
+        )
     elif development == "office":
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
@@ -2865,6 +2873,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 dev["job"]("body", "本文を統一", agents=dict(front="planner")),
             ])
             dev["wait"](lambda: sum(j["needs_input"] for j in desk()["jobs"]) == 2, "two decisions")
+        elif development == "office-plus":
+            desk = dev["office"](api, keys)
+            api("rename_thread", "thread", file=":dialogue", previous="", title="数式")
+            (d / "local").mkdir(exist_ok=True)
+            (d / "local/chat-agent-defaults.json").write_text(json.dumps(dict(model="claude:worker")))
+            (d / "local/chat-permissions.json").write_text('{"default":"plan"}')
+            space = (d / "home/space").read_text()
+            office_pin = d / "local" / f"tabs-{space}.office.json"
         elif development == "office":
             desk = dev["office"](api, keys)
             job = dev["job"]
@@ -3176,6 +3192,50 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(705, 174)
                 shot("team-report", delay=1.8)
                 print("team: single goal, topic review and apply, decisions, skill approval, budget, opt-in Codex limits and report passed")
+            elif development == "office-plus":
+                def pinned():
+                    return office_pin.exists() and json.loads(office_pin.read_text()) is True
+
+                def choose_office():
+                    click(224, 63)
+                    time.sleep(.8 * PACE)
+                    click(130, 135)
+                    wait(pinned, "pin the front desk without creating a thread")
+                    time.sleep(1.2 * PACE)
+
+                time.sleep(2 * PACE)
+                click(26, 842)
+                time.sleep(1.5 * PACE)
+                threads = api("list", "files")["threads"]
+                assert not pinned()
+                click(421, 827)
+                paste("対話の書きかけ")
+                click(224, 63)
+                shot("office-plus-menu", delay=1.2)
+                click(130, 135)
+                wait(pinned, "add the front desk from the dialogue menu")
+                time.sleep(1.2 * PACE)
+                request = "次の作業の進め方を整理して"
+                paste("@数式 " + request)
+                shot("office-plus-intake", delay=1.4)
+                click(396, 326)
+                shot("office-plus-plan", delay=1.5)
+                click(87, 193)
+                shot("office-plus-chat", delay=1.4)
+                click(93, 150)
+                shot("office-plus-resumed", delay=1.4)
+                click(229, 150)
+                wait(lambda: not pinned(), "unpin without archiving the chat")
+                time.sleep(1.2 * PACE)
+                choose_office()
+                shot("office-plus-restored", delay=1.4)
+                assert api("list", "files")["threads"] == threads and not desk()["jobs"]
+                # The reviewed draft survives both navigation and unpinning.
+                click(1239, 563)
+                wait(lambda: any(j["file"] == ":dialogue" and request in j["message"]
+                                 for j in desk()["jobs"]), "submit the preserved request")
+                assert len(api("list", "files")["threads"]) == len(threads)
+                print("office-plus: pin, switch, resume, unpin, restore and submit without a folder passed")
             elif development == "office":
                 time.sleep(2)
                 key("Control_L", "Shift_L", "o", delay=1.2)

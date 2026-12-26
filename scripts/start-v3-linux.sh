@@ -85,24 +85,22 @@ printf '原稿の保存先  %s\n' "$run/documents" >&2
 set --
 if [[ -n $remember ]]; then set -- --remember-start "$remember"; fi
 
-# Only the child that announced the random loopback port belongs to this run.
+# The server can be shared with another launch, including Windows + WSL.
 ready=$(mktemp "$run/.listen.XXXXXXXXXX")
 server_pid=
 client_pid=
 finish() {
-    for pid in "$client_pid" "$server_pid"; do
-        if [[ -n $pid ]]; then
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-        fi
-    done
+    if [[ -n $client_pid ]]; then
+        kill "$client_pid" 2>/dev/null || true
+        wait "$client_pid" 2>/dev/null || true
+    fi
     rm -f -- "$ready"
 }
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-"$bin/fuzukue-v3-server" --desktop "${folders[@]}" \
+"$bin/fuzukue-v3-server" --desktop --reuse "${folders[@]}" \
     --home "$run/server" "$backend" --listen 127.0.0.1:0 </dev/null >"$ready" &
 server_pid=$!
 line=
@@ -111,12 +109,17 @@ for ((i = 0; i < 300; i++)); do
     kill -0 "$server_pid" 2>/dev/null || break
     sleep 0.1
 done
-if [[ ! $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)\ ([a-f0-9]{32})$ ]]; then
-    fail 'サーバーを起動できません。同じ作業先を使用中の fuzukue があれば、そちらを閉じてから起動してください。'
+if [[ $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)\ ([a-f0-9]{32})$ ]]; then
+    address=${BASH_REMATCH[1]}
+    export FUZUKUE_DESKTOP="$address=${BASH_REMATCH[2]}"
+elif [[ $line =~ ^CONNECT\ (127\.0\.0\.1:[0-9]+)\ plain$ ]]; then
+    address=${BASH_REMATCH[1]}
+    unset FUZUKUE_DESKTOP
+else
+    fail 'サーバーを開けません。独立サーバーの接続先を指定するには --connect を使ってください。'
 fi
-address=${BASH_REMATCH[1]}
 rm -f -- "$ready"
-FUZUKUE_DESKTOP="$address=${BASH_REMATCH[2]}" "$bin/$client" --profile "$profile" --connect "$address" "$@" &
+"$bin/$client" --profile "$profile" --connect "$address" "$@" &
 client_pid=$!
 status=0
 wait "$client_pid" || status=$?

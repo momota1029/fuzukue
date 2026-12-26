@@ -44,6 +44,7 @@ enum Page {
 pub(super) struct Office {
     pub enabled: bool,
     pub open: bool,
+    in_rail: bool,
     page: Page,
     board: Board,
     team: team::State,
@@ -68,6 +69,21 @@ pub(super) struct Office {
 }
 
 impl Office {
+    pub fn in_rail(&self) -> bool {
+        self.open && self.in_rail
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.in_rail = false;
+    }
+
+    pub fn leave_rail(&mut self) {
+        if self.in_rail() {
+            self.close();
+        }
+    }
+
     pub fn unsent(&self, cx: &gpui_kit::App) -> bool {
         self.busy
             || self.team.unsent(cx)
@@ -173,7 +189,7 @@ impl Desk {
         if !self.foreground || !self.office.open || w.has_marked_text(cx) {
             return;
         }
-        self.office.open = false;
+        self.office.close();
         self.visit(self.servers.current, file, w, cx);
     }
 
@@ -305,13 +321,37 @@ impl Desk {
 
     pub(super) fn toggle_office(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.office.open {
-            self.office.open = false;
+            self.office.close();
             w.blur(cx);
         } else if self.office.enabled {
-            self.show_office(Page::Intake, w, cx);
-            if let Some(input) = &self.office.draft {
-                input.update(cx, |e, cx| e.focus(w, cx));
-            }
+            self.open_intake(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_intake(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.show_office(Page::Intake, w, cx);
+        if let Some(input) = &self.office.draft {
+            input.update(cx, |e, cx| e.focus(w, cx));
+        }
+    }
+
+    // The + menu always goes to intake. Selecting the pinned row resumes
+    // the last page. Both share the same editor and pending reservations.
+    pub(super) fn open_rail_office(&mut self, intake: bool, w: &mut Window, cx: &mut Cx) {
+        if !self.foreground || !self.office.enabled || w.has_marked_text(cx) {
+            return;
+        }
+        if intake {
+            self.tabs.pin_office(true);
+        }
+        self.tabs.show_history = false;
+        self.apps_open = false;
+        self.office.in_rail = true;
+        if intake || self.office.page == Page::Intake {
+            self.open_intake(w, cx);
+        } else {
+            self.show_office(self.office.page, w, cx);
         }
         cx.notify();
     }
@@ -360,7 +400,7 @@ impl Desk {
         };
         control("open-office", label, cx, move |s, w, cx| {
             if s.office.open {
-                s.office.open = false;
+                s.office.close();
                 w.blur(cx);
             } else {
                 let page = if unread > 0 && !s.office.unsent(cx) {
@@ -410,7 +450,7 @@ impl Desk {
                 d.child(hint(tr!("v3-office-working")))
             })
             .child(control("office-back", tr!("v3-back"), cx, |s, w, cx| {
-                s.office.open = false;
+                s.office.close();
                 w.blur(cx);
             }));
         let content = match page {
@@ -423,13 +463,15 @@ impl Desk {
         };
         v_flex()
             .id("office")
+            .when(self.office.in_rail(), |d| d.h_full())
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .w_full()
             .bg(rgb(0xf5f8f7))
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" && !w.has_marked_text(cx) {
-                    s.office.open = false;
+                    s.office.close();
                     w.blur(cx);
                     cx.notify();
                 }

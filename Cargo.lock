@@ -709,6 +709,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",

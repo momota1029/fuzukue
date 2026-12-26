@@ -53,6 +53,7 @@ pub(super) struct Office {
     // A corrupt queue must neither execute nor prevent opening the editor.
     queue: Mutex<Result<Queue, String>>,
     wake: Notify,
+    pub(super) activity: super::session::Activity,
 }
 
 impl Office {
@@ -65,6 +66,7 @@ impl Office {
         Self {
             queue: Mutex::new(queue),
             wake: Notify::new(),
+            activity: Default::default(),
         }
     }
 
@@ -875,11 +877,17 @@ impl Server {
         let server = self.clone();
         self.runtime.spawn(async move {
             loop {
+                // Poll and dispatch share the request gate so a tray stop
+                // cannot race a job becoming runnable in the background.
+                let Some(work) = server.office.activity.begin() else {
+                    return;
+                };
                 server.poll_codex().await;
                 let worker = server.clone();
                 if let Ok(Err(e)) = tokio::task::spawn_blocking(move || worker.dispatch()).await {
                     eprintln!("office: {e:#}");
                 }
+                drop(work);
                 let wait = {
                     let guard = server.office.queue.lock().unwrap();
                     guard.as_ref().ok().and_then(Queue::next_wake)
