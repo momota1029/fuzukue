@@ -2542,17 +2542,18 @@ def check_templates(server, directory):
 
 
 def exercise_models(addr, settings):
-    time.sleep(4)
+    time.sleep(5 * PACE)
     click(1237, 20)
     time.sleep(0.5)
     click(458, 121)
-    time.sleep(0.8)
-    model_y, rule_y = 293, 492
+    time.sleep(1.2 * PACE)
+    shot("models-default", delay=1.)
+    model_y, rule_y = 344, 543
     click(855, model_y)
     click(380, model_y + 71)  # General
     click(940, model_y)
     click(930, model_y + 69)  # Medium
-    click(953, 358)  # Add a rule
+    click(953, 409)  # Add a rule
     click(350, rule_y)
     click(290, rule_y + 148)  # Book
     click(575, rule_y)
@@ -2821,6 +2822,26 @@ with tempfile.TemporaryDirectory() as tmp:
         (d / "worker").mkdir()
         fake = dev["git_fixture"](d / "worker", root)
         primary = helpers["server"](os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=fake)
+    elif development in ("router", "providers"):
+        os.environ["OPENROUTER_API_KEY"] = "fixture-only"
+        keys = {}
+        (d / "home").mkdir(exist_ok=True)
+        models = [
+            dict(id=f"example/{slug}", name=name, input=i, output=o, context=n,
+                 request=0., free=i == o == 0)
+            for slug, name, i, o, n in [
+                ("cedar", "Cedar 32B", .1, .35, 131072),
+                ("cedar:free", "Cedar 32B (Free)", 0, 0, 65536),
+                ("field", "Field", .5, 1.2, 131072),
+                ("harbor", "Harbor Pro", 1.2, 3.4, 262144),
+                ("lake", "Lake Mini", .05, .1, 32768),
+                ("maple:free", "Maple (Free)", 0, 0, 65536),
+            ]
+        ]
+        (d / "home/openrouter-models.json").write_text(json.dumps(dict(
+            updated=int(time.time()), models=models
+        )))
+        primary = helpers["server"](os.environ["V3SERVER"], root, d / "home", desktop=keys, agents=True)
     elif development == "restricted":
         primary = helpers["server"](os.environ["V3SERVER"], root, d / "home")
     elif development == "agents":
@@ -2911,6 +2932,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 candidates=["claude:haiku"]
             )))
             (d / "local/chat-permissions.json").write_text('{"default":"auto"}')
+        elif development in ("router", "providers"):
+            token = next(iter(keys.values()))
+            def router_state():
+                return api("router", "router", file=":dialogue", key=token, action=dict(kind="status"))["state"]
+            state = router_state()
+            assert state["can_manage"] and len(state["models"]) == 6
+            space = (d / "home/space").read_text()
+            choices = d / "local" / f"tabs-{space}.agents.json"
         elif development == "restricted":
             assert api("list", "files")["chat_permissions"] is False
         elif development:
@@ -3346,6 +3375,80 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert json.loads(common.read_text())["workers"] == 3
                 shot("agents-restored", delay=1.2)
                 print("v3 agents: defaults, override, parallel merge and reset passed")
+            elif development == "providers":
+                common = d / "local/chat-agent-defaults.json"
+                time.sleep(2 * PACE)
+                click(1238, 18)
+                time.sleep(.9 * PACE)
+                click(487, 123)
+                shot("providers-default", delay=1.5)
+                click(740, 233)
+                shot("providers-claude", delay=1.1)
+                click(771, 294)
+                shot("providers-draft", delay=1.6)
+                assert not common.exists()
+                click(939, 475)
+                wait(lambda: common.is_file() and json.loads(common.read_text())["model"] == "claude:sonnet",
+                     "Claude as default chat model")
+                shot("providers-saved", delay=1.6)
+                click(877, 228)
+                shot("providers-router", delay=1.5)
+                click(590, 206)
+                shot("providers-choice", delay=1.6)
+                assert json.loads(common.read_text())["model"] == "claude:sonnet"
+                click(934, 464)
+                wait(lambda: json.loads(common.read_text())["model"] == "openrouter:fuzukue/auto-cost",
+                     "OpenRouter as default chat model")
+                assert not choices.exists()
+                settings = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))["settings"]
+                assert not settings(addr)["models"]["default"]
+                shot("providers-automatic", delay=1.5)
+                print("providers: Claude and OpenRouter chat defaults, Codex policy preserved")
+            elif development == "router":
+                time.sleep(2 * PACE)
+                click(1238, 18)
+                shot("router-settings", delay=1.2)
+                click(540, 284)
+                shot("router-connection", delay=1.4)
+                click(396, 353)
+                paste("12.5")
+                click(957, 404)
+                wait(lambda: router_state()["monthly"] == 12.5, "monthly OpenRouter budget")
+                key("Escape", delay=.6)
+                click(1010, 65)
+                click(26, 842)
+                time.sleep(1.5 * PACE)
+                click(745, 776)
+                shot("router-roles", delay=1.2)
+                click(668, 149)
+                shot("router-models", delay=1.4)
+                click(468, 277)
+                paste("cedar")
+                click(868, 277)
+                shot("router-search", delay=1.0)
+                click(392, 165)
+                click(730, 370)
+                paste("0.75")
+                click(914, 295)
+                click(969, 417)
+                wait(lambda: router_state()["chat"] == .75 and router_state()["free_only"],
+                     "per-chat OpenRouter budget and free policy")
+                shot("router-chat", delay=1.0)
+                click(480, 164)
+                time.sleep(1.1 * PACE)
+                click(988, 355)
+                shot("router-selected", delay=1.6)
+                click(630, 365)
+                time.sleep(1.6 * PACE)
+                click(676, 207)
+                shot("router-automatic", delay=1.6)
+                click(939, 607)
+                wait(lambda: choices.is_file() and ":dialogue" in json.loads(choices.read_text()),
+                     "save OpenRouter roles")
+                choice = json.loads(choices.read_text())[":dialogue"]
+                assert choice["front"] == "openrouter:example/cedar:free"
+                assert choice["model"] == "openrouter:fuzukue/auto-speed"
+                print("router: monthly and chat budgets, free filter, front and automatic worker passed")
             elif development == "restricted":
                 record = d / "local/chat-permissions.json"
                 time.sleep(2 * PACE)

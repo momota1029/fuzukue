@@ -102,12 +102,12 @@ async fn openrouter_sends_one_post_and_rejects_redirects_without_exposing_the_ke
         }
         Ok(())
     });
-    let body = openrouter_body("provider/name:free", "low", "hello");
+    let body = openrouter_body("provider/name:free", "low", "hello").to_string();
     let call = || post(&agent, &url, "test-secret", &body);
     let raw = call()?;
     assert_eq!(call().unwrap_err().to_string(), "OpenRouter HTTP 302");
     server.join().unwrap()?;
-    let backend = Backend::OpenRouter("test-secret".into());
+    let backend = Backend::OpenRouter(Default::default());
     let (tx, mut rx) = mpsc::channel(2);
     assert_eq!(backend.response(&raw, &tx).await?, "ok");
     assert_eq!(

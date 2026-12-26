@@ -57,26 +57,21 @@ pub fn claude_path() -> Option<PathBuf> {
 
 enum Backend {
     Claude(PathBuf),
-    OpenRouter(String),
+    OpenRouter(super::router::Session),
 }
 
-fn router_key() -> Option<String> {
-    env::var("OPENROUTER_API_KEY")
-        .ok()
-        .filter(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()))
-}
-
-pub(super) fn available(model: &str, codex: bool) -> bool {
+pub(super) fn available(model: &str, codex: bool, router: &super::router::Session) -> bool {
     if model.starts_with("claude:") {
         claude_path().is_some()
     } else if model.starts_with("openrouter:") {
-        router_key().is_some()
+        router.available()
     } else {
         codex
     }
 }
 
 pub(super) async fn complete(
+    router: &super::router::Session,
     model: &str,
     effort: &str,
     prompt: &str,
@@ -100,9 +95,7 @@ pub(super) async fn complete(
                 "Claude Code が見つかりません。サーバーの FUZUKUE_SERVER_CLAUDE を確認してください",
             )?)
         }
-        "openrouter" => Backend::OpenRouter(
-            router_key().context("サーバーの OPENROUTER_API_KEY を確認してください")?,
-        ),
+        "openrouter" => Backend::OpenRouter(router.clone()),
         _ => anyhow::bail!("Unknown provider"),
     };
     let Some(root) = cwd else {
@@ -141,7 +134,7 @@ impl Backend {
                     .await.context("Claude Code timed out")?
                     .map_err(|_| anyhow!("Claude Code を実行できません。ログイン、モデル、CLI のバージョンを確認してください"))?
             }
-            Self::OpenRouter(key) => {
+            Self::OpenRouter(router) => {
                 // Keep cancelled blocking requests within the HTTP concurrency cap
                 // until they finish. They have no access to the checkout.
                 static HTTP: tokio::sync::Semaphore =
@@ -156,11 +149,12 @@ impl Backend {
                         .into()
                 });
                 let permit = HTTP.acquire().await?;
-                let key = key.clone();
-                let body = openrouter_body(id, effort, prompt);
+                let router = router.clone();
+                let id = id.to_owned();
+                let body = openrouter_body(&id, effort, prompt);
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    post(&AGENT, ENDPOINT, &key, &body)
+                    router.infer(&id, body, |key, body| post(&AGENT, ENDPOINT, key, body))
                 })
                 .await??
             }
@@ -282,7 +276,7 @@ fn claude_command(path: &Path, scratch: &Path, id: &str, effort: &str) -> Comman
     cmd
 }
 
-fn openrouter_body(model: &str, effort: &str, prompt: &str) -> String {
+fn openrouter_body(model: &str, effort: &str, prompt: &str) -> Value {
     let mut body = json!({
         "model": model, "max_tokens": 16384,
         "messages": [{"role":"user", "content":prompt}],
@@ -290,19 +284,32 @@ fn openrouter_body(model: &str, effort: &str, prompt: &str) -> String {
     if !effort.is_empty() {
         body["reasoning"] = json!({"effort":effort, "exclude":true});
     }
-    body.to_string()
+    body
 }
+#[derive(Debug)]
+pub(super) struct Rejected(u16);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OpenRouter HTTP {}", self.0)
+    }
+}
+impl std::error::Error for Rejected {}
 
 fn post(agent: &ureq::Agent, url: &str, key: &str, body: &str) -> Result<Vec<u8>> {
     // Never log or return upstream error bodies, headers or transport errors.
+    let mut auth = ureq::http::HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| anyhow!("OpenRouter: invalid key"))?;
+    auth.set_sensitive(true);
     let mut response = agent
         .post(url)
-        .header("Authorization", format!("Bearer {key}"))
+        .header("Authorization", auth)
         .header("Content-Type", "application/json")
         .send(body)
         .map_err(|_| anyhow!("OpenRouter に接続できません"))?;
     let status = response.status().as_u16();
-    ensure!(status == 200, "OpenRouter HTTP {status}");
+    if status != 200 {
+        return Err(Rejected(status).into());
+    }
     response
         .body_mut()
         .with_config()

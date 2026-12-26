@@ -35,13 +35,19 @@ pub async fn route(
         config.live && !prompt.trim().is_empty() && prompt.len() <= super::MAX_INPUT,
         "Invalid routing request"
     );
-    AgentRun {
-        model: front.clone(),
+    let mut choice = AgentRun {
+        model: front,
         effort: effort.clone(),
         ..Default::default()
-    }
-    .validate()?;
-    let config = config.isolated().with_preferences(front, effort, vec![]);
+    };
+    choice.validate()?;
+    config
+        .router
+        .resolve(&mut choice, prompt.len() as u64 + 256)
+        .await?;
+    let config = config
+        .isolated()
+        .with_preferences(choice.model, effort, vec![]);
     let (tx, mut rx) = mpsc::channel(16);
     let call = async move { respond(&config, &prompt, &tx).await };
     let usage = async {
@@ -122,12 +128,19 @@ pub async fn prepare(
     tx: Events,
     selection: Option<AgentRun>,
 ) -> Result<(Output, Option<PendingMerge>)> {
-    let run = selection.unwrap_or_default();
+    let mut run = selection.unwrap_or_default();
     run.validate()?;
     ensure!(
         config.live || run == AgentRun::default(),
         "デモではモデルを指定できません"
     );
+    let length = input.message.len()
+        + input
+            .history
+            .iter()
+            .map(|(a, b)| a.len() + b.len())
+            .sum::<usize>();
+    config.router.resolve(&mut run, length as u64 + 512).await?;
     if !run.model.is_empty() {
         config = config.with_preferences(run.model.clone(), run.effort.clone(), vec![]);
     }
@@ -159,21 +172,21 @@ pub async fn prepare(
     config.peers.retain(|(model, _)| {
         run.cooperate
             && (model == &run.model || model == &run.front || run.candidates.contains(model))
-            && providers::available(model, config.executable.is_some())
+            && providers::available(model, config.executable.is_some(), &config.router)
     });
     ensure!(
         !run.verify || config.executable.is_some(),
         "自動検査には Codex sandbox が必要です"
     );
     ensure!(
-        run.reviewer.is_empty() || providers::available(&run.reviewer, config.executable.is_some()),
+        run.reviewer.is_empty()
+            || providers::available(&run.reviewer, config.executable.is_some(), &config.router),
         "指定したレビュー役が利用できません"
     );
     let light = run.economy && economy::light(&input.message);
-    let budget = run
-        .candidates
-        .iter()
-        .find(|m| *m != &run.reviewer && providers::available(m, config.executable.is_some()));
+    let budget = run.candidates.iter().find(|m| {
+        *m != &run.reviewer && providers::available(m, config.executable.is_some(), &config.router)
+    });
     let front = !run.front.is_empty();
     let mut primary = config.models.default.clone();
     let mut effort = config.models.effort.clone();
@@ -218,7 +231,7 @@ pub async fn prepare(
             .filter(|_| light)
             .or_else(|| {
                 ((run.reviewer.is_empty() || primary != run.reviewer)
-                    && providers::available(&primary, config.executable.is_some()))
+                    && providers::available(&primary, config.executable.is_some(), &config.router))
                 .then_some(&primary)
             })
             .or(budget)
@@ -267,7 +280,7 @@ pub async fn prepare(
             .enumerate()
             .filter(|(_, m)| {
                 (run.reviewer.is_empty() || **m != run.reviewer)
-                    && providers::available(m, config.executable.is_some())
+                    && providers::available(m, config.executable.is_some(), &config.router)
             })
             .map(|(i, m)| (i, label(m)))
             .unzip();
@@ -369,7 +382,7 @@ pub async fn prepare(
     );
     let repair = if !primary.is_empty()
         && primary != run.reviewer
-        && providers::available(&primary, config.executable.is_some())
+        && providers::available(&primary, config.executable.is_some(), &config.router)
     {
         config.clone().with_preferences(primary, effort, vec![])
     } else {
@@ -493,6 +506,7 @@ async fn structured<T: serde::de::DeserializeOwned>(
     if AgentRun::external(&config.models.default) {
         let _slot = config.slots.acquire().await?;
         let s = providers::complete(
+            &config.router,
             &config.models.default,
             &config.models.effort,
             &format!("{}\n{data}", stage.instructions()),
@@ -526,6 +540,7 @@ async fn respond(config: &Config, data: &str, tx: &Events) -> Result<String> {
     if AgentRun::external(&config.models.default) {
         let _slot = config.slots.acquire().await?;
         return providers::complete(
+            &config.router,
             &config.models.default,
             &config.models.effort,
             &format!("{RESPOND}\n{data}"),
@@ -701,6 +716,7 @@ async fn perform(
             let prompt = json!({"message":input.message, "history":input.history}).to_string();
             let latest = tracking.map(|(board, _)| move || board.snapshot());
             providers::complete(
+                &config.router,
                 &config.models.default,
                 &config.models.effort,
                 &prompt,

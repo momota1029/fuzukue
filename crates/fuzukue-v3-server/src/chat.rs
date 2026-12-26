@@ -529,6 +529,7 @@ impl Server {
         let steering = chat::Steering::default();
         let config = store
             .configured(self.chat.clone(), app_id)
+            .for_chat(&file)
             .with_recovery(store.home.join("agent-recovery"))
             .with_steering(steering.clone())
             .with_access(permission, roots)

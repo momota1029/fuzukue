@@ -7,6 +7,7 @@ pub mod merge;
 pub mod migration;
 pub mod office;
 pub mod replica;
+pub mod router;
 pub mod skills;
 pub mod wire;
 pub mod yumark_images;
@@ -217,6 +218,19 @@ impl AgentRun {
 }
 
 impl Models {
+    /// App tools and server routing conditions only run in Codex. External
+    /// providers require an explicit dialogue selection in AgentRun.
+    pub fn validate_codex(&self) -> anyhow::Result<()> {
+        self.validate()?;
+        anyhow::ensure!(
+            std::iter::once(&self.default)
+                .chain(self.rules.iter().map(|rule| &rule.model))
+                .all(|model| !AgentRun::external(model) && !model.contains("sk-or-")),
+            "Codex のモデル名を指定してください。Claude と OpenRouter は「対話の既定モデル」で選択できます"
+        );
+        Ok(())
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::ensure;
         ensure!(
@@ -455,6 +469,13 @@ pub enum WorkspaceOp {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Router {
+        key: String,
+        file: String,
+        #[serde(default)]
+        revision: String,
+        action: router::RouterAction,
+    },
     Office {
         key: String,
         action: office::Action,
@@ -773,6 +794,9 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    Router {
+        state: Box<router::RouterState>,
+    },
     Office {
         board: office::Board,
     },

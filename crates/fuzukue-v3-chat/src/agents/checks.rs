@@ -227,6 +227,7 @@ impl Checks {
         let verdict: Verdict = if AgentRun::external(&self.reviewer) {
             let _slot = self.repair.slots.acquire().await?;
             let reply = providers::complete(
+                &self.repair.router,
                 &self.reviewer,
                 "",
                 &format!("{REVIEW}\n{data}"),

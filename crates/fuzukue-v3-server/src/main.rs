@@ -66,6 +66,28 @@ impl Server {
         relay: &mut Option<workspaces::Relay>,
     ) -> Result<Reply> {
         match r {
+            Request::Router {
+                key,
+                file,
+                revision,
+                action,
+            } => {
+                // A loopback connection alone is not proof of ownership.
+                // --manage-workspaces is only accepted with mutual TLS.
+                let shared = self.desktop.is_none();
+                let manage = self.desktop.as_ref() == Some(&key)
+                    || (shared && self.manage_workspaces && self.development && key.is_empty());
+                if !file.is_empty() {
+                    ensure!(fuzukue_v3::is_dialogue(&file), "OpenRouter: invalid chat");
+                    self.store.lock().unwrap().thread(&file)?;
+                }
+                let state = self
+                    .chat
+                    .router_settings(&file, manage, shared, &revision, action)?;
+                Ok(Reply::Router {
+                    state: Box::new(state),
+                })
+            }
             Request::Office { key, action } => self.office(&key, action),
             Request::DevelopmentDiff {
                 key,
@@ -786,7 +808,11 @@ fn run(reply: &mut session::Announcement) -> Result<()> {
     if matches!(probe.as_deref(), Some("--check-codex" | "--check-agents")) {
         let external = probe.as_deref() == Some("--check-agents")
             && (fuzukue_v3_chat::claude_path().is_some()
-                || std::env::var("OPENROUTER_API_KEY").is_ok_and(|v| !v.trim().is_empty()));
+                || std::env::var("OPENROUTER_API_KEY").is_ok_and(|v| !v.trim().is_empty())
+                || (std::env::args().nth(2).as_deref() == Some("--home")
+                    && std::env::args_os().nth(3).is_some_and(|p| {
+                        fuzukue_v3_chat::router::configured(std::path::Path::new(&p))
+                    })));
         println!(
             "{}",
             if external || local_codex::find().is_some() {
@@ -925,6 +951,7 @@ fn run(reply: &mut session::Announcement) -> Result<()> {
         "invalid memory space"
     );
     let socket = TcpListener::bind(addr)?;
+    let chat = chat.with_router(&home, &space);
     let server = Server {
         office: Arc::new(office::Office::open(&store.home, desktop.is_some())),
         running: Default::default(),

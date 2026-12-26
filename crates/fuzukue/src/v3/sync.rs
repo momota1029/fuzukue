@@ -517,6 +517,9 @@ impl Desk {
                                 this.tabs.roots_version = roots_version;
                                 this.last_list = Instant::now();
                                 this.demo = demo;
+                                if let Some(models) = &this.models {
+                                    models.update(cx, |panel, cx| panel.set_demo(demo, cx));
+                                }
                                 this.journal = journal;
                                 this.tabs.app_skills = app_skills;
                                 this.tabs.agents = agents && !demo;

@@ -86,6 +86,22 @@ V3_SHOT_PACE=3 V3_SHOT_DEVELOPMENT=agents bash scripts/shot.sh --fuzukue-v3 /tmp
 `agents-merged.png` で担当別の報告、変更の統合とトークン数、`agents-restored.png` で共通設定に戻した状態を確認できます。
 `python3 -B scripts/test-v3-agents.py /path/to/fuzukue-v3-server` では単独回答、競合、中断、再接続も検査します。
 
+### OpenRouter
+
+```sh
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=router bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-router
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=providers bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-providers
+python3 -B scripts/test-v3-router.py /path/to/fuzukue-v3-server
+```
+
+一時サーバーにダミーの環境変数とモデル一覧を用意します。月間上限（`router-connection.png`）、
+無料モデル検索（`router-search.png`）、対話ごとの上限と無料限定（`router-chat.png`）、
+応対役の固定と処理役の自動選択（`router-automatic.png`）を確認します。
+`providers` では［使用モデル］から Claude（`providers-claude.png`）と OpenRouter
+（`providers-automatic.png`）を対話の既定に選び、Codex のサーバー設定が維持されることを確認します。
+通信検査ではデスクトップと共有サーバーで権限、設定の競合、再起動後の復元、キーの非表示を検査します。
+実際の API キーも推論も使いません。
+
 ### 開発チーム
 
 ```sh

@@ -2717,7 +2717,7 @@ impl Render for Desk {
                                     ))
                                     .chain(s.apps.iter().map(|a| (a.key.clone(), a.name.clone())))
                                     .collect();
-                                    s.models = Some(cx.new(|cx| {
+                                    let panel = cx.new(|cx| {
                                         models::Panel::new(
                                             s.config.endpoint.clone(),
                                             s.demo,
@@ -2725,7 +2725,9 @@ impl Render for Desk {
                                             w,
                                             cx,
                                         )
-                                    }));
+                                    });
+                                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                                    s.models = Some(panel);
                                 }
                             },
                         ))
@@ -2769,10 +2771,14 @@ impl Render for Desk {
             } else if self.github.open {
                 panel = panel.child(self.github_panel(cx));
             } else if let Some(models) = &self.models {
+                if self.tabs.agents {
+                    panel = panel.child(self.dialogue_defaults(&models.read(cx).catalog, cx));
+                }
                 panel = panel.child(models.clone());
             } else {
                 panel = panel
                     .when(self.tabs.agents, |d| d.child(self.agent_defaults(cx)))
+                    .when(self.tabs.initialized, |d| d.child(self.router_settings(cx)))
                     .child(self.editor_options(cx));
                 if let Some(host) = self.workspace.upgrade() {
                     let updates = &host.read(cx).updates;
