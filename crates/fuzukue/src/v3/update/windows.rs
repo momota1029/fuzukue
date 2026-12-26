@@ -16,12 +16,14 @@ pub(super) fn schedule(
     profile: &Path,
     incumbent: &str,
     supervisor: u32,
+    other_pids: &[u32],
 ) -> Result<()> {
     let log = profile.join("desktop-update.log");
     fs::File::create(&log)?;
     let job = serde_json::json!({
         "gui": std::process::id(),
         "supervisor": supervisor,
+        "other_pids": other_pids,
         "current": env::current_exe()?,
         "incumbent": incumbent,
         "off": std::path::absolute(profile.join("disable-updates"))?,

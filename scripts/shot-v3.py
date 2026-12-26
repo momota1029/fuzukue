@@ -2,6 +2,7 @@
 
 import base64
 import ctypes as C
+import hashlib
 import json
 import os
 import runpy
@@ -9,6 +10,7 @@ import select
 import shutil
 import subprocess as sp
 import sys
+import tarfile
 import tempfile
 import time
 from contextlib import nullcontext
@@ -1651,6 +1653,138 @@ def exercise(api, directory):
     )
 
 
+def mock_update(home, profile):
+    # Build the same two artifacts requested by update/development.rs. Only
+    # Install.sh is a stand-in, so the real digest and post-exit checks run.
+    (profile / "development-updates").touch()
+    scratch = home / "tmp"
+    scratch.mkdir()
+    installer = home / "Install.sh"
+    installer.write_text(r'''set -eu
+[[ "$FUZUKUE_VERIFIED_ARCHIVE" == "$HOME"/tmp/fuzukue-update-*/payload ]]
+[[ "$FUZUKUE_CURRENT" == "$HOME"/.local/lib/fuzukue-v3/*/linux/fuzukue-v3-client ]]
+! kill -0 "$FUZUKUE_GUI_PID" 2>/dev/null || exit 1
+echo applied >> "$HOME/installed"
+''')
+    payload = home / "fuzukue-v3-wsl-x64.tar.gz"
+    with tarfile.open(payload, "w:gz") as archive:
+        archive.add(installer, "Fuzukue-v3/Install.sh")
+    digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+    (home / "SHA256SUMS").write_text(f"{digest}  {payload.name}\n")
+    repo = {"full_name": "momota1029/fuzukue"}
+    commit = "a" * 40
+    (home / "BUILD").write_text(f"2 {commit}\n")
+    (home / "runs").write_text(json.dumps({"workflow_runs": [dict(
+        id=2, head_sha=commit, repository=repo, head_repository=repo,
+        path=".github/workflows/v3-demo.yml", head_branch="main",
+        event="workflow_dispatch", status="completed", conclusion="success",
+    )]}))
+
+    # No fallback to the user's gh or curl on PATH. Only the commands used
+    # by the mock and the Linux wait/installation scripts are available.
+    tools = home / ".local/bin"
+    for name in "bash cat cp dirname gzip mktemp readlink rm rmdir sha256sum sleep tar uname".split():
+        (tools / name).symlink_to(Path("/usr/bin") / name)
+    gh = tools / "gh"
+    gh.write_text(r'''#!/bin/bash
+set -eu
+[[ "$PWD" == "$HOME"/tmp/* ]]
+if [[ $1 == api && $2 == --hostname && $3 == github.com ]]; then
+    cat "$HOME/runs"
+    exit
+fi
+[[ "$1 $2 $3 $4 $5 $6" == "run download 2 --repo momota1029/fuzukue --name" ]]
+[[ $8 == --dir && $9 == "$PWD" ]]
+case $7 in
+    verified-desktop) cp "$HOME/BUILD" "$HOME/SHA256SUMS" . ;;
+    preview-linux) cp "$HOME/fuzukue-v3-wsl-x64.tar.gz" . ;;
+    *) exit 1 ;;
+esac
+''')
+    gh.chmod(0o700)
+    return {
+        "PATH": str(tools), "TMPDIR": str(scratch), "FUZUKUE_SUPERVISOR_PID": "",
+        # A misplaced click on the release channel must not reach GitHub.
+        "https_proxy": "http://127.0.0.1:65536", "no_proxy": "", "NO_PROXY": "",
+    }
+
+
+def exercise_update(home, profile, start):
+    def pixel(x, y):
+        return sp.check_output([
+            "import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "rgb:-"
+        ])
+
+    def open_settings():
+        click(1238, 20)
+        # The verified payload exists before the old executable has been hashed.
+        wait(lambda: max(pixel(899, 360)) < 100, "close-all button", timeout=30)
+
+    def blocked():
+        wait(lambda: pixel(936, 107) == bytes.fromhex("fff4dc"), "update warning")
+
+    wait(first_project_frame, "first update frame", timeout=90)
+    wait(lambda: list((home / "tmp").glob("fuzukue-update-*/payload")),
+         "development update not ready (build with FUZUKUE_BUILD_ID=1)", timeout=30)
+    time.sleep(1.5 * PACE)
+    draft = "更新前に残した未送信のメモ"
+    click(26, 842)
+    key("Control_L", "l", delay=0.6)
+    paste(draft)
+    open_settings()
+    shot("update-ready")
+    apply = (950, 368)
+    click(*apply)
+    blocked()
+    shot("update-unsent")
+    log = profile / "desktop-update.log"
+    assert not log.exists() and not (home / "installed").exists()
+    def ask_from_another_window(expect_exit):
+        # On the same disposable display, the most recent window is on top.
+        before = set((home / "tmp").glob("fuzukue-update-*/payload"))
+        other = start()
+        try:
+            wait(lambda: set((home / "tmp").glob("fuzukue-update-*/payload")) - before,
+                 "second window download", timeout=30)
+            time.sleep(1.5 * PACE)
+            open_settings()
+            click(*apply)
+            if expect_exit:
+                assert client.wait(timeout=15 * PACE) == 0
+            else:
+                blocked()
+                shot("update-peer-blocked")
+                assert other.poll() is None and not log.exists()
+                click(1337, 20)  # normal close affects only this window
+            assert other.wait(timeout=15 * PACE) == 0
+        finally:
+            if other.poll() is None:
+                other.terminate()
+                other.wait(timeout=5)
+
+    ask_from_another_window(False)
+    assert client.poll() is None and not log.exists()
+    click(1027, 107)  # close the warning, not the window
+    click(26, 842)
+    key("Control_L", "l", delay=0.6)
+    sp.run(["xsel", "-ib"], input=b"waiting for draft", check=True)
+    key("Control_L", "a")
+    key("Control_L", "c", delay=0.45)
+    assert sp.check_output(["xsel", "-ob"]).decode() == draft
+    key("BackSpace")
+    click(1238, 20)
+    time.sleep(0.8 * PACE)
+    ask_from_another_window(True)
+    # The detached updater outlives the client, so wait for its cleanup too.
+    deadline = time.monotonic() + 35
+    while list((home / "tmp").glob("fuzukue-update-*")):
+        assert time.monotonic() < deadline, log.read_text() if log.exists() else "no updater"
+        time.sleep(0.1)
+    marker = home / "installed"
+    assert marker.exists() and marker.read_text() == "applied\n", log.read_text()
+    print("v3 update: unsent draft preserved and offline installer ran once after exit")
+
+
 def mock_github(directory):
     # Never consult the user's credentials or write to GitHub in a UI test.
     source = ROOT / "crates/fuzukue/src/v3"
@@ -2587,6 +2721,9 @@ with tempfile.TemporaryDirectory() as tmp:
         options = ["--manage-workspaces", "--development"] if remote_roots else []
         peer = tls["listen"](os.environ["V3SERVER"], service, identities / "server", *options)
     project = os.environ.get("V3_SHOT_PROJECT")
+    updates = os.environ.get("V3_SHOT_UPDATES")
+    if updates == "ready":
+        keys = {}  # Exercise the owned server's DesktopIdle check as well.
     if development == "agents":
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(d / "claude")
@@ -2675,10 +2812,8 @@ with tempfile.TemporaryDirectory() as tmp:
             (d / "local").mkdir(exist_ok=True)
             (d / "local/desk-layout.json").write_text(json.dumps({"preferred": [222, 310], "invite": True}))
 
-        updates = os.environ.get("V3_SHOT_UPDATES")
         if updates:
-            # Exercise a managed installation in a disposable home. Start
-            # offline with updates disabled.
+            # Exercise a managed installation in a disposable home.
             data = home / ".local/lib/fuzukue-v3" / ("0" * 64)
             (data / "linux").mkdir(parents=True)
             (data / "scripts").mkdir()
@@ -2687,7 +2822,11 @@ with tempfile.TemporaryDirectory() as tmp:
             binary = data / "linux/fuzukue-v3-client"
             shutil.copy2(os.environ["V3CLIENT"], binary)
             os.environ["V3CLIENT"] = str(binary)
-            (d / "local/disable-updates").touch()
+            if updates == "ready":
+                (data / "scripts/start-v3-linux.sh").touch()
+                cli.update(mock_update(home, d / "local"))
+            else:
+                (d / "local/disable-updates").touch()
 
         def start_client(resume=False):
             return sp.Popen(
@@ -2719,7 +2858,9 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             if development:
                 wait(first_project_frame, "first rendered dialogue workspace", timeout=90)
-            if updates:
+            if updates == "ready":
+                exercise_update(home, d / "local", start_client)
+            elif updates:
                 time.sleep(4)
                 click(1238, 20)
                 time.sleep(1)

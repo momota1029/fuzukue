@@ -1,11 +1,19 @@
 $ErrorActionPreference = 'Stop'
 $stage = $PSScriptRoot
-$job = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $stage 'job.json') | ConvertFrom-Json
 try {
-    foreach ($role in 'gui', 'supervisor') {
-        $id = $job.$role
-        $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-        if ($p -and !$p.WaitForExit(30000)) { throw "Fuzukue is still running ($role, PID $id)." }
+    $job = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $stage 'job.json') | ConvertFrom-Json
+    # All cooperating windows and launchers share one shutdown deadline.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($id in @($job.gui, $job.supervisor) + $job.other_pids) {
+        if ($id -le 0 -or $id -gt [int]::MaxValue) { throw 'Invalid update PID.' }
+        try { $p = [Diagnostics.Process]::GetProcessById($id) }
+        catch [ArgumentException] { continue } # Already exited
+        try {
+            $remaining = [Math]::Max(0, 30000 - [int]$timer.ElapsedMilliseconds)
+            if (!$p.WaitForExit($remaining)) { throw "Fuzukue is still running (PID $id)." }
+        } finally {
+            $p.Dispose()
+        }
     }
     if (Test-Path -LiteralPath $job.off) { return }
     if ((Get-FileHash -LiteralPath $job.current -Algorithm SHA256).Hash -ne $job.incumbent) {
@@ -15,7 +23,7 @@ try {
     & (Join-Path $stage 'apply.ps1') -NoPath -ShortcutDirectory '' *>&1 |
         Out-File -LiteralPath $job.log -Encoding utf8
 } catch {
-    $_ | Out-File -LiteralPath $job.log -Append -Encoding utf8
+    if ($job.log) { $_ | Out-File -LiteralPath $job.log -Append -Encoding utf8 }
     exit 1
 } finally {
     foreach ($name in 'payload', 'apply.ps1', 'job.json', 'wait.ps1') {

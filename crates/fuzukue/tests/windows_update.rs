@@ -9,7 +9,7 @@ mod windows;
 use std::{
     env, fs,
     path::PathBuf,
-    process::{self, Command},
+    process::{self, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -20,11 +20,15 @@ fn update_on_exit() {
         let profile = PathBuf::from(path);
         let stage = profile.join("fuzukue-update-test");
         if let Ok(pid) = env::var("TEST_UPDATE_SUPERVISOR") {
+            let peer = env::var("TEST_UPDATE_PEER")
+                .ok()
+                .map(|p| p.parse().unwrap());
             windows::schedule(
                 &stage,
                 &profile,
                 &env::var("TEST_HASH").unwrap(),
                 pid.parse().unwrap(),
+                peer.as_slice(),
             )
             .unwrap();
             return;
@@ -71,13 +75,38 @@ Write-Host (Get-Content -LiteralPath $env:FUZUKUE_VERIFIED_ARCHIVE -Raw)
     )
     .unwrap();
 
+    // Keep another launcher alive on a pipe after the local GUI has exited.
+    let mut launcher = Command::new(exe);
+    let peer = (!disabled).then(|| {
+        let peer = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::ReadLine()",
+            ])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        launcher.env("TEST_UPDATE_PEER", peer.id().to_string());
+        peer
+    });
     let start = Instant::now();
-    let status = Command::new(exe)
+    let status = launcher
         .env("TEST_UPDATE_PROFILE", tmp.path())
         .args(["--exact", "update_on_exit"])
         .status()
         .unwrap();
     assert!(status.success());
+    if let Some(mut peer) = peer {
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(peer.try_wait().unwrap().is_none());
+        assert!(
+            stage.exists(),
+            "updater did not wait for the other launcher"
+        );
+        assert!(peer.wait().unwrap().success()); // wait closes stdin
+    }
     while stage.exists() && start.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(100));
     }

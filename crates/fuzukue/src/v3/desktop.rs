@@ -34,7 +34,7 @@ fn unix_script(exe: &Path, first: Option<&OsStr>) -> Option<std::path::PathBuf> 
         Some(arg)
             if matches!(
                 arg.to_str()?,
-                "--help" | "-h" | "--demo" | "--codex" | "--connect"
+                "--help" | "-h" | "--demo" | "--codex" | "--agents" | "--connect"
             ) => {}
         _ => return None,
     }
@@ -96,7 +96,7 @@ mod tests {
         let exe = Path::new("Fuzukue v3.app/Contents/MacOS/fuzukue");
         let script = Path::new("Fuzukue v3.app/Contents/Resources/scripts/start-v3-linux.sh");
         assert_eq!(unix_script(exe, None).as_deref(), Some(script));
-        for flag in ["--demo", "--codex", "--connect", "--help"] {
+        for flag in ["--demo", "--codex", "--agents", "--connect", "--help"] {
             assert_eq!(
                 unix_script(exe, Some(OsStr::new(flag))).as_deref(),
                 Some(script)

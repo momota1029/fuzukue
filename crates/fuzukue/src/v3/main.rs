@@ -656,6 +656,17 @@ impl Desk {
         })
         .detach();
     }
+    fn has_unsent_input(&self, cx: &gpui_kit::App) -> bool {
+        self.paper.read(cx).composing()
+            || self.prompt.read(cx).text().len() != 0
+            || self.drafts.values().any(|draft| !draft.is_empty())
+            || self.uploads.unsent()
+            || self
+                .supplements
+                .values()
+                .any(|pending| pending.error.is_none())
+    }
+
     fn can_close(&mut self, cx: &mut Cx) -> bool {
         if self.comments.pending(cx) {
             self.inbox = "@comments".into();

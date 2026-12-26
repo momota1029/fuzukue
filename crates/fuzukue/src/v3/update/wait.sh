@@ -1,11 +1,20 @@
 set -eu
 trap 'rm -f -- "$FUZUKUE_VERIFIED_ARCHIVE"; rmdir "$(dirname "$FUZUKUE_VERIFIED_ARCHIVE")"' EXIT
-for process in "$FUZUKUE_GUI_PID" "$FUZUKUE_WAIT_PID"; do
-    for ((i=0; i<120; i++)); do
-        kill -0 "$process" 2>/dev/null || break
+# Only positive, individual PIDs. All windows share one shutdown deadline.
+watched="$FUZUKUE_GUI_PID $FUZUKUE_WAIT_PID${FUZUKUE_OTHER_PIDS:+ $FUZUKUE_OTHER_PIDS}"
+pid_list='^[1-9][0-9]{0,9}( [1-9][0-9]{0,9})+$'
+[[ $watched =~ $pid_list ]] || exit 1
+IFS=' ' read -r -a pids <<< "$watched"
+deadline=$((SECONDS + 30))
+for process in "${pids[@]}"; do
+    (( process <= 2147483647 )) || exit 1
+    while kill -0 "$process" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            echo "Fuzukue is still running (PID $process)." >&2
+            exit 1
+        fi
         sleep 0.25
     done
-    if kill -0 "$process" 2>/dev/null; then exit 1; fi
 done
 [[ ! -e $FUZUKUE_UPDATE_OFF ]] || exit 0
 if [[ $OSTYPE == linux* ]]; then

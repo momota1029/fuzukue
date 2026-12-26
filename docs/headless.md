@@ -76,6 +76,17 @@ V3_SHOT_PACE=3 V3_SHOT_DEVELOPMENT=agents bash scripts/shot.sh --fuzukue-v3 /tmp
 `agents-merged.png` で担当別の報告、変更の統合とトークン数、`agents-restored.png` で共通設定に戻した状態を確認できます。
 `python3 -B scripts/test-v3-agents.py /path/to/fuzukue-v3-server` では単独回答、競合、中断、再接続も検査します。
 
+### すべて閉じて更新
+
+```sh
+FUZUKUE_BUILD_ID=1 V3_SHOT_UPDATES=ready V3_SHOT_PACE=2 bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-update
+```
+
+一時ホームの模擬 `gh` から開発版を取得し、照合後のボタン（`update-ready.png`）と未送信時の中止
+（`update-unsent.png`）を確認します。別のウィンドウからも未送信の入力がある間は終了を止めます
+（`update-peer-blocked.png`）。入力を片付けた後、両方の終了後に模擬インストーラーが一度だけ動くことも検査します。
+実際の GitHub アカウントやアプリの導入先には触れません。
+
 ## シナリオを追加する
 
 [shot-v3.py](../scripts/shot-v3.py) の既存の操作関数を使い、仮の原稿と資料を用意します。

@@ -50,6 +50,7 @@ impl Workspace {
             updates: update::State::new(&config.profile),
             links: connections::State::new(&config),
         };
+        host.register_update_window(w, cx);
         host.check_release(cx);
         host.restore_sites(w, cx);
         host

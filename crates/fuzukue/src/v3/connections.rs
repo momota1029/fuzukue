@@ -192,6 +192,10 @@ impl State {
         self.book = next;
         Ok(())
     }
+    pub(super) fn connecting(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(super) fn status(&self) -> String {
         let title = tr!("v3-connections");
         if !self.errors.is_empty() || !self.message.is_empty() || self.read_error.is_some() {
@@ -321,13 +325,8 @@ impl Workspace {
                 !w.has_marked_text(cx) && self.desks.iter().all(|d| !d.read(cx).exporting),
                 tr!("v3-pending-changes")
             );
-            let clean = self.desks[id].update(cx, |s, cx| {
-                s.can_close(cx)
-                    && !s.paper.read(cx).composing()
-                    && s.prompt.read(cx).text().len() == 0
-                    && s.drafts.values().all(String::is_empty)
-                    && !s.uploads.unsent()
-            });
+            let clean =
+                self.desks[id].update(cx, |s, cx| s.can_close(cx) && !s.has_unsent_input(cx));
             ensure!(clean, tr!("v3-connection-unsent"));
         }
         if name == "WSL" && self.links.wsl().is_some() {

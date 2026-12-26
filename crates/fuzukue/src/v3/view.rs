@@ -2703,10 +2703,43 @@ impl Render for Desk {
                     .child(self.editor_options(cx));
                 if let Some(host) = self.workspace.upgrade() {
                     let updates = &host.read(cx).updates;
-                    let mut row = h_flex()
-                        .flex_none()
-                        .gap_2()
-                        .child(label(updates.label()).min_w_0().truncate());
+                    let mut row = h_flex().flex_none().flex_wrap().gap_2();
+                    if let Some(generation) = updates.apply_generation() {
+                        use gpui_kit::component::button::{Button, ButtonVariants as _};
+                        panel = panel.child(
+                            h_flex()
+                                .w_full()
+                                .flex_none()
+                                .flex_wrap()
+                                .gap_2()
+                                .p_3()
+                                .rounded_md()
+                                .bg(rgb(SOFT))
+                                .child(
+                                    v_flex()
+                                        .min_w(px(180.))
+                                        .flex_1()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .font_semibold()
+                                                .text_color(rgb(GREEN))
+                                                .child(updates.label()),
+                                        )
+                                        .child(label(tr!("v3-update-scope")).whitespace_normal()),
+                                )
+                                .child(
+                                    Button::new("close-all-and-update")
+                                        .primary()
+                                        .label(tr!("v3-update-apply"))
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            s.apply_update(generation, w, cx)
+                                        })),
+                                ),
+                        );
+                    } else {
+                        row = row.child(label(updates.label()).min_w_0().truncate());
+                    }
                     if let Some(on) = updates.toggle() {
                         row = row.child(btn(
                             "auto-update",

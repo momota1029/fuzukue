@@ -1,7 +1,9 @@
 //! Only an installed Actions build updates itself. No endpoint supplies a
 //! download URL, a version or an installer. GitHub is the release authority.
 use super::*;
+mod close;
 mod development;
+mod group;
 #[cfg(windows)]
 mod windows;
 fn build_id() -> Option<u64> {
@@ -199,14 +201,19 @@ fn download(current: u32) -> Result<Option<Ready>> {
     prepare(r, &bytes).map(Some)
 }
 
+fn supervisor() -> u32 {
+    env::var("FUZUKUE_SUPERVISOR_PID")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&pid| pid != 0)
+        .unwrap_or(std::process::id())
+}
+
 impl Ready {
     // Run the same installer as a manual update, with its digest pinned in
     // this process. The launcher owns the servers and exits after the GUI.
-    fn schedule(self, profile: &Path) -> Result<()> {
-        let pid = env::var("FUZUKUE_SUPERVISOR_PID")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(std::process::id());
+    fn schedule(self, profile: &Path, other_pids: &[u32]) -> Result<()> {
+        let pid = supervisor();
         let dir = self.dir.path();
         #[cfg(unix)]
         {
@@ -223,6 +230,14 @@ impl Ready {
                 .current_dir(env::temp_dir())
                 .env("FUZUKUE_WAIT_PID", pid.to_string())
                 .env("FUZUKUE_GUI_PID", std::process::id().to_string())
+                .env(
+                    "FUZUKUE_OTHER_PIDS",
+                    other_pids
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
                 .env("FUZUKUE_VERIFIED_ARCHIVE", dir.join("payload"))
                 .env("FUZUKUE_INCUMBENT", self.incumbent)
                 .env("FUZUKUE_CURRENT", env::current_exe()?)
@@ -238,7 +253,7 @@ impl Ready {
                 .replace("@TAG@", &self.release.tag)
                 .replace("@WINDOWS@", &self.release.digest);
             fs::write(dir.join("apply.ps1"), script)?;
-            windows::schedule(dir, profile, &self.incumbent, pid)?;
+            windows::schedule(dir, profile, &self.incumbent, pid, other_pids)?;
         }
         let _ = self.dir.keep();
         Ok(())
@@ -255,6 +270,7 @@ pub(super) struct State {
     checking: bool,
     failed: bool,
     closing: bool,
+    member: Option<group::Member>,
     ready: Option<Ready>,
 }
 impl State {
@@ -296,6 +312,15 @@ impl State {
         };
         format!("{version}  ·  {status}")
     }
+    pub(super) fn apply_generation(&self) -> Option<u64> {
+        (self.enabled && self.ready.is_some() && !self.closing).then_some(self.generation)
+    }
+
+    fn preferences_current(&self) -> bool {
+        matches!(self.profile.join("disable-updates").try_exists(), Ok(false))
+            && matches!(self.profile.join("development-updates").try_exists(), Ok(dev) if dev == self.dev)
+    }
+
     pub(super) fn toggle(&self) -> Option<bool> {
         self.current.map(|_| self.enabled)
     }
@@ -360,69 +385,14 @@ impl Workspace {
         })
         .detach();
     }
-
-    // A close request, never a timer, starts shutdown. Check every owned
-    // server, including those with a background turn in a hidden tab.
-    pub(super) fn update_on_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.updates.ready.is_none() {
-            return true;
-        }
-        if self.updates.closing {
-            return false;
-        }
-        self.updates.closing = true;
-        let generation = self.updates.generation;
-        let servers: Vec<_> = self
-            .desks
-            .iter()
-            .filter_map(|d| {
-                let endpoint = d.read(cx).config.endpoint.clone();
-                roots::key(&endpoint).map(|key| (endpoint, key))
-            })
-            .collect();
-        cx.spawn_in(w, async move |host, cx| {
-            let idle = smol::unblock(move || {
-                servers.into_iter().all(|(endpoint, key)| {
-                    matches!(
-                        endpoint.connection().call(Request::DesktopIdle { key }),
-                        Ok(Reply::Accepted)
-                    )
-                })
-            })
-            .await;
-            let _ = host.update_in(cx, |s, w, cx| {
-                s.updates.closing = false;
-                if generation != s.updates.generation || !s.saved(w, cx) {
-                    return;
-                }
-                if !idle {
-                    s.desks[s.active].update(cx, |d, cx| {
-                        d.status = tr!("v3-update-busy").into();
-                        cx.notify()
-                    });
-                    return;
-                }
-                if let Some(ready) = s.updates.ready.take() {
-                    if ready.schedule(&s.updates.profile).is_err() {
-                        s.updates.failed = true;
-                        s.desks[s.active].update(cx, |d, cx| {
-                            d.status = tr!("v3-update-failed").into();
-                            cx.notify()
-                        });
-                        return;
-                    }
-                }
-                w.remove_window();
-            });
-        })
-        .detach();
-        false
-    }
 }
 
 impl Desk {
     pub(super) fn toggle_updates(&self, channel: bool, w: &Window, cx: &mut Cx) {
         self.with_workspace(w, cx, move |host, _, cx| {
+            if host.updates.closing {
+                return;
+            }
             let on = channel || !host.updates.enabled;
             let dev = host.updates.dev ^ channel;
             if host.updates.set(on, dev).is_err() {
@@ -465,6 +435,39 @@ mod tests {
         assert!(prepare(r, b"abd").is_err());
         let ready = prepare(newer(&list, 9, "a")?.unwrap(), b"abc")?;
         assert_eq!(fs::read(ready.dir.path().join("payload"))?, b"abc");
+        Ok(())
+    }
+
+    #[test]
+    fn close_all_requires_a_verified_payload_and_current_preferences() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let mut s = State::new(profile.path());
+        s.set(true, true)?;
+        assert!(s.apply_generation().is_none());
+        let payload = tempfile::tempdir()?;
+        let path = payload.path().to_owned();
+        s.ready = Some(Ready {
+            release: Release {
+                tag: "main-42".into(),
+                digest: stamp("abc"),
+                size: 3,
+            },
+            dir: payload,
+            incumbent: String::new(),
+        });
+        let generation = s.apply_generation().unwrap();
+        assert!(s.preferences_current());
+        s.closing = true;
+        assert!(s.apply_generation().is_none());
+        s.closing = false;
+        let mut peer = State::new(profile.path());
+        peer.set(true, false)?;
+        assert!(!s.preferences_current());
+        peer.set(false, true)?;
+        assert!(!s.preferences_current());
+        s.set(false, true)?;
+        assert_ne!(generation, s.generation);
+        assert!(s.apply_generation().is_none() && !path.exists());
         Ok(())
     }
 

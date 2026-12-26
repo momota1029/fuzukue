@@ -188,6 +188,10 @@ impl Panel {
         }
     }
 
+    pub(super) fn unsaved(&self, cx: &App) -> bool {
+        self.busy() || self.stored != self.draft(cx)
+    }
+
     fn busy(&self) -> bool {
         matches!(self.status, Status::Loading | Status::Saving)
     }
