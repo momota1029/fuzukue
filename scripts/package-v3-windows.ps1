@@ -19,6 +19,7 @@ $Fonts = (Resolve-Path -LiteralPath $Fonts).ProviderPath
 $files = [ordered]@{
     'data/scripts/fuzukue-v3.ps1' = "$PSScriptRoot/fuzukue-v3.ps1"
     'data/scripts/fuzukue-v3-local-tray.ps1' = "$PSScriptRoot/fuzukue-v3-local-tray.ps1"
+    'data/scripts/fuzukue-v3-tray.ps1' = "$PSScriptRoot/fuzukue-v3-tray.ps1"
     'data/scripts/fuzukue-v3-tray-ui.ps1' = "$PSScriptRoot/fuzukue-v3-tray-ui.ps1"
     'data/scripts/fuzukue-v3-tray-control.ps1' = "$PSScriptRoot/fuzukue-v3-tray-control.ps1"
     'data/target/release/fuzukue-v3-server.exe' = "$FuzukueTarget/release/fuzukue-v3-server.exe"

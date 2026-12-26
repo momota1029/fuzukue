@@ -228,4 +228,4 @@ else
     echo 'fuzukue だけで起動するには ~/.local/bin を PATH に追加してください。'
     echo '今のシェルでの設定例  export PATH="$HOME/.local/bin:$PATH"'
 fi
-echo 'Windows 版で［Windows + WSL］を選ぶと両方の原稿を開けます。同じ WSL に直接起動する場合は、先に Windows 版を閉じてください。'
+echo 'Windows 版で［Windows + WSL］を選ぶと両方の原稿を開けます。同じ保存先・チャットモードなら、WSL から直接開いた画面とサーバーを共有できます。'

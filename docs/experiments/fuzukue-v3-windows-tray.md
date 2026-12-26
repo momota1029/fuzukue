@@ -51,14 +51,25 @@ Windows 版 v3 の既定の保存先 `%LOCALAPPDATA%\Fuzukue-v3\desk\server` と
 `-ServerOnly` で同じアドレスのサーバーだけを起動し、隣の `identity\server` を相互 TLS に使用する。
 アドレスとポートはその設定に合わせる。トレイは証明書やファイアウォールを設定しない。
 
-次はリポジトリのルートから Windows PowerShell で実行する例。
-両方の IP アドレスを実機の値に置き換える。更新時は先に［トレイを終了］を選ぶ。
+Windows 版には共有用トレイも同梱する。通常のインストールだけでは共有用の自動起動を登録しない。
 常駐スクリプトと[共通の描画処理](../../scripts/fuzukue-v3-tray-ui.ps1)、[終了処理](../../scripts/fuzukue-v3-tray-control.ps1)の 3 ファイルを同じ版でそろえ、同じフォルダーに置く。
+
+既存の共有用トレイを更新するときは、先に［トレイを終了］を選ぶ。アプリとサーバーの更新後、次の例を Windows PowerShell で実行する。
+専用の起動スクリプト、証明書、ショートカットは残る。最後に「ファイル名を指定して実行」から `shell:startup` を開き、既存のショートカットでトレイを起動する。
 
 ```powershell
 $dir = Join-Path $env:LOCALAPPDATA 'Fuzukue-v3\remote-hno3'
+$src = Join-Path $env:LOCALAPPDATA 'Programs\Fuzukue-v3\data\scripts'
+if (!(Test-Path -LiteralPath "$dir\Start-HNO3.ps1" -PathType Leaf)) { throw "共有用の起動設定が見つかりません。" }
+foreach ($file in 'fuzukue-v3-tray.ps1','fuzukue-v3-tray-ui.ps1','fuzukue-v3-tray-control.ps1') {
+    Copy-Item -LiteralPath (Join-Path $src $file) -Destination $dir
+}
+```
+
+初めて共有用トレイを登録するときだけ、上記のコピーに続けて次を実行する。両方の IP アドレスを実機の値に置き換える。
+
+```powershell
 $tray = Join-Path $dir 'fuzukue-v3-tray.ps1'
-Copy-Item -LiteralPath .\scripts\fuzukue-v3-tray.ps1, .\scripts\fuzukue-v3-tray-ui.ps1, .\scripts\fuzukue-v3-tray-control.ps1 -Destination $dir
 & $tray -Launcher "$dir\Start-HNO3.ps1" -Address 192.0.2.10 -Port 39741 -PeerAddress 192.0.2.11 -PeerName ZnO -Install
 ```
 
