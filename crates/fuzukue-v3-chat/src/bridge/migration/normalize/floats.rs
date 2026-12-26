@@ -1,6 +1,6 @@
 //! Resolve forward references to a labelled figure/table caption by
 //! document order. Only index simple floats in article-like classes.
-use super::{command, group, opaque, skip_option};
+use super::{command, group, opaque, option, skip_option, Document};
 use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Captions {
@@ -120,6 +120,86 @@ impl Captions {
     }
     pub(super) fn get(&self, key: &str) -> Option<&(String, String)> {
         self.labels.get(key)?.as_ref()
+    }
+}
+
+// Only accept the standard placement letters, an optional override
+// and the fixed placement provided by float.sty. Never splice an
+// arbitrary optional argument into either generated language.
+fn placement(s: &str) -> Option<String> {
+    let value: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    (value.is_empty()
+        || value == "H"
+        || value.bytes().all(|c| b"htbp!".contains(&c)) && value.bytes().any(|c| c != b'!'))
+    .then_some(value)
+}
+
+impl Document {
+    pub(super) fn paragraph_group(
+        &mut self,
+        kind: &str,
+        inside: &str,
+        depth: usize,
+    ) -> anyhow::Result<()> {
+        let saved = self.caption_env;
+        let previous = self.body_face;
+        let centered = self.table.centered;
+        let mut body = inside.trim_start();
+        self.paragraph();
+        if kind == "samepage" {
+            self.emit("\\group_block(\"same\"){\n\n");
+        } else {
+            let (settings, after) = option(body).unwrap_or(("", body));
+            let table = kind.starts_with("table");
+            self.caption_env = Some(table);
+            let mut args = Vec::new();
+            match placement(settings) {
+                Some(value) if !value.is_empty() => args.push(format!("place=\"{value}\"")),
+                None => {
+                    self.notes.insert("図表の独自の配置指定を省略".into());
+                }
+                _ => {}
+            }
+            body = after.trim_start();
+            if let Some(("centering", rest)) = command(body) {
+                body = rest.trim_start();
+                self.table.centered = true;
+            } else {
+                args.push("centered=false".into());
+            }
+            if kind.ends_with('*') {
+                args.push("wide=true".into());
+            }
+            let name = if table { "table_block" } else { "figure_block" };
+            let options = if args.is_empty() {
+                String::new()
+            } else {
+                format!("({})", args.join(", "))
+            };
+            self.emit(format!("\\{name}{options}{{\n\n"));
+            self.notes
+                .insert("PDF プレビューでは図表を本文中に配置".into());
+        }
+        self.render(body.trim(), depth + 1)?;
+        self.paragraph();
+        self.emit("}");
+        self.paragraph();
+        self.caption_env = saved;
+        self.table.centered = centered;
+        if self.body_face != previous {
+            self.set_body_face(previous);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn placement_is_limited_to_latex_float_specifiers() {
+    for (raw, expected) in [("", ""), ("h ! t b p", "h!tbp"), ("H", "H"), ("t", "t")] {
+        assert_eq!(placement(raw).as_deref(), Some(expected));
+    }
+    for raw in [r"\foo", r#"h"]"#, "!!", "Ht", "top", "h,p"] {
+        assert_eq!(placement(raw), None);
     }
 }
 

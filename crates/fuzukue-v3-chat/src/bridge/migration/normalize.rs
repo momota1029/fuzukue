@@ -1154,6 +1154,13 @@ impl Document {
         let token = self.mark(value);
         self.text.push_str(&token);
     }
+    fn after_list_block(&mut self, rest: &str) {
+        if self.layout.js.is_some() && jsclasses::continues_text(rest) {
+            self.paragraph();
+            self.emit(r"\noindent()");
+            self.paragraph();
+        }
+    }
     fn display_paragraph(&mut self) {
         let start = if self.slides {
             r"\new_par()"
@@ -2852,6 +2859,9 @@ impl Document {
                     {
                         if let Some((table, after)) = tables::Table::read(self, tail, kind) {
                             table.write(self, depth)?;
+                            if kind == "center" {
+                                self.after_list_block(after);
+                            }
                             s = after;
                             continue;
                         }
@@ -3173,6 +3183,7 @@ impl Document {
                             self.emit("}");
                             self.paragraph();
                             self.centered = old_center;
+                            self.after_list_block(after);
                             next = after;
                         }
                         "center" | "flushleft" | "flushright"
@@ -3525,41 +3536,16 @@ impl Document {
                         }
                         "samepage" | "figure" | "figure*" | "table" | "table*"
                             if open
-                                && self
+                                && (self
                                     .layout
                                     .js
                                     .as_ref()
                                     .is_some_and(|j| kind == "samepage" || !j.xe)
+                                    || kind != "samepage" && self.captions.live)
                                 && environments::parts(tail, kind).is_some() =>
                         {
                             let (inside, after) = environments::parts(tail, kind).unwrap();
-                            let saved = self.caption_env;
-                            let previous = self.body_face;
-                            let centered = self.table.centered;
-                            let mut body = inside.trim_start();
-                            let mut tag = "same";
-                            if kind != "samepage" {
-                                body = skip_option(body).trim_start();
-                                self.caption_env = Some(kind.starts_with("table"));
-                                tag = "float";
-                                if let Some(("centering", rest)) = command(body) {
-                                    body = rest.trim_start();
-                                    tag = "centered";
-                                    self.table.centered = true;
-                                }
-                                self.notes.insert("図表の位置は本文中に固定".into());
-                            }
-                            self.paragraph();
-                            self.emit(format!("\\group_block(\"{tag}\"){{\n\n"));
-                            self.render(body.trim(), depth + 1)?;
-                            self.paragraph();
-                            self.emit("}");
-                            self.paragraph();
-                            self.caption_env = saved;
-                            self.table.centered = centered;
-                            if self.body_face != previous {
-                                self.set_body_face(previous);
-                            }
+                            self.paragraph_group(kind, inside, depth)?;
                             next = after;
                         }
                         "figure" | "figure*" | "table" | "table*" => {

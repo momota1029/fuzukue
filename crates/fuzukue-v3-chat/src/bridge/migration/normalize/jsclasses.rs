@@ -167,26 +167,78 @@ fn definition<'a>(s: &'a str, name: &str) -> Option<&'a str> {
         .map(|(body, _)| body)
 }
 
-// s follows a display delimiter. A single end of line continues
+// After a display or list environment a single end of line continues
 // the preceding paragraph. Comments consume their own end of line.
-pub(super) fn new_paragraph(mut s: &str) -> bool {
+fn continuation(mut s: &str) -> Option<&str> {
     let mut newline = false;
     loop {
         s = s.trim_start_matches([' ', '\t', '\r']);
         if let Some(t) = s.strip_prefix('\n') {
             if newline {
-                return true;
+                return None;
             }
             newline = true;
             s = t;
         } else if s.starts_with('%') {
             let Some((_, t)) = s.split_once('\n') else {
-                return false;
+                return Some("");
             };
             s = t;
         } else {
-            return super::command(s).is_some_and(|(name, _)| name == "par");
+            return (!matches!(super::command(s), Some(("par", _)))).then_some(s);
         }
+    }
+}
+
+pub(super) fn new_paragraph(s: &str) -> bool {
+    continuation(s).is_none()
+}
+
+// LaTeX's \@endpetrue suppresses a paragraph indent only when prose
+// continues. Do not leave a pending \noindent in front of a heading,
+// a display, another environment or the end of the document.
+pub(super) fn continues_text(s: &str) -> bool {
+    let Some(rest) = continuation(s) else {
+        return false;
+    };
+    if rest.starts_with('\\') {
+        return matches!(
+            super::command(rest),
+            Some((
+                "textbf" | "textit" | "emph" | "textrm" | "texttt" | "ref" | "eqref" | "cite" | "(",
+                _
+            ))
+        );
+    }
+    !rest.is_empty() && !rest.starts_with(['{', '}']) && !rest.starts_with("$$")
+}
+
+#[test]
+fn paragraph_after_a_list_respects_blank_lines_and_comments() {
+    for s in [
+        "本文",
+        "\r\nText.",
+        "% line\n次",
+        "\n% comment\n$ x $",
+        "\n\\textbf{A}",
+        "\n\\(a\\)",
+    ] {
+        assert!(continues_text(s), "{s:?}");
+    }
+    for s in [
+        "\n\nText.",
+        "\n% comment\n \n次",
+        "\n\\par A",
+        "\n\\paragraph{Title}",
+        "$$x$$",
+        "\\[x\\]",
+        "\n\\begin{center}",
+        "\\noindent X",
+        "}",
+        "",
+        "% end",
+    ] {
+        assert!(!continues_text(s), "{s:?}");
     }
 }
 

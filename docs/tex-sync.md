@@ -245,6 +245,32 @@ Yumark から新しく TeX を書き出すと、環境の中は空白 2 個ず�
 旧版の証明で語句や変数を編集していても、行と区切りを対応付けられれば、字下げの変更を先にそろえてから本文を比較します。
 別行数式の変数を 1 文字置き換える場合も、対応する式と変数の位置を特定し、再変換で結果を照合します。
 
+## 図表とキャプション
+
+後続の開発版では、`amsart`、`article`、`jsarticle`、`ltjsarticle` などの原稿から
+`figure` と `table` を取り込むと、図表の中にキャプションを字下げして置きます。
+図を動かすときは `\figure_block` の下をキャプションごと移します。
+
+```yu
+\figure_block(place="!htbp"):
+    A diagram.
+
+    \figcaption(ref="fig_point"):
+        Example.
+```
+
+TeX に書き出すと `\begin{figure}[!htbp]` と `\end{figure}` の間に
+`\centering`、本文、`\caption{Example.}\label{fig_point}` が入ります。
+`table` は `\table_block`、2 段をまたぐ `figure*` や `table*` は `wide=true`、
+先頭に `\centering` のない図表は `centered=false` で表します。
+配置指定のない図表では `place` を省きます。`place="H"` を使うと、
+書き出す TeX で `float` パッケージを読み込みます。
+
+PDF プレビューでは、図表を本文の順に配置します。TeX での最終的な位置は
+文書クラスと配置指定、ページの空きに依存します。［同期］で元の TeX に修正を返すときは、
+元のラベルと配置指定を保ったままキャプションだけを変更できます。
+図表の外のキャプションは引き続き `\captionof` で書き出します。
+
 ## 文字と表の組み方
 
 AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズに従います。

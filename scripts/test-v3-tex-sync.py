@@ -331,6 +331,54 @@ $$""".encode() in original
     request(root, "clean", DRAFT)
 
 
+def floating_captions(root):
+    fixture(root)
+    main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
+    source = r"""\documentclass{amsart}
+\begin{document}
+Before.
+\begin{figure}[!htbp]\centering
+    A diagram.
+    \caption{Example.}\label{fig:point}
+\end{figure}
+\begin{table*}[t]
+    \caption{Data.}\label{tab:data}
+    \begin{tabular}{ll} A & B\\ C & D \end{tabular}
+\end{table*}
+See \ref{fig:point} and \ref{tab:data}.
+\end{document}
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    yu = draft.read_text(encoding="utf-8")
+    assert r'\figure_block(place="!htbp"):' in yu
+    assert r'\table_block(place="t", centered=false, wide=true):' in yu
+    assert '    \\figcaption(ref="fig_point"):\n        Example.' in yu
+    assert '    \\tablecaption(ref="tab_data"):\n        Data.' in yu
+    change(draft, "Example.", "A first example.")
+    change(main, "Before.", "Start here.")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"Before.", b"Start here.").replace(b"Example.", b"A first example.")
+    assert main.read_bytes() == source
+    change(draft, "Data.", "Table of data.")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"Data.", b"Table of data.")
+    assert main.read_bytes() == source
+    change(draft, "!htbp", "t")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"[!htbp]", b"[t]")
+    assert main.read_bytes() == source
+    # The structured exporter pairs both environment delimiters.
+    change(draft, ", wide=true", "")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == source.replace(b"{table*}", b"{table}")
+    change(draft, "centered=false):", "centered=false, wide=true):")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == source
+    assert json.loads(mapping.read_bytes())["draft"]["source"].encode() == draft.read_bytes()
+    request(root, "clean")
+
+
 def cases_and_matrices(root):
     fixture(root)
     main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
@@ -1240,6 +1288,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, indented_roundtrip, equation_rows, cases_and_matrices, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, indented_roundtrip, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

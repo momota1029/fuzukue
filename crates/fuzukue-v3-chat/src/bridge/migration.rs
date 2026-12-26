@@ -1706,6 +1706,65 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         Ok(())
     }
     #[test]
+    fn floating_figures_and_tables_keep_placement_and_nested_captions() -> Result<()> {
+        for class in ["amsart", "article", "jsarticle"] {
+            let input = r"\documentclass{CLASS}
+\begin{document}
+Before.
+\begin{figure}[!htbp]\centering
+A diagram.
+\caption{Example.}\label{fig:point}
+\end{figure}
+\begin{table*}[t]
+\caption{Data.}\label{tab:data}
+\begin{tabular}{ll} A & B\\ C & D \end{tabular}
+\end{table*}
+See \ref{fig:point} and \ref{tab:data}.
+\end{document}"
+                .replace("CLASS", class);
+            verify_layout_fixture(
+                &input,
+                &[
+                    r#"\figure_block(place="!htbp"):"#,
+                    "    A diagram.",
+                    "    \\figcaption(",
+                    "        Example.",
+                    r#"\table_block(place="t", centered=false, wide=true):"#,
+                    "    \\tablecaption(",
+                    "        Data.",
+                    "    \\table(",
+                    "fig_point",
+                    "tab_data",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn japanese_center_and_quote_continue_only_the_current_paragraph() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\begin{document}
+\begin{center}\begin{tabular}{ll} X & Y\\ \end{tabular}\end{center}
+Continues.
+\begin{center}Mark.\end{center}
+Text.
+\begin{quote}First.\end{quote}
+After.
+\begin{quote}Second.\end{quote}
+
+Space.
+\end{document}",
+            &[
+                "\\noindent()\n\nContinues.",
+                "\\noindent()\n\nText.",
+                "\\noindent()\n\nAfter.",
+                "    Second.\n\nSpace.",
+            ],
+        )
+    }
+    #[test]
     fn centered_table_declarations_do_not_shrink_following_chapters() -> Result<()> {
         let src = r"\documentclass[11pt]{jsarticle}
 \usepackage{array,tabularx}

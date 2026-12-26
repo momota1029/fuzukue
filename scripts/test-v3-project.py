@@ -1007,6 +1007,7 @@ After. See \ref{fig:one}.
     assert mapping["project"]["media_outputs"] == [image]
     assert mapping["project"]["pending"] == [r"\includegraphics[page=2]{absent.pdf}"]
     assert r'\graphic(width=80, "' + image + '")' in source and source.count(image) == 2
+    assert r'\figure_block(place="htbp"):' in source and "\n    \\figcaption(" in source
     assert "points=113." in source and r"\place(" not in source
     api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
         source=source, map=mapping)
@@ -1016,6 +1017,9 @@ After. See \ref{fig:one}.
     assert not (folder / ".yumark-media").exists()
     assert b"/Image" in v3["export"](api, file, snap["known"], "pdf")
     tex = v3["export"](api, file, snap["known"], "tex")
+    figure = tex.split(r"\begin{figure}[htbp]", 1)[1].split(r"\end{figure}", 1)[0]
+    assert figure.count(image) == 1 and r"\centering" in figure
+    assert r"\caption{One}\label{fig_one}" in figure and r"\captionof{figure}" not in tex
     assert tex.count(image) == 2 and r"width=0.800000\linewidth" in tex
     assert (folder / image).read_bytes() == (folder / "fig/plot.png").read_bytes()
     print("Article figures, proportions, repeated images, missing PDF and TeX export passed")
