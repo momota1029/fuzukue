@@ -221,6 +221,17 @@ v3-stop = Stop
 v3-chat-hint = Organize your day, draft emails, chat or build an app.
     Use ＋ at the top left for a new thread.
 v3-agent-title = Responder and processor for this chat
+v3-agent-default-local = Default responder and processor
+v3-agent-default-server = Default responder and processor for this connection
+v3-agent-default-help = Applies to chats without overrides. Customize each chat above its input.
+v3-agent-common = Default
+v3-agent-individual = Custom
+v3-agent-inheriting = Using defaults
+v3-agent-inherit = Use defaults
+v3-agent-save-common = Save defaults
+v3-agent-reset = Restore original settings
+v3-agent-changed = Settings changed in another window. Check your responder and processor before trying again.
+v3-agent-unreadable = Cannot read the responder and processor settings. Check the settings files.
 v3-agent-front = Responder
 v3-agent-processor = Processor
 v3-agent-front-off = Off

@@ -145,6 +145,7 @@ impl Workspace {
         self.desks[server].update(cx, |next, cx| {
             next.foreground = true;
             next.permissions = permissions::load(&next.config.profile);
+            next.reload_agent_choices();
             next.editor_options = view::EditorOptions::load(&next.config.profile);
             next.layout = layout;
             next.appearance = appearance;

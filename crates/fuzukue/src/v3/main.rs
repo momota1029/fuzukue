@@ -1038,6 +1038,10 @@ impl Desk {
             .collect::<Vec<_>>();
         if !w.has_marked_text(cx) && (!message.trim().is_empty() || !attachments.is_empty()) {
             let agents = self.agent_choice().cloned();
+            if !self.confirm_agent_choice(agents.as_ref()) {
+                cx.notify();
+                return;
+            }
             let dedicated = agents.as_ref().is_some_and(fuzukue_v3::AgentRun::dedicated);
             if let Some(run) = &agents {
                 if let Err(e) = self.check_agents(run, !attachments.is_empty()) {

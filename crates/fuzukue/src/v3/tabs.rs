@@ -110,6 +110,7 @@ pub(super) struct Tabs {
     pub thread_settings: bool,
     pub chat_permissions: Option<bool>,
     pub agents: bool,
+    pub agent_default: Option<fuzukue_v3::AgentRun>,
     pub agent_choices: HashMap<String, fuzukue_v3::AgentRun>,
     pub dialogue_commands: bool,
     pub app_skills: bool,
@@ -123,7 +124,6 @@ pub(super) struct Tabs {
 
 impl Tabs {
     fn restore(&mut self, session: Session) {
-        self.agent_choices = Self::read_agents(&session.path).unwrap_or_default();
         self.path = Some(session.path);
         self.active = session.active;
         for (app, saved) in session.rails {
@@ -133,29 +133,75 @@ impl Tabs {
         }
     }
 
-    // Per-server, local opt-ins. A remote thread's history must never turn
-    // on a provider or automatic Git integration on another desktop.
-    fn read_agents(path: &std::path::Path) -> Result<HashMap<String, fuzukue_v3::AgentRun>> {
-        match std::fs::read(path.with_extension("agents.json")) {
+    fn default_path(path: &std::path::Path, local: bool) -> PathBuf {
+        if local {
+            path.with_file_name("chat-agent-defaults.json")
+        } else {
+            path.with_extension("agent-defaults.json")
+        }
+    }
+
+    fn read_settings<T: serde::de::DeserializeOwned + Default>(path: PathBuf) -> Result<T> {
+        match std::fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
             Err(e) => Err(e.into()),
         }
     }
 
-    pub fn save_agents(&mut self, file: &str, agents: fuzukue_v3::AgentRun) -> Result<()> {
-        let path = self.path.as_ref().context(tr!("v3-agent-profile"))?;
-        let mut choices = Self::read_agents(path)?;
-        if agents == Default::default() {
-            choices.remove(file);
-        } else {
-            agents.validate()?;
-            choices.insert(file.to_owned(), agents);
-        }
+    fn write_settings(path: &std::path::Path, value: &impl serde::Serialize) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("tab profile")?)?;
-        serde_json::to_writer(&mut tmp, &choices)?;
-        tmp.persist(path.with_extension("agents.json"))?;
+        serde_json::to_writer(&mut tmp, value)?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+
+    // Read the pair together. A broken override must never silently route a
+    // conversation to a different provider through an inherited default.
+    pub fn reload_agents(&mut self, local: bool) -> Result<()> {
+        let path = self.path.as_deref().context(tr!("v3-agent-profile"))?;
+        let choices = Self::read_settings(path.with_extension("agents.json"))?;
+        let common = Self::read_settings(Self::default_path(path, local))?;
         self.agent_choices = choices;
+        self.agent_default = common;
+        Ok(())
+    }
+
+    pub fn agent_choice(&self, file: &str) -> Option<&fuzukue_v3::AgentRun> {
+        self.agent_choices.get(file).or(self.agent_default.as_ref())
+    }
+
+    // None for the file edits the common settings. For a thread, an explicit
+    // all-default value pins plain Codex, while None restores inheritance.
+    pub fn save_agents(
+        &mut self,
+        local: bool,
+        file: Option<&str>,
+        run: Option<fuzukue_v3::AgentRun>,
+    ) -> Result<()> {
+        if let Some(run) = &run {
+            run.validate()?;
+        }
+        let previous = file
+            .map_or(self.agent_default.as_ref(), |key| self.agent_choice(key))
+            .cloned();
+        self.reload_agents(local)?;
+        let current = file.map_or(self.agent_default.as_ref(), |key| self.agent_choice(key));
+        anyhow::ensure!(previous.as_ref() == current, tr!("v3-agent-changed"));
+        let path = self.path.as_deref().context(tr!("v3-agent-profile"))?;
+        if let Some(key) = file {
+            let mut choices = self.agent_choices.clone();
+            if let Some(run) = run {
+                choices.insert(key.to_owned(), run);
+            } else {
+                choices.remove(key);
+            }
+            Self::write_settings(&path.with_extension("agents.json"), &choices)?;
+            self.agent_choices = choices;
+        } else {
+            Self::write_settings(&Self::default_path(path, local), &run)?;
+            self.agent_default = run;
+        }
         Ok(())
     }
 
@@ -325,6 +371,7 @@ impl Desk {
         // Apply saved timestamps after switching so background desks don't
         // become the most recently used connection just by loading last.
         self.tabs.restore(session);
+        self.reload_agent_choices();
     }
 
     pub(super) fn legacy_development(&self) -> bool {
@@ -540,6 +587,7 @@ mod tests {
         let read = |path| -> Result<Tabs> {
             let mut tabs = Tabs::default();
             tabs.restore(Session::read(path)?);
+            tabs.reload_agents(true)?;
             Ok(tabs)
         };
         let mut tabs = read(path.clone())?;
@@ -554,17 +602,95 @@ mod tests {
             effort: "high".into(),
         };
         let other = ":dialogue:0123456789abcdef0123456789abcdef";
-        tabs.save_agents(DIALOGUE, team.clone())?;
-        other_window.save_agents(other, team.clone())?;
+        tabs.save_agents(true, Some(DIALOGUE), Some(team.clone()))?;
+        other_window.save_agents(true, Some(other), Some(team.clone()))?;
         assert!(read(profile.path().join("second.json"))?
             .agent_choices
             .is_empty());
         let restored = read(path.clone())?;
         assert_eq!(restored.agent_choices[DIALOGUE], team);
         assert_eq!(restored.agent_choices[other], team);
-        tabs.save_agents(other, Default::default())?;
+        tabs.reload_agents(true)?;
+        tabs.save_agents(true, Some(other), None)?;
         assert!(!read(path.clone())?.agent_choices.contains_key(other));
         assert_eq!(read(path)?.agent_choices[DIALOGUE], team);
+        Ok(())
+    }
+
+    #[test]
+    fn default_roles_apply_to_unpinned_chats_and_keep_remote_servers_separate() -> Result<()> {
+        use fuzukue_v3::AgentRun;
+        let profile = tempfile::tempdir()?;
+        let open = |name: &str, local| -> Result<Tabs> {
+            let mut tabs = Tabs::default();
+            tabs.restore(Session::read(profile.path().join(name))?);
+            tabs.reload_agents(local)?;
+            Ok(tabs)
+        };
+        let team = AgentRun {
+            front: "claude:sonnet".into(),
+            guidance: "Explain the tests, include nearby problems".into(),
+            model: "codex-worker".into(),
+            effort: "high".into(),
+            workers: 2,
+            candidates: vec!["claude:haiku".into()],
+            ..Default::default()
+        };
+        let other = ":dialogue:0123456789abcdef0123456789abcdef";
+        let standard = AgentRun::default();
+        let mut local = open("local.json", true)?;
+        local.save_agents(true, None, Some(team.clone()))?;
+        local.save_agents(true, Some(DIALOGUE), Some(standard.clone()))?;
+        let mut local = open("local.json", true)?;
+        assert_eq!(local.agent_choice(DIALOGUE), Some(&standard));
+        assert_eq!(local.agent_choice(other), Some(&team));
+        assert_eq!(
+            open("local-two.json", true)?.agent_choice(DIALOGUE),
+            Some(&team)
+        );
+        let mut remote = open("server.json", false)?;
+        assert!(remote.agent_choice(DIALOGUE).is_none());
+        let chat = AgentRun {
+            model: "openrouter:org/model".into(),
+            ..Default::default()
+        };
+        remote.save_agents(false, None, Some(chat.clone()))?;
+        assert_eq!(open("server.json", false)?.agent_choice(other), Some(&chat));
+        assert!(open("different.json", false)?.agent_choice(other).is_none());
+        let mut other_window = open("local.json", true)?;
+        local.save_agents(true, None, Some(chat.clone()))?;
+        assert!(other_window.save_agents(true, None, None).is_err());
+        assert_eq!(other_window.agent_choice(DIALOGUE), Some(&standard));
+        assert_eq!(other_window.agent_choice(other), Some(&chat));
+        local.save_agents(true, Some(DIALOGUE), None)?;
+        assert_eq!(
+            open("local.json", true)?.agent_choice(DIALOGUE),
+            Some(&chat)
+        );
+        local.save_agents(true, None, None)?;
+        assert!(open("local.json", true)?.agent_choice(other).is_none());
+        assert_eq!(open("server.json", false)?.agent_choice(other), Some(&chat));
+        Ok(())
+    }
+
+    #[test]
+    fn broken_thread_overrides_cannot_load_or_overwrite_a_new_provider() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let mut tabs = Tabs::default();
+        let path = profile.path().join("test.json");
+        tabs.restore(Session::read(path.clone())?);
+        let team = fuzukue_v3::AgentRun {
+            model: "claude:sonnet".into(),
+            ..Default::default()
+        };
+        tabs.save_agents(true, None, Some(team))?;
+        tabs.save_agents(true, Some(DIALOGUE), Some(Default::default()))?;
+        let broken = path.with_extension("agents.json");
+        std::fs::write(&broken, b"{")?;
+        assert!(tabs.reload_agents(true).is_err());
+        assert_eq!(tabs.agent_choice(DIALOGUE), Some(&Default::default()));
+        assert!(tabs.save_agents(true, Some(DIALOGUE), None).is_err());
+        assert_eq!(std::fs::read(broken)?, b"{");
         Ok(())
     }
 

@@ -119,8 +119,61 @@ impl Desk {
 
     pub(super) fn agent_choice(&self) -> Option<&AgentRun> {
         self.offers_agents()
-            .then(|| self.tabs.agent_choices.get(&self.file))
+            .then(|| self.tabs.agent_choice(&self.file))
             .flatten()
+    }
+
+    fn local_agents(&self) -> bool {
+        roots::key(&self.config.endpoint).is_some()
+    }
+
+    pub(super) fn reload_agent_choices(&mut self) -> bool {
+        if self.tabs.agents && self.tabs.reload_agents(self.local_agents()).is_err() {
+            self.status = tr!("v3-agent-unreadable").into();
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn confirm_agent_choice(&mut self, shown: Option<&AgentRun>) -> bool {
+        if !self.offers_agents() {
+            return true;
+        }
+        if !self.reload_agent_choices() {
+            return false;
+        }
+        if self.agent_choice() != shown {
+            self.status = tr!("v3-agent-changed").into();
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn agent_defaults(&self, cx: &Cx) -> impl IntoElement {
+        let current = self.tabs.agent_default.as_ref();
+        let name = short_name(current.map_or("", responder));
+        let caption = if self.local_agents() {
+            tr!("v3-agent-default-local")
+        } else {
+            tr!("v3-agent-default-server")
+        };
+        h_flex()
+            .gap_3()
+            .w_full()
+            .child(caption)
+            .child(
+                Button::new("agent-defaults")
+                    .label(format!("{name}  ▸"))
+                    .accessibility_label(format!("{caption} · {name}"))
+                    .on_click(cx.listener(|s, _, w, cx| s.edit_agents(true, w, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .child(tr!("v3-agent-default-help")),
+            )
     }
 
     pub(super) fn check_agents(&self, run: &AgentRun, attachments: bool) -> Result<()> {
@@ -157,24 +210,43 @@ impl Desk {
         if let Some(run) = choice.filter(|a| a.workers > 0) {
             label.push_str(&format!(" · Git ×{}", run.workers));
         }
+        if choice.is_some() {
+            let scope = if self.tabs.agent_choices.contains_key(&self.file) {
+                tr!("v3-agent-individual")
+            } else {
+                tr!("v3-agent-common")
+            };
+            label = format!("{scope} · {label}");
+        }
         Button::new("chat-agents")
             .ghost()
             .h(px(28.))
             .label(format!("{label}  ▾"))
             .tooltip(tooltip)
             .accessibility_label(format!("{} · {label}", tr!("v3-agent-title")))
-            .on_click(cx.listener(|s, _, w, cx| s.edit_agents(w, cx)))
+            .on_click(cx.listener(|s, _, w, cx| s.edit_agents(false, w, cx)))
     }
 
-    fn edit_agents(&self, w: &mut Window, cx: &mut Cx) {
-        if !self.offers_agents() || w.has_marked_text(cx) {
+    fn edit_agents(&mut self, common: bool, w: &mut Window, cx: &mut Cx) {
+        if !self.tabs.agents || (!common && !self.offers_agents()) || w.has_marked_text(cx) {
+            return;
+        }
+        if !self.reload_agent_choices() {
+            cx.notify();
             return;
         }
         let owner = cx.weak_entity();
-        let panel = cx.new(|cx| Panel::new(self, owner, w, cx));
+        let title = if !common {
+            tr!("v3-agent-title")
+        } else if self.local_agents() {
+            tr!("v3-agent-default-local")
+        } else {
+            tr!("v3-agent-default-server")
+        };
+        let panel = cx.new(|cx| Panel::new(self, owner, common, w, cx));
         w.open_dialog(cx, move |dialog, w, _| {
             dialog
-                .title(tr!("v3-agent-title"))
+                .title(title)
                 .w((w.viewport_size().width - px(40.)).min(px(650.)))
                 .on_ok(|_, _, _| false)
                 .child(panel.clone())
@@ -233,7 +305,8 @@ impl ModelField {
 
 struct Panel {
     owner: WeakEntity<Desk>,
-    file: String,
+    file: Option<String>,
+    can_reset: bool,
     processor: ModelField,
     front: ModelField,
     use_front: bool,
@@ -272,8 +345,20 @@ impl Panel {
         }
     }
 
-    fn new(desk: &Desk, owner: WeakEntity<Desk>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let initial = desk.agent_choice().cloned().unwrap_or_default();
+    fn new(
+        desk: &Desk,
+        owner: WeakEntity<Desk>,
+        common: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial = if common {
+            desk.tabs.agent_default.as_ref()
+        } else {
+            desk.agent_choice()
+        }
+        .cloned()
+        .unwrap_or_default();
         let processor = ModelField::new(Role::Processor, &initial.model, initial.effort, w, cx);
         let front = ModelField::new(Role::Front, &initial.front, initial.front_effort, w, cx);
         let guidance = cx.new(|cx| {
@@ -315,7 +400,12 @@ impl Panel {
         .detach();
         Self {
             owner,
-            file: desk.file.clone(),
+            file: (!common).then(|| desk.file.clone()),
+            can_reset: if common {
+                desk.tabs.agent_default.is_some()
+            } else {
+                desk.tabs.agent_choices.contains_key(&desk.file)
+            },
             processor,
             front,
             use_front: !initial.front.is_empty(),
@@ -328,11 +418,11 @@ impl Panel {
         }
     }
 
-    fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, reset: bool, w: &mut Window, cx: &mut Context<Self>) {
         if w.has_marked_text(cx) {
             return;
         }
-        let mut save = || -> Result<()> {
+        let form = || -> Result<AgentRun> {
             let mut run = AgentRun {
                 model: self.processor.id(cx)?,
                 effort: self.processor.effort.clone(),
@@ -349,18 +439,27 @@ impl Panel {
                 run.front_effort.clone_from(&self.front.effort);
                 run.guidance = self.guidance.read(cx).value().to_string();
             }
+            Ok(run)
+        };
+        let run = if reset { Ok(None) } else { form().map(Some) };
+        let result = run.and_then(|run| {
             self.owner.update(cx, |desk, cx| {
                 anyhow::ensure!(
-                    desk.offers_agents() && desk.file == self.file,
+                    desk.tabs.agents
+                        && self
+                            .file
+                            .as_ref()
+                            .is_none_or(|file| desk.offers_agents() && &desk.file == file),
                     tr!("v3-busy")
                 );
-                desk.tabs.save_agents(&self.file, run)?;
+                desk.tabs
+                    .save_agents(desk.local_agents(), self.file.as_deref(), run)?;
                 desk.status.clear();
                 cx.notify();
                 Ok(())
             })?
-        };
-        match save() {
+        });
+        match result {
             Ok(()) => w.close_dialog(cx),
             Err(e) => {
                 self.error = e.to_string();
@@ -675,7 +774,23 @@ impl Render for Panel {
             .child(
                 h_flex()
                     .gap_2()
-                    .justify_end()
+                    .flex_wrap()
+                    .when(self.can_reset, |row| {
+                        row.child(
+                            Button::new("agent-reset")
+                                .ghost()
+                                .label(if self.file.is_some() {
+                                    tr!("v3-agent-inherit")
+                                } else {
+                                    tr!("v3-agent-reset")
+                                })
+                                .on_click(cx.listener(|s, _, w, cx| s.save(true, w, cx))),
+                        )
+                    })
+                    .when(!self.can_reset && self.file.is_some(), |row| {
+                        row.child(hint(tr!("v3-agent-inheriting")))
+                    })
+                    .child(div().flex_1())
                     .child(
                         Button::new("agent-cancel")
                             .label(tr!("v3-cancel"))
@@ -685,8 +800,12 @@ impl Render for Panel {
                         Button::new("agent-save")
                             .disabled(too_long)
                             .primary()
-                            .label(tr!("v3-agent-save"))
-                            .on_click(cx.listener(|s, _, w, cx| s.save(w, cx))),
+                            .label(if self.file.is_some() {
+                                tr!("v3-agent-save")
+                            } else {
+                                tr!("v3-agent-save-common")
+                            })
+                            .on_click(cx.listener(|s, _, w, cx| s.save(false, w, cx))),
                     ),
             )
     }

@@ -221,6 +221,17 @@ v3-stop = 中断
 v3-chat-hint = 予定の整理、メールの下書き、雑談、アプリ作り。
     左上の ＋ から話題ごとにスレッドを分けられます。
 v3-agent-title = この対話の応対役と処理役
+v3-agent-default-local = 応対役と処理役の共通設定
+v3-agent-default-server = この接続先の応対役と処理役の共通設定
+v3-agent-default-help = 個別設定のない対話に適用します。入力欄の上で対話ごとに変更できます。
+v3-agent-common = 共通
+v3-agent-individual = 個別
+v3-agent-inheriting = 共通設定を使用中
+v3-agent-inherit = 共通設定に戻す
+v3-agent-save-common = 共通設定に保存
+v3-agent-reset = 初期設定に戻す
+v3-agent-changed = 別の画面で設定が変わりました。応対役と処理役を確認してから、もう一度操作してください。
+v3-agent-unreadable = 応対役と処理役の設定を読み込めません。設定ファイルを確認してください。
 v3-agent-front = 応対役
 v3-agent-processor = 処理役
 v3-agent-front-off = なし

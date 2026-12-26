@@ -2698,7 +2698,9 @@ impl Render for Desk {
             } else if let Some(models) = &self.models {
                 panel = panel.child(models.clone());
             } else {
-                panel = panel.child(self.editor_options(cx));
+                panel = panel
+                    .when(self.tabs.agents, |d| d.child(self.agent_defaults(cx)))
+                    .child(self.editor_options(cx));
                 if let Some(host) = self.workspace.upgrade() {
                     let updates = &host.read(cx).updates;
                     let mut row = h_flex()

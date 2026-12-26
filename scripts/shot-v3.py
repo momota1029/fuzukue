@@ -2627,11 +2627,12 @@ with tempfile.TemporaryDirectory() as tmp:
             space = (d / "home/space").read_text()
             (d / "local").mkdir(exist_ok=True)
             choices = d / "local" / f"tabs-{space}.agents.json"
-            choices.write_text(json.dumps({":dialogue": dict(
-                front="claude:sonnet", front_effort="medium", model="gpt-5.4", workers=3,
+            common = d / "local/chat-agent-defaults.json"
+            common.write_text(json.dumps(dict(
+                front="claude:sonnet", front_effort="medium", model="gpt-5.4", workers=4,
                 guidance="やさしく簡潔に。関連する不具合も調べて、大きな変更の前には相談して。",
                 candidates=["claude:haiku"]
-            )}))
+            )))
             (d / "local/chat-permissions.json").write_text('{"default":"auto"}')
         elif development:
             dev["prepare"](api, keys, submit=False)
@@ -2837,6 +2838,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
             elif development == "agents":
                 time.sleep(2)
+                click(1238, 18)
+                shot("agents-settings", delay=1.2)
+                click(537, 244)
+                time.sleep(1.8 * PACE)
+                click(730, 472)
+                shot("agents-defaults", delay=1.2)
+                click(929, 759)
+                wait(lambda: json.loads(common.read_text())["workers"] == 3, "save default roles")
+                assert not choices.exists()
+                click(1010, 65)
                 click(26, 842)
                 time.sleep(1.5)
                 other_room = api("create_thread", "thread")["thread"]["key"]
@@ -2849,8 +2860,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 shot("agents-roles", delay=1.5)
                 click(929, 759)
                 shot("agents-saved", delay=1.2)
-                wait(lambda: json.loads(choices.read_text())[":dialogue"]["workers"] == 2,
+                wait(lambda: choices.is_file() and json.loads(choices.read_text())[":dialogue"]["workers"] == 2,
                      "save agent settings")
+                assert json.loads(common.read_text())["workers"] == 3
                 click(451, 826)
                 paste("answer を 42 に直してテストし、README の説明もそろえて。")
                 key("Control_L", "Return")
@@ -2863,6 +2875,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 shot("agents-merged", delay=1.6)
                 api("cancel_turn", "accepted", file=other_room, id="wait", app_id="")
                 helpers["until_complete"](api, "wait", other_room)
+                click(745, 776)
+                shot("agents-override", delay=1.6)
+                click(437, 759)
+                wait(lambda: not json.loads(choices.read_text()), "inherit agent defaults")
+                assert json.loads(common.read_text())["workers"] == 3
+                shot("agents-restored", delay=1.2)
+                print("v3 agents: defaults, override, parallel merge and reset passed")
             elif development == "defaults":
                 exercise_permission_defaults(d, api)
             elif development == "local":
