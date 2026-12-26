@@ -5,6 +5,9 @@
 //!   fuzukue-cards ... context <id>...        入口から読むべきカードを依存順に
 //!   fuzukue-cards ... files <path>           そのファイルを指すカード
 //!   fuzukue-cards ... graph                  JSON でグラフ全体
+//!   fuzukue-cards ... literature check <plan.toml> [--review-only]  文献の選別判断と現行の根拠を照合
+//!   fuzukue-cards ... literature decision <plan.toml> <library> <item> <include|exclude> <review_id>
+//!   fuzukue-cards ... literature cite <plan.toml> <library> <item>  教材用の出典と利用条件
 
 use std::path::PathBuf;
 
@@ -43,6 +46,40 @@ fn main() -> Result<()> {
         }
     }
     match args.first().map(String::as_str) {
+        Some("literature") => {
+            use fuzukue_cards::literature;
+            if only.is_some() || !dirs.is_empty() || !rules.is_empty() {
+                bail!("literature accepts only --root before the command");
+            }
+            let output = match args.as_slice() {
+                [_, op, plan, flags @ ..] if op == "check" => {
+                    let review_only = match flags {
+                        [] => false,
+                        [flag] if flag == "--review-only" => true,
+                        _ => bail!("fuzukue-cards literature check <plan.toml> [--review-only]"),
+                    };
+                    let mut report = literature::check(&root, plan.as_ref())?;
+                    if review_only {
+                        report.items.retain(|item| item.decision.is_none());
+                    }
+                    serde_json::to_string_pretty(&report)?
+                }
+                [_, op, plan, library, item, choice, review_id] if op == "decision" => {
+                    let choice = match choice.as_str() {
+                        "include" => literature::Decision::Include,
+                        "exclude" => literature::Decision::Exclude,
+                        _ => bail!("expected include or exclude"),
+                    };
+                    literature::decision(&root, plan.as_ref(), library, item, choice, review_id)?
+                }
+                [_, op, plan, library, item] if op == "cite" => {
+                    serde_json::to_string_pretty(&literature::cite(&root, plan.as_ref(), library, item)?)?
+                }
+                _ => bail!("fuzukue-cards literature (check <plan.toml> [--review-only] | decision <plan.toml> <library> <item> <include|exclude> <review_id> | cite <plan.toml> <library> <item>)"),
+            };
+            println!("{output}");
+            return Ok(());
+        }
         Some("prh") => {
             let dictionary = match args.as_slice() {
                 [_, source] | [_, source, _] => fuzukue_cards::prh::Dictionary::read(&root.join(source))?,

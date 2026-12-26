@@ -450,6 +450,8 @@ pub enum WorkspaceOp {
     Cards {
         query: cards::CardQuery,
     },
+    /// Read the project's selection plan and return a bounded review summary.
+    Literature,
     CheckEdit {
         edit: ProjectEdit,
     },

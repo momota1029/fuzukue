@@ -1,8 +1,9 @@
-//! Direct commands for named TeX entries and cards. Use the same
+//! Direct commands for named TeX entries, cards and literature. Use the same
 //! project host, revision, conversion, progress and queue as a model call.
 //! Only the current user message can invoke it, never history or a file.
 use super::{collect, progress, Bridge};
 mod cards;
+mod literature;
 use crate::{Config, Event, Output};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -151,6 +152,9 @@ pub(crate) async fn direct(
     tx: &mpsc::Sender<Event>,
 ) -> Result<Option<Output>> {
     if let Some(out) = cards::direct(config, message, tx).await? {
+        return Ok(Some(out));
+    }
+    if let Some(out) = literature::direct(config, message, tx).await {
         return Ok(Some(out));
     }
     let Some(s) = message

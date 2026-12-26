@@ -756,6 +756,22 @@ def exercise_project(api, directory):
     shot("project")
     scenario = os.environ.get("V3_SHOT_TEX")
 
+    if scenario == "literature":
+        literature = runpy.run_path(str(ROOT / "scripts/test-v3-literature.py"))
+        literature["fixture"](directory / "papers/study")
+        click(452, 828)
+        paste("/literature")
+        key("Control_L", "Return")
+
+        def reviewed():
+            turns = api("sync", "snapshot", file=":dialogue")["chat"]
+            return turns and "利用条件" in turns[-1]["reply"] and "books/concentration-notes" in turns[-1]["reply"]
+
+        wait(reviewed, "missing literature review")
+        time.sleep(0.8 * PACE)
+        shot("literature")
+        return
+
     if scenario == "permissions":
         root = directory / "papers/study"
         tex = root / "direct.tex"

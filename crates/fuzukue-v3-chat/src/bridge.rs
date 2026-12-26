@@ -4,6 +4,7 @@ mod cards;
 mod collation;
 pub(crate) mod command;
 mod edit;
+mod literature;
 // Large books include every formula and a copy of the reviewed draft.
 pub(crate) const PROPOSAL_BYTES: usize = 21 * 1024 * 1024;
 mod migration;
@@ -144,6 +145,7 @@ impl Project {
                 folder,
             } => self.tex_draft(path, revision, *section, folder),
             WorkspaceOp::Cards { query } => Ok(serde_json::to_value(self.cards(query)?)?),
+            WorkspaceOp::Literature => Ok(Value::String(self.literature()?)),
             WorkspaceOp::CheckEdit { edit } => {
                 let (checked, _, lines) = self.review_edit(edit)?;
                 if checked.card.is_some() {
