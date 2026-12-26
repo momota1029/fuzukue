@@ -125,6 +125,11 @@ preview.17 で表の編集を含む同期が止まる場合は、編集済みの
 
 ## コマンドから使う
 
+開発版では、`--root` で指定したフォルダを基準に原稿のパスを書けます。
+たとえば作業フォルダの外から `--tex-preview --root lab papers/talk.tex` を実行すると
+`lab/papers/talk.tex` を開きます。実行場所を基準にした従来のパスも使えます。
+両方の解釈で作業フォルダ内の異なる原稿が見つかる場合は、絶対パスで区別します。
+
 ```sh
 # 新規の PDF だけを書き出す。既存の PDF は上書きしない。
 fuzukue-v3-server --tex-preview --root . --output talk.yumark.pdf papers/talk.tex

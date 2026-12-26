@@ -368,6 +368,10 @@ def preview(root):
     target = root / "原稿/main.pdf"
     cmd = [SERVER, "--tex-preview", "--root", root, root / ENTRY]
     assert subprocess.check_output(cmd, timeout=120).startswith(b"%PDF-")
+    # A command launched outside the project can use --root relative
+    # paths, including when an unrelated directory has a namesake.
+    relative = [SERVER, "--tex-preview", "--root", root, ENTRY]
+    assert subprocess.check_output(relative, cwd=root.parent, timeout=120).startswith(b"%PDF-")
     cmd += ["--output", target]
     subprocess.run(cmd, check=True, timeout=120)
     assert target.read_bytes().startswith(b"%PDF-")
@@ -376,6 +380,30 @@ def preview(root):
     assert target.read_bytes() == b"Keep the author's original"
     target.unlink()
     assert snapshot(root) == saved
+
+
+def relative_paths(root):
+    fixture(root)
+    outside = root.parent / "main.tex"
+    outside.write_text("Unrelated", encoding="utf8")
+    check = [SERVER, "--tex-sync", "--check", "--root", root, ENTRY]
+    original = snapshot(root)
+    assert DRAFT.encode() in subprocess.check_output(check, cwd=root.parent, timeout=120)
+    assert DRAFT.encode() in subprocess.check_output(check[:-1] + [root.name + "/" + ENTRY],
+                                                     cwd=root.parent, timeout=120)
+    assert DRAFT.encode() in subprocess.check_output(check[:-1] + ["main.tex"],
+                                                     cwd=root / "原稿", timeout=120)
+    assert subprocess.run(check[:-1] + [outside], cwd=root.parent, capture_output=True,
+                          timeout=120).returncode != 0
+    assert snapshot(root) == original
+    (root / "main.tex").write_bytes(DOCUMENT.encode())
+    before = snapshot(root)
+    # Both root/main.tex and root/原稿/main.tex now exist. Never choose
+    # between two different manuscripts for a write.
+    ambiguous = [SERVER, "--tex-sync", "--root", root, "main.tex"]
+    result = subprocess.run(ambiguous, cwd=root / "原稿", capture_output=True, timeout=120)
+    assert result.returncode != 0 and "絶対パス".encode() in result.stderr
+    assert snapshot(root) == before and outside.read_bytes() == b"Unrelated"
 
 
 def picture(root):
@@ -683,6 +711,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, picture, fragments, hooks, switched_slides, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
+        for case in (preview, relative_paths, picture, fragments, hooks, switched_slides, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -42,13 +42,29 @@ fn configure() -> Result<()> {
 }
 
 fn request(path: &Path, root: Option<&Path>, action: &str) -> Result<Value> {
-    let path = path.canonicalize()?;
+    let root = root.map(Path::canonicalize).transpose()?;
+    // An editor can run from outside the project. Accept the same
+    // root-relative spelling as --json while retaining shell paths.
+    let path = match root.as_ref().filter(|_| path.is_relative()) {
+        Some(dir) if dir.join(path).try_exists()? => {
+            let target = dir.join(path).canonicalize()?;
+            if path.try_exists()? {
+                let local = path.canonicalize()?;
+                ensure!(
+                    local == target || !local.starts_with(dir),
+                    "同じ名前の原稿が 2 件あります。絶対パスで指定してください"
+                );
+            }
+            target
+        }
+        _ => path.canonicalize()?,
+    };
     let root = root
+        .as_deref()
         .or_else(|| path.parent())
-        .context("作業フォルダがありません")?
-        .canonicalize()?;
+        .context("作業フォルダがありません")?;
     let name = path
-        .strip_prefix(&root)
+        .strip_prefix(root)
         .context("ファイルが作業フォルダの外にあります")?
         .to_str()
         .context("UTF-8 のファイル名が必要です")?
