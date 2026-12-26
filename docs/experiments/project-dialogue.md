@@ -811,8 +811,9 @@ TeX 変換は、カードの依存関係、アプリ設定、会話や復旧の�
 
 TeX に書き出す際は、現在の Yumark の見出し・定理・証明・文献から
 `\section`、`\newtheorem`、`\begin{proof}`、`\begin{thebibliography}` などを生成する。
-AMS 記事では `amsart` を使う。和文の js 系は用紙と本文の寸法を引き継ぎ、
-和文を含む原稿を XeLaTeX 向けに出力する。ページの切れ目や文献の体裁は原本と異なることがある。
+AMS 記事では `amsart` を使う。和文の js 系は用紙と本文の寸法を引き継ぐ。
+組版に使う処理系は出力した TeX の先頭行に示す。たとえば `jsarticle` は upLaTeX と dvipdfmx、
+`ltjsarticle` は LuaLaTeX を使う。ページの切れ目や文献の体裁は原本と異なることがある。
 本文の `--` はen ダッシュ（–）になり、コードや URL の記号はそのまま残る。
 式の中で複数行を中央揃えにするには `gathered(a,b; c,d)` を使う。
 
