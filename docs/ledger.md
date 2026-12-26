@@ -45,8 +45,21 @@ downloads_dir = "/home/alice/Downloads"
 
 ## 文献の選別結果を照合する
 
-`fuzukue-cards literature` で、資料の版と選別条件が判断したときと同じかを確かめる。
-台帳、取得済みファイル、選別記録を読み取るだけで、サーバーや資料庫の画面には自動で接続しない。
+資料の版、選別条件、出典、利用条件が判断時と同じかを確かめる。照合時に台帳、取得済みファイル、選別記録を書き換えない。
+取得元や利用条件のサイトに問い合わせる処理はない。比較できるのは台帳に記録した内容と手元の資料だけ。
+
+### ［対話］から確認する
+
+［プロジェクト］でフォルダを選び、通常の対話で `/literature` と入力する。
+登録先を名前で選ぶ場合は `/literature 原稿/study` のように指定する。
+対象のプロジェクト直下の `references/selection.toml` を読み、要確認の項目について文献庫 ID、項目 ID、理由、記録済みの利用先を表示する。
+プロジェクト外や非公開領域、登録した資料庫、シンボリックリンクはたどらない。
+このコマンドの処理にはモデルを使わない。返信は対話履歴に残り、以後の質問の文脈に入る場合がある。ID と利用先には共有できる名前を書く。
+
+表示は最大 40 件、利用先は各 6 件まで。長い返信は途中で件数を区切る。全件の確認や判断の記録には次の CLI を使う。
+
+### CLI で確認する
+
 リポジトリのルートから[選別記録の例](../examples/lab/references/selection.toml)を試せる。
 
 ```sh
@@ -62,8 +75,20 @@ fuzukue-cards --root examples/lab literature check references/selection.toml
 3. `check` の標準出力にある JSON の `items` で、各項目の現在の版を確認する。
    `evidence_sha256` は台帳の `acquired.file` が指すファイルの生バイト、`criteria_sha256` は選別条件の文字列を UTF-8 にしたバイト列の SHA-256。
    ファイルは各プロジェクトの `references/` 以下に置き、台帳にはプロジェクトからの相対パスを書く。台帳とファイルが一致しない場合、`evidence_sha256` は `null` になる。
-4. 資料と条件を読んで判断したら、`[[decisions]]` に同じ `library` と `item`、採用なら `decision = "include"`、除外なら `decision = "exclude"` と書き、確認した二つの SHA-256 を同名の欄に写す。
-   各組の判断は 1 件とし、過去の版は Git などで管理する。
+   `source_sha256` は取得記録の `source`、`terms_sha256` は `license` と `terms_url` の組を照合する。利用条件の追加や削除も変更に含める。
+4. 資料と条件を読んで判断したら、確認した項目の `review_id` を次の例の値と入れ替える。採用は `include`、除外は `exclude` を選ぶ。
+
+```sh
+review_id=7d277c1bb093eb3d0b6dca3844e6cb84901b0491e76f80bdcb80a0cb3183e8d1
+fuzukue-cards --root examples/lab literature decision references/selection.toml lab concentration-notes include "$review_id"
+```
+
+`decision` はその場で再照合し、確認時と同じ版の場合だけ `[[decisions]]` 1 件分の TOML を標準出力に返す。
+未取得や台帳と実ファイルの不一致で `review_id` が `null` のときは判断を作れない。
+出力を読んで選別記録に追加する。同じ文献庫と項目の組がある場合はその判断だけを置き換える。過去の版は Git などで管理する。
+
+以前の 2 項目のハッシュだけを持つ記録は読み込める。出典と利用条件の比較元が残っていないため、一度確認し直して判断を更新する。
+新しい欄を追加した選別記録は旧 CLI では開けない。
 
 ### 要確認の理由を読む
 
@@ -78,6 +103,8 @@ fuzukue-cards --root examples/lab literature check references/selection.toml
 | `ledger_mismatch` | 実ファイルの SHA-256 が台帳の記録と異なる。 |
 | `evidence_changed` | 資料の版が判断時と異なる。 |
 | `criteria_changed` | 選別条件が判断時と異なる。 |
+| `source_changed` | 台帳に記録した出典が判断時と異なる。 |
+| `terms_changed` | ライセンスまたは利用条件の URL が判断時と異なる。 |
 
 ### 教材用に出典を取り出す
 
@@ -87,5 +114,4 @@ fuzukue-cards --root examples/lab literature cite references/selection.toml lab 
 
 `cite` は文献庫 ID と項目 ID で指定した 1 件を再照合する。採用の判断を再利用できる場合だけ、出典（`source`）と、台帳にあれば利用条件（`license`、`terms_url`）を JSON で返す。
 出典と利用条件のリンクには、認証情報・クエリ・フラグメントを含まない HTTP(S) URL を使う。
-出典や利用条件の変更は二つの SHA-256 では検出できない。これらを選別に使った場合は変更時に判断を見直す。
 公開するリンクと利用条件を確認し、原文や図を教材に転載できるかは個別に判断する。

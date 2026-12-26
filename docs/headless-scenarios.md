@@ -24,6 +24,7 @@
 | 分割原稿の対話からの自動保存、途中経過、保存後の編集 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=auto-chat` |
 | スライドの図形移動とページ追加 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=frames` |
 | 執筆用カードの編集・検証状態の差分・対話からの保存 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards` |
+| 対話で文献の利用条件の変更と利用先を確認 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=literature` |
 | カードから原稿を作り、執筆画面で編集・取り消し・再読込 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards-yu` |
 | 設定画面のモデル名、使い分けの条件、推論の強さ | `V3_SHOT_MODELS=1` |
 | フォルダ内の TeX をまとめて移行 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch` |

@@ -6,6 +6,7 @@
 //!   fuzukue-cards ... files <path>           そのファイルを指すカード
 //!   fuzukue-cards ... graph                  JSON でグラフ全体
 //!   fuzukue-cards ... literature check <plan.toml> [--review-only]  文献の選別判断と現行の根拠を照合
+//!   fuzukue-cards ... literature decision <plan.toml> <library> <item> <include|exclude> <review_id>
 //!   fuzukue-cards ... literature cite <plan.toml> <library> <item>  教材用の出典と利用条件
 
 use std::path::PathBuf;
@@ -63,10 +64,18 @@ fn main() -> Result<()> {
                     }
                     serde_json::to_string_pretty(&report)?
                 }
+                [_, op, plan, library, item, choice, review_id] if op == "decision" => {
+                    let choice = match choice.as_str() {
+                        "include" => literature::Decision::Include,
+                        "exclude" => literature::Decision::Exclude,
+                        _ => bail!("expected include or exclude"),
+                    };
+                    literature::decision(&root, plan.as_ref(), library, item, choice, review_id)?
+                }
                 [_, op, plan, library, item] if op == "cite" => {
                     serde_json::to_string_pretty(&literature::cite(&root, plan.as_ref(), library, item)?)?
                 }
-                _ => bail!("fuzukue-cards literature (check <plan.toml> [--review-only] | cite <plan.toml> <library> <item>)"),
+                _ => bail!("fuzukue-cards literature (check <plan.toml> [--review-only] | decision <plan.toml> <library> <item> <include|exclude> <review_id> | cite <plan.toml> <library> <item>)"),
             };
             println!("{output}");
             return Ok(());

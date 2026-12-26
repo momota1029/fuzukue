@@ -151,6 +151,7 @@ jobs:
           python3 -B scripts/test-v3-project.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-permissions.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-cards.py "$PWD/target/release/fuzukue-v3-server"
+          python3 -B scripts/test-v3-literature.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-tls.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-session.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-development.py "$PWD/target/release/fuzukue-v3-server"
