@@ -30,7 +30,7 @@ impl Workspace {
             .unwrap()
             .remove(&index)
             .context("担当の作業先がありません")?;
-        let id = self.capture_copy(&copy, &self.source.head)?;
+        let id = self.capture_copy(&copy, self.baseline())?;
         if !self.stat(&id)?.is_empty() {
             self.proposals.insert(index, id);
         }
@@ -65,7 +65,7 @@ impl Workspace {
             let mut fields = result.split_terminator('\0');
             let tree = fields.next().context("Git の統合結果がありません")?;
             ensure!(
-                tree.len() == self.source.head.len() && tree.bytes().all(|b| b.is_ascii_hexdigit()),
+                tree.len() == self.baseline().len() && tree.bytes().all(|b| b.is_ascii_hexdigit()),
                 "Git の統合結果が不正です"
             );
             let commit = self.commit(tree)?;
@@ -91,9 +91,9 @@ impl Workspace {
     fn latest(&self) -> &str {
         self.conflict
             .as_ref()
-            .map(|(id, _)| id)
-            .or(self.merged.as_ref())
-            .unwrap_or(&self.source.head)
+            .map(|(id, _)| id.as_str())
+            .or(self.merged.as_deref())
+            .unwrap_or(self.baseline())
     }
 
     pub(crate) fn conflicts(&self) -> Option<Vec<String>> {
@@ -172,7 +172,7 @@ impl Workspace {
             "--check",
             "--no-ext-diff",
             "--no-textconv",
-            &self.source.head,
+            self.baseline(),
             self.latest(),
             "--",
         ]))
@@ -189,7 +189,7 @@ impl Workspace {
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-renames",
-                &self.source.head,
+                self.baseline(),
                 self.latest(),
                 "--",
             ])
@@ -214,7 +214,7 @@ impl Workspace {
             "-r",
             "--name-only",
             "-z",
-            &self.source.head,
+            self.baseline(),
             "--",
         ]))?;
         Ok(paths.split_terminator('\0').map(String::from).collect())
@@ -240,7 +240,7 @@ impl Workspace {
         let saved = builder.tempdir_in(dir)?;
         fs::write(
             saved.path().join("base.txt"),
-            format!("{}\n", self.source.head),
+            format!("{}\n", self.baseline()),
         )?;
         let export = |name: String, id: &str| -> Result<()> {
             let patch = fs::File::create_new(saved.path().join(name))?;
@@ -252,7 +252,7 @@ impl Workspace {
                     "--no-renames",
                     "--binary",
                     "--full-index",
-                    &self.source.head,
+                    self.baseline(),
                     id,
                     "--",
                 ])

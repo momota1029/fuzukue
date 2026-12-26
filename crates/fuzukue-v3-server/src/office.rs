@@ -16,6 +16,9 @@ use std::{
 };
 use tokio::sync::Notify;
 
+mod limits;
+mod team;
+
 const MAX_ENTRIES: usize = 512;
 const MAX_BYTES: usize = 24 * 1024 * 1024;
 
@@ -27,10 +30,18 @@ struct Entry {
     job: Job,
     demo: bool,
     roots: Vec<PathBuf>,
+    #[serde(default)]
+    answer: String,
+    #[serde(default)]
+    answer_to: String,
+    #[serde(default)]
+    head: String,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Queue {
+    #[serde(default)]
+    team: team::Team,
     entries: Vec<Entry>,
     // Acknowledged jobs are retired only when nothing depends on them.
     // Even after retirement, resending the same request cannot run it twice.
@@ -104,8 +115,48 @@ pub(super) fn areas(agents: Option<&fuzukue_v3::AgentRun>, message: &str) -> Vec
     }
 }
 
+fn excerpt(turn: &Turn) -> String {
+    // The full transcript keeps Git statistics. The board displays a
+    // separate branch and its current import status, which may have changed.
+    let mut text = turn.reply.as_str();
+    if !turn.topic_head.is_empty() {
+        if let Some((reply, _)) = text.rsplit_once("\n\n作業ブランチ fuzukue/team-") {
+            text = reply;
+        }
+    }
+    let mut lines = text.lines().filter(|s| !s.trim().is_empty()).peekable();
+    if lines
+        .peek()
+        .is_some_and(|s| s.starts_with("**") && s.ends_with("**"))
+        && turn.agents.as_ref().is_some_and(|run| run.workers > 0)
+    {
+        lines.next();
+    }
+    let summary = lines
+        .take_while(|s| !s.trim_start().starts_with("```"))
+        .take(4)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if summary.is_empty() {
+        brief(text)
+    } else {
+        brief(&summary)
+    }
+}
+
 fn progress(job: &mut Job, turn: &Turn) {
     job.workspaces.clone_from(&turn.workspaces);
+    job.activity = turn
+        .progress
+        .iter()
+        .rev()
+        .filter_map(|event| match event {
+            ChatUpdate::Message { text } => Some(brief(text)),
+            _ => None,
+        })
+        .take(8)
+        .collect();
+    job.activity.reverse();
     job.paths = areas(turn.agents.as_ref(), &turn.message);
     job.workers = turn
         .tasks
@@ -136,7 +187,7 @@ fn progress(job: &mut Job, turn: &Turn) {
     job.detail = match turn.phase {
         Phase::Proposed => "変更案の確認待ち".into(),
         Phase::Done if !turn.suggestions.is_empty() => "提案の確認待ち".into(),
-        Phase::Done | Phase::Failed => brief(&turn.reply),
+        Phase::Done | Phase::Failed => excerpt(turn),
         Phase::Synthesizing => "結果を統合中".into(),
         _ if !turn.tasks.is_empty() => {
             let done = turn.tasks.iter().filter(|t| t.report.is_some()).count();
@@ -289,8 +340,10 @@ impl Queue {
         store::regular(&path, MAX_BYTES)?;
         let queue: Self = serde_json::from_slice(&fs::read(path)?)?;
         queue.check_graph()?;
+        queue.team.validate()?;
         for entry in &queue.entries {
             validate(&entry.request, entry.demo)?;
+            entry.check_team(home)?;
             ensure!(
                 entry.job.id == entry.request.id
                     && entry.job.managed
@@ -364,6 +417,10 @@ impl Queue {
 
     fn ready(&self, job: &Job) -> bool {
         job.status == Status::Queued
+            && !self
+                .entries
+                .iter()
+                .any(|e| e.job.file == job.file && e.job.needs_input)
             && job.after.iter().all(|id| {
                 self.entries
                     .iter()
@@ -425,6 +482,8 @@ impl Queue {
                 request.file.clone()
             };
             let job = Job {
+                updated_at: team::now(),
+                branch: team::branch(&store.home, &file, &request, &roots)?,
                 id: request.id.clone(),
                 workspaces: request.workspaces.clone(),
                 paths: areas(request.agents.as_ref(), &request.message),
@@ -449,6 +508,9 @@ impl Queue {
                 job,
                 roots,
                 demo,
+                answer: String::new(),
+                answer_to: String::new(),
+                head: String::new(),
             });
         }
         if self.entries.len() > MAX_ENTRIES {
@@ -460,7 +522,11 @@ impl Queue {
                 .collect();
             let mut remaining = Vec::new();
             for entry in self.entries.drain(..) {
-                if entry.job.seen && !required.contains(&entry.job.id) {
+                if entry.job.seen
+                    && !entry.job.needs_input
+                    && (entry.head.is_empty() || entry.job.integrated)
+                    && !required.contains(&entry.job.id)
+                {
                     self.retired
                         .insert(entry.job.id, store::key(&entry.request)?);
                 } else {
@@ -528,7 +594,10 @@ impl Queue {
             }
             Change::Hold if waiting => job.status = Status::Held,
             Change::Resume if waiting => job.status = Status::Queued,
-            Change::Cancel if waiting => job.status = Status::Cancelled,
+            Change::Cancel if waiting => {
+                job.status = Status::Cancelled;
+                job.updated_at = team::now();
+            }
             Change::Cancel if job.status == Status::Running => server.abort_job(job)?,
             Change::Resolve if job.status == Status::Attention && job.needs_input => {
                 let turns = &store
@@ -558,20 +627,29 @@ impl Queue {
                             && t.suggestions.is_empty()
                     })
                     .context("同じ対話で判断を伝え、返答が完了してから解決してください")?;
+                job.updated_at = team::now();
                 job.status = Status::Done;
                 job.needs_input = false;
                 job.seen = true;
                 job.detail = brief(&response.reply);
             }
             Change::Retry if matches!(job.status, Status::Attention | Status::Cancelled) => {
-                job.status = Status::Queued;
-                job.needs_input = false;
-                job.seen = false;
-                job.turn.clear();
-                job.detail.clear();
-                job.workers.clear();
-                job.input_tokens = 0;
-                job.output_tokens = 0;
+                let entry = &mut self.entries[i];
+                if !entry.answer.is_empty() {
+                    // A failed attempt may have added its own turn. Pin an
+                    // explicit retry to that attempt, never to a later chat.
+                    let last = store
+                        .cached(&entry.job.file)?
+                        .room(&entry.job.file, "")
+                        .and_then(|r| r.turns.last())
+                        .context("判断への回答先が見つかりません")?;
+                    ensure!(
+                        last.id == entry.answer_to || last.id == entry.job.turn,
+                        "回答後に対話が進んでいます。最新の対話から続けてください"
+                    );
+                    entry.answer_to.clone_from(&last.id);
+                }
+                entry.restart();
             }
             Change::Dismiss
                 if matches!(
@@ -587,7 +665,8 @@ impl Queue {
     }
 
     fn refresh(&mut self, store: &mut Store) -> Result<()> {
-        let mut changed = false;
+        let now = team::now();
+        let mut changed = self.team.roll(now);
         for entry in &mut self.entries {
             let job = &mut entry.job;
             if job.status != Status::Running {
@@ -603,13 +682,20 @@ impl Queue {
                 .and_then(|r| r.turns.iter().rev().find(|t| t.id == job.turn));
             if let Some(turn) = turn {
                 progress(job, turn);
+                if !job.branch.is_empty() && job.status == Status::Done {
+                    entry.head.clone_from(&turn.topic_head);
+                }
             } else {
                 job.status = Status::Attention;
                 job.detail =
                     "実行記録を確認できません。作業先を確認してから再試行してください。".into();
                 job.turn.clear();
             }
-            changed |= job.status != Status::Running;
+            if job.status != Status::Running {
+                job.updated_at = now;
+                self.team.record(job);
+                changed = true;
+            }
         }
         if changed {
             self.save(&store.home)?;
@@ -619,15 +705,46 @@ impl Queue {
 
     fn board(&self, store: &mut Store) -> Board {
         let mut board = Board::default();
+        let capacity = self.capacity();
         for entry in &self.entries {
             let mut job = entry.job.clone();
             if let Ok(thread) = store.thread(&job.file) {
                 job.title = thread.title.clone();
             }
+            job.can_integrate = !job.integrated
+                && !entry.head.is_empty()
+                && store
+                    .cached(&job.file)
+                    .ok()
+                    .and_then(|doc| doc.room(&job.file, ""))
+                    .and_then(|room| room.turns.iter().rev().find(|t| !t.topic_head.is_empty()))
+                    .is_some_and(|t| t.id == job.turn && t.topic_head == entry.head)
+                && job.status == Status::Done
+                && !self
+                    .entries
+                    .iter()
+                    .any(|other| other.job.file == job.file && other.job.status == Status::Running);
             if job.status == Status::Queued {
                 if !self.ready(&job) {
                     job.status = Status::Blocked;
-                    job.detail = "先行する予約の完了待ち".into();
+                    job.detail = if self
+                        .entries
+                        .iter()
+                        .any(|e| e.job.needs_input && e.job.file == job.file)
+                    {
+                        "同じ話題の判断待ち".into()
+                    } else {
+                        "先行する予約の完了待ち".into()
+                    };
+                } else if capacity.exhausted {
+                    job.status = Status::Blocked;
+                    job.detail = "トークン予算の回復待ち".into();
+                } else if self.codex_wait(entry) {
+                    job.status = Status::Blocked;
+                    job.detail = "Codex の利用枠の確認・回復待ち".into();
+                } else if capacity.slots == 0 || (self.codex_low(entry) && self.another_codex_job())
+                {
+                    job.detail = "並行して進められる予約の空き待ち".into();
                 } else if store.command_conflict(true, &entry.roots, &job.paths) {
                     job.detail = "作業先が空くのを待っています".into();
                 }
@@ -654,6 +771,9 @@ impl Queue {
                 board.jobs.push(job);
             }
         }
+        board.team = self
+            .team
+            .board(&self.entries, &board.jobs, store, capacity.used);
         board
     }
 }
@@ -666,10 +786,21 @@ pub(super) struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    pub(super) fn claim(self, store: &Store, paths: &[PathBuf], turn: &str) -> Result<()> {
+    pub(super) fn claim(
+        self,
+        store: &Store,
+        paths: &[PathBuf],
+        turn: &str,
+        previous: Option<&Turn>,
+    ) -> Result<()> {
         let entry = &mut self.queue.entries[self.index];
         check_thread(store.thread(&entry.job.file)?, &entry.request)?;
         ensure!(paths == entry.roots, "予約した作業先の場所が変わりました");
+        ensure!(
+            entry.answer.is_empty() || previous.is_some_and(|t| t.id == entry.answer_to),
+            "回答を待つ間に対話が更新されました。最新の内容を確認して対話から回答してください"
+        );
+        entry.job.updated_at = team::now();
         entry.job.status = Status::Running;
         entry.job.turn = turn.into();
         self.queue.save(&store.home)
@@ -681,10 +812,12 @@ impl Server {
         let guard = self.office.queue.lock().unwrap();
         self.jobs.available_permits() == MAX_JOBS
             && !guard.as_ref().is_ok_and(|queue| {
-                queue
-                    .entries
-                    .iter()
-                    .any(|e| e.job.status == Status::Running || queue.ready(&e.job))
+                queue.entries.iter().any(|e| {
+                    e.job.status == Status::Running
+                        || (queue.ready(&e.job)
+                            && !queue.capacity().exhausted
+                            && !queue.codex_wait(e))
+                })
             })
     }
 
@@ -698,6 +831,7 @@ impl Server {
             "作業一覧は起動した端末からのみ利用できます"
         );
         let mut reception = None;
+        let mut notice = String::new();
         let mut board = {
             let mut guard = self.office.queue.lock().unwrap();
             let queue = guard.as_mut().map_err(|e| anyhow::anyhow!(e.clone()))?;
@@ -705,7 +839,11 @@ impl Server {
             queue.refresh(&mut store)?;
             match action {
                 Action::List => (),
-                Action::Enqueue { .. } | Action::Change { .. } => {
+                Action::Plan { .. }
+                | Action::Import { .. }
+                | Action::Adopt { .. }
+                | Action::Fork { .. } => reception = Some(action),
+                action => {
                     let mut staged = queue.clone();
                     match action {
                         Action::Enqueue { jobs } => staged.enqueue(&mut store, self.demo, jobs)?,
@@ -713,12 +851,14 @@ impl Server {
                             staged.change(&id, change, &mut store, self)?;
                             staged.save(&store.home)?;
                         }
-                        _ => unreachable!(),
+                        other => {
+                            notice = staged.team_action(other, &mut store, self)?;
+                            staged.save(&store.home)?;
+                        }
                     }
                     *queue = staged;
                     self.office.wake.notify_one();
                 }
-                action => reception = Some(action),
             }
             queue.board(&mut store)
         };
@@ -726,6 +866,7 @@ impl Server {
             let _wake = self.office.wake_on_drop();
             self.reception(action, &mut board)?;
         }
+        board.notice = notice;
         self.reception_usage(&mut board)?;
         Ok(Reply::Office { board })
     }
@@ -734,11 +875,20 @@ impl Server {
         let server = self.clone();
         self.runtime.spawn(async move {
             loop {
+                server.poll_codex().await;
                 let worker = server.clone();
                 if let Ok(Err(e)) = tokio::task::spawn_blocking(move || worker.dispatch()).await {
                     eprintln!("office: {e:#}");
                 }
-                server.office.wake.notified().await;
+                let wait = {
+                    let guard = server.office.queue.lock().unwrap();
+                    guard.as_ref().ok().and_then(Queue::next_wake)
+                };
+                if let Some(until) = wait {
+                    let _ = tokio::time::timeout(until, server.office.wake.notified()).await;
+                } else {
+                    server.office.wake.notified().await;
+                }
             }
         });
     }
@@ -749,14 +899,19 @@ impl Server {
         let queue = guard.as_mut().map_err(|e| anyhow::anyhow!(e.clone()))?;
         queue.refresh(&mut self.store.lock().unwrap())?;
         for index in 0..queue.entries.len() {
-            if self.jobs.available_permits() == 0 {
+            let capacity = queue.capacity();
+            if self.jobs.available_permits() == 0 || capacity.slots == 0 {
                 break;
             }
             let entry = &queue.entries[index];
-            if !queue.ready(&entry.job) {
+            let low = queue.codex_low(entry);
+            if !queue.ready(&entry.job)
+                || queue.codex_wait(entry)
+                || (low && queue.another_codex_job())
+            {
                 continue;
             }
-            let request = entry.request.clone();
+            let request = entry.prepare(&self.chat, capacity.conserve || low);
             let file = entry.job.file.clone();
             let result = if entry.demo != self.demo {
                 Err(anyhow::anyhow!(
@@ -792,6 +947,7 @@ impl Server {
             if let Err(e) = result {
                 let job = &mut queue.entries[index].job;
                 job.status = Status::Attention;
+                job.updated_at = team::now();
                 job.turn.clear();
                 job.detail = brief(&format!("{e:#}"));
                 queue.save(&self.store.lock().unwrap().home)?;

@@ -8,12 +8,14 @@ pub(super) enum Filter {
     Attention,
     Unread,
     Done,
+    Team,
 }
 
 impl Filter {
     fn matches(self, job: &Job) -> bool {
         match self {
             Self::All => true,
+            Self::Team => !job.branch.is_empty(),
             Self::Active => matches!(
                 job.status,
                 Status::Running | Status::Queued | Status::Held | Status::Blocked
@@ -192,6 +194,17 @@ impl Desk {
         if editable || job.status == Status::Running {
             actions = actions.child(self.job_change(job, tr!("v3-stop"), Change::Cancel, cx));
         }
+        if team::question(job) {
+            actions = actions.child(
+                control(
+                    format!("office-answer-{}", job.id),
+                    tr!("v3-team-decide"),
+                    cx,
+                    |s, w, cx| s.show_team(team::Tab::Decisions, w, cx),
+                )
+                .disabled(self.office.busy),
+            );
+        }
         if job.managed && job.status == Status::Attention && job.needs_input {
             actions =
                 actions.child(self.job_change(job, tr!("v3-office-resolve"), Change::Resolve, cx));
@@ -291,8 +304,12 @@ impl Desk {
             .when(job.needs_input, |d| {
                 d.child(hint(tr!("v3-office-resolve-help")).text_color(rgb(WARN)))
             })
-            .when(self.office.page == Page::Progress, |d| {
-                d.children(self.team_progress(job))
+            .when(
+                matches!(self.office.page, Page::Progress | Page::Team),
+                |d| d.children(self.team_progress(job)),
+            )
+            .when(!job.branch.is_empty(), |d| {
+                d.child(self.branch_row(job, cx))
             })
             .child(actions)
     }
@@ -364,7 +381,16 @@ impl Desk {
         if jobs.is_empty() {
             return page.child(card().child(hint(tr!("v3-office-empty"))));
         }
-        jobs.sort_by_key(|j| !Filter::Active.matches(j));
+        if filter == Filter::Team {
+            jobs.sort_by_key(|j| {
+                (
+                    !Filter::Active.matches(j) && !j.can_integrate && !team::question(j),
+                    std::cmp::Reverse(j.updated_at),
+                )
+            });
+        } else {
+            jobs.sort_by_key(|j| !Filter::Active.matches(j));
+        }
         let pages = jobs.len().div_ceil(SIZE);
         let at = self.office.job_page.min(pages - 1);
         if pages > 1 {

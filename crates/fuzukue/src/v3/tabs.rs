@@ -160,8 +160,17 @@ impl Tabs {
     // conversation to a different provider through an inherited default.
     pub fn reload_agents(&mut self, local: bool) -> Result<()> {
         let path = self.path.as_deref().context(tr!("v3-agent-profile"))?;
-        let choices = Self::read_settings(path.with_extension("agents.json"))?;
-        let common = Self::read_settings(Self::default_path(path, local))?;
+        let choices: HashMap<String, fuzukue_v3::AgentRun> =
+            Self::read_settings(path.with_extension("agents.json"))?;
+        let common: Option<fuzukue_v3::AgentRun> =
+            Self::read_settings(Self::default_path(path, local))?;
+        anyhow::ensure!(
+            choices
+                .values()
+                .chain(common.iter())
+                .all(|r| !r.autonomous && !r.cooperate),
+            tr!("v3-team-only")
+        );
         self.agent_choices = choices;
         self.agent_default = common;
         Ok(())
@@ -180,6 +189,7 @@ impl Tabs {
         run: Option<fuzukue_v3::AgentRun>,
     ) -> Result<()> {
         if let Some(run) = &run {
+            anyhow::ensure!(!run.autonomous && !run.cooperate, tr!("v3-team-only"));
             run.validate()?;
         }
         let previous = file
@@ -603,6 +613,7 @@ mod tests {
             reviewer: "claude:haiku".into(),
             verify: true,
             economy: true,
+            ..Default::default()
         };
         let other = ":dialogue:0123456789abcdef0123456789abcdef";
         tabs.save_agents(true, Some(DIALOGUE), Some(team.clone()))?;
@@ -617,6 +628,28 @@ mod tests {
         tabs.save_agents(true, Some(other), None)?;
         assert!(!read(path.clone())?.agent_choices.contains_key(other));
         assert_eq!(read(path)?.agent_choices[DIALOGUE], team);
+        Ok(())
+    }
+
+    #[test]
+    fn reservation_grants_are_rejected_in_saved_roles() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("chat.json");
+        let mut tabs = Tabs::default();
+        tabs.restore(Session::read(path.clone())?);
+        let grant = fuzukue_v3::AgentRun {
+            workers: 1,
+            autonomous: true,
+            cooperate: true,
+            ..Default::default()
+        };
+        assert!(tabs.save_agents(true, None, Some(grant.clone())).is_err());
+        assert!(tabs
+            .save_agents(true, Some(DIALOGUE), Some(grant.clone()))
+            .is_err());
+        Tabs::write_settings(&Tabs::default_path(&path, true), &Some(grant))?;
+        assert!(tabs.reload_agents(true).is_err());
+        assert!(tabs.agent_choice(DIALOGUE).is_none());
         Ok(())
     }
 

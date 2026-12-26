@@ -499,3 +499,223 @@ fn corrupt_queue_cannot_execute_or_be_overwritten_by_a_new_request() -> Result<(
     assert_eq!(fs::read_to_string(home.join("office.json"))?, "{");
     Ok(())
 }
+
+#[test]
+fn budget_counts_a_turn_once_and_holds_only_the_queue_until_reset() -> Result<()> {
+    use fuzukue_v3::office::Budget;
+    let dir = tempfile::tempdir()?;
+    let (_runtime, server) = host(dir.path())?;
+    let settings = |tokens, hours, parallel| Action::Budget {
+        budget: Budget {
+            tokens,
+            hours,
+            parallel,
+        },
+    };
+    for invalid in [
+        settings(1, 0, 1),
+        settings(100, 169, 1),
+        settings(1, 1, 0),
+        settings(1, 1, 9),
+    ] {
+        assert!(request(&server, invalid).is_err());
+    }
+    request(&server, settings(100, 1, 1))?;
+    let jobs = request(
+        &server,
+        Action::Enqueue {
+            jobs: vec![task("a"), task("b"), task("c")],
+        },
+    )?
+    .jobs;
+    server.dispatch()?;
+    let list = request(&server, Action::List)?;
+    assert_eq!(
+        list.jobs
+            .iter()
+            .filter(|j| j.status == Status::Running)
+            .count(),
+        1
+    );
+    {
+        let mut store = server.store.lock().unwrap();
+        let file = &jobs[0].file;
+        let mut doc = store.doc(file)?;
+        let turn = &mut doc.room_mut("")?.turns[0];
+        turn.input_tokens = 95;
+        turn.output_tokens = 5;
+        store.commit(file, doc)?;
+    }
+    assert_eq!(request(&server, Action::List)?.team.used, 100);
+    {
+        let mut store = server.store.lock().unwrap();
+        let file = &jobs[0].file;
+        let mut doc = store.doc(file)?;
+        doc.room_mut("")?.turns[0].phase = Phase::Failed;
+        store.commit(file, doc)?;
+    }
+    server.dispatch()?;
+    let board = request(&server, Action::List)?;
+    assert_eq!(board.team.used, 100);
+    assert!(board.jobs[1..]
+        .iter()
+        .all(|j| j.status == Status::Blocked && j.detail.contains("予算")));
+    assert_eq!(change(&server, "a", Change::Retry)?.team.used, 100);
+    let mut restored = Queue::read(&server.home)?;
+    assert!(restored.next_wake().is_some());
+    let deadline = board.team.resets_at;
+    assert!(!restored.team.roll(deadline - 1));
+    assert!(restored.team.roll(deadline));
+    assert_eq!(restored.capacity().used, 0);
+    assert_eq!(restored.capacity().slots, 1);
+    assert!(restored.next_wake().is_none());
+    assert_eq!(request(&server, settings(0, 1, 4))?.team.used, 100);
+    Ok(())
+}
+
+#[test]
+fn legacy_queue_and_explicit_remember_forget_survive_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_runtime, server) = host(dir.path())?;
+    let root = fuzukue_v3::PRIMARY.to_owned();
+    let remember = |text: &str| Action::Remember {
+        workspace: root.clone(),
+        text: text.to_owned(),
+        skill: false,
+    };
+    assert!(server.office("other", remember("private")).is_err());
+    assert!(request(&server, remember("")).is_err());
+    assert!(request(&server, remember(&"x".repeat(2001))).is_err());
+    let state = request(&server, remember("prefer examples"))?;
+    assert_eq!(state.team.notes.len(), 1);
+    assert_eq!(
+        request(&server, remember("prefer examples"))?
+            .team
+            .notes
+            .len(),
+        1
+    );
+    drop(server);
+    let (_runtime, server) = host(dir.path())?;
+    let id = state.team.notes[0].id.clone();
+    assert_eq!(request(&server, Action::List)?.team.notes[0].id, id);
+    request(&server, Action::Forget { id })?;
+    let mut a = task("a");
+    a.held = true;
+    request(&server, Action::Enqueue { jobs: vec![a] })?;
+    let path = server.home.join("office.json");
+    drop(server);
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(old["team"]["memory"], serde_json::json!([]));
+    old.as_object_mut().unwrap().remove("team");
+    let entry = old["entries"][0].as_object_mut().unwrap();
+    entry.remove("head");
+    entry.remove("answer");
+    entry.remove("answer_to");
+    for key in [
+        "branch",
+        "integrated",
+        "can_integrate",
+        "activity",
+        "updated_at",
+    ] {
+        entry
+            .get_mut("job")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    fs::write(path, serde_json::to_vec(&old)?)?;
+    let (_runtime, server) = host(dir.path())?;
+    let board = request(&server, Action::List)?;
+    assert_eq!(board.jobs[0].status, Status::Held);
+    assert_eq!(board.team.budget.tokens, 0);
+    assert!(board.team.notes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_queued_answer_never_drifts_to_an_intervening_turn() -> Result<()> {
+    use fuzukue_v3::office::{Answer, Budget};
+    let dir = tempfile::tempdir()?;
+    let (_runtime, server) = host(dir.path())?;
+    let file = request(
+        &server,
+        Action::Enqueue {
+            jobs: vec![task("choice")],
+        },
+    )?
+    .jobs[0]
+        .file
+        .clone();
+    server.dispatch()?;
+    let turn = {
+        let mut store = server.store.lock().unwrap();
+        let mut doc = store.doc(&file)?;
+        let t = &mut doc.room_mut("")?.turns[0];
+        t.phase = Phase::Done;
+        t.reply = "A or B?".into();
+        t.needs_input = true;
+        t.input_tokens = 10;
+        let id = t.id.clone();
+        store.commit(&file, doc)?;
+        id
+    };
+    request(
+        &server,
+        Action::Budget {
+            budget: Budget {
+                tokens: 1,
+                ..Default::default()
+            },
+        },
+    )?;
+    let jobs = request(
+        &server,
+        Action::Answers {
+            answers: vec![Answer {
+                id: "choice".into(),
+                turn,
+                message: "B".into(),
+            }],
+        },
+    )?
+    .jobs;
+    assert_eq!(jobs[0].status, Status::Blocked);
+    {
+        let mut store = server.store.lock().unwrap();
+        let mut doc = store.doc(&file)?;
+        doc.room_mut("")?.turns.push(Turn {
+            id: "newer".into(),
+            phase: Phase::Done,
+            message: "new task".into(),
+            ..Default::default()
+        });
+        store.commit(&file, doc)?;
+    }
+    request(
+        &server,
+        Action::Budget {
+            budget: Budget::default(),
+        },
+    )?;
+    server.dispatch()?;
+    let board = request(&server, Action::List)?;
+    assert_eq!(board.jobs[0].status, Status::Attention);
+    assert!(board.jobs[0].detail.contains("対話が更新"));
+    assert!(change(&server, "choice", Change::Retry).is_err());
+    assert_eq!(
+        server
+            .store
+            .lock()
+            .unwrap()
+            .doc(&file)?
+            .room(&file, "")
+            .unwrap()
+            .turns
+            .len(),
+        2
+    );
+    Ok(())
+}

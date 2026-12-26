@@ -81,6 +81,71 @@ def wait(fn, why, timeout=10):
         time.sleep(0.15)
 
 
+def team_fixture(directory, root):
+    # Keep the scenario offline. Like the service, the worker can edit only
+    # the disposable checkout. The scenario verifies the explicit apply step.
+    agents = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
+    fake = agents["fixture"](directory, root)
+    fake.write_text(r"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args == ["exec", "--help"]:
+    print("--json --no-subagents --output-last-message")
+    sys.exit()
+if args[0] == "app-server":
+    import time
+    init = json.loads(sys.stdin.readline())
+    print(json.dumps(dict(id=init["id"], result={})), flush=True)
+    assert json.loads(sys.stdin.readline())["method"] == "initialized"
+    request = json.loads(sys.stdin.readline())
+    if request["method"] == "account/rateLimits/read":
+        with Path(__file__).with_name("limit-checks").open("a") as log:
+            print("checked", file=log)
+        result = dict(ordinaryUsageAllowed=True, rateLimits=dict(
+            primary=dict(usedPercent=48, resetsAt=int(time.time())+7200),
+            secondary=dict(usedPercent=79, resetsAt=int(time.time())+10800)))
+        print(json.dumps(dict(id=request["id"], result=result)), flush=True)
+    sys.exit()
+packet = json.loads(sys.stdin.read().splitlines()[-1])
+if "read-only" in args:
+    phase = packet["stage"]["phase"]
+    data = json.loads(packet["input"]["message"])
+    if phase == "survey":
+        if data["files"]:
+            result = dict(read=[], report="answer.py の現在値は 41。")
+        else:
+            result = dict(read=["answer.py"], report="")
+    elif phase == "dispatch":
+        message = data["request"]["message"]
+        if data["git"]:
+            result = dict(reply="計算を直して差分を確認します。", tasks=[
+                dict(task="返り値を 42 に修正", choice=0, paths=["answer.py"])])
+        elif "判断への回答" in message:
+            result = dict(reply="指定された表記にそろえます。", tasks=[])
+        else:
+            question = "見出しの数字は全角にしますか？" if "見出し" in message else "本文の文体は常体でそろえますか？"
+            result = dict(reply="[decision] " + question, tasks=[])
+    elif phase == "consult":
+        result = dict(to=0, question="期待値は 42 で合っていますか？")
+    elif phase == "rework":
+        result = dict(task="")
+    else:
+        assert phase == "respond"
+        result = dict(reply="計算を 42 に修正し、差分を確認しました。" if "worker_reports" in data else "はい。仕様通り 42 です。")
+    result = json.dumps(result)
+else:
+    assert "workspace-write" in args
+    task = json.loads(packet["message"])["assignment"]
+    if "返り値" in task:
+        Path("answer.py").write_text("answer = 42\n")
+    result = "対象箇所を確認しました。"
+Path(args[args.index("--output-last-message") + 1]).write_text(result)
+print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=24, output_tokens=8))))
+""")
+    return fake
+
+
 def exercise_tex_batch(root, automatic=False, overwrite=False):
     sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["TEX_MATH"]
     originals = {"main.tex": sample, "sub/main.tex": sample.replace("A lemma", "Another lemma")}
@@ -2724,7 +2789,13 @@ with tempfile.TemporaryDirectory() as tmp:
     updates = os.environ.get("V3_SHOT_UPDATES")
     if updates == "ready":
         keys = {}  # Exercise the owned server's DesktopIdle check as well.
-    if development == "office":
+    if development == "team":
+        dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
+        keys = {}
+        primary = helpers["server"](
+            os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=team_fixture(d, root)
+        )
+    elif development == "office":
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
         os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
@@ -2776,7 +2847,25 @@ with tempfile.TemporaryDirectory() as tmp:
         primary as addr,
         helpers["client"](addr) as api,
     ):
-        if development == "office":
+        if development == "team":
+            desk = dev["office"](api, keys)
+            workspace = "原稿/example"
+            agents = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
+            agents["bind"](api, keys)
+            api("rename_thread", "thread", file=":dialogue", previous="", title="計算エンジン")
+            (d / "local").mkdir(exist_ok=True)
+            (d / "local/chat-agent-defaults.json").write_text(json.dumps(dict(model="gpt-5.4")))
+            (d / "local/chat-permissions.json").write_text('{"default":"auto"}')
+            desk("budget", budget=dict(tokens=5000, hours=24, parallel=3))
+            desk("remember", workspace=workspace, text="計算例は整数で示す。", skill=False)
+            desk("enqueue", jobs=[
+                dev["scoped"]("check", "docs", "説明書を検査"),
+                dev["scoped"]("tests", "tests", "境界値テストを確認"),
+                dev["job"]("heading", "見出しの表記を統一", agents=dict(front="planner")),
+                dev["job"]("body", "本文を統一", agents=dict(front="planner")),
+            ])
+            dev["wait"](lambda: sum(j["needs_input"] for j in desk()["jobs"]) == 2, "two decisions")
+        elif development == "office":
             desk = dev["office"](api, keys)
             job = dev["job"]
             api("rename_thread", "thread", file=":dialogue", previous="", title="数式")
@@ -3009,6 +3098,84 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(923, 387)
                 wait(lambda: settings()["launch"] is None, "reset choice")
                 print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
+            elif development == "team":
+                time.sleep(2)
+                click(26, 842)
+                shot("team-chat", delay=1.5)
+                click(730, 64)
+                shot("team-start", delay=1.4)
+                click(1110, 134)
+                time.sleep(1.2 * PACE)
+                goal = "[answer.py] 計算を 42 に修正して。\n変更点を報告して。"
+                paste(goal)
+                shot("team-intake", delay=1.4)
+                click(441, 329)
+                time.sleep(1.2 * PACE)
+                click(277, 555)
+                shot("team-goal", delay=1.4)
+                assert not any(j["branch"] for j in desk()["jobs"]), "a preview never starts work"
+                click(1110, 720)
+                def ready_to_apply():
+                    topics = [j for j in desk()["jobs"] if j["branch"]]
+                    if not topics:
+                        return False
+                    assert len(topics) == 1 and topics[0]["status"] != "attention", topics
+                    return topics[0]["can_integrate"]
+                wait(ready_to_apply, "one topic for the entire multi-line goal", timeout=30)
+                code = root / "example/answer.py"
+                assert code.read_text() == "answer = 41\n"
+                shot("team-goals", delay=3)
+                click(992, 382)
+                shot("team-activity", delay=1.4)
+                click(1110, 382)
+                shot("team-confirm", delay=1.4)
+                assert code.read_text() == "answer = 41\n"
+                click(1110, 382)
+                wait(lambda: any(j["integrated"] for j in desk()["jobs"]), "explicit topic integration")
+                assert code.read_text() == "answer = 42\n"
+                assert json.loads((d / "local/chat-agent-defaults.json").read_text()) == {"model": "gpt-5.4"}
+                shot("team-applied", delay=1.4)
+                click(350, 174)
+                time.sleep(1.2 * PACE)
+                click(360, 391)
+                paste("見出しは全角の数字で。")
+                click(360, 577)
+                paste("常体でそろえて。")
+                shot("team-decisions", delay=1.8)
+                click(1090, 242)
+                wait(lambda: all(j["status"] == "done" for j in desk()["jobs"]), "resume both jobs")
+                time.sleep(1.2 * PACE)
+                click(476, 174)
+                shot("team-memory", delay=2.8)
+                click(1101, 514)
+                shot("team-skill", delay=1.4)
+                assert not any(n["skill"] for n in desk()["team"]["notes"]), "skill needs approval"
+                click(1084, 412)
+                wait(lambda: any(n["skill"] for n in desk()["team"]["notes"]), "approve a suggested skill")
+                time.sleep(1.2 * PACE)
+                click(602, 174)
+                shot("team-budget", delay=1.4)
+                checks = d / "limit-checks"
+                assert not checks.exists(), "CLI usage checks must be opt-in"
+                click(1072, 397)
+                wait(lambda: desk()["team"]["codex"]["remaining"] == 21, "lowest Codex allowance")
+                shot("team-limits", delay=2.7)
+                click(999, 397)
+                wait(lambda: len(checks.read_text().splitlines()) >= 2, "manual allowance update")
+                time.sleep(1.2 * PACE)
+                click(1108, 397)
+                wait(lambda: not desk()["team"]["codex"]["enabled"], "disable CLI usage checks")
+                time.sleep(1.2 * PACE)
+                click(302, 571)
+                key("Control_L", "a")
+                paste("6000")
+                time.sleep(1.2 * PACE)
+                click(230, 611)
+                wait(lambda: desk()["team"]["budget"]["tokens"] == 6000, "save local budget")
+                time.sleep(1.2 * PACE)
+                click(705, 174)
+                shot("team-report", delay=1.8)
+                print("team: single goal, topic review and apply, decisions, skill approval, budget, opt-in Codex limits and report passed")
             elif development == "office":
                 time.sleep(2)
                 key("Control_L", "Shift_L", "o", delay=1.2)

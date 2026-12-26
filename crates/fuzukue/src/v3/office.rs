@@ -22,6 +22,7 @@ mod history;
 mod intake;
 mod jobs;
 mod progress;
+mod team;
 
 const GREEN: u32 = 0x126759;
 const MUTED: u32 = 0x58716e;
@@ -36,6 +37,7 @@ enum Page {
     Progress,
     History,
     Import,
+    Team,
 }
 
 #[derive(Default)]
@@ -44,6 +46,7 @@ pub(super) struct Office {
     pub open: bool,
     page: Page,
     board: Board,
+    team: team::State,
     listed: bool,
     // A delayed background List must never overwrite a newer action.
     sequence: u64,
@@ -67,6 +70,7 @@ pub(super) struct Office {
 impl Office {
     pub fn unsent(&self, cx: &gpui_kit::App) -> bool {
         self.busy
+            || self.team.unsent(cx)
             || self
                 .draft
                 .as_ref()
@@ -206,6 +210,8 @@ impl Desk {
         let plan = matches!(action, Action::Plan { .. });
         let enqueue = matches!(action, Action::Enqueue { .. });
         let import = matches!(action, Action::Import { .. });
+        let receipt = team::Receipt::for_action(&action);
+        let goal = matches!(&action, Action::Enqueue { jobs } if jobs.iter().any(|job| job.agents.as_ref().is_some_and(|a| a.autonomous)));
         if poll {
             if self.office.polling {
                 return;
@@ -257,8 +263,15 @@ impl Desk {
                                 w.push_notification(note, cx);
                             }
                         }
+                        if !poll && !board.notice.is_empty() {
+                            w.push_notification(std::mem::take(&mut board.notice), cx);
+                        }
                         s.office.listed = true;
                         s.office.board = board;
+                        s.office.team.received(receipt);
+                        if s.office.page == Page::Team {
+                            s.prepare_team(w, cx);
+                        }
                         if !poll {
                             s.last_list = Instant::now() - Duration::from_secs(5);
                             s.next_sync = Instant::now();
@@ -269,7 +282,12 @@ impl Desk {
                             s.office.routes.clear();
                             s.office.filter = Default::default();
                             s.office.job_page = 0;
-                            s.office.page = Page::Queue;
+                            s.office.page = if goal {
+                                s.office.team.tab = team::Tab::Goals;
+                                Page::Team
+                            } else {
+                                Page::Queue
+                            };
                         }
                         if import {
                             s.office.preview = None;
@@ -316,6 +334,9 @@ impl Desk {
             })
             .detach();
             self.office.draft = Some(editor);
+        }
+        if page == Page::Team {
+            self.prepare_team(w, cx);
         }
         if page == Page::Import && self.office.sessions.is_empty() {
             self.browse_codex(None, cx);
@@ -373,6 +394,7 @@ impl Desk {
             (Page::History, tr!("v3-office-history")),
             (Page::Import, tr!("v3-office-import")),
             (Page::Progress, tr!("v3-office-progress")),
+            (Page::Team, tr!("v3-team")),
         ] {
             nav = nav.child(
                 control(format!("office-{tab:?}"), label, cx, move |s, w, cx| {
@@ -397,6 +419,7 @@ impl Desk {
             Page::Progress => self.progress_page(cx),
             Page::History => self.history_page(cx),
             Page::Import => self.import_page(cx),
+            Page::Team => self.team_page(cx),
         };
         v_flex()
             .id("office")
@@ -429,7 +452,7 @@ impl Desk {
             })
             .child(
                 v_flex()
-                    .id(format!("office-body-{page:?}"))
+                    .id(format!("office-body-{page:?}-{:?}", self.office.team.tab))
                     .min_h_0()
                     .flex_1()
                     .w_full()

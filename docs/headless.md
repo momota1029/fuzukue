@@ -76,6 +76,17 @@ V3_SHOT_PACE=3 V3_SHOT_DEVELOPMENT=agents bash scripts/shot.sh --fuzukue-v3 /tmp
 `agents-merged.png` で担当別の報告、変更の統合とトークン数、`agents-restored.png` で共通設定に戻した状態を確認できます。
 `python3 -B scripts/test-v3-agents.py /path/to/fuzukue-v3-server` では単独回答、競合、中断、再接続も検査します。
 
+### 開発チーム
+
+```sh
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=team bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-team
+python3 -B scripts/test-v3-team.py /path/to/fuzukue-v3-server
+```
+
+模擬モデルと一時リポジトリを使い、自律目標の確認、進捗と取込、判断待ち、長期記憶とスキル、
+日報、実行予算を確認します。通信検査では実際のアカウントにアクセスせず、CLI の模擬応答で
+利用停止、照会失敗、復旧、節約運転を確認します。
+
 ### 総合受付・AI 掲示板
 
 ```sh

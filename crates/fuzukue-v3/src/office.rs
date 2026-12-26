@@ -6,6 +6,27 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     List,
+    CodexLimits {
+        enabled: bool,
+    },
+    Budget {
+        budget: Budget,
+    },
+    Answers {
+        answers: Vec<Answer>,
+    },
+    Remember {
+        workspace: String,
+        text: String,
+        skill: bool,
+    },
+    Forget {
+        id: String,
+    },
+    Integrate {
+        id: String,
+        turn: String,
+    },
     Plan {
         message: String,
         #[serde(default)]
@@ -82,6 +103,16 @@ pub enum Status {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub integrated: bool,
+    #[serde(default)]
+    pub can_integrate: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub activity: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<String>,
     #[serde(default)]
@@ -126,6 +157,10 @@ pub struct Route {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default)]
+    pub team: TeamBoard,
+    #[serde(default)]
+    pub notice: String,
     pub jobs: Vec<Job>,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -134,6 +169,70 @@ pub struct Board {
     /// File to open after Fork, Adopt, Import.
     #[serde(default)]
     pub opened: String,
+}
+
+/// User-defined allowance for launching queued jobs, not a billing quota.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    pub tokens: u64,
+    pub hours: u32,
+    pub parallel: u8,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            tokens: 0,
+            hours: 24,
+            parallel: 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub id: String,
+    pub turn: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Note {
+    pub id: String,
+    pub workspace: String,
+    pub text: String,
+    pub skill: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub workspace: String,
+    pub text: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TeamBoard {
+    #[serde(default)]
+    pub codex: CodexLimits,
+    pub budget: Budget,
+    pub used: u64,
+    pub resets_at: u64,
+    pub notes: Vec<Note>,
+    pub suggestions: Vec<Suggestion>,
+    pub report: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexLimits {
+    pub enabled: bool,
+    pub remaining: Option<u8>,
+    pub resets_at: u64,
+    pub blocked: bool,
+    pub checked_at: u64,
+    pub unavailable: bool,
 }
 
 /// One optional, explicit reservation prefix. These are literal paths, not

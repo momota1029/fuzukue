@@ -9,11 +9,14 @@ use std::{
 };
 use tempfile::TempDir;
 mod proposals;
+mod topic;
+pub use topic::{integrate_topic, topic_head};
 
 pub(crate) struct Workspace {
     areas: Vec<String>,
     root: PathBuf,
     source: Source,
+    topic: Option<topic::Topic>,
     scratch: TempDir,
     workers: Mutex<BTreeMap<usize, TempDir>>,
     proposals: BTreeMap<usize, String>,
@@ -22,7 +25,7 @@ pub(crate) struct Workspace {
     failed: bool,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct Source {
     git_dir: PathBuf,
     head: String,
@@ -59,6 +62,7 @@ fn git(dir: &Path) -> Command {
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "")
@@ -165,34 +169,55 @@ fn snapshot(from: &Path, head: &str) -> Result<TempDir> {
         "--template=",
         &format!("--object-format={format}"),
     ]))?;
-    run(git(dir).env("GIT_ALLOW_PROTOCOL", "file").args([
-        "fetch",
-        "-q",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--depth=1",
-        "--no-recurse-submodules",
-        "--",
-        native(from)?,
-        head,
-    ]))?;
+    fetch(dir, from, &[head])?;
     run(git(dir).args(["update-ref", "HEAD", head]))?;
     Ok(copy)
+}
+
+fn fetch(dir: &Path, from: &Path, heads: &[&str]) -> Result<()> {
+    run(git(dir)
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .args([
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--depth=1",
+            "--no-recurse-submodules",
+            "--",
+            native(from)?,
+        ])
+        .args(heads))?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Change {
+    Add,
+    Delete,
+    Edit,
+}
+
+fn check_name(name: &str) -> Result<()> {
+    ensure!(
+        name.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && !part.eq_ignore_ascii_case(".git")
+                && !part.contains(['\\', ':'])
+        }),
+        "統合できないパスです。{name}"
+    );
+    Ok(())
 }
 
 // Check every live path, including ignored/untracked entries absent from the
 // index. Reject directory/file conversions and links (including junctions)
 // before writing any part of a patch.
 fn check_path(root: &Path, name: &str, new: bool) -> Result<()> {
+    check_name(name)?;
     let mut path = root.to_owned();
     let mut parts = name.split('/').peekable();
     while let Some(part) = parts.next() {
-        ensure!(
-            !matches!(part, "" | "." | "..")
-                && !part.eq_ignore_ascii_case(".git")
-                && !part.contains(['\\', ':']),
-            "統合できないパスです。{name}"
-        );
         path.push(part);
         match path.symlink_metadata() {
             Ok(meta) => {
@@ -229,10 +254,16 @@ impl Workspace {
             .is_empty(),
             "並列開発の前に作業先の変更と未追跡ファイルを整理してください"
         );
-        let scratch = snapshot(&root, &source.head)?;
+        Self::open(root, source, None)
+    }
+
+    fn open(root: PathBuf, source: Source, topic: Option<topic::Topic>) -> Result<Self> {
+        let start = topic.as_ref().map_or(&source.head, |t| &t.head);
+        let scratch = snapshot(&root, start)?;
         Ok(Self {
             root,
             source,
+            topic,
             scratch,
             areas: vec![],
             workers: Default::default(),
@@ -243,10 +274,14 @@ impl Workspace {
         })
     }
 
+    fn baseline(&self) -> &str {
+        self.topic.as_ref().map_or(&self.source.head, |t| &t.head)
+    }
+
     pub(crate) fn fork(&self, index: usize) -> Result<PathBuf> {
-        let copy = snapshot(self.scratch.path(), &self.source.head)?;
+        let copy = snapshot(self.scratch.path(), self.baseline())?;
         let dir = copy.path().canonicalize()?;
-        run(git(&dir).args(["checkout", "-q", "--detach", &self.source.head]))?;
+        run(git(&dir).args(["checkout", "-q", "--detach", self.baseline()]))?;
         let mut workers = self.workers.lock().unwrap();
         ensure!(!workers.contains_key(&index), "担当が重複しています");
         workers.insert(index, copy);
@@ -266,7 +301,7 @@ impl Workspace {
             "--no-ext-diff",
             "--no-textconv",
             "--stat=96,64,30",
-            &self.source.head,
+            self.baseline(),
             tree,
             "--",
         ]))
@@ -277,7 +312,7 @@ impl Workspace {
             "commit-tree",
             tree,
             "-p",
-            &self.source.head,
+            self.baseline(),
             "-m",
             "worker",
         ]))
@@ -301,7 +336,7 @@ impl Workspace {
             !self.failed && self.workers.lock().unwrap().is_empty(),
             "全担当の変更が揃っていません"
         );
-        let tree = self.merged.as_ref().unwrap_or(&self.source.head);
+        let tree = self.merged.as_deref().unwrap_or_else(|| self.baseline());
         if !self.areas.is_empty() {
             let changed = run(git(self.scratch.path()).args([
                 "diff",
@@ -310,7 +345,7 @@ impl Workspace {
                 "--no-renames",
                 "--name-only",
                 "-z",
-                &self.source.head,
+                self.baseline(),
                 tree,
                 "--",
             ]))?;
@@ -326,12 +361,34 @@ impl Workspace {
         self.stat(tree)
     }
 
+    fn working_changes(&self, tree: &str) -> Result<String> {
+        // Use a fresh temporary index, ignoring assume-unchanged and skip-worktree.
+        // git apply --index (even --check) would restore a deleted working file.
+        run(self.scratch(&self.root)?.args(["read-tree", tree]))?;
+        run(self
+            .scratch(&self.root)?
+            .args(["update-index", "-q", "--refresh"]))?;
+        run(self.scratch(&self.root)?.args([
+            "diff-files",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--",
+        ]))
+    }
+
     pub(crate) fn apply(&self) -> Result<String> {
+        self.apply_checked(None)
+    }
+
+    fn apply_checked(&self, importing: Option<&topic::Topic>) -> Result<String> {
         let stat = self.preview()?;
         let Some(merged) = &self.merged else {
             return Ok(stat);
         };
-        let patch = tempfile::NamedTempFile::new_in(self.scratch.path())?;
+        if stat.is_empty() {
+            return Ok(stat);
+        }
         let diff = || {
             let mut cmd = git(self.scratch.path());
             cmd.args([
@@ -339,37 +396,51 @@ impl Workspace {
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-renames",
-                &self.source.head,
+                self.baseline(),
                 merged,
             ]);
             cmd
         };
-        run(diff()
-            .args(["--binary", "--full-index", "--"])
-            .stdout(patch.reopen()?))?;
         let raw = run(diff().args(["--raw", "-z", "--"]))?;
+        let mut touched = BTreeMap::new();
+        let mut fields = raw.split_terminator('\0');
+        while let Some(info) = fields.next() {
+            let name = fields.next().context("Git の差分が不正です")?;
+            check_name(name)?;
+            let mut modes = info.trim_start_matches(':').split_whitespace();
+            let change = match (modes.next(), modes.next()) {
+                (Some("000000"), Some("100644" | "100755")) => Change::Add,
+                (Some("100644" | "100755"), Some("000000")) => Change::Delete,
+                (Some("100644" | "100755"), Some("100644" | "100755")) => Change::Edit,
+                _ => bail!("リンクやサブモジュールは統合できません。{name}"),
+            };
+            touched.insert(name, change);
+        }
         // Serialize only promotion across concurrent conversations. Allow
         // unrelated in-flight edits while detecting even staged-only changes.
         static APPLY: Mutex<()> = Mutex::new(());
         let _guard = APPLY.lock().unwrap();
+        if let Some(topic) = &self.topic {
+            topic.publish(self, merged)?;
+            return Ok(stat);
+        }
         ensure!(
             identify(&self.root)? == self.source,
             "作業先のブランチまたは HEAD が変わりました"
         );
-        let mut touched = BTreeSet::new();
-        let mut fields = raw.split_terminator('\0');
-        while let Some(info) = fields.next() {
-            let name = fields.next().context("Git の差分が不正です")?;
-            ensure!(
-                info.split_whitespace().take(2).all(|mode| matches!(
-                    mode.trim_start_matches(':'),
-                    "100644" | "100755" | "000000"
-                )),
-                "リンクやサブモジュールは統合できません。{name}"
-            );
-            check_path(&self.root, name, info.starts_with(":000000 "))?;
-            touched.insert(name);
+        if let Some(topic) = importing {
+            topic.confirm(&self.root, &self.source)?;
+            if self.already_imported(merged, &touched)? {
+                return Ok(String::new());
+            }
         }
+        for (name, change) in &touched {
+            check_path(&self.root, name, *change == Change::Add)?;
+        }
+        let patch = tempfile::NamedTempFile::new_in(self.scratch.path())?;
+        run(diff()
+            .args(["--binary", "--full-index", "--"])
+            .stdout(patch.reopen()?))?;
 
         let staged = run(git(&self.root).args([
             "diff",
@@ -377,29 +448,18 @@ impl Workspace {
             "--no-renames",
             "--name-only",
             "-z",
-            &self.source.head,
+            self.baseline(),
             "--",
         ]))?;
-        // Use a fresh temporary index, ignoring assume-unchanged and skip-worktree.
-        // git apply --index (even --check) would restore a deleted working file.
-        run(self
-            .scratch(&self.root)?
-            .args(["read-tree", &self.source.head]))?;
-        run(self
-            .scratch(&self.root)?
-            .args(["update-index", "-q", "--refresh"]))?;
-        let changed = run(self.scratch(&self.root)?.args([
-            "diff-files",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "--",
-        ]))?;
+        let changed = self.working_changes(self.baseline())?;
         for name in staged
             .split_terminator('\0')
             .chain(changed.split_terminator('\0'))
         {
-            ensure!(!touched.contains(name), "作業中に変更されました。{name}");
+            ensure!(
+                !touched.contains_key(name),
+                "作業中に変更されました。{name}"
+            );
         }
         let check = |args: &[&str]| -> Result<()> {
             run(self
@@ -411,6 +471,9 @@ impl Workspace {
         };
         check(&["--check"])?;
         ensure!(identify(&self.root)? == self.source, "作業先が変わりました");
+        if let Some(topic) = importing {
+            topic.confirm(&self.root, &self.source)?;
+        }
         check(&[])?;
         Ok(stat)
     }
@@ -423,7 +486,7 @@ pub(crate) mod tests {
 
     const SOURCE: &str = "zero\none\ntwo\nthree\nfour\n";
 
-    fn repo() -> Result<TempDir> {
+    pub(super) fn repo() -> Result<TempDir> {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         run(git(path).args(["init", "-q", "--template="]))?;

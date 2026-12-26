@@ -4,10 +4,39 @@ pub(super) struct Draft {
     route: Route,
     job: Reservation,
     included: bool,
+    // Temporary reservation choices. Never persist these as chat defaults.
+    autonomous: bool,
+    cooperate: bool,
+}
+
+impl Draft {
+    fn agents(&self) -> Option<AgentRun> {
+        if !self.autonomous || self.route.read_only {
+            return self.job.agents.clone();
+        }
+        let mut run = self.job.agents.clone().unwrap_or_default();
+        run.autonomous = true;
+        run.cooperate = self.cooperate;
+        run.workers = run.workers.max(1);
+        Some(run)
+    }
+
+    fn reservation(&self) -> Reservation {
+        Reservation {
+            agents: self.agents(),
+            ..self.job.clone()
+        }
+    }
+
+    fn git(&self) -> bool {
+        self.autonomous || self.job.agents.as_ref().is_some_and(|a| a.workers > 0)
+    }
 }
 
 fn for_route(agents: Option<&AgentRun>, read_only: bool) -> Option<AgentRun> {
     let mut run = agents?.clone();
+    run.autonomous = false;
+    run.cooperate = false;
     if read_only {
         run.workers = 0;
         run.candidates.clear();
@@ -98,6 +127,8 @@ impl Desk {
         };
         Draft {
             included: route.answer.is_empty(),
+            autonomous: false,
+            cooperate: false,
             route,
             job,
         }
@@ -116,6 +147,32 @@ impl Desk {
             .draft
             .as_ref()
             .map_or_else(String::new, |d| d.read(cx).value().to_string());
+    }
+
+    fn plan_goal(&mut self, cx: &mut Cx) {
+        let Some(editor) = self.office.draft.as_ref() else {
+            return;
+        };
+        let message = editor.read(cx).value().to_string();
+        if message.trim().is_empty() {
+            return;
+        }
+        if !self.reload_agent_choices() {
+            self.office.error = tr!("v3-agent-unreadable").into();
+            return;
+        }
+        let target = self
+            .threads
+            .iter()
+            .find(|t| t.key == self.file && !t.archived && t.app().is_empty());
+        let route = Route {
+            title: target.map_or_else(|| compact(&message, 24), |t| t.title.clone()),
+            file: target.map_or_else(String::new, |t| t.key.clone()),
+            message,
+            ..Default::default()
+        };
+        self.office_planned(vec![route], cx);
+        self.office.routes[0].autonomous = true;
     }
 
     fn plan_routes(&mut self, assistant: bool, w: &mut Window, cx: &mut Cx) {
@@ -157,16 +214,20 @@ impl Desk {
             if !draft.included || !draft.route.answer.is_empty() {
                 continue;
             }
-            let job = &draft.job;
-            if job.agents != self.office_agents(&draft.route) {
+            let job = draft.reservation();
+            if draft.autonomous && !self.can_reserve_team() {
                 self.office.error = tr!("v3-office-replan").into();
                 return;
             }
-            if !valid(job) {
+            if draft.job.agents != self.office_agents(&draft.route) {
+                self.office.error = tr!("v3-office-replan").into();
+                return;
+            }
+            if !valid(&job) {
                 self.office.error = tr!("v3-office-grant").into();
                 return;
             }
-            jobs.push(job.clone());
+            jobs.push(job);
         }
         if !jobs.is_empty() {
             self.office_request(Action::Enqueue { jobs }, w, cx);
@@ -186,6 +247,7 @@ impl Desk {
                             && row.job.permission.commands()
                         {
                             row.job.workspaces = vec![path];
+                            row.cooperate = false;
                             cx.notify();
                         }
                     }
@@ -196,7 +258,7 @@ impl Desk {
     }
 
     fn route_card(&self, index: usize, row: &Draft, cx: &Cx) -> Div {
-        let job = &row.job;
+        let job = &row.reservation();
         let heading = format!("{}  ·  {}", index + 1, row.route.message);
         if !row.route.answer.is_empty() {
             return card()
@@ -274,6 +336,8 @@ impl Desk {
                         .find(|t| t.key == key)
                         .map_or_else(|| compact(&route.message, 24), |t| t.title.clone());
                     let mut draft = s.make_draft(route);
+                    draft.autonomous = s.office.routes[index].autonomous;
+                    // Never carry a sharing grant to another workspace or dialogue.
                     let old = &s.office.routes[index].job;
                     draft.job.id.clone_from(&old.id);
                     draft.job.after.clone_from(&old.after);
@@ -314,9 +378,11 @@ impl Desk {
                         return;
                     };
                     let roots = s.workspaces_for(&s.office.routes[index].job.file);
-                    let job = &mut s.office.routes[index].job;
+                    let draft = &mut s.office.routes[index];
+                    let job = &mut draft.job;
                     if mode.commands() != job.permission.commands() {
                         job.workspaces = if mode.commands() { roots } else { vec![] };
+                        draft.cooperate = false;
                     }
                     job.permission = mode;
                 },
@@ -350,6 +416,23 @@ impl Desk {
             .when(job.held, |b| b.primary())
             .disabled(self.office.busy),
         );
+        if self.can_reserve_team() && !row.route.read_only {
+            actions = actions.child(
+                control(
+                    format!("office-autonomous-{index}"),
+                    tr!("v3-team-autonomous"),
+                    cx,
+                    move |s, _, _| {
+                        let row = &mut s.office.routes[index];
+                        row.autonomous = !row.autonomous;
+                        row.cooperate = false;
+                    },
+                )
+                .when(row.autonomous, |b| b.primary())
+                .tooltip(tr!("v3-team-goal-help"))
+                .disabled(self.office.busy),
+            );
+        }
         let mut before = jobs::dependencies(&self.office.board.jobs, &job.id, &job.after);
         for (n, other) in self
             .office
@@ -385,6 +468,38 @@ impl Desk {
         content
             .child(actions)
             .child(hint(roles(job.agents.as_ref())))
+            .when(row.autonomous, |d| {
+                d.child(
+                    v_flex()
+                        .p_2()
+                        .gap_1()
+                        .rounded_md()
+                        .bg(rgb(0xedf6f2))
+                        .child(hint(tr!("v3-team-goal-help")).text_color(rgb(GREEN)))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    control(
+                                        format!("office-cooperate-{index}"),
+                                        if row.cooperate {
+                                            tr!("v3-team-consult-on")
+                                        } else {
+                                            tr!("v3-team-consult-off")
+                                        },
+                                        cx,
+                                        move |s, _, _| {
+                                            let share = &mut s.office.routes[index].cooperate;
+                                            *share = !*share;
+                                        },
+                                    )
+                                    .when(row.cooperate, |b| b.primary())
+                                    .disabled(self.office.busy || job.workspaces.len() != 1),
+                                )
+                                .child(hint(tr!("v3-team-consult-help")).flex_1().min_w_0()),
+                        ),
+                )
+            })
             .when(job.agents.as_ref().is_some_and(|a| a.workers > 0), |d| {
                 let paths = fuzukue_v3::office::areas(&job.message);
                 let overlap = self
@@ -396,7 +511,7 @@ impl Desk {
                         r.included && r.job.id != job.id && r.job.permission.commands()
                     })
                     .filter(|(_, other)| {
-                        let area = if other.job.agents.as_ref().is_some_and(|a| a.workers > 0) {
+                        let area = if other.git() {
                             fuzukue_v3::office::areas(&other.job.message)
                         } else {
                             vec![]
@@ -417,8 +532,21 @@ impl Desk {
                 d.child(hint(format!("{}  {titles}", tr!("v3-office-after"))))
             })
             .when(!valid(job), |d| {
-                d.child(hint(tr!("v3-office-grant")).text_color(rgb(WARN)))
+                let unbound =
+                    row.git() && !job.file.is_empty() && self.workspaces_for(&job.file).len() != 1;
+                d.child(
+                    hint(if unbound {
+                        tr!("v3-team-unbound")
+                    } else {
+                        tr!("v3-office-grant")
+                    })
+                    .text_color(rgb(WARN)),
+                )
             })
+    }
+
+    pub(super) fn can_reserve_team(&self) -> bool {
+        self.tabs.agents && self.tabs.dialogue_commands && self.tabs.chat_permissions == Some(true)
     }
 
     pub(super) fn intake_page(&self, cx: &Cx) -> Div {
@@ -439,6 +567,15 @@ impl Desk {
             .primary()
             .disabled(disabled),
         );
+        if self.can_reserve_team() {
+            actions = actions.child(
+                control("office-goal", tr!("v3-team-one-goal"), cx, |s, _, cx| {
+                    s.plan_goal(cx)
+                })
+                .tooltip(tr!("v3-team-goal-help"))
+                .disabled(disabled),
+            );
+        }
         if self.tabs.agents {
             if let Some(agent) = front {
                 actions = actions.child(
@@ -504,7 +641,7 @@ impl Desk {
         for (i, route) in self.office.routes.iter().enumerate() {
             if route.included {
                 count += 1;
-                can_enqueue &= valid(&route.job);
+                can_enqueue &= valid(&route.reservation());
             }
             page = page.child(self.route_card(i, route, cx));
         }
@@ -553,6 +690,26 @@ mod tests {
         assert!(question.validate().is_ok());
         assert_eq!(for_route(Some(&team), false).as_ref(), Some(&team));
         assert!(for_route(None, true).is_none());
+    }
+
+    #[test]
+    fn autonomous_work_and_sharing_are_reservation_only() {
+        let mut draft = Draft {
+            job: Reservation::default(),
+            route: Route::default(),
+            included: true,
+            autonomous: true,
+            cooperate: false,
+        };
+        let run = draft.reservation().agents.unwrap();
+        assert_eq!(run.workers, 1);
+        assert!(run.autonomous && !run.cooperate);
+        draft.cooperate = true;
+        assert!(draft.reservation().agents.unwrap().cooperate);
+        assert!(draft.job.agents.is_none());
+        draft.route.read_only = true;
+        assert!(draft.reservation().agents.is_none());
+        assert!(for_route(Some(&run), true).is_some_and(|a| !a.autonomous && !a.cooperate));
     }
 
     #[test]

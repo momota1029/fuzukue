@@ -88,9 +88,13 @@ print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=7,output_tok
 "#;
 
 fn setup() -> Result<(TempDir, TempDir, Config)> {
+    setup_with_cli(CLI)
+}
+
+fn setup_with_cli(script: &str) -> Result<(TempDir, TempDir, Config)> {
     let dir = tempfile::tempdir()?;
     let cli = dir.path().join("codex");
-    fs::write(&cli, CLI)?;
+    fs::write(&cli, script)?;
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
     let repo = crate::isolated::tests::python_fixture()?;
     let config = Config::codex(cli)
@@ -307,5 +311,113 @@ async fn repeated_failure_keeps_work_without_publication() -> Result<()> {
             "answer = 0\n"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn autonomous_survey_consultation_rework_and_final_checks() -> Result<()> {
+    for goal in ["team", "peer", "not-authorized", "escape"] {
+        let (dir, repo, config) = setup_with_cli(include_str!("mock-team.py"))?;
+        let mut config =
+            config.with_bulletin(vec!["answer.py".into(), "other".into()], String::new());
+        config.team_context = "prior preference".into();
+        config.peers = vec![
+            ("unknown".into(), "never share".into()),
+            ("helper".into(), "shared result".into()),
+        ];
+        let (tx, mut rx) = mpsc::channel(64);
+        let result = prepare(
+            config,
+            text(goal.into()),
+            tx,
+            Some(AgentRun {
+                workers: 2,
+                front: "planner".into(),
+                candidates: vec!["helper".into()],
+                autonomous: true,
+                cooperate: goal == "peer",
+                ..run()
+            }),
+        )
+        .await;
+        let log = fs::read_to_string(dir.path().join("log"))?;
+        assert_eq!(
+            fs::read_to_string(repo.path().join("answer.py"))?,
+            "answer = 0\n"
+        );
+        if goal == "escape" || goal == "not-authorized" {
+            let error = result.err().context("an unauthorized action must fail")?;
+            assert!(format!("{error:#}").contains("範囲外"), "{error:#} {log}");
+            assert!(!log.contains("respond"));
+            continue;
+        }
+        let (output, pending) = result?;
+        assert!(output.reply.contains("answer and note aligned"));
+        let (mut usage, mut messages) = ((0, 0), String::new());
+        while let Some(event) = rx.recv().await {
+            match event {
+                Event::Usage { input, output } => {
+                    usage.0 += input;
+                    usage.1 += output;
+                }
+                Event::Progress(fuzukue_v3::ChatUpdate::Message { text }) => {
+                    messages.push_str(&text)
+                }
+                _ => (),
+            }
+        }
+        assert!(
+            messages.contains("Which value") && messages.contains("Use exactly 42."),
+            "{messages}"
+        );
+        assert_eq!(usage, (11 * 7, 11 * 3), "{log}");
+        assert!(log.starts_with("survey processor\nsurvey processor\ndispatch planner\n"));
+        assert!(log.ends_with("consult processor\nrespond helper\nrework processor\n相談後の再作業 processor\ntest answer = 42\nreview inspector\nrespond planner\n"),"{log}");
+        pending.unwrap().apply(repo.path())?;
+        assert_eq!(
+            fs::read_to_string(repo.path().join("answer.py"))?,
+            "answer = 42\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join("other"))?,
+            "value: 42\n"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn solitary_goal_works_only_on_topic_without_unrequested_checks_or_retries() -> Result<()> {
+    let (dir, repo, config) = setup_with_cli(include_str!("mock-team.py"))?;
+    let id = "a".repeat(32);
+    fs::write(repo.path().join("answer.py"), "private live edit\n")?;
+    let config = config
+        .with_team(id.clone(), "prior preference".into(), vec![])
+        .with_bulletin(vec!["answer.py".into()], String::new());
+    let (tx, _rx) = mpsc::channel(64);
+    let (out, pending) = prepare(
+        config,
+        text("solo".into()),
+        tx,
+        Some(AgentRun {
+            autonomous: true,
+            reviewer: String::new(),
+            verify: false,
+            ..run()
+        }),
+    )
+    .await?;
+    assert!(out.reply.contains("solo done"));
+    pending.unwrap().apply(repo.path())?;
+    assert_eq!(
+        fs::read_to_string(repo.path().join("answer.py"))?,
+        "private live edit\n"
+    );
+    let copy = Workspace::new_topic(repo.path(), &id)?.checkout()?;
+    assert_eq!(
+        fs::read_to_string(copy.path().join("answer.py"))?,
+        "answer = 2\n"
+    );
+    assert_eq!(fs::read_to_string(dir.path().join("log"))?,"survey processor\nsurvey processor\ndispatch processor\nimpl processor\nconsult processor\nrespond processor\n");
     Ok(())
 }

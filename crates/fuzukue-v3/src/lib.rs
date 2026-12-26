@@ -130,6 +130,12 @@ pub struct AgentRun {
     pub verify: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub economy: bool,
+    /// A desktop reservation, with its own Git branch and planning cycle.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub autonomous: bool,
+    /// Allow the short work reports of other consenting teams on this root.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cooperate: bool,
 }
 
 impl AgentRun {
@@ -177,6 +183,10 @@ impl AgentRun {
         ensure!(
             self.reviewer.is_empty() || valid_model(&self.reviewer),
             "レビュー担当のモデル名を確認してください"
+        );
+        ensure!(
+            (!self.autonomous || self.workers > 0) && (!self.cooperate || self.autonomous),
+            "自律開発は Git 分担でのみ、話題間の相談は自律開発でのみ利用できます"
         );
         for (i, model) in self.candidates.iter().enumerate() {
             ensure!(
@@ -981,6 +991,9 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    /// The exact Git commit produced by this server, never set by a model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub topic_head: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

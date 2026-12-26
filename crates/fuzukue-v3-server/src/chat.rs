@@ -189,6 +189,11 @@ impl Server {
         } else {
             message
         };
+        let team = launch.as_ref().and_then(|job| job.team(agents.as_ref()));
+        ensure!(
+            team.is_some() == agents.as_ref().is_some_and(|a| a.autonomous),
+            "自律開発は総合受付の予約から開始してください"
+        );
         let queued = launch.is_some();
         let desktop_only = queued || local_cli || desktop.is_some();
         let command_access = permission.commands() || development.is_some();
@@ -495,7 +500,7 @@ impl Server {
             .collect::<Vec<_>>();
         history.reverse();
         if let Some(launch) = launch {
-            launch.claim(&store, &paths, &id)?;
+            launch.claim(&store, &paths, &id, doc.turns.last())?;
         }
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
@@ -535,6 +540,14 @@ impl Server {
             config
         } else {
             config.with_bulletin(areas.clone(), store.bulletin(&paths, &areas))
+        };
+        let (config, topic) = if let Some(team) = team {
+            (
+                config.with_team(team.topic.clone(), team.context, team.peers),
+                Some(team.topic),
+            )
+        } else {
+            (config, None)
         };
         if !paths.is_empty() {
             store.command_roots.insert(
@@ -611,11 +624,13 @@ impl Server {
             // Cancellation that wins this race discards even an already
             // produced reply before suggestions or journal updates commit.
             let cancelled = owner.running.lock().unwrap().remove(&key).is_none();
+            let mut head = String::new();
             let mut result = match prepared {
                 Ok((mut out, Some(pending))) if !cancelled => {
                     let server = owner.clone();
                     let file = file.clone();
-                    tokio::task::spawn_blocking(move || {
+                    let merged = tokio::task::spawn_blocking(move || {
+                        let mut revision = String::new();
                         ensure!(permission.commands(), "開発の権限がありません");
                         let root = {
                             let store = server.store.lock().unwrap();
@@ -630,15 +645,21 @@ impl Server {
                         let changes = pending.apply(&root)?;
                         if changes.is_empty() {
                             out.reply.push_str("\n\nGit の変更はありません。");
+                        } else if let Some(id) = topic {
+                            revision = chat::topic_head(&root, &id)?.context("作業ブランチが見つかりません")?;
+                            out.reply.push_str(&format!(
+                                "\n\n作業ブランチ fuzukue/team-{id} に保存しました。総合受付から取り込めます。\n\n```text\n{changes}\n```"
+                            ));
                         } else {
                             out.reply.push_str(&format!(
                                 "\n\n作業先に反映済み（未ステージ）\n\n```text\n{changes}\n```"
                             ));
                         }
-                        Ok(out)
+                        Ok((out, revision))
                     })
                     .await
-                    .unwrap_or_else(|e| Err(e.into()))
+                    .unwrap_or_else(|e| Err(e.into()));
+                    merged.map(|(out, revision)| {head = revision; out})
                 }
                 other => other.map(|(out, _)| out),
             };
@@ -677,7 +698,7 @@ impl Server {
                     eprintln!("chat stop: {e:#}");
                 }
                 false
-            } else if let Err(e) = finish(&mut store, &file, &room, &id, result) {
+            } else if let Err(e) = finish_with_head(&mut store, &file, &room, &id, result, head) {
                 eprintln!("chat: {e:#}");
                 let _ = finish(&mut store, &file, &room, &id, Err(e));
                 false
@@ -821,6 +842,17 @@ fn finish(
     id: &str,
     result: Result<Output>,
 ) -> Result<()> {
+    finish_with_head(store, file, app, id, result, String::new())
+}
+
+fn finish_with_head(
+    store: &mut Store,
+    file: &str,
+    app: &str,
+    id: &str,
+    result: Result<Output>,
+    head: String,
+) -> Result<()> {
     let mut doc = store.doc(file)?;
     let t = doc
         .room_mut(app)?
@@ -874,7 +906,12 @@ fn finish(
             );
             t.suggestions = out.suggestions;
             t.reply = out.reply;
-            if t.tasks.is_empty() && t.agents.as_ref().is_some_and(|run| !run.front.is_empty()) {
+            t.topic_head = head;
+            if t.tasks.is_empty()
+                && t.agents
+                    .as_ref()
+                    .is_some_and(|run| run.autonomous || !run.front.is_empty())
+            {
                 if let Some(question) = t.reply.trim_start().strip_prefix("[decision]") {
                     t.reply = question.trim_start().to_owned();
                     t.needs_input = true;

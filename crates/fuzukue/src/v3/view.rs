@@ -2049,6 +2049,13 @@ impl Desk {
                     )
                 },
             )
+            .when(
+                dialogue
+                    && self.office.enabled
+                    && is_dialogue(&self.file)
+                    && self.tab_app().is_empty(),
+                |d| d.child(self.team_button(cx)),
+            )
             .when(!is_dialogue(&self.file), |d| {
                 d.child(
                     div().truncate().min_w_0().font_semibold().child(

@@ -17,6 +17,7 @@ mod codex;
 mod demo;
 pub use agents::{prepare, route, PendingMerge};
 mod isolated;
+pub use isolated::{integrate_topic, topic_head};
 mod models;
 mod providers;
 pub use providers::claude_path;
@@ -48,6 +49,9 @@ pub struct Config {
     recovery: Option<PathBuf>,
     areas: Vec<String>,
     bulletin: String,
+    topic: Option<String>,
+    team_context: String,
+    peers: Vec<(String, String)>,
     steering: Option<Steering>,
     permission: fuzukue_v3::PermissionMode,
     roots: Vec<(String, PathBuf)>,
@@ -81,17 +85,49 @@ impl Config {
         self
     }
 
+    /// Supplied only by a validated desktop reservation. The prompt can
+    /// neither select a topic branch nor nominate a different provider.
+    pub fn with_team(
+        mut self,
+        topic: String,
+        context: String,
+        peers: Vec<(String, String)>,
+    ) -> Self {
+        self.topic = Some(topic);
+        self.team_context = context;
+        self.peers = peers;
+        self
+    }
     fn isolated(self) -> Self {
         Self {
             live: self.live,
             recovery: self.recovery,
             areas: self.areas,
             bulletin: self.bulletin,
+            topic: self.topic,
+            team_context: self.team_context,
+            peers: self.peers,
             slots: self.slots,
             cli_options: self.cli_options,
             models: self.models,
             executable: self.executable,
             ..Self::demo()
+        }
+    }
+
+    /// Budget routing never adds a provider or drops verification.
+    pub fn conserve(&self, run: &mut fuzukue_v3::AgentRun) {
+        if run.workers == 0 {
+            return;
+        }
+        run.workers = 1;
+        run.economy = true;
+        if let Some(model) = run.candidates.iter().find(|model| {
+            **model != run.reviewer && providers::available(model, self.executable.is_some())
+        }) {
+            run.model = model.clone();
+            run.effort.clear();
+            run.candidates.clear();
         }
     }
 
@@ -182,6 +218,9 @@ impl Config {
             recovery: None,
             areas: vec![],
             bulletin: String::new(),
+            topic: None,
+            team_context: String::new(),
+            peers: vec![],
             steering: None,
             permission: fuzukue_v3::PermissionMode::Confirm,
             roots: vec![],
