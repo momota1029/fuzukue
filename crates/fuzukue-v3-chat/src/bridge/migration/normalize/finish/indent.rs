@@ -243,6 +243,7 @@ fn arguments(source: &str) -> Vec<Change> {
     let mut edits = Vec::new();
     let mut depth = 0;
     let mut first = false;
+    let mut after_display = false;
     let mut left = String::new();
     let mut previous = None;
     for (i, row) in rows.iter().enumerate() {
@@ -275,6 +276,9 @@ fn arguments(source: &str) -> Vec<Change> {
                 insert: String::new(),
             });
             first = false;
+            after_display = from > 0
+                && rows[from - 1].text.starts_with("$$")
+                && rows[from - 1].text.trim_end().ends_with("$$");
             continue;
         }
         let end = row.start
@@ -288,13 +292,21 @@ fn arguments(source: &str) -> Vec<Change> {
             {
                 margin.insert(0, '\n');
             }
+            // A styled display can be a block of its own inside a
+            // statement. The folded TeX line breaks after its closing
+            // brace are not an extra indent on the next paragraph.
+            let folded = after_display
+                && gap > 0
+                && at - row.start < 4
+                && source[row.start..at].bytes().all(|c| c == b' ');
             edits.push(Change {
                 start: row.start,
-                end: if first { at } else { row.start },
+                end: if first || folded { at } else { row.start },
                 insert: margin,
             });
         }
         first = false;
+        after_display = false;
         match row.action {
             Action::Body(pos) => {
                 depth += 1;

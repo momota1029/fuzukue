@@ -356,3 +356,52 @@ fn multline_and_gather_ignore_padding_at_the_ends_of_math_atoms() {
         assert_eq!(apply(text), text);
     }
 }
+
+#[test]
+fn styled_display_ends_before_the_next_paragraph_of_a_statement() {
+    let source = r"\document
+...
+\lemma{
+
+Before.
+
+\textcolor(0,0,255){
+
+$$ x = 1 $$
+
+}
+
+   \blue[\sans_serif[Hence]]
+
+\textcolor(255,0,0){
+
+$$ y = 2 $$
+
+}
+
+  as $ k -> infinity $.
+
+    Offset text.
+}
+";
+    let expected = r"\document
+...
+\lemma:
+    Before.
+
+    \textcolor(0,0,255):
+        $$ x = 1 $$
+
+    \blue[\sans_serif[Hence]]
+
+    \textcolor(255,0,0):
+        $$ y = 2 $$
+
+    as $ k -> infinity $.
+
+        Offset text.
+";
+    let map = json!({"items":[]});
+    assert_eq!(format(source, &map), expected);
+    assert_eq!(format(expected, &map), expected);
+}
