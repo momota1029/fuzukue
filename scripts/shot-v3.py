@@ -21,7 +21,7 @@ from threading import Thread
 
 ROOT = Path(__file__).resolve().parent.parent
 helpers = runpy.run_path(str(ROOT / "scripts/test-v3.py"))
-PAPER = "観察ノート.yu"
+PAPER = "post.yu" if os.environ.get("V3_SHOT_BLOG") else "観察ノート.yu"
 SLIDES = "曲線.yu"
 OUT = Path(sys.argv[1]).resolve()
 OUT.mkdir(parents=True, exist_ok=True)
@@ -332,6 +332,201 @@ def exercise_permission_defaults(directory, api):
     wait(lambda: json.loads(record.read_text()) == {"default": "allow_all"}, "reset override")
     shot("permission-reset")
     print("v3 UI: inherit, override, open a new thread, reset an existing thread")
+
+
+def blog_fixture():
+    header = '''// This article uses definitions from its parent module.
+my places = ["庭", "散歩"]
+
+article manuscript::get() {
+    title: "朝の庭を歩く",
+    date: "2026-12-27",
+    authors: ["葵"],
+    categories: places,
+    description: "光の移り変わりを記録する。",
+    draft: true
+}
+
+...
+
+'''
+    body = r"""雨のあがった朝、\strong[葉の先]にまだ雫が残っていた。
+同じ道を、今日は少しゆっくり歩いてみる。
+
+\more()
+
+##:light 光の向き
+
+背を低くして、[昨日の記録](/notes/)と見比べる。
+- 木陰では \strong[青く] 見える。
+- 日なたでは小さく光る。
+
+## 原稿に残したメモ
+
+「朝」は `朝` と書いた。次は日没のころに来よう。
+"""
+    return header, body
+
+
+def exercise_blog(path, api):
+    header, body = blog_fixture()
+
+    def saved(expected):
+        wait(lambda: path.read_bytes() == expected.encode(), "blog source on disk")
+
+    time.sleep(3)
+    shot("blog-body")
+    click(425, 220)
+    shot("blog-inline")
+    click(310, 376)
+    shot("blog-heading")
+    click(310, 315)
+    shot("blog-more")
+    key("Control_L", "Home")
+    for _ in "雨の":
+        key("Shift_L", "Right")
+    assert copy_selection() == "雨の"
+    click(850, 63)
+    shot("blog-insert")
+    click(798, 152)
+    saved(header + "[雨の](/)" + body[2:])
+    assert copy_selection() == "/"
+    paste("/rain/")
+    saved(header + "[雨の](/rain/)" + body[2:])
+    shot("blog-link")
+    key("Control_L", "z")
+    key("Control_L", "z")
+    saved(header + body)
+    assert copy_selection() == "雨の"
+    click(850, 63)
+    click(799, 124)
+    saved(header + r"\strong[雨の]" + body[2:])
+    key("Control_L", "z")
+    saved(header + body)
+    key("Control_L", "a")
+    assert copy_selection() == body
+    broken = "朝の記録。\\strong[書きかけ\n\n## つづき\n一行目。"
+    paste(broken)
+    saved(header + broken)
+    shot("blog-editing")
+    key("Return")
+    paste("二行目。")
+    saved(header + broken + "\n二行目。")
+    for _ in range(3):
+        key("Control_L", "z")
+    saved(header + body)
+    key("Control_L", "Home")
+    click(347, 158)
+    shot("blog-title")
+    assert copy_selection() == "朝の庭を歩く"
+    paste("朝の道を歩く")
+    header = header.replace("朝の庭", "朝の道")
+    saved(header + body)
+    shot("blog-source")
+    click(960, 62)
+    key("Control_L", "a")
+    assert copy_selection() == body
+    key("Control_L", "End")
+    paste("追記。")
+    saved(header + body + "追記。")
+    key("Control_L", "z")
+    saved(header + body)
+    updated = header.replace("朝の道", "夕方の庭")
+    path.write_text(updated + body + "雨。")
+    time.sleep(2)
+    key("Control_L", "a")
+    assert copy_selection() == body + "雨。"
+    key("Control_L", "End")
+    paste("次回へ。")
+    saved(updated + body + "雨。次回へ。")
+    shot("blog-updated")
+    click(189, 63)
+    shot("blog-menu")
+    click(134, 155)
+    wait(lambda: api("list", "files")["drafts"], "new post draft")
+    (draft,) = api("list", "files")["drafts"]
+
+    def draft_source():
+        return api("sync", "snapshot", file=draft, app_id="studio")["source"]
+
+    time.sleep(1)
+    shot("blog-new")
+    initial = draft_source()
+    assert 'title: "新しい記事"' in initial
+    assert 'draft: true' in initial and 'YYYY-MM-DD' not in initial
+    own_clipboard("最初の段落。".encode())
+    key("Control_L", "v", delay=0)
+    key("Control_L", "s")
+    wait(lambda: draft_source() == initial + "最初の段落。", "writing in the empty body")
+    shot("blog-save")
+    click(601, 548)
+    key("Control_L", "a")
+    paste("原稿/庭の記録/post.yu")
+    key("Return", delay=1.2)
+    shot("blog-named")
+    named = path.parent / "庭の記録" / "post.yu"
+    wait(named.exists, "name a blog post in a subfolder")
+    assert named.read_text() == initial + "最初の段落。"
+    key("Control_L", "z")
+    wait(lambda: named.read_text() == initial, "undo after naming the draft")
+    # A blank line written in the body must stay in its selection and undo
+    # history across an edit confined to the title.
+    opening = "\n朝の散歩。"
+    paste(opening)
+    wait(lambda: named.read_text() == initial + opening, "leading blank line")
+    click(334, 157)
+    assert copy_selection() == "新しい記事"
+    paste("庭の記録")
+    renamed = initial.replace("新しい記事", "庭の記録")
+    wait(lambda: named.read_text() == renamed + opening, "rename just the title")
+    click(960, 62)
+    key("Control_L", "a")
+    assert copy_selection() == opening
+    key("Control_L", "z")
+    wait(lambda: named.read_text() == renamed, "undo body only after editing the title")
+    saved(updated + body + "雨。次回へ。")
+    print("blog: body, metadata, full source, undo, unfinished command, external changes")
+
+
+def exercise_body(path):
+    # A standalone paper called post.yu must still open on paper.
+    source = format_sample()
+    _, body = source.split("...\n\n", 1)
+
+    def saved(expected):
+        wait(lambda: path.read_bytes() == expected.encode(), "standalone source on disk")
+
+    def selected():
+        key("Control_L", "a")
+        return copy_selection()
+
+    wait(format_ready, "standalone paper loaded", timeout=50)
+    shot("body-paper")
+    click(737, 63)
+    shot("body-writing")
+    assert selected() == body
+    key("Control_L", "End")
+    paste("朝を迎えた。")
+    updated = source + "朝を迎えた。"
+    saved(updated)
+    click(974, 63)
+    shot("body-source")
+    assert selected() == updated
+    broken = updated.replace("...\n", "..\n", 1)
+    paste(broken)
+    saved(broken)
+    click(920, 63)
+    shot("body-marker")
+    assert selected() == broken
+    key("Control_L", "z")
+    saved(updated)
+    click(920, 63)
+    assert selected() == body + "朝を迎えた。"
+    click(1019, 63)
+    wait(format_ready, "paper restored", timeout=50)
+    shot("body-restored")
+    saved(updated)
+    print("body: paper, body only, full source, damaged marker, recovery, paper again")
 
 
 def continuous_manuscript():
@@ -1542,9 +1737,10 @@ def exercise_roots(api, peer, directory):
     click(193, 67)
     time.sleep(0.35)
     shot("add-menu")
-    click(117, 156)
+    click(117, 184)  # Add workspace follows Document, Slides and Blog post.
     time.sleep(0.8)
     shot("folders")
+    assert not api("list", "files")["drafts"], "opening the folder picker created a draft"
     click(444, 151)  # register on WSL only, while the open document is on Windows
     time.sleep(0.55)
     click(615, 250)
@@ -3686,11 +3882,12 @@ def format_sample():
 """
 
 
-def exercise_format(source, before, inverted):
-    def ready():
-        region = paper_pixels("445x240+360+230")
-        return min(region) < 65 and max(region) > 200
+def format_ready():
+    region = paper_pixels("445x240+360+230")
+    return min(region) < 65 and max(region) > 200
 
+
+def exercise_format(source, before, inverted):
     def choose(x_pos, y_pos, n=2):
         move(x_pos, y_pos)
         for _ in range(n):
@@ -3698,7 +3895,7 @@ def exercise_format(source, before, inverted):
                 xt.XTestFakeButtonEvent(display, 1, down, 0)
         x.XFlush(display)
 
-    wait(ready, "format sample", timeout=50)
+    wait(format_ready, "format sample", timeout=50)
     shot("format-sample")
     active = bytes.fromhex("254b43" if inverted else "daf1e9")
 
@@ -4687,6 +4884,12 @@ with tempfile.TemporaryDirectory() as tmp:
     yu = Path(os.environ["YULANG_DIR"])
     for name, example in [(PAPER, "yumark_structure"), (SLIDES, "yumark_slides")]:
         (root / name).write_bytes((yu / "examples" / example / "main.yu").read_bytes())
+    blog = os.environ.get("V3_SHOT_BLOG")
+    if blog == "body":
+        (root / PAPER).write_text(format_sample())
+    elif blog:
+        (root / PAPER).write_text("".join(blog_fixture()))
+        (root / "庭の記録").mkdir()
     diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
     pages = os.environ.get("V3_SHOT_PAGES") in ("1", "select", "indent", "jump", "slides")
     locate = os.environ.get("V3_SHOT_PAGES") == "locate"
@@ -4947,7 +5150,7 @@ with tempfile.TemporaryDirectory() as tmp:
         cli = mock_github(d) if starters or login else {}
         paper_test = os.environ.get("V3_SHOT_PAPER_EDIT")
         drawing = os.environ.get("V3_SHOT_DRAWING")
-        if locate or paper_test or pages or drawing:
+        if locate or paper_test or pages or drawing or blog:
             # Terminating the client can skip the language server's tempdir
             # destructor. Keep its manuscript copies inside this fixture.
             cli["TMPDIR"] = str(d)
@@ -4960,7 +5163,8 @@ with tempfile.TemporaryDirectory() as tmp:
             (d / "local").mkdir(exist_ok=True)
             (d / "local/desk-layout.json").write_text(json.dumps({"preferred": [222, 310], "invite": True}))
         dark_edit = os.environ.get("V3_SHOT_DARK_PAPER") == "1" and (
-            paper_test in ("1", "repair", "indent", "format")
+            blog
+            or paper_test in ("1", "repair", "indent", "format")
             or drawing in ("corners", "knots", "through", "precision", "transform", "transfer", "plot", "pull", "part")
         )
         if dark_edit:
@@ -5776,6 +5980,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_continuous(root / PAPER)
             elif drawing:
                 exercise_drawing(root / PAPER, dark_edit)
+            elif blog == "body":
+                exercise_body(root / PAPER)
+            elif blog:
+                exercise_blog(root / PAPER, api)
             elif diagram:
                 time.sleep(4)
                 page = api("sync", "snapshot", file=PAPER, app_id="studio")

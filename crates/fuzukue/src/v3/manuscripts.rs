@@ -78,7 +78,12 @@ impl Desk {
         let prompt = if save {
             file_dialog::save_manuscript(
                 servers.clone(),
-                leaf(&self.file),
+                if is_draft(&self.file) && self.article.as_ref().is_some_and(view::Article::journal)
+                {
+                    "post.yu"
+                } else {
+                    leaf(&self.file)
+                },
                 is_draft(&self.file),
                 w,
                 cx,

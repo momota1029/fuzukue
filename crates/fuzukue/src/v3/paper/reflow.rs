@@ -575,7 +575,7 @@ pub(super) fn project_measured(
 
 // Anchor repeated runs to the current caret. Prefix and suffix must never
 // overlap even when undo replaces a selection with a shorter string.
-pub(super) fn difference(a: &str, b: &str, head: usize) -> Option<(Range<usize>, Range<usize>)> {
+pub(crate) fn difference(a: &str, b: &str, head: usize) -> Option<(Range<usize>, Range<usize>)> {
     if a == b {
         return None;
     }

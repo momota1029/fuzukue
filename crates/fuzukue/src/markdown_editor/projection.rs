@@ -85,8 +85,10 @@ pub(crate) fn markdown_projection(
                     fonts.push((range.clone(), code_font.clone()));
                 }
                 Style::Quote => style.color = Some(theme.muted_foreground),
-                Style::Link => {
-                    style.color = Some(theme.link);
+                Style::Link | Style::Underline => {
+                    if kind == Style::Link {
+                        style.color = Some(theme.link);
+                    }
                     style.underline = Some(UnderlineStyle {
                         thickness: px(1.),
                         color: Some(theme.link),

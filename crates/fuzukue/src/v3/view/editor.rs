@@ -190,6 +190,7 @@ impl Desk {
             || !self.foreground
             || self.dialogue()
             || self.special()
+            || self.article.is_some()
             || !self.panes.code()
             || self.paper.read(cx).composing()
             || w.has_marked_text(cx)

@@ -349,6 +349,7 @@ struct Desk {
     sheet: (f32, f32),
     remote: bool,
     panes: view::Panes,
+    article: Option<view::Article>,
     chatting: bool,
     permissions: permissions::Choices,
     automatic_turns: std::collections::HashSet<String>,
@@ -473,8 +474,9 @@ impl Desk {
         } else {
             0
         };
-        cx.subscribe_in(&source, w, |this, _, event: &InputEvent, _, cx| {
+        cx.subscribe_in(&source, w, |this, _, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change) {
+                this.sync_article(false, w, cx);
                 this.tex.modified(this.dirty(cx));
                 this.edited();
                 cx.notify();
@@ -574,6 +576,7 @@ impl Desk {
             pages: 0,
             sheet: (0., 0.),
             panes: view::Panes::Paper,
+            article: None,
             chatting: false,
             settings: false,
             models: None,
@@ -839,6 +842,7 @@ impl Desk {
         self.more_panels = false;
         self.insert_open = false;
         self.known = Default::default();
+        self.article = None;
         self.tex = Default::default();
         self.frame = Default::default();
         self.app_inputs.clear();

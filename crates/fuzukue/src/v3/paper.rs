@@ -23,9 +23,10 @@ mod layout {
     pub use engine::{image_names, Canvas, Page};
     pub(crate) use mapping::{original_offset, preview_offset};
     pub use placement::Placement;
+    pub(crate) use reflow::difference;
     pub use sheet::{Action, Paper};
     pub use tone::{Raster, Tone};
 }
 
+pub(crate) use layout::{difference, original_offset, preview_offset};
 pub use layout::{image_names, Action, Canvas, Page, Paper, Placement, Raster, Tone};
-pub(crate) use layout::{original_offset, preview_offset};

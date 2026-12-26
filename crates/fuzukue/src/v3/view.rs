@@ -50,6 +50,8 @@ macro_rules! icon {
             .with_size(px(16.))
     };
 }
+mod article;
+pub(crate) use article::Article;
 mod reception;
 mod tree;
 pub(crate) use tree::Tree;
@@ -180,6 +182,9 @@ impl Desk {
                 {
                     return;
                 }
+                if this.article.is_some() && matches!(key.key.as_str(), "space" | "m" | "g") {
+                    return;
+                }
                 match key.key.as_str() {
                     "space"
                         if this.panes.code()
@@ -199,6 +204,13 @@ impl Desk {
                     "m" if !this.dialogue() && this.panes.paper() => this.start_note(w, cx),
                     "t" => this.reopen_last(w, cx),
                     "w" => this.close_tab(&this.file.clone(), w, cx),
+                    "s" if !this.dialogue() && this.article.is_some() => {
+                        if is_draft(&this.file) {
+                            this.save_article_as(w, cx)
+                        } else {
+                            this.next_sync = Instant::now()
+                        }
+                    }
                     "s" if is_draft(&this.file) => this.choose_manuscript(true, w, cx),
                     "s" if !this.dialogue()
                         && this.panes.code()
@@ -768,6 +780,19 @@ impl Desk {
                             },
                         ));
                     }
+                    if desk
+                        .upgrade()
+                        .is_some_and(|d| d.read(cx).tab_app() == "studio")
+                    {
+                        let desk = desk.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(tr!("v3-article").to_owned())
+                                .icon(icon!("file-pen-line"))
+                                .on_click(move |_, w, cx| {
+                                    let _ = desk.update(cx, |s, cx| s.new_article(w, cx));
+                                }),
+                        );
+                    }
                 }
                 if let Some(owner) = desk
                     .upgrade()
@@ -1323,6 +1348,9 @@ impl Desk {
             .into_any_element()
     }
     fn document(&self, cx: &Cx) -> AnyElement {
+        if let Some(article) = &self.article {
+            return self.article_document(article, cx);
+        }
         // Without a reliable map (including an invalid initial manuscript),
         // expose the very same editor for repairs. Keep the user's pane choice.
         let repair = self.panes == Panes::Paper
@@ -2014,6 +2042,12 @@ impl Desk {
             ""
         } else if self.known.source.is_empty() {
             tr!("v3-syncing")
+        } else if self.article.is_some() && !is_draft(&self.file) {
+            if self.dirty(cx) || self.unconfirmed.is_some() {
+                tr!("v3-saving")
+            } else {
+                tr!("v3-article-saved")
+            }
         } else if is_draft(&self.file) {
             if self.dirty(cx) || self.unconfirmed.is_some() {
                 tr!("v3-saving-draft")
@@ -2190,7 +2224,23 @@ impl Desk {
                 })
             })
             .when(!dialogue && !self.file.is_empty() && !self.special(), |d| {
+                if let Some(article) = &self.article {
+                    return self.article_tools(article, d, cx);
+                }
                 d.when(
+                    self.tab_app() == "studio" && !self.tex.paired && !self.paper.read(cx).slides(),
+                    |bar| {
+                        bar.child(symbol(
+                            "write-body",
+                            tr!("v3-article-open"),
+                            icon!("file-pen-line"),
+                            false,
+                            cx,
+                            Self::write_body,
+                        ))
+                    },
+                )
+                .when(
                     self.panes.paper() && self.paper.read(cx).selected_text(cx).is_some(),
                     |d| {
                         d.child(btn(
@@ -2953,7 +3003,7 @@ impl Render for Desk {
             .min_w_0()
             .child(self.toolbar(cx))
             .when(
-                self.panes.code() && !self.dialogue() && !self.special(),
+                self.article.is_none() && self.panes.code() && !self.dialogue() && !self.special(),
                 |d| d.children(self.language_bar(cx)),
             )
             .when(

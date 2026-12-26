@@ -274,7 +274,8 @@ impl Desk {
         )
     }
     pub fn language_tick(&mut self, cx: &mut Cx) {
-        if !self.panes.code()
+        if self.article.is_some()
+            || !self.panes.code()
             || self.language.busy
             || self.file.is_empty()
             || is_dialogue(&self.file)

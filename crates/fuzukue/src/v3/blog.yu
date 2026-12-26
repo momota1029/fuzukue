@@ -1,0 +1,10 @@
+article manuscript::get() {
+    title: "ARTICLE_TITLE",
+    date: "YYYY-MM-DD",
+    authors: [],
+    categories: [],
+    description: "",
+    draft: true
+}
+
+...

@@ -9,7 +9,7 @@ pub struct AppReply {
     replaceable: HashMap<String, String>,
 }
 
-fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
+pub(super) fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
     let state = e.read(cx);
     if state.text() == value {
         return;
@@ -347,8 +347,10 @@ impl Desk {
         }) {
             self.tabs.close_after_save = None;
         }
+        let naming_article = self.poll_article_save(marked, w, cx);
         let settled = !marked
             && (self.tabs.close_after_save.is_some()
+                || naming_article
                 || self.source_jump.is_some_and(|j| j.explicit)
                 || self.editing.elapsed() > Duration::from_millis(190));
         if !marked {
@@ -366,6 +368,7 @@ impl Desk {
         if !self.known.source.is_empty() && !is_dialogue(&self.file) {
             if !marked
                 && self.foreground
+                && self.article.is_none()
                 && self.panes.paper()
                 && !self.redraw
                 && self.pages > 0
@@ -392,6 +395,7 @@ impl Desk {
             }
             if !marked
                 && self.foreground
+                && self.article.is_none()
                 && self.panes.paper()
                 && self.redraw
                 && self.render.is_some()
@@ -882,8 +886,10 @@ impl Desk {
                     rebase(&self.source, &merged, w, cx);
                 }
             }
+            let opening = self.known.source.is_empty();
             self.set_base(source);
             self.known.source = s.known.source;
+            self.sync_article(opening, w, cx);
             self.invalidate()
         }
         if let Some(i) = s.inputs {
@@ -956,6 +962,7 @@ impl Desk {
                 })
                 .collect::<String>();
             rebase(&self.source, &result, w, cx);
+            self.sync_article(false, w, cx);
             self.invalidate()
         }
         cx.notify()

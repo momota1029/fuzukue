@@ -15,6 +15,7 @@ pub(crate) enum Style {
     Emphasis,
     Strong,
     Strike,
+    Underline,
     InlineCode,
     Code,
     Quote,
