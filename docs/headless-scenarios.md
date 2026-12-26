@@ -7,6 +7,7 @@
 | 初回の画面、テンプレート、研究 | `V3_SHOT_HOME=1` |
 | 原稿の引用とコメント | `V3_SHOT_COMMENTS=1` |
 | 紙面の見出しと数式の展開、余白のクリック、閉じ記号の削除と復旧 | `V3_SHOT_PAPER_EDIT=1`。サーバー組版では `V3_SHOT_REMOTE_PREVIEW=1` を併用 |
+| 語・段落の選択、書式の重ね掛けと解除、見出しと行内数式の往復、取り消し | `V3_SHOT_PAPER_EDIT=format`。明度反転時は `V3_SHOT_DARK_PAPER=1` を併用 |
 | ［外観］で PDF の明度反転を切り替え、連続するページの図と埋め込み PDF、再起動、選択、書き出しを確認 | `V3_SHOT_PAPER_EDIT=dark` |
 | 明度を反転した紙面での編集、診断と復旧 | `V3_SHOT_DARK_PAPER=1` を `V3_SHOT_PAPER_EDIT=1`、`repair`、`indent` のいずれかと併用 |
 | 最初から組版できない原稿を修正して紙面を表示 | `V3_SHOT_PAPER_EDIT=repair` |

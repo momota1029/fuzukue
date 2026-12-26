@@ -530,7 +530,7 @@ impl Render for Paper {
             if let Some(mark) = mark {
                 let jump = self.stack.jump.take().is_some();
                 let handle = self.scroll.clone();
-                let sheet = self.sheet(tone, cx).child(mark.marker(tone));
+                let sheet = self.sheet(tone, w, cx).child(mark.marker(tone));
                 return div()
                     .relative()
                     .flex_none()
@@ -558,7 +558,7 @@ impl Render for Paper {
                     })
                     .into_any_element();
             }
-            return self.sheet(tone, cx).into_any_element();
+            return self.sheet(tone, w, cx).into_any_element();
         };
         let count = page.count;
         let aspect = page.height_pt / page.width_pt;
@@ -654,7 +654,7 @@ impl Render for Paper {
                 .h(px(step - GAP));
             stack = stack.child(if i == active {
                 sheet
-                    .child(self.sheet(tone, cx))
+                    .child(self.sheet(tone, w, cx))
                     .children(mark.filter(|m| m.site.page == i).map(|m| m.marker(tone)))
             } else {
                 sheet.child(self.neighbour(i, tone, w, cx))

@@ -4,6 +4,7 @@ use super::*;
 
 pub(in super::super) struct Selection {
     origin: Point<Pixels>,
+    pub(in super::super) unit: Option<(words::Unit, Range<usize>)>,
     pub(super) pointer: Point<Pixels>,
     pub(super) moving: bool,
     frame: Option<Instant>,
@@ -23,6 +24,7 @@ impl Selection {
     pub(in super::super) fn new(origin: Point<Pixels>) -> Self {
         Self {
             origin,
+            unit: None,
             pointer: origin,
             moving: false,
             frame: None,

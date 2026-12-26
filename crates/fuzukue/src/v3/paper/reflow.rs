@@ -32,6 +32,9 @@ pub(super) struct Area {
 pub(super) struct Projection {
     pub source: String,
     pub sites: Vec<Site>,
+    // Only changes to known style delimiters leave every printed
+    // character intact and allow another formatting operation immediately.
+    pub style_commands: Option<Vec<Site>>,
     pub ops: Vec<Op>,
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub shift: f32,
@@ -145,6 +148,7 @@ pub(super) fn project_measured(
         return Some(Projection {
             source,
             sites,
+            style_commands: None,
             ops: vec![],
             #[cfg(all(target_os = "linux", feature = "headless-shot"))]
             shift: 0.,
@@ -562,6 +566,7 @@ pub(super) fn project_measured(
     Some(Projection {
         sites: row.sites,
         source,
+        style_commands: None,
         ops,
         #[cfg(all(target_os = "linux", feature = "headless-shot"))]
         shift,

@@ -293,6 +293,7 @@ pub(super) fn project(
     Some(Projection {
         source: text,
         sites,
+        style_commands: None,
         ops,
         #[cfg(all(target_os = "linux", feature = "headless-shot"))]
         shift: 0.,

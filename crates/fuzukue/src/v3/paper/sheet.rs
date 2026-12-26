@@ -24,8 +24,14 @@ use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc};
 #[path = "ime_tests.rs"]
 mod ime_tests;
 
+#[path = "format.rs"]
+mod format;
+#[path = "palette.rs"]
+mod palette;
 #[path = "stack.rs"]
 mod stack;
+#[path = "words.rs"]
+mod words;
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -48,6 +54,7 @@ pub enum Action {
 
 pub struct Paper {
     measured: Rc<Cell<Option<(u32, std::time::Instant)>>>,
+    last_bounds: Area,
     input: Entity<EditorState>,
     page: Option<Page>,
     stack: stack::Stack,
@@ -63,6 +70,9 @@ pub struct Paper {
     advances: std::cell::OnceCell<[f32; 128]>,
     drag: Option<Drag>,
     selecting: Option<stack::Selection>,
+    // A first press can reveal markup and move the glyph under the pointer.
+    // Remember its original site for the rest of this click sequence.
+    first_press: Option<usize>,
     cancel_keys: Option<Subscription>,
     // At a line break, the same byte can denote either visual edge.
     clicked: Option<(usize, usize)>,
@@ -118,12 +128,28 @@ impl Paper {
                         cx.stop_propagation();
                         return;
                     }
+                    let input = this.input.read(cx);
+                    if !input.selected_range().is_empty() && this.format_target(w, cx).is_some() {
+                        let head = input.cursor();
+                        this.select(head..head, false, false, w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if !this.motion.active {
                     return;
                 }
                 this.stack.screen = None;
                 let direction = key.key.as_str();
+                if !mods.alt
+                    && ((mods.control && !mods.platform)
+                        || (cfg!(target_os = "macos") && mods.platform && !mods.control))
+                    && palette::shortcut(direction, mods.shift)
+                        .is_some_and(|action| this.apply_format(action, w, cx))
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if !mods.control
                     && !mods.alt
                     && !mods.platform
@@ -207,6 +233,7 @@ impl Paper {
         .detach();
         Self {
             measured: Rc::default(),
+            last_bounds: Area::default(),
             input,
             page: None,
             stack: Default::default(),
@@ -220,6 +247,7 @@ impl Paper {
             advances: Default::default(),
             drag: None,
             selecting: None,
+            first_press: None,
             cancel_keys: None,
             clicked: None,
             motion: Motion::default(),
@@ -464,8 +492,35 @@ impl Paper {
             if self.composed_text.matches(state.text(), &page.source) {
                 return None;
             }
+            let source = state.text().to_string();
+            let selection = state.selected_range();
+            if !self.composing() && !selection.is_empty() {
+                let (old, sites, commands) = self
+                    .local
+                    .as_ref()
+                    .and_then(|p| {
+                        Some((
+                            p.source.as_str(),
+                            p.sites.as_slice(),
+                            p.style_commands.as_deref()?,
+                        ))
+                    })
+                    .unwrap_or((&page.source, &page.sites, &page.commands));
+                if let Some((sites, commands)) =
+                    format::restyle(old, sites, commands, &source, selection)
+                {
+                    return Some(reflow::Projection {
+                        source,
+                        sites,
+                        style_commands: Some(commands),
+                        ops: Vec::new(),
+                        #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+                        shift: 0.,
+                    });
+                }
+            }
             let widths = self.advances.get_or_init(|| ink::ascii_advances(cx));
-            reflow::project_measured(page, state.text().to_string(), state.cursor(), None, widths)
+            reflow::project_measured(page, source, state.cursor(), None, widths)
         });
         if self.local.is_some() {
             self.projected_text.remember(state.text());
@@ -603,6 +658,7 @@ impl Paper {
         self.projected_text.clear();
         self.spelling = None;
         self.selecting = None;
+        self.first_press = None;
         self.discard_drag(Some(window), cx);
         self.clicked = None;
         if let Some(old) = self.page.take() {
@@ -913,6 +969,13 @@ impl Paper {
             }
             return;
         }
+        if let Some((unit, anchor)) = self.selecting.as_ref().and_then(|s| s.unit.as_ref()) {
+            if let Some(range) = unit.range(source, sites, site) {
+                let (range, reverse) = words::extend(anchor, range);
+                self.clicked = None;
+                return self.select(range, reverse, false, window, cx);
+            }
+        }
         let head = if x < (site.left + site.right) * 0.5 {
             site.range.start
         } else {
@@ -944,6 +1007,31 @@ impl Paper {
         );
     }
 
+    fn multiple_press(
+        &self,
+        (x, y): (f32, f32),
+        count: usize,
+        cx: &App,
+    ) -> Option<(words::Unit, Range<usize>)> {
+        let unit = if count == 2 {
+            words::Unit::Word
+        } else {
+            words::Unit::Paragraph
+        };
+        let (text, sites) = self.contents(cx)?;
+        let range = if let Some(i) = self.first_press {
+            let page = self.page.as_ref()?;
+            if text != page.source.as_ref() || mapping::press(text, &page.sites, x, y).is_none() {
+                return None;
+            }
+            unit.range(text, &page.sites, page.sites.get(i)?)?
+        } else {
+            let hit = mapping::press(text, sites, x, y)?;
+            unit.range(text, sites, hit)?
+        };
+        Some((unit, range))
+    }
+
     fn press(
         &mut self,
         event: &MouseDownEvent,
@@ -957,6 +1045,9 @@ impl Paper {
         self.stack.visit = None;
         self.stack.screen = None;
         let point = fraction(event.position, bounds);
+        if event.click_count == 1 || event.modifiers.shift {
+            self.first_press = None;
+        }
         if event.click_count == 2 && !event.modifiers.shift {
             // An open heading may be projecting the rest of this sheet.
             // Use only ranges from the same map that was actually painted.
@@ -1001,14 +1092,31 @@ impl Paper {
                 }
             }
         }
+        if event.click_count >= 2 && !event.modifiers.shift {
+            if let Some((unit, span)) = self.multiple_press(point, event.click_count, cx) {
+                self.cancel_turn(cx);
+                self.motion.reset();
+                self.motion.active = true;
+                self.clicked = None;
+                if self.first_press.is_some() {
+                    self.close_spelling(cx);
+                }
+                let mut gesture = stack::Selection::new(event.position);
+                gesture.unit = Some((unit, span.clone()));
+                self.selecting = Some(gesture);
+                return self.select(span, false, false, window, cx);
+            }
+        }
         self.selecting = None;
         if let Some((source, sites)) = self.contents(cx) {
             let Some(site) = mapping::press(source, sites, point.0, point.1) else {
                 return;
             };
-            if site.kind != Kind::Embedding
-                || super::headings::title_start(site, sites, source).is_some()
-            {
+            let site = super::headings::title_start(site, sites, source).unwrap_or(site);
+            if site.kind != Kind::Embedding {
+                if self.local.is_none() && !event.modifiers.shift {
+                    self.first_press = sites.iter().position(|s| std::ptr::eq(s, site));
+                }
                 self.selecting = Some(stack::Selection::new(event.position));
             }
         }
@@ -1164,14 +1272,16 @@ fn capture(area: Area, cx: &Context<Paper>) -> impl IntoElement {
 }
 
 impl Paper {
-    fn sheet(&mut self, tone: Tone, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sheet(&mut self, tone: Tone, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let measured = self.measured.clone();
+        let last_bounds = self.last_bounds.clone();
         let mut sheet = div()
             .id("yumark-sheet")
             .relative()
             .flex_none()
             .w_full()
             .on_prepaint(move |bounds, window, _| {
+                last_bounds.set(Some(bounds));
                 // GPUI snaps each texture edge separately at fractional DPI.
                 let width = window.pixel_snap(bounds.right()) - window.pixel_snap(bounds.left());
                 let width = (f32::from(width) * window.scale_factor()).round() as u32;
@@ -1325,7 +1435,7 @@ impl Paper {
                     .bg(tone.color(0x1463d0, 0x8acaff)),
             );
         }
-        sheet
+        sheet.children(self.format_bar(tone, w, cx))
     }
 }
 

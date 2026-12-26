@@ -40,6 +40,19 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 ビルド済みの同じ版を繰り返し撮る場合は、`V3_SKIP_BUILD=1` を設定できます。
 別の場所にあるバイナリを使う場合は `V3SERVER` と `V3CLIENT` に実行ファイルのフルパスを指定します。
 
+### 紙面での選択と書式変更を確認する
+
+```sh
+V3_SHOT_PAPER_EDIT=format bash scripts/shot.sh --fuzukue-v3 /tmp/v3-format
+V3_SHOT_DARK_PAPER=1 V3_SHOT_PAPER_EDIT=format bash scripts/shot.sh --fuzukue-v3 /tmp/v3-format-dark
+```
+
+日本語の語と段落の選択、逆方向へのドラッグ、余白での選択維持を検査します。
+［B］をクリックした後に下線と取り消し線のキーを連続して送り、選択した語を
+置き換えたときの原稿、書式の解除、操作ごとの取り消しを照合します。
+`format-word.png` に選択時の操作、`format-combined.png` に太字と下線、
+`format-math.png` に行内数式、`format-label.png` に参照名付き見出しの操作が残ります。
+
 ### 関数グラフと作図の部分編集を確認する
 
 [組版エンジン](../tools/tex-layout/README.md) に `graph.yu` と `through.yu` を組み込んだ版を使います。

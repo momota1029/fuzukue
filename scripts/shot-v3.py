@@ -3469,6 +3469,150 @@ def exercise_dark_pdf(directory, start):
     print("paper: PDF lightness, vector hues, two pages, export, light mode and restart passed")
 
 
+def format_sample():
+    header = (ROOT / "crates/fuzukue/src/v3/document.yu").read_text().split("...", 1)[0]
+    return header.replace("新しい原稿", "星空の観察ノート") + """...
+
+\\title: 星空の観察ノート
+
+#:paper 星を見つける
+天体観測の記録を読み返す。
+
+望遠鏡を向ける
+
+倍率は x^2 とする。
+
+見えた星をスケッチしておこう。
+"""
+
+
+def exercise_format(source, before, inverted):
+    def ready():
+        region = paper_pixels("445x240+360+230")
+        return min(region) < 65 and max(region) > 200
+
+    def choose(x_pos, y_pos, n=2):
+        move(x_pos, y_pos)
+        for _ in range(n):
+            for down in (1, 0):
+                xt.XTestFakeButtonEvent(display, 1, down, 0)
+        x.XFlush(display)
+
+    wait(ready, "format sample", timeout=50)
+    shot("format-sample")
+    active = bytes.fromhex("254b43" if inverted else "daf1e9")
+
+    def selected(why):
+        wait(lambda: active * 12 in paper_pixels("665x220+260+223"),
+             why, timeout=30)
+
+    def copied(expected):
+        value = copy_selection()
+        assert value == expected, (value, expected)
+
+    choose(403, 347, 3)
+    selected("paragraph selection")
+    shot("format-paragraph")
+    copied("望遠鏡を向ける")
+    click(906, 348)
+    copied("望遠鏡を向ける")
+    key("Escape")
+    wait(lambda: active * 12 not in paper_pixels("590x220+260+223"),
+         "dismiss selection controls")
+    move(455, 325)
+    for down in (1, 0, 1):
+        xt.XTestFakeButtonEvent(display, 1, down, 0)
+    x.XFlush(display)
+    move(408, 325)
+    mouse(False)
+    selected("drag across words")
+    copied("天体観測の記録")
+    choose(401, 325)
+    selected("paper formatting controls")
+    shot("format-word")
+    copied("天体観測")
+    plain_ink = paper_pixels("46x11+380+319")
+    click(570, 325)
+    marked = "use std::mark::print::*\n" + before
+    bold = marked.replace("天体観測", "\\strong[天体観測]")
+    wait(lambda: source() == bold, "one click adds the import and emphasis")
+    selected("selected text retained after emphasis")
+    wait(lambda: paper_pixels("46x11+380+319") != plain_ink, "bold ink", timeout=30)
+    shot("format-bold")
+    # Both shortcuts arrive before the first new frame from the compositor.
+    key("Control_L", "u", delay=0)
+    key("Control_L", "Shift_L", "x")
+    both = bold.replace("天体観測", "\\underline[天体観測]")
+    struck = both.replace("天体観測", "\\strike[天体観測]")
+    wait(lambda: source() == struck, "successive shortcuts without waiting for layout")
+    key("Control_L", "Shift_L", "x")
+    wait(lambda: source() == both, "nested underline")
+    selected("underline applied")
+    def underline_drawn():
+        sample = paper_pixels("51x5+378+331")
+        return any(bytes([g]) * 100 in sample for g in (127, 128))
+
+    wait(underline_drawn, "underline drawn", timeout=35)
+    shot("format-combined")
+    # The first click opens the original spelling, moving the rendered
+    # word. The second must select the word we actually clicked on.
+    choose(401, 325)
+    copied("天体観測")
+    key("Control_L", "backslash")
+    wait(lambda: source() == marked, "clear nested styles without removing the import")
+    key("Control_L", "z")
+    wait(lambda: source() == both, "undo clear")
+    copied("天体観測")
+    paste("夜空")
+    wait(lambda: source() == both.replace("天体観測", "夜空"), "type over styled text")
+    key("Control_L", "z")
+    wait(lambda: source() == both, "undo typing")
+    for restored in (struck, both, bold, before):
+        key("Control_L", "z")
+        wait(lambda: source() == restored, "one undo per style, including the import")
+    wait(lambda: active * 10 in paper_pixels("46x32+658+309"),
+         "ordinary paragraph selected after undo", timeout=30)
+    shot("format-undone")
+    choose(403, 347)
+    selected("heading selection")
+    shot("format-heading-word")
+    copied("望遠鏡")
+    key("Control_L", "2")
+    heading = before.replace("望遠鏡を", "## 望遠鏡を")
+    wait(lambda: source() == heading, "promote line to heading")
+    selected("heading applied")
+    shot("format-heading")
+    key("Control_L", "0")
+    wait(lambda: source() == before, "restore body paragraph")
+    selected("ordinary text again")
+    click(421, 369)
+    for _ in range(3):
+        key("Shift_L", "Right")
+    copied("x^2")
+    key("Control_L", "Shift_L", "m")
+    wait(lambda: source() == before.replace("x^2", "$x^2$"), "inline math")
+    selected("inline formula selected")
+    shot("format-math")
+    key("Control_L", "Shift_L", "m")
+    wait(lambda: source() == before, "math back to text")
+    selected("text restored")
+    choose(410, 294, 3)
+    copied("星を見つける")
+    key("Control_L", "2")
+    renamed = before.replace("#:paper", "##:paper")
+    wait(lambda: source() == renamed, "keep the heading label")
+    selected("labeled heading")
+    shot("format-label")
+    key("Control_L", "0")
+    assert source() == renamed, "never discard the anchor"
+    key("Control_L", "1")
+    wait(lambda: source() == before, "restore labeled heading")
+    selected("heading restored")
+    key("Escape")
+    shot("format-restored")
+    print("paper: word, reverse drag, paragraph, nested styles, undo, headings, labels and math passed")
+
+
 def exercise_paper_edit(api, directory, inverted=False):
     underline = bytes.fromhex("79d7bc" if inverted else "469c88")
     warning = bytes.fromhex("49342d" if inverted else "fff5e9")
@@ -3483,6 +3627,8 @@ def exercise_paper_edit(api, directory, inverted=False):
         return warning * 20 in paper_pixels("750x200+240+640")
 
     before = (directory / "papers" / PAPER).read_text()
+    if os.environ.get("V3_SHOT_PAPER_EDIT") == "format":
+        return exercise_format(source, before, inverted)
     if os.environ.get("V3_SHOT_PAPER_EDIT") == "indent":
         def typeset():
             region = paper_pixels("280x132+370+280")
@@ -4366,6 +4512,8 @@ with tempfile.TemporaryDirectory() as tmp:
         path.write_text(path.read_text().replace("$0.1$", "$0.1", 1))
     if os.environ.get("V3_SHOT_PAPER_EDIT") == "indent":
         (root / PAPER).write_text((ROOT / "crates/fuzukue/tests/yumark/article.yu").read_text())
+    if os.environ.get("V3_SHOT_PAPER_EDIT") == "format":
+        (root / PAPER).write_text(format_sample())
     if os.environ.get("V3_SHOT_PAPER_EDIT") == "dark":
         dark_pdf_sample(root)
     if diagram:
@@ -4565,7 +4713,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (d / "local").mkdir(exist_ok=True)
             (d / "local/desk-layout.json").write_text(json.dumps({"preferred": [222, 310], "invite": True}))
         dark_edit = os.environ.get("V3_SHOT_DARK_PAPER") == "1" and (
-            paper_test in ("1", "repair", "indent")
+            paper_test in ("1", "repair", "indent", "format")
             or drawing in ("corners", "knots", "through", "precision", "transform", "transfer", "plot", "pull", "part")
         )
         if dark_edit:
@@ -5284,7 +5432,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert strip("tabs-before") == strip("tabs-restored"), "restored tabs"
             elif paper_test == "dark":
                 exercise_dark_pdf(d, start_client)
-            elif paper_test in ("1", "repair", "indent"):
+            elif paper_test in ("1", "repair", "indent", "format"):
                 exercise_paper_edit(api, d, dark_edit)
             elif os.environ.get("V3_SHOT_TABS") == "1":
                 exercise_tabs(api, d)

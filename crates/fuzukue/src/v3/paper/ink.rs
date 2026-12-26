@@ -131,7 +131,13 @@ pub(super) fn highlights(
     };
     let span = |r: &Range<usize>| {
         stripes(sites.iter().filter(|s| {
-            s.kind != Kind::Embedding && r.start < s.range.end && s.range.start < r.end
+            // A selected inline formula has no literal site. Paint the
+            // generated glyphs only when the entire call was selected.
+            if s.kind == Kind::Embedding {
+                !s.range.is_empty() && r.start <= s.range.start && s.range.end <= r.end
+            } else {
+                r.start < s.range.end && s.range.start < r.end
+            }
         }))
     };
     let marked = marked.map(span).unwrap_or_default();
