@@ -2524,6 +2524,13 @@ impl Document {
                 None
             };
             let (cmd, t) = following_heading.unwrap_or((cmd, t));
+            let (cmd, t, bookmark) = if cmd == "phantomsection" && !self.slides {
+                layout::leading_bookmark(t).map_or((cmd, t, None), |(level, args, key)| {
+                    (level, args, Some(key))
+                })
+            } else {
+                (cmd, t, None)
+            };
             let mut next = t;
             if cmd == "tikz" && self.slides {
                 if let Some((markup, tail)) = talk::badge(t, &self.text[..self.preamble_end]) {
@@ -3890,7 +3897,13 @@ impl Document {
                         || cmd != level
                     {
                         let meta = heading_metadata(tail);
-                        let label = meta.label;
+                        let label = meta.label.or_else(|| bookmark.map(|k| (k, tail)));
+                        // Expand a local zero-argument prefix while its
+                        // definition is still in scope. Later sections can
+                        // legitimately reuse the suffix with another prefix.
+                        let expanded = label.and_then(|(key, _)| self.expanded_key(key));
+                        let label =
+                            label.map(|(key, end)| (expanded.as_deref().unwrap_or(key), end));
                         let listing = if star {
                             crossrefs::contents_option(&meta, cmd, name)
                         } else {
@@ -4470,6 +4483,23 @@ impl Document {
                     next = t
                         .strip_prefix("{}")
                         .unwrap_or_else(|| jsclasses::after_control_word(t));
+                }
+                "caption"
+                    if self.caption_env.is_some()
+                        && let Some((caption, tail)) = t.strip_prefix('*').and_then(group) =>
+                {
+                    let name = if self.caption_env == Some(true) {
+                        "tablecaption"
+                    } else {
+                        "figcaption"
+                    };
+                    self.paragraph();
+                    self.emit(format!("\\{name}(numbered=false){{\n\n"));
+                    self.render(caption.trim(), depth + 1)?;
+                    self.paragraph();
+                    self.emit("}");
+                    self.paragraph();
+                    next = tail;
                 }
                 "caption"
                     if self.caption_env.is_some()

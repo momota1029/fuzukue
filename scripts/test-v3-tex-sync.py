@@ -1206,6 +1206,50 @@ Write $\Meas$ for the positive measures.
     assert snapshot(root) == old
 
 
+def bookmarked_heading(root):
+    # The same macro and key are used in two parts of the manuscript.
+    # The key prefix is local to each call, and only the title is printed.
+    root.mkdir()
+    text = r"""\documentclass{ltjsarticle}
+\usepackage{hyperref,needspace,caption}
+\newcommand{\Stream}{first}
+\newcommand{\Stage}[2]{\par\needspace{5\baselineskip}\phantomsection\label{\Stream:#1}%
+\pdfbookmark[3]{#2}{\Stream-nav:#1}\subsubsection*{#2}}
+\begin{document}
+\hyperref[first:start]{Open first} (\pageref{first:start}).
+\hyperref[second:start]{Open second} (\pageref{second:start}).
+\section{Introduction}
+\Stage{start}{Initial setup}
+\hyperref[\Stream:start]{Back to first}.
+\begin{figure}[h]\centering
+A picture.
+\caption*{\textbf{No number.} $x+y$.}
+\end{figure}
+\renewcommand{\Stream}{second}
+\Stage{start}{Final setup}
+\hyperref[\Stream:start]{Back to second}.
+Done.
+\end{document}
+""".replace("\n", "\r\n")
+    source, draft = root / "main.tex", root / "main.yu"
+    source.write_bytes(text.encode())
+    request(root, "applied", "main.tex", "sync")
+    yu = draft.read_text(encoding="utf-8")
+    assert r"\missing" not in yu and yu.count("setup") == 2, yu
+    for prefix, title in [("first", "Initial setup"), ("second", "Final setup")]:
+        key = f"sec_{prefix}_start"
+        assert rf'\link_to("{key}")[Open {prefix}] (\page_ref:{key};)' in yu, yu
+        assert rf'\subsubsection_title(ref="{key}")[{title}]' in yu, yu
+        assert rf'\link_to("{key}")[Back to {prefix}]' in yu, yu
+    assert "\n    \\figcaption(numbered=false):\n        \\strong[No number.]" in yu, yu
+    for before, after in [("Initial setup", "Initial state"), ("No number.", "A note.")]:
+        change(draft, before, after)
+        request(root, "applied", "main.yu", "sync")
+        text = text.replace(before, after)
+        assert source.read_bytes() == text.encode(), source.read_bytes()
+        request(root, "clean", "main.tex")
+
+
 def listed_heading(root):
     # One editable title supplies two arguments. Running heads, comments
     # and occurrences of the same words in the body remain independent.
@@ -1394,6 +1438,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

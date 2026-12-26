@@ -1034,12 +1034,15 @@ def check_article_images(api, root):
     folder = root / "sub"
     entry = folder / "paper-figures.tex"
     entry.write_text(r"""\documentclass{ltjsarticle}
-\usepackage{graphicx}
+\usepackage{graphicx,caption,hyperref}
 \graphicspath{{fig/}}
 \begin{document}
-Before.
+\hyperref[sec:start]{Go to the figure}.
+\phantomsection\label{sec:start}\pdfbookmark[2]{Illustration}{nav}
+\subsection*{Illustration}
 \begin{figure}[htbp]\centering
 \includegraphics[width=.8\linewidth]{plot.png}
+\caption*{A note.}
 \caption{One}\label{fig:one}
 \end{figure}
 After. See \ref{fig:one}.
@@ -1054,6 +1057,8 @@ After. See \ref{fig:one}.
     assert mapping["project"]["pending"] == [r"\includegraphics[page=2]{absent.pdf}"]
     assert r'\graphic(width=80, "' + image + '")' in source and source.count(image) == 2
     assert r'\figure_block(place="htbp"):' in source and "\n    \\figcaption(" in source
+    assert r'\link_to("sec_start")[Go to the figure]' in source, source
+    assert source.count("Illustration") == 1 and "numbered=false" in source
     assert "points=113." in source and r"\place(" not in source
     api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
         source=source, map=mapping)
@@ -1064,6 +1069,9 @@ After. See \ref{fig:one}.
     assert b"/Image" in v3["export"](api, file, snap["known"], "pdf")
     tex = v3["export"](api, file, snap["known"], "tex")
     figure = tex.split(r"\begin{figure}[htbp]", 1)[1].split(r"\end{figure}", 1)[0]
+    assert r"\hyperref[sec_start]{Go to the figure}" in tex, tex
+    assert r"\subsection*{Illustration}\label{sec_start}" in tex and tex.count("Illustration") == 1
+    assert "\n  \\caption*{A note.}\n  \\caption{One}" in figure, figure
     assert figure.count(image) == 1 and r"\centering" in figure
     assert r"\caption{One}\label{fig_one}" in figure and r"\captionof{figure}" not in tex
     assert tex.count(image) == 2 and r"width=0.800000\linewidth" in tex

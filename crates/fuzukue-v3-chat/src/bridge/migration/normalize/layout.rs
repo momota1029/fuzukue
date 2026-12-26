@@ -131,6 +131,36 @@ pub(super) fn bookmarked_heading(s: &str) -> Option<(&str, &str)> {
     (visible == title && text.matches('$').count() % 2 == 0).then_some((title, tail))
 }
 
+// A navigation macro can put its destination and PDF outline *before*
+// the printed heading. Hand the title to the normal section reader so its
+// level, star and inline formatting survive. A second label needs separate
+// treatment, and a bookmark alone can still stand for a manual heading.
+pub(super) fn leading_bookmark(s: &str) -> Option<(&str, &str, &str)> {
+    fn next(mut s: &str) -> &str {
+        while let Some(comment) = s.trim_start().strip_prefix('%') {
+            s = comment.split_once('\n').map_or("", |(_, tail)| tail);
+        }
+        s.trim_start()
+    }
+    let (key, rest) = group(next(s).strip_prefix(r"\label")?)?;
+    let (mark, rest) = group(super::skip_option(
+        next(rest).strip_prefix(r"\pdfbookmark")?,
+    ))?;
+    let (_, rest) = group(rest)?;
+    let (level @ ("section" | "subsection" | "subsubsection"), args) = super::command(next(rest))?
+    else {
+        return None;
+    };
+    let (title, tail) = group(args.strip_prefix('*')?)?;
+    if title.trim() != mark.trim()
+        || title.contains(r"\label")
+        || super::heading_metadata(tail).label.is_some()
+    {
+        return None;
+    }
+    Some((level, args, key))
+}
+
 // A bookmark with a mark and an identical styled title is one heading.
 // Stop at any other text or formatting we cannot account for.
 pub(super) fn repeated_bookmark<'a>(title: &str, tail: &'a str) -> Option<(String, &'a str)> {

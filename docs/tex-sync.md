@@ -298,6 +298,27 @@ AMS の TeX を書き出すときは、数式の前後が一続きの段落な�
 文献に書いた独自マクロは実行しません。対応していない式は文献中に文字として残ります。
 元の `.bib` や `.tex` は、PDF や TeX を書き出してもそのままです。
 
+## しおりと見出しへのリンク
+
+同じ表題の `\pdfbookmark` と番号なしの見出しが次の順で並ぶとき、見出しは 1 回だけ生成します。
+
+```tex
+\phantomsection\label{local:start}\pdfbookmark[3]{準備}{local-nav}
+\subsubsection*{準備}
+```
+
+```yu
+\subsubsection_title(ref="sec_local_start")[準備]
+```
+
+この見出しに対する `\hyperref[local:start]{最初に戻る}` は
+`\link_to("sec_local_start")[最初に戻る]` になり、`\pageref{local:start}` は
+`\page_ref:sec_local_start;` になります。リンクが見出しより前にあっても、
+見出しの識別子が決まってから対応付けます。
+同じマクロで複数の節を書くとき、`\label{\PartName:start}` の `\PartName` が引数のない
+文字列の定義なら、その場所での値を使います。ラベルが存在しない場合や重複する場合は
+リンク先を推測せず、表示する文章を残します。
+
 ## 図表とキャプション
 
 後続の開発版では、`amsart`、`article`、`jsarticle`、`ltjsarticle` などの原稿から
@@ -318,6 +339,19 @@ TeX に書き出すと `\begin{figure}[!htbp]` と `\end{figure}` の間に
 先頭に `\centering` のない図表は `centered=false` で表します。
 配置指定のない図表では `place` を省きます。`place="H"` を使うと、
 書き出す TeX で `float` パッケージを読み込みます。
+
+番号なしの `\caption*{補足}` は、図では次のように表します。
+
+```yu
+\figure_block:
+    \graphic("plot.png")
+
+    \figcaption(numbered=false):
+        補足
+```
+
+表では `\tablecaption(numbered=false):` を使います。どちらも図表の番号を進めず、
+書き出した TeX の元の環境内に `\caption*{補足}` が入ります。
 
 PDF プレビューでは、図表を本文の順に配置します。TeX での最終的な位置は
 文書クラスと配置指定、ページの空きに依存します。［同期］で元の TeX に修正を返すときは、

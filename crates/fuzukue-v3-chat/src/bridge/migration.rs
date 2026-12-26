@@ -517,9 +517,9 @@ impl Project {
             let flatten = info["flatten_highlights"] == true;
             let mut doc = book.document(flatten)?;
             // As during import, bind forward references only after the
-            // assigned frame names are available. The host also checks the
+            // assigned heading and frame names are available. The host checks the
             // source ranges and map against the normalized TeX below.
-            doc.resolve_slide_links(map);
+            doc.resolve_links(map);
             if flatten {
                 manifest["flatten_highlights"] = json!(true);
             }
@@ -2861,6 +2861,53 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
         assert!(doc.text.contains(r"\csname other@label\endcsname{eq:two}"));
         assert!(doc.text.contains(r"\not\unknown"));
         Ok(())
+    }
+
+    #[test]
+    fn custom_links_to_statements_and_equations_reuse_the_assigned_names() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{hyperref}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\hyperref[thm:a]{Statement} and \hyperref[eq:a]{its formula}.
+\begin{theorem}\label{thm:a}
+There is an identity.
+\end{theorem}
+\begin{equation}\label{eq:a}
+x=x
+\end{equation}
+See \hyperref[eq:a]{\textsf{(\ref*{eq:a})}}.
+\end{document}",
+            &[
+                r#"\link_to("thm_a")[Statement]"#,
+                r#"\link_to("eq_a")[its formula]"#,
+                r"\number_ref:eq_a;",
+            ],
+        )
+    }
+
+    #[test]
+    fn forward_jumps_follow_label_aliases_and_local_prefixes() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{hyperref}
+\newcommand{\PartName}{local}
+\begin{document}
+\hyperref[\PartName:extra]{First jump} (\pageref{\PartName:extra}).
+\phantomsection\label{local:original}\label{local:extra}First destination.
+
+\renewcommand{\PartName}{all}
+\hyperref[\PartName:extra]{Second jump} (\pageref{\PartName:extra}).
+\phantomsection\label{all:original}\label{all:extra}Second destination.
+\end{document}",
+            &[
+                r#"\jump("local:original")[First jump]"#,
+                r#"\anchor_page("local:original")"#,
+                r#"\jump("all:original")[Second jump]"#,
+                r#"\anchor_page("all:original")"#,
+            ],
+        )
     }
 
     #[test]

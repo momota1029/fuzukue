@@ -14,10 +14,52 @@ pub(super) struct CrossRefs {
     fixed: BTreeSet<String>,
     // Markers can precede their destination. If a target remains absent,
     // drop only the delimiters, leaving its editable label in place.
-    jumps: Vec<(String, usize, usize)>,
+    jumps: Vec<Jump>,
     inside_link: bool,
     pub(super) prose_labels: BTreeSet<String>,
     pub(super) inline_labels: BTreeSet<String>,
+}
+
+struct Jump {
+    key: String,
+    open: usize,
+    close: usize,
+    destination: Destination,
+}
+
+enum Destination {
+    Point,
+    Label,
+    LinkedNumber,
+}
+
+// TeX authors use \hyperref[k]{\textsf{(\ref*{k})}} to link a styled
+// number. Yumark's reference already has that link. Wrapping the text
+// around it again would create separate links on both parentheses.
+fn same_number(mut body: &str, key: &str) -> bool {
+    // Limit repeated scans of nested groups in a long custom link.
+    for _ in 0..8 {
+        body = body.trim();
+        if let Some(inner) = body.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            body = inner;
+            continue;
+        }
+        let Some((cmd, args)) = command(body) else {
+            return false;
+        };
+        let Some((inner, rest)) = group(args.strip_prefix('*').unwrap_or(args)) else {
+            return false;
+        };
+        if !rest.trim().is_empty() {
+            return false;
+        }
+        match cmd {
+            "ref" | "pageref" | "eqref" => return inner == key,
+            "textsf" | "textbf" | "textrm" | "textit" | "emph" => body = inner,
+            _ => return false,
+        }
+    }
+    false
 }
 
 // amsmath saves the original \label as \ltx@label. A document may
@@ -335,8 +377,16 @@ impl Document {
             return Ok(None);
         };
         let key = self.link_text(key);
-        let key = key.trim();
+        let raw = key.trim();
         let external = cmd == "href";
+        // As in reference(), expand constants at the call site, before
+        // another inclusion can redefine the prefix. Leave URLs alone.
+        let expanded = if external {
+            None
+        } else {
+            self.expanded_key(raw)
+        };
+        let key = expanded.as_deref().unwrap_or(raw);
         let bind = !self.crossrefs.inside_link
             && !body.contains("\n\n")
             && !body.contains(r"\begin{")
@@ -362,7 +412,23 @@ impl Document {
             } else {
                 let close = self.markers.len();
                 self.emit("");
-                self.crossrefs.jumps.push((key.to_owned(), open, close));
+                let label = if cmd == "hyperref" {
+                    self.crossrefs.aliases.get(key).map_or(key, String::as_str)
+                } else {
+                    key
+                };
+                self.crossrefs.jumps.push(Jump {
+                    key: label.to_owned(),
+                    open,
+                    close,
+                    destination: if cmd != "hyperref" {
+                        Destination::Point
+                    } else if !self.slides && same_number(body, raw) {
+                        Destination::LinkedNumber
+                    } else {
+                        Destination::Label
+                    },
+                });
             }
         }
         Ok(Some(after))
@@ -413,22 +479,20 @@ impl Document {
     // Leave ordinary numbered anchors with the TeX importer. Each generated
     // marker is unique, and the delimiters are forbidden in the source.
     pub(super) fn resolve_page_anchors(&mut self) {
-        if self.slides {
-            // The unique names for labelled frames are assigned by the
-            // importer. Wait for the map before resolving their links.
-            return;
+        if !self.slides {
+            self.rewrite_page_anchors();
         }
-        self.bind_jumps(&BTreeMap::new());
-        self.rewrite_page_anchors();
     }
 
-    pub(in super::super) fn resolve_slide_links(&mut self, map: &serde_json::Value) {
-        if !self.slides || self.crossrefs.jumps.is_empty() {
+    // The importer assigns unique Yumark identifiers. Use those exact
+    // names both for forward links and when replaying the map during sync.
+    pub(in super::super) fn resolve_links(&mut self, map: &serde_json::Value) {
+        if self.crossrefs.jumps.is_empty() {
             return;
         }
-        let mut frames = BTreeMap::new();
+        let mut targets = BTreeMap::new();
         for item in map["items"].as_array().into_iter().flatten() {
-            if item["kind"] != "frame" {
+            if self.slides && item["kind"] != "frame" {
                 continue;
             }
             let Some(label) = item["label"].as_str() else {
@@ -437,23 +501,38 @@ impl Document {
             let target = item["target"].as_str().filter(|name| {
                 !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             });
-            frames
+            targets
                 .entry(label)
                 .and_modify(|v| *v = None)
                 .or_insert(target);
         }
-        self.bind_jumps(&frames);
-    }
-
-    fn bind_jumps(&mut self, frames: &BTreeMap<&str, Option<&str>>) {
-        for (key, open, close) in self.crossrefs.jumps.drain(..) {
+        for Jump {
+            key,
+            open,
+            close,
+            destination,
+        } in self.crossrefs.jumps.drain(..)
+        {
+            // Only the default stage and <1> denote a frame's first page.
+            let label = if self.slides {
+                key.strip_suffix("<1>").unwrap_or(&key)
+            } else {
+                &key
+            };
             if self.crossrefs.page_anchors.contains(&key) {
                 self.markers[open] = format!(r#"\jump("{key}")["#);
                 self.markers[close] = "]".into();
-            } else if let Some(Some(target)) = frames.get(key.strip_suffix("<1>").unwrap_or(&key)) {
-                // Only the default stage and <1> denote a frame's first page.
-                // Do not redirect a link to an unrepresented later stage.
-                self.markers[open] = format!(r#"\slide_link("{target}")["#);
+            } else if let Some(target) = targets
+                .get(label)
+                .copied()
+                .flatten()
+                .filter(|_| self.slides || !matches!(destination, Destination::Point))
+            {
+                if matches!(destination, Destination::LinkedNumber) {
+                    continue;
+                }
+                let command = if self.slides { "slide_link" } else { "link_to" };
+                self.markers[open] = format!(r#"\{command}("{target}")["#);
                 self.markers[close] = "]".into();
             } else {
                 self.notes
@@ -662,6 +741,56 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_same_wrapped_reference_supplies_its_own_link() {
+        for body in [
+            r"\textsf{(\ref*{x})}",
+            r"(\emph{\eqref{x}})",
+            r"\pageref{x}",
+        ] {
+            assert!(same_number(body, "x"), "{body}");
+        }
+        for body in [
+            r"\ref{x} and more",
+            r"(\ref{y})",
+            r"p. \pageref*{x}",
+            r"\url{x}",
+        ] {
+            assert!(!same_number(body, "x"), "{body}");
+        }
+    }
+
+    #[test]
+    fn article_links_distinguish_labels_points_and_ambiguous_destinations() -> Result<()> {
+        let input = r"\documentclass{article}
+\begin{document}
+\hyperref[first]{First} \hyperref[amb]{Duplicate} \hyperlink{first}{Point}
+\hyperref[bad]{Unsafe} \hyperref[other]{Other}.
+\end{document}";
+        let mut doc = Document::parse(input, false)?;
+        doc.resolve_links(&serde_json::json!({"items":[
+            {"kind":"heading","label":"first","target":"sec_first"},
+            {"kind":"heading","label":"amb","target":"sec_amb"},
+            {"kind":"equation","label":"amb","target":"eq_amb"},
+            {"kind":"heading","label":"bad","target":"not\"plain"}
+        ]}));
+        let commands: Vec<_> = doc
+            .markers
+            .iter()
+            .filter(|v| v.starts_with(r"\link_to("))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(commands, [r#"\link_to("sec_first")["#]);
+        for k in ["first", "amb", "bad", "other"] {
+            assert!(
+                doc.notes.iter().any(|s| s.ends_with(&format!(": {k}"))),
+                "{:?}",
+                doc.notes
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn abbreviated_ams_environments_follow_the_article_language() {

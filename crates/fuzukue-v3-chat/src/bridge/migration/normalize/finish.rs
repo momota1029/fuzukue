@@ -21,7 +21,7 @@ impl Document {
     /// half-open UTF-8 ranges usable by the independent --check-map reader.
     pub fn finish(&mut self, reply: &mut Value, bib: Option<&str>) -> Result<()> {
         self.delimit_arguments(reply)?;
-        self.resolve_slide_links(&reply["map"]);
+        self.resolve_links(&reply["map"]);
         let old = reply["source"].as_str().context("Missing draft")?;
         let mut changes = Vec::new();
         let numbers = self.numbering.resolve(
