@@ -313,6 +313,17 @@ fn declaration(s: &str) -> Option<Declaration<'_>> {
     })
 }
 
+// A projection may replace a literal atom in a plain declaration. The
+// default argument of an optional parameter is a separate source range.
+pub(super) fn math_declaration(s: &str) -> Option<(&str, usize, &str)> {
+    if let Some(tail) = s.strip_prefix(r"\DeclareMathOperator") {
+        let (name, tail) = group(tail.strip_prefix('*').unwrap_or(tail))?;
+        return Some((name.strip_prefix('\\')?, 0, group(tail)?.0));
+    }
+    let d = declaration(s)?;
+    d.default.is_none().then_some((d.name, d.count, d.body))
+}
+
 fn skip_option(s: &str) -> &str {
     option(s).map_or(s, |(_, t)| t)
 }
@@ -3795,6 +3806,7 @@ impl Document {
                 }
                 "part"
                     if self.layout.js.is_some()
+                        && (!t.starts_with('*') || self.layout.custom_head || self.slides)
                         && group(skip_option(t.trim_start_matches('*'))).is_some() =>
                 {
                     let (name, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
@@ -3818,9 +3830,11 @@ impl Document {
                     self.emit(format!(r#"\{cmd}()"#));
                     self.paragraph();
                 }
-                "chapter" | "section" | "subsection" | "subsubsection" if !self.slides => {
+                "part" | "chapter" | "section" | "subsection" | "subsubsection"
+                    if !self.slides && (cmd != "part" || self.layout.js.is_some()) =>
+                {
                     let rank = match cmd {
-                        "chapter" => 0,
+                        "part" | "chapter" => 0,
                         "section" => 1,
                         "subsection" => 2,
                         _ => 3,
@@ -3841,7 +3855,7 @@ impl Document {
                         self.section_start();
                     }
                     let level = match cmd {
-                        "chapter" => "section",
+                        "part" | "chapter" => "section",
                         "section" if self.chapters => "subsection",
                         "subsection" if self.chapters => "subsubsection",
                         _ => cmd,
@@ -3873,7 +3887,13 @@ impl Document {
                         || name.contains("//")
                         || cmd != level
                     {
-                        let label = crossrefs::heading_label(tail);
+                        let meta = heading_metadata(tail);
+                        let label = meta.label;
+                        let listing = if star {
+                            crossrefs::contents_option(&meta, cmd, name)
+                        } else {
+                            None
+                        };
                         let letters = self.heading_letters(name);
                         let name = letters.as_deref().unwrap_or(name);
                         let rich = name.contains(['$', '\\', '{', '}', '[', ']', '%', '*', '\n'])
@@ -3892,12 +3912,15 @@ impl Document {
                                 (name, label.map(|p| p.0))
                             };
                             self.paragraph();
-                            let options = match (star, following_heading.is_some()) {
-                                (true, false) => "",
-                                (true, true) => "page=true",
-                                (false, false) => "numbered=true",
-                                (false, true) => "numbered=true, page=true",
-                            };
+                            let options = [
+                                (!star).then_some("numbered=true"),
+                                following_heading.is_some().then_some("page=true"),
+                                listing.as_deref(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join(", ");
                             if let Some(key) = key {
                                 let head = self.mark(format!("title-argument:{cmd}:{options}"));
                                 self.text
@@ -3939,7 +3962,7 @@ impl Document {
                         next = label.map_or(tail, |p| p.1);
                         // The first line of an explanation can carry the
                         // label of its heading. Preserve the boundary when
-                        // heading_label consumes the intervening comments.
+                        // the label consumes the intervening comments.
                         if let Some(offsets) = &mut self.card_offsets {
                             let skipped = &tail[..tail.len() - next.len()];
                             offsets.extend(skipped.matches(CARD_BOUNDARY).map(|_| self.text.len()));

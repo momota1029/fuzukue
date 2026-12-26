@@ -4,6 +4,7 @@
 use super::super::book::Leaf;
 mod align;
 mod commands;
+pub(super) mod definitions;
 mod formula;
 mod nodes;
 use anyhow::{bail, ensure, Context, Result};
@@ -38,6 +39,30 @@ impl Token<'_> {
     fn end(self) -> usize {
         self.offset + self.value.len()
     }
+}
+
+// The key and toc flag precede the printed title in Yumark. Matching them
+// to a trailing TeX \label or \addcontentsline would jump past the title.
+// Keep the whole prefix as a token: a change in it still needs a structured
+// export. A separately editable toc_title is not metadata.
+fn heading_prefix<'a>(name: &str, tail: &'a str) -> Option<&'a str> {
+    if !matches!(
+        name,
+        r"\part" | r"\chapter" | r"\section" | r"\subsection" | r"\subsubsection"
+    ) {
+        return None;
+    }
+    let options = tail.strip_prefix("_title(")?;
+    let (args, _) = options[..options.floor_char_boundary(1024)]
+        .lines()
+        .next()?
+        .split_once(")[")?;
+    args.split(',')
+        .all(|arg| {
+            let arg = arg.trim();
+            arg == "toc=true" || arg.starts_with("ref=\"") && arg.ends_with('"')
+        })
+        .then(|| &options[args.len() + 1..])
 }
 
 fn lex<'a>(
@@ -85,6 +110,10 @@ fn lex<'a>(
         } else if c == '\\' {
             if tail.starts_with(alphabet) {
                 tail = tail.trim_start_matches(alphabet);
+                if !tex && !math && tail.starts_with("_title(") {
+                    let name = &s[begin..s.len() - tail.len()];
+                    tail = heading_prefix(name, tail).unwrap_or(tail);
+                }
             } else if let Some(sym) = tail.chars().next() {
                 tail = &tail[sym.len_utf8()..];
             }
@@ -458,6 +487,55 @@ impl<'a> Correspondence<'a> {
     }
 }
 
+// A listed title is editable once in Yumark. Only mirror a change inside
+// the two literal, equal arguments recognized by the importer. In particular,
+// \markboth and identical prose are independent, even on the very same line.
+fn repeat_heading_edits(
+    patches: &mut Vec<Patch>,
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+    raw: &[Token<'_>],
+) {
+    use super::super::syntax::{group, heading_metadata};
+    let mut pairs = BTreeMap::new();
+    for token in raw {
+        let Some(command @ ("part" | "chapter" | "section" | "subsection" | "subsubsection")) =
+            token.value.strip_prefix('\\')
+        else {
+            continue;
+        };
+        let leaf = &leaves[token.leaf];
+        let file = &files[&leaf.path];
+        let end = file.floor_char_boundary(leaf.end.min(token.end() + 16384));
+        let Some((name, rest)) = file[token.end()..end].strip_prefix('*').and_then(group) else {
+            continue;
+        };
+        let Some((heading, entry)) = heading_metadata(rest).matching_titles(command, name) else {
+            continue;
+        };
+        // Both are subslices of the same bounded TeX leaf. Keep UTF-8 byte
+        // offsets, including when a label sits inside the first argument.
+        let offset = |s: &str| s.as_ptr().addr() - file.as_ptr().addr();
+        let (a, b) = (offset(heading), offset(entry));
+        for (from, to) in [(a, b), (b, a)] {
+            pairs.insert((leaf.path.as_str(), from), (from + heading.len(), to));
+        }
+    }
+    for i in 0..patches.len() {
+        let edit = &patches[i];
+        let key = (edit.path.as_str(), edit.start);
+        if let Some((&(path, start), &(end, other))) = pairs.range(..=key).next_back() {
+            if path == edit.path && edit.end <= end {
+                patches.push(Patch {
+                    start: other + (edit.start - start),
+                    end: other + (edit.end - start),
+                    ..edit.clone()
+                });
+            }
+        }
+    }
+}
+
 pub(super) fn transfer(
     before: &str,
     after: &str,
@@ -466,12 +544,26 @@ pub(super) fn transfer(
     tex: bool,
     map: &serde_json::Value,
 ) -> Result<Vec<Patch>> {
+    // Both the inline projection and the structured TeX fallback can
+    // supply the edit. The latter can supply *both* copies; dedup below.
+    let listed = if tex {
+        files.values().any(|s| s.contains(r"\addcontentsline"))
+    } else {
+        before.contains("toc=true")
+    };
     if !tex {
         if let Some(edit) = formula::variable(before, after, files, leaves, map) {
-            return Ok(vec![edit]);
+            let mut patches = vec![edit];
+            if listed {
+                let (raw, _) = source_tokens(files, leaves)?;
+                repeat_heading_edits(&mut patches, files, leaves, &raw);
+                patches.sort_by_key(|p| p.start);
+            }
+            return Ok(patches);
         }
     }
     let document = before;
+    let mut header = None;
     let (before, after) = if tex {
         (before, after)
     } else {
@@ -481,7 +573,7 @@ pub(super) fn transfer(
         let (other, b) = after
             .split_once("\n...\n")
             .context("Yumark の本文が見つかりません")?;
-        ensure!(head == other, "ヘッダーの変更には構造変換が必要です");
+        header = (head != other).then_some((head, other));
         (a, b)
     };
     let old = tokens(before, tex)?;
@@ -494,6 +586,11 @@ pub(super) fn transfer(
         .collect();
     ensure!(changes.len() <= 2048, "一度に同期する差分が多すぎます");
     let (raw, boundaries) = source_tokens(files, leaves)?;
+    if !tex && header.is_none() && changes.len() > 1 {
+        if let Some(patch) = definitions::repeated_text(before, after, files, leaves, &raw) {
+            return Ok(vec![patch]);
+        }
+    }
     let hits = aligned(&old, &raw, tex)?;
     let reverse = Correspondence {
         boundaries,
@@ -506,7 +603,11 @@ pub(super) fn transfer(
         tex,
     };
     let mut macros = None;
-    let mut patches = Vec::with_capacity(changes.len());
+    let mut patches = if let Some((head, other)) = header {
+        definitions::edits(head, other, map, files, leaves, &reverse.raw)?
+    } else {
+        Vec::with_capacity(changes.len())
+    };
     for op in changes {
         match reverse.locate(op) {
             Ok(patch) => patches.push(patch),
@@ -523,6 +624,9 @@ pub(super) fn transfer(
                 patches.push(patch);
             }
         }
+    }
+    if listed {
+        repeat_heading_edits(&mut patches, files, leaves, &reverse.raw);
     }
     patches.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));
     patches.dedup();
@@ -603,6 +707,99 @@ fn source_tokens<'a>(
 }
 
 pub(super) type Spans = BTreeMap<String, Vec<[usize; 4]>>;
+
+#[test]
+fn listed_heading_wins_over_running_head_and_label() -> Result<()> {
+    let text = r"\documentclass{jsarticle}
+\begin{document}
+\tableofcontents
+\section*{前書きと番号対応}
+\phantomsection% 前書きと番号対応
+\addcontentsline{toc}{section}{前書きと番号対応}
+\markboth{前書きと番号対応}{前書きと番号対応}\label{preface}
+本文中の前書きと番号対応。
+\section{Introduction}
+\subsection*{A map $f$}\label{detail}
+\addcontentsline{toc}{subsection}{A map $f$}
+Body.
+\end{document}";
+    let before = r#"header
+...
+
+
+\contents(depth=2)()
+
+\section_title(toc=true, ref="sec_preface")[前書きと番号対応]
+
+本文中の前書きと番号対応。
+
+# Introduction
+
+\subsection_title(toc=true, ref="sec_detail")[A map $ f $]
+
+Body.
+"#;
+    let after = before.replace("[前書きと番号対応]", "[前書きと節番号]");
+    let files = BTreeMap::from([("paper.tex".into(), text.to_owned())]);
+    let leaves = [Leaf {
+        path: "paper.tex".into(),
+        start: 0,
+        end: text.len(),
+    }];
+    let edits = transfer(
+        before,
+        &after,
+        &files,
+        &leaves,
+        false,
+        &serde_json::Value::Null,
+    )?;
+    let mut changed = text.to_owned();
+    for e in edits.iter().rev() {
+        changed.replace_range(e.start..e.end, &e.text);
+    }
+    assert_eq!(
+        changed,
+        text.replace(r"\section*{前書きと番号対応}", r"\section*{前書きと節番号}")
+            .replace("{section}{前書きと番号対応}", "{section}{前書きと節番号}")
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_heading_edits_stay_within_the_same_literal_pair() -> Result<()> {
+    let text = r"\chapter*{\label{p}  前書き $x$ }\phantomsection% 前書き $x$
+\addcontentsline{toc}{chapter}{ 前書き $x$  }\markboth{前書き $x$}{}
+\section*{前書き $x$}\addcontentsline{toc}{section}{Short}
+\section*{前書き $x$}\addcontentsline{lof}{section}{前書き $x$}
+\section*{前書き $x$}\addcontentsline{toc}{chapter}{前書き $x$}
+\section*{前書き $x$}Body.\addcontentsline{toc}{section}{前書き $x$}";
+    let files = BTreeMap::from([("book.tex".into(), text.to_owned())]);
+    let leaves = [Leaf {
+        path: "book.tex".into(),
+        start: 0,
+        end: text.len(),
+    }];
+    let (tokens, _) = source_tokens(&files, &leaves)?;
+    let offsets: Vec<_> = text.match_indices("$x$").map(|(i, _)| i + 1).collect();
+    for (index, &start) in offsets.iter().enumerate() {
+        let mut edits = vec![Patch {
+            path: "book.tex".into(),
+            start,
+            end: start + 1,
+            text: "z".into(),
+        }];
+        repeat_heading_edits(&mut edits, &files, &leaves, &tokens);
+        if index == 0 || index == 2 {
+            assert_eq!(edits.len(), 2);
+            assert_eq!(edits[1].start, offsets[2 - index]);
+            assert_eq!(edits[1].end, offsets[2 - index] + 1);
+        } else {
+            assert_eq!(edits.len(), 1);
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn edits_next_to_pdf_strings_stay_outside_both_arguments() -> Result<()> {

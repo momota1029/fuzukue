@@ -626,6 +626,149 @@ def outline(root):
     request(root, "clean", "main.tex")
 
 
+def macro_definitions(root):
+    # Preserve call sites, inline comments, source line endings and
+    # independent body edits in a different leaf.
+    root.mkdir()
+    tex = root / "main.tex"
+    macros = root / "preamble.tex"
+    draft = root / "main.yu"
+    definitions = (
+        b"\\newcommand{\\Meas}{\\mathcal M^{+}} % M and \\Meas\r\n"
+        b"\\newcommand{\\nK}[1]{\\|#1\\|_{K,E}}\r\n"
+        b"\\newcommand*{\\Lipplus}{\\operatorname{Lip}^{+}_{1}}\r\n"
+        b"\\renewcommand{\\baselinestretch}{0.93}\r\n"
+    )
+    body = br"""\documentclass{amsart}
+\usepackage{amsmath}
+\input{preamble}
+\begin{document}
+The first use of $\Meas$ and $\Lipplus$ and $\nK{x}$.
+Another $\Meas$ and $\Lipplus$ and $\nK{y}$.
+\end{document}
+"""
+    tex.write_bytes(body)
+    macros.write_bytes(definitions)
+    request(root, "applied", "main.tex", "sync")
+    change(draft, "cal(M)", "cal(Z)")
+    change(draft, 'op("Lip")', 'op("Lips")')
+    change(draft, "_(K,E)", "_(H,E)")
+    change(draft, "first use", "first example")
+    request(root, "applied", "main.yu", "sync")
+    expect = definitions.replace(b"mathcal M", b"mathcal Z")
+    expect = expect.replace(b"{Lip}", b"{Lips}").replace(b"{K,E}", b"{H,E}")
+    assert macros.read_bytes() == expect, macros.read_bytes()
+    assert tex.read_bytes() == body.replace(b"first use", b"first example")
+    request(root, "clean", "main.yu")
+    macros.write_bytes(expect.replace(b"mathcal Z", b"mathcal N"))
+    request(root, "applied", "main.tex", "sync")
+    assert "cal(N)" in draft.read_text(encoding="utf-8")
+    request(root, "clean", "main.tex")
+
+    # The standalone example sheet has no ordinary prose at all.
+    sheet = root / "sheet"
+    sheet.mkdir()
+    (sheet / "preamble.tex").write_bytes(definitions)
+    request(sheet, "applied", "preamble.tex", "sync")
+    change(sheet / "preamble.yu", "0.93", "0.95")
+    request(sheet, "applied", "preamble.yu", "sync")
+    assert (sheet / "preamble.tex").read_bytes() == definitions.replace(b"0.93", b"0.95")
+    request(sheet, "clean", "preamble.tex")
+
+    change(draft, "cal(N)", "bb(G)")
+    request(root, "applied", "main.yu", "sync")
+    assert macros.read_bytes() == expect.replace(b"mathcal Z", b"mathbb G")
+    assert tex.read_bytes() == body.replace(b"first use", b"first example")
+    request(root, "clean", "main.yu")
+
+    # Never turn an unsupported declaration into many expanded calls.
+    change(draft, "bb(G)", "bb(G)_(2)")
+    old = snapshot(root)
+    result = request(root, "error", "main.yu", "sync")
+    assert "定義" in result["error"], result
+    assert snapshot(root) == old
+
+
+def listed_heading(root):
+    # One editable title supplies two arguments. Running heads, comments
+    # and occurrences of the same words in the body remain independent.
+    root.mkdir()
+    text = r"""\documentclass{jsarticle}
+\begin{document}
+\tableofcontents
+\section*{前書きと番号対応}
+\phantomsection% 前書きと番号対応
+\addcontentsline{toc}{section}{前書きと番号対応}
+\markboth{前書きと番号対応}{前書きと番号対応}\label{preface}
+本文中の前書きと番号対応。
+\section{Introduction}
+\subsection*{A map $f$}\label{detail}
+\addcontentsline{toc}{subsection}{A map $f$}
+Body.
+\end{document}
+""".replace("\n", "\r\n")
+    source, draft = root / "main.tex", root / "main.yu"
+    source.write_bytes(text.encode())
+    request(root, "applied", "main.tex", "sync")
+    yu = draft.read_text(encoding="utf-8")
+    assert yu.count("toc=true") == 2 and yu.count("[前書きと番号対応]") == 1, yu
+    change(draft, "[前書きと番号対応]", "[前書きと節番号]")
+    request(root, "applied", "main.yu", "sync")
+    text = text.replace(r"\section*{前書きと番号対応}", r"\section*{前書きと節番号}")
+    text = text.replace("{section}{前書きと番号対応}", "{section}{前書きと節番号}")
+    assert source.read_bytes() == text.encode(), source.read_bytes()
+    change(draft, "A map $ f $", "A map $ g $")
+    request(root, "applied", "main.yu", "sync")
+    text = text.replace("A map $f$", "A map $g$")
+    assert source.read_bytes() == text.encode(), source.read_bytes()
+    request(root, "clean", "main.tex")
+    source.write_bytes(text.replace("前書きと節番号", "前書きと参照先").encode())
+    request(root, "applied", "main.tex", "sync")
+    yu = draft.read_text(encoding="utf-8")
+    assert yu.count("toc=true") == 2 and yu.count("[前書きと参照先]") == 1, yu
+    request(root, "clean", "main.yu")
+
+
+def short_contents(root):
+    # A different title in the TOC should stay independent. TeX can have
+    # a formula in the printed title and plain text in the outline.
+    root.mkdir()
+    body = r"""\documentclass{jsarticle}
+\begin{document}
+\tableofcontents
+\part*{Overview}
+\addcontentsline{toc}{part}{Overview}
+\section*{A long title with $X$}\label{a}
+\addcontentsline{toc}{section}{Short form}
+Body text. \texttt{WiWiWiWiWi} and \verb|--flag|.
+\section{Next}
+\end{document}
+"""
+    source, draft = root / "main.tex", root / "main.yu"
+    source.write_text(body, encoding="utf-8")
+    request(root, "applied", "main.tex", "sync")
+    text = draft.read_text(encoding="utf-8")
+    assert r"\part_title(toc=true)[Overview]" in text, text
+    assert 'toc_title="Short form"' in text, text
+    assert r'\code("WiWiWiWiWi")' in text and r'\code("--flag")' in text, text
+    fonts = Path(os.environ.get("YUMARK_FONTS", ""))
+    if all((fonts / f"lmmono{n}-regular.otf").is_file() for n in (8, 9, 10, 12)):
+        pdf = request(root, "preview", "main.tex", "preview", format="pdf")
+        assert b"LMMono10-Regular" in base64.b64decode(pdf["pdf"], validate=True)
+    change(draft, "A long title", "A revised title")
+    request(root, "applied", "main.yu", "sync")
+    body = body.replace("A long title", "A revised title")
+    assert source.read_text(encoding="utf-8") == body
+    change(draft, "Short form", "Short version")
+    request(root, "applied", "main.yu", "sync")
+    body = body.replace("Short form", "Short version")
+    assert source.read_text(encoding="utf-8") == body
+    change(draft, "Overview", "Orientation")
+    request(root, "applied", "main.yu", "sync")
+    assert source.read_text(encoding="utf-8") == body.replace("Overview", "Orientation")
+    request(root, "clean", "main.yu")
+
+
 def example(root):
     source = Path(__file__).resolve().parents[1] / "examples/tex-sync"
     entry, style, chapter = "main.tex", "distances.sty", "sections/proof.tex"
@@ -665,6 +808,29 @@ def example(root):
     assert (root / style).read_bytes() == originals[style]
     assert (root / chapter).read_bytes() == before
     request(root, "clean", entry)
+
+
+def disconnect(root):
+    """A cancelled editor must not leave the canvas composing a book."""
+    canvas = os.environ.get("FUZUKUE_YUMARK_CANVAS")
+    fonts = os.environ.get("YUMARK_FONTS")
+    if not canvas or not fonts:
+        return
+    root.mkdir()
+    fixture(root)
+    text = request(root, "preview", ENTRY, "preview")["files"]["main.yu"]
+    data = {
+        "op": "build", "revision": 1, "english": False,
+        "changes": {"main.yu": text + "\n\nA long section with $ x^2 + y^2 = z^2 $.\n" * 5120},
+    }
+    # Closing the write side before reading the response simulates the
+    # disappearance of the sync process. Ordinary CLI pipes retain replies.
+    result = subprocess.run(
+        [canvas, "--reference-index", "main.yu", fonts, ""],
+        input=json.dumps(data).encode() + b"\n", capture_output=True,
+        env={**os.environ, "YUMARK_EXIT_ON_STDIN_CLOSE": "1"}, timeout=20, check=True,
+    )
+    assert not result.stdout, result.stdout[:256]
 
 
 def desktop(root):
@@ -711,6 +877,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, relative_paths, picture, fragments, hooks, switched_slides, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
+        for case in (preview, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

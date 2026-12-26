@@ -30,32 +30,27 @@ pub(super) fn adjacent_label(s: &str) -> Option<(&str, &str)> {
         .and_then(group)
 }
 
-// Only metadata that neither creates a new counter nor prints text
-// may stand between a chapter heading and its label.
-pub(super) fn heading_label(mut tail: &str) -> Option<(&str, &str)> {
-    for _ in 0..12 {
-        tail = tail.trim_start();
-        if let Some(comment) = tail.strip_prefix('%') {
-            tail = comment.split_once('\n')?.1;
-            continue;
-        }
-        let (cmd, t) = command(tail)?;
-        tail = match cmd {
-            "label" => return group(t),
-            "phantomsection" => t,
-            "markboth" => group(group(t)?.1)?.1,
-            "markright" => group(t)?.1,
-            "addcontentsline" => {
-                let (file, t) = group(t)?;
-                if file != "toc" {
-                    return None;
-                }
-                group(group(t)?.1)?.1
-            }
-            _ => return None,
-        };
+// A distinct, literal list title is editable on its own. Never copy TeX
+// control sequences into a display string or bind two different spellings.
+pub(super) fn contents_option(
+    meta: &HeadingMetadata<'_>,
+    cmd: &str,
+    title: &str,
+) -> Option<String> {
+    if meta.matching_titles(cmd, title).is_some() {
+        return Some("toc=true".into());
     }
-    None
+    let (level, short) = meta.contents?;
+    let short = short.trim();
+    if level != cmd
+        || short.is_empty()
+        || short.contains([
+            '\\', '$', '%', '#', '~', '^', '&', '_', '{', '}', '\n', '\r',
+        ])
+    {
+        return None;
+    }
+    Some(format!(r#"toc_title="{}""#, verbatim::quoted(short, false)))
 }
 
 impl CrossRefs {
@@ -703,11 +698,21 @@ mod tests {
     #[test]
     fn heading_labels_can_follow_invisible_navigation_metadata() {
         let tail = "\\phantomsection% note\n\\addcontentsline{toc}{chapter}{Title}\\markboth{X}{Y}\\label{part}body";
-        assert_eq!(heading_label(tail), Some(("part", "body")));
-        assert_eq!(heading_label(r"\markright{X}text\label{later}"), None);
+        let info = heading_metadata(tail);
+        assert_eq!(info.label, Some(("part", "body")));
+        assert_eq!(info.contents, Some(("chapter", "Title")));
+        let after =
+            heading_metadata(r"\label{key}\markright{X}\addcontentsline{toc}{section}{After}");
+        assert_eq!(after.contents, Some(("section", "After")));
         assert_eq!(
-            heading_label(r"\addcontentsline{lof}{figure}{X}\label{later}"),
+            heading_metadata(r"\markright{X}text\label{later}").label,
             None
         );
+        let other = heading_metadata(r"\addcontentsline{lof}{figure}{X}\label{later}");
+        assert_eq!(other.label, None);
+        assert_eq!(other.contents, None);
+        let broken = heading_metadata(r"\label{safe}\addcontentsline{toc}{section}{");
+        assert_eq!(broken.label.map(|l| l.0), Some("safe"));
+        assert_eq!(broken.contents, None);
     }
 }

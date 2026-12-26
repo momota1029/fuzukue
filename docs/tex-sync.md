@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.17](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.17) を
+[Fuzukue v3.0.0-preview.18](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.18) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -13,9 +13,9 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.18](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.17) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.19](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.18) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.17/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.18/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
@@ -91,6 +91,43 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 表示された対象を確認し、TeX 側でその箇所を編集するか、変更を小さく分けて再度同期します。
 置き換え前のファイルは `Fuzukue-backups/` に元の階層を保って退避します。
 
+### 共通の数式コマンドを直す
+
+preview.18 から、取り込み時に作られた数式定義も同期できます。
+たとえば `preamble.tex` に次の宣言があり、複数の節で `\Meas` を使っているとします。
+
+```tex
+\newcommand{\Meas}{\mathcal M^{+}}
+```
+
+Yumark の先頭にある `my Meas = '$cal(M)^(+)$` を `my Meas = '$bb(G)^(+)$` に直して同期すると、
+宣言が `\newcommand{\Meas}{\mathbb G^{+}}` になります。本文の `\Meas` は残ります。
+書体を変える場合は、渡し先の TeX でその命令を使えることも確かめてください。
+
+定義名と引数の形を保ったまま、英字、数字、演算子名や書体を置き換える場合が対象です。
+別のファイルに同名の宣言がある場合や、置換位置が複数ある場合は同期を止めます。
+この場合は TeX 側の定義を編集して同期します。引数や数式の構造を変える場合も同じです。
+
+### 番号のない見出しを目次に載せる
+
+次のような見出しを一度の編集で直せます。
+
+```tex
+\section*{前書き}
+\phantomsection
+\addcontentsline{toc}{section}{前書き}
+```
+
+対応する Yumark は `\section_title(toc=true)[前書き]` です。
+「前書き」を「はじめに」に直して同期すると、見出しと目次の両方が変わります。
+柱の `\markboth` や本文の「前書き」はそのまま残ります。
+同じファイルの見出しの直後に、同じ階層、同じ表記で目次を指定した場合に使えます。
+間にラベル、コメント、柱や `\phantomsection` が入っていても構いません。
+
+目次だけに短い表記を使う例は `\section_title(toc_title="概要")[本書の概要]` です。
+この場合は「概要」と「本書の概要」を別々に編集できます。
+短い表記の中に数式や TeX のコマンドがある場合は、原本側で編集します。
+
 ### 同じ章を複数回使うスライドと図のラベル
 
 preview.15 では、Beamer で同じ章を複数回読み込む場合に、
@@ -102,7 +139,7 @@ preview.15 では、Beamer で同じ章を複数回読み込む場合に、
 TikZ の短いラベルには、文字を足しても中央や左右の基準点を保つ Yumark の配置を使います。
 図形の大きさや矢印の経路まで変わる編集では、TeX 側で図を編集してから同期します。
 
-開発版では、`(30:2)` のような極座標や、1 本の直線の `shorten >=3pt` と
+`(30:2)` のような極座標や、1 本の直線の `shorten >=3pt` と
 `shorten <=3pt` を含む図も `\sketch` に変換できます。線を短くしても
 `pos` や `sloped` のラベルは元の線分上の位置と傾きを保ちます。
 `\pin` の中の語を直すと、対応する TikZ の `node` に書き戻せます。
@@ -115,7 +152,7 @@ TikZ の短いラベルには、文字を足しても中央や左右の基準点
 一意に特定できる場合に限ります。エディターが保存時に行末の空白を削ったり、
 改行コードを変えたりしても、元の TeX の空白と改行は保ちます。変更後は再変換して照合します。
 
-開発版では本文と表の変数を一度に直して同期できます。たとえば本文に一語を足し、
+本文と表の変数を一度に直して同期できます。たとえば本文に一語を足し、
 同じ表の二つの式で `cal(P)` と `cal(B)` を `cal(X)` と `cal(Y)` に変更したとします。
 原本の書き方が `\mathcal P` と `\mathcal{B}` なら、`\mathcal X` と `\mathcal{Y}` になります。
 括弧や空白は維持します。変更先を確定できない場合は、本文だけを先に書き戻すこともありません。
@@ -123,9 +160,21 @@ preview.17 で表の編集を含む同期が止まる場合は、編集済みの
 
 古い対応表を使っている場合は、両側を保存し、親原稿を一度同期してから編集を始めます。
 
+## 文字と表の組み方
+
+AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズに従います。
+たとえば 11pt の原稿の `\small[Example]` は 10pt で、TeX に書き出すと
+`{\small Example}` になります。本文中の `\verb` は `\code` に取り込み、等幅で組みます。
+
+引用の直後が行末のコロンになるときは、`\bib_at("paper", "Introduction");:` のように、
+コマンドの終わりを `;` で示します。取り込み時はこの区切りを自動で付けます。
+
+通常の `tabular` は、現在のページの残りに入らず次のページに収まるとき、表全体を送ります。
+`longtable` と 1 ページを超える表は、同じ行のセルをまとめて行間で改ページします。
+
 ## コマンドから使う
 
-開発版では、`--root` で指定したフォルダを基準に原稿のパスを書けます。
+`--root` で指定したフォルダを基準に原稿のパスを書けます。
 たとえば作業フォルダの外から `--tex-preview --root lab papers/talk.tex` を実行すると
 `lab/papers/talk.tex` を開きます。実行場所を基準にした従来のパスも使えます。
 両方の解釈で作業フォルダ内の異なる原稿が見つかる場合は、絶対パスで区別します。

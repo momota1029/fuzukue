@@ -611,6 +611,17 @@ impl Document {
                 insert
             };
             let mut insert = insert;
+            // Inline markers such as \citation("..."), \thinspace() or
+            // the closing ] of \citations[...] precede literal punctuation.
+            // A trailing ':' would otherwise open a new indented argument.
+            if !quoted
+                && !in_literal
+                && rest.starts_with(':')
+                && (matches!(insert.as_str(), "]" | "}")
+                    || insert.starts_with('\\') && insert.ends_with([')', ']', '}']))
+            {
+                insert.push(';');
+            }
             if quoted && !in_literal && !insert.trim().is_empty() {
                 if insert.starts_with(' ') && old[..at - 1].ends_with(['(', '[', ' ', '\n']) {
                     insert.remove(0);

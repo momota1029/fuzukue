@@ -59,7 +59,7 @@ impl Document {
             if c.is_whitespace() || text.contains(['\r', '\n']) {
                 return None;
             }
-            self.emit(format!("\\chars(\"{}\")", quoted(text, raw != t)));
+            self.emit(format!("\\code(\"{}\")", quoted(text, raw != t)));
             return Some(());
         }
         if cmd != "begin" {
@@ -239,7 +239,7 @@ fn dashes_in_every_document_class_leave_urls_and_code_unchanged() {
     assert_eq!(
         d.markers,
         [
-            r#"\chars("--raw")"#,
+            r#"\code("--raw")"#,
             r#"\code("a--b")"#,
             r#"\url("https://a.org/a--b")"#,
             r#"\code("a--b")"#,
@@ -269,7 +269,7 @@ fn identifiers_in_declared_url_commands_remain_breakable_code() {
 fn preserve_code_as_data() {
     let mut d = Document::default();
     d.verbatim(r#"\verb|"\evil;$%|"#).unwrap();
-    assert_eq!(d.markers[0], r#"\chars("\u{22}\\evil;\u{24}\u{25}")"#);
+    assert_eq!(d.markers[0], r#"\code("\u{22}\\evil;\u{24}\u{25}")"#);
     d.verbatim("\\begin{verbatim}\n\\a\n  \\b\n\\end{verbatim}")
         .unwrap();
     assert_eq!(d.markers[1], "```listing text\n\\a\n  \\b\n```");

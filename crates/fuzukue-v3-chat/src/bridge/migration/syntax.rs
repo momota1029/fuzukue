@@ -95,6 +95,63 @@ pub(super) fn arg(s: &str) -> Option<(&str, &str)> {
     }
     Some(s.split_at(s.chars().next()?.len_utf8()))
 }
+
+#[derive(Default)]
+pub(super) struct HeadingMetadata<'s> {
+    pub label: Option<(&'s str, &'s str)>,
+    pub contents: Option<(&'s str, &'s str)>,
+}
+
+impl<'s> HeadingMetadata<'s> {
+    // Only commands which neither print nor step a counter can stand
+    // between a heading, its label and its explicit table of contents entry.
+    fn advance(&mut self, tail: &'s str) -> Option<&'s str> {
+        if let Some(comment) = tail.strip_prefix('%') {
+            return Some(comment.split_once('\n')?.1);
+        }
+        let (cmd, t) = command(tail)?;
+        Some(match cmd {
+            "label" if self.label.is_none() => {
+                let label = group(t)?;
+                self.label = Some(label);
+                label.1
+            }
+            "phantomsection" => t,
+            "markboth" => group(group(t)?.1)?.1,
+            "markright" => group(t)?.1,
+            "addcontentsline" if self.contents.is_none() => {
+                let ("toc", t) = group(t)? else { return None };
+                let (level, t) = group(t)?;
+                let (title, t) = group(t)?;
+                self.contents = Some((level, title));
+                t
+            }
+            _ => return None,
+        })
+    }
+
+    pub fn matching_titles<'n>(&self, command: &str, name: &'n str) -> Option<(&'n str, &'s str)> {
+        let (level, title) = self.contents?;
+        let name = name
+            .trim_start()
+            .strip_prefix(r"\label")
+            .and_then(group)
+            .map_or(name, |(_, rest)| rest);
+        (level == command && title.trim() == name.trim()).then_some((name.trim(), title.trim()))
+    }
+}
+
+pub(super) fn heading_metadata(mut tail: &str) -> HeadingMetadata<'_> {
+    let mut info = HeadingMetadata::default();
+    for _ in 0..12 {
+        let Some(rest) = info.advance(tail.trim_start()) else {
+            break;
+        };
+        tail = rest;
+    }
+    info
+}
+
 // Commas and slashes in a braced label do not separate fields.
 pub(super) fn fields(mut s: &str, delim: char) -> Option<Vec<&str>> {
     let mut result = Vec::new();

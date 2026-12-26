@@ -1257,6 +1257,57 @@ After both paths
     }
 
     #[test]
+    fn punctuation_after_a_marker_stays_outside_generated_arguments() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+A citation \cite{first}:
+\[x=1\]
+With a note \cite[Theorem~2]{second}:
+\[y=2\]
+After a thin space\,:
+\[z=3\]
+\begin{thebibliography}{2}
+\bibitem{first} Example one.
+\bibitem{second} Example two.
+\end{thebibliography}
+\end{document}",
+            &[r#"\citation("first");:"#, r"\thinspace();:"],
+        )
+    }
+
+    #[test]
+    fn explicit_contents_entries_belong_to_the_matching_unnumbered_heading() -> Result<()> {
+        for class in ["article", "amsart", "jsarticle"] {
+            let tex = r"\documentclass{CLASS}
+\begin{document}
+\tableofcontents
+\section*{Preface}
+\phantomsection% keep
+\addcontentsline{toc}{section}{Preface}\markboth{Preface}{Preface}\label{preface}
+\section{Main}
+\subsection*{A map $f$}\label{detail}
+\addcontentsline{toc}{subsection}{A map $f$}
+\subsection*{Aside}\addcontentsline{lof}{subsection}{Aside}
+\subsection*{Other}\addcontentsline{toc}{subsection}{Different}
+\subsection*{Another}\addcontentsline{toc}{section}{Another}
+\end{document}"
+                .replace("CLASS", class);
+            verify_layout_fixture(
+                &tex,
+                &[
+                    r#"\section_title(toc=true, ref="sec_preface")[Preface]"#,
+                    r#"\subsection_title(toc=true, ref="sec_detail")[A map $ f $]"#,
+                    r"\subsection_title[Aside]",
+                    r#"\subsection_title(toc_title="Different")[Other]"#,
+                    r"\subsection_title[Another]",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn named_colored_boxes_accept_defaults_and_local_options() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{article}

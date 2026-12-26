@@ -195,6 +195,10 @@ impl Import {
         // text. A structural edit can require the AMS printer for both sides.
         match check(&self.source, target, false) {
             Ok(ok) => Ok(ok),
+            Err(first) if patch::definitions::changed(&self.source, target, &self.map) => {
+                Err(first
+                    .context("マクロ定義を TeX に書き戻せないため、原本と呼び出しを保持しました"))
+            }
             Err(first) => {
                 let [before, after] = self
                     .render_pair(target)

@@ -164,6 +164,11 @@ impl Host {
     pub fn launch(var: &str, args: &[&str]) -> Result<Self> {
         let exe = std::env::var_os(var).with_context(|| format!("{var} が未設定"))?;
         let mut cmd = Command::new(exe);
+        // Keep the pipe open until read_reply finishes. If an editor
+        // terminates the sync CLI mid-request, EOF also stops its canvas.
+        if var == "FUZUKUE_YUMARK_CANVAS" {
+            cmd.env("YUMARK_EXIT_ON_STDIN_CLOSE", "1");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
