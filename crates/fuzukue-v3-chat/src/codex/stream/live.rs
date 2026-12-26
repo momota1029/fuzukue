@@ -41,8 +41,7 @@ impl<'a> Input<'a> {
         loop {
             let Some(waiting) = self.waiting.as_mut() else {
                 let frame = rpc.read().await?;
-                if self.receipt(&frame).await {
-                    self.waiting = self.handle.as_ref().map(Steering::listen);
+                if self.receipt(&frame, true).await {
                     continue;
                 }
                 return Ok(frame);
@@ -53,8 +52,8 @@ impl<'a> Input<'a> {
                     self.waiting = None;
                     let Ok(note) = delivery else { continue };
                     if note.submitted.elapsed() > Duration::from_secs(8) {
-                        note.rejected();
                         self.waiting = self.handle.as_ref().map(Steering::listen);
+                        note.rejected();
                         continue;
                     }
                     self.request += 1;
@@ -72,13 +71,19 @@ impl<'a> Input<'a> {
         }
     }
 
-    async fn receipt(&mut self, frame: &Value) -> bool {
+    async fn receipt(&mut self, frame: &Value, running: bool) -> bool {
         if frame["id"] != self.request {
             return false;
         }
         let Some(mut note) = self.sent.take() else {
             return false;
         };
+        // Both rejection and recording can wake the submitting thread
+        // immediately, even before a rejected upload directory is dropped.
+        // Re-arm this turn first, but never while draining a terminal reply.
+        if running {
+            self.waiting = self.handle.as_ref().map(Steering::listen);
+        }
         if frame["error"].is_null() && frame["result"]["turnId"] == self.turn {
             if let Some(handle) = &self.handle {
                 handle.remember(&mut note);
@@ -106,12 +111,51 @@ impl<'a> Input<'a> {
         if self.sent.is_some() {
             let _ = timeout(Duration::from_secs(2), async {
                 while let Ok(frame) = rpc.read().await {
-                    if self.receipt(&frame).await {
+                    if self.receipt(&frame, false).await {
                         break;
                     }
                 }
             })
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_rejected_supplement_does_not_close_the_rest_of_the_turn() {
+        let handle = Steering::default();
+        let (events, mut rx) = mpsc::channel(2);
+        let mut input = Input::start(Some(handle.clone()), "chat", "turn", &events).await;
+        assert!(matches!(rx.recv().await, Some(Event::Steering(true))));
+        for (id, running, accepted) in [(5, true, false), (6, true, true), (7, false, false)] {
+            let sender = handle.clone();
+            let task = tokio::task::spawn_blocking(move || {
+                sender.deliver(id.to_string(), "補足".into(), vec![])
+            });
+            let note = input.waiting.take().unwrap().await.unwrap();
+            input.sent = Some(note);
+            input.request = id;
+            let reply = if accepted {
+                json!({"id":id, "result":{"turnId":"turn"}})
+            } else {
+                json!({"id":id, "error":{"message":"rejected"}})
+            };
+            assert!(input.receipt(&reply, running).await);
+            assert_eq!(input.waiting.is_some(), running);
+            if accepted {
+                let Some(Event::Supplement(note)) = rx.recv().await else {
+                    panic!("missing accepted supplement")
+                };
+                note.recorded(true);
+            }
+            assert_eq!(task.await.unwrap().is_ok(), accepted);
+        }
+        assert!(handle
+            .deliver("late".into(), "終了後".into(), vec![])
+            .is_err());
     }
 }
