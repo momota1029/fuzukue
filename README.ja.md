@@ -6,7 +6,7 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.19)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.20)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
 
 Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度手動で更新してください。以降は起動時に公開版を確認し、終了後に適用します。［設定］→［記憶］で[自動更新の停止や開発版への切り替え](docs/experiments/fuzukue-v3.md#自動更新)ができます。
 
