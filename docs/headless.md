@@ -166,6 +166,7 @@ python3 -B scripts/test-v3-team.py /path/to/fuzukue-v3-server
 
 ```sh
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-plus bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-plus
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-claude bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-claude
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-stop bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-stop
 python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
@@ -178,6 +179,9 @@ python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
 模擬 CLI と使い捨ての Git リポジトリで、［総合受付］からの振り分け（`office-plan.png`）、
 予約と判断待ち（`office-queue.png`）、重複した担当範囲の待機（`office-progress.png`）を確認します。
 `office-preview.png` と `office-branch.png` は一時ホームの模擬履歴を取り込む前後です。
+旧版の模擬履歴では、対話 ID 付きの一覧（`office-claude-import.png`）、質問と回答の確認
+（`office-claude-preview.png`）、取込後の対話（`office-claude-imported.png`）を撮影します。
+プレビューだけでは書き込まず、取込後も ID の対応表は端末にだけ残ることを検査します。
 窓を閉じた後に先行作業を完了させ、待機していた予約の終了まで検査します。
 `office-stop` では、対話で補足を書きかけのまま再試行中の予約を停止します（`office-stop.png`）。
 停止後も下書きが残り（`office-stopped.png`）、別の予約は完了することを確認します。

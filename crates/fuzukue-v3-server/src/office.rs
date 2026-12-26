@@ -913,6 +913,7 @@ impl Server {
                 Action::List => (),
                 Action::Plan { .. }
                 | Action::Import { .. }
+                | Action::ImportClaude { .. }
                 | Action::Adopt { .. }
                 | Action::Fork { .. } => reception = Some(action),
                 action => {

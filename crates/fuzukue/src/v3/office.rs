@@ -66,8 +66,8 @@ pub(super) struct Office {
     adopt_to: String,
     compare: Option<Exchange>,
     compare_from: String,
-    sessions: Vec<codex_import::Session>,
-    preview: Option<(String, Vec<Exchange>)>,
+    sessions: imports::Page,
+    preview: Option<imports::Preview>,
     preview_start: usize,
 }
 
@@ -279,7 +279,7 @@ impl Desk {
         let poll = matches!(action, Action::List);
         let plan = matches!(action, Action::Plan { .. });
         let enqueue = matches!(action, Action::Enqueue { .. });
-        let import = matches!(action, Action::Import { .. });
+        let import = matches!(action, Action::Import { .. } | Action::ImportClaude { .. });
         let receipt = team::Receipt::for_action(&action);
         let hub_receipt = hub::Receipt::for_action(&action);
         let goal = matches!(&action, Action::Enqueue { jobs } if jobs.iter().any(|job| job.agents.as_ref().is_some_and(|a| a.autonomous)));
@@ -365,7 +365,14 @@ impl Desk {
                             };
                         }
                         if import {
-                            s.office.preview = None;
+                            if let Some(origin) = s.office.preview.take().and_then(|p| p.origin) {
+                                if s.tabs.record_import(&opened, origin).is_err() {
+                                    w.push_notification(
+                                        tr!("v3-office-import-index-error").to_owned(),
+                                        cx,
+                                    );
+                                }
+                            }
                         }
                         if !opened.is_empty() && !poll {
                             s.office_visit(opened, w, cx);
@@ -441,8 +448,8 @@ impl Desk {
         if page == Page::Team {
             self.prepare_team(w, cx);
         }
-        if page == Page::Import && self.office.sessions.is_empty() {
-            self.browse_codex(None, cx);
+        if page == Page::Import && self.office.sessions.items.is_empty() {
+            self.browse_sessions(self.office.sessions.source, 0, None, cx);
         }
         self.office.polled = None;
         self.poll_office(w, cx);

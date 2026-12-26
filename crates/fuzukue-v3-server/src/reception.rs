@@ -337,15 +337,18 @@ fn copied(id: String, pair: Exchange) -> Turn {
     }
 }
 
+fn import_title(source: &str, name: &str) -> Result<String> {
+    ensure!(
+        !name.trim().is_empty() && name.len() <= 512,
+        "会話名を確認してください"
+    );
+    Ok(format!("{source} · {}", title(name)))
+}
+
 fn transfer(store: &mut Store, action: Action) -> Result<String> {
     let (name, pairs) = match action {
-        Action::Import { title: name, turns } => {
-            ensure!(
-                !name.trim().is_empty() && name.len() <= 512,
-                "会話名を確認してください"
-            );
-            (format!("Codex · {}", title(&name)), turns)
-        }
+        Action::Import { title, turns } => (import_title("Codex", &title)?, turns),
+        Action::ImportClaude { title, turns } => (import_title("Claude", &title)?, turns),
         Action::Fork { file, through } => {
             let original = store.thread(&file)?;
             let name = format!("分岐 · {}", title(&original.title));

@@ -81,6 +81,10 @@ pub enum Action {
         title: String,
         turns: Vec<Exchange>,
     },
+    ImportClaude {
+        title: String,
+        turns: Vec<Exchange>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +367,17 @@ pub fn overlap(left: &[String], right: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn claude_import_rejects_session_metadata() {
+        for request in [
+            r#"{"kind":"import_claude","title":"test","turns":[],"session_id":"old"}"#,
+            r#"{"kind":"import_claude","title":"test","turns":[],"path":"old.jsonl"}"#,
+            r#"{"kind":"import_claude","title":"test","turns":[{"message":"a","reply":"b","permission":"allow_all"}]}"#,
+        ] {
+            assert!(serde_json::from_str::<Action>(request).is_err());
+        }
+    }
+
     #[test]
     fn areas_are_literal_and_directory_aware() {
         let parts = areas("[docs/, src/lib.rs] update");

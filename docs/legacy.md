@@ -2,6 +2,8 @@
 
 v3 を標準にする直前の [fuzukue のツリー](https://github.com/momota1029/fuzukue/tree/e1c5d8d96bd2ff4536261d870863f7bb32868bf3) に v2 のクライアント、サーバー、Toryo v0、配布スクリプトと当時の検査がある。過去の配布物は [Releases](https://github.com/momota1029/fuzukue/releases) から取得できる。
 v3 は別のプロファイルを使う。旧版の原稿や会話を自動で移行しない。
+旧版の対話ファイルが見つからなくても、Claude Code のログが残っていれば、
+[質問と回答を確認して新しい対話に取り込める](experiments/project-dialogue.md#旧版の対話を-claude-code-の履歴から取り込む)。
 
 次の操作で旧版のコードを別の場所に開ける。確認後は変更を保存した上で `git worktree remove ../fuzukue-legacy` で片付ける。
 

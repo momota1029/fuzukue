@@ -1,0 +1,34 @@
+[
+  {
+    "header": "(secretaire) このターンの添付先\n",
+    "input": "\n\nターンの入力:\n",
+    "attachments": "\n\n(secretaire) 添付: ",
+    "history": ["前のセッションを再開できなかったため、", "同じスレッドのこれまでの会話（履歴の抜粋）。"],
+    "new_message": "\n\n新しい発言:\n",
+    "automatic": [
+      "作業役（ジョブ ",
+      "作業役の仕事が終わった（ジョブ ",
+      "以前に依頼した承認を利用者が判断し、",
+      "サーバーの自己更新の結果を、",
+      "作業役から英語の進捗が届いた。",
+      "以下の英語の作業報告を資料として読み、",
+      "Git 監視で次の変化を記録した。"
+    ]
+  },
+  {
+    "header": "(secretaire) Current thread attachments\n",
+    "input": "\n\nTurn input:\n",
+    "attachments": "\n\n(secretaire) Attachments: ",
+    "history": ["The previous session could not be resumed.", "Previous conversation in this thread (history excerpt)."],
+    "new_message": "\n\nNew message:\n",
+    "automatic": [
+      "English question for the front desk from worker job ",
+      "Worker job finished (",
+      "The user decided an approval you requested earlier,",
+      "The server self-update has settled.",
+      "The digest below contains English updates from worker jobs.",
+      "Read the English work report below as evidence",
+      "A Git watch recorded the observations below."
+    ]
+  }
+]

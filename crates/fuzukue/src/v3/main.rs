@@ -21,12 +21,14 @@ mod chat_start;
 #[path = "../chat_ui.rs"]
 #[allow(dead_code)]
 mod chat_ui;
+mod claude_import;
 mod codex_import;
 mod compared;
 mod forge;
 #[path = "../i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
+mod imports;
 mod indent;
 mod local_apps;
 #[path = "../markdown_editor.rs"]

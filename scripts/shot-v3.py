@@ -85,6 +85,88 @@ def wait(fn, why, timeout=10):
         time.sleep(0.15)
 
 
+def claude_history_fixture():
+    session = "12345678-90ab-4cde-8fab-123456789abc"
+    thread = "thread-0123456789abcdef0123456789abcdef"
+    project = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects/-demo"
+    project.mkdir(parents=True)
+    state = Path(os.environ["XDG_STATE_HOME"]) / "fuzukue/demo"
+    state.mkdir(parents=True)
+    (state / "thread-sessions.json").write_text(
+        json.dumps({thread: {"claude_session_id": session}})
+    )
+
+    question = "読書会の資料を整理して"
+    answer = "最初に論文の要点をまとめ、次に議論したい問いを並べよう。"
+    messages = [
+        dict(role="user", content=[
+            dict(type="text", text="[secretaire の使用量メモ] private-context"),
+            dict(type="text", text=(
+                "(secretaire) このターンの添付先\nprivate-deck\n\nターンの入力:\n"
+                "同じスレッドのこれまでの会話（履歴の抜粋）。private-summary\n\n新しい発言:\n"
+                f"{question}\n\n(secretaire) 添付: private-files\n\n"
+                "(secretaire) For this chat reply only, use ordinary Markdown by default."
+            )),
+            dict(type="text", text="App-attached private memory reference data. private-memory"),
+        ]),
+        dict(role="assistant", stop_reason="tool_use", content=[
+            dict(type="thinking", thinking="private-thought"),
+            dict(type="tool_use", id="private-tool", name="Read", input={"file_path": "private-path"}),
+        ]),
+        dict(role="user", content=[
+            dict(type="tool_result", tool_use_id="private-tool", content="private-result"),
+        ]),
+        dict(role="assistant", stop_reason="end_turn", content=[dict(type="text", text=answer)]),
+    ]
+    uuid_prefix = "fedcba98-7654-4321-8abc-"
+    parent = None
+    with (project / f"{session}.jsonl").open("w") as log:
+        for i, message in enumerate(messages, 1):
+            uuid = f"{uuid_prefix}{i:012x}"
+            record = dict(type=message["role"], sessionId=session, uuid=uuid,
+                          parentUuid=parent, message=message)
+            print(json.dumps(record), file=log)
+            parent = uuid
+    return question, answer, (thread, session, uuid_prefix, "private-")
+
+
+def exercise_claude_import(api, profile, question, answer, private):
+    def threads():
+        return api("list", "files")["threads"]
+
+    before = threads()
+    original = api("sync", "snapshot", file=":dialogue")["chat"]
+    time.sleep(2 * PACE)
+    key("Control_L", "Shift_L", "o", delay=1.2)
+    click(430, 62)
+    time.sleep(1.2 * PACE)
+    click(405, 198)  # Claude Code
+    shot("office-claude-import", delay=1.2)
+    click(1108, 252)
+    shot("office-claude-preview", delay=1.2)
+    assert threads() == before
+    assert api("sync", "snapshot", file=":dialogue")["chat"] == original
+    assert not list(profile.glob("tabs-*.claude-imports.json"))
+
+    click(350, 241)
+    wait(lambda: len(threads()) == len(before) + 1, "explicit Claude Code import")
+    imported, *existing = threads()
+    assert existing == before and imported["title"] == f"Claude · {question}"
+    snapshot = api("sync", "snapshot", file=imported["key"])
+    (turn,) = snapshot["chat"]
+    assert turn["phase"] == "done" and (turn["message"], turn["reply"]) == (question, answer)
+    assert turn["id"] == "copy-0" and not turn["tasks"] and not turn.get("progress")
+    copied = json.dumps([imported, snapshot])
+    assert not any(value in copied for value in private)
+    wait(lambda: list(profile.glob("tabs-*.claude-imports.json")), "local Claude ID index")
+    (index,) = profile.glob("tabs-*.claude-imports.json")
+    assert json.loads(index.read_text()) == {
+        imported["key"]: {"session_id": private[1], "legacy_threads": [private[0]]}
+    }
+    shot("office-claude-imported", delay=1.5)
+    print("office-claude: local preview and explicit import of visible text passed")
+
+
 def team_fixture(directory, root):
     # Keep the scenario offline. Like the service, the worker can edit only
     # the disposable checkout. The scenario verifies the explicit apply step.
@@ -4632,13 +4714,18 @@ with tempfile.TemporaryDirectory() as tmp:
     updates = os.environ.get("V3_SHOT_UPDATES")
     if updates == "ready":
         keys = {}  # Exercise the owned server's DesktopIdle check as well.
+    if development in ("office", "office-claude", "hub"):
+        # The import tab discovers local sessions as soon as it opens.
+        os.environ["CODEX_HOME"] = str(d / "codex-demo")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(d / "claude-demo")
+        os.environ["XDG_STATE_HOME"] = str(d / "state")
     if development == "team":
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         keys = {}
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=team_fixture(d, root)
         )
-    elif development in ("office-plus", "office-stop"):
+    elif development in ("office-plus", "office-stop", "office-claude"):
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
         os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
@@ -4650,7 +4737,6 @@ with tempfile.TemporaryDirectory() as tmp:
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
         os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
-        os.environ["CODEX_HOME"] = str(d / "codex-demo")
         sessions = Path(os.environ["CODEX_HOME"]) / "sessions/2026/10/18"
         sessions.mkdir(parents=True)
         with (sessions / "rollout-ui.jsonl").open("w") as log:
@@ -4761,6 +4847,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 job("review", "見出しの表記を統一", agents=dict(front="claude:sonnet")),
                 job("waiting", "配布前の確認", after=["review"]),
             ])
+        elif development == "office-claude":
+            claude_history = claude_history_fixture()
         elif development == "agents":
             dev["bind"](api, keys)
             space = (d / "home/space").read_text()
@@ -5220,6 +5308,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert (d / "worker/board-数式の優先順位を修正").exists(), "overlapping job starts after release"
                 assert all(j["status"] == "done" for j in desk()["jobs"] if j["id"] in ("parser", "math", "help"))
                 print("office: intake, queue, claims, import and window-close drain passed")
+            elif development == "office-claude":
+                exercise_claude_import(api, d / "local", *claude_history)
             elif development == "agents":
                 time.sleep(2)
                 click(1238, 18)

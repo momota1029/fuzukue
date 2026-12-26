@@ -208,6 +208,18 @@ def test(server):
                 dict(message="do not share",reply="回答"),
                 dict(message="次の依頼",reply="次の回答")])["opened"]
             before = api("sync","snapshot",file=source)["chat"]
+            threads = api("list", "files")["threads"]
+            assert threads[0] == dict(key=source, title="Codex · 例")
+            pair = dict(message="確認した依頼", reply="確認した回答")
+            board("import_claude", title=" ", turns=[pair], fails=True)
+            board("import_claude", title="例", turns=[pair, dict(pair, reply="\0")], fails=True)
+            assert api("list", "files")["threads"] == threads
+            claude = board("import_claude", title="例", turns=[pair])["opened"]
+            assert api("list", "files")["threads"] == [dict(key=claude, title="Claude · 例"), *threads]
+            [copied] = api("sync", "snapshot", file=claude)["chat"]
+            assert copied["phase"] == "done" and copied["id"] == "copy-0"
+            assert (copied["message"], copied["reply"]) == (pair["message"], pair["reply"])
+            assert not {"agents", "permission", "attachments", "workspaces"}.intersection(copied)
             branch = board("fork",file=source,through=before[0]["id"])["opened"]
             turns = api("sync","snapshot",file=branch)["chat"]
             assert len(turns)==1 and turns[0]["reply"]=="回答"
@@ -268,6 +280,7 @@ def test(server):
         (d/"go").touch()
         with launch() as (address, api, keys):
             board = office(api, keys)
+            assert api("sync", "snapshot", file=claude)["chat"] == [copied]
             assert state()["interrupted"]=="attention"
             assert state()["slow-a"] == "cancelled" and state()["after-a"] == "blocked"
             board("change", id="slow-a", change="dismiss", fails=True)

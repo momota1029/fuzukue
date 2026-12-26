@@ -1,4 +1,5 @@
 use super::*;
+use imports::Source;
 
 impl Desk {
     fn compare_destination(&mut self, file: &str, cx: &mut Cx) {
@@ -232,12 +233,18 @@ impl Desk {
 
     // Session files stay on this device. Only explicit import of a preview
     // sends the visible user/assistant exchanges to the desktop server.
-    pub(super) fn browse_codex(&mut self, index: Option<usize>, cx: &mut Cx) {
+    pub(super) fn browse_sessions(
+        &mut self,
+        source: Source,
+        start: usize,
+        index: Option<usize>,
+        cx: &mut Cx,
+    ) {
         if self.office.busy {
             return;
         }
         let session = if let Some(index) = index {
-            let Some(source) = self.office.sessions.get(index) else {
+            let Some(source) = self.office.sessions.items.get(index) else {
                 return;
             };
             Some(source.clone())
@@ -249,10 +256,8 @@ impl Desk {
         cx.notify();
         cx.spawn(async move |desk, cx| {
             let result = smol::unblock(move || match session {
-                Some(session) => {
-                    codex_import::load(&session).map(|turns| (None, Some((session.title, turns))))
-                }
-                None => codex_import::recent().map(|items| (Some(items), None)),
+                Some(session) => session.preview().map(|p| (None, Some(p))),
+                None => imports::Page::read(source, start).map(|items| (Some(items), None)),
             })
             .await;
             let _ = desk.update(cx, |s, cx| {
@@ -274,6 +279,8 @@ impl Desk {
     }
 
     pub(super) fn import_page(&self, cx: &Cx) -> Div {
+        let sessions = &self.office.sessions;
+        let source = sessions.source;
         let mut page = v_flex()
             .child(
                 div()
@@ -281,11 +288,15 @@ impl Desk {
                     .text_lg()
                     .child(tr!("v3-office-import")),
             )
-            .child(hint(tr!("v3-office-import-help")));
-        if let Some((title, turns)) = &self.office.preview {
+            .child(hint(match source {
+                Source::Codex => tr!("v3-office-import-help"),
+                Source::Claude => tr!("v3-office-import-claude-help"),
+            }));
+        if let Some(preview) = &self.office.preview {
+            let turns = &preview.turns;
             page = page.child(
                 card()
-                    .child(div().font_semibold().child(title.clone()))
+                    .child(div().font_semibold().child(preview.title.clone()))
                     .child(
                         h_flex()
                             .gap_2()
@@ -302,12 +313,8 @@ impl Desk {
                                     tr!("v3-office-import-now", count = turns.len()),
                                     cx,
                                     |s, w, cx| {
-                                        if let Some((title, turns)) = s.office.preview.clone() {
-                                            s.office_request(
-                                                Action::Import { title, turns },
-                                                w,
-                                                cx,
-                                            );
+                                        if let Some(preview) = &s.office.preview {
+                                            s.office_request(preview.action(), w, cx);
                                         }
                                     },
                                 )
@@ -353,18 +360,69 @@ impl Desk {
             }
             return page;
         }
-        page = page.child(
-            h_flex().child(
-                control("office-codex-reload", tr!("v3-reload"), cx, |s, _, cx| {
-                    s.browse_codex(None, cx)
-                })
-                .disabled(self.office.busy),
-            ),
+        let mut toolbar = h_flex().gap_2().flex_wrap().child(
+            control(
+                "office-import-reload",
+                tr!("v3-reload"),
+                cx,
+                move |s, _, cx| s.browse_sessions(source, 0, None, cx),
+            )
+            .disabled(self.office.busy),
         );
-        if self.office.sessions.is_empty() && !self.office.busy {
-            page = page.child(card().child(hint(tr!("v3-office-no-sessions"))));
+        for (provider, name) in [(Source::Codex, "Codex"), (Source::Claude, "Claude Code")] {
+            toolbar = toolbar.child(
+                control(
+                    format!("office-import-{name}"),
+                    name,
+                    cx,
+                    move |s, _, cx| s.browse_sessions(provider, 0, None, cx),
+                )
+                .when(source == provider, |button| button.primary())
+                .disabled(self.office.busy),
+            );
         }
-        for (index, session) in self.office.sessions.iter().enumerate() {
+        let previous = sessions.previous();
+        let next = sessions.next();
+        if sessions.start > 0 || next < sessions.total {
+            toolbar = toolbar
+                .child(
+                    control(
+                        "office-import-prev",
+                        tr!("v3-review-prev"),
+                        cx,
+                        move |s, _, cx| {
+                            s.browse_sessions(source, previous, None, cx);
+                        },
+                    )
+                    .disabled(self.office.busy || sessions.start == 0),
+                )
+                .child(hint(format!(
+                    "{}–{} / {}",
+                    sessions.start + 1,
+                    next,
+                    sessions.total
+                )))
+                .child(
+                    control(
+                        "office-import-next",
+                        tr!("v3-review-next"),
+                        cx,
+                        move |s, _, cx| {
+                            s.browse_sessions(source, next, None, cx);
+                        },
+                    )
+                    .disabled(self.office.busy || next >= sessions.total),
+                );
+        }
+        page = page.child(toolbar);
+        if sessions.items.is_empty() && !self.office.busy {
+            page = page.child(card().child(hint(match source {
+                Source::Codex => tr!("v3-office-no-sessions"),
+                Source::Claude => tr!("v3-office-no-claude"),
+            })));
+        }
+        for (index, session) in sessions.items.iter().enumerate() {
+            let (title, detail) = session.label();
             page = page.child(
                 card()
                     .child(
@@ -376,19 +434,19 @@ impl Desk {
                                     .min_w_0()
                                     .truncate()
                                     .font_semibold()
-                                    .child(session.title.clone()),
+                                    .child(title.to_owned()),
                             )
                             .child(
                                 control(
                                     format!("office-codex-{index}"),
                                     tr!("v3-office-preview"),
                                     cx,
-                                    move |s, _, cx| s.browse_codex(Some(index), cx),
+                                    move |s, _, cx| s.browse_sessions(source, 0, Some(index), cx),
                                 )
                                 .disabled(self.office.busy),
                             ),
                     )
-                    .child(hint(session.path.to_string_lossy().into_owned())),
+                    .child(hint(detail)),
             );
         }
         page

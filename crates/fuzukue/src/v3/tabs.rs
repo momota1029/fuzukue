@@ -188,6 +188,21 @@ impl Tabs {
         Ok(())
     }
 
+    // Keep old and new identifiers on this device, scoped to this server's
+    // stable memory space. Never resume a CLI process from this record.
+    pub fn record_import(&self, file: &str, origin: imports::Origin) -> Result<()> {
+        anyhow::ensure!(fuzukue_v3::is_dialogue(file), "invalid chat key");
+        let path = self
+            .path
+            .as_ref()
+            .context("tab profile")?
+            .with_extension("claude-imports.json");
+        let mut records: std::collections::BTreeMap<String, imports::Origin> =
+            Self::read_settings(path.clone())?;
+        records.insert(file.to_owned(), origin);
+        Self::write_settings(&path, &records)
+    }
+
     // Read the pair together. A broken override must never silently route a
     // conversation to a different provider through an inherited default.
     pub fn reload_agents(&mut self, local: bool) -> Result<()> {
