@@ -52,6 +52,7 @@ macro_rules! icon {
 }
 mod article;
 pub(crate) use article::Article;
+mod guide;
 mod reception;
 mod tree;
 pub(crate) use tree::Tree;
@@ -501,14 +502,7 @@ impl Desk {
                         icon!("archive"),
                         history,
                         cx,
-                        |s, _, cx| {
-                            s.tabs.show_history = !s.tabs.show_history;
-                            if s.tabs.show_history {
-                                s.last_list = Instant::now() - Duration::from_secs(5);
-                                s.next_sync = Instant::now();
-                            }
-                            cx.notify()
-                        },
+                        |s, _, cx| s.set_history(!s.tabs.show_history, cx),
                     )),
             )
             .when(global && !history, |pane| {
@@ -748,6 +742,28 @@ impl Desk {
                                 });
                             },
                         ));
+                    }
+                    if owner.read(cx).guide_actions_enabled() {
+                        for (name, icon, topic) in [
+                            (
+                                tr!("v3-guide"),
+                                icon!("book-open"),
+                                fuzukue_v3::guide::Topic::Fuzukue,
+                            ),
+                            (
+                                tr!("v3-development"),
+                                icon!("git-branch"),
+                                fuzukue_v3::guide::Topic::Development,
+                            ),
+                        ] {
+                            let desk = desk.clone();
+                            menu =
+                                menu.item(PopupMenuItem::new(name.to_owned()).icon(icon).on_click(
+                                    move |_, _, cx| {
+                                        let _ = desk.update(cx, |s, cx| s.show_guide(topic, cx));
+                                    },
+                                ));
+                        }
                     }
                 } else {
                     if desk.upgrade().is_some_and(|d| {
@@ -1047,6 +1063,12 @@ impl Desk {
         }
         if self.inbox == "materials" {
             content = Some(self.materials.clone().into_any_element())
+        }
+        if self.tab_app().is_empty() {
+            panels.push(("@guide", tr!("v3-guide"), icon!("book-open")));
+            if self.inbox == "@guide" {
+                content = Some(self.guide_panel(cx));
+            }
         }
         let seats = layout::seats(width);
         let overflow = panels.len() > seats;
@@ -2166,7 +2188,7 @@ impl Desk {
                     && self.office.enabled
                     && is_dialogue(&self.file)
                     && self.tab_app().is_empty(),
-                |d| d.child(self.team_button(cx)),
+                |d| d.child(self.team_button("chat-team", cx)),
             )
             .when(!is_dialogue(&self.file), |d| {
                 d.child(
@@ -2650,14 +2672,7 @@ impl Desk {
                 icon!("settings"),
                 self.settings,
                 cx,
-                |s, w, cx| {
-                    s.office.close();
-                    s.settings = !s.settings;
-                    s.style_open = false;
-                    s.github.open = false;
-                    s.models = None;
-                    w.blur(cx)
-                },
+                |s, w, cx| s.set_settings(!s.settings, w, cx),
             ));
         if cfg!(target_os = "macos") {
             return bar.into_any_element();
@@ -2801,29 +2816,7 @@ impl Render for Desk {
                             tr!("v3-models"),
                             self.models.is_some(),
                             cx,
-                            |s, w, cx| {
-                                s.github.open = false;
-                                s.style_open = false;
-                                if s.models.is_none() {
-                                    let apps = std::iter::once((
-                                        DIALOGUE.to_owned(),
-                                        tr!("v3-dialogue").to_owned(),
-                                    ))
-                                    .chain(s.apps.iter().map(|a| (a.key.clone(), a.name.clone())))
-                                    .collect();
-                                    let panel = cx.new(|cx| {
-                                        models::Panel::new(
-                                            s.config.endpoint.clone(),
-                                            s.demo,
-                                            apps,
-                                            w,
-                                            cx,
-                                        )
-                                    });
-                                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
-                                    s.models = Some(panel);
-                                }
-                            },
+                            Self::open_model_settings,
                         ))
                         .child(btn(
                             "connection-settings",
@@ -2985,6 +2978,8 @@ impl Render for Desk {
                 show_sent,
                 self.demo,
                 &self.apps[self.active].key,
+                (history.is_empty() && self.guide_actions_enabled())
+                    .then(|| self.guide_shortcuts(cx)),
                 if self.archive.is_none() {
                     Some(Self::show_proposal)
                 } else {

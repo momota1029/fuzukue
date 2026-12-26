@@ -3,6 +3,7 @@ mod diagram;
 #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
 mod headless;
 mod markup;
+pub(super) use markup::message as guide_text;
 
 use crate::{agents, appearance::rgb, rows::Rows};
 use fuzukue_v3::{Phase, Turn, Worker};
@@ -30,6 +31,7 @@ pub fn conversation<T: 'static>(
     show_sent: bool,
     demo: bool,
     app: &str,
+    shortcuts: Option<AnyElement>,
     proposal: Option<fn(&mut T, String, Option<usize>, &mut Window, &mut Context<T>)>,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -46,7 +48,9 @@ pub fn conversation<T: 'static>(
         .text_size(px(14.))
         .line_height(px(22.));
     if turns.is_empty() {
-        return history.child(empty(key, demo, app)).into_any_element();
+        return history
+            .child(empty(key, demo, app).children(shortcuts))
+            .into_any_element();
     }
 
     // Keep a single selection across messages. The identity survives chat
@@ -472,7 +476,11 @@ fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<Strin
 }
 
 fn header(turn: &Turn, reply: SharedString) -> Div {
-    let model = agents::model_name(turn);
+    let local = turn.phase == Phase::Done
+        && turn.tasks.is_empty()
+        && fuzukue_v3::guide::answer(&turn.message, turn.demo == Some(true))
+            .is_some_and(|answer| answer == turn.reply);
+    let model = if local { "" } else { agents::model_name(turn) };
     let status = match turn.phase {
         Phase::Planning if !turn.progress.is_empty() => match turn.progress.last() {
             Some(
@@ -507,7 +515,7 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
         .gap(px(6.))
         .text_size(px(13.))
         .line_height(px(18.))
-        .when(agents::has_front(turn), |row| {
+        .when(!local && agents::has_front(turn), |row| {
             row.child(
                 div()
                     .font_semibold()
@@ -520,6 +528,7 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
                 .font_semibold()
                 .text_color(rgb(GREEN))
                 .child(match turn.demo {
+                    _ if local => "Fuzukue",
                     _ if !turn
                         .agents
                         .as_ref()

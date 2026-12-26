@@ -1642,6 +1642,68 @@ def exercise_automatic_app(api, directory):
     shot("installed-app")
 
 
+def exercise_guide(api, profile):
+    def chat():
+        return api("sync", "snapshot", file=":dialogue")["chat"]
+
+    def send(text):
+        key("Control_L", "l", delay=.35)
+        paste(text)
+        key("Control_L", "Return", delay=1)
+
+    time.sleep(1 * PACE)
+    click(26, 842)
+    shot("guide-start", delay=1.3)
+    click(224, 63)
+    shot("guide-menu", delay=.9)
+    click(103, 184)
+    shot("guide-develop-menu", delay=1)
+    click(596, 496)
+    shot("guide-controls", delay=1)
+    click(681, 496)
+    shot("guide-yulang", delay=1)
+    send("/open yulang")
+    shot("guide-yulang-development", delay=1.3)
+    key("Control_L", "l", delay=.35)
+    paste("負の数も調べて。")
+    click(1117, 399)
+    shot("guide-draft", delay=.8)
+    key("Control_L", "a")
+    key("Control_L", "c", delay=.5)
+    draft = sp.check_output(["xsel", "-ob"], timeout=5).decode()
+    assert draft.startswith("負の数も調べて。\n\n") and "Yulang CLI" in draft, draft
+    key("BackSpace")
+    assert not chat(), "local navigation must not start a turn"
+    send("設定を開いて")
+    shot("guide-settings", delay=1.2)
+    click(1321, 133)
+    shot("guide-yumark", delay=1)
+    assert not chat()
+    click(1090, 133)
+    click(1006, 64)
+    time.sleep(.7 * PACE)
+    click(1158, 255)
+    shot("guide-models", delay=1.2)
+    click(1006, 64)
+    time.sleep(.7 * PACE)
+    send("/open work")
+    shot("guide-work", delay=1)
+    assert not chat()
+    send("/open yulang")
+    send("/help yulang")
+    wait(lambda: len(chat()) == 1 and "pub twice" in chat()[0]["reply"], "offline help")
+    shot("guide-language", delay=2.4)
+    click(985, 216)
+    time.sleep(.5 * PACE)
+    copied = sp.check_output(["xsel", "-ob"], timeout=5).decode()
+    assert copied.startswith("pub twice") and "assert_eq" in copied, copied
+    send("/open dev")
+    shot("guide-development", delay=1.1)
+    assert len(chat()) == 1
+    assert not (profile / "chat-permissions.json").exists()
+    print("guide: help, local screens and unchanged permissions passed")
+
+
 def exercise_threads(api, profile, older, newer, history):
     def threads():
         return helpers["thread_index"](api)
@@ -5107,6 +5169,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert state["can_manage"] and len(state["models"]) == 6
             space = (d / "home/space").read_text()
             choices = d / "local" / f"tabs-{space}.agents.json"
+        elif development == "guide":
+            api("develop", "thread", file=":dialogue", key=next(iter(keys.values())),
+                previous=None, workspaces=dev["folders"][:1])
         elif development == "restricted":
             assert api("list", "files")["chat_permissions"] is False
         elif development:
@@ -5682,6 +5747,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert choice["front"] == "openrouter:example/cedar:free"
                 assert choice["model"] == "openrouter:fuzukue/auto-speed"
                 print("router: monthly and chat budgets, free filter, front and automatic worker passed")
+            elif development == "guide":
+                exercise_guide(api, d / "local")
             elif development == "restricted":
                 record = d / "local/chat-permissions.json"
                 time.sleep(2 * PACE)

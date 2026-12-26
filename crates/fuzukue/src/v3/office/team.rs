@@ -139,8 +139,8 @@ impl Desk {
         self.show_office(Page::Team, w, cx);
     }
 
-    pub(crate) fn team_button(&self, cx: &Cx) -> Button {
-        control("chat-team", tr!("v3-team"), cx, |s, w, cx| {
+    pub(crate) fn team_button(&self, id: &'static str, cx: &Cx) -> Button {
+        control(id, tr!("v3-team"), cx, |s, w, cx| {
             s.show_team(Tab::Goals, w, cx)
         })
         .disabled(self.office.busy)

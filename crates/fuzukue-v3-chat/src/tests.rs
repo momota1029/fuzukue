@@ -18,6 +18,61 @@ fn input(message: &str) -> Input {
 }
 
 #[tokio::test]
+async fn local_help_does_not_resolve_a_model_or_start_a_worker() -> Result<()> {
+    let mut request = input("/help yulang");
+    request.documents.clear();
+    let selection = fuzukue_v3::AgentRun {
+        model: "openrouter:fuzukue/auto-cost".into(),
+        ..Default::default()
+    };
+    let (tx, mut rx) = mpsc::channel(8);
+    let (out, changes) = prepare(Config::external_only(), request, tx, Some(selection)).await?;
+    assert_eq!(
+        out.reply,
+        fuzukue_v3::guide::answer("/help yulang", false).unwrap()
+    );
+    assert!(out.edits.is_empty() && out.suggestions.is_empty() && out.saves.is_empty());
+    assert!(out.note.is_empty() && changes.is_none());
+    assert!(rx.recv().await.is_none());
+    Ok(())
+}
+
+#[test]
+fn guide_uses_only_the_current_request_and_preserves_selected_material() -> Result<()> {
+    let mut config = Config::external_only();
+    let mut request = input("Yulang の関数で引数の型はどう書けばいい？");
+    assert!(config.prepare_input(&request)?.is_none());
+    let mut packet = serde_json::json!({"message":request.message});
+    config.clone().isolated().add_guide(&mut packet);
+    assert_eq!(packet["message"], request.message);
+    assert_eq!(
+        packet["fuzukue_guide"],
+        fuzukue_v3::guide::reference(&request.message).unwrap()
+    );
+
+    request
+        .history
+        .push(("/help yulang".into(), request.message));
+    request.message = "朝ごはんの献立を考えて".into();
+    assert!(config.prepare_input(&request)?.is_none());
+    assert!(config.guide.is_none());
+
+    request.message = "Yulangの使い方".into();
+    let mut attached = config
+        .clone()
+        .with_inbox(BTreeMap::new(), vec!["sample.yu".into()]);
+    assert!(attached.prepare_input(&request)?.is_none());
+    request.references = Some(References {
+        kind: "reading".into(),
+        materials: BTreeMap::from([("excerpt".into(), "/help".into())]),
+        notes: vec![],
+        skill: String::new(),
+    });
+    assert!(config.prepare_input(&request)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn demo_proposes_edits_and_keeps_their_source_names() {
     let (tx, mut rx) = mpsc::channel(8);
     let demo = Config::demo().with_models("default".into(), vec![("全体".into(), "other".into())]);

@@ -1412,3 +1412,26 @@ v3-hub-delete = 定期実行を削除
 v3-hub-check-path = 作業先からの相対パス（例　src/main.rs）と実行回数を指定してください。
 v3-hub-check-after = 先に完了する依頼を 1 件選んでください。選ぶには、元の依頼とは別の予約が必要です。
 v3-hub-check-input = 時刻または間隔と、実行回数を確認してください。
+
+# 対話で開く使い方と開発
+v3-guide = 使い方・操作
+v3-guide-controls = 操作
+v3-guide-yu-dev = Yulang 開発
+v3-guide-read = この端末で読めるガイド
+v3-guide-open = 画面を開く
+v3-guide-prompts = 依頼の下書き
+v3-guide-prompt-hint = 入力欄に追加します。内容と作業先、実行権限を確認してから送信してください。
+v3-guide-investigate = 構成を調べる
+v3-guide-review = 変更をレビュー
+v3-guide-typecheck = 型とテストを確認
+v3-guide-implement = 機能を追加
+v3-guide-compiler = 言語処理系を直す
+v3-guide-investigate-request = 作業先の README と開発手順を読み、構成、入口になるファイル、動作確認の方法を説明してください。ファイルは変更しないでください。
+v3-guide-review-request = 作業先で現在の Git 差分を読み、動作が変わる点、考えられる不具合、足りないテストを該当箇所とともに報告してください。変更は加えないでください。
+v3-guide-typecheck-request = Yulang CLI で対象の .yu を型検査し、既存テストの結果と失敗箇所を報告してください。変更やインストールは不要です。
+v3-guide-implement-request = Yulang で［追加したい機能］を実装してください。既存の書き方に合わせて最小限の変更とテストを加え、型検査とテストの結果、差分を報告してください。
+v3-guide-compiler-request = Yulang 本体の AGENTS.md と対象の仕様を読み、［発生した問題］を最小例で再現してください。原因を調べ、回帰テストと修正を加え、関連テストの結果を報告してください。
+v3-guide-unavailable = この接続ではその画面を開けません。入力は残しています。
+v3-guide-command = ［使い方・操作］で開ける画面を確認してください。例　/open settings
+v3-guide-no-workspace = 作業先は未選択です。
+v3-guide-available = この対話の権限　{ $mode }
