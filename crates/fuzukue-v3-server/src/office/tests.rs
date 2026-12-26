@@ -108,6 +108,46 @@ fn standalone_restart_does_not_archive_a_desktop_reservation() -> Result<()> {
 }
 
 #[test]
+fn auto_archive_waits_for_the_last_scheduled_run() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_runtime, server) = host(dir.path())?;
+    let mut job = task("a");
+    job.file = DIALOGUE.into();
+    request(&server, Action::Enqueue { jobs: vec![job] })?;
+    let board = request(
+        &server,
+        Action::Schedule {
+            id: "a".into(),
+            trigger: fuzukue_v3::office::Trigger::Interval { minutes: 30 },
+            limit: 1,
+        },
+    )?;
+    let due = board.schedules[0].next_at;
+    {
+        let mut guard = server.office.queue.lock().unwrap();
+        guard.as_mut().unwrap().entries[0].job.status = Status::Done;
+    }
+    server
+        .store
+        .lock()
+        .unwrap()
+        .close_thread(DIALOGUE, Some(5))?;
+    server.archive_due(u64::MAX)?;
+    assert!(!server.store.lock().unwrap().thread(DIALOGUE)?.archived);
+    {
+        let mut guard = server.office.queue.lock().unwrap();
+        let queue = guard.as_mut().unwrap();
+        queue.run_schedules(&mut server.store.lock().unwrap(), true, due)?;
+        assert_eq!(queue.entries.len(), 2);
+        assert_eq!(queue.entries[1].job.status, Status::Queued);
+        queue.entries[1].job.status = Status::Done;
+    }
+    server.archive_due(u64::MAX)?;
+    assert!(server.store.lock().unwrap().thread(DIALOGUE)?.archived);
+    Ok(())
+}
+
+#[test]
 fn validate_batch_before_creating_threads_and_keep_retry_idempotent() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_runtime, server) = host(dir.path())?;

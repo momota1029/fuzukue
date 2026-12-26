@@ -866,7 +866,13 @@ impl Server {
         let mut store = self.store.lock().unwrap();
         store.archive_due(now, |file| {
             queue.entries.iter().any(|e| {
-                e.job.file == file && !matches!(e.job.status, Status::Done | Status::Cancelled)
+                // Between occurrences the source job may already be done.
+                e.job.file == file
+                    && (!matches!(e.job.status, Status::Done | Status::Cancelled)
+                        || queue
+                            .schedules
+                            .iter()
+                            .any(|rule| rule.schedules_job(&e.job.id)))
             })
         })
     }

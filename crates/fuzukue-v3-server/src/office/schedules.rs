@@ -196,6 +196,10 @@ impl Rule {
         !self.state.paused && self.state.issued < self.state.limit
     }
 
+    pub(super) fn schedules_job(&self, id: &str) -> bool {
+        self.active() && self.state.id == id
+    }
+
     fn pause(&mut self, detail: &str) {
         self.state.paused = true;
         self.state.next_at = 0;
