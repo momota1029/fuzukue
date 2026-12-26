@@ -526,7 +526,12 @@ pub fn parse_book_sections(text: &str) -> Result<Vec<BookSection>> {
         }
         let mut cards = Vec::new();
         for item in section["items"].as_sequence().into_iter().flatten() {
-            let id = item.as_str().or_else(|| item["proof"].as_str());
+            // In older harness outlines, {card: id, proof: later} names a
+            // rendering policy. Only a standalone {proof: id} is a card ID.
+            let id = item.as_str()
+                .or_else(|| item["card"].as_str())
+                .or_else(|| item["proof_of"].as_str())
+                .or_else(|| item["proof"].as_str());
             if let Some(id) = id {
                 if !cards.iter().any(|c| c == id) {
                     cards.push(id.to_owned());
@@ -923,5 +928,25 @@ fn saved_book_snapshot_and_file_use_the_same_order_and_proof_ids() -> Result<()>
     assert_eq!(parsed[1].key, "shore-2");
     assert_eq!(from_file[1].key, parsed[1].key);
     assert!(parse_book_sections("sections: [{key: '../bad'}]").is_err());
+    Ok(())
+}
+
+#[test]
+fn book_items_keep_card_ids_instead_of_proof_policies() -> Result<()> {
+    let sections = parse_book_sections(
+        "sections:
+- key: tide
+  items:
+    - gauge
+    - {card: tide, proof: later}
+    - {card: current, proof: omit}
+    - {proof_of: tide}
+    - {proof: gauge}
+- key: shore
+  items: [{proof_of: tide}, {proof: rise}, {card: wave}, ebb]
+",
+    )?;
+    assert_eq!(sections[0].cards, ["gauge", "tide", "current"]);
+    assert_eq!(sections[1].cards, ["tide", "rise", "wave", "ebb"]);
     Ok(())
 }
