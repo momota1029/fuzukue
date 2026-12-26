@@ -301,6 +301,13 @@ def control_click(a, b):
     x.XFlush(display)
 
 
+def open_editor_settings():
+    click(1238, 20)
+    # The OpenRouter connection row sits above the preview and TeX options.
+    wait(lambda: bytes.fromhex("e2f1eb") * 10 in paper_pixels("290x36+262+262"),
+         "preview options visible")
+
+
 def exercise_locator(path):
     def read_region(box):
         return sp.check_output([
@@ -337,9 +344,9 @@ def exercise_locator(path):
     shot("locate-end")
     key("Control_L", "s", delay=0)
     last = marked("locate-saved", first)
-    control_click(368, 300)
+    control_click(368, 272)
     second = marked("locate-math", last)
-    click(375, 539)
+    click(375, 512)
     shot("locate-plain")
     assert position() == second, "ordinary click scrolled the preview"
     key("End")
@@ -349,21 +356,19 @@ def exercise_locator(path):
     assert len({first, second, fourth, last}) == 4, "source jumps selected the same page"
     key("Control_L", "z")
     wait(lambda: "ここに追記。" not in path.read_text(), "undo on the same editor")
-    control_click(382, 780)
+    control_click(382, 752)
     assert marked("locate-final", fourth) == last, "final math formula should be on the last page"
     click(870, 63)
     time.sleep(.4)
     shot("locate-hidden")
-    control_click(362, 300)
+    control_click(362, 272)
     assert marked("locate-shown", last) == second, "clicking in code-only view must open the paper"
-    click(1238, 20)
-    wait(lambda: bytes.fromhex("e2f1eb") * 10 in read_region("290x36+262+218"),
-         "preview options visible")
+    open_editor_settings()
     shot("locate-settings")
-    click(482, 235)
+    click(482, 279)
     click(1006, 64)
     wait(lambda: position() == second, "return from preview options")
-    click(375, 539)
+    click(375, 512)
     key("End")
     paste("手動。")
     wait(lambda: "手動。" in path.read_text(), "save with automatic preview disabled")
@@ -372,7 +377,7 @@ def exercise_locator(path):
     assert position() == second, "autosave should respect manual mode"
     key("Control_L", "z")
     wait(lambda: "手動。" not in path.read_text(), "undo with follow disabled")
-    control_click(375, 539)
+    control_click(375, 512)
     assert marked("locate-manual", second) == fourth, "manual jump should still work"
     assert path.read_text() == locator_manuscript()
 
@@ -436,9 +441,9 @@ def exercise_tex_sync(root):
     assert "The conclusion" in draft.read_text() and "The conclusion" in part.read_text()
     time.sleep(.7 * PACE)
     shot("tex-sync-done")
-    click(1238, 20)
+    open_editor_settings()
     shot("tex-sync-settings")
-    click(491, 296)  # notify
+    click(491, 340)  # notify
     click(1006, 64)
     saved = draft.read_bytes()
     part.write_text(part.read_text().replace("The conclusion", "The assertion"))
@@ -447,8 +452,8 @@ def exercise_tex_sync(root):
     shot("tex-sync-notify")
     click(766, 63)
     wait(lambda: "The assertion" in draft.read_text(), "acknowledge a TeX update", timeout=20)
-    click(1238, 20)
-    click(554, 296)  # off
+    open_editor_settings()
+    click(554, 340)  # off
     shot("tex-sync-off")
     click(1006, 64)
     saved = draft.read_bytes()
@@ -456,8 +461,8 @@ def exercise_tex_sync(root):
     time.sleep(5 * PACE)
     assert draft.read_bytes() == saved, "off must not update the paired draft"
     shot("tex-sync-paused")
-    click(1238, 20)
-    click(401, 296)  # resume
+    open_editor_settings()
+    click(401, 340)  # resume
     click(1006, 64)
     wait(lambda: "The estimate" in draft.read_text(), "resume following", timeout=20)
     assert entry.read_bytes() == original.replace(b"short", b"long")
@@ -1365,12 +1370,12 @@ def exercise_threads(api, profile, older, newer, history):
     wait(lambda: threads() == {**closed, older: opened[older]}, "restore the older chat")
     assert api("sync", "snapshot", file=older)["chat"] == history
     shot("threads-restored", delay=1.2)
-    click(1238, 20)
+    open_editor_settings()
     shot("threads-settings", delay=1.2)
     options = profile / "editor.json"
 
     def select_policy(x, policy):
-        click(x, 397)
+        click(x, 441)
         wait(lambda: options.exists() and json.loads(options.read_text()).get("auto_archive") == policy,
              f"save {policy} preference")
         click(1008, 65)
@@ -1385,8 +1390,7 @@ def exercise_threads(api, profile, older, newer, history):
     shot("threads-pending", delay=1)
     click(80, 194)
     wait(lambda: threads()[older] == opened[older], "reopening cancels the timer")
-    click(1238, 20)
-    time.sleep(.8 * PACE)
+    open_editor_settings()
     select_policy(592, "off")
     click(194, 150)
     wait(lambda: threads()[older].get("closed_at"), "manual archive")
@@ -2086,9 +2090,9 @@ def exercise_update(home, profile, start):
         ])
 
     def open_settings():
-        click(1238, 20)
+        open_editor_settings()
         # The verified payload exists before the old executable has been hashed.
-        wait(lambda: max(pixel(899, 360)) < 100, "close-all button", timeout=30)
+        wait(lambda: max(pixel(899, 404)) < 100, "close-all button", timeout=30)
 
     def blocked():
         wait(lambda: pixel(936, 107) == bytes.fromhex("fff4dc"), "update warning")
@@ -2103,7 +2107,7 @@ def exercise_update(home, profile, start):
     paste(draft)
     open_settings()
     shot("update-ready")
-    apply = (950, 368)
+    apply = (950, 412)
     click(*apply)
     blocked()
     shot("update-unsent")
