@@ -1,0 +1,40 @@
+name: Toryo native isolation probes
+
+'on':
+  push:
+    branches: [toryo-native-probes]
+    paths:
+      - '.github/workflows/toryo-native-probes.yml'
+      - 'scripts/toryo-probes/**'
+  pull_request:
+    paths:
+      - '.github/workflows/toryo-native-probes.yml'
+      - 'scripts/toryo-probes/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS Seatbelt and process group
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and run the native Seatbelt fixture
+        run: bash scripts/toryo-probes/macos.sh
+
+  windows:
+    name: Windows AppContainer and Job Object
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Probe the hosted token and a disposable standard-user sign-in
+        shell: pwsh
+        run: .\scripts\toryo-probes\windows.ps1 -CheckStandardUser
