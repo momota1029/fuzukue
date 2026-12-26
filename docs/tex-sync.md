@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.20](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.20) を
+[Fuzukue v3.0.0-preview.21](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.21) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -209,7 +209,7 @@ TeX から生成する Yumark の複数行の本文を
     2. Collect the terms.
 ```
 
-その後の開発版では、1 つの式番号を共有する `aligned` や `multline` も、式の中で行を分けます。
+preview.21 では、1 つの式番号を共有する `aligned` や `multline` も、式の中で行を分けます。
 `aligned` の行末の `\` は数式内の改行です。`multline` の引数が複数行にわたるときは、
 2 行目からさらに空白 2 個を加えます。
 
@@ -261,7 +261,7 @@ $$
 
 Yumark から新しく TeX を書き出すと、環境の中は空白 2 個ずつ下がります。
 見出しは行頭に置き、段落間の空行は 1 行にまとめます。`verbatim` の中の空白と空行は保ちます。
-開発版では、複数行にまたがる `\resizebox` の引数や、TikZ の `\path` に続く
+複数行にまたがる `\resizebox` の引数や、TikZ の `\path` に続く
 座標と曲線の行も、内側の段ごとに空白 2 個ずつ下げます。
 
 ```tex
@@ -291,7 +291,7 @@ AMS の TeX を書き出すときは、数式の前後が一続きの段落な�
 
 別々の変数を並べる場合は `cal(D) cal(M)` と書きます。書き出すと `\mathcal{D} \mathcal{M}` になります。
 
-既存の組を開発版に移すときは、両方を保存して親原稿で同期し、差分を確認してから次の編集を始めます。
+既存の組を preview.21 に移すときは、両方を保存して親原稿で同期し、差分を確認してから次の編集を始めます。
 旧版の証明で語句や変数を編集していても、行と区切りを対応付けられれば、字下げの変更を先にそろえてから本文を比較します。
 別行数式の変数を 1 文字置き換える場合も、対応する式と変数の位置を特定し、再変換で結果を照合します。
 
@@ -343,7 +343,7 @@ AMS の TeX を書き出すときは、数式の前後が一続きの段落な�
 
 ## 図表とキャプション
 
-後続の開発版では、`amsart`、`article`、`jsarticle`、`ltjsarticle` などの原稿から
+preview.21 では、`amsart`、`article`、`jsarticle`、`ltjsarticle` などの原稿から
 `figure` と `table` を取り込むと、図表の中にキャプションを字下げして置きます。
 図を動かすときは `\figure_block` の下をキャプションごと移します。
 
@@ -392,7 +392,7 @@ AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズ�
 通常の `tabular` は、現在のページの残りに入らず次のページに収まるとき、表全体を送ります。
 `longtable` と 1 ページを超える表は、同じ行のセルをまとめて行間で改ページします。
 
-開発版では、Beamer のスライドで行と列の配置を取得できた表を
+preview.21 では、Beamer のスライドで行と列の配置を取得できた表を
 `tabular` または `tabularx` にまとめて書き出します。
 たとえば次の表では、見出しが太字でも 2 列のまま編集できます。
 各 `\row` の間には空行を入れ、1 行ずつ別の段落にします。
@@ -410,7 +410,7 @@ AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズ�
 
 ## Beamer の図を編集する
 
-開発版では、対応するテーマの `\includegraphics` を、本文と同じ順序で `\graphic` に変換します。
+preview.21 では、対応するテーマの `\includegraphics` を、本文と同じ順序で `\graphic` に変換します。
 例えば、`\column{.48\textwidth}` の中の `\includegraphics[width=.8\linewidth]{plot.png}` は、
 その列の幅の 80% で組みます。`\\[.1cm]` の追加の空きはミリメートルで表します。
 
