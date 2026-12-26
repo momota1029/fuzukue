@@ -1,0 +1,197 @@
+use std::mark::format::*
+use std::mark::article::*
+use std::mark::jlreq::*
+use std::mark::drawing::*
+
+// Interpolate the given points with a local, curvature-continuous path.
+// Each interval is a cubic B-spline with two simple interior knots.
+// See docs/experiments/through.md for the construction and its limits.
+pub through({closed=false, tension=0.0}, points: list point) =
+    my lo(a:float,b:float) = if a < b: a else: b
+    my hi(a:float,b:float) = if a > b: a else: b
+    my add(a:point,b:point) = offset a b.x b.y
+    my sub(a:point,b:point) = offset(a,-b.x,-b.y)
+    my mul(p:point,s:float) = pt(p.x*s,p.y*s)
+    my dot(a:point,b:point) = a.x*b.x+a.y*b.y
+    my det(a:point,b:point) = a.x*b.y-a.y*b.x
+    my finite(x:float) = x-x == 0.0
+    my magnitude(x:float) = if x < 0: -x else: x
+    my square(x:float) = x*x
+    // Normalize by powers of 16 before Newton iteration. This file can also
+    // be used with versions of Yulang that only expose drawing primitives.
+    my root(x:float) =
+        if not (finite x) or x < 0: builtin::abort "invalid through distance"
+        if x == 0: 0.0
+        else:
+            my $a = x
+            my $scale = 1.0
+            for _ in 0..<270:
+                if $a > 16:
+                    &a = $a/16
+                    &scale = $scale*4
+                else if $a < 1:
+                    &a = $a*16
+                    &scale = $scale/4
+                else: last
+            my $r = 2.0
+            for _ in 0..<7: &r = ($r+$a/$r)/2
+            $r*$scale
+    my norm p = root(dot p p)
+    my limit p k =
+        my d = norm p
+        if d > k: mul p (k/d) else: p
+    my same(a:point,b:point) = a.x == b.x and a.y == b.y
+    for p in points:
+        if not (finite p.x and finite p.y): builtin::abort "non-finite through point"
+    my input_count = builtin::length points
+    if input_count < 2: builtin::abort "through needs at least two points"
+    my $vertices = [points[0]]
+    for i in 1..<input_count:
+        my p = points[i]
+        if not (same(p,points[i-1])): &vertices = $vertices+[p]
+    my ps = $vertices
+    my count = builtin::length ps
+    if count < 2: builtin::abort "through needs at least two points"
+    my n = if closed and same ps[0] ps[count-1]: count-1 else: count
+    if closed and n < 3: builtin::abort "closed through needs at least three points"
+    if not (finite tension) or tension < 0 or tension > 1: builtin::abort "through tension must be in [0,1]"
+    my at i = ps[if i < 0: i+n else if i > n-1: i-n else: i]
+    my chord i = sub (at(i+1)) (at i)
+
+    // Equal steps on an ellipse satisfy x+z = 2 cos(angle) y.
+    // Compare that residual with the change in signed circle curvature.
+    my measure x y z one_sided =
+        my m = norm x
+        my n = norm y
+        my o = norm z
+        my total = m+2*n+o
+        my k = hi(-1,lo(2,dot(add x z,y)/(n*n)))
+        my e = sub (add x z) (mul y k)
+        my diff = det(x,y)*norm(add y z)/(m*n)-det(y,z)*norm(add x y)/(n*o)
+        my variation = 2*magnitude(diff)/total
+        // At an open boundary, also test for constant second differences.
+        my boundary() =
+            my bend = norm(sub x y)+norm(sub z y)
+            if bend == 0: variation
+            else:
+                my change = norm(sub(add x z,mul y 2))/bend
+                hi(variation,0.5/(1+square(8*change)))
+        (k,e,norm(e)/total,if one_sided: boundary() else: variation)
+    my average (k,e,r,d) (l,f,s,h) = ((k+l)/2,between(e,f,0.5),(r+s)/2,(d+h)/2)
+    my frame i =
+        my x = chord(i-1)
+        my y = chord i
+        my m = norm x
+        my n1 = norm y
+        my u = mul x (1/m)
+        my v = mul y (1/n1)
+        my turn = dot u v
+        if turn < -0.99999999999999:
+            ((pt(0,0),0.0,x,0.0),(pt(0,0),0.0,y,0.0))
+        else if not closed and n == 3:
+            // Derivative of the interpolating quadratic at centripetal times.
+            my a = root m
+            my b = root n1
+            my t = mul(add u v,1/(a+b))
+            ((mul t (m*b),1.0,x,1.0),(mul t (n1*a),1.0,y,1.0))
+        else:
+            my damp = lo(1,2*(1+turn))
+            my h = lo m n1
+            my ratio = lo(1,4*h/hi(m,n1))
+            my one_sided = not closed and (i == 1 or i == n-2)
+            my left() = measure y x (chord(i-2)) one_sided
+            my right() = measure x y (chord(i+1)) one_sided
+            my (k,e,err,diff) =
+                if not closed and i == 1: right()
+                else if not closed and i == n-2: left()
+                else: average left() right()
+            my alpha = root(2+k)/2
+            // Limit a single local derivative estimate. The floor in the
+            // denominator keeps small perturbations of a circle stable.
+            my room = square(diff)/(1/16+square(err*(1+8*square(err))))
+            my slack = damp*square(square(ratio))*lo(4,room)
+            my correction = limit(mul(e,-1/6),h*lo(0.25,slack/8))
+            my estimate = add(add x y,mul correction 2)
+            my common = dot(estimate,estimate)/(2+k)
+            my reach t =
+                my bound = lo(t,2*h)
+                hi(bound/(1+slack),lo(bound*(1+slack),common/t))
+            my a = reach m
+            my b = reach n1
+            my l = if turn < 0: lo(a,-b/turn) else: a
+            my r = if turn < 0: lo(b,-a/turn) else: b
+            // The two virtual chords get the same correction. The weighted
+            // mean then gives exactly matching signed curvatures.
+            my base = between(x,y,m*l/(m*l+n1*r))
+            my shift = limit(correction,hi(0,lo(dot(base,u),dot(base,v))/2))
+            my tangent = add base shift
+            my t = mul tangent (1/norm(tangent))
+            my side d len distance =
+                my s = root(len*distance*damp)
+                my cosine = lo(1,hi(0,dot(t,d)/len))
+                my c = hi(cosine-slack/4,lo(cosine+slack/4,alpha))
+                my f = lo(1,square(s/len)+slack)/(1+square(8*err))
+                (mul t s,c,add d shift,f)
+            (side x m l,side y n1 r)
+
+    my end_frame d (v,c,b,f) =
+        my z = add(sub(mul d (2*c),v),mul(sub d b,1/hi(0.5,c)))
+        my proposal = between(d,z,f)
+        my s = add(proposal,mul(d,hi(0,1/32-dot(proposal,d)/dot(d,d))))
+        my p = dot s v
+        my velocity = if p < 0: between(s,d,-p/(hi(0,dot(d,v))-p)) else: s
+        (velocity,c,b,0.0)
+    my weights c =
+        my a = (2-square(1-c)/(4-c*c))/(9*(1+c))
+        (a,(8/(1+c)-a)/15)
+    my span p q (s,c,x,_) (t,h,y,_) =
+        my d = sub q p
+        my m = dot d d
+        my (a,b) = weights c
+        my (k,j) = weights h
+        my mismatch = sub(add s t,mul d (c+h))
+        my reach = (1-tension)/root(1+dot(mismatch,mismatch)/m)
+        // Leave a positive gap between the inner control projections.
+        my u = 6*(a*a*dot(x,d)+k*k*dot(y,d))/m
+        my v = (b*dot(s,d)+j*dot(t,d))/m
+        my bound = 0.97
+        my g = lo(reach,2*bound/(root(v*v+4*bound*u)+v))
+        my p1 = add p (mul s (a*g))
+        my p2 = add(add p (mul s (b*g)),mul x (6*square(a*g)))
+        my q1 = sub q (mul t (k*g))
+        my q2 = sub(sub q (mul t (j*g)),mul y (6*square(k*g)))
+        my l = between(p1,p2,0.5)
+        my r = between(q1,q2,0.5)
+        my u1 = between(p2,q2,1/3)
+        my u2 = between(q2,p2,1/3)
+        [curve_to p1 l (between(l,u1,0.5)),curve_to u1 u2 (between(u2,r,0.5)),curve_to r q1 q]
+
+    my stop = if closed: n else: n-1
+    my $steps = [move_to ps[0]]
+    if n == 2 or tension == 1:
+        for i in 1..<n: &steps = $steps+[line_to ps[i]]
+    else:
+        my begin = if closed: 0 else: 1
+        my frames = nondet::list:
+            my i = each begin..<stop
+            frame i
+        for i in 0..<stop:
+            my j = if i+1 == n: 0 else: i+1
+            my d = chord i
+            my (start,finish) =
+                if not closed and i == 0:
+                    my (b,_) = frames[0]
+                    (end_frame d b,b)
+                else if not closed and j == n-1:
+                    my (_,a) = frames[i-begin]
+                    (a,end_frame d a)
+                else:
+                    my (_,a) = frames[i-begin]
+                    my (b,_) = frames[j-begin]
+                    (a,b)
+            &steps = $steps + span (at i) (at j) start finish
+    path: if closed: $steps+[close_path] else: $steps
+
+write_japanese(running="Yumark で作図", manuscript::get())
+
+...

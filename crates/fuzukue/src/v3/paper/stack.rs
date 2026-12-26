@@ -3,7 +3,12 @@
 use super::*;
 use fuzukue_v3::PreviewSite;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[path = "selection.rs"]
+mod selection;
+pub(super) use selection::Selection;
 
 const GAP: f32 = 16.;
 const PREFETCH: usize = 2;
@@ -34,7 +39,7 @@ impl Reveal {
         )
     }
 
-    fn marker(self) -> Div {
+    fn marker(self, tone: Tone) -> Div {
         let site = self.site;
         let height = (site.bottom - site.top).clamp(0.006, 0.08);
         div()
@@ -59,7 +64,7 @@ impl Reveal {
                             .left_0()
                             .w_full()
                             .h(px(1.))
-                            .bg(rgb(0x126759)),
+                            .bg(tone.color(0x126759, 0x79d7bc)),
                     ),
             )
             .child(
@@ -68,7 +73,7 @@ impl Reveal {
                     .left_0()
                     .h_full()
                     .w(px(4.))
-                    .bg(rgb(0x128365)),
+                    .bg(tone.color(0x128365, 0x79d7bc)),
             )
     }
 }
@@ -124,17 +129,24 @@ pub(super) struct Stack {
     // Only a viewport change can request focus. Background work finishing
     // must not steal it from a page the writer just clicked or edited.
     pending: Option<usize>,
+    pub(super) visit: Option<usize>,
+    pub(super) screen: Option<selection::Screen>,
+    // Validated literal edges survive eviction of the anchor's raster,
+    // only for as long as this exact typesetting remains current.
+    selection: Cell<Option<(usize, usize)>>,
     failed: BTreeMap<usize, Instant>,
 }
 
 impl Stack {
     pub(super) fn clear(&mut self, cx: &mut App) {
         for (_, page) in std::mem::take(&mut self.pages) {
-            cx.drop_image(page.image, None);
+            cx.drop_image(page.raster.image, None);
         }
         *self = Self::default();
     }
     pub(super) fn updated(&mut self, page: &Page, old: Option<&Page>, cx: &mut App) {
+        self.screen = None;
+        self.selection.set(None);
         self.reveal = None;
         if old.is_none_or(|p| p.index != page.index) {
             self.jump = Some(page.index);
@@ -149,7 +161,7 @@ impl Stack {
                 && p.width_pt == page.width_pt
                 && p.height_pt == page.height_pt;
             if !keep {
-                cx.drop_image(p.image.clone(), None);
+                cx.drop_image(p.raster.image.clone(), None);
             }
             keep
         });
@@ -162,7 +174,7 @@ impl Stack {
             if keep.contains(i) {
                 true
             } else {
-                cx.drop_image(p.image.clone(), None);
+                cx.drop_image(p.raster.image.clone(), None);
                 false
             }
         });
@@ -179,7 +191,7 @@ fn same_book(a: &Page, b: &Page) -> bool {
 
 fn crisp(p: &Page, width: u32) -> bool {
     let (w, h, _) = super::super::canvas::raster_size(p.width_pt, p.height_pt, Some(width));
-    let size = p.image.size(0);
+    let size = p.raster.image.size(0);
     size.width.0 as u32 == w && size.height.0 as u32 == h
 }
 
@@ -217,7 +229,22 @@ impl Paper {
         true
     }
 
+    // Only the page number and its two buttons explicitly move the input
+    // to another sheet. Source markers and scrolling keep their own focus.
+    pub fn edit_on_arrival(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.motion = Motion::default();
+        self.clicked = None;
+        w.blur(cx);
+        if self.page.as_ref().is_some_and(|p| p.index == index) {
+            self.focus_paper(w, cx);
+        } else {
+            self.stack.visit = Some(index);
+        }
+    }
+
     pub fn jump(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.stack.visit = None;
+        self.stack.screen = None;
         self.stack.reveal = None;
         self.stack.pending = None;
         self.stack.jump = Some(index);
@@ -230,7 +257,6 @@ impl Paper {
         if !self.composing()
             && self.drag.is_none()
             && self.selecting.is_none()
-            && self.formula.is_none()
             && self.motion.turn.is_none()
             && self.page.as_ref().is_some_and(|active| {
                 index < active.count
@@ -313,7 +339,9 @@ impl Paper {
         };
         if let Some(i) = self
             .stack
-            .pending
+            .screen
+            .map(|s| s.index)
+            .or(self.stack.pending)
             .filter(|&i| i < active.count && i != active.index && ready(i))
         {
             if !self
@@ -366,41 +394,67 @@ impl Paper {
         }
         let i = page.index;
         if i == active.index {
-            self.replace_image(page.image, w, cx);
+            self.replace_image(page.raster, w, cx);
             return;
         }
         if let Some(previous) = self.stack.pages.insert(i, page) {
-            cx.drop_image(previous.image, Some(w));
+            cx.drop_image(previous.raster.image, Some(w));
         }
-        if self.stack.pending == Some(i) && self.formula.is_none() && self.motion.turn.is_none() {
+        if let Some(drag) = self.selecting.as_ref().filter(|d| d.moving) {
+            self.extend_selection(drag.pointer, w, cx);
+        } else if self.stack.screen.is_some_and(|s| s.index == i) {
+            self.finish_screen(w, cx);
+        } else if self.stack.pending == Some(i) && self.motion.turn.is_none() {
             self.activate_page(i, w, cx);
         }
         self.stack.trim(cx);
         cx.notify();
     }
 
-    fn observed(&mut self, band: Band, step: f32, w: &mut Window, cx: &mut Context<Self>) {
-        let focus_changed = self.stack.band.focus != band.focus;
+    fn observed(
+        &mut self,
+        band: Band,
+        step: f32,
+        jumped: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_changed = !jumped && self.stack.band.focus != band.focus;
         self.stack.band = band;
         self.stack.step = step;
         self.stack.trim(cx);
-        if focus_changed {
+        if self
+            .stack
+            .screen
+            .is_some_and(|s| s.offset != self.scroll.offset().y)
+        {
+            self.stack.screen = None;
+        }
+        if focus_changed && self.selecting.is_none() && self.stack.screen.is_none() {
             self.stack.pending = None;
-            if self.formula.is_none()
-                && self.motion.turn.is_none()
-                && !self.activate_page(band.focus, w, cx)
-            {
+            if self.motion.turn.is_none() && !self.activate_page(band.focus, w, cx) {
                 self.stack.pending = Some(band.focus);
             }
         }
         cx.notify();
     }
 
-    fn neighbour(&self, i: usize, cx: &Context<Self>) -> impl IntoElement {
-        let mut tile = div().relative().size_full().bg(rgb(0xffffff)).shadow_sm();
-        if let Some(p) = self.stack.pages.get(&i) {
+    fn neighbour(
+        &mut self,
+        i: usize,
+        tone: Tone,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut tile = div()
+            .relative()
+            .size_full()
+            .bg(tone.background())
+            .shadow_sm();
+        if let Some(p) = self.stack.pages.get_mut(&i) {
+            p.raster.prepare(tone, w, cx);
             tile = tile.child(
-                img(p.image.clone())
+                img(p.raster.image.clone())
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -411,6 +465,11 @@ impl Paper {
                 .as_ref()
                 .is_some_and(|active| same_book(p, active))
             {
+                let input = self.input.read(cx);
+                let range = input.selected_range();
+                if !range.is_empty() && self.composed_text.matches(input.text(), &p.source) {
+                    tile = tile.child(ink::highlights(&p.sites, false, None, &range, tone));
+                }
                 let area = Area::default();
                 let mouse = area.clone();
                 let generation = self.generation;
@@ -424,22 +483,33 @@ impl Paper {
                             if generation != this.generation || w.has_marked_text(cx) {
                                 return;
                             }
-                            if this.activate_page(i, w, cx) {
-                                w.prevent_default();
+                            w.prevent_default();
+                            let (x, y) = fraction(e.position, bounds);
+                            if this.stack.pages.get(&i).is_some_and(|page| {
+                                mapping::press(&page.source, &page.sites, x, y).is_some()
+                            }) && this.activate_page(i, w, cx)
+                            {
                                 this.press(e, bounds, w, cx);
                             }
                         }),
                     );
             }
-        } else {
+        }
+        // A distant sheet can be visible before its hit map arrives.
+        // Distinguish that short wait from an intentionally blank page.
+        if !self.stack.pages.contains_key(&i) || self.stack.visit == Some(i) {
             tile = tile.child(
                 div()
                     .absolute()
                     .top_3()
                     .right_4()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(tone.color(0xf1f6f4, 0x27343b))
                     .text_sm()
-                    .text_color(rgb(0x8a9490))
-                    .child((i + 1).to_string()),
+                    .text_color(tone.color(0x47675e, 0xa9bdbb))
+                    .child(format!("{}  {}", i + 1, tr!("v3-loading"))),
             );
         }
         tile
@@ -448,12 +518,19 @@ impl Paper {
 
 impl Render for Paper {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tone = Tone::current(cx);
+        if let Some(page) = &mut self.page {
+            page.raster.prepare(tone, w, cx);
+        }
+        if let Some((_, raster)) = self.drag.as_mut().and_then(|d| d.preview.as_mut()) {
+            raster.prepare(tone, w, cx);
+        }
         let mark = self.stack.reveal;
         let Some(page) = self.page.as_ref().filter(|p| p.count > 1) else {
             if let Some(mark) = mark {
                 let jump = self.stack.jump.take().is_some();
                 let handle = self.scroll.clone();
-                let sheet = self.sheet(cx).child(mark.marker());
+                let sheet = self.sheet(tone, cx).child(mark.marker(tone));
                 return div()
                     .relative()
                     .flex_none()
@@ -481,7 +558,7 @@ impl Render for Paper {
                     })
                     .into_any_element();
             }
-            return self.sheet(cx).into_any_element();
+            return self.sheet(tone, cx).into_any_element();
         };
         let count = page.count;
         let aspect = page.height_pt / page.width_pt;
@@ -532,12 +609,8 @@ impl Render for Paper {
                         _ => Some(i as f32 * new_step),
                     })
                     .or_else(|| resize.then(|| -f32::from(handle.offset().y) * new_step / step));
-                let seen = Band::new(
-                    count,
-                    new_step,
-                    y.unwrap_or(top),
-                    f32::from(viewport.size.height),
-                );
+                let height = f32::from(viewport.size.height);
+                let mut seen = Band::new(count, new_step, top, height);
                 if seen != old || resize || jump.is_some() {
                     let owner = owner.clone();
                     let scroll = handle.clone();
@@ -553,14 +626,25 @@ impl Render for Paper {
                                 } else {
                                     0.
                                 };
-                                pos.y = -px((y + pad).max(0.));
+                                // The last slide may not reach the top of
+                                // the window. Cache the actual visible band
+                                // so the next frame doesn't mistake clamping
+                                // for a wheel movement to a different slide.
+                                pos.y = -px((y + pad).max(0.)).min(scroll.max_offset().y);
                                 scroll.set_offset(pos);
+                                seen =
+                                    Band::new(count, new_step, -f32::from(pos.y) - inset, height);
                             }
-                            this.observed(seen, new_step, w, cx);
+                            this.observed(seen, new_step, jump.is_some(), w, cx);
                         });
                     });
                 }
             });
+        // A rapid wheel movement can scroll the anchor sheet out of the
+        // cache before the pointer's destination is ready. Still catch release.
+        if self.selecting.is_some() && !band.visible(count).contains(&active) {
+            stack = stack.child(capture(Area::default(), cx));
+        }
         for i in band.visible(count) {
             let sheet = div()
                 .absolute()
@@ -570,10 +654,10 @@ impl Render for Paper {
                 .h(px(step - GAP));
             stack = stack.child(if i == active {
                 sheet
-                    .child(self.sheet(cx))
-                    .children(mark.filter(|m| m.site.page == i).map(Reveal::marker))
+                    .child(self.sheet(tone, cx))
+                    .children(mark.filter(|m| m.site.page == i).map(|m| m.marker(tone)))
             } else {
-                sheet.child(self.neighbour(i, cx))
+                sheet.child(self.neighbour(i, tone, w, cx))
             });
         }
         stack.into_any_element()

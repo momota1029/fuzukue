@@ -2,13 +2,12 @@
 use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{ensure, Context as _, Result};
-use gpui_kit::RenderImage;
 use serde::Deserialize;
 
 use super::{
     canvas,
     mapping::{original_offset, Offsets, Site},
-    raster, reflow,
+    raster, reflow, Raster, Tone,
 };
 
 /// Images introduced by this view. Keep previous bytes across incremental
@@ -41,6 +40,7 @@ pub fn image_names(frame: &serde_json::Value) -> Result<Vec<String>> {
 
 #[derive(Default)]
 pub struct Canvas {
+    pub tone: Tone,
     state: canvas::Canvas,
     images: raster::Images,
     book: Option<Accepted>,
@@ -68,8 +68,9 @@ pub struct Page {
     pub count: usize,
     pub(super) area: Option<reflow::Area>,
     pub(super) features: Features,
-    pub(super) image: Arc<RenderImage>,
+    pub(super) raster: Raster,
     pub(super) sites: Vec<Site>,
+    pub(super) commands: Vec<Site>,
     pub(super) slides: Slides,
     pub(super) source: Arc<str>,
 }
@@ -116,9 +117,8 @@ impl Page {
     pub(super) fn after_slide(&self) -> Option<(usize, usize)> {
         let last = self.slides.final_step(self.index);
         let byte = self.at_step(last)?;
-        self.source[byte..]
-            .starts_with('}')
-            .then_some((byte + 1, last + 1))
+        let closing = usize::from(self.source[byte..].starts_with('}'));
+        Some((byte + closing, last + 1))
     }
     fn at_step(&self, index: usize) -> Option<usize> {
         let slide = self.slides.at(index)?;
@@ -127,7 +127,22 @@ impl Page {
         }
         let byte = original_offset(&self.source)(slide.insertions[index - slide.first])?;
         let tail = self.source.get(byte..)?;
-        (tail.starts_with('}') || tail.starts_with("\\pause()")).then_some(byte)
+        if index + 1 < slide.end {
+            return tail.starts_with("\\pause()").then_some(byte);
+        }
+        let Some((_, base)) = crate::indent::slide(&self.source, byte) else {
+            return tail.starts_with('}').then_some(byte);
+        };
+        // Legacy hosts could report the '}' of a nested panel as the end
+        // of an indented slide. Insert *after* it, never in the panel.
+        let end = byte + usize::from(tail.starts_with('}'));
+        let rest = &self.source[end..];
+        if !rest.is_empty() && !rest.starts_with(['\n', '\r']) {
+            return None;
+        }
+        let next = rest.lines().find(|s| crate::indent::prefix(s) != *s);
+        next.is_none_or(|line| crate::indent::prefix(line).len() < base.len())
+            .then_some(end)
     }
 }
 
@@ -142,16 +157,12 @@ impl Canvas {
 
     /// Repaint the accepted display list, preserving its patch base and map.
     /// Resizing or moving between monitors does not need a typesetter request.
-    pub fn resize(
-        &mut self,
-        page: usize,
-        width: u32,
-        sheet: (f32, f32),
-    ) -> Result<Arc<RenderImage>> {
+    pub fn resize(&mut self, page: usize, width: u32, sheet: (f32, f32)) -> Result<Raster> {
         ensure!(self.state.base(page).is_some(), "outdated resize");
         self.state.select(page);
         self.set_width(Some(width));
-        self.state.rasterize(sheet, &self.images)
+        let pixels = self.state.rasterize(sheet, &self.images)?;
+        Ok(Raster::new(pixels, self.tone))
     }
 
     pub fn base(&self, page: usize) -> Option<u64> {
@@ -165,7 +176,7 @@ impl Canvas {
         ticket: super::Placement,
         info: &str,
         frame: serde_json::Value,
-    ) -> Result<Arc<RenderImage>> {
+    ) -> Result<Raster> {
         ensure!(
             self.base(ticket.page) == Some(ticket.revision) && frame["patch"] == false,
             "outdated placement preview"
@@ -182,7 +193,7 @@ impl Canvas {
         );
         let mut preview = canvas::Canvas::default();
         preview.width_px = self.width_px();
-        preview
+        let pixels = preview
             .draw_with_images(
                 ticket.revision,
                 ticket.page,
@@ -190,7 +201,8 @@ impl Canvas {
                 serde_json::from_value(frame)?,
                 &mut self.images,
             )
-            .await
+            .await?;
+        Ok(Raster::new(pixels, self.tone))
     }
 
     /// Supply the original editor text. Its CRLFs and BOM need not match
@@ -241,7 +253,7 @@ impl Canvas {
         let book = &accepted.book;
         ensure!(page < book.count, "Invalid paper page index");
         self.images.update(images);
-        let image = self
+        let pixels = self
             .state
             .draw_with_images(
                 revision,
@@ -256,16 +268,12 @@ impl Canvas {
             area.glyphs = self.state.text_metrics();
         }
         let offsets = &accepted.offsets;
+        let (sites, commands) =
+            super::headings::sites(&self.state, name, &source, offsets, book.width, book.height);
         Ok(Page {
-            image,
-            sites: super::headings::sites(
-                &self.state,
-                name,
-                &source,
-                offsets,
-                book.width,
-                book.height,
-            ),
+            raster: Raster::new(pixels, self.tone),
+            sites,
+            commands,
             source,
             features: Features {
                 revision,
@@ -285,9 +293,60 @@ impl Canvas {
 mod tests {
     use super::super::placement::{press, Hit};
     use super::*;
-    use gpui_kit::{point, px};
+    use gpui_kit::{point, px, RenderImage};
     use serde_json::json;
     use std::io::Cursor;
+
+    #[test]
+    fn pdf_preview_and_ink_share_the_tone_across_resizes_and_patches() -> Result<()> {
+        // A PDF figure arrives as a PNG from the server. Its bytes and
+        // cached, decoded pixels must remain suitable for the next redraw.
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([36, 106, 192]))
+            .write_to(&mut bytes, image::ImageFormat::Png)?;
+        let images = HashMap::from([("図.pdf".into(), bytes.into_inner())]);
+        let info = r#"{"width":60,"height":20,"count":1}"#;
+        let frame = |patch| {
+            let marks = if patch {
+                json!({"start":0,"end":0,"items":[]})
+            } else {
+                json!([[-4, 0, 0, 20, 20, "図.pdf"], [-2, 20, 0, 20, 20, 0x246ac0]])
+            };
+            json!({"patch":patch,"paths":[],"view":json!({"first":0,"pages":[marks]}).to_string()})
+        };
+        let mut canvas = Canvas::default();
+        canvas.set_width(Some(60));
+        canvas.tone = Tone::Inverted;
+        let draw = |canvas: &mut Canvas, revision| {
+            smol::block_on(canvas.draw(
+                revision,
+                0,
+                "main.yu",
+                "",
+                info,
+                frame(revision > 1),
+                &images,
+            ))
+        };
+        let pixel = |raster: &Raster, x: usize| {
+            let w = raster.image.size(0).width.0 as usize;
+            let i = (w * 10 + x) * 4;
+            <[u8; 4]>::try_from(&raster.image.as_bytes(0).unwrap()[i..i + 4]).unwrap()
+        };
+        let dark = draw(&mut canvas, 1)?;
+        assert_eq!(pixel(&dark.raster, 10), [219, 133, 63, 255]);
+        assert_eq!(pixel(&dark.raster, 30), pixel(&dark.raster, 10));
+        assert_eq!(pixel(&dark.raster, 50), [0, 0, 0, 255]);
+        let resized = canvas.resize(0, 120, (60., 20.))?;
+        assert_eq!(pixel(&resized, 20), pixel(&dark.raster, 10));
+        assert_eq!(pixel(&resized, 60), pixel(&dark.raster, 30));
+        canvas.tone = Tone::Original;
+        let light = draw(&mut canvas, 2)?;
+        assert_eq!(pixel(&light.raster, 20), [192, 106, 36, 255]);
+        assert_eq!(pixel(&light.raster, 60), pixel(&light.raster, 20));
+        assert_eq!(pixel(&light.raster, 100), [255; 4]);
+        Ok(())
+    }
 
     #[test]
     fn patch_reuses_marks_but_honors_new_image_bytes() -> Result<()> {
@@ -319,11 +378,13 @@ mod tests {
         let patch = |name: &str| json!({"patch":true,"view":json!({"pages":[{"items":[[-4,0,0,20,20,name]]}]}).to_string()});
         assert_eq!(image_names(&patch("図.jpg"))?, ["図.jpg"]);
         assert!(image_names(&patch("../図.jpg")).is_err());
-        let red = |page: &Page, x| page.image.as_bytes(0).unwrap()[(1200 * 10 + x) * 4 + 2];
+        let red = |page: &Page, x| page.raster.image.as_bytes(0).unwrap()[(1200 * 10 + x) * 4 + 2];
         let before = smol::block_on(canvas.draw(1, 0, "main.yu", "", info, frame(false), &images))?;
         assert!(red(&before, 10usize) >= 250);
         assert_eq!(red(&before, 30), 255);
-        let scaled = canvas.resize(0, 1800, (before.width_pt, before.height_pt))?;
+        let scaled = canvas
+            .resize(0, 1800, (before.width_pt, before.height_pt))?
+            .image;
         assert_eq!(scaled.size(0).width.0, 1800);
         assert_eq!(scaled.size(0).height.0, 45);
         assert_eq!(scaled.as_bytes(0).unwrap()[(1800 * 15 + 45) * 4 + 2], 255);
@@ -415,7 +476,7 @@ mod tests {
         assert_eq!((*left, *top), (620. / 720., 0.));
         let ticket = drag.take_placement(&first, 5).unwrap();
         assert!(drag.take_placement(&first, 5).is_none());
-        let preview = draw(0, &info)?.image;
+        let preview = draw(0, &info)?.raster;
         let mut stale = ticket;
         stale.x = 350;
         drag.accept(stale, Ok(preview.clone()));
@@ -423,7 +484,7 @@ mod tests {
         drag.accept(ticket, Ok(preview.clone()));
         assert!(drag.take_placement(&first, 5).is_none());
         let (display, ops) = drag.paint(&first);
-        assert!(Arc::ptr_eq(&display, &preview) && ops.is_empty());
+        assert!(Arc::ptr_eq(&display, &preview.image) && ops.is_empty());
         let (range, text) = drag.edit(&first).unwrap();
         let mut moved = source.to_owned();
         moved.replace_range(range, &text);
@@ -432,6 +493,40 @@ mod tests {
         assert!(
             matches!(hit(&draw(0,&info)?),Some(Hit::Open(range)) if &source[range.clone()]=="\\place(y=30,x=120){図}")
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS"]
+    fn indented_steps_end_after_a_nested_panel_or_the_final_text() -> Result<()> {
+        use fuzukue_v3::{layout::Composer, Files};
+        let input = include_str!("../../../tests/yumark/slides.yu");
+        let source = format!("\u{feff}{}", input.replace('\n', "\r\n"));
+        let mut composer = Composer::default();
+        let mut canvas = Canvas::default();
+        let file = "slide.yu";
+        let files = Files::new();
+        let end = source.rfind('}').unwrap() + 1;
+        let last = source.trim_end().len();
+        for (index, at, after) in [
+            (0, source.find("\\pause").unwrap(), (end, 2)),
+            (1, end, (end, 2)),
+            (2, last, (last, 3)),
+        ] {
+            let frame = composer.view(file, &source, &files, index, None)?;
+            assert_eq!(frame.count, 3);
+            let page = smol::block_on(canvas.draw(
+                frame.revision,
+                index,
+                file,
+                &source,
+                &frame.info,
+                frame.frame,
+                &HashMap::new(),
+            ))?;
+            assert_eq!(page.insertion(), Some(at), "step {index}");
+            assert_eq!(page.after_slide(), Some(after), "step {index}");
+        }
         Ok(())
     }
 
@@ -482,15 +577,20 @@ write_presentation manuscript::get()
             .is_err());
         assert!(composer.place_current(rev + 1, 0, 0, 360, 200).is_err());
         let trial = composer.place(file, source, &files, rev, 0, 0, 360, 200)?;
-        let preview = smol::block_on(canvas.preview(ticket, &trial.info, trial.frame))?;
+        let preview = smol::block_on(canvas.preview(ticket, &trial.info, trial.frame.clone()))?;
         // Red at the panel center in the trial, white at its old location.
         let pixel = |img: &RenderImage, x: usize, y: usize| {
             let offset = 4 * (y * 1200 + x);
             img.as_bytes(0).unwrap()[offset..offset + 4].to_vec()
         };
-        assert_eq!(pixel(&page.image, 270, 242), [0, 0, 255, 255]);
-        assert_eq!(pixel(&preview, 270, 242), [255; 4]);
-        assert_eq!(pixel(&preview, 800, 483), [0, 0, 255, 255]);
+        assert_eq!(pixel(&page.raster.image, 270, 242), [0, 0, 255, 255]);
+        assert_eq!(pixel(&preview.image, 270, 242), [255; 4]);
+        assert_eq!(pixel(&preview.image, 800, 483), [0, 0, 255, 255]);
+        canvas.tone = Tone::Inverted;
+        let dark = smol::block_on(canvas.preview(ticket, &trial.info, trial.frame))?;
+        assert_eq!(pixel(&dark.image, 270, 242), [0, 0, 0, 255]);
+        assert_eq!(pixel(&dark.image, 800, 483), [0, 0, 255, 255]);
+        canvas.tone = Tone::Original;
         // The pointer moved again before the trial returned. Update flow,
         // but never draw the picture at the old requested coordinates.
         move_to(&mut drag, 228., 108.);
@@ -517,8 +617,8 @@ write_presentation manuscript::get()
             checked.frame,
             &images,
         ))?;
-        assert_eq!(pixel(&moved.image, 580, 330), [0, 0, 255, 255]);
-        assert_eq!(pixel(&moved.image, 270, 242), [255; 4]);
+        assert_eq!(pixel(&moved.raster.image, 580, 330), [0, 0, 255, 255]);
+        assert_eq!(pixel(&moved.raster.image, 270, 242), [255; 4]);
         Ok(())
     }
 }

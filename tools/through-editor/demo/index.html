@@ -1,0 +1,1067 @@
+<!doctype html>
+<html lang="ja" data-start="[[START]]">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>通過曲線と関数グラフ · fuzukue</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --bg: #f4f7f5;
+        --paper: #fff;
+        --pane: #f6f9f8;
+        --ink: #1c3538;
+        --g: #096956;
+        --soft: #e2f2eb;
+        --rule: #d8e3de;
+        --dim: #58706d;
+        --amber: #b24f14;
+        --grid: #e8efec;
+        --gridDot: #bdcec8;
+        --blue: #1e65ac;
+        --dot: #aec5c2;
+        --curve: #0b705e;
+        --comb: #bf7126;
+        --mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #111c1d;
+          --paper: #172829;
+          --pane: #142324;
+          --ink: #e2f0ed;
+          --g: #7de4c6;
+          --soft: #1b4039;
+          --rule: #35514c;
+          --dim: #a6c2bb;
+          --amber: #ffb57e;
+          --blue: #a0cdfa;
+        }
+      }
+      html {
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.55 system-ui,
+          "Hiragino Sans",
+          "Yu Gothic",
+          sans-serif;
+      }
+      body {
+        max-width: 1264px;
+        margin: auto;
+        padding: 24px 30px 50px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-weight: 720;
+        font-size: clamp(22px, 2.5vw, 29px);
+        letter-spacing: 0.015em;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+      h2 {
+        font-size: 15px;
+        font-weight: 680;
+      }
+      header,
+      .row,
+      .tabs,
+      .legend,
+      .tools,
+      .picker,
+      .fields,
+      .switches {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      header,
+      .row {
+        justify-content: space-between;
+      }
+      header {
+        margin: 0 0 15px;
+      }
+      .brand {
+        font: 600 13px/1.5 system-ui;
+        letter-spacing: 0.06em;
+        color: var(--dim);
+        padding-left: 11px;
+        border-left: 1px solid var(--rule);
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        border-radius: 7px;
+        padding: 6px 12px;
+        font-size: 13px;
+        font-weight: 540;
+        line-height: 1.5;
+        white-space: nowrap;
+      }
+      select {
+        max-width: 150px;
+      }
+      button:hover:not(:disabled),
+      button.on {
+        background: var(--soft);
+        border-color: var(--g);
+        color: var(--g);
+      }
+      button.primary {
+        background: var(--g);
+        border-color: var(--g);
+        color: var(--paper);
+        font-weight: 640;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      summary:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 2px solid var(--amber);
+        outline-offset: 2px;
+      }
+      button:disabled,
+      select:disabled {
+        opacity: 0.42;
+        cursor: default;
+      }
+      button.small,
+      .tools button {
+        font-size: 13px;
+        padding: 5px 10px;
+      }
+      button.arrow {
+        font-size: 16px;
+        min-width: 28px;
+        line-height: 1.25;
+        padding: 4px 8px;
+      }
+      button.warn:hover:not(:disabled) {
+        background: var(--paper);
+        border-color: var(--amber);
+        color: var(--amber);
+      }
+      .tabs {
+        gap: 4px;
+        padding-bottom: 14px;
+      }
+      .tabs button {
+        background: transparent;
+        border-color: transparent;
+        padding: 5px 12px;
+      }
+      .tabs button.on {
+        background: var(--soft);
+        border-color: var(--rule);
+        font-weight: 650;
+      }
+      .tabs #blank {
+        background: var(--paper);
+        border-color: var(--rule);
+        font-weight: 640;
+        color: var(--g);
+        margin-right: 7px;
+      }
+      .tabs #blank:hover:not(:disabled) {
+        background: var(--soft);
+        border-color: var(--g);
+      }
+      .tabs .muted {
+        margin-right: 7px;
+      }
+      .tabs button:last-child {
+        margin-left: auto;
+      }
+      .tools {
+        gap: 5px;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 284px;
+        gap: 16px;
+        align-items: stretch;
+      }
+      .plot,
+      aside,
+      .code {
+        background: var(--paper);
+        border-radius: 14px;
+        border: 1px solid var(--rule);
+        overflow: hidden;
+        box-shadow: 0 2px 5px #203b3404;
+      }
+      .plot {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      #stage {
+        position: relative;
+        display: flex;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: #eff4f2;
+        min-height: 260px;
+      }
+      #board {
+        display: block;
+        width: 100%;
+        height: auto;
+        max-height: 75vh;
+        aspect-ratio: 20/11;
+        touch-action: none;
+        cursor: crosshair;
+        user-select: none;
+        -webkit-user-select: none;
+        outline-offset: -2px;
+        background: #fff;
+        overflow: hidden;
+      }
+      #board:focus {
+        outline: none;
+      }
+      #board:focus-visible {
+        outline: 1.5px solid #0b795f;
+        outline-offset: -1.5px;
+      }
+      #board[data-cursor="move"] {
+        cursor: move;
+      }
+      #board[data-cursor="point"] {
+        cursor: grab;
+      }
+      #board[data-cursor="drag"] {
+        cursor: grabbing;
+      }
+      #board * {
+        pointer-events: none;
+      }
+      #board.night {
+        background: #000;
+        --grid: #162523;
+        --gridDot: #38504b;
+        --dot: #5f726b;
+        --comb: #ffb467;
+      }
+      #board.night #paper {
+        fill: #000;
+      }
+      #board.night #frame {
+        fill: #121b20;
+        stroke: #79d7bc;
+      }
+      #board.night #reference {
+        stroke: #ffac78;
+      }
+      #board.night .knob {
+        fill: #09171c;
+        stroke: #8acaff;
+      }
+      #board.night .knob.selected {
+        fill: #3495dd;
+        stroke: #eef7ff;
+      }
+      @media (prefers-color-scheme: light) {
+        #original-label {
+          display: none;
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        #stage {
+          background: #0d1414;
+        }
+      }
+      #viewbar {
+        padding: 10px 13px;
+        border-bottom: 1px solid var(--rule);
+      }
+      #zoom {
+        min-width: 54px;
+        font: 600 13px/1.6 var(--mono);
+        text-align: center;
+        color: var(--dim);
+      }
+      .divider {
+        height: 20px;
+        width: 1px;
+        background: var(--rule);
+        margin: 0 5px;
+      }
+      .legend {
+        font-size: 13px;
+        gap: 13px 16px;
+        padding: 12px 15px;
+        border-top: 1px solid var(--rule);
+        color: var(--dim);
+      }
+      .legend label {
+        font-size: 13px;
+      }
+      #status {
+        font-size: 12px;
+        margin-left: auto;
+        font-variant-numeric: tabular-nums;
+      }
+      aside {
+        padding: 17px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 13px;
+      }
+      hr {
+        margin: 1px 0;
+        border: 0;
+        border-top: 1px solid var(--rule);
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      input[type="checkbox"] {
+        margin: 0;
+        width: 16px;
+        height: 16px;
+        accent-color: var(--g);
+      }
+      input[type="range"] {
+        width: 100%;
+        accent-color: var(--g);
+        margin: 8px 0 1px;
+        cursor: ew-resize;
+        display: block;
+      }
+      input[type="number"],
+      input.coords {
+        min-width: 0;
+        font-variant-numeric: tabular-nums;
+        background: var(--pane);
+        border: 1px solid var(--rule);
+        border-radius: 7px;
+        padding: 6px 8px;
+        font-size: 14px;
+      }
+      input[type="number"] {
+        width: 64px;
+        text-align: center;
+        padding: 3px 4px;
+      }
+      input.coords {
+        width: 100%;
+      }
+      .fields {
+        flex-wrap: nowrap;
+        gap: 12px;
+      }
+      .fields label {
+        flex: 1;
+        min-width: 0;
+        color: var(--dim);
+        font-size: 13px;
+      }
+      .fields input {
+        color: var(--ink);
+      }
+      .muted,
+      summary {
+        font-size: 13px;
+        color: var(--dim);
+      }
+      .readout {
+        font-variant-numeric: tabular-nums;
+        font-weight: 620;
+        color: var(--g);
+        font-size: 13px;
+      }
+      .note {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 6px 22px;
+        justify-content: space-between;
+        margin: 12px 0 16px;
+        min-height: 21px;
+      }
+      #alert,
+      #diagnostic {
+        color: var(--amber);
+        font-size: 13px;
+      }
+      #point {
+        min-width: 49px;
+        text-align: center;
+      }
+      #controls button {
+        flex: 1;
+        padding: 6px 8px;
+      }
+      #controls .tools {
+        min-height: 32px;
+      }
+      #controls,
+      #transform-controls {
+        display: grid;
+        gap: 11px;
+      }
+      #transform-controls .tools button {
+        flex: 1;
+      }
+      #extent {
+        padding: 5px 12px;
+        background: var(--pane);
+        color: var(--g);
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+      #ink {
+        flex: 1;
+        gap: 8px;
+        margin: 2px 0;
+        min-width: max-content;
+      }
+      #ink button {
+        border: none;
+        border-radius: 50%;
+        padding: 0;
+        width: 20px;
+        height: 20px;
+        background: var(--swatch);
+        box-shadow: inset 0 0 0 1px #889f9933;
+        outline-offset: 2px;
+      }
+      #ink button.on {
+        outline: 1.8px solid var(--ink);
+      }
+      #ink button:focus-visible {
+        outline: 2px solid var(--amber);
+      }
+      #ink button:hover:not(:disabled) {
+        box-shadow: 0 0 0 2px var(--rule);
+      }
+      #drawing {
+        font-weight: 560;
+        font-size: 13px;
+        color: var(--g);
+        flex: 1;
+      }
+      #drawing.active {
+        padding: 5px 0;
+      }
+      #thickness {
+        font-size: 13px;
+        padding: 6px 7px;
+        max-width: 92px;
+      }
+      #switches label {
+        flex: 1;
+      }
+      #tension-box {
+        margin-top: 2px;
+      }
+      #hints {
+        font-size: 12px;
+        color: var(--dim);
+        line-height: 1.7;
+      }
+      .code .row {
+        padding: 12px 17px;
+      }
+      pre,
+      textarea {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow: auto;
+        font: 14px/1.65 var(--mono);
+        tab-size: 4;
+      }
+      #source,
+      #editor {
+        display: block;
+        background: var(--pane);
+        border: 0;
+        border-top: 1px solid var(--rule);
+        padding: 15px 18px;
+        max-height: 300px;
+        min-height: 105px;
+        width: 100%;
+      }
+      #editor {
+        resize: vertical;
+        min-height: 160px;
+        outline-offset: -3px;
+        outline-color: var(--g);
+      }
+      #source b {
+        color: var(--g);
+      }
+      #source em {
+        font-style: normal;
+        color: var(--amber);
+      }
+      #source .pt {
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      #source .pt:hover,
+      #source .hit {
+        background: var(--soft);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        text-decoration-color: var(--g);
+      }
+      details {
+        margin-top: 14px;
+      }
+      summary {
+        cursor: pointer;
+        width: fit-content;
+      }
+      details p,
+      details pre {
+        font-size: 13px;
+        color: var(--dim);
+        padding: 8px 0 0;
+        line-height: 1.8;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .knob {
+        fill: #fff;
+        stroke: #176bc3;
+        stroke-width: 2;
+        vector-effect: non-scaling-stroke;
+      }
+      .knob.selected {
+        fill: #176bc3;
+        stroke: #fff;
+        stroke-width: 1.8;
+      }
+      .knob.active {
+        stroke-width: 2.2;
+      }
+      #marquee {
+        fill: #1877d21a;
+        stroke: #176bc3;
+        stroke-width: 1;
+        vector-effect: non-scaling-stroke;
+        stroke-dasharray: 5 3;
+      }
+      #status {
+        white-space: nowrap;
+      }
+      @media (max-width: 1060px) {
+        body {
+          padding: 18px;
+        }
+        main {
+          grid-template-columns: minmax(0, 1fr) 260px;
+          gap: 12px;
+        }
+        aside {
+          padding: 13px;
+        }
+        .brand {
+          display: none;
+        }
+        .legend {
+          gap: 10px 13px;
+        }
+        #stage {
+          min-height: 200px;
+        }
+        #status {
+          display: none;
+        }
+        .tabs {
+          gap: 1px;
+        }
+        .tabs button {
+          padding: 4px 8px;
+        }
+        .tools button {
+          padding: 5px 8px;
+        }
+      }
+      @media (max-width: 895px) {
+        body {
+          padding: 15px 14px 30px;
+        }
+        main {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 12px;
+        }
+        aside {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+          gap: 12px 24px;
+          padding: 15px;
+        }
+        aside hr {
+          display: none;
+        }
+        aside #hints {
+          grid-column: 1/-1;
+        }
+        #stage {
+          min-height: 0;
+        }
+        #board {
+          max-height: 57vh;
+        }
+        header {
+          margin-bottom: 11px;
+        }
+        #source {
+          font-size: 12px;
+          padding: 12px;
+        }
+        .legend {
+          gap: 8px 13px;
+          padding: 9px 12px;
+        }
+        label {
+          font-size: 13px;
+        }
+        .tabs {
+          padding-bottom: 10px;
+        }
+        .note {
+          margin: 10px 0;
+        }
+        #viewbar {
+          padding: 8px 10px;
+        }
+        .code .row {
+          padding: 10px 12px;
+        }
+        .tabs .muted {
+          display: none;
+        }
+      }
+      @media (max-width: 570px) {
+        body {
+          padding: 12px 10px 26px;
+        }
+        header h1 svg {
+          width: 28px;
+          height: 26px;
+        }
+        h1 {
+          gap: 6px;
+          font-size: 20px;
+        }
+        header {
+          align-items: flex-start;
+          gap: 9px;
+        }
+        header button {
+          font-size: 12px;
+          padding: 5px 7px;
+        }
+        #header-load {
+          display: none;
+        }
+        .tabs {
+          gap: 2px;
+        }
+        .tabs button {
+          font-size: 12px;
+          padding: 4px 6px;
+        }
+        .tabs button:last-child {
+          margin-left: 0;
+        }
+        #viewbar .tools {
+          gap: 4px;
+        }
+        .tools button {
+          font-size: 12px;
+          padding: 5px 7px;
+        }
+        .divider {
+          display: none;
+        }
+        #which {
+          font-size: 12px;
+          padding: 5px;
+          max-width: 90px;
+        }
+        #zoom {
+          min-width: 40px;
+          font-size: 12px;
+        }
+        #board {
+          max-height: none;
+        }
+        .legend {
+          gap: 8px 12px;
+        }
+        .legend label {
+          font-size: 12px;
+        }
+        aside {
+          display: flex;
+          padding: 13px;
+          gap: 12px;
+        }
+        aside hr {
+          display: block;
+        }
+        #controls .tools button {
+          font-size: 13px;
+        }
+        .plot,
+        aside,
+        .code {
+          border-radius: 11px;
+        }
+        header .tools {
+          margin-left: auto;
+        }
+        #controls {
+          gap: 9px;
+        }
+        #hints {
+          font-size: 12px;
+        }
+        .note {
+          font-size: 12px;
+        }
+        .code .tools {
+          gap: 4px;
+        }
+        .code .row {
+          gap: 7px;
+        }
+        #ink {
+          gap: 10px;
+        }
+        #viewbar {
+          gap: 7px;
+        }
+        #zoom-tools {
+          width: 100%;
+          margin-left: auto;
+        }
+        #transform {
+          margin-right: auto;
+        }
+        .legend {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          column-gap: 5px;
+        }
+        #viewbar .arrow {
+          min-width: 26px;
+        }
+        .row {
+          gap: 6px;
+        }
+        #ink button {
+          width: 21px;
+          height: 21px;
+        }
+        #ink {
+          gap: 8px;
+        }
+      }
+      [[PLOT.css]]
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>
+        <svg width="43" height="35" viewBox="0 0 45 36" fill="none" aria-hidden="true" style="color: var(--g)">
+          <path d="M4 26Q15 -8 23 17T41 8" stroke="currentColor" stroke-width="3" />
+          <g fill="var(--paper)" stroke="currentColor" stroke-width="2.6">
+            <circle cx="4" cy="26" r="2.7" />
+            <circle cx="23" cy="17" r="3.5" />
+            <circle cx="41" cy="8" r="2.7" />
+          </g></svg
+        >作図<span class="brand">fuzukue / Yulang</span>
+      </h1>
+      <nav class="mode" aria-label="作図の種類">
+        <button id="mode-curves" class="on" aria-pressed="true">通過曲線</button>
+        <button id="mode-graph" aria-pressed="false">関数グラフ</button>
+      </nav>
+      <div class="tools" id="curve-actions">
+        <button id="header-load">原稿を開く</button><button id="svg">SVG を保存</button
+        ><button class="primary" id="article">原稿を保存</button>
+      </div>
+      <div class="tools" id="graph-actions" hidden>
+        <button id="graph-load">原稿を開く</button>
+        <button id="graph-svg">SVG を保存</button>
+        <button class="primary" id="graph-article">原稿を保存</button>
+      </div>
+      <input type="file" id="file" accept=".yu,.txt" hidden />
+    </header>
+    <div id="curve-panel">
+    <div id="presets" class="tabs" aria-label="作例">
+      <button id="blank">白紙から</button><span class="muted">作例</span>
+    </div>
+    <main>
+      <section class="plot" aria-label="作図">
+        <div class="row" id="viewbar">
+          <div class="tools">
+            <select id="which" aria-label="編集する線"></select
+            ><button id="new">＋ 線を描く</button><button id="finish" hidden>確定</button
+            ><button id="stop" hidden>中止</button><span class="divider"></span
+            ><button id="undo" title="Ctrl＋Z">元に戻す</button
+            ><button id="redo" title="Ctrl＋Y">やり直す</button>
+          </div>
+          <div class="tools" id="zoom-tools">
+            <button id="transform" title="線全体または選んだ点を変形（T）">変形</button
+            ><span class="divider"></span><button class="arrow" id="minus" aria-label="縮小">−</button
+            ><output id="zoom">100%</output><button class="arrow" id="plus" aria-label="拡大">+</button
+            ><button id="fit">全体表示</button>
+          </div>
+        </div>
+        <div id="stage">
+          <svg
+            id="board"
+            viewBox="0 0 20000 11000"
+            xmlns="http://www.w3.org/2000/svg"
+            tabindex="0"
+            role="group"
+            aria-label="曲線を描く。点をドラッグして編集。"
+          >
+            <defs>
+              <pattern id="grid" width="500" height="500" patternUnits="userSpaceOnUse">
+                <path d="M 500 0 L0 0 0 500" fill="none" stroke="var(--grid)" stroke-width="1" />
+              </pattern>
+              <pattern id="dots" width="1000" height="1000" patternUnits="userSpaceOnUse">
+                <circle id="grid-dot" r="25" fill="var(--gridDot)" />
+              </pattern>
+            </defs>
+            <rect id="paper" fill="#fff" />
+            <rect id="lines" fill="url(#grid)" />
+            <rect id="dot-grid" fill="url(#dots)" />
+            <g id="curves" fill="none" stroke-linejoin="round" stroke-linecap="round"></g>
+            <g fill="none" stroke-linejoin="round" stroke-linecap="round" pointer-events="none">
+              <path
+                id="guide"
+                stroke="#607674"
+                stroke-dasharray="1 5"
+                stroke-width="2"
+                vector-effect="non-scaling-stroke"
+              />
+              <path id="poly" stroke="var(--dot)" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+              <path id="comb" stroke="var(--comb)" stroke-width="1.1" vector-effect="non-scaling-stroke" />
+              <path
+                id="reference"
+                stroke="#b24f14"
+                stroke-dasharray="6 6"
+                stroke-width="2"
+                vector-effect="non-scaling-stroke"
+              />
+            </g>
+            <g id="knots"></g>
+            <g id="frame" fill="white" stroke="#126759"></g>
+            <g id="ghost" pointer-events="none" display="none">
+              <circle fill="#0b705e" />
+              <path stroke="#fff" vector-effect="non-scaling-stroke" stroke-width="1.6" />
+            </g>
+            <rect id="marquee" display="none" pointer-events="none" />
+          </svg>
+        </div>
+        <div class="legend">
+          <label><input id="snap" type="checkbox" />吸着</label>
+          <label><input id="showdots" type="checkbox" checked />通過点</label>
+          <label><input id="showpoly" type="checkbox" />補助線</label>
+          <label><input id="showcomb" type="checkbox" />曲率</label>
+          <label><input id="compare" type="checkbox" />比較線</label>
+          <label id="original-label"><input id="original" type="checkbox" />元の色</label>
+          <span id="status"></span>
+        </div>
+      </section>
+      <aside>
+        <section id="transform-controls" hidden>
+          <div class="row">
+            <h2 id="transform-title">線全体を変形</h2>
+            <button id="edit-points">点の編集へ</button>
+          </div>
+          <output id="extent"></output>
+          <div class="tools"><button id="flip-x">左右反転</button><button id="flip-y">上下反転</button></div>
+          <div class="tools"><button id="turn-left">左 90°</button><button id="turn-right">右 90°</button></div>
+        </section>
+        <section id="controls">
+          <div class="row">
+            <h2 id="point-title">通過点</h2>
+            <div class="tools">
+              <button class="arrow" id="prev" aria-label="前の点">‹</button
+              ><output id="point" class="readout"></output
+              ><button class="arrow" id="next" aria-label="次の点">›</button>
+            </div>
+          </div>
+          <div class="fields">
+            <label>X <input id="x" class="coords" inputmode="numeric" maxlength="6" /></label
+            ><label>Y <input id="y" class="coords" inputmode="numeric" maxlength="6" /></label>
+          </div>
+          <div class="tools">
+            <button id="corner" title="C キーで切り替え">角</button><button id="reshape">分割</button
+            ><button class="warn" id="remove">点を削除</button>
+          </div>
+          <div class="tools">
+            <button id="all">全点を選択</button><button id="align-x">X 揃え</button
+            ><button id="align-y">Y 揃え</button>
+          </div>
+        </section>
+        <hr />
+        <section id="controls-line" style="display: grid; gap: 11px">
+          <div class="row">
+            <h2>線の調整</h2>
+            <div class="tools">
+              <button id="reverse" title="通過点の順序を逆にする">逆順</button
+              ><button id="duplicate">複製</button><button class="warn" id="delete-line">削除</button>
+            </div>
+          </div>
+          <div class="row" id="stack" hidden>
+            <span class="muted">重なり順</span>
+            <div class="tools">
+              <button id="lower" title="一つ奥に移動（Shift＋PageDown）">背面へ</button
+              ><button id="raise" title="一つ手前に移動（Shift＋PageUp）">前面へ</button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="picker" id="ink" aria-label="線の色"></div>
+            <select id="thickness" aria-label="線の太さ">
+              <option value="45">細線</option>
+              <option value="80">標準</option>
+              <option value="160">太線</option>
+            </select>
+          </div>
+          <div class="row" id="switches">
+            <label><input id="closed" type="checkbox" />線を閉じる</label
+            ><label><input id="fill" type="checkbox" />塗り</label>
+          </div>
+          <div id="tension-box">
+            <div class="row">
+              <label for="tension"><strong>張り</strong></label
+              ><label
+                ><input
+                  id="percentage"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  aria-label="張り（パーセント）"
+                />
+                %</label
+              >
+            </div>
+            <input id="tension" type="range" min="0" max="100" step="1" value="0" />
+            <div class="row muted"><span>自動</span><span>折れ線</span></div>
+          </div>
+        </section>
+        <hr />
+        <p id="hints"></p>
+      </aside>
+    </main>
+    <div class="note muted"><span id="drawing"></span><span id="alert" role="status"></span></div>
+    <section class="code">
+      <div class="row">
+        <h2 id="code-title">Yulang</h2>
+        <div class="tools">
+          <button id="load">開く</button>
+          <button id="edit-part" title="選んだ点または曲線のコードを編集（Ctrl＋E）。Shift を押しながら開くと曲線全体を編集">部分編集</button>
+          <button id="edit-code">コードを編集</button>
+          <button id="discard" hidden>破棄</button>
+          <button id="apply" class="primary" hidden>図に反映</button>
+          <button id="copy" class="primary">コードをコピー</button>
+        </div>
+      </div>
+      <pre id="source" tabindex="0" aria-label="図の Yulang コード"></pre>
+      <p id="diagnostic" role="status" style="padding: 4px 16px 10px" hidden></p>
+      <textarea id="editor" hidden spellcheck="false" aria-label="Yulang コードの編集"></textarea>
+    </section>
+    <details>
+      <summary>操作方法と書き出し</summary>
+      <p>
+        複数の線を描いたら、作図面左上の一覧、または PageUp・PageDown
+        で順に選べます。重なって見えない線も選択できます。［前面へ］［背面へ］で重なり順を一つ変えると、原稿と
+        SVG でも同じ順序で描画されます。
+      </p>
+      <p>
+        ［白紙から］で新しい図を始めます。2 点以上置いたら Enter またはダブルクリックで確定、Esc
+        で前の図へ戻ります。作図面で Ctrl＋C を押すと図全体をコピーできます。Ctrl＋V
+        はコピーした図を開きます。直前の図は Ctrl＋Z で復元できます。
+      </p>
+      <p>
+        点をクリックして選び、座標またはドラッグで動かします。Ctrl（Mac では
+        ⌘）とクリックで選択を追加または解除し、余白をドラッグすると範囲選択できます。最後に選んだ点が整列と座標入力の基準になります。Shift
+        とクリックで点を削除、Shift とドラッグで水平・垂直に固定、Alt で吸着を一時解除します。矢印キーは
+        50、Shift と同時に押すと 500、Alt と同時に押すと 1 移動します。原点は左上で、1000 が 1 em です。
+      </p>
+      <p>
+        線をダブルクリックすると最寄りの位置に通過点が増え、近くの区間が再計算されます。2
+        回目を押したまま引くと、追加した点をそのまま移動できます。丸はなめらかな点、ひし形は角。C
+        キーで切り替えます。［＋ 線を描く］で新しい線を描き、Enter で確定、Esc
+        で取り消します。始点に戻ると輪になります。端を選んで［描き足す］を押すと、同じ太さ・色・張りの別の線の端に緑の輪が出ます。Ctrl
+        を押しながら緑の輪をクリックすると、二本の線を結合できます。
+      </p>
+      <p>
+        ［変形］または T
+        キーで線全体、複数選択時は選んだ点だけを変形します。四角をドラッグして縦横に伸縮し、緑の丸で回転します。枠内のドラッグで移動、Shift
+        と同時にドラッグすると縦横比を維持、回転は 15°
+        刻みになります。表示寸法は通過点を囲む枠の幅と高さです。線幅は変化しません。
+      </p>
+      <p>
+        ホイールで拡大、中央ボタンまたはスペースキーを押しながらドラッグで表示位置を動かせます。点は [ と ]
+        で順番に選べます。Ctrl＋Z で取り消し、Ctrl＋Y でやり直し。線の張りが 100%
+        になると折れ線になります。曲率のくしは符号付き曲率の向きと大きさを表し、長い線は途中で打ち切ります。橙の破線は、同じ点をなめらかにつなぐ求心性
+        Catmull–Rom 曲線です。半円の例では点線が目標の円弧です。
+      </p>
+      <p>
+        このページはファイル内の JavaScript と WebAssembly
+        で動きます。ダークモードでは図の明度を反転します。［元の色］で出力時の色を確認できます。［原稿を保存］は関数を含む単独の
+        Yumark 原稿を書き出します。［開く］はこのページで保存した原稿か、通過曲線だけで構成された直接の
+        <code>\drawing(...)</code> を扱えます。［コードを編集］ではプレビューの点を押すと対応する
+        <code>pt</code> が選択されます。コードの読み取りには fuzukue
+        と同じパーサーを使い、入力内容を実行しません。編集履歴はページを閉じると消えるので、必要な図はファイルに保存してください。
+      </p>
+    </details>
+    </div>
+    [[PLOT.html]]
+    <details>
+      <summary>使用ライブラリとライセンス</summary>
+      <pre>[[LICENSES]]</pre>
+    </details>
+    <script>
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+      const svg = $("board");
+      const on = (id, event, f) => $(id).addEventListener(event, f);
+      const raw = Uint8Array.from(atob("[[WASM]]"), (ch) => ch.charCodeAt(0));
+      const engine = new WebAssembly.Instance(new WebAssembly.Module(raw)).exports;
+      /*[[CONTROLS]]*/
+      [[PLOT.js]]
+    </script>
+  </body>
+</html>

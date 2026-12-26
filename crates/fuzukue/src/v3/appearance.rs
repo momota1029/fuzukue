@@ -1,10 +1,11 @@
-//! The application palette is shared by the GPUI windows. Page ink and
-//! exported files always use the document's own fonts and colors.
+//! The application palette is shared by the GPUI windows. The paper
+//! preference only affects the on-screen preview.
 use super::*;
 use gpui_kit::component::{
     button::Button,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
+    switch::Switch,
     v_flex, ActiveTheme as _,
 };
 use gpui_kit::{base::StyledExt as _, div};
@@ -36,6 +37,8 @@ pub fn rgb(color: u32) -> gpui_kit::Rgba {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Style {
     pub dark: bool,
+    #[serde(default)]
+    invert_pdf_lightness: bool,
     ui: String,
     code: String,
     #[serde(skip)]
@@ -43,6 +46,14 @@ pub(crate) struct Style {
 }
 
 impl Style {
+    fn paper_tone(&self) -> paper::Tone {
+        if self.dark && self.invert_pdf_lightness {
+            paper::Tone::Inverted
+        } else {
+            paper::Tone::Original
+        }
+    }
+
     pub fn load(profile: &Path, w: &mut Window, cx: &mut gpui_kit::App) -> Self {
         let mut style: Self = std::fs::read(profile.join("appearance.json"))
             .ok()
@@ -57,6 +68,7 @@ impl Style {
     }
     fn apply(&self, w: &mut Window, cx: &mut gpui_kit::App) {
         DARK.set(self.dark);
+        cx.set_global(self.paper_tone());
         Theme::change(
             if self.dark {
                 ThemeMode::Dark
@@ -122,7 +134,26 @@ impl Desk {
                     })),
             );
         }
-        panel = panel.child(choices);
+        panel = panel.child(choices).child(
+            v_flex()
+                .gap_1()
+                .child(
+                    Switch::new("invert-pdf-lightness")
+                        .label(tr!("v3-invert-pdf-lightness"))
+                        .color(rgb(0x126759))
+                        .checked(self.appearance.invert_pdf_lightness)
+                        .on_change(cx.listener(|s, checked: &bool, w, cx| {
+                            s.appearance.invert_pdf_lightness = *checked;
+                            s.apply_appearance(w, cx)
+                        })),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0x657876))
+                        .child(tr!("v3-invert-pdf-tip")),
+                ),
+        );
         for (is_code, title, current) in [
             (false, tr!("v3-font-ui"), &self.appearance.ui),
             (true, tr!("v3-font-code"), &self.appearance.code),
@@ -171,4 +202,20 @@ impl Desk {
         }
         panel.child(div().text_color(rgb(0x657876)).child(tr!("v3-font-tip")))
     }
+}
+
+#[test]
+fn pdf_inversion_is_opt_in_and_remembered_across_theme_changes() {
+    let mut style: Style =
+        serde_json::from_str(r#"{"dark":true,"ui":"Sans","code":"Mono"}"#).unwrap();
+    assert_eq!(style.paper_tone(), paper::Tone::Original);
+    assert_eq!(style.code_family(), "Mono");
+    style.invert_pdf_lightness = true;
+    assert_eq!(style.paper_tone(), paper::Tone::Inverted);
+    style.dark = false;
+    let mut loaded: Style = serde_json::from_slice(&serde_json::to_vec(&style).unwrap()).unwrap();
+    assert_eq!(loaded.paper_tone(), paper::Tone::Original);
+    loaded.dark = true;
+    assert_eq!(loaded.paper_tone(), paper::Tone::Inverted);
+    assert_eq!(loaded.ui, "Sans");
 }

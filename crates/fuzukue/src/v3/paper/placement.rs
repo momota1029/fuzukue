@@ -5,6 +5,7 @@ pub(crate) use target::Source;
 use super::{
     engine::Page,
     ink::{Op, Rect},
+    Raster,
 };
 use gpui_kit::{px, Pixels, Point, RenderImage};
 use std::{ops::Range, sync::Arc};
@@ -34,7 +35,7 @@ pub(super) struct Drag {
     pub moving: bool,
     pub point: Position,
     sent: Option<Placement>,
-    pub preview: Option<(Position, Arc<RenderImage>)>,
+    pub preview: Option<(Position, Raster)>,
     pub rejected: Option<Position>,
     /// Keep the last pixels until the committed source gets its canonical view.
     pub committed: Option<String>,
@@ -105,7 +106,7 @@ impl Drag {
     pub fn accept(
         &mut self,
         ticket: Placement,
-        result: anyhow::Result<Arc<RenderImage>>,
+        result: anyhow::Result<Raster>,
     ) -> Option<Arc<RenderImage>> {
         if self.sent != Some(ticket) {
             return None;
@@ -119,9 +120,9 @@ impl Drag {
             return None;
         }
         match result {
-            Ok(image) => {
+            Ok(raster) => {
                 self.rejected = None;
-                self.preview.replace((at, image)).map(|(_, image)| image)
+                self.preview.replace((at, raster)).map(|(_, old)| old.image)
             }
             Err(_) => {
                 self.rejected = Some(at);
@@ -135,13 +136,13 @@ impl Drag {
     pub fn paint(&self, page: &Page) -> (Arc<RenderImage>, Vec<Op>) {
         let origin = self.target.origin;
         if !self.moving || self.point == origin {
-            return (page.image.clone(), vec![]);
+            return (page.raster.image.clone(), vec![]);
         }
         let (at, image) = self
             .preview
             .as_ref()
-            .map(|(p, img)| (*p, img))
-            .unwrap_or((origin, &page.image));
+            .map(|(p, raster)| (*p, &raster.image))
+            .unwrap_or((origin, &page.raster.image));
         if at == self.point {
             return (image.clone(), vec![]);
         }

@@ -1,0 +1,16 @@
+use std::mark::format::*
+use std::mark::slides::*
+
+write_presentation manuscript::get()
+
+...
+
+\slide[最初]:
+    説明
+
+    \pause()
+
+    \place(x=42, y=55, width=240, height=180, wrap=false){本文}
+
+\slide[次]:
+    終り

@@ -12,6 +12,7 @@ import subprocess as sp
 import sys
 import tarfile
 import tempfile
+import textwrap
 import time
 from contextlib import nullcontext
 from http.server import ThreadingHTTPServer
@@ -29,6 +30,9 @@ xt = C.CDLL("libXtst.so.6")
 x.XOpenDisplay.restype = C.c_void_p
 display = C.c_void_p(x.XOpenDisplay(None))
 assert display.value
+x.XInternAtom.restype = C.c_ulong
+x.XGetSelectionOwner.restype = C.c_ulong
+CLIPBOARD = C.c_ulong(x.XInternAtom(display, b"CLIPBOARD", 0))
 # On a heavily loaded Xvfb machine software rendering can span multiple
 # input events. Scale the input cadence without changing the assertions.
 PACE = max(1, min(10, int(os.environ.get("V3_SHOT_PACE", "1"))))
@@ -63,7 +67,7 @@ def key(*keys, delay=0.18):
 
 
 def paste(text):
-    sp.run(["xsel", "-ib"], input=text.encode(), check=True)
+    own_clipboard(text.encode())
     key("Control_L", "v")
 
 
@@ -269,7 +273,10 @@ jsarticle(margin=20, manuscript::get())
             f"この段落では、空間の二点を結ぶ経路を考える。距離は常に非負であり、"
             f"互いに異なる二点の距離がゼロになることはない。第{i}章の例{j}。\n\n"
             for j in range(1, 18)))
-    return prefix + "\\newpage()\n\n".join(pages)
+    body = "\\newpage()\n\n".join(pages)
+    if os.environ.get("V3_SHOT_PAGES") == "indent":
+        body = "\\proof:\n" + textwrap.indent(body, "    ")
+    return prefix + body
 
 
 def locator_manuscript():
@@ -349,10 +356,12 @@ def exercise_locator(path):
     control_click(362, 300)
     assert marked("locate-shown", last) == second, "clicking in code-only view must open the paper"
     click(1238, 20)
+    wait(lambda: bytes.fromhex("e2f1eb") * 10 in read_region("290x36+262+218"),
+         "preview options visible")
     shot("locate-settings")
     click(482, 235)
     click(1006, 64)
-    time.sleep(.5)
+    wait(lambda: position() == second, "return from preview options")
     click(375, 539)
     key("End")
     paste("手動。")
@@ -455,7 +464,44 @@ def exercise_tex_sync(root):
     shot("tex-sync-resumed")
 
 
+def exercise_slide_scroll(path):
+    before = path.read_text()
+    wait(lambda: bytes.fromhex("ffffff") * 90 in paper_pixels("260x10+326+148") and
+         min(paper_pixels("220x80+272+125")) < 90, "slide stack", timeout=45)
+    click(348, 224)
+    shot("slides-first")
+    numbers = {}
+    for n, (action, page) in enumerate([("Page_Down", 2), ("Page_Down", 3),
+                                        ("Page_Up", 2), ("Page_Up", 1),
+                                        ("jump", 3), ("prev", 2), ("next", 3)]):
+        if action == "jump":
+            key("Control_L", "g")
+            key(str(page))
+            key("Return")
+        elif action in ("prev", "next"):
+            click(665 if action == "prev" else 727, 64)
+        else:
+            key(action)
+        time.sleep(.45 * PACE)
+        shot(f"slides-step-{n}")
+        number = paper_pixels("34x16+679+55")
+        assert number == numbers.setdefault(page, number), ("page number", action, page)
+        paste("挿入位置")
+        wait(lambda: "挿入位置" in path.read_text(), "keyboard input after changing slides")
+        edited = path.read_text()
+        assert edited.replace("挿入位置", "", 1) == before
+        assert edited.split("挿入位置")[0].count(r"\slide[") == page, (n, page, edited)
+        key("Control_L", "z")
+        wait(lambda: path.read_text() == before, "revert test input")
+        time.sleep(.55 * PACE)
+    print("paper: one slide per page key in both directions, including the last partial scroll")
+
+
 def exercise_continuous(path):
+    if os.environ.get("V3_SHOT_PAGES") == "slides":
+        exercise_slide_scroll(path)
+        return
+
     def wheel(steps):
         move(732, 670)
         for _ in range(abs(steps)):
@@ -466,10 +512,17 @@ def exercise_continuous(path):
         time.sleep(.7 * PACE)
 
     source = continuous_manuscript()
-    time.sleep(5 * PACE)
+    wait(lambda: min(paper_pixels("420x260+372+200")) < 70 and
+         max(paper_pixels("420x260+372+200")) == 255, "first paper page", timeout=45)
     shot("first-page")
+    if os.environ.get("V3_SHOT_PAGES") == "jump":
+        exercise_page_jump(path, source)
+        return
     wheel(10)
     shot("first-boundary")
+    if os.environ.get("V3_SHOT_PAGES") in ("select", "indent"):
+        exercise_page_selection(path, source)
+        return
     click(427, 676)
     for k in "abcxyz":
         key(k, delay=.045)
@@ -486,6 +539,166 @@ def exercise_continuous(path):
     wheel(-19)
     shot("second-page-undo")
     print("v3 UI: one column, edit and undo on the lower page across a boundary")
+
+
+def exercise_page_jump(path, source):
+    def position():
+        return paper_pixels("42x18+743+55")
+
+    def editable():
+        if bytes.fromhex("1463d0") in paper_pixels("26x24+322+243"):
+            return True
+        # Capture the placeholder when the map takes more than one frame.
+        if (not (OUT / "pages-loading.png").exists() and
+                bytes.fromhex("f1f6f4") * 20 in paper_pixels("180x50+843+110")):
+            shot("pages-loading", delay=0)
+        return False
+
+    first = position()
+    click(447, 362)
+    key("Control_L", "g")
+    shot("pages-choose")
+    key("9")
+    key("Return")
+    shot("pages-too-far")
+    assert path.read_text() == source, "invalid page edited text"
+    key("Control_L", "a")
+    own_clipboard("７".encode())
+    key("Control_L", "v")
+    key("Return", delay=.08)
+    # A new page number can precede its raster and source map. Wait for
+    # the paper caret at the start of the new body before sending text.
+    wait(lambda: position() != first and editable(), "editable seventh page", timeout=30)
+    shot("pages-seventh")
+    # No click: a numeric jump should put typing on the new page.
+    own_clipboard("七枚目".encode())
+    key("Control_L", "v")
+    try:
+        wait(lambda: "七枚目" in path.read_text(), "input on destination")
+    except AssertionError:
+        shot("pages-input-failed")
+        raise
+    edited = path.read_text()
+    assert edited.replace("七枚目", "", 1) == source
+    assert edited.index("# 関数の合成") < edited.index("七枚目") < edited.index("# 補足と展望")
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == source, "undo on destination")
+    click(764, 62)
+    time.sleep(.6 * PACE)
+    key("1")
+    key("Return")
+    move(656, 288)
+    wait(lambda: position() == first and editable(),
+         "jump back by clicking the page number", timeout=30)
+    shot("pages-home")
+    assert path.read_text() == source
+    print("paper: Ctrl+G, invalid page, full-width number, edit on target and click to jump back")
+
+
+def own_clipboard(raw):
+    # xsel forks before taking ownership. Asking the previous owner for
+    # its text while it exits can block. Ask X for the owner directly.
+    previous = x.XGetSelectionOwner(display, CLIPBOARD)
+    sp.run(["xsel", "-ib"], input=raw, check=True)
+    wait(lambda: x.XGetSelectionOwner(display, CLIPBOARD) not in (0, previous),
+         "X11 clipboard ownership")
+
+
+def copy_selection():
+    sentinel = b"waiting for selection"
+    own_clipboard(sentinel)
+    key("Control_L", "c")
+    text = None
+
+    def ready():
+        nonlocal text
+        raw = sp.check_output(["xsel", "-ob"], timeout=5)
+        if raw and raw != sentinel:
+            text = raw.decode()
+            return True
+
+    wait(ready, "fresh clipboard selection", timeout=5)
+    return text
+
+
+def exercise_page_selection(path, source):
+    def line(start, end):
+        # Pick a normal body glyph on the first long line in this band.
+        pixels = paper_pixels(f"60x{end - start}+560+{start}")
+        for y in range(end - start):
+            row = pixels[y * 180:(y + 1) * 180:3]
+            if sum(value < 130 for value in row) > 3:
+                return 560 + row.index(min(row)), start + y + 3
+
+    def copy():
+        text = copy_selection()
+        assert text in source, text[:120]
+        return text
+
+    def drag(start, end):
+        move(*start)
+        mouse(True)
+        time.sleep(.35 * PACE)
+        move(*end)
+        mouse(False)
+
+    wait(lambda: line(670, 780), "second page rendered", timeout=30)
+    first, second = line(156, 260), line(670, 780)
+    assert first and second
+    drag(first, second)
+    shot("pages-selected")
+    selection = copy()
+    assert r"\newpage()" in selection and "# 三角不等式" in selection
+    if os.environ.get("V3_SHOT_PAGES") == "indent":
+        assert "\n    \\newpage()\n\n    # 三角不等式" in selection
+        assert "\\proof:" not in selection
+    drag(second, first)
+    assert copy() == selection, "backwards selection changed the anchor"
+    shot("pages-reversed")
+    click(*first)
+    key("Shift_L", "Page_Down")
+    shot("pages-keyboard")
+    assert r"\newpage()" in copy()
+    for _ in range(7):
+        key("Shift_L", "Page_Down", delay=.31)
+    shot("pages-long")
+    assert copy().count(r"\newpage()") >= 4, "selection lost its first page"
+    assert bytes.fromhex("e2f1eb") * 10 in paper_pixels("190x36+550+46"), "missing annotate action"
+    for _ in range(9):
+        key("Page_Up", delay=.25)
+    wait(lambda: line(300, 500) and not bytes.fromhex("e2f1eb") * 10 in
+         paper_pixels("190x36+550+46"), "returned from a long selection", timeout=20)
+    shot("pages-return")
+    start = line(300, 500)
+    assert start
+    first_number = paper_pixels("20x22+746+53")
+    move(*start)
+    mouse(True)
+    move(620, 814)
+    # Hold at the lower edge. No further motion or wheel events.
+    wait(lambda: paper_pixels("20x22+746+53") != first_number,
+         "edge scrolling reached the next sheet", timeout=15)
+    mouse(False)
+    shot("pages-autoscroll")
+    across = copy()
+    assert r"\newpage()" in across
+    assert path.read_text() == source
+    replacement = "境界をまたいで一つにまとめた。"
+    own_clipboard(replacement.encode())
+    key("Control_L", "v")
+    wait(lambda: path.read_text() == source.replace(across, replacement, 1),
+         "replace exactly the cross-page selection")
+    try:
+        wait(lambda: bytes.fromhex("1463d0") in paper_pixels("710x704+280+102"),
+             "visible insertion point after a cross-page edit", timeout=10)
+    finally:
+        shot("pages-replaced")
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == source, "undo the entire cross-page edit")
+    wait(lambda: bytes.fromhex("e2f1eb") * 10 in paper_pixels("190x36+550+46"),
+         "restored selection spans the original pages")
+    shot("pages-undone")
+    print("paper: both drag directions, Page Up/Down, edge scrolling, replace and undo")
 
 
 def choose_permission(directory, y, name):
@@ -1052,8 +1265,21 @@ def exercise_login(directory):
     )
 
 
+def paper_pixels(box):
+    return sp.check_output([
+        "import", "-window", "root", "-crop", box, "-depth", "8", "rgb:-",
+    ])
+
+
+def heading_ready(inverted=False):
+    region = paper_pixels("180x26+382+400")
+    if inverted:
+        return min(region) == 0 and bytes.fromhex("adcde9") in region
+    return min(region) < 80 and max(region) == 255
+
+
 def exercise_comments(api):
-    time.sleep(5)
+    wait(heading_ready, "first heading", timeout=45)
     for i, (x, y) in enumerate([(712, 446), (528, 618)]):
         click(x, y)
         for _ in range(4):
@@ -2057,6 +2283,1371 @@ def exercise_versions(api, address, directory, previous):
     print("v3 desktop: old and new clients shared manuscript and notes concurrently")
 
 
+PROGRAM_DRAWING = r"""\drawing(20000, 10000, {
+    my center = pt(10000, 5000)
+    paint(pen(width=180, fill=just ink(217, 237, 248), ink(36, 106, 192)), circle(center, 4000))
+    text_at(center, "半径")
+})"""
+
+
+def exercise_drawing(path, inverted=False):
+    slide = os.environ["V3_SHOT_DRAWING"] in ("slides", "indent")
+
+    def drag(a, b):
+        move(*a)
+        mouse(True)
+        move(*b)
+        mouse(False)
+
+    def drawing_on_paper(ink="246ac0", dark_ink="3f85db"):
+        # The board and its code preview use the same ink as the final
+        # page. The white corner of the paper is dimmed by either modal.
+        frame = paper_pixels("675x660+253+116")
+        if inverted:
+            # On black paper a dimming overlay leaves the corner black.
+            # Check the undimmed title and the new ink in the same frame.
+            return (frame.startswith(b"\0" * 12) and bytes.fromhex(dark_ink) in frame
+                    and bytes.fromhex("adcde9") in frame and bytes.fromhex("d48220") * 6 not in frame)
+        return frame.startswith(b"\xff" * 12) and bytes.fromhex(ink) in frame
+
+    def circle_area():
+        # Count the blue fill on the typeset side of the split editor.
+        frame = paper_pixels("70x70+789+229")
+        return sum(1 for r, g, b in zip(frame[::3], frame[1::3], frame[2::3])
+                   if b > 170 and b - r > 14 and b > g + 5)
+
+    def board_open():
+        return bytes.fromhex("d48220") * 6 in paper_pixels("65x54+400+200")
+
+    def double_click(y, x_pos=638):
+        move(x_pos, y)
+        # Send both clicks in the same X batch. A busy software renderer
+        # can spend longer than the double-click interval on one frame.
+        for _ in range(2):
+            for down in (1, 0):
+                xt.XTestFakeButtonEvent(display, 1, down, 0)
+        x.XFlush(display)
+
+    def reopen():
+        double_click(329 if slide else 552)
+        try:
+            wait(board_open, "reopen the direct drawing")
+        except AssertionError:
+            shot("drawing-reopen-failed")
+            raise
+
+    before = path.read_text()
+    if os.environ["V3_SHOT_DRAWING"] == "program":
+        wait(drawing_on_paper, "a drawing with local variables", timeout=45)
+        shot("drawing-program-paper")
+        double_click(408)
+        shot("drawing-program-code", delay=.85)
+        wait(lambda: circle_area() > 1800, "original circle in split view")
+        assert copy_selection() == PROGRAM_DRAWING
+        revised = PROGRAM_DRAWING.replace("center, 4000", "center, 3000")
+        paste(revised)
+        wait(lambda: path.read_text() == before.replace(PROGRAM_DRAWING, revised),
+             "edit the original program without reformatting it")
+        wait(lambda: 800 < circle_area() < 1550, "reduced radius on paper", timeout=30)
+        shot("drawing-program-edit")
+        key("Control_L", "z")
+        wait(lambda: path.read_text() == before, "undo program edit")
+        wait(lambda: circle_area() > 1800, "original radius on paper", timeout=30)
+        # Jumping to the source can briefly tint the circle even after
+        # the original page has been restored. Sample one unmarked frame.
+        circle = None
+
+        def unmarked_circle():
+            nonlocal circle
+            circle = paper_pixels("70x70+789+229")
+            return circle.count(bytes.fromhex("d9edf8")) > 1800
+
+        wait(unmarked_circle, "drawing without the temporary source marker")
+        shot("drawing-program-undo")
+
+        def diagnostic():
+            return bytes.fromhex("fff5e9") * 20 in paper_pixels("750x200+240+640")
+
+        key("Control_L", "a")
+        broken = before.replace("circle(center, 4000)", "circle(center, 4000")
+        assert broken != before
+        paste(broken)
+        wait(lambda: path.read_text() == broken and diagnostic(),
+             "broken drawing program reported", timeout=30)
+        shot("drawing-program-invalid")
+        # A second diagnostic above the editor used to shift the entire
+        # page down even though the last good drawing was still visible.
+        wait(lambda: paper_pixels("70x70+789+229") == circle,
+             "drawing at the same position during a syntax error")
+        key("Control_L", "z")
+        wait(lambda: path.read_text() == before and not diagnostic() and circle_area() > 1800,
+             "restored drawing program", timeout=30)
+        shot("drawing-program-restored")
+        print("paper: preserve, edit, undo and repair a handwritten drawing program")
+        return
+    if slide:
+        wait(lambda: min(paper_pixels("580x240+300+127")) < 90 and
+             max(paper_pixels("580x240+300+127")) == 255, "first slide", timeout=45)
+    else:
+        wait(lambda: heading_ready(inverted), "first heading", timeout=45)
+    shot("drawing-start")
+    # Keep the blinking caret on the previous line out of the comparison.
+    band = "500x200+377+466"
+    original_band = paper_pixels(band)
+
+    def undo_on_paper():
+        key("Control_L", "z")
+        wait(lambda: path.read_text() == before, "undo the entire drawing in the manuscript")
+        # The source is saved before the renderer finishes the restored page.
+        wait(lambda: paper_pixels(band) == original_band, "restore the page after undo", timeout=45)
+
+    click(781, 62)
+    if slide:
+        shot("drawing-menu")
+        click(660, 108)
+    wait(board_open, "Yulang drawing canvas", timeout=10)
+    shot("drawing-open")
+    if os.environ["V3_SHOT_DRAWING"] in ("plot", "pull"):
+        def in_equations():
+            frame = paper_pixels("150x16+274+503")
+            return all(bytes.fromhex(ink) in frame for ink in ("246ac0", "c34245", "126759"))
+
+        def graph_on_paper():
+            # At fit scale, fine strokes often cover only part of a pixel.
+            if board_open():
+                return False
+            corner = paper_pixels("4x4+253+116")
+            if not corner.startswith((b"\0" if inverted else b"\xff") * 12):
+                return False
+            frame = paper_pixels("250x129+511+466")
+            colors = list(zip(frame[::3], frame[1::3], frame[2::3]))
+            if os.environ["V3_SHOT_DRAWING"] == "pull":
+                # y=x+1 crosses the y axis one unit (17 px) above the
+                # center. At this scale the diagonal has no solid pixels.
+                return sum(b-r > 45 and b-g > 12 and abs(i % 250 + i // 250 - 173) <= 4
+                           for i, (r, g, b) in enumerate(colors)) > 30
+            return (sum(b-r > 48 and b-g > 16 for r, g, b in colors) > 30 and
+                    sum(r-g > 48 and r-b > 32 for r, g, b in colors) > 30 and
+                    sum(g-r > 30 and g-b > 3 for r, g, b in colors) > 30)
+
+        key("g")
+        wait(in_equations, "first equation")
+        if os.environ["V3_SHOT_DRAWING"] == "pull":
+            def blue_near(point):
+                # A queued mouse event can precede its painted frame by
+                # several seconds under software rendering. Wait for the
+                # actual line both before cancelling and after restoring.
+                u, v = point
+                area = paper_pixels(f"17x13+{u-8}+{v-6}")
+                return sum(b-r > 55 and b-g > 16
+                           for r, g, b in zip(area[::3], area[1::3], area[2::3])) >= 5
+
+            def field(y):
+                click(495, y)
+                key("Control_L", "a")
+                try:
+                    return copy_selection()
+                except AssertionError:
+                    shot("drawing-pull-field-failed")
+                    raise
+
+            def pull(start, end, picture, cancel=False):
+                move(*start)
+                mouse(True)
+                shift = x.XKeysymToKeycode(display, x.XStringToKeysym(b"Shift_L"))
+                xt.XTestFakeKeyEvent(display, shift, 1, 0)
+                move(*end)
+                try:
+                    wait(lambda: blue_near(end), f"paint the pulled {picture}", timeout=20)
+                    shot("drawing-pull-" + picture)
+                    if cancel:
+                        key("Escape")
+                        wait(lambda: blue_near(start), "restore the point after cancelling", timeout=20)
+                except AssertionError:
+                    shot("drawing-pull-" + picture + "-failed")
+                    raise
+                finally:
+                    mouse(False)
+                    xt.XTestFakeKeyEvent(display, shift, 0, 0)
+                    x.XFlush(display)
+                time.sleep(.2 * PACE)
+
+            shot("drawing-pull-open")
+            click(288, 549)
+            crest = (885, 390)
+            move(*crest)
+            shot("drawing-pull-guide")
+            pull(crest, (885, 356), "wave")
+            a = field(549)
+            assert a == "2.5", a
+            key("Control_L", "z")
+            wait(lambda: blue_near(crest), "restore wave height")
+            assert field(549) == "1.5"
+            pull(crest, (885, 365), "before-cancel", True)
+            assert field(549) == "1.5"
+            # Esc must keep both the sheet and the redo stack intact.
+            key("Control_L", "y")
+            wait(lambda: blue_near((885,356)), "redo after cancelling")
+            assert field(549) == "2.5"
+            key("Control_L", "z")
+            wait(lambda: blue_near(crest), "restore height before comparing")
+            click(680, 667)  # add a reference with only a held fixed
+            key("Control_L", "a")
+            assert copy_selection() == "y = a sin(b x) + c\ny = 1.5 sin(b x) + c"
+            key("Control_L", "Home")
+            pull(crest, (885, 356), "compare")
+            assert field(549) == "2.5"
+            key("Control_L", "z")
+            assert field(549) == "1.5"
+            key("Control_L", "z")
+            wait(lambda: blue_near(crest), "restore the single wave")
+            click(288, 584)
+            pull(crest, (939, 390), "period")
+            b = field(584)
+            assert b == "0.5", b
+            key("Control_L", "z")
+            wait(lambda: blue_near(crest), "restore the period")
+            key("Escape")
+            wait(in_equations, "Esc turns off the coefficient")
+            click(286, 267)
+            paste("y = x + ２")
+            key("End")
+            click(521, 478)
+            shot("drawing-pull-bound")
+            key("Control_L", "a")
+            converted = copy_selection()
+            assert converted == "y = x + a", converted
+            assert field(549) == "2"
+            key("Control_L", "z")
+            click(286, 267)
+            assert copy_selection() == "y = x + ２"
+            assert field(549) == "1.5"
+            key("Control_L", "y")
+            pull((831, 373), (831, 407), "intercept")
+            assert field(549) == "1"
+            click(762, 667)  # fix a in this row only
+            shot("drawing-pull-fixed")
+            assert copy_selection() == "y = x + 1"
+            key("Control_L", "z")
+            key("Control_L", "Return")
+            wait(board_open, "return to board with changed intercept")
+            key("Control_L", "e")
+            wait(lambda: not board_open(), "open the result in Yulang")
+            code = copy_selection()
+            shot("drawing-pull-code")
+            assert "my a = 1.0" in code and r"\x -> x + a" in code, code
+            assert "pt(-6.0, -3.0), pt(6.0, 3.0)" in code, code
+            assert path.read_text() == before
+            key("Escape")
+            wait(board_open, "return to the drawing")
+            click(1045, 711)
+            wait(lambda: code in path.read_text(), "save the pulled coefficient")
+            try:
+                wait(graph_on_paper, "typeset the line", timeout=45)
+            finally:
+                shot("drawing-pull-paper")
+            undo_on_paper()
+            print("paper: pull a wave, change period, cancel, bind a number, insert and undo")
+            return
+        shot("drawing-plot-open")
+        assert copy_selection() == "y = a sin(b x) + c"
+        paste("y = 100")
+        key("Control_L", "Return")
+        assert not board_open()
+        click(994, 267)  # fit a constant line outside the initial range
+        click(1071, 267)  # equal units
+        key("Control_L", "e")
+        assert "100.0" in copy_selection()
+        key("Escape")
+        click(910, 617)
+        key("Control_L", "a")
+        assert copy_selection() == "97"
+        for _ in range(3):
+            key("Control_L", "z")
+        click(286, 267)
+        assert copy_selection() == "y = a sin(b x) + c"
+        paste("y = a sin(b x) + c\nx = y² - 2\n(2 cos(t), 2 sin(t))")
+        move(800, 431)
+        shot("drawing-plot-multi")
+        click(926, 267)  # approximate screen intersections
+        move(831, 442)
+        shot("drawing-plot-crossings")
+        click(926, 267)
+        paste(" + ")
+        key("Control_L", "Return")
+        shot("drawing-plot-invalid")
+        assert not board_open()
+        assert path.read_text() == before
+        # Only the broken row is held. Other curves and sliders still work.
+        wave = paper_pixels("410x210+624+338")
+        drag((397, 549), (429, 549))
+        wait(lambda: paper_pixels("410x210+624+338") != wave, "update the wave during a broken equation")
+        shot("drawing-plot-recovering")
+        key("Control_L", "z")
+        key("Control_L", "z")
+        # Hit testing uses the visible stroke, not proximity to a sample
+        # in world coordinates. A click must not start a pan.
+        click(831, 442)
+        assert copy_selection() == "y = a sin(b x) + c"
+        click(303, 478)  # square the selected right-hand side
+        key("Control_L", "a")
+        assert copy_selection().startswith("y = (a sin(b x) + c)²\n")
+        key("Control_L", "z")
+        click(315, 268)  # second curve
+        click(533, 510)  # thicker
+        key("Control_L", "e")
+        assert "width=160" in copy_selection()
+        key("Escape")
+        key("Control_L", "z")
+        click(473, 267)  # delete second equation, keep the circle's ink
+        shot("drawing-plot-removed")
+        key("Control_L", "a")
+        assert copy_selection() == "y = a sin(b x) + c\n(2 cos(t), 2 sin(t))"
+        key("Control_L", "z")
+        click(496, 549)
+        key("Control_L", "a")
+        paste("π / 2")
+        shot("drawing-plot-number")
+        drag((392, 584), (400, 584))
+        drag((840, 438), (875, 455))
+        shot("drawing-plot-panned")
+        key("Control_L", "z")
+        key("Control_L", "z")
+        click(496, 584)
+        key("Control_L", "a")
+        assert copy_selection() == "1"
+        key("Control_L", "y")
+        key("Control_L", "y")
+        click(1042, 226)  # reset view while keeping equations and parameters
+        key("Control_L", "Return")
+        wait(board_open, "return from the graph sheet")
+        shot("drawing-plot-applied")
+        key("Control_L", "e")
+        wait(lambda: not board_open(), "open graph code")
+        shot("drawing-plot-code")
+        source = copy_selection()
+        assert source.startswith("scope(") and "plot_pow(y, 2.0)" in source, source
+        assert "plot_xy(" in source and "plot_sin(b * x)" in source, source
+        assert "my a = 1.570796" in source and "my b = 1.0" not in source, source
+        assert source.count("width=80") == 3, source
+        assert "pt(-6.0, -3.0), pt(6.0, 3.0)" in source, source
+        click(682, 287)
+        first = copy_selection()
+        assert first.startswith("plot_y(") and "\n" not in first and "plot_sin" in first, first
+        key("Escape")
+        wait(board_open, "close the graph code")
+        click(1045, 711)
+        wait(lambda: source in path.read_text(), "save editable graph")
+        wait(graph_on_paper, "typeset graph", timeout=45)
+        shot("drawing-plot-paper")
+        reopen()
+        double_click(449, 720)
+        wait(in_equations, "reopen the equations")
+        shot("drawing-plot-reopened")
+        key("Control_L", "a")
+        reopened = copy_selection()
+        assert "y = a*sin(b*x) + c" in reopened and "x = y^2 - 2" in reopened, reopened
+        key("Left")
+        key("Down")
+        key("Control_L", "e")
+        wait(lambda: not in_equations(), "open single equation source")
+        shot("drawing-plot-row")
+        row = copy_selection()
+        assert row.startswith("plot_x(") and "plot_y(" not in row, row
+        paste(row + "\n" + row)
+        key("Control_L", "Return")
+        shot("drawing-plot-row-invalid")
+        key("Control_L", "a")
+        paste(row.replace(" - 2.0", "  - 1.25"))
+        key("Control_L", "Return")
+        wait(in_equations, "return from single equation source")
+        shot("drawing-plot-row-updated")
+        key("Control_L", "a")
+        assert copy_selection() == reopened.replace("y^2 - 2", "y^2 - 1.25")
+        key("Control_L", "z")
+        key("Control_L", "a")
+        assert copy_selection() == reopened
+        key("Control_L", "y")
+        key("Control_L", "Return")
+        wait(board_open, "keep graph with updated row")
+        key("Control_L", "e")
+        assert copy_selection() == source.replace(" - 2.0", "  - 1.25")
+        key("Escape")
+        wait(board_open, "return to graph")
+        key("Control_L", "z")
+        key("Control_L", "e")
+        assert copy_selection() == source
+        key("Escape")
+        wait(board_open, "discard graph edit")
+        click(962, 711)
+        time.sleep(.5 * PACE)
+        undo_on_paper()
+        print("paper: graph equations, recovery, source, paper, reopen and undo")
+        return
+    if os.environ["V3_SHOT_DRAWING"] == "part":
+        circle = "draw(circle(pt(14000,5000),1800))"
+        knot = "pt( 3750 , 4500 )"
+        spline = ("paint(pen(width=100, ink(36, 106, 192)), through(closed=true, tension=0.5, "
+                  f"[{knot}, pt(6200,3200), pt(8100,5100), pt(3750,4500)]))")
+        original = "\\drawing(20000, 10000, {\n    " + spline + "\n    " + circle + "\n})"
+        paste(original)
+        click(434, 429)
+        key("Control_L", "e")
+        shot("drawing-part-point")
+        assert copy_selection() == knot
+        paste("pt(3000, 4200), pt(3150, 4000)")
+        key("Control_L", "Return")
+        shot("drawing-part-invalid")
+        assert not board_open() and path.read_text() == before
+        key("Control_L", "a")
+        paste("pt(3050, 4275)")
+        key("Control_L", "Return")
+        wait(board_open, "accept point without touching neighbouring calls")
+        changed = original.replace(knot, "pt(3050, 4275)").replace("3750,4500", "3050,4275")
+        key("Control_L", "Shift_L", "e")
+        key("Control_L", "a")
+        selected = copy_selection()
+        assert selected == changed.splitlines()[1].strip(), selected
+        shot("drawing-part-shape")
+        paste(selected + "\n" + circle)
+        key("Control_L", "Return")
+        assert not board_open()
+        key("Escape")
+        wait(board_open, "discard shape-only edit")
+        click(1012, 590)
+        assert copy_selection() == changed
+        key("Control_L", "z")
+        click(1012, 590)
+        assert copy_selection() == original
+        key("Control_L", "y")
+        click(1012, 590)
+        assert copy_selection() == changed
+        click(841, 449)
+        key("Control_L", "e")
+        assert copy_selection() == circle
+        new = "draw(rect(pt(13500,3000), pt(16000,6700)))"
+        paste(new)
+        key("Control_L", "Return")
+        wait(board_open, "replace only the circle")
+        assert path.read_text() == before
+        click(1045, 711)
+        wait(lambda: changed.replace(circle, new) in path.read_text(), "commit both scoped edits")
+        wait(drawing_on_paper, "typeset both objects", timeout=45)
+        shot("drawing-part-paper")
+        undo_on_paper()
+        print("paper: edit isolated points and shapes, aliases, rejection, cancel and undo")
+        return
+    if os.environ["V3_SHOT_DRAWING"] == "transfer":
+        # A manually emptied, one-line command must remain editable.
+        click(1059, 225)
+        key("Control_L", "a")
+        empty = r"\drawing(20000, 10000, {})"
+        paste(empty)
+        click(1050, 185)
+        wait(board_open, "return from an empty drawing")
+        click(1059, 225)
+        key("Control_L", "a")
+        assert copy_selection() == empty
+        click(1050, 185)
+        wait(board_open, "reopen the one-line drawing")
+        # A complete drawing copied from the offline editor. Its dimensions
+        # differ from the default 20 × 10 em canvas.
+        leaf = r"""\drawing(20000, 11000, {
+    paint(pen(width=80, fill=just ink(221, 234, 231), ink(9, 105, 85)), through(closed=true, corners=[0, 3], [pt(2200, 8400), pt(4450, 4620), pt(9400, 2470), pt(17600, 1600), pt(14500, 6260), pt(9150, 8200), pt(5200, 8810)]))
+})"""
+        paste(leaf)
+        assert copy_selection() == leaf
+        paste(leaf + "\nunsupported()")
+        shot("drawing-transfer-invalid")
+        assert copy_selection() == leaf
+        key("Control_L", "z")
+        shot("drawing-transfer-empty")
+        key("Control_L", "y")
+        assert copy_selection() == leaf
+        paste(r"\drawing(10000, 7000, { draw(through([pt(1000, 2000), pt(6000, 3000)])) })")
+        item = copy_selection()
+        assert item == "\\drawing(20000, 11000, {\n    draw(through([pt(1000, 2000), pt(6000, 3000)]))\n})", item
+        click(1015, 604)
+        combined = copy_selection()
+        assert combined.count("through(") == 2 and "corners=[0, 3]" in combined, combined
+        key("Page_Down")
+        assert copy_selection() == item
+        key("Page_Up")
+        assert copy_selection() == leaf
+        key("Shift_L", "Page_Up")
+        assert copy_selection() == leaf
+        shot("drawing-transfer-order")
+        click(1015, 604)
+        reordered = copy_selection()
+        assert reordered.index("pt(1000,") < reordered.index("corners=")
+        key("Control_L", "z")
+        click(1015, 604)
+        assert copy_selection() == combined
+        key("Control_L", "z")
+        assert copy_selection() == leaf
+        shot("drawing-transfer")
+        assert path.read_text() == before
+        click(1045, 730)
+        wait(lambda: leaf in path.read_text(), "apply the complete pasted spline")
+        # Observe ink and the undimmed page together. Two separate captures
+        # can see the old board's green leaf and then an empty page.
+        wait(lambda: drawing_on_paper("096955", "96f6e2"), "green ink on paper", timeout=45)
+        shot("drawing-transfer-paper")
+        reopen()
+        assert copy_selection() == leaf
+        click(962, 730)
+        time.sleep(.5 * PACE)
+        undo_on_paper()
+        print("paper: empty draft, clipboard import, reject a program, restack, undo, apply and reopen")
+        return
+    if os.environ["V3_SHOT_DRAWING"] in ("knots", "corners", "precision", "transform"):
+        # Start at fit zoom. The grid is 500 drawing units (19.85 pixels).
+        def source(point=None):
+            click(1059, 225)
+            if point:
+                shot("drawing-" + os.environ["V3_SHOT_DRAWING"] + "-code")
+                selected = copy_selection()
+                assert selected == point, (selected, point)
+            key("Control_L", "a")
+            text = copy_selection()
+            key("Right")
+            click(1050, 185)
+            wait(board_open, "return from point source")
+            return text
+
+        def held(name, action):
+            code = x.XKeysymToKeycode(display, x.XStringToKeysym(name.encode()))
+            xt.XTestFakeKeyEvent(display, code, 1, 0)
+            try:
+                action()
+            finally:
+                xt.XTestFakeKeyEvent(display, code, 0, 0)
+                x.XFlush(display)
+
+        def button(which, down):
+            xt.XTestFakeButtonEvent(display, which, int(down), 0)
+            x.XFlush(display)
+            time.sleep(.15 * PACE)
+
+        click(763, 185)
+        click(345, 225)  # blue ink, also the paper readiness probe
+        if os.environ["V3_SHOT_DRAWING"] == "transform":
+            for pt in [(563, 449), (642, 349), (801, 389), (762, 508), (603, 548), (563, 449)]:
+                click(*pt)
+            click(625, 225)
+            click(801, 389)
+            key("c")
+            key("Escape")
+            original = source()
+            assert "corners=[2]" in original and "fill=just " in original, original
+            key("t")
+            shot("drawing-transform-box")
+            drag((563, 349), (524, 329))
+            stretched = source()
+            assert "pt(6000, 4750)" in stretched and "pt(13000, 3100)" in stretched, stretched
+            key("Control_L", "z")
+            assert source() == original
+            key("t")
+            move(682, 321)
+            mouse(True)
+            held("Shift_L", lambda: (move(810, 448), shot("drawing-transform-turn"), mouse(False)))
+            key("Escape")
+            turned = source()
+            assert "pt(10000, 2000), pt(12500, 4000), pt(11500, 8000)" in turned, turned
+            assert "corners=[2]" in turned and "fill=just " in turned, turned
+            key("Control_L", "z")
+            click(563, 449)
+            held("Control_L", lambda: click(801, 389))
+            key("t")
+            drag((682, 419), (702, 439))
+            shot("drawing-transform-group")
+            key("Escape")
+            moved = source()
+            assert moved == original.replace("7000, 5000", "7500, 5500").replace("13000, 3500", "13500, 4000"), moved
+            key("Control_L", "z")
+            assert source() == original
+            click(962, 711)
+            assert path.read_text() == before
+            print("paper: scale and turn, keep corners and ink, move a selection, undo")
+            return
+        if os.environ["V3_SHOT_DRAWING"] == "precision":
+            for px in [404, 563, 801, 960]:
+                click(px, 449)
+            key("Return")
+            original = source()
+            assert "pt(7000, 5000), pt(13000, 5000)" in original, original
+            move(682, 449)
+            for down in [1, 0, 1]:  # hold the second press to pull the stroke
+                xt.XTestFakeButtonEvent(display, 1, down, 0)
+            x.XFlush(display)
+            move(682, 329)
+            shot("drawing-precision-pull")
+            mouse(False)
+            raised = source("pt(10000, 2000)")
+            assert raised == original.replace("pt(13000,", "pt(10000, 2000), pt(13000,"), raised
+            key("Control_L", "z")
+            assert source() == original
+            key("Control_L", "y")
+            click(1059, 225)
+            click(634, 287)  # second knot in the preview
+            assert copy_selection() == "pt(7000, 5000)"
+            formatted = raised.replace(", pt(", ",\n        pt(")
+            key("Control_L", "a")
+            paste(formatted)
+            click(729, 287)
+            assert copy_selection() == "pt(13000, 5000)"
+            shot("drawing-precision-code")
+            click(1050, 185)
+            wait(board_open, "back from the hand-formatted source")
+            assert source("pt(13000, 5000)") == formatted
+            key("Control_L", "z")
+            assert source() == raised
+            key("Control_L", "y")
+            key("Alt_L", "Right")
+            result = formatted.replace("pt(13000,", "pt(13001,")
+            assert source("pt(13001, 5000)") == result
+            assert path.read_text() == before
+            click(1045, 711)
+            wait(lambda: result in path.read_text(), "preserve custom layout")
+            wait(drawing_on_paper, "typeset a hand-formatted spline", timeout=45)
+            reopen()
+            assert source() == result
+            click(962, 711)
+            time.sleep(.5 * PACE)
+            undo_on_paper()
+            print("paper: pull a span, preview-to-source selection, format, nudge and reopen")
+            return
+        if os.environ["V3_SHOT_DRAWING"] == "corners":
+            for pt in [(384, 548), (464, 429), (662, 349), (940, 349),
+                       (821, 488), (642, 548), (503, 568)]:
+                click(*pt)
+            key("Return")
+            click(940, 349)
+            key("c")
+            original = source("pt(16500, 2500)")
+            assert "corners=[3]" in original, original
+            click(592, 670)  # split at the corner
+            assert source().count("through(") == 2
+            key("Return")
+            move(940, 349)
+            shot("drawing-corners-join")
+            held("Control_L", lambda: click(940, 349))
+            assert source("pt(16500, 2500)") == original
+            key("Control_L", "z")
+            assert source().count("through(") == 2
+            key("Control_L", "y")
+            click(684, 225)  # close, keep both the shape and its pen
+            click(625, 225)
+            click(384, 548)
+            key("c")
+            move(910, 583)
+            shot("drawing-corners-leaf", delay=.8)
+            if inverted:
+                def board_colors(ink, white):
+                    frame = paper_pixels("782x386+290+255")
+                    return bytes.fromhex(ink) in frame and (b"\xff" if white else b"\0") * 24 in frame
+
+                assert board_colors("3f85db", False)
+                click(929, 225)
+                wait(lambda: board_colors("246ac0", True), "inspect original ink")
+                shot("drawing-corners-original")
+                click(929, 225)
+                wait(lambda: board_colors("3f85db", False), "return to paper colors")
+            leaf = source("pt(2500, 7500)")
+            assert "closed=true, corners=[0, 3]" in leaf and "fill=just " in leaf and "ink(36, 106, 192)" in leaf, leaf
+            click(940, 349)
+            click(595, 670)  # cut immediately before the chosen point
+            opened = source("pt(16500, 2500)")
+            assert "closed=true" not in opened and "fill=just " not in opened, opened
+            assert "corners=[0, 4], [pt(16500, 2500), pt(13500, 6000)" in opened, opened
+            key("Control_L", "z")
+            click(435, 670)
+            paste("999999")
+            key("Return")
+            shot("drawing-corners-invalid")
+            key("Escape")
+            assert source() == leaf
+            assert path.read_text() == before
+            click(1045, 711)
+            wait(lambda: leaf in path.read_text(), "save corners")
+            wait(drawing_on_paper, "typeset closed spline with corners", timeout=45)
+            shot("drawing-corners-paper")
+            reopen()
+            click(940, 349)
+            assert source("pt(16500, 2500)") == leaf
+            key("c")
+            assert source() == leaf.replace("corners=[0, 3]", "corners=[0]")
+            click(962, 711)
+            time.sleep(.5 * PACE)
+            assert leaf in path.read_text()
+            print("paper: corner selection, split and rejoin, open at a point, undo and typeset")
+            return
+        for pt in [(345, 528), (444, 389), (563, 508), (702, 349), (841, 528), (1000, 449)]:
+            click(*pt)
+        key("Return")
+        click(444, 389)
+        key("Right")
+        key("Shift_L", "Up")
+        key("Alt_L", "Right")
+        shot("drawing-knots-nudge")
+        original = source("pt(4051, 3000)")
+        assert "pt(1500, 7000), pt(4051, 3000), pt(7000, 6500)" in original, original
+
+        click(436, 670)  # X
+        paste("４７５１")
+        key("Tab")
+        paste("3240")
+        shot("drawing-knots-number")
+        key("Return")
+        click(810, 225)  # tension, single percentage points
+        paste("17")
+        key("Return")
+        click(697, 671)  # show the curvature comb
+        move(928, 632)
+        shot("drawing-knots-selected")
+        revised = source("pt(4751, 3240)")
+        assert revised == original.replace("4051, 3000", "4751, 3240").replace(
+            "through([", "through(tension=0.17, ["), revised
+        drag((809, 225), (859, 225))
+        assert "tension=0.42" in source()
+        key("Control_L", "z")  # the whole scrub is one edit
+        assert source() == revised
+
+        held("Control_L", lambda: click(563, 508))
+        key("Shift_L", "Down")
+        shot("drawing-knots-group", delay=.8)
+        grouped = revised.replace("4751, 3240", "4751, 3740").replace("7000, 6500", "7000, 7000")
+        assert source() == grouped
+        click(682, 671)  # align Y to the last selected point
+        assert source() == grouped.replace("4751, 3740", "4751, 7000")
+        key("Control_L", "z")
+        key("Delete")
+        cut = source()
+        assert cut.count("pt(") == 4 and "pt(4751" not in cut and "pt(7000," not in cut, cut
+        key("Control_L", "z")
+        key("Control_L", "a")
+        key("Delete")  # minimum number of knots, no object deletion
+        shot("drawing-knots-min")
+        assert source() == grouped
+        key("Escape")
+        drag((406, 315), (609, 562))  # marquee
+        key("Left")
+        assert source() == grouped.replace("4751, 3740", "4701, 3740").replace("7000, 7000", "6950, 7000")
+        key("Control_L", "z")
+        click(697, 350)
+        click(592, 670)  # split at knot 4, keep one shared position
+        shot("drawing-knots-split")
+        split = source()
+        assert split.count("through(") == 2 and split.count("pt(10500, 2500)") == 2, split
+        key("Control_L", "z")
+        assert source("pt(10500, 2500)") == grouped
+
+        click(345, 528)
+        key("Return")
+        click(305, 449)
+        key("Escape")
+        assert source() == grouped
+        click(592, 670)  # extend from the start
+        click(305, 449)
+        key("BackSpace")
+        key("Control_L", "y")
+        move(390, 304)
+        shot("drawing-knots-extend")
+        key("Return")
+        extended = grouped.replace("pt(1500, 7000)", "pt(500, 5000), pt(1500, 7000)")
+        assert source("pt(500, 5000)") == extended
+
+        move(563, 528)
+        for _ in range(2):
+            button(4, True)
+            button(4, False)
+        button(2, True)
+        move(630, 478)
+        button(2, False)
+        shot("drawing-knots-zoom")
+        key("Control_L", "0")
+        assert source() == extended
+        assert path.read_text() == before
+        click(1045, 711)
+        wait(lambda: extended in path.read_text(), "commit point edits")
+        wait(drawing_on_paper, "typeset edited spline", timeout=45)
+        reopen()
+        click(563, 528)
+        key("Down")
+        shot("drawing-knots-reopened")
+        assert source("pt(7000, 7050)") == extended.replace("7000, 7000", "7000, 7050")
+        click(962, 711)
+        time.sleep(.5 * PACE)
+        undo_on_paper()
+        print("paper: knot selection, numeric edits, grouping, split, extend, zoom, reopen and undo")
+        return
+    if os.environ["V3_SHOT_DRAWING"] == "through":
+        def code():
+            click(1059, 225)
+            key("Control_L", "a")
+            text = copy_selection()
+            key("Right")
+            shot("drawing-through-code")
+            click(1050, 185)
+            wait(board_open, "return from the spline source")
+            return text
+
+        click(763, 185)
+        for pt in [(345, 528), (444, 389), (563, 508), (702, 349), (841, 528), (941, 587)]:
+            click(*pt)
+        key("BackSpace")
+        move(1000, 449)
+        shot("drawing-through-preview")
+        click(1000, 449)
+        key("Return")
+        shot("drawing-through-open")
+        double_click(424, 634)
+        shot("drawing-through-added")
+        assert code().count("pt(") == 7
+        shift = x.XKeysymToKeycode(display, x.XStringToKeysym(b"Shift_L"))
+        xt.XTestFakeKeyEvent(display, shift, 1, 0)
+        click(634, 424)
+        xt.XTestFakeKeyEvent(display, shift, 0, 0)
+        x.XFlush(display)
+        drag((563, 508), (563, 548))
+        shot("drawing-through-moved")
+        click(865, 225)  # tension +
+        click(865, 225)
+        shot("drawing-through-tight")
+        click(763, 185)
+        click(345, 225)  # blue
+        for pt in [(920, 310), (980, 369), (920, 429), (861, 369), (920, 310)]:
+            click(*pt)
+        click(626, 225)  # fill the closed curve
+        shot("drawing-through-closed")
+        click(683, 225)  # open it and check that the fill is gone
+        shot("drawing-through-unclosed")
+        opened = code()
+        assert opened.count("through(") == 2 and opened.count("pt(") == 10, opened
+        assert "closed=true" not in opened and "fill=just " not in opened, opened
+        click(683, 225)  # close it again with its previous fill
+        text = code()
+        assert text.count("through(") == 2 and text.count("pt(") == 10, text
+        assert "pt(7000, 7500)" in text and "tension=0.20" in text, text
+        assert "fill=just " in text and "through(closed=true, " in text, text
+        click(1045, 711)
+        wait(lambda: text in path.read_text(), "commit two editable splines")
+        wait(drawing_on_paper, "typeset the two splines", timeout=45)
+        shot("drawing-through-paper")
+        reopen()
+        shot("drawing-through-reopened")
+        assert code() == text
+        click(962, 711)
+        time.sleep(.5 * PACE)
+        key("Control_L", "z")
+        wait(lambda: path.read_text() == before, "undo both splines")
+        wait(lambda: not drawing_on_paper(), "remove both splines from paper", timeout=30)
+        print("paper: open and closed splines, point edits, tension, source round trip, undo")
+        return
+    if os.environ["V3_SHOT_DRAWING"] == "paths":
+        click(1059, 225)
+        shot("drawing-blank")
+        click(780, 185)
+        shot("drawing-example")
+        key("Control_L", "a")
+        assert "draw(circle(" in copy_selection()
+        click(973, 185)  # discard the code-only example
+        wait(board_open, "back to empty board")
+        click(396, 186)  # ellipse constrained to a circle
+        shift = x.XKeysymToKeycode(display, x.XStringToKeysym(b"Shift_L"))
+        xt.XTestFakeKeyEvent(display, shift, 1, 0)
+        drag((345, 389), (464, 481))
+        xt.XTestFakeKeyEvent(display, shift, 0, 0)
+        x.XFlush(display)
+        key("Control_L", "d")
+        key("Shift_L", "Right")
+        key("Right")
+        shot("drawing-duplicate")
+        click(1059, 225)
+        key("Control_L", "a")
+        circles = copy_selection()
+        assert "circle(pt(3000, 5000), 1500)" in circles, circles
+        assert "circle(pt(4050, 5500), 1500)" in circles, circles
+        click(1050, 185)
+        wait(board_open, "two editable circles")
+        key("Delete")
+        click(404, 449)
+        key("Delete")
+        click(647, 185)  # curve
+        drag((345, 468), (625, 468))
+        drag((483, 376), (485, 309))
+        shot("drawing-curve")
+        click(702, 185)  # polygon
+        click(374, 225)
+        click(626, 225)
+        for vertex in [(820, 328), (980, 429), (920, 550), (722, 520)]:
+            click(*vertex)
+        key("BackSpace")
+        click(744, 488)
+        key("Return")
+        wait(lambda: bytes.fromhex("126759") * 8 in paper_pixels("84x26+1006+697"),
+             "finish the polygon with Enter")
+        shot("drawing-polygon")
+        click(541, 185)  # freehand
+        click(345, 225)
+        move(389, 549)
+        mouse(True)
+        for xy in [(468, 514), (503, 560), (560, 501), (644, 562)]:
+            move(*xy)
+        mouse(False)
+        shot("drawing-paths")
+        click(466, 672)  # convert the hand-drawn polyline into a spline
+        shot("drawing-smoothed")
+        click(1059, 225)
+        key("Control_L", "a")
+        assert "through(" in copy_selection()
+        click(1050, 185)
+        wait(board_open, "smooth freehand drawing")
+        key("Control_L", "z")
+        click(1059, 225)
+        key("Control_L", "a")
+        code = copy_selection()
+        assert "circle(" not in code
+        for shape in ["quadratic(", "polygon(", "polyline(", "fill=just "]:
+            assert shape in code, (shape, code)
+        cubic = "draw(bezier(pt(9200, 2200), pt(11700, 800), pt(10900, 5600), pt(13300, 4000)))"
+        assert code.endswith("})"), repr(code[-15:])
+        paste(code[:-2] + "    " + cubic + "\n})")
+        key("Control_L", "a")
+        assert cubic in copy_selection()
+        key("Right")
+        shot("drawing-path-code")
+        click(1050, 185)  # return from Yulang
+        wait(board_open, "cubic path in graphical view")
+        key("Control_L", "z")
+        key("Control_L", "y")
+        shot("drawing-bezier")
+        click(1045, 711)
+        wait(lambda: "bezier(" in path.read_text(), "committed paths")
+        wait(drawing_on_paper, "typeset curves", timeout=30)
+        shot("drawing-path-paper")
+        reopen()
+        click(1059, 225)
+        key("Control_L", "a")
+        assert "bezier(" in copy_selection()
+        click(962, 711)
+        time.sleep(.5 * PACE)
+        key("Control_L", "z")
+        wait(lambda: path.read_text() == before, "one undo for all paths")
+        wait(lambda: not drawing_on_paper(), "drawing removed from paper", timeout=30)
+        shot("drawing-undone")
+        print("paper: sample circle, quadratic, polygon vertices, freehand, cubic code and board undo")
+        return
+
+    click(626, 225)  # filled shapes
+    drag((345, 389), (544, 509))
+    click(396, 186)
+    click(344, 225)
+    drag((820, 368), (1018, 528))
+    click(491, 186)
+    click(286, 225)
+    drag((562, 449), (800, 449))
+    for label, center in [("観測", (444, 449)), ("結果", (919, 449)), ("計算", (681, 389))]:
+        click(595, 186)
+        key("Control_L", "a")
+        paste(label)
+        click(*center)
+    shot("drawing-board")
+    assert path.read_text() == before, "a gesture edited the manuscript"
+    click(1059, 225)
+    shot("drawing-code")
+    key("Control_L", "a")
+    code = copy_selection()
+    assert code.startswith(r"\drawing(") and "計算" in code, code
+    paste(code[:-1])
+    shot("drawing-invalid")
+    click(1050, 711)
+    assert path.read_text() == before, "incomplete draft changed the document"
+    click(590, 473)
+    key("Control_L", "a")
+    paste(code.replace("計算", "変換"))
+    shot("drawing-fixed")
+    click(1050, 711)
+    wait(lambda: r"\drawing(" in path.read_text(), "inserted drawing")
+    saved = path.read_text()
+    assert saved.count("use std::mark::drawing::*") == 1
+    if os.environ["V3_SHOT_DRAWING"] == "indent":
+        start = saved.index(r"\place(")
+        end = saved.index("})}", start)
+        assert saved[:start].endswith("\n    ")
+        assert saved[end - 5:end] == "\n    "
+        assert all(not line or line.startswith("    ") for line in saved[start:end].splitlines()[1:])
+    for expected in ["rect(", "ellipse(", "polyline(", "fill=just ", "観測", "結果", "変換"]:
+        assert expected in saved, (expected, saved)
+    wait(drawing_on_paper, "typeset drawing", timeout=30)
+    shot("drawing-paper")
+    # A floating drawing does not move when the title or text above it
+    # changes. Wait for both so the double click uses the restored map.
+    if slide:
+        text_row = paper_pixels("255x82+305+131")
+    paste("追記")
+    wait(lambda: "追記" in path.read_text(), "continue writing after inserting a drawing")
+    continued = path.read_text()
+    assert continued.replace("追記", "", 1) == saved
+    assert continued.index("...") < continued.index("追記") < continued.index(r"\drawing(")
+    if slide:
+        wait(lambda: paper_pixels("255x82+305+131") != text_row,
+             "typeset the new slide text", timeout=30)
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == saved, "undo typing after drawing")
+    wait(drawing_on_paper, "drawing after undo", timeout=30)
+    if slide:
+        wait(lambda: paper_pixels("255x82+305+131") == text_row,
+             "restore slide text and source map", timeout=30)
+    reopen()
+    shot("drawing-reopen")
+    drag((384, 406), (404, 426))
+    key("Control_L", "z")
+    key("Control_L", "y")
+    shot("drawing-moved")
+    click(1045, 711)
+    wait(lambda: path.read_text() != saved, "edited drawing")
+    edited = path.read_text()
+    assert edited.count(r"\drawing(") == 1 and "変換" in edited
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == saved, "undo drawing change")
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == before, "undo drawing and import together")
+    wait(lambda: not drawing_on_paper(), "drawing removed from paper", timeout=30)
+    shot("drawing-undone")
+    print("paper: draw, label, edit and repair Yulang, insert, reopen, move and undo")
+
+
+def dark_pdf_sample(root):
+    # Native Yulang vectors on one slide, a single-page PDF on the next.
+    header, first, _ = (root / SLIDES).read_text().split(r"\slide[", 2)
+    original = header + r"\slide[" + first
+    plot = runpy.run_path(str(ROOT / "scripts/test-v3-diagnostics.py"))["plot_pdf"]
+    (root / "観測値.pdf").write_bytes(plot())
+    (root / PAPER).write_text(original + r"""\slide[二つの曲線を比べる]{
+\place(x=360, y=82, width=330, height=132){\image("観測値.pdf")}
+
+観測値を $f(t)$ と $g(t)$ で表す。
+
+二つの値が等しくなる時刻を考えよう。
+
+$$ f(t) = g(t) $$
+}
+""")
+
+
+def exercise_dark_pdf(directory, start):
+    global client
+    pref = directory / "local/appearance.json"
+    files = [directory / "papers" / f for f in (PAPER, "観測値.pdf")]
+    before = [f.read_bytes() for f in files]
+
+    def appearance(dark):
+        active = bytes.fromhex("20453f" if dark else "e2f1eb") * 12
+        click(1238, 20)
+        wait(lambda: active in paper_pixels("60x28+355+110"), "open settings")
+        click(658, 123)
+        wait(lambda: active in paper_pixels("60x28+631+110"), "open appearance")
+
+    def saved(dark, invert):
+        def matches():
+            style = json.loads(pref.read_text()) if pref.is_file() else {}
+            return style.get("dark") == dark and style.get("invert_pdf_lightness") == invert
+
+        wait(matches, "save PDF preferences")
+        move(619, 312)
+
+    def close():
+        click(1006, 64)
+        move(1038, 188)
+
+    def page(inverted):
+        curve = bytes.fromhex("8df7ff" if inverted else "006a72")
+        point = bytes.fromhex("d55a40" if inverted else "bf442a")
+        paper = (b"\0" if inverted else b"\xff") * 150
+
+        def visible():
+            image = paper_pixels("235x130+714+230")
+            return curve in image and point in image and paper in image
+
+        wait(visible, "red point and turquoise line on the first page", timeout=60)
+
+        image = None
+
+        def figure():
+            nonlocal image
+            image = paper_pixels("290x106+673+664")
+            return min(image) < 95 and max(image) > 160
+
+        wait(figure, "embedded PDF on the adjacent page", timeout=60)
+        return image
+
+    original = page(False)
+    shot("pdf-light")
+    appearance(False)
+    click(358, 276)
+    saved(True, False)
+    close()
+    assert page(False) == original, "dark UI alone changed the PDF"
+    shot("pdf-original")
+    appearance(True)
+    click(260, 318)
+    saved(True, True)
+    shot("pdf-settings")
+    close()
+    inverted = page(True)
+    shot("pdf-inverted")
+
+    # Allow rounding at filtered edges on the lower resolution neighbour.
+    def colors(frame):
+        return zip(frame[::3], frame[1::3], frame[2::3])
+
+    error = 0
+    for a, b in zip(colors(original), colors(inverted)):
+        shift = 255 - min(a) - max(a)
+        error += sum(abs(x + shift - y) for x, y in zip(a, b))
+    assert error < len(original), "the embedded PDF did not preserve hue"
+
+    # Disable the option without leaving dark mode. The cached pages must
+    # return to the exact source colors even after multiple changes.
+    appearance(True)
+    click(260, 318)
+    saved(True, False)
+    close()
+    assert page(False) == original, "turning off inversion changed the PDF"
+    appearance(True)
+    click(260, 318)
+    saved(True, True)
+    close()
+    assert page(True) == inverted, "repeated inversion drifted"
+
+    appearance(True)
+    click(278, 276)
+    saved(False, True)
+    close()
+    assert page(False) == original, "returning to light changed the PDF"
+    appearance(False)
+    click(358, 276)
+    saved(True, True)
+    client.terminate()
+    client.wait(timeout=8)
+    client = start()
+    assert page(True) == inverted, "the saved setting did not apply on startup"
+
+    click(348, 224)
+    for _ in range(4):
+        key("Shift_L", "Right")
+    assert copy_selection() == "角を丸く", "select text on the dark slide"
+    shot("pdf-selection")
+    key("Right")
+
+    # Bring the lower-resolution neighbour into focus and let it repaint.
+    # Even at the end of the stack the whole chart fits above y=620.
+    key("Page_Down")
+
+    def focused_chart():
+        image = paper_pixels("308x290+660+330")
+        return inverted[:3] * 60 in image and max(image) > 160 and b"\xff" * 90 not in image
+
+    wait(focused_chart, "inverted PDF after a page turn", timeout=45)
+    shot("pdf-next")
+    key("Page_Up")
+    page(True)
+
+    output = directory / "確認用.pdf"
+    click(965, 63)
+    wait(lambda: bytes.fromhex("20453f") * 20 in paper_pixels("150x27+310+177"), "save dialog")
+    key("Control_L", "a")
+    paste(str(output))
+    key("Return")
+    wait(output.is_file, "export from the dark preview", timeout=60)
+    assert output.read_bytes().startswith(b"%PDF-")
+    if shutil.which("pdftoppm"):
+        rendered = sp.check_output(["pdftoppm", "-singlefile", "-r", "72", output])
+        assert b"\xff" * 300 in rendered and bytes.fromhex("006a72") in rendered
+    assert [f.read_bytes() for f in files] == before
+    print("paper: PDF lightness, vector hues, two pages, export, light mode and restart passed")
+
+
+def exercise_paper_edit(api, directory, inverted=False):
+    underline = bytes.fromhex("79d7bc" if inverted else "469c88")
+    warning = bytes.fromhex("49342d" if inverted else "fff5e9")
+
+    def source():
+        return api("sync", "snapshot", file=PAPER, app_id="studio")["source"]
+
+    def open_command():
+        return underline * 4 in paper_pixels("510x130+330+382")
+
+    def diagnostic():
+        return warning * 20 in paper_pixels("750x200+240+640")
+
+    before = (directory / "papers" / PAPER).read_text()
+    if os.environ.get("V3_SHOT_PAPER_EDIT") == "indent":
+        def typeset():
+            region = paper_pixels("280x132+370+280")
+            return (min(region) < 85 and max(region) == 255) or diagnostic()
+
+        def exposed():
+            return underline * 4 in paper_pixels("480x96+340+300")
+
+        wait(typeset, "indented theorem", timeout=45)
+        shot("indent-paper")
+        assert not diagnostic()
+        # Saving the shared editor and installing the new map are separate
+        # events. Wait for the line we are about to click after an undo.
+        math = paper_pixels("120x16+438+339")
+        last_line = paper_pixels("362x18+555+360")
+        click(387, 348)
+        wait(exposed, "open only the proof header")
+        shot("indent-header")
+        key("Escape")
+        wait(lambda: not exposed(), "close the proof header")
+        key("Right")  # cross the newline and the four structural spaces
+        paste("任意の")
+        changed = before.replace("奇数を", "任意の奇数を")
+        wait(lambda: source() == changed, "insert at the first visible column")
+        shot("indent-edit")
+        key("Control_L", "z")
+        wait(lambda: source() == before and paper_pixels("120x16+438+339") == math,
+             "undo proof edit")
+        click(475, 348)
+        wait(exposed, "math inside the proof")
+        shot("indent-math")
+        key("Escape")
+        wait(lambda: not exposed(), "close the formula")
+        click(537, 348)
+        key("End")
+        key("Return")
+        continued = before.replace("と書く。", "と書く。\n    ")
+        wait(lambda: source() == continued, "keep the existing four-space indent")
+        # Pause long enough for the compositor to replace the provisional
+        # line. A blank indented line has no ink of its own in the PDF.
+        shot("indent-blank", delay=2.5)
+        caret = bytes.fromhex("8acaff" if inverted else "1463d0")
+        assert caret in paper_pixels("680x112+316+316"), "caret on an empty line"
+        paste("式を展開する。")
+        added = continued.replace("と書く。\n    ", "と書く。\n    式を展開する。")
+        wait(lambda: source() == added, "type a new line inside the proof")
+        shot("indent-continued")
+        key("Control_L", "z")
+        key("Control_L", "z")
+        wait(lambda: source() == before and paper_pixels("362x18+555+360") == last_line,
+             "undo the text and the line break", timeout=30)
+
+        # Create a sibling block while only the paper is visible. It is
+        # incomplete until the first nonblank body line has been entered.
+        click(617, 369)
+        key("End")
+        paste("\n\n\\proof:")
+        key("Return")
+        marker = "\n\n\\my conclusion:"
+        opening = before.replace(marker, "\n\n\\proof:\n  " + marker)
+        wait(lambda: source() == opening and diagnostic(), "new body on paper", timeout=30)
+        shot("indent-new")
+        paste("別の証明。")
+        sibling = opening.replace(marker, "別の証明。" + marker)
+        wait(lambda: source() == sibling and not diagnostic(), "continue composing on paper", timeout=30)
+        shot("indent-sibling")
+        for _ in range(3):
+            key("Control_L", "z")
+        wait(lambda: source() == before and not diagnostic(), "undo the extra block", timeout=30)
+
+        click(912, 64)
+        key("Control_L", "End")
+        paste("\n\\proof:")
+        key("Return")
+        broken = before + "\n\\proof:\n  "
+        wait(lambda: source() == broken and diagnostic(), "empty indented body", timeout=30)
+        shot("indent-missing")
+        key("Control_L", "Home")
+        click(264, 805)  # go to the insertion point in the diagnostic
+        paste("もう一つの証明。")
+        fixed = broken + "もう一つの証明。"
+        wait(lambda: source() == fixed and not diagnostic(), "repair at the reported line", timeout=30)
+        shot("indent-recovered")
+        key("Return")
+        key("Shift_L", "Tab")
+        key("Return")
+        paste("次の段落。")
+        wait(lambda: source() == fixed + "\n\n次の段落。" and not diagnostic(),
+             "outdent into the outer document", timeout=30)
+        shot("indent-outside")
+        print("paper: indented header, visible columns, math, continuation and missing-body repair")
+        return
+    if os.environ.get("V3_SHOT_PAPER_EDIT") == "repair":
+        wait(diagnostic, "invalid first page", timeout=45)
+        shot("paper-repair")
+        click(420, 236)
+        key("Control_L", "a")
+        fixed = before.replace("$0.1 ", "$0.1$ ", 1)
+        assert fixed != before
+        paste(fixed)
+        wait(
+            lambda: source() == fixed and not diagnostic() and heading_ready(inverted),
+            "first valid page", timeout=45,
+        )
+        shot("paper-first-valid")
+        print("paper: repaired an invalid manuscript in the shared editor")
+        return
+
+    wait(lambda: heading_ready(inverted), "first heading", timeout=45)
+    shot("paper-start")
+    key("Up")  # the paper accepts keys without a first click
+    wait(open_command, "enter a heading with the up arrow")
+    key("Escape")
+    wait(lambda: not open_command(), "leave the heading")
+    click(432, 414)
+    wait(open_command, "heading source spelling")
+    shot("paper-heading")
+    click(930, 421)  # blank space must not move the caret or blur the editor
+    paste("題A")
+    heading = before.replace("折り目を数える", "折り目題Aを数える", 1)
+    wait(lambda: source() == heading, "typing after a margin click")
+    key("Control_L", "z")
+    wait(lambda: source() == before, "heading undo")
+    key("Escape")
+    wait(lambda: not open_command(), "heading closed")
+    click(427, 446)
+    wait(open_command, "inline formula")
+    key("Right")
+    key("Right")
+    shot("paper-formula")
+    key("Delete")
+    broken = before.replace("$0.1$", "$0.1", 1)
+    wait(lambda: source() == broken and diagnostic(), "missing delimiter")
+    click(930, 447)
+    key("8")
+    draft = broken.replace("$0.1", "$0.18", 1)
+    wait(lambda: source() == draft, "draft typing")
+    shot("paper-broken")
+    if inverted:
+        # No white erase rectangles while the rejected page is still editable.
+        ink = paper_pixels("270x56+370+419")
+        assert max(ink) > 180 and b"\xff" * 36 not in ink, "provisional ink on dark paper"
+    # Leave the malformed expression. Both the projected map and the next
+    # change must survive even though the typesetter still rejects this file.
+    time.sleep(1)
+    click(412, 510)
+    paste("追記")
+
+    second = draft.replace("紙を一度折り", "紙を追記一度折り", 1)
+    assert second != draft
+    wait(lambda: source() == second, "edit another paragraph while invalid")
+    shot("paper-second")
+    key("Control_L", "z")
+    wait(lambda: source() == draft, "undo second change")
+    click(453, 446)
+    shot("paper-return")
+    paste("$")
+    fixed = before.replace("$0.1$", "$0.18$", 1)
+    wait(lambda: source() == fixed and not diagnostic(), "automatic recovery")
+    click(591, 447)
+    wait(lambda: not open_command(), "formula closed")
+    shot("paper-recovered")
+    print("paper: heading, blank space, formula, invalid source and recovery passed")
+
+
 def exercise_tabs(api, directory):
     def current():
         return api("sync", "snapshot", file=PAPER, app_id="studio")
@@ -2749,7 +4340,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, example in [(PAPER, "yumark_structure"), (SLIDES, "yumark_slides")]:
         (root / name).write_bytes((yu / "examples" / example / "main.yu").read_bytes())
     diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
-    pages = os.environ.get("V3_SHOT_PAGES") == "1"
+    pages = os.environ.get("V3_SHOT_PAGES") in ("1", "select", "indent", "jump", "slides")
     locate = os.environ.get("V3_SHOT_PAGES") == "locate"
     tex_sync = os.environ.get("V3_SHOT_TEX_SYNC") == "1"
     if tex_sync:
@@ -2758,6 +4349,25 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / PAPER).write_text(locator_manuscript())
     if pages:
         (root / PAPER).write_text(continuous_manuscript())
+    if os.environ.get("V3_SHOT_PAGES") == "slides":
+        header = (ROOT / "crates/fuzukue/src/v3/slides.yu").read_text().split("...", 1)[0]
+        slides = [f"\\slide[スライド {i}]{{\nここは {i} 枚目の本文。\n}}" for i in (1, 2, 3)]
+        (root / PAPER).write_text(header + "...\n\n" + "\n\n".join(slides) + "\n")
+    if os.environ.get("V3_SHOT_DRAWING") in ("slides", "indent"):
+        slide = (ROOT / "crates/fuzukue/src/v3/slides.yu").read_text()
+        if os.environ["V3_SHOT_DRAWING"] == "indent":
+            slide = slide.replace("]{\n", "]:\n    ").replace("\n}\n", "\n")
+        (root / PAPER).write_text(slide)
+    if os.environ.get("V3_SHOT_DRAWING") == "program":
+        base = (ROOT / "crates/fuzukue/src/v3/document.yu").read_text()
+        (root / PAPER).write_text("use std::mark::drawing::*\n" + base + "\n" + PROGRAM_DRAWING + "\n")
+    if os.environ.get("V3_SHOT_PAPER_EDIT") == "repair":
+        path = root / PAPER
+        path.write_text(path.read_text().replace("$0.1$", "$0.1", 1))
+    if os.environ.get("V3_SHOT_PAPER_EDIT") == "indent":
+        (root / PAPER).write_text((ROOT / "crates/fuzukue/tests/yumark/article.yu").read_text())
+    if os.environ.get("V3_SHOT_PAPER_EDIT") == "dark":
+        dark_pdf_sample(root)
     if diagram:
         # A self-contained test manuscript from test-jsclasses.py.
         (root / PAPER).write_bytes(Path(diagram).read_bytes())
@@ -2940,14 +4550,28 @@ with tempfile.TemporaryDirectory() as tmp:
         if dock or mixed or keys is not None:
             extras.extend(["--name", "WSL" if development else "Windows"])
         cli = mock_github(d) if starters or login else {}
-        if locate and os.environ.get("V3_SHOT_REMOTE_PREVIEW") == "1":
-            cli["FUZUKUE_YUMARK_CANVAS"] = ""
+        paper_test = os.environ.get("V3_SHOT_PAPER_EDIT")
+        drawing = os.environ.get("V3_SHOT_DRAWING")
+        if locate or paper_test or pages or drawing:
+            # Terminating the client can skip the language server's tempdir
+            # destructor. Keep its manuscript copies inside this fixture.
+            cli["TMPDIR"] = str(d)
+            if os.environ.get("V3_SHOT_REMOTE_PREVIEW") == "1":
+                cli["FUZUKUE_YUMARK_CANVAS"] = ""
         if login:
             (d / "offline/mode").write_text("signed-out")
         # Earlier click scenarios exercise a saved, narrow sidebar.
         if not development:
             (d / "local").mkdir(exist_ok=True)
             (d / "local/desk-layout.json").write_text(json.dumps({"preferred": [222, 310], "invite": True}))
+        dark_edit = os.environ.get("V3_SHOT_DARK_PAPER") == "1" and (
+            paper_test in ("1", "repair", "indent")
+            or drawing in ("corners", "knots", "through", "precision", "transform", "transfer", "plot", "pull", "part")
+        )
+        if dark_edit:
+            (d / "local/appearance.json").write_text(json.dumps(
+                {"dark": True, "invert_pdf_lightness": True, "ui": "", "code": ""}
+            ))
 
         if updates:
             # Exercise a managed installation in a disposable home.
@@ -3584,6 +5208,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_locator(root / PAPER)
             elif pages:
                 exercise_continuous(root / PAPER)
+            elif drawing:
+                exercise_drawing(root / PAPER, dark_edit)
             elif diagram:
                 time.sleep(4)
                 page = api("sync", "snapshot", file=PAPER, app_id="studio")
@@ -3656,6 +5282,10 @@ with tempfile.TemporaryDirectory() as tmp:
                         "convert", OUT / (name + ".png"), "-crop", "200x140+0+88", "rgb:-"
                     ])
                 assert strip("tabs-before") == strip("tabs-restored"), "restored tabs"
+            elif paper_test == "dark":
+                exercise_dark_pdf(d, start_client)
+            elif paper_test in ("1", "repair", "indent"):
+                exercise_paper_edit(api, d, dark_edit)
             elif os.environ.get("V3_SHOT_TABS") == "1":
                 exercise_tabs(api, d)
             else:

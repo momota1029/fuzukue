@@ -139,6 +139,7 @@ jobs:
           export FUZUKUE_YUMARK_APP="$PWD/target/release/yumark-app"
           python3 -B scripts/test-v3-apps.py
           python3 -B scripts/test-v3-drafts.py target/release/fuzukue-v3-server
+          python3 -B scripts/test-v3-indent.py target/release/fuzukue-v3-server
           python3 -B scripts/test-v3-tex-sync.py target/release/fuzukue-v3-server
           python3 -B scripts/test-v3-lsp-sync.py target/release/fuzukue-v3-server target/release/yulang-lsp
       - name: Test workspace and stage WSL programs

@@ -40,6 +40,41 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 ビルド済みの同じ版を繰り返し撮る場合は、`V3_SKIP_BUILD=1` を設定できます。
 別の場所にあるバイナリを使う場合は `V3SERVER` と `V3CLIENT` に実行ファイルのフルパスを指定します。
 
+### 関数グラフと作図の部分編集を確認する
+
+[組版エンジン](../tools/tex-layout/README.md) に `graph.yu` と `through.yu` を組み込んだ版を使います。
+
+```sh
+V3_SHOT_DRAWING=plot bash scripts/shot.sh --fuzukue-v3 /tmp/v3-plot
+V3_SHOT_DARK_PAPER=1 V3_SHOT_DRAWING=plot bash scripts/shot.sh --fuzukue-v3 /tmp/v3-plot-dark
+V3_SHOT_DRAWING=pull bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pull
+V3_SHOT_DARK_PAPER=1 V3_SHOT_DRAWING=pull bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pull-dark
+V3_SHOT_DRAWING=part bash scripts/shot.sh --fuzukue-v3 /tmp/v3-part
+```
+
+`drawing-plot-crossings.png` と `drawing-plot-panned.png` で、式と座標の対応、交点の目安、係数、表示範囲を確認できます。
+`drawing-plot-paper.png` には組版された図が残ります。再度開いた後は `drawing-plot-row.png` で 2 本目だけを編集し、
+他の式を保持できるか、入力途中の修正や取り消しができるかを検査します。
+`drawing-part-point.png` と `drawing-part-shape.png` では点だけの編集と図形全体の編集を見比べられます。
+`drawing-pull-wave.png` と `drawing-pull-period.png` は同じ波の山を上下または左右に引いた状態です。
+`drawing-pull-compare.png` では変更前の高さの比較線を残し、重なった元の波だけを引きます。
+`drawing-pull-bound.png` で全角の数値を係数に換え、`drawing-pull-fixed.png` で調整後の値を式に戻します。
+操作の取り消し、やり直し、原稿への反映と紙面での取り消しも検査します。
+
+### ダークモードでの紙面と PDF を確認する
+
+```sh
+V3_SHOT_PAPER_EDIT=dark bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pdf
+V3_SHOT_DARK_PAPER=1 V3_SHOT_PAPER_EDIT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-dark-edit
+```
+
+`pdf-original.png` と `pdf-inverted.png` では、ダークモードのまま紙面の明度だけを切り替えます。
+1 ページ目は Yulang の作図、2 ページ目は埋め込んだ PDF です。色の変化を画素単位で照合し、
+ライトへの切り替えと再起動後の表示、選択した本文のコピー、PDF の保存を検査します。
+`pdftoppm` が使える環境では、書き出した PDF の白地と曲線の色も確認します。
+2 番目の例では、数式を編集中の `paper-formula.png` と記号を消した後の `paper-broken.png` で
+仮組みの背景と文字を確認できます。
+
 ### 原稿から紙面への移動と双方向同期を確認する
 
 `locate-saved.png` では保存後の最終ページ、`locate-math.png` では Ctrl＋クリックした

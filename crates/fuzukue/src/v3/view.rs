@@ -11,9 +11,13 @@ pub(super) mod scroll;
 mod templates;
 pub(crate) use projects::{Library, Migration, TaskReview, WritingCards};
 mod comments;
+mod diagnostic;
+pub(crate) use diagnostic::PaperError;
+mod drawing;
 mod github;
 mod insert;
 mod layout;
+mod page;
 use crate::{appearance::rgb, rows::Rows};
 pub(crate) use comments::Comments;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -59,6 +63,7 @@ fn label(t: impl Into<String>) -> Div {
 fn line() -> Div {
     div().w_full().h(px(1.)).flex_none().bg(rgb(LINE))
 }
+
 fn btn(
     id: &str,
     title: impl Into<String>,
@@ -146,7 +151,7 @@ impl Desk {
                 cfg!(target_os = "macos") && mods.platform && !mods.control && key.key == "s";
             if !matches!(
                 (key.key.as_str(), mods.shift),
-                ("l" | "w" | "s" | "m" | "space", false) | ("t" | "o", true)
+                ("l" | "w" | "s" | "m" | "g" | "space", false) | ("t" | "o", true)
             ) || !(mods.control || save_on_mac)
                 || mods.alt
                 || (mods.platform && !save_on_mac)
@@ -181,6 +186,15 @@ impl Desk {
                             && this.source.read(cx).focus_handle(cx).is_focused(w) =>
                     {
                         this.language.complete()
+                    }
+                    "g" if !this.dialogue()
+                        && this.panes.paper()
+                        && this.pages > 1
+                        && (w.focused(cx).is_none()
+                            || (this.paper.read(cx).on_paper()
+                                && this.source.read(cx).focus_handle(cx).is_focused(w))) =>
+                    {
+                        this.choose_page(w, cx)
                     }
                     "m" if !this.dialogue() && this.panes.paper() => this.start_note(w, cx),
                     "t" => this.reopen_last(w, cx),
@@ -221,7 +235,7 @@ impl Desk {
             self.paper.update(cx, |p, cx| p.focus_source(cx));
             self.source.update(cx, |editor, cx| editor.focus(w, cx));
         } else {
-            w.blur(cx);
+            self.paper.update(cx, |p, cx| p.focus_paper(w, cx));
         }
         cx.notify();
     }
@@ -1274,6 +1288,12 @@ impl Desk {
             .into_any_element()
     }
     fn document(&self, cx: &Cx) -> AnyElement {
+        // Without a reliable map (including an invalid initial manuscript),
+        // expose the very same editor for repairs. Keep the user's pane choice.
+        let repair = self.panes == Panes::Paper
+            && self.layout_error.is_some()
+            && !self.paper.read(cx).mapped(cx);
+        let code_visible = self.panes.code() || repair;
         let code = Editor::new(&self.source)
             .font_family(self.appearance.code_family())
             .w_full()
@@ -1285,15 +1305,15 @@ impl Desk {
             div()
                 .h_full()
                 .overflow_hidden()
-                .when(self.panes == Panes::Code, |d| d.w_full())
+                .when(self.panes == Panes::Code || repair, |d| d.w_full())
                 .when(self.panes == Panes::Both, |d| {
                     d.w(relative(0.45)).min_w(px(240.))
                 })
                 // GPUI dispatches text input and composition through the mounted editor.
-                .when(!self.panes.code(), |d| {
+                .when(!code_visible, |d| {
                     d.absolute().left_0().top_0().w(px(1.)).opacity(0.)
                 })
-                .when(self.panes.code(), |d| {
+                .when(code_visible, |d| {
                     d.on_mouse_down(
                         gpui_kit::MouseButton::Left,
                         cx.listener(|s, event: &gpui_kit::MouseDownEvent, w, cx| {
@@ -1316,7 +1336,7 @@ impl Desk {
                 .child(code),
         );
         if !self.panes.paper() {
-            return panes.into_any_element();
+            return self.with_diagnostics(panes, cx);
         }
         let mut canvas = v_flex()
             .id("paper")
@@ -1326,21 +1346,12 @@ impl Desk {
             .h_full()
             .overflow_y_scroll()
             .track_scroll(self.paper.read(cx).scroll_handle())
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
             .items_center()
             .bg(rgb(0xe9eeeb))
             .px(px(26.))
             .py_5();
-        if !self.layout_error.is_empty() {
-            canvas = canvas.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(0xfff5e9))
-                    .text_color(rgb(0x883f1d))
-                    .child(self.layout_error.clone()),
-            );
-        }
-        if self.pages == 0 && self.layout_error.is_empty() {
+        if self.pages == 0 && self.layout_error.is_none() {
             canvas = canvas.child(div().pt_12().child(label(tr!("v3-typesetting"))));
         }
         canvas = canvas.child(
@@ -1351,9 +1362,8 @@ impl Desk {
                 .child(self.paper.clone()),
         );
         let handle = self.paper.read(cx).scroll_handle();
-        panes
-            .child(scroll::frame(canvas, handle))
-            .into_any_element()
+        let panes = panes.when(!repair, |panes| panes.child(scroll::frame(canvas, handle)));
+        self.with_diagnostics(panes, cx)
     }
     fn approve(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(Review {
@@ -1846,7 +1856,9 @@ impl Desk {
         cx.notify()
     }
     fn language_bar(&self, cx: &Cx) -> Option<AnyElement> {
-        if self.language.last.as_ref() != Some(&self.language_key()) {
+        if self.language.choices.is_empty()
+            || self.language.last.as_ref() != Some(&self.language_key())
+        {
             return None;
         }
         let mut row = h_flex()
@@ -1856,33 +1868,25 @@ impl Desk {
             .overflow_x_scroll()
             .px_3()
             .gap_1();
-        if self.language.choices.is_empty() {
-            if self.language.error.is_empty() {
-                return None;
-            }
-            row = row.child(label(&self.language.error).text_color(rgb(0xa2372b)));
-        } else {
-            for (idx, (range, word)) in self.language.choices.iter().enumerate() {
-                let (bytes, insert) = (range.clone(), word.clone());
-                row = row.child(btn(
-                    &format!("complete-{idx}"),
-                    word,
-                    true,
-                    cx,
-                    move |s, w, cx| {
-                        if w.has_marked_text(cx)
-                            || s.language.last.as_ref() != Some(&s.language_key())
-                        {
-                            return;
-                        }
-                        s.source.update(cx, |e, cx| {
-                            e.replace_range_atomically(bytes.clone(), &insert, w, cx);
-                            e.focus(w, cx)
-                        });
-                        s.language.choices.clear();
-                    },
-                ));
-            }
+        for (idx, (range, word)) in self.language.choices.iter().enumerate() {
+            let (bytes, insert) = (range.clone(), word.clone());
+            row = row.child(btn(
+                &format!("complete-{idx}"),
+                word,
+                true,
+                cx,
+                move |s, w, cx| {
+                    if w.has_marked_text(cx) || s.language.last.as_ref() != Some(&s.language_key())
+                    {
+                        return;
+                    }
+                    s.source.update(cx, |e, cx| {
+                        e.replace_range_atomically(bytes.clone(), &insert, w, cx);
+                        e.focus(w, cx)
+                    });
+                    s.language.choices.clear();
+                },
+            ));
         }
         Some(row.into_any_element())
     }
@@ -2163,13 +2167,21 @@ impl Desk {
                         ))
                     },
                 )
+                .when(
+                    self.panes.paper() && self.pages > 0 && !self.paper.read(cx).slides(),
+                    |d| {
+                        d.child(btn("drawing", tr!("v3-draw"), false, cx, |s, w, cx| {
+                            s.open_drawing(None, w, cx)
+                        }))
+                    },
+                )
                 .when(self.panes.paper() && self.pages > 1, |d| {
                     d.child(btn("prev", "‹", false, cx, |s, w, cx| {
-                        s.go_page(s.page.saturating_sub(1), w, cx)
+                        s.visit_page(s.page.saturating_sub(1), w, cx)
                     }))
-                    .child(label(format!("{} / {}", self.page + 1, self.pages)))
+                    .child(self.page_number(cx))
                     .child(btn("next", "›", false, cx, |s, w, cx| {
-                        s.go_page((s.page + 1).min(s.pages - 1), w, cx)
+                        s.visit_page((s.page + 1).min(s.pages - 1), w, cx)
                     }))
                 })
                 .when(self.paper.read(cx).slides(), |d| {

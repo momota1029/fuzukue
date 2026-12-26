@@ -25,6 +25,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dw
 
 [dependencies]
 fuzukue-v3 = { path = "../fuzukue-v3" }
+kurbo = "0.13.1"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 fuzukue-proto = { path = "../fuzukue-proto" }
 fuzukue-i18n = { path = "../fuzukue-i18n" }
@@ -81,6 +82,7 @@ dirs = "6"
 sys-locale = "=0.3.2"
 tempfile = "3"
 rand = "0.10.4"
+unicode-ident = "1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 unicode-script = "0.5"
 unicode-segmentation = "1"

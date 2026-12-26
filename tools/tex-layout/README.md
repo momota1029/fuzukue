@@ -6,6 +6,29 @@
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
 ```
 
+固定版には Yumark の字下げブロックと本文不足の診断が含まれる。
+展開時に [スライドの挿入位置を補う差分](slide-insertions.patch) を作業用のコピーに適用する。
+この版の `yumark_canvas` は波括弧の末尾だけを挿入位置として返すため、
+組版エンジンが一意に特定した `\slide[題]:` と `\frame[題]:` について、
+字下げした本文の最終行の直後を返すようにする。最後の図の閉じ括弧は図に残る。
+実行時に生成されたスライドなどで位置を一意に定められない場合は挿入位置を返さない。
+手元でも配布版と同じ動作を試すには、展開先で `yumark_canvas` をビルドする。
+Windows の `scripts/fuzukue-v3.ps1` では展開先を `-Yulang` に指定する。
+`python3 -B scripts/test-v3-indent.py /path/to/fuzukue-v3-server` で、
+本文・資料の組版、編集位置、診断からの復帰、PDF と TeX の出力を検査できる。
+
+展開時に [通過曲線の定義](through.yu) を `std::mark::drawing` に加える。
+［通過曲線］で描いた原稿には、この組版エンジンか、同じ `through` を提供する Yulang が必要になる。
+［角］を使った原稿は `corners` 引数のある版が必要。以前の組版エンジンを使っている場合は再ビルドする。
+既存の `std::mark::drawing` が使える環境では、原稿の `use std::mark::drawing::*` の行を
+`through.yu` の内容で置き換えてもよい。組版用の標準ライブラリには変更を加えずに済む。
+[作例](through-example.yu) と [実装、測定条件、制限](../../docs/experiments/through.md) を参照。
+
+同じ手順で [関数グラフの定義](graph.yu) も `std::mark::drawing` に加える。
+関数グラフの [作例](graph-example.yu) は fuzukue で各図を再編集できる。
+作図機能だけを備えた Yulang で試す場合は、作例の `use std::mark::drawing::*` の行を
+`graph.yu` の内容で置き換える。[式と原稿の対応、描画上の制限](../../docs/experiments/graph-editor.md) も参照。
+
 指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/c15106186c7ae7112ee1006af190acf939dd0b02/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
 
 配布版の `ams_symbols.py --subscripts` は、配布用フォルダの `LiberationSans-Regular.ttf` から下付き文字も取り込む。同じフォルダに `Liberation-LICENSE.txt` が必要となる。生成した補助書体と一緒に、両書体のライセンスを収録した `FuzukueSymbols-OFL.txt` を配布する。

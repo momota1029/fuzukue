@@ -1,5 +1,5 @@
-//! Show the author's spelling only for a math origin supplied by the
-//! compositor. A preview uses the existing input, selection and undo stack.
+//! Reveal a command supplied by the compositor. Its checked range belongs
+//! to the image, while its editable span follows the shared input.
 use super::{
     engine::Page,
     ink::{Op, Rect},
@@ -8,6 +8,92 @@ use super::{
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
+
+pub(super) struct Open {
+    pub site: Site,
+    pub span: Range<usize>,
+}
+
+// A contents list can cover many rows with the same generated origin.
+// Never turn it, or a surrounding block of prose, into a text target.
+pub(super) fn command(text: &str, site: &Site) -> bool {
+    if site.kind != Kind::Embedding {
+        return false;
+    }
+    let Some(raw) = text.get(site.range.clone()) else {
+        return false;
+    };
+    math(text, site)
+        || (raw.starts_with(['#', '\\', '['])
+            && raw.len() > 1
+            && !raw.starts_with("\\contents(")
+            && !site.is_drawing(text)
+            && !raw.contains(['\r', '\n']))
+}
+
+pub(super) fn at(
+    page: &Page,
+    text: &str,
+    selection: Range<usize>,
+    current: Option<&Open>,
+    landed: bool,
+) -> Option<Open> {
+    let inside = |r: &Range<usize>| r.start <= selection.start && selection.end <= r.end;
+    if let Some(open) = current {
+        if let Some(span) = changed(&page.source, open.site.range.clone(), text).filter(inside) {
+            // At either edge keep an incomplete expression editable, including
+            // deletion of the very first or last delimiter.
+            return Some(Open {
+                site: open.site.clone(),
+                span,
+            });
+        }
+    }
+    if !selection.is_empty() {
+        return None;
+    }
+    let head = selection.start;
+    let edit = reflow::difference(&page.source, text, head);
+    let mut best: Option<Open> = None;
+    for site in &page.commands {
+        // A failed build may have left another command open earlier in the
+        // file. Only use bytes that still belong to this checked origin.
+        let mut span = site.range.clone();
+        if let Some((old, new)) = &edit {
+            if old.end <= span.start {
+                span = new.end + (span.start - old.end)..new.end + (span.end - old.end);
+            } else if old.start < span.end {
+                let Some(updated) = changed(&page.source, span, text) else {
+                    continue;
+                };
+                span = updated;
+            }
+        }
+        if !(span.start < head
+            && (head < span.end || (landed && head == span.end && !math(&page.source, site))))
+            || best.as_ref().is_some_and(|b| b.span.len() <= span.len())
+        {
+            continue;
+        }
+        let raw = &page.source[site.range.clone()];
+        if raw.contains('{')
+            && !raw.starts_with('#')
+            && page.sites.iter().any(|inner| {
+                inner.kind == Kind::Literal
+                    && site.range.start < inner.range.start
+                    && inner.range.end < site.range.end
+                    && inner.paragraph == site.paragraph
+            })
+        {
+            continue;
+        }
+        best = Some(Open {
+            site: site.clone(),
+            span,
+        });
+    }
+    best
+}
 
 pub(super) fn math(text: &str, site: &Site) -> bool {
     if site.kind != Kind::Embedding {
@@ -22,6 +108,9 @@ pub(super) fn math(text: &str, site: &Site) -> bool {
 
 pub(super) fn near(text: &str, site: &Site, x: f32) -> usize {
     let raw = &text[site.range.clone()];
+    if !math(text, site) {
+        return site.range.start + 1;
+    }
     let delimiter = if raw.starts_with("$$") { 2 } else { 1 };
     let inner = &raw[delimiter..raw.len() - delimiter];
     let part = ((x - site.left) / (site.right - site.left).max(f32::EPSILON)).clamp(0., 1.);
@@ -62,12 +151,17 @@ pub(super) fn project(
     widths: &[f32; 128],
 ) -> Option<Projection> {
     let node = in_node(&page.source[..site.range.start]);
-    if !node && !page.source[site.range.clone()].starts_with("$$") {
+    let isolated = changed(&page.source, site.range.clone(), &text).as_ref() == Some(&span);
+    if !node && (!isolated || !page.source[site.range.clone()].starts_with("$$")) {
         // Inline math normally fits in the paragraph. Word wrapping and the
         // following lines then move with it, just like ordinary typing.
-        if let Some(p) =
-            reflow::project_measured(page, text.clone(), head, Some(span.clone()), widths)
-        {
+        if let Some(p) = reflow::project_measured(
+            page,
+            text.clone(),
+            head,
+            Some((site.range.clone(), span.clone())),
+            widths,
+        ) {
             if p.sites
                 .iter()
                 .any(|s| s.kind == Kind::Spelling && s.range.end == span.end)
@@ -78,6 +172,9 @@ pub(super) fn project(
     }
     // A numbered display may have several anchors. A floating source block
     // also works when there are overlapping slide panels or no reflow area.
+    if !isolated {
+        return None;
+    }
     let value = text.get(span.clone())?;
     let size = page.area.as_ref().map_or(11., |area| area.em);
     let em = size / page.height_pt;
@@ -138,7 +235,7 @@ pub(super) fn project(
     let mut sites = vec![];
     let mut ops = vec![];
     for s in &page.sites {
-        if s.range == site.range && !node {
+        if site.range.start <= s.range.start && s.range.end <= site.range.end && !node {
             ops.push(Op::Clear(Rect {
                 left: s.left,
                 top: s.top,
@@ -275,9 +372,14 @@ mod tests {
                 .any(|s| s.kind == Kind::Spelling && s.range == (pos..pos + 1)));
             assert_eq!(p.source, edited);
             if token.starts_with("$$") {
-                let (byte, _) =
-                    navigation::destination_with_math(&page.sites, None, false, 0.5, Some(&text))
-                        .unwrap();
+                let (byte, _) = navigation::destination_with_commands(
+                    &page.sites,
+                    None,
+                    false,
+                    0.5,
+                    Some(&text),
+                )
+                .unwrap();
                 assert!(site.range.start < byte && byte < site.range.end);
             }
         }

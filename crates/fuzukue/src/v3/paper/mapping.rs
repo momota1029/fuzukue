@@ -26,6 +26,15 @@ pub(super) struct Site {
     pub bottom: f32,
 }
 
+impl Site {
+    pub fn is_drawing(&self, source: &str) -> bool {
+        self.kind == Kind::Embedding
+            && source
+                .get(self.range.clone())
+                .is_some_and(|raw| raw.starts_with(r"\drawing("))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Kind {
@@ -162,7 +171,7 @@ impl Offsets {
     }
 }
 
-pub(super) fn original_offset(text: &str) -> impl Fn(usize) -> Option<usize> {
+pub(crate) fn original_offset(text: &str) -> impl Fn(usize) -> Option<usize> {
     let offsets = Offsets::new(text);
     move |offset| offsets.original(offset)
 }
@@ -214,7 +223,22 @@ pub(super) fn hit(sites: &[Site], x: f32, y: f32) -> Option<&Site> {
     sites
         .iter()
         .filter(|s| s.left <= x && x <= s.right && s.top <= y && y <= s.bottom)
-        .min_by_key(|s| (s.kind == Kind::Embedding, s.range.len()))
+        .min_by_key(|s| {
+            (
+                s.kind != Kind::Spelling,
+                s.kind == Kind::Embedding,
+                s.range.len(),
+            )
+        })
+}
+
+// Spaces remain valid keyboard and selection boundaries. A press on blank
+// paper, including a whitespace-only cluster, should not start a new selection.
+pub(super) fn press<'a>(text: &str, sites: &'a [Site], x: f32, y: f32) -> Option<&'a Site> {
+    hit(sites, x, y).filter(|s| {
+        text.get(s.range.clone())
+            .is_some_and(|s| !s.trim().is_empty())
+    })
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
 //! The editor remains the only IME client, text store and undo history.
 use super::{
     engine::Page,
-    formula, ink,
-    mapping::{hit, Kind, Site},
+    ink,
+    mapping::{self, hit, Kind, Site},
     navigation::{self, Motion, Turn},
     placement::{self, Drag, Placement},
-    reflow,
+    reflow, spelling, Raster, Tone,
 };
 use crate::compared::Compared;
 use gpui_kit::{
@@ -14,11 +14,11 @@ use gpui_kit::{
     component::input::{EditorState, InputEvent},
     div, img,
     prelude::*,
-    px, relative, rgb, App, Bounds, Context, Div, Entity, EntityInputHandler, EventEmitter,
+    px, relative, App, Bounds, Context, Div, Entity, EntityInputHandler, EventEmitter,
     ExternalPaths, Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, RenderImage, Stateful, Subscription, Window,
+    ObjectFit, Pixels, Point, Stateful, Subscription, Window,
 };
-use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc};
 
 #[cfg(all(test, target_os = "linux", feature = "headless-shot"))]
 #[path = "ime_tests.rs"]
@@ -38,6 +38,8 @@ pub enum Action {
     },
     /// The text editor already has the corresponding command selected.
     OpenSource,
+    /// A direct drawing command, in the unnormalized editor text.
+    Drawing(Range<usize>),
     /// A visual arrow crossed the edge of this manuscript page.
     SwitchPage(usize),
     /// An already rendered page became active. Nothing needs rebuilding.
@@ -50,15 +52,17 @@ pub struct Paper {
     page: Option<Page>,
     stack: stack::Stack,
     generation: u64,
+    // A press on a drawing starts a possible drag. It must not invalidate
+    // the same sheet's second press before the next frame is painted.
+    drag_id: u64,
     local: Option<reflow::Projection>,
     composed_text: Compared,
     projected_text: Compared,
-    // Index into the last checked page, independent of edits in a projection.
-    formula: Option<usize>,
+    spelling: Option<spelling::Open>,
     marked: Option<Range<usize>>,
     advances: std::cell::OnceCell<[f32; 128]>,
     drag: Option<Drag>,
-    selecting: Option<Point<Pixels>>,
+    selecting: Option<stack::Selection>,
     cancel_keys: Option<Subscription>,
     // At a line break, the same byte can denote either visual edge.
     clicked: Option<(usize, usize)>,
@@ -70,6 +74,25 @@ impl EventEmitter<Action> for Paper {}
 
 type Area = Rc<Cell<Option<Bounds<Pixels>>>>;
 
+impl Page {
+    fn owns_blank(&self, head: usize) -> bool {
+        !self.features.place
+            && reflow::blank_start(&self.source, head)
+                .is_some_and(|end| self.sites.iter().any(|s| s.range.end == end))
+    }
+
+    pub fn needs_location(&self, head: usize) -> bool {
+        self.count > 1
+            && !self.features.place
+            && caret(&self.sites, head, None).is_none()
+            && !self.owns_blank(head)
+            && !self
+                .commands
+                .iter()
+                .any(|s| s.range.start <= head && head <= s.range.end)
+    }
+}
+
 fn fraction(pos: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
     (
         (pos.x - bounds.left()) / bounds.size.width,
@@ -80,21 +103,17 @@ fn fraction(pos: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
 impl Paper {
     pub fn new(input: Entity<EditorState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let owner = cx.weak_entity();
-        let vertical = cx.intercept_keystrokes(move |event, w, cx| {
+        let motion = cx.intercept_keystrokes(move |event, w, cx| {
             let key = &event.keystroke;
             let mods = key.modifiers;
             let _ = owner.update(cx, |this, cx| {
                 if !this.input.read(cx).focus_handle(cx).is_focused(w) {
                     return;
                 }
-                if key.key == "escape" && !w.has_marked_text(cx) && this.formula.is_some() {
-                    if let Some(end) = this.sites(cx).and_then(|sites| {
-                        sites
-                            .iter()
-                            .filter(|s| s.kind == Kind::Spelling)
-                            .map(|s| s.range.end)
-                            .max()
-                    }) {
+                if key.key == "escape" && !w.has_marked_text(cx) && !this.composing() {
+                    if let Some(open) = &this.spelling {
+                        let end = open.span.end;
+                        this.close_spelling(cx);
                         this.select(end..end, false, false, w, cx);
                         cx.stop_propagation();
                         return;
@@ -102,6 +121,28 @@ impl Paper {
                 }
                 if !this.motion.active {
                     return;
+                }
+                this.stack.screen = None;
+                let direction = key.key.as_str();
+                if !mods.control
+                    && !mods.alt
+                    && !mods.platform
+                    && matches!(direction, "left" | "right" | "pageup" | "pagedown")
+                    && this.drag.is_none()
+                    && this.selecting.is_none()
+                    && !this.composing()
+                    && !w.has_marked_text(cx)
+                {
+                    let moved = match direction {
+                        "left" | "right" => this
+                            .step_indent(direction == "right", mods.shift, w, cx)
+                            .is_some(),
+                        _ => this.move_screen(direction == "pagedown", mods.shift, w, cx),
+                    };
+                    if moved {
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if mods.control
                     || mods.platform
@@ -124,7 +165,7 @@ impl Paper {
                 }
             });
         });
-        cx.on_release(move |_, _| drop(vertical)).detach();
+        cx.on_release(move |_, _| drop(motion)).detach();
         // The editor notifies on each IME update but emits Change only on
         // commit. Read the existing rope: no second edit or undo transaction.
         cx.observe_in(&input, window, |this, input, window, cx| {
@@ -144,7 +185,7 @@ impl Paper {
                 && this.selecting.is_none()
                 && this.input.read(cx).focus_handle(cx).is_focused(window)
             {
-                this.follow_formula(cx);
+                this.follow_spelling(cx);
             }
             cx.notify();
         })
@@ -160,7 +201,7 @@ impl Paper {
             this.discard_drag(None, cx);
             this.stack.clear(cx);
             if let Some(page) = this.page.take() {
-                cx.drop_image(page.image, None);
+                cx.drop_image(page.raster.image, None);
             }
         })
         .detach();
@@ -170,10 +211,11 @@ impl Paper {
             page: None,
             stack: Default::default(),
             generation: 0,
+            drag_id: 0,
             local: None,
             composed_text: Default::default(),
             projected_text: Default::default(),
-            formula: None,
+            spelling: None,
             marked: None,
             advances: Default::default(),
             drag: None,
@@ -186,8 +228,10 @@ impl Paper {
     }
 
     pub fn focus_source(&mut self, cx: &mut Context<Self>) {
+        self.stack.visit = None;
+        self.stack.screen = None;
         self.cancel_turn(cx);
-        self.close_formula();
+        self.close_spelling(cx);
         self.motion = Motion::default();
         self.clicked = None;
         cx.notify();
@@ -197,17 +241,91 @@ impl Paper {
         self.motion.active
     }
 
+    // A pending edit follows the caret only until the writer changes the
+    // selection, scrolls, or gives another control focus.
+    pub fn editing_point(&self, w: &Window, cx: &App) -> Option<(usize, Pixels)> {
+        let page = self.page.as_ref()?;
+        let input = self.input.read(cx);
+        (self.motion.active
+            && self.motion.turn.is_none()
+            && !page.features.place
+            && self.stack.visit.is_none()
+            && self.stack.screen.is_none()
+            && self.selecting.is_none()
+            && self.drag.is_none()
+            && !self.composing()
+            && input.focus_handle(cx).is_focused(w)
+            && !self.composed_text.matches(input.text(), &page.source))
+        .then(|| (input.cursor(), self.scroll.offset().y))
+    }
+
+    pub fn follow_edit(&self) {
+        self.motion.follow.set(true);
+    }
+
+    pub fn mapped(&self, cx: &App) -> bool {
+        self.sites(cx).is_some_and(|sites| !sites.is_empty())
+    }
+
+    // The hidden source editor is also the paper's keyboard and IME client.
+    // Give it a visible insertion point, never byte zero in the preamble.
+    pub fn focus_paper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(page), Some((text, sites))) = (&self.page, self.contents(cx)) else {
+            return;
+        };
+        let input = self.input.read(cx);
+        let head = input.cursor();
+        let at = if caret(sites, head, self.clicked).is_some()
+            || (text == page.source.as_ref() && page.owns_blank(head))
+            || sites
+                .iter()
+                .any(|s| s.range.start < head && head < s.range.end && spelling::command(text, s))
+        {
+            None
+        } else {
+            let mut literals = sites
+                .iter()
+                .filter(|s| s.kind == Kind::Literal && !text[s.range.clone()].trim().is_empty());
+            // Prefer ordinary prose to a title, label or generated number.
+            let first = literals.clone().next();
+            let body = literals.find(|s| {
+                !page
+                    .commands
+                    .iter()
+                    .any(|cmd| cmd.range.start <= s.range.start && s.range.end <= cmd.range.end)
+            });
+            let at = body.or(first).map(|s| s.range.start).or_else(|| {
+                // A standalone display may be the only editable object.
+                let s = sites.iter().find(|s| spelling::command(text, s))?;
+                Some(spelling::near(text, s, s.left))
+            });
+            if at.is_none() {
+                return;
+            }
+            at
+        };
+        self.motion.active = true;
+        self.input.update(cx, |editor, cx| {
+            if let Some(at) = at {
+                editor.set_selected_range(at..at, cx);
+            }
+            editor.focus(window, cx);
+        });
+        self.follow_spelling(cx);
+        cx.notify();
+    }
+
     pub fn composing(&self) -> bool {
         self.marked.is_some()
     }
 
-    pub fn editing_formula(&self, page: usize) -> bool {
-        self.formula.is_some() && self.page.as_ref().is_some_and(|p| p.index == page)
+    pub fn editing_spelling(&self, page: usize) -> bool {
+        self.spelling.is_some() && self.page.as_ref().is_some_and(|p| p.index == page)
     }
 
-    fn follow_formula(&mut self, cx: &mut Context<Self>) -> bool {
+    fn follow_spelling(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.motion.active {
-            self.close_formula();
+            self.close_spelling(cx);
             return false;
         }
         let Some(page) = self.page.as_ref() else {
@@ -216,81 +334,105 @@ impl Paper {
         let input = self.input.read(cx);
         let selection = input.selected_range();
         let head = input.cursor();
-        let inside = |span: &Range<usize>| span.start < selection.start && selection.end < span.end;
-        if self.formula.is_some() {
-            if let Some(local) = &self.local {
-                if self.projected_text.matches(input.text(), &local.source) {
-                    let mut sites = local.sites.iter().filter(|s| s.kind == Kind::Spelling);
-                    if let Some(first) = sites.next() {
-                        let last = sites.last().unwrap_or(first);
-                        if inside(&(first.range.start..last.range.end)) {
-                            return true;
-                        }
-                    }
-                }
+        let projected = self
+            .local
+            .as_ref()
+            .filter(|local| self.projected_text.matches(input.text(), &local.source));
+        let checked = self.composed_text.matches(input.text(), &page.source);
+        if checked
+            && selection.is_empty()
+            && page.owns_blank(head)
+            && caret(&page.sites, head, None).is_none()
+        {
+            if self.spelling.is_none()
+                && projected.is_some_and(|p| caret(&p.sites, head, None).is_some())
+            {
+                return true;
+            }
+            if let Some(local) = reflow::project(page, page.source.to_string(), head, None) {
+                self.local = Some(local);
+                self.projected_text.remember(input.text());
+                self.spelling = None;
+                self.clicked = None;
+                return true;
             }
         }
-        let mut source = None;
-        let next = if selection.is_empty() && self.composed_text.matches(input.text(), &page.source)
-        {
-            page.sites
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| inside(&s.range) && formula::math(&page.source, s))
-                .min_by_key(|(_, s)| s.range.len())
-                .map(|(i, s)| (i, s.range.clone()))
-        } else if let Some(i) = self.formula {
-            formula::changed(
-                &page.source,
-                page.sites[i].range.clone(),
-                source.insert(input.text().to_string()),
-            )
-            .filter(inside)
-            .map(|span| (i, span))
+        if let Some(open) = &self.spelling {
+            if projected.is_some()
+                && open.span.start <= selection.start
+                && selection.end <= open.span.end
+            {
+                return true;
+            }
+        }
+        let draft;
+        let text: &str = if let Some(local) = projected {
+            local.source.as_str()
+        } else if checked {
+            &page.source
         } else {
-            None
+            draft = input.text().to_string();
+            &draft
         };
-        if let Some((i, span)) = next {
+        if let Some(open) = spelling::at(
+            page,
+            text,
+            selection,
+            self.spelling.as_ref(),
+            self.clicked.is_some(),
+        ) {
             let widths = self.advances.get_or_init(|| ink::ascii_advances(cx));
-            if let Some(projection) = formula::project(
+            if let Some(projection) = spelling::project(
                 page,
-                &page.sites[i],
-                source.unwrap_or_else(|| input.text().to_string()),
-                span,
+                &open.site,
+                text.to_owned(),
+                open.span.clone(),
                 head,
                 widths,
             ) {
                 self.local = Some(projection);
                 self.projected_text.remember(input.text());
-                self.formula = Some(i);
+                self.spelling = Some(open);
                 self.clicked = None;
                 self.motion.follow.set(true);
                 return true;
             }
         }
-        self.close_formula();
+        self.close_spelling(cx);
         false
     }
 
-    fn close_formula(&mut self) {
-        if self.formula.take().is_some() {
+    fn close_spelling(&mut self, cx: &mut Context<Self>) {
+        // The other transient view of an unchanged manuscript is an empty
+        // line kept open for the keyboard. Retire it when its caret leaves.
+        if self.spelling.take().is_some()
+            || (self.local.is_some()
+                && self.page.as_ref().is_some_and(|p| {
+                    self.composed_text
+                        .matches(self.input.read(cx).text(), &p.source)
+                }))
+        {
             self.local = None;
             self.projected_text.clear();
             self.clicked = None;
+            // Keep the updated positions even when the compositor rejected
+            // the draft and there will be no replacement page.
+            self.project_plain(cx);
         }
     }
 
-    pub fn close_unfocused_formula(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.formula.is_some()
+    pub fn close_unfocused_spelling(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.local.is_some()
             && !self.input.read(cx).focus_handle(cx).is_focused(window)
             && !self.composing()
         {
-            self.close_formula();
+            self.close_spelling(cx);
             cx.notify();
         }
     }
 
     fn project_input(&mut self, cx: &mut Context<Self>) {
+        self.stack.screen = None;
         self.selecting = None;
         self.cancel_turn(cx);
         self.clicked = None;
@@ -304,9 +446,12 @@ impl Paper {
             return;
         }
         self.discard_drag(None, cx);
-        if self.follow_formula(cx) {
-            return;
+        if !self.follow_spelling(cx) {
+            self.project_plain(cx);
         }
+    }
+
+    fn project_plain(&mut self, cx: &mut Context<Self>) {
         let state = self.input.read(cx);
         if self
             .local
@@ -349,20 +494,45 @@ impl Paper {
     pub fn slides(&self) -> bool {
         self.page.as_ref().is_some_and(|p| p.features.place)
     }
+    pub fn drawing_origin(&self, index: usize, cx: &App) -> Option<(usize, f32)> {
+        let page = self.page.as_ref()?;
+        let input = self.input.read(cx);
+        if page.index != index
+            || self.drag.is_some()
+            || self.composing()
+            || !input.is_editable()
+            || !self.composed_text.matches(input.text(), &page.source)
+        {
+            return None;
+        }
+        let at = if page.features.place {
+            page.insertion()?
+        } else if page
+            .sites
+            .iter()
+            .any(|s| s.range.start <= input.cursor() && input.cursor() <= s.range.end)
+        {
+            input.cursor()
+        } else {
+            // The writer can scroll away from the caret before opening the tool.
+            page.sites
+                .iter()
+                .find(|s| s.kind == Kind::Literal)
+                .or_else(|| page.sites.first())
+                .map_or(page.source.len(), |s| s.range.start)
+        };
+        let em = page
+            .area
+            .as_ref()
+            .map_or(if page.features.place { 18. } else { 10. }, |a| a.em);
+        Some((at, em))
+    }
     pub fn selected_text(&self, cx: &App) -> Option<Range<usize>> {
         if self.composing() {
             return None;
         }
         let range = self.input.read(cx).selected_range();
-        let sites = self.sites(cx)?;
-        if range.is_empty()
-            || !sites
-                .iter()
-                .any(|s| s.kind != Kind::Embedding && s.range.start == range.start)
-            || !sites
-                .iter()
-                .any(|s| s.kind != Kind::Embedding && s.range.end == range.end)
-        {
+        if range.is_empty() || !self.selection_bounds(&range, cx) {
             return None;
         }
         Some(range)
@@ -380,35 +550,31 @@ impl Paper {
         .then_some(width)
     }
 
-    pub fn replace_image(
-        &mut self,
-        image: Arc<RenderImage>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn replace_image(&mut self, raster: Raster, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = self.page.as_mut() {
-            cx.drop_image(std::mem::replace(&mut page.image, image), Some(window));
+            let old = std::mem::replace(&mut page.raster, raster);
+            cx.drop_image(old.image, Some(window));
             cx.notify();
         }
     }
 
     fn discard_drag(&mut self, window: Option<&mut Window>, cx: &mut App) {
         self.cancel_keys = None;
-        if let Some((_, image)) = self.drag.take().and_then(|d| d.preview) {
-            cx.drop_image(image, window);
+        if let Some((_, raster)) = self.drag.take().and_then(|d| d.preview) {
+            cx.drop_image(raster.image, window);
         }
     }
 
     pub fn take_placement(&mut self) -> Option<Placement> {
         self.drag
             .as_mut()?
-            .take_placement(self.page.as_ref()?, self.generation)
+            .take_placement(self.page.as_ref()?, self.drag_id)
     }
 
     pub fn preview(
         &mut self,
         ticket: Placement,
-        result: anyhow::Result<Arc<RenderImage>>,
+        result: anyhow::Result<Raster>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -435,12 +601,12 @@ impl Paper {
         self.local = None;
         self.composed_text.clear();
         self.projected_text.clear();
-        self.formula = None;
+        self.spelling = None;
         self.selecting = None;
         self.discard_drag(Some(window), cx);
         self.clicked = None;
         if let Some(old) = self.page.take() {
-            cx.drop_image(old.image, Some(window));
+            cx.drop_image(old.raster.image, Some(window));
         }
         cx.notify();
     }
@@ -452,6 +618,21 @@ impl Paper {
 
     fn install(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let turn = self.motion.turn.take();
+        // A fresh composition can arrive while the caret is at a command
+        // edge. Rebind only to an exact origin on that new page.
+        let reopened = self.spelling.as_ref().and_then(|open| {
+            let local = self.local.as_ref()?;
+            if local.source != page.source.as_ref()
+                || !self.input.read(cx).focus_handle(cx).is_focused(window)
+            {
+                return None;
+            }
+            let site = page.commands.iter().find(|s| s.range == open.span)?;
+            Some(spelling::Open {
+                site: site.clone(),
+                span: site.range.clone(),
+            })
+        });
         let saved = self.clicked.and_then(|(head, i)| {
             let site = self.sites(cx)?.get(i)?;
             if self.page.as_ref()?.index != page.index {
@@ -461,12 +642,24 @@ impl Paper {
         });
         self.discard_page(window, cx);
         self.clicked = saved;
+        self.spelling = reopened;
+        let visit = self
+            .stack
+            .visit
+            .take()
+            .is_some_and(|i| i.min(page.count.saturating_sub(1)) == page.index);
         self.page = Some(page);
         if self.composing() {
             // A page requested before composition started may arrive now.
             self.project_input(cx);
+        } else if visit
+            && !window.has_marked_text(cx)
+            && (window.focused(cx).is_none()
+                || self.input.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.focus_paper(window, cx);
         } else if self.input.read(cx).focus_handle(cx).is_focused(window) {
-            self.follow_formula(cx);
+            self.follow_spelling(cx);
         }
         if let Some(turn) = turn {
             self.arrive(turn, window, cx);
@@ -479,6 +672,48 @@ impl Paper {
         if let Some(turn) = self.motion.turn.take() {
             cx.emit(Action::SwitchPage(turn.origin));
         }
+    }
+
+    // Keep the native left/right action except when the next visible
+    // position is separated from this one by hidden structural whitespace.
+    fn step_indent(
+        &mut self,
+        right: bool,
+        extend: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let input = self.input.read(cx);
+        let selection = input.selected_range();
+        if !extend && !selection.is_empty() {
+            return None;
+        }
+        let (source, sites) = self.contents(cx)?;
+        let head = crate::indent::step(source, input.cursor(), right)?;
+        let i = sites.iter().position(|s| {
+            (s.range.start == head || s.range.end == head)
+                && (s.kind != Kind::Embedding || spelling::command(source, s))
+        })?;
+        let anchor = if !extend {
+            head
+        } else if input.is_selection_reversed() {
+            selection.end
+        } else {
+            selection.start
+        };
+        self.cancel_turn(cx);
+        self.motion.reset();
+        self.motion.follow.set(true);
+        self.clicked = Some((head, i));
+        self.select(
+            anchor.min(head)..anchor.max(head),
+            head < anchor,
+            false,
+            w,
+            cx,
+        );
+        self.follow_spelling(cx);
+        Some(())
     }
 
     // An unmapped position belongs to the native editor. A mapped edge
@@ -513,7 +748,7 @@ impl Paper {
             .motion
             .aim
             .unwrap_or_else(|| navigation::edge(site, head));
-        if let Some(target) = navigation::destination_with_math(
+        if let Some(target) = navigation::destination_with_commands(
             sites,
             Some(site),
             down,
@@ -551,7 +786,7 @@ impl Paper {
             return;
         }
         let Some(sites) = self.sites(cx) else { return };
-        if let Some(target) = navigation::destination_with_math(
+        if let Some(target) = navigation::destination_with_commands(
             sites,
             None,
             turn.down,
@@ -590,7 +825,7 @@ impl Paper {
         self.motion.aim = Some(x);
         self.motion.follow.set(true);
         self.select(head.min(start)..head.max(start), head < start, false, w, cx);
-        self.follow_formula(cx);
+        self.follow_spelling(cx);
     }
 
     fn sites(&self, cx: &App) -> Option<&[Site]> {
@@ -643,48 +878,30 @@ impl Paper {
         let Some((source, sites)) = self.contents(cx) else {
             return;
         };
-        let hit_site = sites
-            .iter()
-            .find(|s| {
-                s.kind == Kind::Spelling
-                    && s.left <= x
-                    && x <= s.right
-                    && s.top <= y
-                    && y <= s.bottom
+        let hit_site = if extend {
+            hit(sites, x, y)
+        } else {
+            mapping::press(source, sites, x, y)
+        };
+        let Some(site) = hit_site
+            .filter(|s| !extend || s.kind != Kind::Embedding)
+            .or_else(|| {
+                extend
+                    .then(|| navigation::closest(sites, x, y))
+                    .flatten()
+                    .map(|i| &sites[i])
             })
-            .or_else(|| hit(sites, x, y));
-        let Some(site) = hit_site.or_else(|| {
-            // Dragging through a margin extends to the closest visible text edge.
-            if !extend {
-                return None;
-            }
-            sites
-                .iter()
-                .filter(|s| s.kind != Kind::Embedding)
-                .min_by(|a, b| {
-                    let distance = |s: &Site| {
-                        let dy = (y - s.bottom).max(s.top - y).max(0.);
-                        let dx = (x - s.right).max(s.left - x).max(0.);
-                        (dy, dx)
-                    };
-                    distance(a)
-                        .partial_cmp(&distance(b))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        }) else {
-            if self.formula.is_some() && !extend {
-                window.blur(cx);
-            }
+        else {
             return;
         };
         let site = super::headings::title_start(site, sites, source).unwrap_or(site);
         if site.kind == Kind::Embedding {
-            if !extend && !double && formula::math(source, site) {
-                let head = formula::near(source, site, x);
+            if !extend && !double && spelling::command(source, site) {
+                let head = spelling::near(source, site, x);
                 self.motion.reset();
                 self.motion.active = true;
                 self.select(head..head, false, false, window, cx);
-                if !self.follow_formula(cx) {
+                if !self.follow_spelling(cx) {
                     cx.emit(Action::OpenSource);
                 }
                 return;
@@ -737,8 +954,21 @@ impl Paper {
         if self.drag.is_some() || window.has_marked_text(cx) || self.sites(cx).is_none() {
             return;
         }
-        self.cancel_turn(cx);
+        self.stack.visit = None;
+        self.stack.screen = None;
         let point = fraction(event.position, bounds);
+        if event.click_count == 2 && !event.modifiers.shift {
+            // An open heading may be projecting the rest of this sheet.
+            // Use only ranges from the same map that was actually painted.
+            if let Some(range) = self
+                .contents(cx)
+                .and_then(|(text, sites)| drawing_site(text, sites, point))
+            {
+                self.selecting = None;
+                cx.emit(Action::Drawing(range));
+                return;
+            }
+        }
         if !event.modifiers.shift && self.local.is_none() {
             if let Some(page) = self.page.as_ref() {
                 match placement::press(page, event.position, point) {
@@ -749,7 +979,7 @@ impl Paper {
                         return self.click(point, false, true, window, cx);
                     }
                     Some(placement::Hit::Grab(drag)) if self.input.read(cx).is_editable() => {
-                        self.generation = self.generation.wrapping_add(1);
+                        self.drag_id = self.drag_id.wrapping_add(1);
                         self.drag = Some(drag);
                         let weak = cx.weak_entity();
                         let id = window.window_handle().window_id();
@@ -773,13 +1003,16 @@ impl Paper {
         }
         self.selecting = None;
         if let Some((source, sites)) = self.contents(cx) {
-            if hit(sites, point.0, point.1).is_some_and(|site| {
-                site.kind != Kind::Embedding
-                    || super::headings::title_start(site, sites, source).is_some()
-            }) {
-                self.selecting = Some(event.position);
+            let Some(site) = mapping::press(source, sites, point.0, point.1) else {
+                return;
+            };
+            if site.kind != Kind::Embedding
+                || super::headings::title_start(site, sites, source).is_some()
+            {
+                self.selecting = Some(stack::Selection::new(event.position));
             }
         }
+        self.cancel_turn(cx);
         self.click(
             point,
             event.modifiers.shift,
@@ -798,23 +1031,8 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(start) = self.selecting {
-            if up || !held || window.has_marked_text(cx) {
-                self.selecting = None;
-            }
-            if held
-                && !window.has_marked_text(cx)
-                && (f32::from(pos.x - start.x).abs() >= 2.
-                    || f32::from(pos.y - start.y).abs() >= 2.)
-            {
-                if let Some(bounds) = bounds.get() {
-                    self.click(fraction(pos, bounds), true, false, window, cx);
-                }
-            }
-            if up && self.formula.is_some() {
-                self.follow_formula(cx);
-                cx.notify();
-            }
+        if self.selecting.is_some() {
+            self.track_selection(pos, held, up, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -885,6 +1103,16 @@ impl Paper {
     }
 }
 
+fn drawing_site(source: &str, sites: &[Site], (x, y): (f32, f32)) -> Option<Range<usize>> {
+    sites
+        .iter()
+        .rev()
+        .find(|s| {
+            s.left <= x && x <= s.right && s.top <= y && y <= s.bottom && s.is_drawing(source)
+        })
+        .map(|s| s.range.clone())
+}
+
 fn caret(sites: &[Site], head: usize, clicked: Option<(usize, usize)>) -> Option<&Site> {
     clicked
         .filter(|&(byte, _)| byte == head)
@@ -936,7 +1164,7 @@ fn capture(area: Area, cx: &Context<Paper>) -> impl IntoElement {
 }
 
 impl Paper {
-    fn sheet(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sheet(&mut self, tone: Tone, cx: &mut Context<Self>) -> Stateful<Div> {
         let measured = self.measured.clone();
         let mut sheet = div()
             .id("yumark-sheet")
@@ -953,8 +1181,8 @@ impl Paper {
             });
         let Some(page) = &self.page else { return sheet };
         let generation = self.generation;
-        sheet = sheet.on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-            if generation != this.generation {
+        sheet = sheet.on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            if generation != this.generation || this.scroll.bounds().contains(&event.position) {
                 return;
             }
             this.cancel_turn(cx);
@@ -963,11 +1191,12 @@ impl Paper {
         }));
         let (image, ops) = match self.drag.as_ref() {
             Some(drag) => drag.paint(page),
-            None => (page.image.clone(), vec![]),
+            None => (page.raster.image.clone(), vec![]),
         };
         let size = image.size(0);
         sheet = sheet
             .aspect_ratio(size.width.0 as f32 / size.height.0 as f32)
+            .bg(tone.background())
             .shadow_sm()
             .child(
                 img(image.clone())
@@ -977,7 +1206,7 @@ impl Paper {
                     .object_fit(ObjectFit::Contain),
             );
         if !ops.is_empty() {
-            sheet = sheet.child(ink::overlay(image, ops));
+            sheet = sheet.child(ink::overlay(image, ops, tone));
         }
         let Some(sites) = self.sites(cx) else {
             return sheet;
@@ -1000,7 +1229,11 @@ impl Paper {
             );
         sheet = sheet.child(capture(area.clone(), cx));
         if let Some(local) = &self.local {
-            sheet = sheet.child(ink::overlay(page.image.clone(), local.ops.clone()));
+            sheet = sheet.child(ink::overlay(
+                page.raster.image.clone(),
+                local.ops.clone(),
+                tone,
+            ));
         } else if page.features.place {
             let drops = area.clone();
             sheet = sheet.on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
@@ -1029,23 +1262,24 @@ impl Paper {
                         frame(drag.point.0, drag.point.1, w, h)
                             .id("yumark-drag-frame")
                             .border_1()
-                            .border_color(rgb(if drag.rejected == Some(drag.point) {
-                                0xb42318
+                            .border_color(if drag.rejected == Some(drag.point) {
+                                tone.color(0xb42318, 0xffac99)
                             } else {
-                                0x126759
-                            })),
+                                tone.color(0x126759, 0x79d7bc)
+                            }),
                     );
                 }
             }
         }
         let input = self.input.read(cx);
         let selection = input.selected_range();
-        if self.formula.is_some() || self.marked.is_some() || !selection.is_empty() {
+        if self.spelling.is_some() || self.marked.is_some() || !selection.is_empty() {
             sheet = sheet.child(ink::highlights(
                 sites,
-                self.formula.is_some(),
+                self.spelling.is_some(),
                 self.marked.as_ref(),
                 &selection,
+                tone,
             ));
         }
         // cursor() returns the end of the entire preedit. Its active
@@ -1088,7 +1322,7 @@ impl Paper {
                     .top(relative(s.top))
                     .w(px(1.5))
                     .h(relative(s.bottom - s.top))
-                    .bg(rgb(0x1463d0)),
+                    .bg(tone.color(0x1463d0, 0x8acaff)),
             );
         }
         sheet

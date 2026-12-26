@@ -37,47 +37,82 @@ pub(super) struct Projection {
     pub shift: f32,
 }
 
+fn rebase(range: &Range<usize>, removed: &Range<usize>, end: usize) -> Option<Range<usize>> {
+    // A zero-length origin at the end of a proof follows inserted text.
+    if range.start >= removed.end {
+        Some(end + (range.start - removed.end)..end + (range.end - removed.end))
+    } else if range.end <= removed.start {
+        Some(range.clone())
+    } else {
+        None
+    }
+}
+
 pub(super) fn project(
     page: &Page,
     source: String,
     head: usize,
-    reveal: Option<Range<usize>>,
+    reveal: Option<(Range<usize>, Range<usize>)>,
 ) -> Option<Projection> {
     project_measured(page, source, head, reveal, &[0.57; 128])
+}
+
+// The compositor may consume a whole empty line (including the spaces
+// inserted by Enter). Its previous printed neighbour can still locate it.
+pub(super) fn blank_start(text: &str, head: usize) -> Option<usize> {
+    let (before, after) = text.split_at_checked(head)?;
+    let rest = after.trim_start_matches([' ', '\t']);
+    if !rest.is_empty() && !rest.starts_with(['\r', '\n']) {
+        return None;
+    }
+    let (previous, pad) = before.rsplit_once('\n')?;
+    if crate::indent::prefix(pad) != pad {
+        return None;
+    }
+    let end = previous.trim_end_matches([' ', '\t', '\r', '\n']).len();
+    (end > 0).then_some(end)
 }
 
 pub(super) fn project_measured(
     page: &Page,
     source: String,
     head: usize,
-    reveal: Option<Range<usize>>,
+    reveal: Option<(Range<usize>, Range<usize>)>,
     ascii: &[f32; 128],
 ) -> Option<Projection> {
     let area = page.area.as_ref()?;
     let old = &*page.source;
     // A caret can expose a box before any text edit. Reuse exactly the
     // replacement path, without a dummy change to the source or undo stack.
-    let (mut removed, mut inserted) = if old == source {
-        let span = reveal.clone()?;
-        (span.clone(), span)
+    let change = difference(old, &source, head);
+    let blank = if reveal.is_none() && !page.features.place {
+        let at = change.as_ref().map_or(head, |(old, _)| old.start);
+        blank_start(old, at).filter(|_| {
+            change
+                .as_ref()
+                .is_none_or(|(range, _)| old[range.clone()].trim_matches([' ', '\t']).is_empty())
+        })
     } else {
-        difference(old, &source, head)?
+        None
     };
-    let spelling = reveal.is_some();
-    // A fast typist can edit before the first expanded frame arrives.
-    // Replace that entire box with its source in this case.
-    if let Some(range) = &reveal {
-        if !page
-            .sites
-            .iter()
-            .any(|s| s.kind == Kind::Spelling && s.range.start == range.start)
-        {
-            removed = range.start
-                ..old
-                    .len()
-                    .checked_sub(source.len().checked_sub(range.end)?)?;
-            inserted = range.clone();
+    let (mut removed, mut inserted) = match (change, &reveal) {
+        (None, None) if blank.is_some() => (head..head, head..head),
+        (None, _) => reveal.clone()?,
+        (Some(change), None) => change,
+        (Some((a, b)), Some((before, after))) => {
+            // A still-broken command and the next edit may be in different
+            // places. Never shift either end using the other edit's length.
+            (
+                a.start.min(before.start)..a.end.max(before.end),
+                b.start.min(after.start)..b.end.max(after.end),
+            )
         }
+    };
+    if let Some(start) = blank {
+        // Replay only whitespace and the new input. Keep all byte offsets
+        // in the original manuscript, including CRLF and the base indent.
+        removed.start = start;
+        inserted.start = start;
     }
     let anchor = page
         .sites
@@ -90,8 +125,53 @@ pub(super) fn project_measured(
                 s.range.len(),
             )
         })?;
+    // A figure may be a whole program. Keep its last raster in place while
+    // editing the code, even if the next build fails. Only the surrounding
+    // text has trustworthy hit targets until the new drawing is typeset.
+    if reveal.is_none()
+        && removed.start > anchor.range.start
+        && removed.end < anchor.range.end
+        && anchor.is_drawing(old)
+    {
+        let end = inserted.end + (anchor.range.end - removed.end);
+        let sites = page
+            .sites
+            .iter()
+            .filter_map(|s| {
+                let range = rebase(&s.range, &anchor.range, end)?;
+                Some(Site { range, ..s.clone() })
+            })
+            .collect();
+        return Some(Projection {
+            source,
+            sites,
+            ops: vec![],
+            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+            shift: 0.,
+        });
+    }
     let paragraph = anchor.paragraph;
     let panels = Panels::on(page, area, paragraph)?;
+    let last_paragraph = if removed.is_empty() || blank.is_some() {
+        paragraph
+    } else {
+        page.sites
+            .iter()
+            .filter(|s| s.range.start < removed.end && removed.end <= s.range.end)
+            .min_by_key(|s| (s.kind == Kind::Embedding, s.range.len()))?
+            .paragraph
+    };
+    // While the compositor cannot build, keep a run of edited paragraphs
+    // on the same sheet as editable source. Don't cross fixed art or columns.
+    if last_paragraph != paragraph
+        && (last_paragraph < paragraph
+            || area.columns_at.is_some()
+            || !area.panels.is_empty()
+            || page.features.place)
+    {
+        return None;
+    }
+    let paragraphs = paragraph..=last_paragraph;
     let body = area.left[page.index % 2] / page.width_pt;
     let width = area.width / page.width_pt;
     let column = area.columns_at.is_some_and(|i| paragraph >= i) && !area.wide.contains(&paragraph);
@@ -122,10 +202,10 @@ pub(super) fn project_measured(
     let mut original: Vec<_> = page
         .sites
         .iter()
-        .filter(|s| s.paragraph == paragraph && in_column(s))
+        .filter(|s| paragraphs.contains(&s.paragraph) && in_column(s))
         .collect();
     original.dedup_by(|a, b| {
-        if a.row != b.row || a.left != b.left || a.right != b.right {
+        if a.paragraph != b.paragraph || a.row != b.row || a.left != b.left || a.right != b.right {
             return false;
         }
         // A glyph can belong to both a slide command and a nested literal.
@@ -139,7 +219,23 @@ pub(super) fn project_measured(
     let last = *original.last()?;
     let top = first.top;
     let stop = last.bottom;
-    if stop > bottom + 0.003 || first.range.start > removed.start || last.range.end < removed.end {
+    let covers = |at| {
+        reveal
+            .as_ref()
+            .is_some_and(|(r, _)| r.start <= at && at <= r.end)
+    };
+    // A blank between the header and its first sentence is still inside
+    // the compositor's first paragraph. Keep the sentence on its own row.
+    let before_body = blank.is_some()
+        && last.range.end > removed.end
+        && anchor.range.end == removed.start
+        && anchor.kind == Kind::Embedding
+        && crate::indent::opens(&old[anchor.range.clone()]);
+    if stop > bottom + 0.003
+        || (first.range.start > removed.start && !covers(removed.start))
+        || (blank.is_some() && !before_body && last.range.end != removed.start)
+        || (blank.is_none() && last.range.end < removed.end && !covers(removed.end))
+    {
         return None;
     }
     // Do not crop a ligature at an interior byte boundary.
@@ -154,18 +250,31 @@ pub(super) fn project_measured(
         }
     }
     let added = source.get(inserted.clone())?;
-    let rebase = |range: &Range<usize>| {
-        if range.end <= removed.start {
-            Some(range.clone())
-        } else if range.start >= removed.end {
-            Some(
-                inserted.end + (range.start - removed.end)
-                    ..inserted.end + (range.end - removed.end),
-            )
-        } else {
-            None
+    // With an unfinished expression in one paragraph, typing in another
+    // should not reveal every intervening heading and command. Reuse the
+    // strip only if the complete gap between both origins is unchanged.
+    let middle = (|| {
+        if last_paragraph == paragraph {
+            return None;
         }
-    };
+        let before = *original.iter().rfind(|s| s.paragraph == paragraph)?;
+        let after = *original.iter().find(|s| s.paragraph == last_paragraph)?;
+        let gap = old.get(before.range.end..after.range.start)?;
+        let start = inserted.start + added.find(['\r', '\n'])?;
+        let end = start + gap.len();
+        if !gap.starts_with(['\r', '\n'])
+            || end > inserted.end
+            || source.get(start..end)? != gap
+            || after.top < before.bottom
+            || reveal
+                .as_ref()
+                .is_some_and(|(_, span)| span.start < end && start < span.end)
+        {
+            return None;
+        }
+        Some((before, after, start..end))
+    })();
+    let rebase = |range: &Range<usize>| rebase(range, &removed, inserted.end);
     // A source site covers the whole row (including tall objects). Use the
     // actual type size and baseline at the insertion point for provisional
     // text. An older host without the display list still has the body em.
@@ -211,29 +320,109 @@ pub(super) fn project_measured(
             .is_some_and(|next| s.row == next.row && needs_quarter(old, s, next.kind, &next.range))
     };
     let clusters = original.iter().copied().enumerate();
-    for (i, s) in clusters
-        .clone()
-        .filter(|(_, s)| s.range.end <= removed.start)
-    {
+    // If the writer starts a sibling at the very end of an indented
+    // block, its closing marks stay with the preceding paragraph.
+    let leaves_body = removed.is_empty()
+        && last.range == removed
+        && added.starts_with(['\r', '\n'])
+        && added
+            .lines()
+            .find(|s| crate::indent::prefix(s) != *s)
+            .is_some_and(|line| {
+                crate::indent::prefix(line).len()
+                    < crate::indent::body_prefix(old, removed.start).len()
+            });
+    for (i, s) in clusters.clone().filter(|(_, s)| {
+        s.range.end <= removed.start && (s.range.start < removed.end || leaves_body)
+    }) {
         row.copy(s, s.range.clone(), has_pad(i, s))?;
     }
+    let mut hidden_until = if blank.is_some() {
+        inserted.start + crate::indent::prefix(added).len()
+    } else {
+        0
+    };
+    let mut unprinted_header = before_body && anchor.left == anchor.right;
     for (i, g) in added.grapheme_indices(true) {
         if row.y >= bottom {
             break;
         }
-        if matches!(g, "\n" | "\r" | "\r\n") {
-            row.next();
+        let start = inserted.start + i;
+        if start < hidden_until {
+            continue;
+        }
+        if let Some((before, after, gap)) = &middle {
+            if start == gap.start {
+                let dy = row.y - before.top;
+                row.ops.push(Op::Copy {
+                    from: Rect {
+                        left,
+                        right,
+                        top: before.bottom,
+                        bottom: after.top,
+                    },
+                    left,
+                    top: before.bottom + dy,
+                });
+                for s in page.sites.iter().filter(|s| {
+                    paragraph < s.paragraph
+                        && s.paragraph < last_paragraph
+                        && in_column(s)
+                        && before.range.end <= s.range.start
+                        && s.range.end <= after.range.start
+                }) {
+                    row.sites.push(Site {
+                        range: gap.start + (s.range.start - before.range.end)
+                            ..gap.start + (s.range.end - before.range.end),
+                        top: s.top + dy,
+                        bottom: s.bottom + dy,
+                        ..s.clone()
+                    });
+                }
+                row.x = after.left;
+                row.y = after.top + dy;
+                row.index = after.row;
+                row.paragraph = after.paragraph;
+            }
+            if gap.contains(&start) {
+                continue;
+            }
+        }
+        let kind = if reveal
+            .as_ref()
+            .is_some_and(|(_, span)| span.contains(&start))
+        {
+            Kind::Spelling
         } else {
-            let start = inserted.start + i;
+            Kind::Literal
+        };
+        if matches!(g, "\n" | "\r" | "\r\n") {
+            // The two neighbouring glyphs already carry both edges of a
+            // normal line break. Only an empty line needs a caret stop.
+            if row.sites.last().is_none_or(|s| s.row != row.index) {
+                row.place(0., row.em, start..start, kind)?;
+            }
+            if unprinted_header {
+                unprinted_header = false;
+            } else {
+                row.next();
+            }
+            let mut end = start + g.len();
+            // Don't paint the structural columns created by Enter. Extra
+            // spaces typed after the base indentation are ordinary prose.
+            if kind == Kind::Literal && source[end..inserted.end].starts_with([' ', '\t']) {
+                let base = crate::indent::body_prefix(&source, end);
+                end = (end + base.len()).min(inserted.end);
+                hidden_until = end;
+            }
+            if end == inserted.end && (last.range.end <= removed.end || before_body) {
+                row.place(0., row.em, end..end, kind)?;
+            }
+        } else {
             let advance = if g.is_ascii() {
                 ascii[g.as_bytes()[0] as usize]
             } else {
                 1.
-            };
-            let kind = if spelling {
-                Kind::Spelling
-            } else {
-                Kind::Literal
             };
             row.text(
                 g,
@@ -243,18 +432,52 @@ pub(super) fn project_measured(
             )?;
         }
     }
-    for (i, s) in clusters.filter(|(_, s)| s.range.start >= removed.end) {
+    // A generated label and the first sentence usually share a baseline.
+    // While the header is exposed, show its actual line break so it cannot
+    // be mistaken for a same-line argument such as "\title: Name".
+    if before_body
+        || reveal.as_ref().is_some_and(|(before, after)| {
+            before == &removed
+                && after == &inserted
+                && crate::indent::opens(&old[before.clone()])
+                && old[before.end..]
+                    .trim_start_matches([' ', '\t'])
+                    .starts_with(['\r', '\n'])
+                && original
+                    .iter()
+                    .any(|s| s.range.start > before.end && !s.range.is_empty())
+        })
+    {
+        row.next();
+        row.x = first.left + size / page.width_pt;
+    }
+    for (i, s) in clusters
+        .filter(|(_, s)| s.range.start >= removed.end && !(leaves_body && s.range == removed))
+    {
         if row.y >= bottom {
             break;
         }
         row.copy(s, rebase(&s.range)?, has_pad(i, s))?;
     }
-    let shift = if panels.is_empty() {
+    let mut shift = if panels.is_empty() && paragraph == last_paragraph {
         (row.index as f32 - last.row as f32) * leading
     } else {
         // A full-width obstacle can advance a line by a non-integral step.
         row.y - last.top
     };
+    if blank.is_some() && shift > 0. && panels.is_empty() {
+        // Reuse any empty rows already present in the checked image.
+        if let Some(next) = page
+            .sites
+            .iter()
+            .filter(|s| s.top >= stop && in_column(s))
+            .map(|s| s.top)
+            .min_by(f32::total_cmp)
+        {
+            let rows = ((next - last.top) / leading - 1.).round().max(0.);
+            shift = (shift - rows * leading).max(0.);
+        }
+    }
     // A single translated texture carries every later line and illustration
     // in this column. Keep the margin, header and folio fixed. At a full-width
     // panel both columns move together; never cut the panel down its middle.
@@ -303,7 +526,7 @@ pub(super) fn project_measured(
     panels.protect(&mut ops);
     ops.append(&mut row.ops);
     for s in &page.sites {
-        if s.paragraph == paragraph && in_column(s) {
+        if paragraphs.contains(&s.paragraph) && in_column(s) {
             continue;
         }
         let Some(range) = rebase(&s.range) else {
@@ -347,7 +570,7 @@ pub(super) fn project_measured(
 
 // Anchor repeated runs to the current caret. Prefix and suffix must never
 // overlap even when undo replaces a selection with a shorter string.
-fn difference(a: &str, b: &str, head: usize) -> Option<(Range<usize>, Range<usize>)> {
+pub(super) fn difference(a: &str, b: &str, head: usize) -> Option<(Range<usize>, Range<usize>)> {
     if a == b {
         return None;
     }
@@ -531,12 +754,19 @@ impl Row<'_> {
         Some(rect)
     }
     fn copy(&mut self, s: &Site, range: Range<usize>, has_pad: bool) -> Option<()> {
+        if s.kind == Kind::Embedding && s.range.is_empty() {
+            // Keep the compositor's alignment for generated end marks.
+            self.x = self.x.max(s.left);
+        }
         let right = if has_pad && s.right - s.left > self.quarter {
             s.right - self.quarter
         } else {
             s.right
         };
         let to = self.place((right - s.left).max(0.), s.bottom - s.top, range, s.kind)?;
+        if right <= s.left {
+            return Some(());
+        }
         if let Some(Op::Copy { from, left, top }) = self.ops.last_mut() {
             if *top == to.top
                 && from.top == s.top

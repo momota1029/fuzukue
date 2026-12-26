@@ -66,6 +66,7 @@ pub fn upload(
     sheet: (f32, f32),
     center: (f32, f32),
     source: &str,
+    at: usize,
 ) -> Result<String> {
     ensure!(
         sheet.0.is_finite()
@@ -86,7 +87,14 @@ pub fn upload(
         bail!(tr!("v3-image-unconfirmed"))
     };
     ensure!(matches_image(&name, &picture.bytes), tr!("v3-image-name"));
-    Ok(command(&name, picture.dimensions, sheet, center, source))
+    Ok(command(
+        &name,
+        picture.dimensions,
+        sheet,
+        center,
+        source,
+        at,
+    ))
 }
 
 // The v3 drop event already carries the center in paper points.
@@ -96,6 +104,7 @@ fn command(
     sheet: (f32, f32),
     center: (f32, f32),
     source: &str,
+    at: usize,
 ) -> String {
     let (w, h) = (dimensions.0 as f32, dimensions.1 as f32);
     let factor = (sheet.0 / 3. / w).min(sheet.1 / 2. / h);
@@ -120,8 +129,10 @@ fn command(
     } else {
         "place"
     };
+    let spacing = crate::indent::panel(source, at, nl);
     format!(
-        r#"{nl}{nl}\{command}(x={x}, y={y}, width={width}, height={height}, wrap=false){{\image("{name}")}}{nl}{nl}"#
+        r#"{}\{command}(x={x}, y={y}, width={width}, height={height}, wrap=false){{\image("{name}")}}{}"#,
+        spacing.before, spacing.after
     )
 }
 
@@ -161,11 +172,12 @@ mod tests {
             (720., 405.),
             (300., 120.),
             "a\r\nb",
+            4,
         )?;
         thread.join().unwrap()?;
         assert_eq!(text,"\r\n\r\n\\place(x=180, y=60, width=240, height=120, wrap=false){\\image(\"図-2.png\")}\r\n\r\n");
         assert_eq!(
-            command("x.png", (1200, 600), (720., 405.), (720., 405.), ""),
+            command("x.png", (1200, 600), (720., 405.), (720., 405.), "", 0),
             "\n\n\\place(x=480, y=285, width=240, height=120, wrap=false){\\image(\"x.png\")}\n\n"
         );
         assert!(command(
@@ -173,10 +185,20 @@ mod tests {
             (1200, 600),
             (720., 405.),
             (720., 405.),
-            "\\frame[題]{}"
+            "\\frame[題]{}",
+            0
         )
         .contains(r"\overlay(x=480, y=285,"));
         Ok(())
+    }
+
+    #[test]
+    fn dropped_image_stays_in_the_current_stage() {
+        let source = "...\r\n\r\n\\slide[図]:\r\n    写真\r\n    \\pause()\r\n    説明";
+        let at = source.find("\\pause").unwrap();
+        let panel = command("x.png", (100, 85), (720., 405.), (60., 60.), source, at);
+        assert!(panel.starts_with("\\place("));
+        assert!(panel.ends_with("\r\n\r\n    "));
     }
 
     #[test]

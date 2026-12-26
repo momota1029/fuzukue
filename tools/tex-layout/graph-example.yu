@@ -1,0 +1,38 @@
+use std::mark::format::*
+use std::mark::article::*
+use std::mark::jlreq::*
+use std::mark::drawing::*
+
+write_japanese(running="関数グラフ", manuscript::get())
+
+...
+
+\title: 式で描く曲線
+
+# 波の高さと周期
+図をダブルクリックし、［式を編集］を開きます。係数 a で振幅、b で波の数を変えられます。c を動かすと二本の波が一緒に上下します。
+
+\drawing(26000, 13000, {
+    scope(translate(0, 0), {
+        my frame = plot_frame(pt(26000, 13000), pt(-6.0, -3.0), pt(6.0, 3.0), true, true)
+        my a = 1.5
+        my b = 1.0
+        my c = 0.0
+        plot_y(frame, pen(width=90, ink(36, 106, 192)), \x -> a * plot_sin(b * x) + c)
+        plot_y(frame, pen(width=90, ink(195, 66, 69)), \x -> a * plot_cos(b * x) + c)
+    })
+})
+
+# 横向きの放物線と円
+赤い線をクリックすると、横座標を縦座標から決める式が選ばれます。緑の円は媒介変数 t で描いたものです。係数 a が半径、b と c が中心の座標です。
+
+\drawing(26000, 13000, {
+    scope(translate(0, 0), {
+        my frame = plot_frame(pt(26000, 13000), pt(-6.0, -3.0), pt(6.0, 3.0), true, true)
+        my a = 2.0
+        my b = 0.0
+        my c = 0.0
+        plot_x(frame, pen(width=90, ink(195, 66, 69)), \y -> plot_pow(y, 2.0) - 2.0)
+        plot_xy(frame, pen(width=90, ink(18, 103, 89)), 0.0, 6.283185307179586, \t -> pt(a * plot_cos(t) + b, a * plot_sin(t) + c))
+    })
+})

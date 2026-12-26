@@ -27,6 +27,7 @@ mod forge;
 #[path = "../i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
+mod indent;
 mod local_apps;
 #[path = "../markdown_editor.rs"]
 #[allow(dead_code)]
@@ -379,7 +380,7 @@ struct Desk {
     sync_busy: bool,
     online: bool,
     status: String,
-    layout_error: String,
+    layout_error: Option<view::PaperError>,
     app_error: String,
     supplements: HashMap<String, steer::Pending>,
     pending: Option<sync::Operation>,
@@ -419,6 +420,7 @@ impl Desk {
         let servers = config.servers.clone();
         Self::bind_chat(w, cx);
         let source = input(w, cx, "");
+        source.update(cx, |editor, _| editor.set_editing_rules(indent::rules()));
         let language = language::Support::new(&source, cx);
         let prompt = cx.new(|cx| chat_input::new(4, w, cx));
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
@@ -480,6 +482,7 @@ impl Desk {
         cx.subscribe_in(&paper, w, |this, _, event: &paper::Action, w, cx| {
             match event.clone() {
                 paper::Action::OpenSource => this.panes = view::Panes::Both,
+                paper::Action::Drawing(range) => this.open_drawing(Some(range), w, cx),
                 paper::Action::SwitchPage(i) => this.go_page(i, w, cx),
                 paper::Action::Visible(i) => this.page = i,
                 paper::Action::Drop { path, x, y, at } => this.drop_image(path, (x, y), at, w, cx),
@@ -598,7 +601,7 @@ impl Desk {
             sync_busy: false,
             online: false,
             status,
-            layout_error: String::new(),
+            layout_error: None,
             app_error: String::new(),
             supplements: Default::default(),
             pending: None,
@@ -868,7 +871,7 @@ impl Desk {
         self.review = None;
         self.resume = false;
         self.app_error.clear();
-        self.layout_error.clear();
+        self.layout_error = None;
         self.retry_preview = None;
         self.page = 0;
         self.pages = 0;
@@ -1204,7 +1207,7 @@ impl Desk {
         let mut remote = self.config.endpoint.connection();
         cx.spawn_in(w, async move |view, cx| {
             let result = smol::unblock(move || {
-                let r = picture::upload(&mut remote, &file, path, sheet, point, &source);
+                let r = picture::upload(&mut remote, &file, path, sheet, point, &source, at);
                 (file, source, r)
             })
             .await;

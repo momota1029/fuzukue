@@ -384,4 +384,31 @@ mod tests {
         assert!(next.error.is_empty(), "{}", next.error);
         Ok(())
     }
+
+    #[test]
+    #[ignore = "needs the native language server"]
+    fn complete_and_repair_inside_an_indented_document() -> Result<()> {
+        let mut server = Session::new()?;
+        let files = Files::new();
+        let start = "use std::mark::format::*\nuse std::mark::ams::theorem::*\nuse std::mark::article::*\n\nwrite_article manuscript::get()\n\n...\n\n\\proof:\n    ";
+        let broken = server.analyze(start, &files, start.len(), false)?;
+        assert!(
+            broken.error.contains("indented Yumark body"),
+            "{}",
+            broken.error
+        );
+        let partial = format!("{start}\\pr");
+        let menu = server.analyze(&partial, &files, partial.len(), true)?;
+        assert!(menu
+            .candidates
+            .contains(&(partial.len() - 2..partial.len(), "proof".into())));
+        let complete = format!("{start}日本語の本文と $x$。\n");
+        let done = server.analyze(&complete, &files, complete.len(), false)?;
+        assert!(done.error.is_empty(), "{}", done.error);
+        assert!(done
+            .spans
+            .iter()
+            .any(|(range, _)| range.start >= start.len()));
+        Ok(())
+    }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::ensure;
 use fuzukue_v3::{wire::Remote, Snapshot};
-use gpui_kit::Focusable as _;
+use gpui_kit::{component::WindowExt as _, Focusable as _};
 
 pub struct AppReply {
     result: Result<(Frame, String)>,
@@ -324,9 +324,9 @@ impl Desk {
             self.poll_local_apps(w, cx);
         }
         if !marked && self.foreground {
-            if self.paper.read(cx).editing_formula(self.page) {
+            if self.paper.read(cx).editing_spelling(self.page) {
                 self.paper
-                    .update(cx, |p, cx| p.close_unfocused_formula(w, cx));
+                    .update(cx, |p, cx| p.close_unfocused_spelling(w, cx));
             }
             self.language_tick(cx);
             self.tex_tick(w, cx);
@@ -362,6 +362,7 @@ impl Desk {
             {
                 if let Some(ticket) = self.paper.update(cx, |p, _| p.take_placement()) {
                     let mut renderer = self.render.take().unwrap();
+                    renderer.canvas.tone = paper::Tone::current(cx);
                     cx.spawn_in(w, async move |view, cx| {
                         let (renderer, r) = smol::unblock(move || {
                             let result = renderer.place(ticket);
@@ -374,7 +375,7 @@ impl Desk {
                         });
                     })
                     .detach();
-                } else if self.layout_error.is_empty() {
+                } else if self.layout_error.is_none() {
                     self.draw_nearby(w, cx);
                 }
             }
@@ -382,7 +383,6 @@ impl Desk {
                 && self.foreground
                 && self.panes.paper()
                 && self.redraw
-                && !self.paper.read(cx).editing_formula(self.page)
                 && self.render.is_some()
                 && (!self.remote || !self.dirty(cx))
                 && (self.pages == 0 || self.editing.elapsed() > Duration::from_millis(80))
@@ -943,7 +943,7 @@ impl Desk {
             return;
         }
         enum Update {
-            Resize(std::sync::Arc<gpui_kit::RenderImage>),
+            Resize(paper::Raster),
             Neighbour(paper::Page),
         }
         let Some((revision, index, width, resize)) = self.paper.read(cx).page_job() else {
@@ -952,6 +952,7 @@ impl Desk {
         let Some(mut renderer) = self.render.take() else {
             return;
         };
+        renderer.canvas.tone = paper::Tone::current(cx);
         let id = self.draw_id;
         let sheet = self.sheet;
         cx.spawn_in(w, async move |view, cx| {
@@ -1006,6 +1007,7 @@ impl Desk {
         };
         let request = engine::Draw {
             width_px: self.paper.read(cx).width_px(),
+            tone: paper::Tone::current(cx),
             file: self.file.clone(),
             source: text(&self.source, cx),
             page: self.page,
@@ -1018,11 +1020,24 @@ impl Desk {
             },
         };
         let id = self.draw_id;
+        let requested_page = request.page;
+        let editing = self.paper.read(cx).editing_point(w, cx);
         self.redraw = false;
         cx.spawn_in(w, async move |view, cx| {
-            let (renderer, result) = smol::unblock(move || {
+            let (renderer, result, destination) = smol::unblock(move || {
                 let r = renderer.draw(&request);
-                (renderer, r)
+                // Replacing a selection across a page break may leave the
+                // caret on a completely different sheet. No extra request
+                // is needed when the new map already contains the caret.
+                let destination = editing.and_then(|(head, _)| {
+                    let page = r.as_ref().ok()?;
+                    if !page.needs_location(head) {
+                        return None;
+                    }
+                    let site = renderer.locate(head).ok()??;
+                    (site.valid(page.count) && site.page != page.index).then_some(site.page)
+                });
+                (renderer, r, destination)
             })
             .await;
             let _ = view.update_in(cx, |this, w, cx| {
@@ -1032,11 +1047,41 @@ impl Desk {
                 }
                 match result {
                     Ok(page) => {
-                        this.layout_error.clear();
+                        // A cached jump does not change the document's draw
+                        // id. An earlier typesetting request (e.g. from Undo)
+                        // must not reset the chosen sheet or consume its focus.
+                        if this.page != requested_page && this.page != page.index {
+                            this.invalidate();
+                            return;
+                        }
+                        let repair = this.layout_error.is_some() && !this.paper.read(cx).mapped(cx);
+                        let start = ((this.pages == 0 && w.focused(cx).is_none())
+                            || (repair && this.source.read(cx).focus_handle(cx).is_focused(w)))
+                            && this.foreground
+                            && !this.panes.code()
+                            && !this.dialogue()
+                            && !this.special()
+                            && !w.has_active_dialog(cx)
+                            && !w.has_marked_text(cx);
+                        this.layout_error = None;
                         this.page = page.index;
                         this.pages = page.count;
                         this.sheet = (page.width_pt, page.height_pt);
-                        this.paper.update(cx, |p, cx| p.show(page, w, cx));
+                        let follow = this.foreground
+                            && this.panes.paper()
+                            && editing.is_some()
+                            && this.paper.read(cx).editing_point(w, cx) == editing;
+                        this.paper.update(cx, |p, cx| {
+                            p.show(page, w, cx);
+                            if start {
+                                p.focus_paper(w, cx);
+                            } else if follow {
+                                p.follow_edit();
+                            }
+                        });
+                        if let Some(index) = destination.filter(|_| follow) {
+                            this.go_page(index, w, cx);
+                        }
                         if this.foreground && this.panes.paper() && this.source_jump.is_some() {
                             this.locate_cursor(w, cx);
                         }
@@ -1045,7 +1090,8 @@ impl Desk {
                         if e.downcast_ref::<std::io::Error>().is_some() {
                             this.retry_preview = Some(Instant::now() + Duration::from_secs(2));
                         }
-                        this.layout_error = format!("{e:#}");
+                        this.layout_error =
+                            Some(view::PaperError::new(format!("{e:#}"), &this.file, id));
                     }
                 }
                 cx.notify();

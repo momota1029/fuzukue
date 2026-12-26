@@ -17,6 +17,7 @@ fn page() -> Page {
         right: left + 0.1,
     };
     Page {
+        commands: vec![],
         source: SOURCE.into(),
         index: 0,
         count: 1,
@@ -36,9 +37,10 @@ fn page() -> Page {
         ],
         features: Default::default(),
         slides: Default::default(),
-        image: Arc::new(RenderImage::new([image::Frame::new(
-            image::RgbaImage::new(100, 100),
-        )])),
+        raster: Raster::new(
+            image::RgbaImage::from_pixel(100, 100, image::Rgba([255; 4])),
+            Tone::Original,
+        ),
     }
 }
 
@@ -151,6 +153,15 @@ fn marked_candidates_stay_on_paper_until_cancellation_or_one_commit() {
             }
             mark(cx, "にほん");
             check(cx, "にほん", true, 0);
+            // Recolor the accepted page without committing the marked text,
+            // replacing the projection or losing the caret.
+            for (tone, expected) in [(Tone::Inverted, [0, 0, 0, 255]), (Tone::Original, [255; 4])] {
+                cx.set_global(tone);
+                cx.refresh_windows();
+                check(cx, "にほん", true, 0);
+                let raster = &paper.read(cx).page.as_ref().unwrap().raster;
+                assert_eq!(&raster.image.as_bytes(0).unwrap()[..4], &expected);
+            }
             assert!((paper.read(cx).local.as_ref().unwrap().sites[2].left - 0.2).abs() < 0.0001);
             mark(cx, "日本");
             check(cx, "日本", true, 0);

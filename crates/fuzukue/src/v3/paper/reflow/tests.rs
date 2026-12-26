@@ -1,7 +1,6 @@
+use super::super::{Raster, Tone};
 use super::*;
-use gpui_kit::RenderImage;
 use serde_json::json;
-use std::sync::Arc;
 
 fn page(wrap: bool) -> Page {
     let site = |range, kind, paragraph, left, right, top, bottom| Site {
@@ -15,6 +14,7 @@ fn page(wrap: bool) -> Page {
         bottom,
     };
     Page {
+        commands: vec![],
         slides: Default::default(),
         index: 0,
         count: 2,
@@ -41,10 +41,179 @@ fn page(wrap: bool) -> Page {
             site(2..3, Kind::Embedding, 2, 0.6, 1., 0.3, 0.4),
             site(3..4, Kind::Literal, 3, 0., 0.1, 0.3, 0.4),
         ],
-        image: Arc::new(RenderImage::new([image::Frame::new(
-            image::RgbaImage::new(1, 1),
-        )])),
+        raster: Raster::new(image::RgbaImage::new(1, 1), Tone::Original),
     }
+}
+
+#[test]
+fn a_blank_line_survives_composition_and_the_next_broken_edit() {
+    use super::super::mapping;
+    let mut p = page(false);
+    p.area.as_mut().unwrap().panels.clear();
+    p.source = "\u{feff}...\r\n\\proof:\r\n    A\r\n    \r\n\r\n    B".into();
+    let a = p.source.find('A').unwrap();
+    let b = p.source.find('B').unwrap();
+    let head = a + "A\r\n    ".len();
+    assert_eq!(blank_start(&p.source, head), Some(a + 1));
+    assert_eq!(blank_start(&p.source, a + 1), None);
+    assert_eq!(blank_start(&p.source, b), None);
+    assert_eq!(blank_start("\\proof:\n  \n\n  x", 10), Some(7));
+    for next in [0.2, 0.3] {
+        p.sites = vec![
+            Site {
+                range: a..a + 1,
+                ..p.sites[0].clone()
+            },
+            Site {
+                range: b..b + 1,
+                paragraph: 2,
+                row: 2,
+                top: next,
+                bottom: next + 0.1,
+                ..p.sites[1].clone()
+            },
+        ];
+        for site in &mut p.sites {
+            site.kind = Kind::Literal;
+        }
+        let blank = project(&p, p.source.to_string(), head, None).unwrap();
+        let stop = blank
+            .sites
+            .iter()
+            .find(|s| s.range == (head..head))
+            .unwrap();
+        assert!((stop.top - 0.2).abs() < 0.0001);
+        assert!(mapping::press(&p.source, &blank.sites, stop.left, 0.25).is_none());
+        let later = blank.sites.iter().find(|s| s.range.start == b).unwrap();
+        assert!((later.top - 0.3).abs() < 0.0001);
+        let mut draft = p.source.to_string();
+        draft.insert_str(head, "$式");
+        let end = head + "$式".len();
+        let edit = project(&p, draft, end, None).unwrap();
+        assert!(edit.sites.iter().any(|s| s.range.end == end));
+        assert!(edit.sites.iter().any(|s| s.range.start == b + "$式".len()));
+    }
+}
+
+#[test]
+fn unfinished_drawing_keeps_the_raster_and_only_maps_surrounding_text() {
+    let mut p = page(true);
+    p.source = "前\\drawing(8000, 4000, { draw(circle(pt(2000,2000),400)) })後".into();
+    let end = p.source.find('後').unwrap();
+    p.sites = vec![
+        Site {
+            range: 0..3,
+            ..p.sites[1].clone()
+        },
+        Site {
+            range: 3..end,
+            ..p.sites[0].clone()
+        },
+        Site {
+            range: end..end + 3,
+            ..p.sites[4].clone()
+        },
+    ];
+    for radius in ["1000", "", "半径("] {
+        let edited = p.source.replace(",400)", &format!(",{radius})"));
+        let at = edited.find('後').unwrap();
+        let draft = project(&p, edited.clone(), at, None).unwrap();
+        assert!(draft.ops.is_empty());
+        assert_eq!(draft.sites.len(), 2);
+        assert_eq!(&edited[draft.sites[0].range.clone()], "前");
+        assert_eq!(&edited[draft.sites[1].range.clone()], "後");
+    }
+}
+
+#[test]
+fn only_the_innermost_command_opens_and_generated_contents_stay_closed() {
+    use super::super::spelling;
+    let mut p = page(true);
+    p.source = r"\proof{前$x$後}".into();
+    let start = p.source.find('$').unwrap();
+    let embedding = |range| Site {
+        kind: Kind::Embedding,
+        range,
+        ..p.sites[0].clone()
+    };
+    let outer = embedding(0..p.source.len());
+    let math = embedding(start..start + 3);
+    let body = Site {
+        range: start - 3..start,
+        kind: Kind::Literal,
+        ..outer.clone()
+    };
+    let contents = r"\contents()";
+    assert!(!spelling::command(contents, &embedding(0..contents.len())));
+    p.commands = vec![outer.clone(), math.clone()];
+    p.sites = vec![outer, body, math];
+    let at = |offset| spelling::at(&p, &p.source, offset..offset, None, false);
+    assert!(at(start - 3).is_none());
+    assert_eq!(at(start + 1).unwrap().span, start..start + 3);
+    assert!(spelling::at(&p, &p.source, start..start + 2, None, false).is_none());
+}
+
+#[test]
+fn broken_formula_and_a_second_paragraph_keep_current_utf8_offsets() {
+    use super::super::{mapping, spelling};
+    let mut p = page(true);
+    p.area.as_mut().unwrap().panels.clear();
+    p.source = "前$x$ 後\r\n# 題\r\n次段".into();
+    let site = |token: &str, left: f32, row: usize, kind| {
+        let start = p.source.find(token).unwrap();
+        Site {
+            range: start..start + token.len(),
+            kind,
+            paragraph: row,
+            row,
+            left,
+            right: left + 0.1,
+            top: 0.1 + row as f32 * 0.1,
+            bottom: 0.2 + row as f32 * 0.1,
+        }
+    };
+    p.sites = vec![
+        site("前", 0., 0, Kind::Literal),
+        site("$x$", 0.1, 0, Kind::Embedding),
+        site(" ", 0.2, 0, Kind::Literal),
+        site("後", 0.3, 0, Kind::Literal),
+        site("# 題", 0., 1, Kind::Embedding),
+        site("次", 0., 2, Kind::Literal),
+        site("段", 0.1, 2, Kind::Literal),
+    ];
+    p.commands = vec![p.sites[1].clone()];
+    assert!(mapping::press(&p.source, &p.sites, 0.25, 0.15).is_none());
+    assert!(mapping::press(&p.source, &p.sites, 0.6, 0.15).is_none());
+    assert!(mapping::hit(&p.sites, 0.25, 0.15).is_some());
+    let open = spelling::at(&p, &p.source, 4..4, None, false).unwrap();
+    let broken = "前$x 後\r\n# 題\r\n次段";
+    let kept = spelling::at(&p, broken, 5..5, Some(&open), false).unwrap();
+    assert_eq!(&broken[kept.span], "$x");
+    let at = broken.find("段").unwrap();
+    assert!(spelling::at(&p, broken, at..at, Some(&open), false).is_none());
+    let plain = project(&p, broken.into(), at, None).unwrap();
+    assert!(plain.sites.iter().any(|s| s.range.start == at));
+
+    let edited = "前$x 後\r\n# 題\r\n次の段";
+    let cursor = edited.find("段").unwrap();
+    let draft = project(&p, edited.into(), cursor, None).unwrap();
+    assert!(draft.sites.iter().any(|s| s.kind == Kind::Embedding
+        && &edited[s.range.clone()] == "# 題"
+        && s.top == p.sites[4].top));
+    for token in ["前", "$", "x", "後", "次", "の", "段"] {
+        let start = edited.find(token).unwrap();
+        assert!(
+            draft
+                .sites
+                .iter()
+                .any(|s| s.range == (start..start + token.len())),
+            "{token}"
+        );
+    }
+    assert!(draft
+        .sites
+        .iter()
+        .all(|s| edited.get(s.range.clone()).is_some()));
 }
 
 #[test]

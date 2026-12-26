@@ -66,6 +66,26 @@ pub(super) fn edge(s: &Site, byte: usize) -> f32 {
     }
 }
 
+/// Resolve a drag in the margin or a screen-sized step to an editable
+/// cluster. Choose the nearest row first and then the nearest column.
+pub(super) fn closest(sites: &[Site], x: f32, y: f32) -> Option<usize> {
+    let distance = |s: &Site| {
+        let dy = (y - s.bottom).max(s.top - y).max(0.);
+        let dx = (x - s.right).max(s.left - x).max(0.);
+        (dy, dx)
+    };
+    sites
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind != Kind::Embedding)
+        .min_by(|(_, a), (_, b)| {
+            let (ay, ax) = distance(a);
+            let (by, bx) = distance(b);
+            ay.total_cmp(&by).then_with(|| ax.total_cmp(&bx))
+        })
+        .map(|(index, _)| index)
+}
+
 /// A provisional reflow puts the edited paragraph first. Use row identities
 /// when the definitive layout replaces it, rather than keeping a stale index.
 pub(super) fn relocate(sites: &[Site], head: usize, old: &Site) -> Option<(usize, usize)> {
@@ -82,18 +102,20 @@ pub(super) fn relocate(sites: &[Site], head: usize, old: &Site) -> Option<(usize
 /// A generated row with no editable mapping has no safe insertion position.
 #[cfg(test)]
 fn destination(sites: &[Site], from: Option<&Site>, down: bool, x: f32) -> Option<(usize, usize)> {
-    destination_with_math(sites, from, down, x, None)
+    destination_with_commands(sites, from, down, x, None)
 }
 
-pub(super) fn destination_with_math(
+pub(super) fn destination_with_commands(
     sites: &[Site],
     from: Option<&Site>,
     down: bool,
     x: f32,
     text: Option<&str>,
 ) -> Option<(usize, usize)> {
-    let editable =
-        |s: &Site| s.kind != Kind::Embedding || text.is_some_and(|t| super::formula::math(t, s));
+    let editable = |s: &Site| {
+        s.kind != Kind::Embedding
+            || (s.left < s.right && text.is_some_and(|t| super::spelling::command(t, s)))
+    };
     let rows = sites.iter().filter(|s| editable(s)).map(line);
     let target = if down {
         rows.filter(|row| from.is_none_or(|s| *row > line(s)))
@@ -106,9 +128,20 @@ pub(super) fn destination_with_math(
         .iter()
         .enumerate()
         .filter(|(_, s)| line(s) == target && editable(s))
+        // A title/author command can have one embedding per literal glyph.
+        // Landing on the wrapper would always jump to its opening slash.
+        .filter(|(_, s)| {
+            s.kind != Kind::Embedding
+                || !sites.iter().any(|glyph| {
+                    glyph.kind != Kind::Embedding
+                        && line(glyph) == target
+                        && glyph.left == s.left
+                        && glyph.right == s.right
+                })
+        })
         .flat_map(|(i, s)| {
             if s.kind == Kind::Embedding {
-                let byte = super::formula::near(text.unwrap(), s, x);
+                let byte = super::spelling::near(text.unwrap(), s, x);
                 return [((s.left - x).max(x - s.right).max(0.), byte, i); 2];
             }
             [
@@ -135,6 +168,21 @@ mod tests {
             top: row as f32 / 10.,
             bottom: (row + 1) as f32 / 10.,
         }
+    }
+
+    #[test]
+    fn moving_onto_a_command_with_a_literal_uses_the_clicked_glyph_edge() {
+        let text = "\\title: 題";
+        let glyph = site(text.find('題').unwrap(), 0, 0.5);
+        let wrapper = Site {
+            range: 0..text.len(),
+            kind: Kind::Embedding,
+            ..glyph.clone()
+        };
+        assert_eq!(
+            destination_with_commands(&[wrapper, glyph], None, true, 0.58, Some(text)),
+            Some((text.len(), 1))
+        );
     }
 
     #[test]
@@ -257,6 +305,9 @@ mod tests {
         let second = draw(&source, 1)?;
         let (at, k) = destination(&second.sites, None, true, x).unwrap();
         assert!(at > last && (edge(&second.sites[k], at) - x).abs() < 0.01);
+        assert!(!first.needs_location(body + 30));
+        assert!(second.needs_location(body + 30));
+        assert!(!second.needs_location(at));
         source.insert_str(at, "頂");
         let inserted = at..at + "頂".len();
         let local = reflow::project(&second, source.clone(), inserted.end, None).unwrap();

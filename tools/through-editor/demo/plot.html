@@ -1,0 +1,156 @@
+<div id="graph-panel" hidden>
+  <div class="row graph-examples">
+    <div id="graph-presets" class="tools">
+      <span class="muted">選択行の例</span>
+    </div>
+    <div class="tools">
+      <button id="graph-undo" title="Ctrl＋Z">元に戻す</button>
+      <button id="graph-redo" title="Ctrl＋Y">やり直す</button>
+    </div>
+  </div>
+  <div class="graph-layout">
+    <section class="plot formula-card" aria-label="関数と係数">
+      <div class="row">
+        <h2>式</h2>
+        <div class="tools">
+          <button class="small" id="graph-bind" title="式の数値を選んで、空いている係数に置き換えます">
+            数値を係数に
+          </button>
+          <button class="small" id="graph-add">＋ 式を追加</button>
+        </div>
+      </div>
+      <div id="graph-rows"></div>
+      <div class="tools math-keys" id="math-keys" aria-label="記号の挿入"></div>
+      <p class="muted">Enter で次の行へ。角度はラジアン。</p>
+      <hr />
+      <div class="row">
+        <h2>係数</h2>
+        <div class="tools">
+          <button
+            class="small"
+            id="graph-compare"
+            title="選んだ係数だけを現在値に固定した式を別の色で追加します"
+            hidden
+          >
+            ＋ 比較線
+          </button>
+          <button class="small" id="graph-fix" title="選んだ式だけで係数を現在の値に置き換えます" hidden>
+            この式で固定
+          </button>
+          <button class="small" id="graph-defaults">初期値</button>
+        </div>
+      </div>
+      <div id="coefficients"></div>
+      <p class="muted" id="graph-pull-hint"></p>
+    </section>
+    <section class="plot" aria-label="グラフ">
+      <div class="row graph-tools">
+        <div class="tools">
+          <label><input type="checkbox" id="graph-axes" checked />座標軸</label>
+          <label><input type="checkbox" id="graph-grid" checked />目盛線</label>
+          <label title="交点の目安を表示。原稿や SVG には含まれません。"
+            ><input type="checkbox" id="graph-crossings" />交点</label
+          >
+          <label id="graph-tone"><input type="checkbox" id="graph-original" />元の色</label>
+        </div>
+        <div class="tools">
+          <button id="graph-fit">線に合わせる</button>
+          <button id="graph-equal" title="縦横の単位長をそろえる">1∶1</button>
+          <button id="graph-out" class="arrow" aria-label="縮小">−</button>
+          <button id="graph-in" class="arrow" aria-label="拡大">＋</button>
+          <button id="graph-reset">範囲を戻す</button>
+        </div>
+      </div>
+      <div id="graph-stage">
+        <div id="graph-pull-bar">
+          <div id="graph-quick" role="group" aria-label="線をドラッグして調整する係数"></div>
+          <span id="graph-quick-help">線を引いて調整</span>
+          <span id="graph-pull-value" hidden></span>
+        </div>
+        <svg
+          id="graph-board"
+          xmlns="http://www.w3.org/2000/svg"
+          tabindex="0"
+          aria-label="グラフ。ドラッグで移動、ホイールで拡大縮小"
+        ></svg>
+      </div>
+      <div class="row graph-tools graph-scales">
+        <div class="graph-limits">
+          <label for="gx0">x</label> <input type="text" id="gx0" aria-label="x の下限" />…<input
+            type="text"
+            id="gx1"
+            aria-label="x の上限"
+          />
+        </div>
+        <div class="graph-limits">
+          <label for="gy0">y</label> <input type="text" id="gy0" aria-label="y の下限" />…<input
+            type="text"
+            id="gy1"
+            aria-label="y の上限"
+          />
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="note muted graph-note">
+    <span id="graph-readout">線にポインターを重ねると値が分かります。</span>
+    <span id="graph-alert" role="status"></span>
+  </div>
+  <section class="code">
+    <div class="row">
+      <h2 id="graph-code-title">Yulang</h2>
+      <div class="tools" id="graph-code-actions">
+        <button id="graph-row-code" title="選んだ式の Yulang だけを編集（Ctrl＋E）">この式のコード</button>
+        <button id="graph-edit">全体を編集</button>
+        <button id="graph-copy" class="primary">コードをコピー</button>
+      </div>
+      <div class="tools" id="graph-draft-actions" hidden>
+        <span class="muted">Ctrl＋Enter で反映</span>
+        <button id="graph-discard">破棄</button>
+        <button id="graph-apply" class="primary">式に反映</button>
+      </div>
+    </div>
+    <pre id="graph-source" tabindex="0" aria-label="グラフの Yulang コード"></pre>
+    <textarea id="graph-editor" hidden spellcheck="false" aria-label="グラフのコードを編集"></textarea>
+  </section>
+  <details>
+    <summary>式の書き方と操作</summary>
+    <p>
+      スライダー左の a、b、c を選ぶと線を直接ドラッグできます。波は a で高さ、b で周期、c
+      で上下位置を調整します。 Shift を押すと 0.1 刻みです。ドラッグ中の Esc
+      はその操作だけを取り消し、同じボタンの再選択で通常の操作に戻ります。
+      余白のドラッグは表示範囲の移動です。係数は全行で共通です。
+    </p>
+    <p>
+      <code>y = 2x + 1</code> の 2 にカーソルを置き、［数値を係数に］を押すと未使用の係数に置き換えられます。
+      数字をまとめて選択する方法も使えます。上付き数字と媒介変数の範囲は対象外です。
+      ［この式で固定］で選択行の係数を現在の値に置き換えます。同じ係数を含むほかの式には影響しません。 ［＋
+      比較線］では元の式を残して、選んだ係数だけを固定した式を別の色で追加します。
+      そのまま元の線をドラッグすると、変更前と見比べられます。
+      係数を変えても動かない点や、線から係数を逆算できない式では、別の場所かスライダーを使ってください。
+    </p>
+    <p>
+      <code>y = a sin(b x) + c</code>、<code>f(x) = -x²</code>、<code>x = y^2</code>、
+      <code>(2 cos(t), sin(3t))</code> を 1 行ずつ入力できます。媒介変数 t の範囲は既定で 0 から 2π です。
+      <code>(t, t²) [-2, 2]</code> のように末尾で変更できます。式は最大 6 本です。
+    </p>
+    <p>
+      sin、cos、tan、abs、sqrt、exp、ln、log（常用対数）、pow、定数 π、e が使えます。 係数と範囲には
+      <code>π/2</code> などの定数式も入力できます。数字ボタンで線の色と太さを変更できます。
+      書きかけの行は直前の式で仮表示します。行数が同じ間は他の式や係数を調整し続けられます。
+      ［全体を編集］でプレビューの線を押すと、その命令だけを選択できます。
+    </p>
+    <p>
+      グラフ上をドラッグして移動し、ホイールまたはピンチで拡大縮小します。線の上をクリックすると対応する式を選べます。
+      ［線に合わせる］で表示範囲を調整し、［1∶1］で縦横の単位をそろえられます。
+      ［交点］は画面上の線どうしや座標軸との交わりを丸で示します。丸にポインターを重ねると座標の目安が分かります。
+      表示範囲と係数は原稿に保存されます。極端に細かな振動や不連続点の近くでは、
+      表示範囲を狭めて確認してください。
+    </p>
+    <p>
+      保存した原稿か、一つのグラフを含む <code>\drawing(...)</code> を開けます。コードは実行せず、
+      対応している式だけを読み取ります。通過曲線とグラフの編集内容は切り替えても別々に残ります。
+      ページを閉じる前に必要な原稿をそれぞれ保存してください。
+    </p>
+  </details>
+</div>

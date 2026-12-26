@@ -1,0 +1,132 @@
+//! One-based page numbers in the UI, zero-based indices in the cache.
+use super::*;
+use gpui_kit::{
+    base::Disableable as _,
+    component::{
+        button::{Button, ButtonVariants as _},
+        input::{Input as Field, InputState},
+        tooltip::Tooltip,
+        WindowExt as _,
+    },
+};
+
+fn page_index(value: &str, count: usize) -> Option<usize> {
+    let number = value.trim().chars().try_fold(0usize, |total, c| {
+        let digit = match c {
+            '0'..='9' => c as usize - '0' as usize,
+            '０'..='９' => c as usize - '０' as usize,
+            _ => return None,
+        };
+        total.checked_mul(10)?.checked_add(digit)
+    })?;
+    (number <= count).then_some(number)?.checked_sub(1)
+}
+
+impl Desk {
+    pub(super) fn visit_page(&mut self, index: usize, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() || index >= self.pages {
+            return;
+        }
+        self.go_page(index, w, cx);
+        self.paper
+            .update(cx, |paper, cx| paper.edit_on_arrival(index, w, cx));
+    }
+
+    pub(super) fn page_number(&self, cx: &Cx) -> impl IntoElement {
+        label(format!("{} / {}", self.page + 1, self.pages))
+            .id("paper-page-number")
+            .cursor_pointer()
+            .hover(|v| v.text_color(rgb(GREEN)).underline())
+            .tooltip(|w, cx| Tooltip::new(tr!("v3-page-jump-hint")).build(w, cx))
+            .on_click(cx.listener(|desk, _, w, cx| desk.choose_page(w, cx)))
+    }
+
+    pub(super) fn choose_page(&self, w: &mut Window, cx: &mut Cx) {
+        if w.has_active_dialog(cx) || w.has_marked_text(cx) || self.pages <= 1 {
+            return;
+        }
+        let count = self.pages;
+        let file = self.file.clone();
+        let field = cx.new(|cx| InputState::new(w, cx).default_value((self.page + 1).to_string()));
+        let owner = cx.weak_entity();
+        let submit =
+            move |desk: &mut Desk, field: &Entity<InputState>, w: &mut Window, cx: &mut Cx| {
+                if w.has_marked_text(cx) || file != desk.file || !desk.foreground {
+                    return;
+                }
+                if let Some(i) = page_index(&field.read(cx).value(), desk.pages) {
+                    w.close_dialog(cx);
+                    desk.visit_page(i, w, cx);
+                    cx.notify();
+                }
+            };
+        let enter = submit.clone();
+        cx.subscribe_in(&field, w, move |desk, field, event, w, cx| match event {
+            InputEvent::PressEnter { .. } => enter(desk, field, w, cx),
+            InputEvent::Change => w.refresh(),
+            _ => {}
+        })
+        .detach();
+        let edit = field.clone();
+        w.open_dialog(cx, move |dialog, w, cx| {
+            let valid = page_index(&field.read(cx).value(), count).is_some();
+            let input = field.clone();
+            let owner = owner.clone();
+            let submit = submit.clone();
+            dialog
+                .title(tr!("v3-page-jump"))
+                .w((w.viewport_size().width - px(40.)).min(px(350.)))
+                .on_ok(|_, _, _| false)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Field::new(&field).aria_label(tr!("v3-page-jump"))),
+                        )
+                        .child(
+                            label(format!("/ {count}"))
+                                .when(!valid, |v| v.text_color(rgb(0xb42318))),
+                        )
+                        .child(
+                            Button::new("go-to-page")
+                                .primary()
+                                .label(tr!("v3-go"))
+                                .disabled(!valid)
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        owner.update(cx, |desk, cx| submit(desk, &input, w, cx));
+                                }),
+                        ),
+                )
+        });
+        edit.update(cx, |e, cx| {
+            e.focus(w, cx);
+            e.select_all(w, cx);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_index;
+    #[test]
+    fn page_numbers_accept_full_width_digits_and_reject_out_of_range_values() {
+        assert_eq!(page_index("1", 8), Some(0));
+        assert_eq!(page_index(" ０２３ ", 23), Some(22));
+        for bad in [
+            "",
+            "0",
+            "9",
+            "-1",
+            "1.2",
+            "九",
+            "2 0",
+            "123456789012345678901234567890",
+        ] {
+            assert_eq!(page_index(bad, 8), None);
+        }
+    }
+}

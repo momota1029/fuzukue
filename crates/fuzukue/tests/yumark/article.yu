@@ -1,0 +1,25 @@
+use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::*
+use std::mark::ams::theorem::*
+use std::mark::article::*
+
+write_article manuscript::get()
+
+...
+
+\title: 奇数の平方
+
+# 平方を展開する
+
+\theorem:odd:
+    奇数の平方は奇数である。
+\proof:
+    奇数を $2 k + 1$ と書く。
+
+    平方は $4 k (k + 1) + 1$ となるので奇数である。
+
+\my conclusion:
+    以上で \odd;が示された。
+
+\conclusion

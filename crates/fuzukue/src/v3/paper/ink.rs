@@ -1,11 +1,12 @@
 //! Temporary paint over the last typeset page while the next one is pending.
 //! The canvas contributes no hitbox. Selection remains owned by the sheet.
 use super::mapping::{Kind, Site};
+use super::Tone;
 use std::{ops::Range, sync::Arc};
 
 use gpui_kit::{
-    canvas, fill, font, point, px, rgb, rgba, size, App, Bounds, ContentMask, IntoElement,
-    ObjectFit, Pixels, RenderImage, SharedString, Styled, TextAlign, TextRun, Window,
+    canvas, fill, font, point, px, rgba, size, App, Bounds, ContentMask, IntoElement, ObjectFit,
+    Pixels, RenderImage, SharedString, Styled, TextAlign, TextRun, Window,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +34,7 @@ pub(super) enum Op {
     },
 }
 
-pub(super) fn overlay(image: Arc<RenderImage>, ops: Vec<Op>) -> impl IntoElement {
+pub(super) fn overlay(image: Arc<RenderImage>, ops: Vec<Op>, tone: Tone) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
@@ -47,7 +48,7 @@ pub(super) fn overlay(image: Arc<RenderImage>, ops: Vec<Op>) -> impl IntoElement
                         Op::Clear(rect) => {
                             let area = rect.on(page);
                             if !area.is_empty() {
-                                window.paint_quad(fill(area, rgb(0xffffff)));
+                                window.paint_quad(fill(area, tone.background()));
                             }
                         }
                         Op::Copy { from, left, top } => {
@@ -88,6 +89,7 @@ pub(super) fn overlay(image: Arc<RenderImage>, ops: Vec<Op>) -> impl IntoElement
                             text,
                             page.size.height * em,
                             baseline.map(|y| page.size.height * y),
+                            tone,
                             window,
                             cx,
                         ),
@@ -120,6 +122,7 @@ pub(super) fn highlights(
     spelling: bool,
     marked: Option<&Range<usize>>,
     selection: &Range<usize>,
+    tone: Tone,
 ) -> impl IntoElement {
     let formula = if spelling {
         stripes(sites.iter().filter(|s| s.kind == Kind::Spelling))
@@ -137,6 +140,10 @@ pub(super) fn highlights(
     } else {
         span(selection)
     };
+    let selection_color = match tone {
+        Tone::Original => rgba(0x2977ef68),
+        Tone::Inverted => rgba(0x70b1ff80),
+    };
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -148,14 +155,17 @@ pub(super) fn highlights(
                 };
                 for region in formula {
                     let r = region.on(bounds);
-                    window.paint_quad(fill(r, rgba(0x147c6920)));
-                    window.paint_quad(fill(underline(r), rgb(0x469c88)));
+                    window.paint_quad(fill(r, tone.color(0x147c69, 0x79d7bc).opacity(32. / 255.)));
+                    window.paint_quad(fill(underline(r), tone.color(0x469c88, 0x79d7bc)));
                 }
                 for region in marked {
-                    window.paint_quad(fill(underline(region.on(bounds)), rgb(0x126759)));
+                    window.paint_quad(fill(
+                        underline(region.on(bounds)),
+                        tone.color(0x126759, 0x79d7bc),
+                    ));
                 }
                 for region in selected {
-                    window.paint_quad(fill(region.on(bounds), rgba(0x2977ef68)));
+                    window.paint_quad(fill(region.on(bounds), selection_color));
                 }
             });
         },
@@ -253,6 +263,7 @@ fn paint_text(
     text: String,
     em: Pixels,
     baseline: Option<Pixels>,
+    tone: Tone,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -262,7 +273,7 @@ fn paint_text(
     let runs = [TextRun {
         len: text.len(),
         font: font(family()),
-        color: rgb(0x000000).into(),
+        color: tone.color(0x000000, 0xffffff).into(),
         background_color: None,
         underline: None,
         strikethrough: None,

@@ -6,6 +6,7 @@ use super::{
     canvas::Canvas,
     mapping::{Kind, Offsets, Site},
 };
+use crate::indent;
 use std::ops::Range;
 
 pub(super) fn sites(
@@ -15,15 +16,36 @@ pub(super) fn sites(
     offsets: &Offsets,
     width: f32,
     height: f32,
-) -> Vec<Site> {
+) -> (Vec<Site>, Vec<Site>) {
     let mut result = Vec::new();
+    // Keep the complete authored range once, before splitting the number
+    // and title into separate hit targets. A display may have many glyphs.
+    let mut commands = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut spans = Vec::new();
-    let mut origins = canvas
-        .map()
-        .with_paragraph_bytes(name, source, offsets)
-        .peekable();
+    let mapped = canvas.map().with_paragraph_bytes(name, source, offsets);
+    let mut origins = super::blocks::origins(mapped, source).peekable();
     while let Some((site, bytes)) = origins.next() {
-        if site.kind != Kind::Embedding || source.as_bytes()[site.range.start] != b'#' {
+        if site.range.is_empty()
+            && origins.peek().is_some_and(|(next, _)| {
+                next.range == site.range && next.row == site.row && next.left == site.right
+            })
+            && !canvas.has_glyph(
+                site.left * width,
+                site.right * width,
+                site.top * height,
+                site.bottom * height,
+            )
+        {
+            continue;
+        }
+        if site.kind == Kind::Embedding
+            && seen.insert(site.range.clone())
+            && super::spelling::command(source, &site)
+        {
+            commands.push(site.clone());
+        }
+        if site.kind != Kind::Embedding || !source[site.range.clone()].starts_with('#') {
             result.push(site);
             continue;
         }
@@ -48,7 +70,7 @@ pub(super) fn sites(
             )
         });
     }
-    result
+    (result, commands)
 }
 
 fn recover(
@@ -76,7 +98,7 @@ fn recover(
     let i = spans.iter().position(|span| span.start == gap)?;
     if title.is_empty()
         || i < 2 * level - 1
-        || spans[0].start != 0
+        || (spans[0].start != 0 && indent::body_prefix(source, range.start).is_empty())
         || spans.windows(2).any(|p| p[0].end != p[1].start)
         || spans[..i].iter().any(|s| s.len() != 1)
         || spans[i].end != rendered
@@ -142,7 +164,7 @@ mod tests {
     #[test]
     #[ignore = "needs FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS"]
     fn real_heading_title_caret_and_insertion_keep_the_number_and_anchor() -> anyhow::Result<()> {
-        use super::super::{engine, mapping::hit, reflow};
+        use super::super::{engine, mapping::hit, reflow, spelling};
         use fuzukue_v3::{layout::Composer, Files};
         let source = format!(
             "\u{feff}{}\r\n## Sub見出し\r\n",
@@ -162,6 +184,26 @@ mod tests {
         ))?;
         for title in ["はじめに", "Sub見出し"] {
             let start = source.find(title).unwrap();
+            let open = spelling::at(&page, &source, start..start, None, false).unwrap();
+            let line = source.lines().find(|line| line.ends_with(title)).unwrap();
+            assert_eq!(&source[open.span.clone()], line);
+            let exposed = spelling::project(
+                &page,
+                &open.site,
+                source.clone(),
+                open.span,
+                start,
+                &[0.57; 128],
+            )
+            .unwrap();
+            let shown = exposed
+                .sites
+                .iter()
+                .filter(|s| s.kind == Kind::Spelling)
+                .map(|s| &source[s.range.clone()])
+                .collect::<String>();
+            assert_eq!(shown, line);
+            assert!(exposed.sites.iter().any(|s| s.range.start == start));
             let prefix = page
                 .sites
                 .iter()

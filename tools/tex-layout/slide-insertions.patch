@@ -1,0 +1,77 @@
+--- a/crates/yu-core/src/effect/nominal/syntax/script/document/panels.rs
++++ b/crates/yu-core/src/effect/nominal/syntax/script/document/panels.rs
+@@ -16,6 +16,7 @@
+ enum Kind {
+     Place,
+     Slide,
++    IndentedSlide,
+     Pause,
+ }
+
+@@ -39,6 +40,15 @@
+         })
+     }
+
++    /// Slides whose outermost document has no closing brace.
++    #[doc(hidden)]
++    pub fn indented_slides(&self) -> impl Iterator<Item = Span<usize>> + '_ {
++        self.panel_calls
++            .iter()
++            .filter(|call| call.kind == Kind::IndentedSlide)
++            .filter_map(|call| call.command.clone())
++    }
++
+     /// Source range and command-relative integer tokens for the native editor.
+     #[doc(hidden)]
+     pub fn panel_calls(
+@@ -134,6 +144,21 @@
+             Some(span.start.checked_sub(range.start)?..span.end.checked_sub(range.start)?)
+         };
+         let literals = token("x").zip(token("y")).map(|(x, y)| [x, y]);
++        // The opening delimiter became the format parameter during
++        // projection. Only a braced block has a direct closing token.
++        let kind = if kind == Kind::Slide
++            && args.items.last().is_some_and(|(_, arg)| {
++                arg.first_child()
++                    .filter(|n| n.kind() == K::LambdaExpression)
++                    .and_then(|n| n.last_child())
++                    .filter(|n| n.kind() == K::BlockDocumentExpression)
++                    .and_then(|n| n.last_child_or_token())
++                    .is_some_and(|tail| tail.kind() == K::YmDoc)
++            }) {
++            Kind::IndentedSlide
++        } else {
++            kind
++        };
+         Some(Call {
+             kind,
+             slot,
+--- a/crates/yu-core/examples/math_pdf/origins/panels.rs
++++ b/crates/yu-core/examples/math_pdf/origins/panels.rs
+@@ -33,6 +33,7 @@
+             return Vec::new();
+         }
+         let mut calls: HashMap<_, _> = script.slide_calls().collect();
++        let indented: std::collections::HashSet<_> = script.indented_slides().collect();
+         let mut seen = std::collections::HashSet::new();
+         for span in self.slides.iter().flatten().flatten() {
+             if !seen.insert(span) {
+@@ -45,10 +46,16 @@
+             let standard = raw.starts_with("\\slide[")
+                 || raw.starts_with("\\frame[")
+                 || raw.starts_with("\\frame(");
+-            if *calls.get(slide)? || !standard || !raw.ends_with('}') {
++            if *calls.get(slide)? || !standard {
+                 return None;
+             }
+-            let close = slide.end - 1;
++            let close = if indented.contains(slide) {
++                slide.end
++            } else if raw.ends_with('}') {
++                slide.end - 1
++            } else {
++                return None;
++            };
+             let mut previous = slide.start;
+             let mut points = Vec::with_capacity(sites.len());
+             for pause in &sites[1..] {

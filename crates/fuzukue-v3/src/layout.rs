@@ -22,6 +22,14 @@ static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 /// Virtual canvas input. Never create a sibling file with this name.
 pub const REFERENCE_INPUT: &str = ".yumark-reference";
 
+/// The canvas currently reports a missing indented body as text in
+/// either language, independent of the client's locale. The language
+/// server uses the English prefix. Ignore any example following it.
+pub fn missing_yumark_body(message: &str) -> bool {
+    message.starts_with("「:」の後に本文が必要")
+        || message.starts_with("expected an indented Yumark body")
+}
+
 /// Keep new slides in the same composition pass as their neighbours so
 /// section labels, progress bars, and frame numbers follow edits. The
 /// compositor separately supplies the only valid insertion offsets.

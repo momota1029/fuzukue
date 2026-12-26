@@ -10,7 +10,24 @@ enum Item {
     Rect,
     Circle,
     Line,
+    Drawing,
     Ask,
+}
+
+// Include the import and intervening bytes in the same undo transaction.
+pub(super) fn drawing_prefix(source: &str, at: usize, nl: &str) -> (usize, String) {
+    const USE: &str = "use std::mark::drawing::*";
+    let text = source.trim_start_matches('\u{feff}');
+    if text
+        .lines()
+        .take_while(|s| s.trim() != "...")
+        .any(|s| s.trim() == USE)
+    {
+        (at, String::new())
+    } else {
+        let start = source.len() - text.len();
+        (start, format!("{USE}{nl}{}", &source[start..at]))
+    }
 }
 // Scale the default panel and the cascade together on smaller sheets.
 // The drawing itself is in em and follows the manuscript's type size.
@@ -39,30 +56,18 @@ fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, Strin
     let body = match item {
         Item::Slide => {
             let command = if frames { "frame" } else { "slide" };
-            return (
-                at,
-                format!(
-                    "{nl}{nl}\\{command}[{}]{{{nl}{}{nl}}}{nl}",
-                    tr!("v3-slide-name"),
-                    tr!("v3-slide-text")
-                ),
-            );
+            let title = tr!("v3-slide-name");
+            let text = tr!("v3-slide-text");
+            let next = if let Some((head, base)) = crate::indent::slide(source, at) {
+                format!("{nl}{nl}{head}\\{command}[{title}]:{nl}{base}{text}")
+            } else {
+                format!("{nl}{nl}\\{command}[{title}]{{{nl}{text}{nl}}}{nl}")
+            };
+            return (at, next);
         }
         Item::Text => tr!("v3-text-box").into(),
         Item::Rect | Item::Circle | Item::Line => {
-            const USE: &str = "use std::mark::drawing::*";
-            if !source
-                .trim_start_matches('\u{feff}')
-                .lines()
-                .take_while(|s| s.trim() != "...")
-                .any(|s| s.trim() == USE)
-            {
-                // Include the import in the same undo transaction as the panel.
-                start = source.starts_with('\u{feff}') as usize * '\u{feff}'.len_utf8();
-                out.push_str(USE);
-                out.push_str(nl);
-                out.push_str(&source[start..at]);
-            }
+            (start, out) = drawing_prefix(source, at, nl);
             let shape = match item {
                 Item::Rect => "rect(pt(100, 100), pt(7500, 4100))",
                 Item::Circle => "circle(pt(3800, 2100), 2000)",
@@ -74,9 +79,12 @@ fn code(item: Item, source: &str, at: usize, sheet: (f32, f32)) -> (usize, Strin
     };
     let command = if frames { r"\overlay" } else { r"\place" };
     let (x, y, width, height) = panel(sheet, source[..at].matches(command).count());
+    let spacing = crate::indent::panel(source, at, nl);
+    out.push_str(&spacing.before);
     out.push_str(&format!(
-        "{nl}{nl}{command}(x={x}, y={y}, width={width}, height={height}, wrap=false){{{body}}}{nl}{nl}"
+        "{command}(x={x}, y={y}, width={width}, height={height}, wrap=false){{{body}}}"
     ));
+    out.push_str(&spacing.after);
     (start, out)
 }
 
@@ -93,6 +101,7 @@ impl Desk {
             (Item::Rect, tr!("v3-rect")),
             (Item::Circle, tr!("v3-circle")),
             (Item::Line, tr!("v3-line")),
+            (Item::Drawing, tr!("v3-draw")),
             (Item::Ask, tr!("v3-ask-draw")),
         ]
         .into_iter()
@@ -111,6 +120,10 @@ impl Desk {
     fn insert(&mut self, item: Item, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || !self.conflicts.is_empty() {
             return;
+        }
+        if item == Item::Drawing {
+            self.insert_open = false;
+            return self.open_drawing(None, w, cx);
         }
         if item == Item::Ask {
             self.insert_open = false;
@@ -197,6 +210,23 @@ mod tests {
         }
         assert_eq!(panel(beamer, 0), (170, 94, 113, 66));
         assert_eq!(panel(beamer, 5), panel(beamer, 0));
+    }
+
+    #[test]
+    fn keep_the_slide_and_pause_indentation_into_the_next_slide() {
+        let source =
+            "...\r\n\r\n\\frame[題]:\r\n   手順\r\n   \\pause()\r\n   \\small:\r\n     最後";
+        let at = source.find("\\pause").unwrap();
+        let sheet = (453.5433, 255.1181);
+        let (_, panel) = code(Item::Text, source, at, sheet);
+        assert!(panel.starts_with("\\overlay("));
+        assert!(panel.ends_with("\r\n\r\n   "));
+        let (_, panel) = code(Item::Circle, source, source.len(), sheet);
+        assert!(panel.contains("\r\n   \\overlay("));
+        let (_, next) = code(Item::Slide, source, source.len(), sheet);
+        assert!(next.starts_with("\r\n\r\n\\frame["));
+        assert!(next.contains("]:\r\n   "));
+        assert!(!next.contains('}'));
     }
 
     #[test]

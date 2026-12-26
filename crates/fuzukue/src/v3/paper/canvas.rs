@@ -1,10 +1,10 @@
 //! Rasterize the engine's positioned outlines. In particular, math variants need
 //! not have a Unicode character or a corresponding font installed in GPUI.
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use super::mapping::{Entry, Map, SourceMap};
 use anyhow::{bail, ensure, Context as _, Result};
-use gpui_kit::RenderImage;
+use image::RgbaImage;
 use serde::Deserialize;
 use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
 use tiny_skia::{
@@ -220,6 +220,14 @@ impl Canvas {
         })
     }
 
+    /// Stretchable glue before a proof ending has a source-map box, but
+    /// no glyph. Don't copy it as fixed-width ink when a line is edited.
+    pub(super) fn has_glyph(&self, left: f32, right: f32, top: f32, bottom: f32) -> bool {
+        self.origins().any(|(_, x, baseline, _)| {
+            left - 0.01 <= x && x < right - 0.01 && (top..=bottom).contains(&baseline)
+        })
+    }
+
     /// Distinguish an actual em space from a visible full-width character.
     #[allow(dead_code)]
     pub(super) fn blank_em(&self, left: f32, top: f32, bottom: f32, width: f32) -> bool {
@@ -251,13 +259,7 @@ impl Canvas {
     }
 
     #[cfg(test)]
-    fn draw(
-        &mut self,
-        revision: u64,
-        page: usize,
-        book: &Book,
-        frame: Frame,
-    ) -> Result<Arc<RenderImage>> {
+    fn draw(&mut self, revision: u64, page: usize, book: &Book, frame: Frame) -> Result<RgbaImage> {
         smol::block_on(self.draw_with_images(revision, page, book, frame, &mut Default::default()))
     }
 
@@ -268,7 +270,7 @@ impl Canvas {
         book: &Book,
         frame: Frame,
         images: &mut super::raster::Images,
-    ) -> Result<Arc<RenderImage>> {
+    ) -> Result<RgbaImage> {
         // The process sends an outline only once, even for superseded requests.
         for (key, data) in frame.paths {
             self.glyphs.insert(key, Glyph::parse(&data)?);
@@ -325,7 +327,7 @@ impl Canvas {
         &self,
         (w, h): (f32, f32),
         images: &super::raster::Images,
-    ) -> Result<Arc<RenderImage>> {
+    ) -> Result<RgbaImage> {
         ensure!(
             w > 0. && h > 0. && w.is_finite() && h.is_finite(),
             "Invalid paper size"
@@ -391,9 +393,7 @@ impl Canvas {
                 _ => bail!("Unknown Yumark drawing command"),
             }
         }
-        let pixels = image::RgbaImage::from_raw(width, height, paper.take())
-            .context("Invalid page bitmap")?;
-        Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+        RgbaImage::from_raw(width, height, paper.take()).context("Invalid page bitmap")
     }
 }
 
@@ -454,8 +454,7 @@ mod tests {
             .to_string(),
         };
         let before = canvas.draw(1, 0, &book, frame).unwrap();
-        let i = (20 * 1200 + 20) * 4;
-        assert_eq!(&before.as_bytes(0).unwrap()[i..i + 4], &[0, 0, 255, 255]);
+        assert_eq!(before[(20, 20)].0, [0, 0, 255, 255]);
         let saved = canvas.map().clone();
         let patch = |end: usize| Frame {
             paths: vec![],
@@ -468,7 +467,7 @@ mod tests {
         };
         assert!(canvas.draw(2, 0, &book, patch(2)).is_err());
         let after = canvas.draw(3, 0, &book, patch(1)).unwrap();
-        assert_eq!(before.as_bytes(0), after.as_bytes(0));
+        assert_eq!(before, after);
         assert_eq!(saved.for_source("main.yu", "a")[0].range, 0..1);
         assert_eq!(canvas.map().for_source("main.yu", "  a")[0].range, 2..3);
     }
@@ -489,10 +488,7 @@ mod tests {
             patch: false,
         };
         let image = canvas.draw(1, 0, &book, frame).unwrap();
-        let pixel = |image: &RenderImage, x: usize| {
-            let i = (1200 * 15 + x) * 4;
-            <[u8; 4]>::try_from(&image.as_bytes(0).unwrap()[i..i + 4]).unwrap()
-        };
+        let pixel = |image: &RgbaImage, x| image[(x, 15)].0;
         assert_eq!(pixel(&image, 15), [0, 0, 255, 255]);
         assert_eq!(pixel(&image, 35), [255, 0, 0, 255]);
         assert_eq!(pixel(&image, 55), [0, 0, 0, 255]);

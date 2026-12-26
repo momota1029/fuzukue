@@ -99,6 +99,7 @@ pub struct Renderer {
 }
 pub struct Draw {
     pub width_px: Option<u32>,
+    pub tone: paper::Tone,
     pub file: String,
     pub source: String,
     pub inputs: Files,
@@ -125,6 +126,7 @@ impl Renderer {
             self.canvas = Default::default();
             self.images.clear();
         }
+        self.canvas.tone = r.tone;
         self.canvas.set_width(r.width_px);
         let previous = self.canvas.base(r.page);
         let view = if r.remote {
@@ -253,10 +255,7 @@ impl Renderer {
         ))
     }
 
-    pub fn place(
-        &mut self,
-        ticket: paper::Placement,
-    ) -> Result<std::sync::Arc<gpui_kit::RenderImage>> {
+    pub fn place(&mut self, ticket: paper::Placement) -> Result<paper::Raster> {
         // A prefetched neighbour can own the last raster display list.
         if self.canvas.base(ticket.page) != Some(ticket.revision) {
             self.adjacent(

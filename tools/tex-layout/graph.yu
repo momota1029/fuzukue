@@ -1,0 +1,241 @@
+use std::mark::drawing::*
+
+// Cartesian graphs for both the bundled typesetter and standalone articles.
+// Arguments to trigonometric functions are in radians. Undefined samples
+// leave a gap in the path. A domain error never aborts the surrounding page.
+pub plot_pi = 3.141592653589793
+pub plot_e = 2.718281828459045
+my graph_gap = 0.0/0.0
+my graph_finite(x: float) = x-x == 0.0
+pub plot_abs(x: float) = if x < 0.0: -x else: x
+pub plot_sin(x: float) =
+    if graph_finite(x) and not (plot_abs(x) > 1.0e8): sin_deg(x*57.29577951308232)
+    else: graph_gap
+pub plot_cos(x: float) =
+    if graph_finite(x) and not (plot_abs(x) > 1.0e8): cos_deg(x*57.29577951308232)
+    else: graph_gap
+pub plot_tan(x: float) =
+    my den = plot_cos(x)
+    if plot_abs(den) < 1.0e-12: graph_gap
+    else: plot_sin(x)/den
+
+// These helpers also work on installations with the drawing module alone.
+pub plot_sqrt(x: float) =
+    if not graph_finite(x) or x < 0.0: graph_gap
+    else if x == 0.0: 0.0
+    else:
+        my $v = x
+        my $s = 1.0
+        for _ in 0..<272:
+            if $v > 16.0:
+                &v = $v / 16.0
+                &s = $s * 4.0
+            else if $v < 1.0:
+                &v = $v * 16.0
+                &s = $s / 4.0
+            else: last
+        my $y = 2.0
+        for _ in 0..<7: &y = 0.5*($y+$v/$y)
+        $s*$y
+
+pub plot_exp(x: float) =
+    if not graph_finite(x) or x > 709.782712893384: graph_gap
+    else if x < -745.1332191019411: 0.0
+    else:
+        my $v = x
+        my $n = 0
+        for _ in 0..<12:
+            if plot_abs($v) < 0.5: last
+            &v = $v * 0.5
+            &n = $n + 1
+        my $sum = 1.0
+        for i in 0..<17: &sum = 1.0+$sum*$v/(17-i)
+        for _ in 0..<$n: &sum = $sum * $sum
+        $sum
+
+pub plot_ln(x: float) =
+    if not graph_finite(x) or not (x > 0.0): graph_gap
+    else:
+        my $v = x
+        my $n = 0
+        for _ in 0..<80:
+            if $v > 65536.0:
+                &v = $v / 65536.0
+                &n = $n + 16
+            else if $v < 0.0000152587890625:
+                &v = $v * 65536.0
+                &n = $n - 16
+            else: last
+        for _ in 0..<17:
+            if $v > 1.5:
+                &v = $v * 0.5
+                &n = $n + 1
+            else if $v < 0.75:
+                &v = $v * 2.0
+                &n = $n - 1
+            else: last
+        my t = ($v-1.0)/($v+1.0)
+        my $sum = 0.0
+        for i in 0..<13: &sum = 1.0/(25-2*i)+$sum*t*t
+        $n*0.6931471805599453 + 2*t*$sum
+pub plot_log(x: float) = plot_ln(x)/2.302585092994046
+
+pub plot_pow(x: float, y: float) =
+    if not graph_finite(x) or not graph_finite(y) or plot_abs(y) > 1024.0: graph_gap
+    else if x == 0.0: if y > 0.0: 0.0 else: graph_gap
+    else if y == 2.0: x*x
+    else if y == 3.0: x*x*x
+    else if y == 0.5: plot_sqrt(x)
+    else:
+        my $remaining = plot_abs(y)
+        my $bit = 1024.0
+        my $value = 1.0
+        my base = if y < 0.0: 1.0/x else: x
+        for _ in 0..<11:
+            &value = $value * $value
+            if not ($remaining < $bit):
+                &remaining = $remaining - $bit
+                &value = $value * base
+            &bit = $bit * 0.5
+        if $remaining == 0.0: $value
+        else if x < 0.0: graph_gap
+        else: plot_exp(y*plot_ln(x))
+
+my graph_min(x: float, y: float) = if x < y: x else: y
+my graph_max(x: float, y: float) = if x > y: x else: y
+my graph_clamp(x: float) = graph_max(0.0,graph_min(1.0,x))
+
+// Tick values are integer multiples of 1, 2 or 5 times a power of ten.
+// Build labels from those integers to avoid exposing float rounding noise.
+my graph_label(value: int, power: int) =
+    my digits = (if value < 0: -value else: value).show
+    my sign = if value < 0: "−" else: ""
+    my cut = digits.len+power
+    if value == 0: "0"
+    else if not (power < 0): sign + digits + "0".repeat(power)
+    else if not (cut > 0): sign + "0." + "0".repeat(-cut) + digits
+    else:
+        my part(a,b) = std::text::str::index_range_raw digits a b
+        sign + part(0,cut) + "." + part(cut,digits.len)
+
+my graph_ticks(lo: float, hi: float, count: int) =
+    my $step = (hi-lo)/count
+    my $power = 0
+    my $factor = 1.0
+    for _ in 0..<12:
+        if $step < 1.0:
+            &step = $step*10.0
+            &factor = $factor/10.0
+            &power = $power-1
+        else if not ($step < 10.0):
+            &step = $step/10.0
+            &factor = $factor*10.0
+            &power = $power+1
+        else: last
+    my m = if $step < 1.5: 1 else if $step < 3.5: 2 else if $step < 7.5: 5 else: 10
+    my stride = $factor*m
+    my $l = -2147483648
+    my $r = 2147483648
+    for _ in 0..<32:
+        my mid = $l+builtin::int_div($r-$l,2)
+        if mid*stride > lo: &r = mid
+        else: &l = mid
+    my $ticks = []
+    for j in 0..16:
+        my i = $l+j
+        my u = stride*i
+        if u < lo-stride*1.0e-9 or u > hi+stride*1.0e-9: ()
+        else: &ticks = $ticks+[(u,graph_label(i*m,$power))]
+    $ticks
+
+my graph_unit(g, p:point) =
+    my (_,lo,hi) = g
+    pt((p.x-lo.x)/(hi.x-lo.x), (hi.y-p.y)/(hi.y-lo.y))
+my graph_at(size:point, p:point) = pt(size.x*(0.1+0.8*p.x),size.y*(0.1+0.8*p.y))
+
+pub plot_frame(size:point, lo:point, hi:point, axes:bool, grid:bool) =
+    my g = (size,lo,hi)
+    my f = graph_min(size.x/38.0,size.y/19.0)
+    my zero = graph_unit(g,pt(0,0))
+    my origin = graph_at(size,pt(graph_clamp(zero.x),graph_clamp(zero.y)))
+    my text_color = ink(67,92,104)
+    my tick(a:point,b:point) = [move_to a, line_to b]
+    my $lines = path([]).steps
+    my $rulers = path([]).steps
+    if axes:
+        &rulers = tick(pt(size.x*0.1,origin.y),pt(size.x*0.9,origin.y)) + tick(pt(origin.x,size.y*0.1),pt(origin.x,size.y*0.9))
+    my $right = 0.0
+    for item in graph_ticks(lo.x,hi.x,8):
+        my (value,name) = item
+        my x = graph_at(size,graph_unit(g,pt(value,0))).x
+        if grid: &lines = $lines+tick(pt(x,size.y*0.1),pt(x,size.y*0.9))
+        if axes and plot_abs(x-origin.x) > f*0.6:
+            &rulers = $rulers+tick(pt(x,origin.y-f*0.18),pt(x,origin.y+f*0.18))
+        my half = f*0.3*name.len
+        if axes and x-half > $right and x+half < size.x:
+            text_at(size=f,ink=text_color,pt(x,size.y*0.9+f*0.92),name)
+            &right = x+half+f*0.3
+    for item in graph_ticks(lo.y,hi.y,4):
+        my (value,name) = item
+        my y = graph_at(size,graph_unit(g,pt(0,value))).y
+        if grid: &lines = $lines+tick(pt(size.x*0.1,y),pt(size.x*0.9,y))
+        if axes and plot_abs(y-origin.y) > f*0.8:
+            &rulers = $rulers+tick(pt(origin.x-f*0.18,y),pt(origin.x+f*0.18,y))
+        my half = f*0.3*name.len
+        my left = size.x*0.1-f*0.4-half
+        if axes and left > half: text_at(size=f,ink=text_color,pt(left,y),name)
+    if grid: paint(pen(width=f*0.032, ink(217,228,231)),path $lines)
+    if axes: paint(pen(width=f*0.06, ink(102,126,137)),path $rulers)
+    g
+
+// A segment contributes only its intersection with the unit square.
+// Long jumps get an extra evaluation at their midpoint to distinguish a
+// steep graph from a pole. A clipped or undefined segment lifts the pen.
+my graph_inside(p:point) =
+    not (p.x < 0.0 or p.y < 0.0 or p.x > 1.0 or p.y > 1.0)
+my graph_sample(p:point) = plot_abs(p.x) < 1.0e12 and plot_abs(p.y) < 1.0e12
+my graph_span(p:float, q:float) =
+    if p == q:
+        if p < 0.0 or p > 1.0: (1.0,0.0) else: (0.0,1.0)
+    else if q > p: (-p/(q-p),(1.0-p)/(q-p))
+    else: ((1.0-p)/(q-p),-p/(q-p))
+my graph_point(size:point, p:point, q:point, u:float) =
+    my v = between(p,q,u)
+    graph_at(size,pt(graph_clamp(v.x),graph_clamp(v.y)))
+
+my graph_trace(g, tool:brush, lo:float, hi:float, f:float -> point) =
+    my (size,_,_) = g
+    my sample(i:float) = graph_unit(g,f(lo+(hi-lo)*i/256.0))
+    my $steps = path([]).steps
+    my $prev = sample(0.0)
+    my $down = false
+    for i in 1..256:
+        my p = $prev
+        my q = sample(i)
+        my join = $down
+        &prev = q
+        &down = false
+        if graph_sample(p) and graph_sample(q):
+            my (a,b) = graph_span(p.x,q.x)
+            my (c,d) = graph_span(p.y,q.y)
+            my l = graph_max(0.0,graph_max(a,c))
+            my r = graph_min(1.0,graph_min(b,d))
+            if r > l:
+                my jump = plot_abs(p.x-q.x) > 0.5 or plot_abs(p.y-q.y) > 0.5
+                my connected = if not jump: true else:
+                    my m = sample(i-0.5)
+                    graph_sample(m) and not (plot_abs(2*m.x-p.x-q.x) > 0.2 or plot_abs(2*m.y-p.y-q.y) > 0.2)
+                if connected:
+                    if not join: &steps = $steps+[move_to: graph_point(size,p,q,l)]
+                    &steps = $steps+[line_to: graph_point(size,p,q,r)]
+                    &down = graph_inside(q)
+    if builtin::length($steps) > 1: paint(tool,path $steps)
+
+pub plot_y(g, tool:brush, f:float -> float) =
+    my (_,lo,hi) = g
+    graph_trace(g,tool,lo.x,hi.x,\x -> pt(x,f(x)))
+pub plot_x(g, tool:brush, f:float -> float) =
+    my (_,lo,hi) = g
+    graph_trace(g,tool,lo.y,hi.y,\y -> pt(f(y),y))
+pub plot_xy(g, tool:brush, lo:float, hi:float, f:float -> point) =
+    graph_trace(g,tool,lo,hi,f)

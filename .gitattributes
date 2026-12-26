@@ -1,4 +1,7 @@
 scripts/release/tex-fonts.txt text eol=lf
+tools/tex-layout/*.patch text eol=lf
+tools/tex-layout/*.yu text eol=lf
+crates/fuzukue/tests/yumark/*.yu text eol=lf
 crates/fuzukue/src/v3/studio.yu text eol=lf
 crates/fuzukue/src/v3/apps/*.yu text eol=lf
 crates/fuzukue-v3-chat/src/bridge/migration/normalize/*.yu text eol=lf

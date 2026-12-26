@@ -42,6 +42,20 @@ def extract(repo, dest):
         dest.mkdir()
         tar.seek(0)
         subprocess.run(["tar", "-xf", "-"], cwd=dest, stdin=tar, check=True)
+    # This revision's canvas only exports insertion points for braced slides.
+    # Keep the compiler's resolved, unique slide/pause trace for both forms.
+    patch = ROOT / "tools/tex-layout/slide-insertions.patch"
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+         "apply", "--no-index", patch], cwd=dest, check=True,
+    )
+    # Standalone articles import drawing. In the bundle the same files
+    # extend drawing itself, so omit that import.
+    drawing = dest / "lib/std/mark/drawing.yu"
+    with drawing.open("a", encoding="utf-8", newline="\n") as library:
+        for name in ("through.yu", "graph.yu"):
+            extension = (ROOT / "tools/tex-layout" / name).read_text(encoding="utf-8")
+            library.write("\n" + extension.removeprefix("use std::mark::drawing::*\n"))
 
 
 def copy_fonts(src, dest):
