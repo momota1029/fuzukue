@@ -2548,9 +2548,13 @@ def exercise_drawing(path, inverted=False):
         shot("drawing-program-edit")
         key("Control_L", "z")
         wait(lambda: path.read_text() == before, "undo program edit")
+        # Undo restores the whole source selection. Its persistent highlight
+        # covers the drawing. Verify the selection and collapse it before
+        # measuring the fill of the restored circle.
+        assert copy_selection() == PROGRAM_DRAWING
+        key("Right")
         wait(lambda: circle_area() > 1800, "original radius on paper", timeout=30)
-        # Jumping to the source can briefly tint the circle even after
-        # the original page has been restored. Sample one unmarked frame.
+        # A temporary location marker can outlive the selection.
         circle = None
 
         def unmarked_circle():
