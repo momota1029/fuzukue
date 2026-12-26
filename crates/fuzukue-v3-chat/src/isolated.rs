@@ -459,8 +459,10 @@ mod tests {
     #[test]
     fn same_file_new_binary_commits_and_cleanup() -> Result<()> {
         let dir = repo()?;
-        let root = dir.path();
-        let mut job = Workspace::new(root)?;
+        let mut job = Workspace::new(dir.path())?;
+        // identify expects the canonical root used by Workspace. The
+        // system temp path may be an alias or lack the Windows prefix.
+        let root = &dir.path().canonicalize()?;
         let before = identify(root)?;
         let index = fs::read(root.join(".git/index"))?;
         let a = job.fork(0)?;
