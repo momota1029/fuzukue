@@ -871,6 +871,34 @@ def relative_paths(root):
     assert snapshot(root) == before and outside.read_bytes() == b"Unrelated"
 
 
+def moved_figures(root):
+    # Only the source and the files referenced by the project travel with
+    # a coauthor. A formerly occupied filename may now be available.
+    fixture(root)
+    image = base64.b64decode(runpy.run_path(str(Path(__file__).with_name("test-v3.py")))["PNG"])
+    folder = (root / ENTRY).parent
+    (folder / "plot.png").write_bytes(image)
+    original = root / ENTRY
+    change(original, r"\begin{document}", "\\usepackage{graphicx}\n\\begin{document}")
+    change(original, r"\input{sections/proof}", r"\includegraphics{plot.png}")
+    other = folder / "main-figure-1.png"
+    other.write_bytes(b"unrelated")
+    exported = folder / "main-figure-2.png"
+    request(root, "applied", action="sync")
+    assert exported.read_bytes() == image and other.read_bytes() == b"unrelated"
+    assert exported.name in (root / DRAFT).read_text(encoding="utf-8")
+    other.unlink()
+    before = snapshot(root)
+    request(root, "clean")
+    request(root, "clean", action="sync")
+    assert snapshot(root) == before
+    change(root / DRAFT, "short paragraph", "revised paragraph")
+    request(root, "applied", DRAFT, "sync")
+    assert b"revised paragraph" in original.read_bytes()
+    assert not other.exists() and exported.read_bytes() == image
+    request(root, "clean")
+
+
 def picture(root):
     # In a long document the text on a pin is shorter than a matching
     # phrase. The caption deliberately repeats it.
@@ -1438,6 +1466,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

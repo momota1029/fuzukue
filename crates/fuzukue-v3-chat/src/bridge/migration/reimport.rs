@@ -37,7 +37,7 @@ struct Manifest {
     bibliography: bool,
 }
 
-fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
+pub(super) fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),

@@ -7,7 +7,11 @@ use super::{
     Project, Result,
 };
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
+
+const MAX_IMAGES: usize = 128;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_NUMBER: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Media {
@@ -33,6 +37,90 @@ pub(super) fn prefix(entry: &str) -> String {
             "slide-{:.16}-",
             format!("{:x}", Sha256::digest(leaf.as_bytes()))
         )
+    }
+}
+
+// An old output may have a higher number than the first free filename
+// after copying a project. Keep those names stable on a no-op sync.
+struct FigureNames<'a> {
+    folder: Option<&'a Path>,
+    prefix: &'a str,
+    previous: BTreeMap<usize, (String, Vec<u8>)>,
+    next: usize,
+}
+
+impl<'a> FigureNames<'a> {
+    fn new(folder: Option<&'a Path>, prefix: &'a str, reusable: &[String]) -> Self {
+        let mut previous = BTreeMap::new();
+        let mut remaining = MAX_BYTES;
+        if let Some(dir) = folder {
+            for name in reusable.iter().take(MAX_IMAGES) {
+                // The map may have been edited. Construct a sibling name
+                // from a bounded slot and a known extension ourselves.
+                let Some((slot, kind)) = name
+                    .strip_prefix(prefix)
+                    .and_then(|s| s.strip_prefix("figure-"))
+                    .and_then(|s| s.split_once('.'))
+                else {
+                    continue;
+                };
+                let Ok(n @ 1..=MAX_NUMBER) = slot.parse::<usize>() else {
+                    continue;
+                };
+                if !matches!(kind, "png" | "jpg" | "jpeg" | "pdf") {
+                    continue;
+                }
+                let candidate = format!("{prefix}figure-{n}.{kind}");
+                if &candidate != name || previous.contains_key(&n) {
+                    continue;
+                }
+                if let Ok(Some(bytes)) = super::reimport::read(&dir.join(&candidate), remaining) {
+                    remaining = remaining.saturating_sub(bytes.len());
+                    previous.insert(n, (candidate, bytes));
+                }
+            }
+        }
+        Self {
+            folder,
+            prefix,
+            previous,
+            next: 0,
+        }
+    }
+
+    fn assign(
+        &mut self,
+        kind: &str,
+        bytes: &[u8],
+        assigned: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<String> {
+        for (name, old) in self.previous.values() {
+            if name.rsplit_once('.').is_some_and(|(_, ext)| ext == kind)
+                && !assigned.contains_key(name)
+                && old == bytes
+            {
+                return Ok(name.clone());
+            }
+        }
+        loop {
+            self.next += 1;
+            ensure!(
+                self.next <= MAX_NUMBER,
+                "空いている図のファイル名が見つかりません"
+            );
+            if self.previous.contains_key(&self.next) {
+                continue;
+            }
+            let name = format!("{}figure-{}.{kind}", self.prefix, self.next);
+            if let Some(folder) = self.folder {
+                match folder.join(&name).symlink_metadata() {
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            return Ok(name);
+        }
     }
 }
 
@@ -229,7 +317,7 @@ impl Book {
         let parent = siblings
             .then(|| project.resolve(entry.rsplit_once('/').map_or("", |p| p.0)))
             .transpose()?;
-        let mut number = 0;
+        let mut names = FigureNames::new(parent.as_deref(), &prefix, reusable);
         let mut by_path = BTreeMap::<(String, usize), String>::new();
         let mut missing = std::collections::BTreeSet::new();
         'images: for raw in doc.pending.into_iter().chain(doc.media_requests) {
@@ -274,42 +362,16 @@ impl Book {
                     continue;
                 };
                 if siblings
-                    && (self.media.files.len() >= 128 || total + bytes.len() > 32 * 1024 * 1024)
+                    && (self.media.files.len() >= MAX_IMAGES || total + bytes.len() > MAX_BYTES)
                 {
                     continue 'images;
                 }
                 total += bytes.len();
                 ensure!(
-                    self.media.files.len() < 128 && total <= 32 * 1024 * 1024,
+                    self.media.files.len() < MAX_IMAGES && total <= MAX_BYTES,
                     "画像は128点、合計32 MiBまでです"
                 );
-                // A previous import can leave an attachment next to the
-                // source. Never overwrite it or assume it has the same bytes.
-                let output = loop {
-                    number += 1;
-                    ensure!(number <= 1024, "空いている図のファイル名が見つかりません");
-                    let name = format!("{prefix}figure-{number}.{kind}");
-                    if let Some(folder) = &parent {
-                        match folder.join(&name).symlink_metadata() {
-                            // Reuse an earlier figure only if every byte is
-                            // unchanged. A modified figure keeps its name.
-                            Ok(m)
-                                if reusable.contains(&name)
-                                    && m.is_file()
-                                    && super::super::plain(&m)
-                                    && m.len() == bytes.len() as u64
-                                    && std::fs::read(folder.join(&name))
-                                        .is_ok_and(|b| b == bytes) =>
-                            {
-                                ()
-                            }
-                            Ok(_) => continue,
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                            Err(e) => return Err(e.into()),
-                        }
-                    }
-                    break name;
-                };
+                let output = names.assign(&kind, &bytes, &self.media.files)?;
                 self.media.names.insert(raw.clone(), output.clone());
                 by_path.insert(key, output.clone());
                 if let Some(previous) = self.media.digests.insert(input.clone(), revision.clone()) {
@@ -332,6 +394,48 @@ impl Book {
         }
         Ok(())
     }
+}
+
+#[test]
+fn reuse_only_matching_sibling_figures_in_numeric_order() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path();
+    let save = |name: &str| std::fs::write(folder.join(name), b"same image");
+    let mut previous = Vec::new();
+    for name in [
+        "notes-figure-11.png",
+        "notes-figure-8.png",
+        "notes-figure-7.jpg",
+        "notes-figure-06.png",
+        "notes-figure-1025.png",
+        "other-figure-3.png",
+    ] {
+        save(name)?;
+        previous.push(name.to_owned());
+    }
+    save("notes-figure-1.png")?; // Identical but absent from the map.
+    previous.push("../notes-figure-3.png".to_owned());
+    let mut names = FigureNames::new(Some(folder), "notes-", &previous);
+    assert_eq!(names.previous.len(), 3);
+    let mut assigned = BTreeMap::new();
+    for n in [8, 11] {
+        let name = names.assign("png", b"same image", &assigned)?;
+        assert_eq!(name, format!("notes-figure-{n}.png"));
+        assigned.insert(name, b"same image".to_vec());
+    }
+    assert_eq!(
+        names.assign("jpg", b"same image", &assigned)?,
+        "notes-figure-7.jpg"
+    );
+    assert_eq!(
+        names.assign("png", b"same image", &assigned)?,
+        "notes-figure-2.png"
+    );
+    assert_eq!(
+        names.assign("jpg", b"new image", &assigned)?,
+        "notes-figure-3.jpg"
+    );
+    Ok(())
 }
 
 #[test]
