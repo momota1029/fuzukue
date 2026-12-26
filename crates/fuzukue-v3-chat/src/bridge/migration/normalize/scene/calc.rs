@@ -158,14 +158,8 @@ impl Scene<'_> {
             let (b, tail) = super::pair(tail.trim_start().strip_prefix("and")?)?;
             let (c, tail) = super::pair(tail.trim_start().strip_prefix("..")?)?;
             let (a, b, c) = (self.point(a)?.0, self.point(b)?.0, self.point(c)?.0);
-            for i in 1..=16 {
-                let u = i as f64 / 16.;
-                let v = 1. - u;
-                let bezier = |p: f64, a: f64, b: f64, c: f64| {
-                    v * v * v * p + 3. * v * v * u * a + 3. * v * u * u * b + u * u * u * c
-                };
-                path.push((bezier(p.0, a.0, b.0, c.0), bezier(p.1, a.1, b.1, c.1)));
-            }
+            let curve = super::Cubic([p, a, b, c]);
+            path.extend((1..=16).map(|i| curve.at(f64::from(i) / 16.)));
             p = c;
             t = tail.trim_start();
         }

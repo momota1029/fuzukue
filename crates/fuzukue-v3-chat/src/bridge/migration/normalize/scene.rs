@@ -1,6 +1,7 @@
 //! Parse a finite subset of TikZ in drawing order. All dimensions are in cm
 //! until fitting into a column. Unsupported input keeps the entire figure
 //! available for review, including commands after the last recognised path.
+mod bend;
 mod calc;
 mod cd;
 pub(super) mod coordinates;
@@ -10,6 +11,7 @@ pub(super) mod nodes;
 pub(super) mod picture;
 mod sketch;
 use super::{command, group, option, skip_option, theme};
+use bend::{Cubic, Route};
 use labels::Label;
 use std::{collections::BTreeMap, fmt::Write};
 type Point = (f64, f64);
@@ -93,17 +95,6 @@ fn coords(s: &str) -> Option<Point> {
 fn offset((x, y): Point, (u, v): Point) -> Point {
     (x + u, y + v)
 }
-fn ellipse(p: Point, rx: f64, ry: f64) -> Shape {
-    Shape::Path(
-        (0..48)
-            .map(|i| {
-                let a = std::f64::consts::TAU * f64::from(i) / 48.;
-                offset(p, (rx * a.cos(), ry * a.sin()))
-            })
-            .collect(),
-        true,
-    )
-}
 fn mean((x, y): Point, (u, v): Point) -> Point {
     ((x + u) / 2., (y + v) / 2.)
 }
@@ -127,31 +118,13 @@ impl Node {
 }
 enum Shape {
     Circle(Point, f64),
+    Ellipse(Point, f64, f64),
+    Rounded(Point, Point, f64),
+    Cubic(Cubic, bool, bool),
     Rect(Point, Point),
     Path(Vec<Point>, bool),
     Line(Point, Point, bool, bool),
     Caption(Point, Label),
-}
-fn rounded_rect(a: Point, b: Point, radius: f64) -> Shape {
-    let (x, y) = (a.0.min(b.0), a.1.min(b.1));
-    let (u, v) = (a.0.max(b.0), a.1.max(b.1));
-    let r = radius.min((u - x) / 2.).min((v - y) / 2.);
-    let mut points = Vec::with_capacity(24);
-    for (i, (cx, cy)) in [
-        (u - r, v - r),
-        (x + r, v - r),
-        (x + r, y + r),
-        (u - r, y + r),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for j in 0..=5 {
-            let t = (5 * i + j) as f64 * std::f64::consts::PI / 10.;
-            points.push((cx + r * t.cos(), cy + r * t.sin()));
-        }
-    }
-    Shape::Path(points, true)
 }
 struct Item {
     shape: Shape,
@@ -225,7 +198,7 @@ impl Scene<'_> {
                 }
             });
         let shape = match shape {
-            Shape::Rect(a, b) if radius > 0. => rounded_rect(a, b, radius),
+            Shape::Rect(a, b) if radius > 0. => Shape::Rounded(a, b, radius),
             other => other,
         };
         // Drawing ink is opaque. Approximate explicit transparency against
@@ -412,7 +385,7 @@ impl Scene<'_> {
             let shape = if circle {
                 Shape::Circle(p, rx)
             } else if has(opts, "ellipse") {
-                ellipse(p, rx, ry)
+                Shape::Ellipse(p, rx, ry)
             } else {
                 Shape::Rect(a, b)
             };
@@ -495,6 +468,16 @@ impl Scene<'_> {
         }
         Some(())
     }
+    fn path_label(&mut self, path: &str, opts: &str, at: Point, body: &str) -> Option<()> {
+        // A bare colour on a path also colours its labels. Explicit node
+        // colours take precedence and the following nodes start fresh.
+        let previous = self.fg;
+        self.fg = self.color(path);
+        let result = self.caption(opts, at, body, None);
+        self.fg = previous;
+        result
+    }
+
     fn path(&mut self, cmd: &str, opts: &str, rest: &str) -> Option<()> {
         let pen = value(opts, "draw")
             .and_then(|k| theme::color(self.source, k))
@@ -556,7 +539,7 @@ impl Scene<'_> {
             let (rx, ry) = (length(x)? * self.unit.0, length(y)? * self.unit.1);
             self.bounds(offset(a, (-rx, -ry)));
             self.bounds(offset(a, (rx, ry)));
-            self.add(ellipse(a, rx, ry), stroke, fill, opts);
+            self.add(Shape::Ellipse(a, rx.abs(), ry.abs()), stroke, fill, opts);
             tail = t.trim_start();
         } else if let Some(t) = tail.strip_prefix("circle") {
             let (r, t) = if let Some((o, t)) = option(t) {
@@ -587,10 +570,6 @@ impl Scene<'_> {
                 || opts.contains("-{Latex")
                 || opts.contains("<->");
             let both = opts.contains("<->");
-            let bent = tail.starts_with("to[")
-                || tail
-                    .strip_prefix("to")
-                    .is_some_and(|t| t.starts_with(char::is_whitespace));
             if tail.starts_with("-|") || tail.starts_with("|-") {
                 let (target, t) = pair(&tail[2..])?;
                 let b = self.point(target)?.0;
@@ -618,10 +597,12 @@ impl Scene<'_> {
                 self.add(Shape::Line(p, q, arrow, false), stroke, None, opts);
                 return Some(());
             }
-            let mut t = if bent {
-                skip_option(tail.strip_prefix("to")?)
+            let (to_options, mut t) = if let Some(t) = tail.strip_prefix("to") {
+                let t = t.trim_start();
+                let (keys, rest) = option(t).unwrap_or(("", t));
+                (Some(keys), rest)
             } else {
-                tail.strip_prefix("--")?
+                (None, tail.strip_prefix("--")?)
             };
             if let Some(rest) = t.trim_start().strip_prefix("node") {
                 let (o, rest) = option(rest).unwrap_or(("", rest));
@@ -649,6 +630,10 @@ impl Scene<'_> {
             self.bounds(b);
             tail = t.trim_start();
             label_pos = mean(a, b);
+            let route = match to_options {
+                Some(keys) => bend::route(a, b, opts, keys)?,
+                None => Route::Straight,
+            };
             if tail.starts_with("--") {
                 let mut points = vec![a, b];
                 let mut closed = false;
@@ -663,7 +648,7 @@ impl Scene<'_> {
                     }
                     if let Some(t) = next.strip_prefix("cycle") {
                         if let Some((o, v)) = text {
-                            self.caption(o, mean(*points.last()?, a), v, None)?;
+                            self.path_label(opts, o, mean(*points.last()?, a), v)?;
                         }
                         closed = true;
                         tail = t;
@@ -672,7 +657,7 @@ impl Scene<'_> {
                     let (v, t) = pair(next)?;
                     let p = self.point(v)?.0;
                     if let Some((o, v)) = text {
-                        self.caption(o, mean(*points.last()?, p), v, None)?;
+                        self.path_label(opts, o, mean(*points.last()?, p), v)?;
                     }
                     self.bounds(p);
                     points.push(p);
@@ -705,29 +690,17 @@ impl Scene<'_> {
                 self.add(Shape::Path(vec![a, b, mid], false), stroke, None, opts);
                 self.add(Shape::Line(mid, end, arrow, false), stroke, None, opts);
                 tail = t;
-            } else if bent {
-                let mut points = vec![a];
-                for i in 1..10 {
-                    let f = i as f64 / 10.;
-                    let p = (
-                        a.0 + (b.0 - a.0) * f,
-                        a.1 + (b.1 - a.1) * f
-                            + if opts.contains("bend left") || rest.contains("bend left") {
-                                2.8
-                            } else {
-                                -2.8
-                            } * f
-                                * (1. - f),
-                    );
-                    if i == 5 {
-                        label_pos = p;
-                    }
-                    self.bounds(p);
-                    points.push(p);
+            } else if let Route::Curve(curve) = route {
+                if fill.is_some() {
+                    return None;
                 }
-                let last = *points.last()?;
-                self.add(Shape::Path(points, false), stroke, None, opts);
-                self.add(Shape::Line(last, b, arrow, false), stroke, None, opts);
+                label_pos = curve.at(0.5);
+                for point in curve.0 {
+                    self.bounds(point);
+                }
+                if cmd != "path" {
+                    self.add(Shape::Cubic(curve, arrow, both), stroke, None, opts);
+                }
             } else {
                 if fill.is_some() {
                     return None;
@@ -745,8 +718,8 @@ impl Scene<'_> {
         if let Some(t) = tail.trim_start().strip_prefix("node") {
             let (o, t) = option(t).unwrap_or(("", t));
             let (body, t) = group(t)?;
-            if let Some((opts, v)) = label.take() {
-                self.caption(opts, label_pos, v, None)?;
+            if let Some((o, v)) = label.take() {
+                self.path_label(opts, o, label_pos, v)?;
             }
             label = Some((o, body));
             tail = t;
@@ -754,8 +727,8 @@ impl Scene<'_> {
                 if self.items.len() >= 120 {
                     return None;
                 }
-                if let Some((opts, v)) = label.take() {
-                    self.caption(opts, label_pos, v, None)?;
+                if let Some((o, v)) = label.take() {
+                    self.path_label(opts, o, label_pos, v)?;
                 }
                 let (o, t) = option(t).unwrap_or(("", t));
                 let (v, t) = group(t)?;
@@ -769,14 +742,14 @@ impl Scene<'_> {
                 && self.items.len() < 120
             {
                 if let Some((o, body)) = label {
-                    self.caption(o, label_pos, body, None)?;
+                    self.path_label(opts, o, label_pos, body)?;
                 }
                 return self.path(cmd, opts, tail);
             }
             return None;
         }
         if let Some((o, body)) = label {
-            self.caption(o, label_pos, body, None)?;
+            self.path_label(opts, o, label_pos, body)?;
         }
         Some(())
     }
@@ -841,7 +814,13 @@ impl Scene<'_> {
             // Separate TikZ nodes can touch. Endpoints which coincide at
             // the output precision yield no stroke and no arrow head.
             let invisible = match &item.shape {
-                Shape::Rect(a, b) | Shape::Line(a, b, ..) => self.pt(*a) == self.pt(*b),
+                Shape::Rect(a, b) | Shape::Rounded(a, b, _) | Shape::Line(a, b, ..) => {
+                    self.pt(*a) == self.pt(*b)
+                }
+                Shape::Cubic(Cubic(points), ..) => {
+                    points.windows(2).all(|ab| self.pt(ab[0]) == self.pt(ab[1]))
+                }
+                Shape::Ellipse(_, rx, ry) => (rx.min(*ry) * self.scale).round() < 1.,
                 Shape::Path(points, _) => {
                     !points.windows(2).any(|ab| self.pt(ab[0]) != self.pt(ab[1]))
                 }
@@ -856,6 +835,30 @@ impl Scene<'_> {
             let shape = match &item.shape {
                 Shape::Rect(a, b) => format!("rect({},{})", self.pt(*a), self.pt(*b)),
                 Shape::Circle(a, r) => format!("circle({},{:.0})", self.pt(*a), r * self.scale),
+                Shape::Ellipse(a, rx, ry) => format!(
+                    "ellipse({},{:.0},{:.0})",
+                    self.pt(*a),
+                    rx * self.scale,
+                    ry * self.scale
+                ),
+                Shape::Rounded(a, b, radius) => format!(
+                    "rounded_rect({},{},{:.0})",
+                    self.pt(*a),
+                    self.pt(*b),
+                    radius * self.scale
+                ),
+                Shape::Cubic(Cubic([a, u, v, b]), arrow, both) => {
+                    if *arrow {
+                        tips = Some((*v, *b, *u, *a, *both));
+                    }
+                    format!(
+                        "bezier({},{},{},{})",
+                        self.pt(*a),
+                        self.pt(*u),
+                        self.pt(*v),
+                        self.pt(*b)
+                    )
+                }
                 Shape::Path(points, closed) => {
                     let points = points
                         .iter()
@@ -869,7 +872,7 @@ impl Scene<'_> {
                 }
                 Shape::Line(a, b, arrow, both) => {
                     if *arrow {
-                        tips = Some((*a, *b, *both));
+                        tips = Some((*a, *b, *b, *a, *both));
                     }
                     format!("line({},{})", self.pt(*a), self.pt(*b))
                 }
@@ -891,10 +894,10 @@ impl Scene<'_> {
             } else {
                 let _ = writeln!(code, "    fill({},{shape})", ink(item.fill?));
             }
-            if let Some((a, b, both)) = tips {
-                self.tip(a, b, &col, &mut code);
+            if let Some((u, b, v, a, both)) = tips {
+                self.tip(u, b, &col, &mut code);
                 if both {
-                    self.tip(b, a, &col, &mut code);
+                    self.tip(v, a, &col, &mut code);
                 }
             }
         }
@@ -1151,6 +1154,38 @@ mod tests {
     }
 
     #[test]
+    fn native_curves_keep_both_tips_and_the_edge_label_above_or_below_the_chord() {
+        let pic = r"\begin{tikzpicture}
+            \draw[<->,red] (6,0) to[bend left=25] node[below]{return} (0,0);
+            \draw (0,0) to (6,0);
+            \draw[blue] (2,1) ellipse (1 and .4);
+            \node at (3,1) {title};
+        \end{tikzpicture}";
+        let code = drawing(pic, "", [0; 3], "", true, None, None).unwrap();
+        assert_eq!(code.matches("bezier(").count(), 1, "{code}");
+        assert_eq!(code.matches("line(").count(), 1, "{code}");
+        assert_eq!(code.matches("polygon(").count(), 2, "{code}");
+        assert!(code.contains("ellipse("), "{code}");
+        let label = |word: &str| code.lines().find(|s| s.contains(word)).unwrap();
+        assert!(label("return").contains("ink(255,0,0)"), "{code}");
+        assert!(label("title").contains("ink(0,0,0)"), "{code}");
+        let y = |line: &str| {
+            line.split_once("pt(")
+                .unwrap()
+                .1
+                .split_once(',')
+                .unwrap()
+                .1
+                .split_once(')')
+                .unwrap()
+                .0
+                .parse::<i32>()
+                .unwrap()
+        };
+        assert!(y(label("return")) > y(label("bezier(")), "{code}");
+    }
+
+    #[test]
     fn tikz_pens_keep_physical_widths_and_tints() {
         let pic = r"\begin{tikzpicture}
             \fill[red,opacity=.5,rounded corners=2pt] (0,0) rectangle (1,1);
@@ -1161,7 +1196,7 @@ mod tests {
         for part in [
             "pen(width=199,",
             "pen(width=120,",
-            "fill(ink(255,128,128),polygon(",
+            "fill(ink(255,128,128),rounded_rect(",
         ] {
             assert!(code.contains(part), "{code}");
         }
