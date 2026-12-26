@@ -36,6 +36,7 @@ $$
 CHAT_MIGRATION = "talk.tex を分割ファイルごと Yumark に移して"
 
 SLIDE_IMAGES = r"""\documentclass{beamer}
+\usepackage{tikz}
 \graphicspath{{fig/}}
 \begin{document}
 \begin{frame}{収束の図}
@@ -56,6 +57,14 @@ SLIDE_IMAGES = r"""\documentclass{beamer}
 \column{.48\textwidth}
 右側の説明。
 \end{columns}
+\end{frame}
+\begin{frame}{往復}
+\begin{tikzpicture}
+\draw[rounded corners] (0,0) rectangle (2,1);
+\draw[rounded corners] (5,0) rectangle (7,1);
+\draw[->] (2,.5) -- (5,.5);
+\draw[->] (6,0) to[bend left=25] node[midway,below]{return} (1,0);
+\end{tikzpicture}
 \end{frame}
 \end{document}
 """
@@ -967,6 +976,7 @@ def check_slide_images(api, root):
     assert source.index(r"\graphic(") < source.index(r"\vspace(1.0)") < source.index("図の下の説明")
     assert source.index("図の下の説明") < source.index(r"\columns(")
     assert source.index(r"\column(") < source.rindex(r"\graphic(") < source.rindex(r"\column(")
+    assert source.count("rounded_rect(") == 2 and "bezier(" in source, source
     assert mapping["project"]["media_outputs"] == [dest.name]
     assert list(mapping["project"]["media"]) == ["sub/fig/plot.png"]
     assert not mapping["project"]["pending"] and not dest.exists() and not target.exists()
@@ -1000,7 +1010,9 @@ def check_slide_images(api, root):
     assert not (folder / ".yumark-media").exists()
     known = snap["known"]
     assert b"/Image" in v3["export"](api, file, known, "pdf")
-    assert v3["export"](api, file, known, "tex").count(dest.name) == 3
+    tex = v3["export"](api, file, known, "tex")
+    assert tex.count(dest.name) == 3 and "return" in tex
+    assert tex.count(".. controls ") == 9, tex
     print("Chat migration, shared image, stale input, conflict, PDF and TeX passed")
 
 

@@ -1002,15 +1002,43 @@ Value \Mean{} and \cite{one,unavailable}.
             library: None,
         };
         let entry = "講義.v2.tex";
-        std::fs::write(
-            p.root.join(entry),
-            r"\documentclass{beamer}\begin{document}
-\begin{frame}{A}\includegraphics{one.png}\includegraphics{unused.png}\end{frame}
-\begin{frame}{B}\includegraphics[width=.8\textwidth]{one.png}\end{frame}\end{document}",
-        )?;
-        for name in ["one.png", "unused.png"] {
-            std::fs::write(p.root.join(name), b"\x89PNG\r\n\x1a\nA")?;
+        let slides = r"\documentclass{beamer}\begin{document}
+\begin{frame}{A}\includegraphics{one.png}\includegraphics{two.png}\end{frame}
+\begin{frame}{B}\includegraphics[width=.8\textwidth]{one.png}\end{frame}\end{document}";
+        std::fs::write(p.root.join(entry), slides)?;
+        std::fs::write(p.root.join("one.png"), b"\x89PNG\r\n\x1a\nA")?;
+        std::fs::write(p.root.join("two.png"), b"\x89PNG\r\n\x1a\nB")?;
+
+        // The default frame measures both rows. The second occurrence
+        // of one.png must share its first copy.
+        let mut measured = book::Book::read(&p, entry)?;
+        measured.load_media(&p, entry, true, &[])?;
+        let doc = measured.document(false)?;
+        assert!(doc.pending.is_empty());
+        assert_eq!(doc.placed_images.len(), 2);
+        assert_eq!(measured.media.files.len(), 2);
+        assert_eq!(
+            measured.media.digests.keys().collect::<Vec<_>>(),
+            ["one.png", "two.png"]
+        );
+        for (i, expected) in [2, 1].into_iter().enumerate() {
+            let suffix = format!("-figure-{}.png", i + 1);
+            let name = measured
+                .media
+                .files
+                .keys()
+                .find(|s| s.ends_with(&suffix))
+                .unwrap();
+            assert_eq!(
+                doc.markers.iter().filter(|s| s.contains(name)).count(),
+                expected
+            );
         }
+
+        // The fallback for an unmeasured theme has a single fixed
+        // image panel per frame. Do not copy an unplaced resource.
+        let fixed = slides.replace(r"\begin{document}", r"\usetheme{Madrid}\begin{document}");
+        std::fs::write(p.root.join(entry), fixed)?;
         let mut book = book::Book::read(&p, entry)?;
         book.load_media(&p, entry, true, &[])?;
         let name = book.media.files.keys().next().unwrap();
@@ -1018,7 +1046,7 @@ Value \Mean{} and \cite{one,unavailable}.
         assert_eq!(book.media.files.len(), 1);
         assert_eq!(book.media.digests.keys().collect::<Vec<_>>(), ["one.png"]);
         let doc = book.document(false)?;
-        assert_eq!(doc.pending, [r"\includegraphics{unused.png}"]);
+        assert_eq!(doc.pending, [r"\includegraphics{two.png}"]);
         assert_eq!(doc.markers.iter().filter(|s| s.contains(name)).count(), 2);
         let copies = std::slice::from_ref(name);
         std::fs::write(p.root.join(name), &book.media.files[name])?;
