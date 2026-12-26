@@ -320,8 +320,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("manifest.json");
         let grants = ["github".to_owned()];
+        // macOS may resolve /var to /private/var in the working directory.
         let one = sample(
-            "test -z \"$OPENROUTER_API_KEY$GITHUB_TOKEN\" && test \"$HOME\" = \"$PWD\" && echo ok",
+            "test -z \"$OPENROUTER_API_KEY$GITHUB_TOKEN\" && test \"$HOME\" -ef . && echo ok",
         );
         let mut other = sample("exit 1");
         other["category"] = json!("browser");
