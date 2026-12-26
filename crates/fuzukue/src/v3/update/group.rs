@@ -159,7 +159,7 @@ impl Member {
     pub(super) fn begin(&self) -> Result<Round> {
         let _gate = gate(&self.dir)?;
         let lease = open(self.dir.join("lease"))?;
-        ensure!(acquired(&lease)?, "別のウィンドウが更新を準備しています");
+        ensure!(acquired(&lease)?, "Another window is preparing the update");
         clear(&self.dir)?;
         let peers = self.peers()?;
         let round = self.dir.join("round");
@@ -247,13 +247,13 @@ impl Round {
         let round = self.dir.join("round");
         ensure!(
             !round.join("abort").try_exists()?,
-            "他のウィンドウで更新が中止されました"
+            "Another window cancelled the update"
         );
         for name in self.peers.keys() {
             if !round.join(format!("ready-{name}")).try_exists()? {
                 ensure!(
                     live(self.dir.join("members").join(name))?,
-                    "確認中にウィンドウが閉じました"
+                    "A window closed during update preparation"
                 );
                 return Ok(false);
             }
@@ -268,7 +268,7 @@ impl Round {
 
     pub(super) fn commit(&self) -> Result<()> {
         let _gate = gate(&self.dir)?;
-        ensure!(self.agreed()?, "他のウィンドウの確認が終わっていません");
+        ensure!(self.agreed()?, "Not all windows are ready to update");
         File::create_new(self.dir.join("round/commit"))?;
         Ok(())
     }
@@ -277,7 +277,7 @@ impl Round {
         let _gate = gate(&self.dir)?;
         ensure!(
             self.agreed()? && self.dir.join("round/commit").try_exists()?,
-            "更新が未確定です"
+            "The update has not been committed"
         );
         for name in self.peers.keys() {
             if live(self.dir.join("members").join(name))? {
