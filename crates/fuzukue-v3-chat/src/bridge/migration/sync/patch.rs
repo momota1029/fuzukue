@@ -7,6 +7,7 @@ mod commands;
 pub(super) mod definitions;
 mod formula;
 mod nodes;
+mod repeated;
 use anyhow::{bail, ensure, Context, Result};
 use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
 use std::{
@@ -591,7 +592,10 @@ pub(super) fn transfer(
             return Ok(vec![patch]);
         }
     }
-    let hits = aligned(&old, &raw, tex)?;
+    let mut hits = aligned(&old, &raw, tex)?;
+    if !tex {
+        repeated::fill(before, &old, &changes, &raw, files, leaves, &mut hits);
+    }
     let reverse = Correspondence {
         boundaries,
         new,

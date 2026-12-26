@@ -866,6 +866,25 @@ def included_targets(root):
         assert any(a <= offset < b and c + offset - a == start
                    for a, b, c, _ in long["spans"]["inner.tex"])
 
+    # Only one physical source exists. Changing just the first rendering
+    # would silently change the second too. Keep the author's files intact.
+    request(root, "applied", "main.tex", "sync")
+    original = (root / "main.yu").read_bytes()
+    incoming = "読者が同じ段落".encode()
+    (root / "inner.tex").write_bytes(chapter.encode().replace(word, incoming))
+    request(root, "applied", "inner.tex", "sync")
+    revised = (root / "main.yu").read_bytes()
+    assert revised == original.replace(word, incoming)
+    (root / "main.yu").write_bytes(revised.replace(incoming, word, 1))
+    before = snapshot(root)
+    rejected = request(root, "error", "main.yu", "sync")
+    assert before == snapshot(root)
+    assert "inner.tex" in rejected["error"] and "再掲" in rejected["error"]
+    (root / "main.yu").write_bytes(original)
+    request(root, "applied", "main.yu", "sync")
+    assert (root / "inner.tex").read_bytes() == chapter.encode()
+    request(root, "clean", "main.yu")
+
 
 def relative_paths(root):
     fixture(root)

@@ -357,6 +357,15 @@ impl Import {
                     .take_while(|(a, b)| a == b)
                     .count()
                     + 1;
+                // Advise on a shared input only after a successful re-import.
+                // Never hide an I/O, dependency or typesetting error.
+                let mut seen = std::collections::BTreeSet::new();
+                let leaves: Vec<Leaf> = serde_json::from_value(self.map["sync"]["leaves"].clone())?;
+                for Leaf { path, start, end } in leaves {
+                    if changes.contains_key(&path) && !seen.insert((path.clone(), start, end)) {
+                        bail!("Yumark の {n} 行付近が再変換結果と一致しません。「{path}」には複数回読み込む箇所があります。元の TeX で編集するか、Yumark の再掲箇所も同じ内容にそろえてください");
+                    }
+                }
                 bail!("書き戻した TeX を再変換しても同じ Yumark になりません（{n} 行付近）");
             }
         }
