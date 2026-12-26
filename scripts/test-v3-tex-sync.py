@@ -102,6 +102,57 @@ def creation(root):
     assert not request(root, "tracked", MAP, "status")["local"]
 
 
+def first_sync_reference(root):
+    # Preview and ordinary sync have different jobs. Preview works from
+    # the TeX alone. Creating a pair can use an existing matching PDF.
+    root.mkdir()
+    source = root / "topic.tex"
+    source.write_bytes(r"""\documentclass{jsarticle}
+\begin{document}
+\section{共同執筆}
+編集できる原稿を共有する。共同研究では式の中の記号と文献の両方が大切である。
+この原稿の横に印刷用の文書を保存して、文字の位置を照合する。
+
+ここで $\mathcal{F} * x$ の変数を一つ変更しても前の文を保つ。
+\end{document}
+""".encode())
+    result = subprocess.run(
+        [SERVER, "--tex-preview", "--root", root, source],
+        capture_output=True, check=True, timeout=120,
+    )
+    assert result.stdout.startswith(b"%PDF-")
+    pdf = root / "output/topic.pdf"
+    pdf.parent.mkdir()
+    pdf.write_bytes(result.stdout)
+    draft = root / "topic.yu"
+    sidecar = root / "topic.yu.map.json"
+    before = snapshot(root)
+    plan = request(root, "ready", source.name)
+    assert snapshot(root) == before
+    pdf.write_bytes(result.stdout + b"\n")
+    apply(root, "error", plan, source.name)
+    assert not draft.exists() and not sidecar.exists()
+    pdf.write_bytes(result.stdout)
+    apply(root, "applied", plan, source.name)
+    saved = json.loads(sidecar.read_bytes())
+    assert saved["reference_pdf"]["status"] == "applied"
+    assert saved["reference_pdf"]["path"] == "output/topic.pdf"
+    assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
+
+    # A map from chat can use pretty printing. A no-op must not change
+    # the file, even after a new PDF has appeared under the same name.
+    sidecar.write_bytes(json.dumps(saved, indent=2, ensure_ascii=False).encode() + b"\n")
+    pdf.write_bytes(b"%PDF-not-the-old-reference")
+    before = snapshot(root)
+    request(root, "clean", draft.name, "sync")
+    assert snapshot(root) == before
+    change(source, "共同研究", "共同の研究")
+    request(root, "applied", source.name, "sync")
+    assert "layout_guide" not in json.loads(sidecar.read_bytes())
+    assert "共同の研究" in draft.read_text(encoding="utf8")
+    request(root, "clean", source.name)
+
+
 def split_roundtrip(root):
     creation(root)
     main, part, draft = (root / p for p in (ENTRY, PART, DRAFT))
@@ -993,6 +1044,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -496,10 +496,14 @@ impl Project {
                     &images,
                     pdf_figure_size,
                 );
-                let day = pdf
-                    .day
-                    .as_deref()
-                    .and_then(|raw| raw.parse::<chrono::NaiveDate>().ok());
+                // A pair may have frozen \today on an earlier day. Use
+                // the same date for measurement and the guided pass, even
+                // when the PDF has no creation date of its own.
+                let day = options.day.or_else(|| {
+                    pdf.day
+                        .as_deref()
+                        .and_then(|raw| raw.parse::<chrono::NaiveDate>().ok())
+                });
                 let dated;
                 let source = if day.is_some()
                     && draft.2["project"]["tokens"]

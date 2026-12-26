@@ -281,6 +281,11 @@ fn sidecars(
             }
         }
     }
+    // The chat importer writes indented JSON. A clean sync must not
+    // reformat a contributor's map or create a backup on every import.
+    if &result.map == previous {
+        return Ok(());
+    }
     let map = serde_json::to_vec(&result.map)?;
     ensure!(
         source.len() <= MANUSCRIPT_BYTES && map.len() <= SOURCE_MAP_BYTES,
@@ -522,6 +527,13 @@ fn synchronize<G>(
         }
         fresh
     };
+    // Pin only a freshly measured PDF. An older guide copied unchanged
+    // from the map is not an input to an ordinary edit.
+    let reference = result
+        .map
+        .get("reference_pdf")
+        .filter(|v| v["status"] == "applied")
+        .cloned();
     let ending = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
     let target = ending(target);
     ensure!(
@@ -560,6 +572,9 @@ fn synchronize<G>(
     } else if action == Action::Plan {
         json!("ready")
     } else {
+        if let Some(reference) = reference {
+            project.check_reference(&entry, &json!({"reference_pdf":reference}))?;
+        }
         if let Some(path) = batch.apply(&project, &entry, commit_guard)? {
             response["backup"] = json!(path);
         }

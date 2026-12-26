@@ -80,8 +80,26 @@ impl Import {
             reusable_figures: figures,
             ..Default::default()
         };
-        let (folder, source, map) =
-            project.document_export_config(entry, String::new(), options)?;
+        let draft = project.document_export_config(entry, String::new(), options)?;
+        // A new pair and an upgrade of the converter on unchanged inputs
+        // can use the same reference as /tex. Keep preview, normal edits,
+        // round trips and no-op syncs off the PDF measurement path.
+        let current = &draft.2;
+        let same_inputs = if current["project"]["inputs"].is_object() {
+            ["inputs", "media", "entry"]
+                .iter()
+                .all(|&k| previous["project"][k] == current["project"][k])
+        } else {
+            previous["origin"] == current["origin"]
+        };
+        let upgraded = same_inputs
+            && (previous["draft"]["revision"] != current["draft"]["revision"]
+                || previous["origin"]["revision"] != current["origin"]["revision"]);
+        let (folder, source, map) = if previous.is_null() || upgraded {
+            project.automatic_reference(entry, draft, options)
+        } else {
+            draft
+        };
         let (text, mut generated) = project.verify_export(&folder, &source, &map, true)?;
         for (name, text) in text {
             generated.insert(name, text.into_bytes());
