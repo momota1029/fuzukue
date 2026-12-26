@@ -176,17 +176,29 @@ impl Document {
             return Ok(true);
         }
         let fg = self.layout.theme.as_ref().map_or([23, 50, 77], |t| t.fg);
+        let screen = self.layout.screen;
+        let area = self.picture_width.map(|width| (width, 14500.)).or_else(|| {
+            let frame = self.frame_pictures.filter(|p| p.below_columns)?;
+            // A diagram after the columns uses the full text measure.
+            // Keep physical centimetres and the class's node sizes.
+            let (left, right) = screen.precise_margins();
+            Some((screen.width - left - right, frame.height))
+        });
         if let Some(drawing) = scene::drawing(
             text,
             &self.text[..self.preamble_end],
             fg,
             &self.text,
             self.slides,
-            self.picture_height,
-            self.picture_width.map(|width| scene::Column {
+            self.frame_pictures.map(|p| p.height),
+            area.map(|(width, height)| scene::Column {
                 width,
-                class: self.layout.screen.size as u8,
-                em: self.slide_spacing.em(),
+                height,
+                class: screen.size as u8,
+                em: scene::node_size(text).map_or_else(
+                    || self.slide_spacing.em(),
+                    |name| self.slide_spacing.em_for(name),
+                ),
                 ja_scale: if self.layout.theme.as_ref().is_some_and(|t| t.ipa()) {
                     1.
                 } else {

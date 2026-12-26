@@ -136,6 +136,7 @@ struct Item {
 #[derive(Clone, Copy)]
 pub(super) struct Column {
     pub width: f64,
+    pub height: f64,
     pub class: u8,
     pub em: f64,
     pub ja_scale: f64,
@@ -795,7 +796,11 @@ impl Scene<'_> {
                 .unwrap_or(0) as f64
                 / 2.
                 + 1.;
-            (col.width * 100. * 72.27 / 72. - 1., 14500., 7227. / 2.54)
+            (
+                col.width * 100. * 72.27 / 72. - 1.,
+                col.height,
+                7227. / 2.54,
+            )
         } else {
             (w, h, 3400.)
         };
@@ -909,14 +914,65 @@ impl Scene<'_> {
     }
 }
 
+/// The picture's node style supplies the default. A size command
+/// local to a label still takes precedence in Label::parse.
+pub(super) fn node_size(text: &str) -> Option<&str> {
+    let (opts, _) = option(text.strip_prefix(r"\begin{tikzpicture}")?)?;
+    let (style, _) = group(nodes::get(opts, "every node/.style")?)?;
+    let font = nodes::get(style, "font")?;
+    font.match_indices('\\')
+        .rev()
+        .filter_map(|(i, _)| command(&font[i..]).map(|p| p.0))
+        .find(|name| super::slide_spacing::SIZE_NAMES.contains(name))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FramePictures {
+    pub height: f64,
+    pub below_columns: bool,
+}
+
+// Two columns share one strip of the frame. Count their text, not the
+// environment names, column widths or font declarations as additional
+// rows. Keep the contents of groups, including titles and bold labels.
+fn prose_length(mut text: &str) -> usize {
+    let mut count = 0;
+    while let Some(c) = text.chars().next() {
+        if let Some((name, rest)) = command(text) {
+            text = rest;
+            if matches!(name, "begin" | "end" | "column") {
+                text = group(rest).map_or(rest, |(_, tail)| tail);
+            }
+        } else {
+            count += usize::from(!c.is_whitespace() && !matches!(c, '{' | '}' | '$'));
+            text = &text[c.len_utf8()..];
+        }
+    }
+    count
+}
+
 // Count all the text on this frame, including captions after a diagram.
 // Space is shared by diagrams stacked in the same flow.
-pub(super) fn picture_height(mut s: &str) -> Option<f64> {
+pub(super) fn frame_pictures(mut s: &str) -> Option<FramePictures> {
     let mut count = 0;
     let mut prose = 0;
+    let mut below_columns = false;
     while let Some((prefix, t)) = s.split_once(r"\begin{tikzpicture}") {
-        prose += prefix.chars().count();
-        s = t.split_once(r"\end{tikzpicture}")?.1;
+        let (picture, tail) = t.split_once(r"\end{tikzpicture}")?;
+        s = tail;
+        below_columns = count == 0
+            && !s.contains(r"\begin{tikzpicture}")
+            && !picture.contains("overlay")
+            && prefix
+                .rsplit_once(r"\end{columns}")
+                .is_some_and(|(_, after)| {
+                    matches!(after.trim(), "" | r"\begin{center}" | r"\centering")
+                });
+        prose += if below_columns {
+            prose_length(prefix)
+        } else {
+            prefix.chars().count()
+        };
         count += 1;
     }
     if count == 0 {
@@ -932,7 +988,10 @@ pub(super) fn picture_height(mut s: &str) -> Option<f64> {
     } else {
         11500.
     };
-    Some((available / f64::from(count)).max(3650.0))
+    Some(FramePictures {
+        height: (available / f64::from(count)).max(3650.0),
+        below_columns,
+    })
 }
 pub(super) fn drawing(
     text: &str,
@@ -1141,6 +1200,48 @@ pub(super) fn drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_picture_below_columns_uses_the_full_measure_and_inherits_the_node_size() {
+        let pic = r"\begin{tikzpicture}[every node/.style = {align=center, font={\bfseries\footnotesize}}]
+            \node[draw] (a) {Left};
+            \node[draw, right=3cm of a, font=\scriptsize] (b) {Right};
+            \draw (a) -- (b);
+        \end{tikzpicture}";
+        let cols = format!(
+            r"\begin{{columns}}[T]\column{{.46\textwidth}}{}\column{{.46\textwidth}}{}\end{{columns}}",
+            r"\textbf{A} ".repeat(23),
+            r"\textbf{B} ".repeat(23)
+        );
+        let together = format!("{cols}\\begin{{center}}\n{pic}\n\\end{{center}}");
+        let frame = frame_pictures(&together).unwrap();
+        assert!(frame.below_columns);
+        assert_eq!(frame.height, 11500.);
+        assert!(
+            !frame_pictures(&format!("{pic}{cols}"))
+                .unwrap()
+                .below_columns
+        );
+        assert!(
+            !frame_pictures(&format!("{together}{pic}"))
+                .unwrap()
+                .below_columns
+        );
+        assert_eq!(node_size(pic), Some("footnotesize"));
+        assert_eq!(node_size(&pic.replace("footnotesize", "smallcaps")), None);
+        let area = Column {
+            width: 395.,
+            height: frame.height,
+            class: 10,
+            em: 8.,
+            ja_scale: 1.,
+        };
+        let code = drawing(pic, "", [0; 3], &cols, true, Some(frame.height), Some(area)).unwrap();
+        assert!(
+            code.contains("size=800,") && code.contains("size=700,"),
+            "{code}"
+        );
+    }
+
     #[test]
     fn coincident_endpoints_cannot_invalidate_other_marks() {
         let pic = r"\begin{tikzpicture}

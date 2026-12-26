@@ -148,7 +148,7 @@ pub(super) struct Document {
     balance_depth: usize,
     overlay_step: usize,
     relative_step: usize,
-    picture_height: Option<f64>,
+    frame_pictures: Option<scene::FramePictures>,
     picture_width: Option<f64>,
     picture: scene::picture::Settings,
     talkstyle: bool,
@@ -2968,9 +2968,9 @@ impl Document {
                         }
                         "frame" if open => {
                             self.paragraph();
-                            self.picture_height = tail
+                            self.frame_pictures = tail
                                 .split_once(r"\end{frame}")
-                                .and_then(|(body, _)| scene::picture_height(body));
+                                .and_then(|(body, _)| scene::frame_pictures(body));
                             let (_, tail) = overlay(tail);
                             if let Some((opts, rest)) = option(tail) {
                                 if opts
