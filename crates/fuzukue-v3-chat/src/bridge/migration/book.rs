@@ -370,21 +370,37 @@ impl Book {
 
     // Only a chapter with an actual external page reference pays for
     // typesetting the parent. Unavailable measurements stay pending.
-    pub(super) fn load_parent_pages(&mut self, project: &Project) {
+    pub(super) fn load_parent_pages(
+        &mut self,
+        project: &Project,
+        verifying: Option<&Value>,
+    ) -> Result<()> {
         let Some(entry) = self.parent.as_deref() else {
-            return;
+            return Ok(());
         };
-        if self.tex.contains(r"\pageref")
-            && self.document(false).is_ok_and(|d| {
-                d.pending
-                    .iter()
-                    .any(|item| item.starts_with("外部ページ参照: "))
-            })
-        {
-            if let Ok(pages) = project.parent_pages(entry) {
-                self.external.pages = pages;
+        if self.tex.contains(r"\pageref") {
+            // Verify the same projection that was exported. A second layout
+            // after a timed-out first attempt might now succeed, changing the
+            // tokens without any edit. Never take a page number from the map.
+            let pending = verifying
+                .map(super::normalize::pending_pages)
+                .unwrap_or_default();
+            if self.document(false).is_ok_and(|d| {
+                d.pending.iter().any(|item| {
+                    item.starts_with(super::normalize::PENDING_PAGE)
+                        && !pending.contains(item.as_str())
+                })
+            }) {
+                match project.parent_pages(entry) {
+                    Ok(pages) => self.external.pages = pages,
+                    Err(error) if verifying.is_some() => {
+                        return Err(error.context("親原稿のページ番号を再確認できませんでした"))
+                    }
+                    Err(_) => {}
+                }
             }
         }
+        Ok(())
     }
 
     pub fn document(&self, flatten: bool) -> Result<super::normalize::Document> {

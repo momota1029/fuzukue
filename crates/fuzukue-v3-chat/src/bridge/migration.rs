@@ -292,7 +292,7 @@ impl Project {
         } else {
             book::Book::read(self, path)?
         };
-        book.load_parent_pages(self);
+        book.load_parent_pages(self, None)?;
         if images {
             book.load_media(self, path, folder.is_empty(), reusable_figures)?;
         }
@@ -503,7 +503,7 @@ impl Project {
                     info["missing_inputs"].is_array() || info["missing_bibliographies"].is_array(),
                 )?
             };
-            book.load_parent_pages(self);
+            book.load_parent_pages(self, Some(info))?;
             if images {
                 let figures: Vec<String> = info["media_outputs"]
                     .as_array()

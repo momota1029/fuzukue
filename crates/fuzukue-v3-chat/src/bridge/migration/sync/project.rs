@@ -1,7 +1,7 @@
 //! Re-import a candidate from an isolated copy of just the inputs read by
 //! the current converter. A computed patch is never an authority to write
 //! anything. It must reproduce the merged manuscript first.
-use super::super::book::Leaf;
+use super::super::{book::Leaf, normalize};
 use super::{
     files::{self, Batch, Files},
     patch, *,
@@ -92,6 +92,20 @@ impl Import {
         } else {
             previous["origin"] == current["origin"]
         };
+        // A first import may be incomplete. On unchanged inputs, a transient
+        // parent layout failure must not replace previously measured folios
+        // with question marks during an unattended refresh.
+        if same_inputs
+            && previous["project"]["notes"]
+                .as_array()
+                .is_some_and(|notes| notes.iter().any(|note| note == normalize::FIXED_PAGES))
+        {
+            ensure!(
+                normalize::pending_pages(&current["project"])
+                    .is_subset(&normalize::pending_pages(&previous["project"])),
+                "親原稿のページ番号を取得できませんでした。前回の番号を保持しています。もう一度同期してください"
+            );
+        }
         let upgraded = same_inputs
             && (previous["draft"]["revision"] != current["draft"]["revision"]
                 || previous["origin"]["revision"] != current["origin"]["revision"]);

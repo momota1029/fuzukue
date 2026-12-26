@@ -53,6 +53,21 @@ mod verbatim;
 // environments. They are consumed before line breaking and never printed.
 pub(super) const CARD_BOUNDARY: &str = "%\u{e002}\n";
 
+// These strings also identify unresolved and measured folios in existing maps.
+pub(super) const PENDING_PAGE: &str = "外部ページ参照: ";
+pub(super) const FIXED_PAGES: &str =
+    "分割原稿のページ参照は親原稿を組版した結果で固定。ページが変わったら再変換";
+
+pub(super) fn pending_pages(manifest: &serde_json::Value) -> BTreeSet<&str> {
+    manifest["pending"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|item| item.starts_with(PENDING_PAGE))
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Resources {
     pub alternatives: BTreeSet<String>,

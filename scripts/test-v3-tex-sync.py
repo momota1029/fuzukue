@@ -44,11 +44,11 @@ Last paragraph.
 """
 
 
-def request(root, expected, path=ENTRY, action="plan", **options):
+def request(root, expected, path=ENTRY, action="plan", *, env=None, **options):
     data = dict(root=str(root), path=path, action=action, **options)
     reply = subprocess.run(
         [SERVER, "--tex-sync", "--json"], input=json.dumps(data).encode(),
-        capture_output=True, check=True, timeout=120,
+        capture_output=True, check=True, timeout=120, env=env,
     )
     result = json.loads(reply.stdout)
     assert result["status"] == expected, (expected, result.get("error"), result["status"])
@@ -184,6 +184,55 @@ def split_roundtrip(root):
     assert main.read_bytes() == before.replace(b"simple result", b"simple result -- revised")
     assert part.read_bytes() == old_part
     request(root, "clean")
+
+
+def chapter_page_retry(root):
+    # Let only the first parent lookup fail. Verifying a partial draft
+    # must not attempt a second layout or invent a change to its inputs.
+    if os.name != "posix":
+        return
+    project = root / "project"
+    project.mkdir(parents=True)
+    main = project / "main.tex"
+    part = project / "chapter.tex"
+    main.write_text(r"""\documentclass{article}
+\begin{document}
+\section{One}\label{a}
+Introduction.
+\section{Two}\label{b}
+\input{chapter}
+\end{document}
+""", encoding="utf-8")
+    part.write_text(r"\section{Three} See \pageref{a} and \pageref{b}.", encoding="utf-8")
+    files = [part.with_suffix(ext) for ext in (".yu", ".yu.map.json", ".yu.tex.snapshot")]
+    isolated = dict(os.environ, XDG_CACHE_HOME=str(root / "cache"))
+    if sys.platform == "darwin":
+        isolated["HOME"] = str(root)
+
+    def probe(name, expected):
+        canvas = root / name
+        canvas.write_text("""#!/bin/sh
+if [ "$1" = "--reference-index" ]; then
+  echo attempt >> "$0.log"
+  if [ "$FAIL" = "always" ] || { [ "$FAIL" = "once" ] && mkdir "$0.seen"; }; then exit 1; fi
+fi
+exec "$REAL_CANVAS" "$@"
+""", encoding="utf-8")
+        canvas.chmod(0o700)
+        env = dict(isolated, REAL_CANVAS=os.environ["FUZUKUE_YUMARK_CANVAS"],
+                   FUZUKUE_YUMARK_CANVAS=str(canvas), FAIL=name)
+        result = request(project, expected, part.name, "sync", env=env)
+        assert canvas.with_suffix(".log").read_text() == "attempt\n"
+        return result
+
+    probe("once", "applied")
+    assert files[0].read_text(encoding="utf-8").count('"??"') == 2
+    probe("never", "applied")
+    assert files[0].read_text(encoding="utf-8").count(',"1")') == 2
+    before = [f.read_bytes() for f in files + [part, main]]
+    assert "親原稿" in probe("always", "error")["error"]
+    assert [f.read_bytes() for f in files + [part, main]] == before
+    request(project, "clean", part.name, env=isolated)
 
 
 def indented_roundtrip(root):
@@ -1288,6 +1337,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, indented_roundtrip, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

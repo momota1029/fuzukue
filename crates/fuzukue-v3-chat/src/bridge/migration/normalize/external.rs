@@ -540,10 +540,7 @@ impl Document {
         }
         if page {
             if let Some(folio) = self.external.pages.get(key) {
-                self.notes.insert(
-                    "分割原稿のページ参照は親原稿を組版した結果で固定。ページが変わったら再変換"
-                        .into(),
-                );
+                self.notes.insert(super::FIXED_PAGES.into());
                 return Some(folio.clone());
             }
         }
@@ -554,7 +551,12 @@ impl Document {
                 return Some(value.clone());
             }
         }
-        let pending = format!("外部{}参照: {key}", if page { "ページ" } else { "" });
+        let prefix = if page {
+            super::PENDING_PAGE
+        } else {
+            "外部参照: "
+        };
+        let pending = format!("{prefix}{key}");
         if !self.pending.contains(&pending) {
             self.pending.push(pending);
         }
