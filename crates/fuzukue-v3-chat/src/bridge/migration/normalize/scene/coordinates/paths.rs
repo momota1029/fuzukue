@@ -7,11 +7,27 @@ use super::*;
 struct Brush {
     pen: Pen,
     arrow: i32,
+    shorten: [i32; 2],
     tips: Option<&'static str>,
     pattern: &'static str,
     brace: Option<(i32, i32)>,
 }
 impl Brush {
+    fn segment(&self, p: Point, q: Point) -> Option<[Point; 2]> {
+        if self.shorten == [0; 2] {
+            return Some([p, q]);
+        }
+        let [start, end] = self.shorten.map(f64::from);
+        let len = (q[0] - p[0]).hypot(q[1] - p[1]);
+        if len <= start + end || len == 0. {
+            return None;
+        }
+        Some([
+            valid(interpolate(p, q, start / len))?,
+            valid(interpolate(q, p, end / len))?,
+        ])
+    }
+
     fn line(&self, name: &'static str, last: bool) -> Call {
         let mut c = Call::new(name);
         if let Some(tips) = self.tips {
@@ -61,6 +77,15 @@ impl Plot<'_> {
                 "loosely dashed" => b.pattern = "loose",
                 "densely dotted" => b.pattern = "dotted",
                 "decorate" => decorate = true,
+                _ if part.starts_with("shorten ") => {
+                    let (key, value) = part.split_once('=')?;
+                    let index = match key.trim() {
+                        "shorten <" => 0,
+                        "shorten >" => 1,
+                        _ => return None,
+                    };
+                    b.shorten[index] = self.js.space(value.trim())?;
+                }
                 "<->" => b.tips = Some("both"),
                 "|<->|" => b.tips = Some("measure"),
                 "->" | "-{Latex}" => b.arrow = self.length("4.8pt")?,
@@ -109,6 +134,11 @@ impl Plot<'_> {
             return None;
         }
         b.pen = nodes::style(self.js, self.src, opts, matches!(cmd, "draw" | "filldraw"))?;
+        if b.shorten != [0; 2]
+            && (decorate || b.pen.width == 0 || b.pen.fill.is_some() || cmd != "draw")
+        {
+            return None;
+        }
         if b.tips.is_some()
             && (b.arrow != 0
                 || decorate
@@ -248,17 +278,21 @@ impl Plot<'_> {
         use Endpoint::{Anchor, Point as At};
         let b = self.brush(cmd, opts)?;
         let axes = self.graph.axes;
-        // A paired arrow currently connects two literal points. Applying it
-        // to each leg of a polyline would add tips inside the drawing.
-        if b.tips.is_some() && !s.contains("--") {
-            return None;
-        }
+        // Shortening and paired arrows apply to the whole path. Only
+        // handle a single straight segment between two known points.
+        let segment_only = b.tips.is_some() || b.shorten != [0; 2];
         if s.trim_start().starts_with("plot") {
+            if segment_only {
+                return None;
+            }
             return self.plot(&b, s);
         }
         let (loc, mut rest) = pair(s)?;
         let mut a = self.endpoint(loc)?;
         rest = rest.trim_start();
+        if segment_only && !(rest.starts_with("--") || rest.starts_with("to")) {
+            return None;
+        }
         if let At(p) = a {
             for op in ["circle", "ellipse", "rectangle"] {
                 if let Some(t) = rest.strip_prefix(op) {
@@ -311,13 +345,7 @@ impl Plot<'_> {
                 rest = tail;
             }
             let last = rest.is_empty();
-            if b.tips.is_some()
-                && (count != 1
-                    || !last
-                    || elbow.is_some()
-                    || curve.is_some()
-                    || !matches!((&a, &z), (At(_), At(_))))
-            {
+            if segment_only && (count != 1 || !last || !matches!((&a, &z), (At(_), At(_)))) {
                 return None;
             }
             if elbow.is_some() && (curve.is_some() || note.is_some() || b.brace.is_some()) {
@@ -353,7 +381,8 @@ impl Plot<'_> {
                             }
                             axes.shape(c, &[p, q], b.pen)
                         } else {
-                            axes.shape(b.line("segment", last), &[p, q], b.pen)
+                            // pos and midway below refer to the original path.
+                            axes.shape(b.line("segment", last), &b.segment(p, q)?, b.pen)
                         };
                         self.push(cmd)?;
                     }

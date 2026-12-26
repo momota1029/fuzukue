@@ -5,6 +5,7 @@ use super::super::book::Leaf;
 mod align;
 mod commands;
 mod formula;
+mod nodes;
 use anyhow::{bail, ensure, Context, Result};
 use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
 use std::{
@@ -132,9 +133,17 @@ fn diff(old: &[Token<'_>], new: &[Token<'_>]) -> Result<Vec<DiffOp>> {
     Ok(ops)
 }
 
-fn aligned(old: &[Token<'_>], raw: &[Token<'_>]) -> Result<Vec<Option<usize>>> {
+fn aligned(old: &[Token<'_>], raw: &[Token<'_>], tex: bool) -> Result<Vec<Option<usize>>> {
     let mut hits = vec![None; old.len()];
-    for (left, right) in align::pairs(old, raw)? {
+    let mut pairs = align::pairs(old, raw)?;
+    if !tex {
+        let mut pins = nodes::anchors(raw, old);
+        for p in &mut pins {
+            *p = (p.1, p.0);
+        }
+        nodes::fill(&mut pairs, pins);
+    }
+    for (left, right) in pairs {
         hits[left] = Some(right);
     }
     // Normalized key separators are only interchangeable *inside* a
@@ -485,7 +494,7 @@ pub(super) fn transfer(
         .collect();
     ensure!(changes.len() <= 2048, "一度に同期する差分が多すぎます");
     let (raw, boundaries) = source_tokens(files, leaves)?;
-    let hits = aligned(&old, &raw)?;
+    let hits = aligned(&old, &raw, tex)?;
     let reverse = Correspondence {
         boundaries,
         new,
@@ -746,7 +755,8 @@ pub(super) fn positions(
         }
     }
     let mut spans = Spans::new();
-    let pairs = align::pairs(&input, &output)?;
+    let mut pairs = align::pairs(&input, &output)?;
+    nodes::fill(&mut pairs, nodes::anchors(&input, &output));
     for &(a, b) in &pairs {
         let src = input[a];
         let dest = output[b];

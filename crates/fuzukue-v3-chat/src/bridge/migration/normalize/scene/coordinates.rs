@@ -56,6 +56,7 @@ struct Plot<'a> {
     src: &'a str,
     styles: BTreeMap<&'a str, &'a str>,
     defaults: String,
+    scale: f64,
     points: BTreeMap<String, Point>,
     named: BTreeMap<String, usize>,
     graph: Graph,
@@ -67,7 +68,9 @@ impl Plot<'_> {
     fn coord(&self, s: &str, i: usize) -> Option<f64> {
         num(s)
             .map(|x| x * self.graph.axes.units[i])
-            .or_else(|| self.js.space(s).map(f64::from))
+            // Explicit dimensions bypass the x/y basis, but a scale on
+            // the picture still transforms coordinates and circle radii.
+            .or_else(|| self.js.space(s).map(|n| f64::from(n) * self.scale))
     }
     fn point(&self, name: &str) -> Option<Point> {
         let (spec, name) = option(name).unwrap_or(("", name));
@@ -79,6 +82,9 @@ impl Plot<'_> {
         }
         let p = if let Some(&p) = self.points.get(name.trim()) {
             p
+        } else if let Some((angle, r)) = name.split_once(':') {
+            let (sin, cos) = super::polar(angle)?;
+            [cos * self.coord(r, 0)?, -sin * self.coord(r, 1)?]
         } else {
             let (x, y) = name.split_once(',')?;
             [self.coord(x, 0)?, -self.coord(y, 1)?]
@@ -331,6 +337,7 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
         src,
         styles,
         defaults,
+        scale,
         points: BTreeMap::new(),
         named: BTreeMap::new(),
         graph: Graph {
@@ -373,6 +380,68 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::super::super::{Document, Result};
+
+    #[test]
+    fn polar_paths_shorten_the_ink_but_keep_the_node_on_the_original_line() -> Result<()> {
+        let src = r"\documentclass{amsart}
+            \begin{document}
+            \begin{tikzpicture}[scale=0.8, every node/.style={font=\small}]
+              \coordinate (O) at (0,0);
+              \coordinate (A) at (150:2);
+              \fill (A) circle (1pt) node[below left=2pt] {tip};
+              \draw[->,shorten >=3pt] (O) -- (A) node[pos=0.25,above,sloped] {$x+\lambda$};
+              \draw[shorten <=2pt] (0,0)--(0,2) node[midway,right] {middle};
+            \end{tikzpicture}
+            \end{document}";
+        let doc = Document::parse(src, false)?;
+        let code = doc.markers.join("\n");
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        assert!(code.contains(r"\sketch("), "{code}");
+        assert!(
+            code.contains(r"\ring(width=0, fill=(0, 0, 0), (-1.73205, 1), 0.8)"),
+            "{code}"
+        );
+        assert!(
+            code.contains(r"\segment(arrow=4.8, (0, 0), (-1.6179, 0.9341))"),
+            "{code}"
+        );
+        assert!(
+            code.contains(r#"side="above", turn=30, size=9, (-0.433, 0.25)"#),
+            "{code}"
+        );
+        assert!(code.contains(r#"side="below left", size=9"#), "{code}");
+        assert!(code.contains(r#"side="right", size=9, (0, 1)"#), "{code}");
+        assert!(code.contains(r"\segment((0, 0.0879), (0, 2))"), "{code}");
+        Ok(())
+    }
+
+    #[test]
+    fn shorten_requires_an_unambiguous_segment() {
+        let js = super::Dimensions::article(360., 550., 10.);
+        let plot = |path: &str| {
+            let pic = format!(
+                r"\begin{{tikzpicture}}[x=2cm,y=1cm]
+                 \draw[shorten >=2pt,shorten <=1pt] {path};
+                 \node at (0,0) {{origin}};
+                 \end{{tikzpicture}}"
+            );
+            super::graph(&js, "", &pic)
+        };
+        assert!(plot("(0,0) -- (90:1cm)").is_some());
+        assert!(plot("(0,0) to (-120:1)").is_some());
+        for path in [
+            "(0,0) -- (NaN:1)",
+            "(0,0) -- (0:0)",
+            "(0,0) -- (0:2pt)",
+            "(0,0) -- (2,1) -- (4,0)",
+            "(0,0) .. controls (0,1) and (2,1) .. (2,0)",
+            "(0,0) |- (2,1)",
+            "(0,0) circle (1pt) node {a--b}",
+            "plot coordinates {(0,0) (2,1)} -- plot coordinates {(1,0) (2,0)}",
+        ] {
+            assert!(plot(path).is_none(), "{path}");
+        }
+    }
 
     #[test]
     fn sloped_math_is_editable_and_unknown_paths_keep_the_entire_picture() -> Result<()> {

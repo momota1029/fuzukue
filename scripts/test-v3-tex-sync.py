@@ -378,6 +378,53 @@ def preview(root):
     assert snapshot(root) == saved
 
 
+def picture(root):
+    # In a long document the text on a pin is shorter than a matching
+    # phrase. The caption deliberately repeats it.
+    fixture(root)
+    source = r"""\documentclass{amsart}
+\usepackage{tikz}
+\begin{document}
+\begin{figure}
+\begin{tikzpicture}[scale=0.9]
+  \coordinate (A) at (30:2);
+  \node[below] at (90:1.6) {Arm~$1$};
+  \node[below] at (180:1.6) {Arm~$2$};
+  \draw[->,shorten >=3pt] (0,0) -- (A) node[pos=0.4,above,sloped] {$(s-\lambda/2)$};
+  \fill (A) circle (1.4pt) node[right] {final point};
+  \node[anchor=west,fill=white] at (0.1,-0.2) {base point}; % author's label
+\end{tikzpicture}
+\caption{The base point and the final point.}
+\end{figure}
+"""
+    spokes = "".join(rf"  \draw (0,0) -- ({a}:1);" + "\n" for a in range(0, 360, 12))
+    source = source.replace(r"  \coordinate", spokes + r"  \coordinate")
+    source += "Paragraph. " * 8500 + "\n" + r"\end{document}" + "\n"
+    original = root / ENTRY
+    original.write_bytes(source.encode())
+    data = request(root, "preview", action="preview")
+    projected = data["files"]["main.yu"]
+    assert r"\sketch(" in projected and "turn=-30" in projected
+    for name in ("base point", "final point"):
+        left = source.encode().index(("{" + name + "}").encode()) + 1
+        right = projected.encode().index(("[" + name + "]").encode()) + 1
+        assert any(a <= left and left + len(name) <= b and c + left - a == right
+                   for a, b, c, _ in data["spans"][ENTRY]), name
+    request(root, "applied", action="sync")
+    draft = root / DRAFT
+    change(draft, "[Arm\u00a0$ 2 $]", "[Ray\u00a0$ 2 $]")
+    change(draft, "[base point]", "[starting point]")
+    change(draft, "[final point]", "[end point]")
+    change(draft, "(s-lambda slash 2)", "(t-lambda slash 2)")
+    result = request(root, "applied", DRAFT, "sync")
+    expected = source.replace("{Arm~$2$}", "{Ray~$2$}")
+    expected = expected.replace("{base point}", "{starting point}").replace(
+        "{final point}", "{end point}").replace(r"(s-\lambda", r"(t-\lambda")
+    assert original.read_bytes() == expected.encode()
+    assert (Path(result["backup"]) / ENTRY).read_bytes() == source.encode()
+    request(root, "clean", DRAFT)
+
+
 def fragments(root):
     # No driver remains, but one edition has the exact ordered label
     # inventory. Read its declarations only and keep edits in this part.
@@ -636,6 +683,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, fragments, hooks, switched_slides, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
+        for case in (preview, picture, fragments, hooks, switched_slides, outline, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

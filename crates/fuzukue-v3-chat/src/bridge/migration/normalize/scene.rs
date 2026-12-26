@@ -70,14 +70,15 @@ fn pair(s: &str) -> Option<(&str, &str)> {
         t.split_once(')')
     }
 }
+fn polar(angle: &str) -> Option<(f64, f64)> {
+    let radians = angle.trim().parse::<f64>().ok()?.to_radians();
+    radians.is_finite().then(|| radians.sin_cos())
+}
 fn coords(s: &str) -> Option<Point> {
     if let Some((theta, r)) = s.split_once(':') {
-        let theta = theta.parse::<f64>().ok()?.to_radians();
-        if !theta.is_finite() {
-            return None;
-        }
+        let (sin, cos) = polar(theta)?;
         let radius = num(r)?;
-        return Some((radius * theta.cos(), radius * theta.sin()));
+        return Some((radius * cos, radius * sin));
     }
     let (x, y) = s.split_once(',')?;
     let coordinate = |s: &str| {
