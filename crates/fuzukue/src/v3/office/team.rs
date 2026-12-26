@@ -52,6 +52,11 @@ impl Receipt {
 }
 
 impl State {
+    pub fn clear_selection(&mut self) {
+        self.integrating = None;
+        self.expanded = None;
+    }
+
     pub fn received(&mut self, receipt: Receipt) {
         match receipt {
             Receipt::Budget => self.budget = None,
@@ -71,7 +76,11 @@ impl State {
     }
 }
 
-fn editor(placeholder: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<TextareaState> {
+pub(super) fn editor(
+    placeholder: &'static str,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Entity<TextareaState> {
     let editor = cx.new(|cx| TextareaState::new(w, cx).placeholder(placeholder));
     cx.subscribe(&editor, |s, _, ev, cx| {
         if matches!(ev, InputEvent::Change) {
@@ -83,7 +92,7 @@ fn editor(placeholder: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<Text
     editor
 }
 
-fn seconds() -> u64 {
+pub(super) fn seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -217,7 +226,7 @@ impl Desk {
     pub(super) fn branch_row(&self, job: &Job, cx: &Cx) -> Div {
         let id = job.id.clone();
         let turn = job.turn.clone();
-        let in_team = self.office.page == Page::Team;
+        let in_team = matches!(self.office.page, Page::Team | Page::Hub);
         let expanded = self.office.team.expanded.as_ref() == Some(&id);
         let confirming = self
             .office
@@ -384,7 +393,7 @@ impl BudgetForm {
     }
 }
 
-fn budget_summary(team: &TeamBoard) -> Div {
+pub(super) fn budget_summary(team: &TeamBoard) -> Div {
     let budget = &team.budget;
     let limit = budget.tokens;
     let quota = if limit == 0 {

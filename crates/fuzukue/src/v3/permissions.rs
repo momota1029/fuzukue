@@ -5,7 +5,7 @@ use anyhow::ensure;
 use fuzukue_v3::PermissionMode;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -47,7 +47,103 @@ pub(super) fn labels(mode: PermissionMode) -> (&'static str, &'static str) {
     }
 }
 
+// Every picker shows all five modes. Availability affects this request,
+// never the stored default or a conversation's own override.
+#[derive(Clone, Copy)]
+pub(super) struct Modes {
+    native: Option<bool>,
+    dialogue_commands: bool,
+    text_only: bool,
+    question: bool,
+}
+
+impl Modes {
+    fn server(native: Option<bool>) -> Self {
+        Self {
+            native,
+            dialogue_commands: true,
+            text_only: false,
+            question: false,
+        }
+    }
+
+    fn for_agents(mut self, agents: Option<&fuzukue_v3::AgentRun>) -> Self {
+        self.text_only = agents.is_some_and(|run| run.workers == 0 && run.dedicated());
+        self
+    }
+
+    pub(super) fn office(
+        native: Option<bool>,
+        dialogue_commands: bool,
+        agents: Option<&fuzukue_v3::AgentRun>,
+        question: bool,
+    ) -> Self {
+        Self {
+            dialogue_commands,
+            question,
+            ..Self::server(native)
+        }
+        .for_agents(agents)
+    }
+
+    pub(super) fn restriction(self, mode: PermissionMode) -> Option<&'static str> {
+        if self.native.is_none() {
+            Some(tr!("v3-permission-upgrade"))
+        } else if self.question && mode != PermissionMode::Plan {
+            Some(tr!("v3-permission-question"))
+        } else if mode.commands() && self.native == Some(false) {
+            Some(tr!("v3-permission-shared"))
+        } else if mode.commands() && !self.dialogue_commands {
+            Some(tr!("v3-permission-upgrade"))
+        } else if self.text_only && mode.automatic() {
+            Some(tr!("v3-permission-text"))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn effective(self, mode: PermissionMode) -> PermissionMode {
+        if self.question {
+            PermissionMode::Plan
+        } else if self.text_only && mode != PermissionMode::Plan {
+            PermissionMode::Confirm
+        } else {
+            mode
+        }
+    }
+
+    pub(super) fn items(
+        self,
+        mut menu: PopupMenu,
+        current: Option<PermissionMode>,
+        owner: &gpui_kit::WeakEntity<Desk>,
+        select: impl Fn(&mut Desk, PermissionMode, &mut Cx) + Copy + 'static,
+    ) -> PopupMenu {
+        for mode in PermissionMode::LEVELS {
+            let (name, detail) = labels(mode);
+            let reason = self.restriction(mode);
+            let explanation = reason.unwrap_or(detail);
+            let desk = owner.clone();
+            menu = menu.item(
+                PopupMenuItem::new(format!("{name}　{explanation}"))
+                    .checked(current == Some(mode))
+                    .disabled(reason.is_some())
+                    .on_click(move |_, w, cx| {
+                        if reason.is_none() && !w.has_marked_text(cx) {
+                            let _ = desk.update(cx, |s, cx| select(s, mode, cx));
+                        }
+                    }),
+            );
+        }
+        menu
+    }
+}
+
 impl Desk {
+    pub(super) fn chat_modes(&self) -> Modes {
+        Modes::server(self.tabs.chat_permissions).for_agents(self.agent_choice())
+    }
+
     /// App settings and skill files live on the initiating desktop.
     /// Consume grants once. Reopening or synchronizing someone else's
     /// conversation must never replay a change.
@@ -195,12 +291,12 @@ impl Desk {
 
     pub(super) fn chat_permission(&self) -> Option<PermissionMode> {
         let native = self.tabs.chat_permissions?;
-        Some(resolve(
+        Some(self.chat_modes().effective(resolve(
             &self.permissions,
             &self.permission_key(&self.room_key()),
             &self.default_scope(),
             native,
-        ))
+        )))
     }
 
     // A local desktop selection applies across its projects and apps. Each
@@ -216,9 +312,14 @@ impl Desk {
     pub(super) fn permission_defaults(&self, cx: &Cx) -> impl IntoElement {
         let owner = cx.weak_entity();
         let scope = self.default_scope();
-        let native = self.tabs.chat_permissions == Some(true);
-        let current = resolve(&self.permissions, &scope, &scope, native);
-        let (label, detail) = labels(current);
+        let modes = Modes::server(self.tabs.chat_permissions);
+        let current = modes
+            .native
+            .map(|native| resolve(&self.permissions, &scope, &scope, native));
+        let (label, detail) = current.map(labels).unwrap_or((
+            tr!("v3-permission-unavailable"),
+            tr!("v3-permission-upgrade"),
+        ));
         let caption = if scope == LOCAL_DEFAULT {
             tr!("v3-permission-default-local")
         } else {
@@ -232,23 +333,13 @@ impl Desk {
                 Button::new("permission-default")
                     .label(format!("{label}  ▾"))
                     .accessibility_label(format!("{caption} · {label}"))
-                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopLeft, move |mut menu, _, _| {
-                        menu = menu.label(caption.to_owned());
-                        for mode in PermissionMode::LEVELS {
-                            if !native && mode.commands() {
-                                continue;
-                            }
-                            let (name, explanation) = labels(mode);
-                            let desk = owner.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{name}　{explanation}"))
-                                    .checked(current == mode)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = desk.update(cx, |s, cx| s.choose_default(mode, cx));
-                                    }),
-                            );
-                        }
-                        menu
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopLeft, move |menu, _, _| {
+                        modes.items(
+                            menu.label(caption.to_owned()),
+                            current,
+                            &owner,
+                            Desk::choose_default,
+                        )
                     }),
             )
             .child(gpui_kit::div().flex_1().min_w_0().text_sm().child(format!(
@@ -259,7 +350,10 @@ impl Desk {
     }
 
     fn choose_default(&mut self, mode: PermissionMode, cx: &mut Cx) {
-        if mode.commands() && self.tabs.chat_permissions != Some(true) {
+        if Modes::server(self.tabs.chat_permissions)
+            .restriction(mode)
+            .is_some()
+        {
             return;
         }
         let mut choices = load(&self.config.profile);
@@ -270,6 +364,9 @@ impl Desk {
     }
 
     fn reset_permission(&mut self, cx: &mut Cx) {
+        if self.tabs.chat_permissions.is_none() {
+            return;
+        }
         let mut choices = load(&self.config.profile);
         choices.remove(&self.permission_key(&self.room_key()));
         self.persist_choices(choices);
@@ -308,7 +405,7 @@ impl Desk {
     }
 
     pub(super) fn choose_permission(&mut self, mode: PermissionMode, cx: &mut Cx) {
-        if mode.commands() && self.tabs.chat_permissions != Some(true) {
+        if self.chat_modes().restriction(mode).is_some() {
             return;
         }
         let mut choices = load(&self.config.profile);
@@ -328,15 +425,23 @@ impl Desk {
         cx.notify();
     }
 
-    pub(super) fn permission_menu(&self, current: PermissionMode, cx: &Cx) -> impl IntoElement {
+    pub(super) fn permission_menu(&self, cx: &Cx) -> impl IntoElement {
         let owner = cx.weak_entity();
-        let native = self.tabs.chat_permissions == Some(true);
-        let (label, detail) = labels(current);
+        let modes = self.chat_modes();
+        let current = self.chat_permission();
+        let (label, detail) = current.map(labels).unwrap_or((
+            tr!("v3-permission-unavailable"),
+            tr!("v3-permission-upgrade"),
+        ));
         let scope = self.default_scope();
         let inherited = !self
             .permissions
             .contains_key(&self.permission_key(&self.room_key()));
-        let default = labels(resolve(&self.permissions, &scope, &scope, native)).0;
+        let default = modes
+            .native
+            .map_or(tr!("v3-permission-unavailable"), |native| {
+                labels(modes.effective(resolve(&self.permissions, &scope, &scope, native))).0
+            });
         Button::new("chat-permission")
             .ghost()
             .h(px(28.))
@@ -348,26 +453,18 @@ impl Desk {
                 let desk = owner.clone();
                 menu = menu.item(
                     PopupMenuItem::new(format!("{}　{default}", tr!("v3-permission-inherit")))
-                        .checked(inherited)
+                        .checked(inherited && current.is_some())
+                        .disabled(current.is_none())
                         .on_click(move |_, _, cx| {
                             let _ = desk.update(cx, |s, cx| s.reset_permission(cx));
                         }),
                 );
-                for mode in PermissionMode::LEVELS {
-                    if !native && mode.commands() {
-                        continue;
-                    }
-                    let (label, detail) = labels(mode);
-                    let desk = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("{label}　{detail}"))
-                            .checked(!inherited && current == mode)
-                            .on_click(move |_, _, cx| {
-                                let _ = desk.update(cx, |s, cx| s.choose_permission(mode, cx));
-                            }),
-                    );
-                }
-                menu
+                modes.items(
+                    menu,
+                    current.filter(|_| !inherited),
+                    &owner,
+                    Desk::choose_permission,
+                )
             })
     }
 }
@@ -393,4 +490,70 @@ fn defaults_follow_settings_for_open_and_new_threads_but_respect_overrides() {
     assert_eq!(resolve(&choices, "old", LOCAL_DEFAULT, false), AcceptEdits);
     choices.remove("locked");
     assert_eq!(read(&choices, "locked"), AllowAll);
+}
+
+#[test]
+fn command_permissions_require_server_support_and_an_execution_model() {
+    use PermissionMode::*;
+    for mode in PermissionMode::LEVELS {
+        assert!(Modes::server(Some(true)).restriction(mode).is_none());
+        assert_eq!(
+            Modes::server(Some(false)).restriction(mode).is_some(),
+            mode.commands()
+        );
+        assert!(Modes::server(None).restriction(mode).is_some());
+        assert_eq!(
+            Modes::office(Some(true), false, None, false)
+                .restriction(mode)
+                .is_some(),
+            mode.commands()
+        );
+        assert_eq!(
+            Modes::office(Some(true), true, None, true)
+                .restriction(mode)
+                .is_none(),
+            mode == Plan
+        );
+    }
+    for (front, model) in [
+        ("claude:sonnet", ""),
+        ("", "openrouter:vendor/model"),
+        ("", "claude:sonnet"),
+    ] {
+        let mut run = fuzukue_v3::AgentRun {
+            front: front.into(),
+            model: model.into(),
+            ..Default::default()
+        };
+        let text = Modes::office(Some(true), true, Some(&run), false);
+        for mode in [Auto, AllowAll] {
+            assert!(text.restriction(mode).is_some());
+            assert_eq!(text.effective(mode), Confirm);
+        }
+        assert_eq!(text.effective(Plan), Plan);
+        run.workers = 1;
+        let git = Modes::office(Some(true), true, Some(&run), false);
+        for mode in [Auto, AllowAll] {
+            assert!(git.restriction(mode).is_none());
+            assert_eq!(git.effective(mode), mode);
+        }
+    }
+}
+
+#[test]
+fn restrictions_do_not_replace_stored_defaults_or_overrides() {
+    use PermissionMode::*;
+    let choices = Choices::from([(LOCAL_DEFAULT.into(), Auto), ("room".into(), AllowAll)]);
+    let text = Modes {
+        text_only: true,
+        ..Modes::server(Some(true))
+    };
+    for (key, expected) in [("room", AllowAll), ("other", Auto)] {
+        assert_eq!(resolve(&choices, key, LOCAL_DEFAULT, false), AcceptEdits);
+        assert_eq!(
+            text.effective(resolve(&choices, key, LOCAL_DEFAULT, true)),
+            Confirm
+        );
+        assert_eq!(resolve(&choices, key, LOCAL_DEFAULT, true), expected);
+    }
 }

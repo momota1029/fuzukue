@@ -31,7 +31,7 @@ else:
     msg = info["message"]
     with (d / "calls").open("a") as f:
         print(msg, file=f)
-    if msg == "slow":
+    if msg == "slow" or (d / "hold").exists():
         for _ in range(400):
             if (d / "go").exists():break
             time.sleep(.05)
@@ -137,6 +137,51 @@ def claims(server):
         print("office: disjoint Git jobs, overlapping claims, private bulletin and patch recovery passed")
 
 
+def stop_retried_job(board, d):
+    def jobs():
+        return {j["id"]: j for j in board()["jobs"]}
+
+    def calls():
+        return (d / "calls").read_text().splitlines()
+
+    gate = d / "go"
+    gate.unlink(missing_ok=True)
+    (d / "hold").touch()
+    board("enqueue", jobs=[job("slow-a"), job("slow-b"),
+                           job("after-a", after=["slow-a"]), job("after-b", after=["slow-b"])])
+    wait(lambda: {"slow-a", "slow-b"}.issubset(calls()), "both workers started")
+    first = jobs()
+    a, b = first["slow-a"], first["slow-b"]
+    assert a["status"] == b["status"] == "running"
+    assert a.get("generation", 0) == b.get("generation", 0) == 0
+    board("change", id="slow-a", change="cancel")
+    wait(lambda: jobs()["slow-a"]["status"] == "cancelled", "first attempt stopped")
+    board("change", id="slow-a", change="retry")
+    wait(lambda: calls().count("slow-a") == 2, "retry started")
+    retried = jobs()["slow-a"]
+    assert retried["generation"] == 1 and retried["turn"] != a["turn"]
+
+    # A delayed click from the first attempt, including a pre-generation client.
+    for stale in ({"generation": 0}, {}):
+        board("change", id="slow-a", change="cancel", fails=True, **stale)
+    current = jobs()
+    for expected in (retried, b):
+        active = current[expected["id"]]
+        assert active["status"] == "running" and active["turn"] == expected["turn"]
+    assert current["after-a"]["status"] == current["after-b"]["status"] == "blocked"
+
+    board("change", id="slow-a", change="cancel", generation=retried["generation"])
+    wait(lambda: jobs()["slow-a"]["status"] == "cancelled", "retry stopped")
+    assert jobs()["slow-b"]["status"] == "running"
+    (d / "hold").unlink()
+    gate.touch()
+    wait(lambda: jobs()["after-b"]["status"] == "done", "independent successor completed")
+    final = jobs()
+    assert final["slow-b"]["turn"] == b["turn"] and final["slow-b"]["status"] == "done"
+    assert final["after-a"]["status"] == "blocked" and "after-a" not in calls()
+    assert calls().count("slow-a") == 2 and calls().count("slow-b") == 1
+
+
 def test(server):
     with tempfile.TemporaryDirectory() as folder:
         d = Path(folder)
@@ -214,6 +259,7 @@ def test(server):
             wait(lambda:state()["broken"]=="attention","failure")
             assert state()["stalled"]=="blocked"
             board("change",id="stalled",change="cancel")
+            stop_retried_job(board, d)
             (d/"go").unlink()
             board("enqueue",jobs=[job("interrupted","slow")])
             wait(lambda:(d/"calls").read_text().splitlines().count("slow")==2,"about to interrupt")
@@ -223,6 +269,8 @@ def test(server):
         with launch() as (address, api, keys):
             board = office(api, keys)
             assert state()["interrupted"]=="attention"
+            assert state()["slow-a"] == "cancelled" and state()["after-a"] == "blocked"
+            board("change", id="slow-a", change="dismiss", fails=True)
             assert state()["held"]=="held"
             assert board()["input_tokens"]==totals
             assert (d/"calls").read_text().splitlines().count("slow")==2

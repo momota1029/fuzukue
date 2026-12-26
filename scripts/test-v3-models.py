@@ -228,6 +228,8 @@ def main():
             settings(address, "conflict", base=stale, models=EMPTY)
             for invalid in [
                 {"default": "--help", "rules": []},
+                {"default": "claude:sonnet", "rules": []},
+                {"default": "", "rules": [dict(PREFERENCES["rules"][0], model="openrouter:example/model")]},
                 {
                     "default": "",
                     "rules": [dict(PREFERENCES["rules"][0], condition=" ")],

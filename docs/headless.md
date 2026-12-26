@@ -21,6 +21,7 @@ V3_SHOT_PAGES=locate bash scripts/shot.sh --fuzukue-v3 /tmp/v3-locate
 V3_SHOT_PAGES=locate V3_SHOT_REMOTE_PREVIEW=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-locate
 V3_SHOT_TEX_SYNC=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tex-sync
 V3_SHOT_DEVELOPMENT=defaults bash scripts/shot.sh --fuzukue-v3 /tmp/v3-defaults
+V3_SHOT_DEVELOPMENT=restricted bash scripts/shot.sh --fuzukue-v3 /tmp/v3-restricted
 ```
 
 この例は実際に［対話］からフォルダを開き、別の階層にある同名の TeX 原稿を二つ選びます。
@@ -99,6 +100,15 @@ V3_SHOT_DARK_PAPER=1 V3_SHOT_PAPER_EDIT=1 bash scripts/shot.sh --fuzukue-v3 /tmp
 検査します。`tex-sync-notify.png`、`tex-sync-paused.png`、`tex-sync-resumed.png`
 の順に［通知のみ］、［オフ］、［自動で取り込む］へ切り替え、反映の有無を確認できます。
 
+### 対話の権限を確認する
+
+`defaults` では共通設定の［すべて許可］が新しい対話にも適用され、個別の［プランのみ］を解除すると既定に戻ることを確認します。
+`restricted` では開発を許可していないサーバーに接続します。共通設定（`restricted-defaults.png`）と
+対話（`restricted-chat.png`）の両方で［自動で許可］と［すべて許可］が無効の理由とともに表示されます。
+無効な項目をクリックしても設定が変わらず、［確認］は選択できることを検査します。
+`office-plus` では文章のみの対話（`office-plus-text-permissions.png`）のほか、総合受付で［自律開発］に
+切り替える前後の権限メニュー（`office-plus-permissions.png`、`office-plus-git-permissions.png`）を比較できます。
+
 ### 対話と手元のアプリを確認する
 
 ```sh
@@ -110,6 +120,7 @@ V3_SHOT_DEVELOPMENT=local scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-dialogue
 このシナリオでは GitHub に送信しません。`V3_SHOT_DEVELOPMENT=1` では従来の開発履歴と Git 差分も検査します。
 作業中に補足を拒否されたときの入力欄は `development-rejected.png`、同じ作業にボタンとキーボードで
 補足した結果は `development-stream.png` で確認できます。
+補足ボタンを押したまま作業が終わっても、ボタンを離したときに新規の依頼が始まらないことも検査します。
 `V3_SHOT_DEVELOPMENT=attachments` は、さらに画像だけを貼り付け、送信前後の inbox と会話を照合します。
 
 ### 応対役と Git 作業の分担
@@ -123,6 +134,22 @@ V3_SHOT_PACE=3 V3_SHOT_DEVELOPMENT=agents bash scripts/shot.sh --fuzukue-v3 /tmp
 `agents-roles.png` で応対方針と担当候補、`agents-saved.png` で保存後の表示、
 `agents-merged.png` で担当別の報告、変更の統合とトークン数、`agents-restored.png` で共通設定に戻した状態を確認できます。
 `python3 -B scripts/test-v3-agents.py /path/to/fuzukue-v3-server` では単独回答、競合、中断、再接続も検査します。
+
+### OpenRouter
+
+```sh
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=router bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-router
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=providers bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-providers
+python3 -B scripts/test-v3-router.py /path/to/fuzukue-v3-server
+```
+
+一時サーバーにダミーの環境変数とモデル一覧を用意します。月間上限（`router-connection.png`）、
+無料モデル検索（`router-search.png`）、対話ごとの上限と無料限定（`router-chat.png`）、
+応対役の固定と処理役の自動選択（`router-automatic.png`）を確認します。
+`providers` では［使用モデル］から Claude（`providers-claude.png`）と OpenRouter
+（`providers-automatic.png`）を対話の既定に選び、Codex のサーバー設定が維持されることを確認します。
+通信検査ではデスクトップと共有サーバーで権限、設定の競合、再起動後の復元、キーの非表示を検査します。
+実際の API キーも推論も使いません。
 
 ### 開発チーム
 
@@ -140,6 +167,7 @@ python3 -B scripts/test-v3-team.py /path/to/fuzukue-v3-server
 ```sh
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-plus bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-plus
 V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office-stop bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office-stop
 python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
 ```
 
@@ -151,7 +179,23 @@ python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
 予約と判断待ち（`office-queue.png`）、重複した担当範囲の待機（`office-progress.png`）を確認します。
 `office-preview.png` と `office-branch.png` は一時ホームの模擬履歴を取り込む前後です。
 窓を閉じた後に先行作業を完了させ、待機していた予約の終了まで検査します。
+`office-stop` では、対話で補足を書きかけのまま再試行中の予約を停止します（`office-stop.png`）。
+停止後も下書きが残り（`office-stopped.png`）、別の予約は完了することを確認します。
+通信検査では、再試行前の古い停止操作が届いても、新しい試行と別の予約が続くことを確認します。
 モデルや検査の共通設定は `V3_SHOT_DEVELOPMENT=agents` の `agents-review.png` で確認できます。
+
+### 作業モニターと定期実行
+
+```bash
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=hub bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-hub
+python3 -B scripts/test-v3-hub.py /path/to/fuzukue-v3-server
+python3 -B scripts/test-v3-schedules.py /path/to/fuzukue-v3-server
+```
+
+模擬モデルを使って、複数の作業と判断待ち（`hub-overview.png`）、進捗と担当範囲（`hub-task.png`）、
+繰り返しの条件（`hub-repeat.png`）、自動調整と作業実績（`hub-supervisor.png`）、
+登録済みの予定（`hub-schedules.png`）を確認します。追加ツールの選択は `agents` の `agents-tools.png` で確認できます。
+サーバー検査では通信中の連絡、失敗と再起動、許可済みモデルへの引き継ぎ、予定の重複防止と一時停止も確認します。
 
 ### すべて閉じて更新
 

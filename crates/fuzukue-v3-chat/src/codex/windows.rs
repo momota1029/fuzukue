@@ -11,7 +11,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
-pub(super) fn attach(child: &Child) -> io::Result<OwnedHandle> {
+pub(crate) fn attach(child: &Child) -> io::Result<OwnedHandle> {
     // SAFETY: no inherited handles and no name for this private job.
     let raw = unsafe { CreateJobObjectW(null(), null()) };
     if raw.is_null() {

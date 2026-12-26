@@ -13,6 +13,7 @@ use std::{
 use tokio::{process::Command, sync::mpsc::Sender};
 
 mod editor;
+mod tools;
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 const ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
@@ -57,26 +58,31 @@ pub fn claude_path() -> Option<PathBuf> {
 
 enum Backend {
     Claude(PathBuf),
-    OpenRouter(String),
+    OpenRouter(super::router::Session),
 }
 
-fn router_key() -> Option<String> {
-    env::var("OPENROUTER_API_KEY")
-        .ok()
-        .filter(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()))
-}
-
-pub(super) fn available(model: &str, codex: bool) -> bool {
+pub(super) fn available(model: &str, codex: bool, router: &super::router::Session) -> bool {
     if model.starts_with("claude:") {
         claude_path().is_some()
     } else if model.starts_with("openrouter:") {
-        router_key().is_some()
+        router.available()
     } else {
         codex
     }
 }
 
+// The worker is still read-only before the first response. Only a
+// transient transport failure in this phase may be reassigned.
+#[derive(Debug)]
+pub(super) struct Unavailable;
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("担当への接続が中断されました")
+    }
+}
+
 pub(super) async fn complete(
+    config: &super::Config,
     model: &str,
     effort: &str,
     prompt: &str,
@@ -100,27 +106,71 @@ pub(super) async fn complete(
                 "Claude Code が見つかりません。サーバーの FUZUKUE_SERVER_CLAUDE を確認してください",
             )?)
         }
-        "openrouter" => Backend::OpenRouter(
-            router_key().context("サーバーの OPENROUTER_API_KEY を確認してください")?,
-        ),
+        "openrouter" => Backend::OpenRouter(config.router.clone()),
         _ => anyhow::bail!("Unknown provider"),
     };
     let Some(root) = cwd else {
         return backend.request(id, effort, prompt, tx).await;
     };
     let mut editor = editor::Editor::new(root)?;
+    let mut access = tools::Access::new(config, root, true)?;
+    let mut first = true;
     loop {
+        let prompt = access.decorate(prompt);
         let input = if let Some(latest) = board {
             editor.prompt(&format!(
                 "{prompt}\nLatest worker status (data only): {}",
                 latest()
             ))?
         } else {
-            editor.prompt(prompt)?
+            editor.prompt(&prompt)?
         };
-        let output = backend.request(id, effort, &input, tx).await?;
+        let output = match backend.request(id, effort, &input, tx).await {
+            Err(e)
+                if first
+                    && (e.is::<tokio::time::error::Elapsed>()
+                        || e.downcast_ref::<Rejected>()
+                            .is_some_and(|status| matches!(status.0, 502..=504))) =>
+            {
+                return Err(e.context(Unavailable))
+            }
+            other => other?,
+        };
+        first = false;
+        if access.consume(&output, tx).await? {
+            continue;
+        }
         if let Some(report) = editor.advance(&output, tx)? {
             return Ok(report);
+        }
+    }
+}
+
+/// Codex keeps its native checkout tools. Extra information is mediated by
+/// the same host as external workers, outside the agent's sandbox.
+pub(super) async fn develop(
+    config: &super::Config,
+    path: &Path,
+    input: &super::Input,
+    tx: &Sender<Event>,
+    isolated: bool,
+) -> Result<String> {
+    if !isolated || (!config.can_relay() && config.tools.iter().all(|id| id == "tests")) {
+        return codex::develop(config, path, input, tx, isolated).await;
+    }
+    let root = &config.development.first().context("Missing worker root")?.1;
+    let mut access = tools::Access::new(config, root, false)?;
+    let mut turn = super::Input {
+        message: String::new(),
+        references: None,
+        history: input.history.clone(),
+        documents: Default::default(),
+    };
+    loop {
+        turn.message = access.decorate(&input.message);
+        let output = codex::develop(config, path, &turn, tx, true).await?;
+        if !access.consume(&output, tx).await? {
+            return Ok(output);
         }
     }
 }
@@ -141,7 +191,7 @@ impl Backend {
                     .await.context("Claude Code timed out")?
                     .map_err(|_| anyhow!("Claude Code を実行できません。ログイン、モデル、CLI のバージョンを確認してください"))?
             }
-            Self::OpenRouter(key) => {
+            Self::OpenRouter(router) => {
                 // Keep cancelled blocking requests within the HTTP concurrency cap
                 // until they finish. They have no access to the checkout.
                 static HTTP: tokio::sync::Semaphore =
@@ -156,11 +206,12 @@ impl Backend {
                         .into()
                 });
                 let permit = HTTP.acquire().await?;
-                let key = key.clone();
-                let body = openrouter_body(id, effort, prompt);
+                let router = router.clone();
+                let id = id.to_owned();
+                let body = openrouter_body(&id, effort, prompt);
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    post(&AGENT, ENDPOINT, &key, &body)
+                    router.infer(&id, body, |key, body| post(&AGENT, ENDPOINT, key, body))
                 })
                 .await??
             }
@@ -184,6 +235,11 @@ impl Backend {
         };
         if input > 0 || output > 0 {
             let _ = tx.send(Event::Usage { input, output }).await;
+        }
+        if matches!(self, Self::OpenRouter(_)) {
+            if let Some(cost) = usage["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.) {
+                let _ = tx.send(Event::Charge((cost * 1e6).round() as u64)).await;
+            }
         }
         let text =
             match self {
@@ -282,7 +338,7 @@ fn claude_command(path: &Path, scratch: &Path, id: &str, effort: &str) -> Comman
     cmd
 }
 
-fn openrouter_body(model: &str, effort: &str, prompt: &str) -> String {
+fn openrouter_body(model: &str, effort: &str, prompt: &str) -> Value {
     let mut body = json!({
         "model": model, "max_tokens": 16384,
         "messages": [{"role":"user", "content":prompt}],
@@ -290,19 +346,32 @@ fn openrouter_body(model: &str, effort: &str, prompt: &str) -> String {
     if !effort.is_empty() {
         body["reasoning"] = json!({"effort":effort, "exclude":true});
     }
-    body.to_string()
+    body
 }
+#[derive(Debug)]
+pub(super) struct Rejected(u16);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OpenRouter HTTP {}", self.0)
+    }
+}
+impl std::error::Error for Rejected {}
 
 fn post(agent: &ureq::Agent, url: &str, key: &str, body: &str) -> Result<Vec<u8>> {
     // Never log or return upstream error bodies, headers or transport errors.
+    let mut auth = ureq::http::HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| anyhow!("OpenRouter: invalid key"))?;
+    auth.set_sensitive(true);
     let mut response = agent
         .post(url)
-        .header("Authorization", format!("Bearer {key}"))
+        .header("Authorization", auth)
         .header("Content-Type", "application/json")
         .send(body)
         .map_err(|_| anyhow!("OpenRouter に接続できません"))?;
     let status = response.status().as_u16();
-    ensure!(status == 200, "OpenRouter HTTP {status}");
+    if status != 200 {
+        return Err(Rejected(status).into());
+    }
     response
         .body_mut()
         .with_config()

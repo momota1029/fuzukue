@@ -94,7 +94,7 @@ pub(super) struct Panel {
     default: Entity<InputState>,
     rows: Vec<Row>,
     default_effort: String,
-    catalog: Vec<ModelOption>,
+    pub(super) catalog: Vec<ModelOption>,
     legacy: bool,
     advanced: bool,
     querying: bool,
@@ -140,6 +140,7 @@ impl Panel {
         let input = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder(placeholder)
+                .validate(|text, _| !text.contains("sk-or-"))
                 .default_value(value.to_owned())
         });
         cx.subscribe(&input, |panel, input, event, cx| {
@@ -264,7 +265,7 @@ impl Panel {
             return;
         };
         let models = self.draft(cx);
-        if models != self.stored && models.validate().is_ok() {
+        if models != self.stored && models.validate_codex().is_ok() {
             self.request(
                 if self.legacy {
                     Request::SetModels { base, models }
@@ -297,6 +298,19 @@ impl Panel {
         }
         self.rows.push(row);
         self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    // Settings can open before the first server list arrives. Preserve the
+    // draft while switching the initial offline form to live model choices.
+    pub(super) fn set_demo(&mut self, demo: bool, cx: &mut Context<Self>) {
+        if self.demo == demo {
+            return;
+        }
+        self.demo = demo;
+        if !demo && self.revision.is_some() && !self.legacy && !self.querying {
+            self.load_catalog(cx);
+        }
         cx.notify();
     }
 
@@ -548,7 +562,7 @@ impl Render for Panel {
             self.busy() || (self.revision.is_none() && !matches!(self.status, Status::Conflict));
         let draft = self.draft(cx);
         let changed = self.stored != draft;
-        let invalid = draft.validate().err();
+        let invalid = draft.validate_codex().err();
         let (status, color) = match &self.status {
             Status::Loading => (tr!("v3-loading").to_owned(), MUTED),
             Status::Saving => (tr!("v3-saving").to_owned(), MUTED),

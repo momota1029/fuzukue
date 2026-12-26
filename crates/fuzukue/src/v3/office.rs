@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 mod history;
+mod hub;
 mod intake;
 mod jobs;
 mod progress;
@@ -38,6 +39,7 @@ enum Page {
     History,
     Import,
     Team,
+    Hub,
 }
 
 #[derive(Default)]
@@ -48,6 +50,7 @@ pub(super) struct Office {
     page: Page,
     board: Board,
     team: team::State,
+    hub: hub::State,
     listed: bool,
     // A delayed background List must never overwrite a newer action.
     sequence: u64,
@@ -86,6 +89,7 @@ impl Office {
 
     pub fn unsent(&self, cx: &gpui_kit::App) -> bool {
         self.busy
+            || self.hub.unsent(cx)
             || self.team.unsent(cx)
             || self
                 .draft
@@ -120,6 +124,14 @@ fn compact(text: &str, length: usize) -> String {
         label.push('…');
     }
     label.replace(['\n', '\r'], " ")
+}
+
+fn job_action(job: &Job, change: Change) -> Action {
+    Action::Change {
+        id: job.id.clone(),
+        generation: job.generation,
+        change,
+    }
 }
 
 fn control(
@@ -193,6 +205,48 @@ impl Desk {
         self.visit(self.servers.current, file, w, cx);
     }
 
+    pub(super) fn turn_stop_button(&self, turn: &str, cx: &Cx) -> Option<Button> {
+        // A queued turn can only be stopped via the owning desktop's work board.
+        // Chat and board snapshots may arrive in either order after a retry.
+        let action = if turn.starts_with("office/") {
+            if !self.office.enabled {
+                return None;
+            }
+            let job = self.office.board.jobs.iter().find(|job| {
+                job.managed
+                    && job.status == Status::Running
+                    && job.file == self.file
+                    && job.turn == turn
+            })?;
+            Some(job_action(job, Change::Cancel))
+        } else {
+            None
+        };
+        let room = self.room_key();
+        let turn = turn.to_owned();
+        Some(
+            sizes::touch_button(format!("stop-turn-{room:?}-{turn:?}"))
+                .label(tr!("v3-stop"))
+                .outline()
+                .disabled(if action.is_some() {
+                    self.office.busy
+                } else {
+                    self.busy()
+                })
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if !s.foreground || s.room_key() != room || s.supplement_target() != Some(&turn)
+                    {
+                        return;
+                    }
+                    if let Some(action) = &action {
+                        s.office_request(action.clone(), w, cx);
+                    } else {
+                        s.schedule(sync::Operation::Stop(turn.clone()), cx);
+                    }
+                })),
+        )
+    }
+
     pub(super) fn poll_office(&mut self, w: &mut Window, cx: &mut Cx) {
         if !self.office.enabled
             || !self.online
@@ -227,6 +281,7 @@ impl Desk {
         let enqueue = matches!(action, Action::Enqueue { .. });
         let import = matches!(action, Action::Import { .. });
         let receipt = team::Receipt::for_action(&action);
+        let hub_receipt = hub::Receipt::for_action(&action);
         let goal = matches!(&action, Action::Enqueue { jobs } if jobs.iter().any(|job| job.agents.as_ref().is_some_and(|a| a.autonomous)));
         if poll {
             if self.office.polling {
@@ -266,6 +321,9 @@ impl Desk {
                     Err(e) => {
                         if !poll || s.office.open {
                             s.office.error = e.to_string();
+                            if !s.office.open {
+                                w.push_notification(s.office.error.clone(), cx);
+                            }
                         }
                     }
                     Ok(board) if plan => s.office_planned(board.routes, cx),
@@ -285,6 +343,7 @@ impl Desk {
                         s.office.listed = true;
                         s.office.board = board;
                         s.office.team.received(receipt);
+                        s.office.hub.received(hub_receipt);
                         if s.office.page == Page::Team {
                             s.prepare_team(w, cx);
                         }
@@ -358,6 +417,10 @@ impl Desk {
 
     fn show_office(&mut self, page: Page, w: &mut Window, cx: &mut Cx) {
         w.blur(cx);
+        if self.office.page == Page::Hub || page == Page::Hub {
+            self.office.hub.clear_confirmation();
+            self.office.team.clear_selection();
+        }
         self.office.open = true;
         self.office.page = page;
         self.office.job_page = 0;
@@ -435,6 +498,7 @@ impl Desk {
             (Page::Import, tr!("v3-office-import")),
             (Page::Progress, tr!("v3-office-progress")),
             (Page::Team, tr!("v3-team")),
+            (Page::Hub, tr!("v3-hub")),
         ] {
             nav = nav.child(
                 control(format!("office-{tab:?}"), label, cx, move |s, w, cx| {
@@ -460,6 +524,7 @@ impl Desk {
             Page::History => self.history_page(cx),
             Page::Import => self.import_page(cx),
             Page::Team => self.team_page(cx),
+            Page::Hub => self.hub_page(cx),
         };
         v_flex()
             .id("office")
@@ -494,7 +559,10 @@ impl Desk {
             })
             .child(
                 v_flex()
-                    .id(format!("office-body-{page:?}-{:?}", self.office.team.tab))
+                    .id(format!(
+                        "office-body-{page:?}-{:?}-{:?}",
+                        self.office.team.tab, self.office.hub.tab
+                    ))
                     .min_h_0()
                     .flex_1()
                     .w_full()

@@ -4,10 +4,11 @@ set -eu
 umask 077
 run="${FUZUKUE_V3_WSL_DEMO_ROOT:-$HOME/.local/share/fuzukue-v3/desk}"
 case ${1-} in
-    --check-codex|--session-status|--stop-session)
+    --check-codex|--check-agents|--session-status|--stop-session)
         # These commands must neither open the store nor start a listener.
         case $1 in
             --check-codex) set -- --check-codex ;;
+            --check-agents) set -- --check-agents --home "$run/server" ;;
             --session-status) set -- --session-status --home "$run/server" ;;
             --stop-session)
                 [[ ${2-} =~ ^[0-9a-f]{32}$ ]] || exit 2
@@ -38,7 +39,7 @@ trap finish_demo EXIT
 install -m 700 linux/fuzukue-v3-server linux/yumark_canvas "$bin/"
 if [[ $backend == --auto-codex ]]; then
     backend=--demo
-    if [[ $("$bin/fuzukue-v3-server" --check-agents) == local ]]; then backend=--agents; fi
+    if [[ $("$bin/fuzukue-v3-server" --check-agents --home "$run/server") == local ]]; then backend=--agents; fi
 fi
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas" YUMARK_FONTS="$PWD/fonts"
 # A second window may be using this server when the first closes its pipe.

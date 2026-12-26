@@ -102,12 +102,12 @@ async fn openrouter_sends_one_post_and_rejects_redirects_without_exposing_the_ke
         }
         Ok(())
     });
-    let body = openrouter_body("provider/name:free", "low", "hello");
+    let body = openrouter_body("provider/name:free", "low", "hello").to_string();
     let call = || post(&agent, &url, "test-secret", &body);
     let raw = call()?;
     assert_eq!(call().unwrap_err().to_string(), "OpenRouter HTTP 302");
     server.join().unwrap()?;
-    let backend = Backend::OpenRouter("test-secret".into());
+    let backend = Backend::OpenRouter(Default::default());
     let (tx, mut rx) = mpsc::channel(2);
     assert_eq!(backend.response(&raw, &tx).await?, "ok");
     assert_eq!(
@@ -194,5 +194,94 @@ fn does_not_follow_links_or_allow_private_paths() -> Result<()> {
         assert!(editor.advance(&write.to_string(), &tx).is_err());
     }
     assert_eq!(fs::read_to_string(secret)?, "original");
+    Ok(())
+}
+
+#[test]
+fn search_cannot_authorize_edits_and_diff_tracks_the_original_text() -> Result<()> {
+    let worker = tempfile::tempdir()?;
+    let root = worker.path();
+    fs::create_dir(root.join("src"))?;
+    fs::create_dir(root.join("target"))?;
+    fs::write(root.join("src/code.txt"), "a\nneedle 鳥\n")?;
+    fs::write(root.join(".hidden"), "needle hidden")?;
+    fs::write(root.join("target/debug"), "needle generated")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join(".hidden"), root.join("copy"))?;
+    let mut editor = editor::Editor::new(root)?;
+    let (tx, _rx) = mpsc::channel(16);
+    editor.advance(r#"{"search":"needle"}"#, &tx)?;
+    let view = editor.prompt("task")?;
+    assert!(view.contains("needle 鳥") && view.contains(r#""line":2"#));
+    assert!(!view.contains("needle hidden") && !view.contains("needle generated"));
+    let edit = r#"{"apply":[{"path":"src/code.txt","before":"needle","after":"middle"}]}"#;
+    assert!(editor.advance(edit, &tx).is_err());
+    editor.advance(r#"{"read":["src/code.txt"]}"#, &tx)?;
+    editor.advance(edit, &tx)?;
+    editor.advance(r#"{"apply":[{"path":"src/code.txt","before":"middle","after":"latest"},{"path":"new.txt","before":"","after":"new"}]}"#,&tx)?;
+    editor.advance(r#"{"diff":"src/code.txt"}"#, &tx)?;
+    let view = editor.prompt("task")?;
+    assert!(view.contains("-needle 鳥") && view.contains("+latest 鳥"));
+    editor.advance(r#"{"status":true}"#, &tx)?;
+    let view = editor.prompt("task")?;
+    assert!(view.contains(r#""src/code.txt":"modified""#));
+    assert!(view.contains(r#""new.txt":"new""#));
+    editor.advance(
+        r#"{"apply":[{"path":"src/code.txt","before":"latest","after":"needle"}]}"#,
+        &tx,
+    )?;
+    editor.advance(r#"{"status":true}"#, &tx)?;
+    assert!(!editor
+        .prompt("task")?
+        .contains(r#""src/code.txt":"modified""#));
+    assert!(editor.advance(r#"{"status":true}"#, &tx).is_err());
+    assert_eq!(
+        fs::read_to_string(root.join("src/code.txt"))?,
+        "a\nneedle 鳥\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn optional_worker_actions_are_denied_by_default() -> Result<()> {
+    let worker = tempfile::tempdir()?;
+    let (tx, _rx) = mpsc::channel(8);
+    let config = crate::Config::demo();
+    let mut access = tools::Access::new(&config, worker.path(), true)?;
+    assert_eq!(access.decorate("plain"), "plain");
+    for body in [
+        r#"{"tool":"tests"}"#,
+        r#"{"tool":"host"}"#,
+        r#"{"relay":"message"}"#,
+        r#"{"notes":true}"#,
+    ] {
+        assert!(access.consume(body, &tx).await.is_err());
+    }
+    assert!(
+        !access
+            .consume(r#"{"tool":"host","args":["x"]}"#, &tx)
+            .await?
+    );
+    assert!(
+        !access
+            .consume(r#"{"reply":"done","edits":[]}"#, &tx)
+            .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn report_only_real_provider_charges_in_microdollars() -> Result<()> {
+    let backend = Backend::OpenRouter(Default::default());
+    let (tx, mut rx) = mpsc::channel(4);
+    for cost in [json!(0.000238), json!(0), Value::Null, json!(-1)] {
+        let response = json!({"choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":{"cost":cost}});
+        backend
+            .response(&serde_json::to_vec(&response)?, &tx)
+            .await?;
+    }
+    assert_eq!(rx.try_recv()?, Event::Charge(238));
+    assert_eq!(rx.try_recv()?, Event::Charge(0));
+    assert!(rx.try_recv().is_err());
     Ok(())
 }

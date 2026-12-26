@@ -13,6 +13,8 @@ pub use bridge::{
     Desktop, Project, TexExport,
 };
 mod agents;
+mod coordination;
+pub use coordination::Coordination;
 mod codex;
 mod demo;
 pub use agents::{prepare, route, PendingMerge};
@@ -20,6 +22,7 @@ mod isolated;
 pub use isolated::{integrate_topic, topic_head};
 mod models;
 mod providers;
+pub mod router;
 pub use providers::claude_path;
 mod steering;
 pub use steering::{Delivery, Steering};
@@ -45,6 +48,11 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    coordination: Option<Coordination>,
+    tools: Vec<String>,
+    supervised: bool,
+    handover: Option<String>,
+    router: router::Session,
     live: bool,
     recovery: Option<PathBuf>,
     areas: Vec<String>,
@@ -73,6 +81,29 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn with_router(mut self, home: &std::path::Path, space: &str) -> Self {
+        self.router = router::Session::open(home, space);
+        self
+    }
+
+    pub fn for_chat(mut self, file: &str) -> Self {
+        self.router = self.router.for_chat(file);
+        self
+    }
+
+    pub fn router_settings(
+        &self,
+        file: &str,
+        manage: bool,
+        shared: bool,
+        revision: &str,
+        action: fuzukue_v3::router::RouterAction,
+    ) -> Result<fuzukue_v3::router::RouterState> {
+        self.router
+            .clone()
+            .for_chat(file)
+            .settings(manage, shared, revision, action)
+    }
     /// Server-owned private storage for patches that could not be promoted.
     pub fn with_recovery(mut self, dir: PathBuf) -> Self {
         self.recovery = Some(dir);
@@ -100,6 +131,11 @@ impl Config {
     }
     fn isolated(self) -> Self {
         Self {
+            coordination: self.coordination,
+            tools: self.tools,
+            supervised: self.supervised,
+            handover: self.handover,
+            router: self.router,
             live: self.live,
             recovery: self.recovery,
             areas: self.areas,
@@ -123,7 +159,9 @@ impl Config {
         run.workers = 1;
         run.economy = true;
         if let Some(model) = run.candidates.iter().find(|model| {
-            **model != run.reviewer && providers::available(model, self.executable.is_some())
+            **model != run.reviewer
+                && (!model.starts_with("openrouter:") || !self.router.restricted())
+                && providers::available(model, self.executable.is_some(), &self.router)
         }) {
             run.model = model.clone();
             run.effort.clear();
@@ -214,6 +252,11 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            coordination: None,
+            tools: vec![],
+            supervised: false,
+            handover: None,
+            router: Default::default(),
             live: false,
             recovery: None,
             areas: vec![],
@@ -273,6 +316,9 @@ pub struct Input {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
+    Charge(u64),
+    Measured(fuzukue_v3::Measurement),
+    Reassigned(usize, String),
     Usage {
         input: u64,
         output: u64,

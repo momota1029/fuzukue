@@ -6,7 +6,8 @@
 #   .\scripts\fuzukue-v3.ps1 Server -Yulang C:\src\yulang -Fonts C:\yumark\fonts -Root C:\papers -Home C:\data\server
 #   .\scripts\fuzukue-v3.ps1 Client -Yulang C:\src\yulang -Connect 127.0.0.1:39741 -Profile C:\data\client
 # For two machines set -Listen and -Connect to the server IP:port and pass
-# -Tls DIR at both ends. Server uses offline chat unless given -Codex EXE.
+# -Tls DIR at both ends. Server defaults to offline chat. Pass -Agents for
+# OpenRouter, Claude Code or an auto-detected Codex, or -Codex EXE for a fixed CLI.
 param(
     [Parameter(Mandatory, Position = 0)]
     [ValidateSet('Build', 'Package', 'Start', 'Demo', 'Server', 'Client')]
@@ -35,10 +36,14 @@ param(
     [switch]$ManageWorkspaces,
     [switch]$KeepAlive,
     [switch]$Development,
-    [switch]$Local
+    [switch]$Local,
+    [switch]$Agents
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Agents -and ($Mode -ne 'Server' -or $Codex)) {
+    throw 'Use -Agents with Server only. Choose either -Agents or -Codex EXE.'
+}
 $repo = Split-Path -Parent $PSScriptRoot
 # In the distribution this script lives in data/scripts and the client is
 # Start.exe. A checkout (including one named data) keeps Cargo's binary name.
@@ -146,6 +151,7 @@ try {
         $options = @('--home', $ServerHome, '--root', $Root, '--listen', $Listen)
         foreach ($item in $Folder) { $options += @('--folder', $item) }
         if ($Codex) { $options += @('--codex', (Resolve-Path -LiteralPath $Codex).ProviderPath) }
+        elseif ($Agents) { $options += '--agents' }
         else { $options += '--demo' }
         if ($Tls) { $options += @('--tls', $Tls) }
         if ($ManageWorkspaces) { $options += '--manage-workspaces' }
@@ -163,7 +169,7 @@ try {
         $chatBackend = '--demo'
         $wslBackend = '--demo'
         if ($Mode -eq 'Start') {
-            $available = & $server --check-agents
+            $available = & $server --check-agents --home (Join-Path $env:LOCALAPPDATA 'Fuzukue-v3/desk/server')
             if ($LASTEXITCODE) { throw 'Failed to check AI providers.' }
             $windowsReady = $available -eq 'local'
             $paired = Test-Path -LiteralPath (Join-Path $Yulang 'scripts/demo-v3-wsl.sh') -PathType Leaf

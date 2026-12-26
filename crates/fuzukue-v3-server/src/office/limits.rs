@@ -12,11 +12,13 @@ impl Entry {
         let Some(run) = &self.request.agents else {
             return true;
         };
-        !AgentRun::external(&run.model)
+        run.verify
+            || !AgentRun::external(self.resume.selected.as_ref().unwrap_or(&run.model))
             || [&run.front, &run.reviewer]
                 .iter()
                 .any(|id| !id.is_empty() && !AgentRun::external(id))
-            || run.candidates.iter().any(|id| !AgentRun::external(id))
+            || (self.resume.selected.is_none()
+                && run.candidates.iter().any(|id| !AgentRun::external(id)))
     }
 }
 

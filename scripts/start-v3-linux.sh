@@ -62,7 +62,7 @@ case ${1-} in
     --codex) backend=--local-codex ;;
     --agents) backend=--agents ;;
     *)
-        available=$("$bin/fuzukue-v3-server" --check-agents)
+        available=$("$bin/fuzukue-v3-server" --check-agents --home "${FUZUKUE_V3_WSL_DEMO_ROOT:-$home/desk}/server")
         choice=$("$bin/$client" --profile "$profile" --choose-chat "$available")
         case "$choice" in
             FUZUKUE_CHAT=codex) [[ $available == local ]] || exit 1; backend=--agents ;;

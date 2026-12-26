@@ -206,6 +206,11 @@ impl Team {
         }
     }
 
+    pub(super) fn replace(&mut self, index: usize, cfg: Config) {
+        self.tasks[index]["model"] = json!(label(&cfg.models.default));
+        self.members[index] = cfg;
+    }
+
     pub(super) async fn consult(
         &self,
         goal: &str,

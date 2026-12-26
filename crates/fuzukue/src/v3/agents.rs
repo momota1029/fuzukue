@@ -1,5 +1,8 @@
 //! A thread-local override for the *next* request. Running jobs, supplements
 //! and synced history keep the provider chosen when their request started.
+mod defaults;
+mod router;
+
 use super::*;
 use crate::appearance::rgb;
 use fuzukue_v3::{AgentRun, ModelOption};
@@ -102,6 +105,11 @@ pub(super) fn processors(turn: &Turn) -> Option<String> {
 
 fn short_name(id: &str) -> String {
     let (provider, model) = Provider::split(id);
+    if provider == Provider::OpenRouter {
+        if let Some(label) = router::priority_name(model) {
+            return format!("OpenRouter · {label}");
+        }
+    }
     if model.is_empty() {
         return format!("{} · {}", provider.name(), tr!("v3-agent-auto"));
     }
@@ -113,6 +121,17 @@ fn short_name(id: &str) -> String {
 }
 
 impl Desk {
+    pub(super) fn router_settings(&self, cx: &Cx) -> impl IntoElement {
+        Button::new("router-settings")
+            .label("OpenRouter")
+            .tooltip(tr!("v3-router-connection"))
+            .on_click(cx.listener(|desk, _, w, cx| {
+                if !w.has_marked_text(cx) {
+                    router::Scope::new(desk, true).open(None, w, cx);
+                }
+            }))
+    }
+
     pub(super) fn offers_agents(&self) -> bool {
         self.tabs.agents && self.tab_app().is_empty()
     }
@@ -228,10 +247,26 @@ impl Desk {
     }
 
     pub(super) fn edit_agents(&mut self, common: bool, w: &mut Window, cx: &mut Cx) {
+        self.agent_dialog(common, None, w, cx);
+    }
+
+    fn agent_dialog(
+        &mut self,
+        common: bool,
+        selection: Option<(Provider, String)>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if !self.tabs.agents || (!common && !self.offers_agents()) || w.has_marked_text(cx) {
             return;
         }
+        let previous = self.tabs.agent_default.clone();
         if !self.reload_agent_choices() {
+            cx.notify();
+            return;
+        }
+        if selection.is_some() && previous != self.tabs.agent_default {
+            self.status = tr!("v3-agent-changed").into();
             cx.notify();
             return;
         }
@@ -244,13 +279,28 @@ impl Desk {
             tr!("v3-agent-default-server")
         };
         let panel = cx.new(|cx| Panel::new(self, owner, common, w, cx));
+        let content = panel.clone();
         w.open_dialog(cx, move |dialog, w, _| {
             dialog
                 .title(title)
                 .w((w.viewport_size().width - px(40.)).min(px(650.)))
                 .on_ok(|_, _, _| false)
-                .child(panel.clone())
+                .child(content.clone())
         });
+        if let Some((provider, model)) = selection {
+            panel.update(cx, |s, cx| {
+                let role = if s.use_front {
+                    Role::Front
+                } else {
+                    Role::Processor
+                };
+                if provider == Provider::OpenRouter {
+                    s.switch(role, provider, w, cx);
+                } else {
+                    s.pick(Picker::Role(role), provider, &model, w, cx);
+                }
+            });
+        }
     }
 }
 
@@ -271,6 +321,21 @@ impl Role {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Picker {
+    Role(Role),
+    Candidate,
+}
+
+impl Picker {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Role(role) => role.label(),
+            Self::Candidate => tr!("v3-agent-candidate"),
+        }
+    }
+}
+
 struct ModelField {
     provider: Provider,
     model: Entity<InputState>,
@@ -283,6 +348,7 @@ impl ModelField {
         let model = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder(tr!("v3-model-name"))
+                .validate(|text, _| !text.contains("sk-or-"))
                 .default_value(name.to_owned())
         });
         cx.subscribe(&model, move |panel, _, event, cx| {
@@ -307,6 +373,7 @@ impl ModelField {
 
 struct Panel {
     owner: WeakEntity<Desk>,
+    router: router::Scope,
     file: Option<String>,
     can_reset: bool,
     processor: ModelField,
@@ -314,6 +381,7 @@ struct Panel {
     use_front: bool,
     reviewer: ModelField,
     use_reviewer: bool,
+    tools: Vec<String>,
     verify: bool,
     economy: bool,
     guidance: Entity<TextareaState>,
@@ -378,6 +446,7 @@ impl Panel {
         let candidates = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder(tr!("v3-agent-candidates-hint"))
+                .validate(|text, _| !text.contains("sk-or-"))
                 .default_value(initial.candidates.join(", "))
         });
         cx.subscribe(&guidance, |s, _, event, cx| {
@@ -409,6 +478,7 @@ impl Panel {
         .detach();
         Self {
             owner,
+            router: router::Scope::new(desk, common),
             file: (!common).then(|| desk.file.clone()),
             can_reset: if common {
                 desk.tabs.agent_default.is_some()
@@ -420,6 +490,7 @@ impl Panel {
             use_front: !initial.front.is_empty(),
             reviewer,
             use_reviewer: !initial.reviewer.is_empty(),
+            tools: initial.tools,
             verify: initial.verify,
             economy: initial.economy,
             guidance,
@@ -460,6 +531,7 @@ impl Panel {
                     );
                     run.reviewer = self.reviewer.id(cx)?;
                 }
+                run.tools.clone_from(&self.tools);
                 run.verify = self.verify;
                 run.economy = self.economy;
             }
@@ -497,6 +569,13 @@ impl Panel {
         if w.has_marked_text(cx) {
             return;
         }
+        if next == Provider::OpenRouter {
+            // Cancelling the picker must leave the previous provider and
+            // model untouched, especially for the optional roles.
+            self.router
+                .open(Some((cx.weak_entity(), Picker::Role(role))), w, cx);
+            return;
+        }
         if role == Role::Front {
             self.use_front = true;
         } else if role == Role::Reviewer {
@@ -511,15 +590,7 @@ impl Panel {
         }
         field.model.update(cx, |e, cx| {
             if changed {
-                e.set_value(
-                    if next == Provider::Claude {
-                        "sonnet"
-                    } else {
-                        ""
-                    },
-                    w,
-                    cx,
-                );
+                e.set_value("", w, cx);
             }
             e.focus(w, cx);
         });
@@ -558,24 +629,151 @@ impl Panel {
             }
             return options;
         }
-        match field.provider {
-            Provider::Codex => (role == Role::Processor)
+        Self::model_choices(&self.catalog, field.provider, role == Role::Processor)
+    }
+
+    fn model_choices(
+        catalog: &[ModelOption],
+        provider: Provider,
+        allow_auto: bool,
+    ) -> Vec<(String, String)> {
+        match provider {
+            Provider::Codex => allow_auto
                 .then(|| (String::new(), tr!("v3-agent-auto").to_owned()))
                 .into_iter()
-                .chain(self.catalog.iter().map(|m| {
-                    let label = if m.label.is_empty() {
-                        &m.model
-                    } else {
-                        &m.label
-                    };
-                    (m.model.clone(), label.clone())
-                }))
+                .chain(
+                    catalog
+                        .iter()
+                        .filter(|m| {
+                            !m.model.is_empty()
+                                && !AgentRun::external(&m.model)
+                                && !m.model.contains("sk-or-")
+                        })
+                        .map(|m| {
+                            let label = if m.label.is_empty() {
+                                &m.model
+                            } else {
+                                &m.label
+                            };
+                            (m.model.clone(), label.clone())
+                        }),
+                )
                 .collect(),
-            Provider::Claude => ["haiku", "sonnet", "opus"]
-                .map(|s| (s.to_owned(), s.to_owned()))
+            Provider::Claude => ["Haiku", "Sonnet", "Opus"]
+                .map(|s| (s.to_ascii_lowercase(), s.to_owned()))
                 .into(),
             Provider::OpenRouter => vec![],
         }
+    }
+
+    fn pick(
+        &mut self,
+        target: Picker,
+        provider: Provider,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if w.has_marked_text(cx) {
+            return;
+        }
+        self.error.clear();
+        match target {
+            Picker::Role(role) => {
+                match role {
+                    Role::Front => self.use_front = true,
+                    Role::Reviewer => self.use_reviewer = true,
+                    Role::Processor => (),
+                }
+                let field = self.field_mut(role);
+                if field.provider != provider || field.model.read(cx).value().as_str() != id {
+                    field.provider = provider;
+                    field.effort.clear();
+                    field
+                        .model
+                        .update(cx, |e, cx| e.set_value(id.to_owned(), w, cx));
+                }
+            }
+            Picker::Candidate => {
+                let mut ids = candidate_ids(&self.candidates.read(cx).value(), self.workers);
+                let Ok(model) = provider.model(id) else {
+                    return;
+                };
+                if ids.contains(&model) || self.processor.id(cx).ok().as_ref() == Some(&model) {
+                    self.error = tr!("v3-agent-candidate-used").into();
+                } else if ids.len() < 8 && self.workers > 0 {
+                    ids.push(model);
+                    self.candidates
+                        .update(cx, |e, cx| e.set_value(ids.join(", "), w, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn picker_menu(
+        &self,
+        target: Picker,
+        provider: Provider,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let options = Self::model_choices(&self.catalog, provider, false);
+        let owner = cx.weak_entity();
+        let (key, label, checked, full) = match target {
+            Picker::Role(role) => {
+                let field = self.field(role);
+                let active = match role {
+                    Role::Front => self.use_front,
+                    Role::Reviewer => self.use_reviewer,
+                    Role::Processor => true,
+                };
+                let selected = (active && provider == field.provider)
+                    .then(|| field.id(cx).ok())
+                    .flatten()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                (
+                    format!("agent-{role:?}-{provider:?}"),
+                    format!("{} ▾", provider.name()),
+                    selected,
+                    false,
+                )
+            }
+            Picker::Candidate => {
+                let mut ids = candidate_ids(&self.candidates.read(cx).value(), self.workers);
+                let full = ids.len() >= 8;
+                ids.extend(self.processor.id(cx).ok());
+                (
+                    format!("agent-candidate-{provider:?}"),
+                    format!("+ {} ▾", provider.name()),
+                    ids,
+                    full,
+                )
+            }
+        };
+        Button::new(key)
+            .label(label)
+            .when(
+                matches!(target, Picker::Role(_)) && !checked.is_empty(),
+                |b| b.primary(),
+            )
+            .disabled(full || options.is_empty())
+            .dropdown_menu(move |mut menu, _, _| {
+                for (id, label) in &options {
+                    let owner = owner.clone();
+                    let value = id.clone();
+                    let selected = provider.model(id).is_ok_and(|m| checked.contains(&m));
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(selected)
+                            .on_click(move |_, w, cx| {
+                                let _ = owner
+                                    .update(cx, |s, cx| s.pick(target, provider, &value, w, cx));
+                            }),
+                    );
+                }
+                menu
+            })
     }
 
     fn menu(&self, role: Role, effort: bool, cx: &Context<Self>) -> impl IntoElement {
@@ -632,6 +830,9 @@ impl Panel {
     }
     fn role_fields(&self, role: Role, cx: &Context<Self>) -> impl IntoElement {
         let field = self.field(role);
+        let priority = (field.provider == Provider::OpenRouter)
+            .then(|| router::priority_name(&field.model.read(cx).value()))
+            .flatten();
         let active = match role {
             Role::Front => self.use_front,
             Role::Reviewer => self.use_reviewer,
@@ -664,6 +865,10 @@ impl Panel {
             );
         }
         for p in [Provider::Codex, Provider::Claude, Provider::OpenRouter] {
+            if p == Provider::Claude {
+                providers = providers.child(self.picker_menu(Picker::Role(role), p, cx));
+                continue;
+            }
             providers = providers.child(
                 Button::new(format!("agent-{role:?}-{p:?}"))
                     .label(p.name())
@@ -675,7 +880,15 @@ impl Panel {
             panel.child(
                 h_flex()
                     .gap_2()
-                    .child(
+                    .child(if let Some(label) = priority {
+                        div().flex_1().min_w_0().child(
+                            Button::new(format!("agent-{role:?}-priority"))
+                                .label(format!("{} · {label} ▾", tr!("v3-agent-auto")))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.switch(role, Provider::OpenRouter, w, cx);
+                                })),
+                        )
+                    } else {
                         div().flex_1().min_w_0().child(
                             Field::new(&field.model)
                                 .id(match role {
@@ -684,8 +897,17 @@ impl Panel {
                                     Role::Reviewer => "agent-reviewer-model",
                                 })
                                 .aria_label(format!("{} · {}", role.label(), tr!("v3-model-name"))),
-                        ),
-                    )
+                        )
+                    })
+                    .when(field.provider == Provider::OpenRouter, |row| {
+                        row.child(
+                            Button::new(format!("agent-{role:?}-router"))
+                                .label(tr!("v3-router-models"))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.switch(role, Provider::OpenRouter, w, cx);
+                                })),
+                        )
+                    })
                     .when(field.provider != Provider::OpenRouter, |row| {
                         row.child(self.menu(role, false, cx))
                     })
@@ -695,6 +917,75 @@ impl Panel {
                     }),
             )
         })
+    }
+    fn candidate_fields(&self, cx: &Context<Self>) -> impl IntoElement {
+        let count = candidate_ids(&self.candidates.read(cx).value(), self.workers).len();
+        let mut row = h_flex().gap_1().child(
+            div().min_w_0().flex_1().child(
+                Field::new(&self.candidates)
+                    .id("agent-candidates")
+                    .aria_label(tr!("v3-agent-candidates")),
+            ),
+        );
+        for (clear, label) in [
+            (false, tr!("v3-agent-pop-candidate")),
+            (true, tr!("v3-agent-clear-candidates")),
+        ] {
+            row = row.child(
+                Button::new(if clear {
+                    "agent-candidates-clear"
+                } else {
+                    "agent-candidates-pop"
+                })
+                .label(label)
+                .disabled(count == 0)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if w.has_marked_text(cx) {
+                        return;
+                    }
+                    let mut ids = candidate_ids(&s.candidates.read(cx).value(), s.workers);
+                    if clear {
+                        ids.clear();
+                    } else {
+                        ids.pop();
+                    }
+                    s.candidates
+                        .update(cx, |e, cx| e.set_value(ids.join(", "), w, cx));
+                    s.error.clear();
+                    cx.notify();
+                })),
+            );
+        }
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .mr_1()
+                            .child(tr!("v3-agent-candidates")),
+                    )
+                    .child(self.picker_menu(Picker::Candidate, Provider::Codex, cx))
+                    .child(self.picker_menu(Picker::Candidate, Provider::Claude, cx))
+                    .child(
+                        Button::new("agent-candidate-OpenRouter")
+                            .label("+ OpenRouter")
+                            .disabled(count >= 8)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if !w.has_marked_text(cx) {
+                                    s.router.open(
+                                        Some((cx.weak_entity(), Picker::Candidate)),
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+            )
+            .child(row)
     }
 }
 
@@ -724,6 +1015,49 @@ impl Render for Panel {
                     .disabled(!self.git_available && n > 0)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.workers = n;
+                        s.error.clear();
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut tools = h_flex().gap_1().flex_wrap();
+        for (id, label, help) in [
+            (
+                "tests",
+                tr!("v3-agent-tool-tests"),
+                tr!("v3-agent-tool-tests-help"),
+            ),
+            (
+                "browser",
+                tr!("v3-agent-tool-browser"),
+                tr!("v3-agent-tool-browser-help"),
+            ),
+            (
+                "desktop",
+                tr!("v3-agent-tool-desktop"),
+                tr!("v3-agent-tool-desktop-help"),
+            ),
+            ("github", "GitHub", tr!("v3-agent-tool-github-help")),
+            ("mcp", "MCP", tr!("v3-agent-tool-mcp-help")),
+        ] {
+            let enabled = self.tools.iter().any(|t| t == id);
+            let caption = if enabled {
+                format!("✓ {label}")
+            } else {
+                label.to_owned()
+            };
+            tools = tools.child(
+                Button::new(format!("agent-tool-{id}"))
+                    .accessibility_label(format!("{caption} · {help}"))
+                    .label(caption)
+                    .tooltip(help)
+                    .when(enabled, |b| b.primary())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(index) = s.tools.iter().position(|t| t == id) {
+                            s.tools.remove(index);
+                        } else {
+                            s.tools.push(id.to_owned());
+                        }
                         s.error.clear();
                         cx.notify();
                     })),
@@ -781,12 +1115,7 @@ impl Render for Panel {
                 panel
                     .child(hint(tr!("v3-agent-required")))
                     .child(hint(tr!("v3-agent-merge")))
-                    .child(div().font_semibold().child(tr!("v3-agent-candidates")))
-                    .child(
-                        Field::new(&self.candidates)
-                            .id("agent-candidates")
-                            .aria_label(tr!("v3-agent-candidates")),
-                    )
+                    .child(self.candidate_fields(cx))
                     .child(hint(tr!("v3-agent-routing")))
                     .child(
                         h_flex()
@@ -825,6 +1154,13 @@ impl Render for Panel {
                             )
                             .child(hint(tr!("v3-agent-verify-help")).flex_1().min_w_0()),
                     )
+                    .child(div().h(px(1.)).bg(rgb(0xdfe6e3)).flex_none())
+                    .child(div().font_semibold().child(tr!("v3-agent-tools")))
+                    .child(tools)
+                    .child(hint(tr!("v3-agent-tools-help")))
+                    .when(self.tools.iter().any(|id| id == "tests"), |panel| {
+                        panel.child(hint(tr!("v3-agent-tool-tests-help")))
+                    })
             })
             .when(
                 (self.use_front || self.processor.provider != Provider::Codex) && self.workers == 0,
@@ -902,6 +1238,31 @@ impl Render for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_choices_skip_default_and_cross_provider_ids() {
+        let catalog =
+            ["worker", "claude:sonnet", "openrouter:org/model", ""].map(|model| ModelOption {
+                model: model.into(),
+                label: String::new(),
+                efforts: vec![],
+            });
+        assert_eq!(
+            Panel::model_choices(&catalog, Provider::Codex, false),
+            vec![("worker".to_owned(), "worker".to_owned())]
+        );
+        assert!(Panel::model_choices(&catalog, Provider::Codex, true)[0]
+            .0
+            .is_empty());
+        let aliases = Panel::model_choices(&catalog, Provider::Claude, false);
+        assert_eq!(
+            aliases
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["haiku", "sonnet", "opus"]
+        );
+    }
 
     #[test]
     fn provider_is_explicit_and_worker_candidates_are_opt_in() -> Result<()> {

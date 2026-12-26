@@ -263,7 +263,7 @@ impl Store {
         if key(&self.models)? != base {
             return Ok(Reply::Conflict);
         }
-        models.validate()?;
+        models.validate_codex()?;
         let previous = basic(&self.models);
         let next = basic(&models);
         if legacy {

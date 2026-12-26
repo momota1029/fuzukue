@@ -197,7 +197,8 @@ elif sys.argv[1] == "app-server":
 else:
     sys.stdin.read()
     assert "read-only" in sys.argv
-    emit(dict(reply="調査を始めよう。どのフォルダで作業する？", tasks=[]))
+    reply = "[decision] どちらの記法にする？" if "codex-front" in sys.argv else "調査を始めよう。どのフォルダで作業する？"
+    emit(dict(reply=reply, tasks=[]))
 ''')
     fake.chmod(0o700)
     return fake
@@ -310,6 +311,7 @@ def unified(server):
 
 
 def steering(server):
+    office = runpy.run_path(str(Path(__file__).with_name("test-v3-office.py")))
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         root, state = d / "documents", d / "state"
@@ -320,6 +322,17 @@ def steering(server):
         with v3["server"](server, root, state, desktop=keys, codex=fake) as addr, v3["client"](addr) as api:
             file = prepare(api, keys, submit=False)
             key = next(iter(keys.values()))
+            board = office["office"](api, keys)
+            board("enqueue", jobs=[dict(id="question", file="", message="記法を選んで",
+                                        permission="plan", agents=dict(front="codex-front"))])
+
+            def question():
+                return next(j for j in board()["jobs"] if j["id"] == "question")
+
+            office["wait"](lambda: question()["status"] == "attention", "explicit decision")
+            pending = question()
+            assert pending["needs_input"] and pending["file"] != file, pending
+            waiting = api("sync", "snapshot", file=pending["file"])
             api("ask", "accepted", file=file, id="live", message="answer を修正して", permission="auto",
                 commands=dict(workspaces=folders), desktop=dict(key=key, peers=[]))
             for _ in range(200):
@@ -330,6 +343,8 @@ def steering(server):
             else:
                 raise AssertionError(active)
             note = dict(file=file, app_id="studio", id="live", key=key, note_id="a", message="結果をもう一度確認して")
+            api("steer", "error", **dict(note, file=pending["file"]))
+            api("steer", "error", **dict(note, file=pending["file"], id=pending["turn"]))
             for invalid in (dict(key=""), dict(id="one"), dict(file=":other"), dict(note_id=""),
                             dict(message="  "), dict(message="a" * 16385), dict(message="受信拒否を再現"),
                             dict(message="別の作業")):
@@ -348,9 +363,13 @@ def steering(server):
             live = api("sync", "snapshot", file=file)["chat"]
             assert len(live) == 2 and live[-1]["id"] == "live" and live[-1]["steerable"], live
             a, b = live[-1]["supplements"]
+            assert (a["id"], b["id"]) == (note["note_id"], second["note_id"])
             assert a["message"] == note["message"] and b["message"] == second["message"]
             assert b["attachments"] == ["note.txt"] and not a.get("attachments")
             assert api("sync", "snapshot", file=file)["inbox"][0]["name"] == "note.txt"
+            assert question() == pending
+            other = api("sync", "snapshot", file=pending["file"])
+            assert other["chat"] == waiting["chat"] and other["inbox"] == waiting["inbox"]
             assert 0 < a["after"] < b["after"]
             assert "次は検査の結果を確認するよ。" in str(live[-1]["progress"][:a["after"]])
             assert not (root / "notes/result.txt").exists()
@@ -363,7 +382,7 @@ def steering(server):
         with v3["server"](server, root, state, desktop={}, codex=fake) as addr, v3["client"](addr) as api:
             assert api("sync", "snapshot", file=file)["chat"] == history
             assert api("sync", "snapshot", file=file)["inbox"][0]["bytes"] == 5
-        print("dialogue: live supplements, partial frame, rejection, duplicate, late input and restart passed")
+        print("dialogue: live supplements, separate pending decision, partial frame, rejection, duplicate, late input and restart passed")
 
 
 def standalone(server):

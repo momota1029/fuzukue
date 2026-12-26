@@ -2300,7 +2300,9 @@ impl Desk {
             let stop = self
                 .chat
                 .last()
-                .filter(|t| !has_content && !loading && t.phase.active() && t.cancellable);
+                .filter(|t| t.phase.active() && t.cancellable)
+                .and_then(|turn| self.turn_stop_button(&turn.id, cx));
+            let show_send = stop.is_none() || has_content || loading;
             d = d
                 .max_w(px(conversation::WIDTH))
                 .mx_auto()
@@ -2386,12 +2388,7 @@ impl Desk {
                         .child(div().flex_1())
                         .when(self.offers_agents(), |d| d.child(self.agent_button(cx)))
                         .when(text_only, |d| d.child(label(tr!("v3-agent-text"))))
-                        .when_some(
-                            self.chat_permission().filter(|mode| {
-                                !text_only || *mode == fuzukue_v3::PermissionMode::Plan
-                            }),
-                            |d, mode| d.child(self.permission_menu(mode, cx)),
-                        )
+                        .when(self.tabs.initialized, |d| d.child(self.permission_menu(cx)))
                         .child(
                             label(tr!(
                                 "v3-chat-key",
@@ -2452,25 +2449,20 @@ impl Desk {
                                         }),
                                 ),
                         )
-                        .child(if let Some(turn) = stop {
-                            let id = turn.id.clone();
-                            sizes::touch_button("stop-turn")
-                                .label(tr!("v3-stop"))
-                                .outline()
-                                .disabled(self.busy())
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.schedule(sync::Operation::Stop(id.clone()), cx)
-                                }))
-                        } else {
-                            sizes::touch_button("send")
-                                .icon(IconName::ArrowUp)
-                                .primary()
-                                .disabled(!enabled)
-                                .tooltip(send_label)
-                                .accessibility_label(send_label)
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.submit_to(&room, target.as_deref(), w, cx)
-                                }))
+                        .when_some(stop, |row, button| row.child(button))
+                        .when(show_send, |row| {
+                            row.child(
+                                // A held click must not turn a supplement into a new request.
+                                sizes::touch_button(format!("send-{room:?}-{target:?}"))
+                                    .icon(IconName::ArrowUp)
+                                    .primary()
+                                    .disabled(!enabled)
+                                    .tooltip(send_label)
+                                    .accessibility_label(send_label)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.submit_to(&room, target.as_deref(), w, cx)
+                                    })),
+                            )
                         }),
                 );
         } else {
@@ -2734,7 +2726,7 @@ impl Render for Desk {
                                     ))
                                     .chain(s.apps.iter().map(|a| (a.key.clone(), a.name.clone())))
                                     .collect();
-                                    s.models = Some(cx.new(|cx| {
+                                    let panel = cx.new(|cx| {
                                         models::Panel::new(
                                             s.config.endpoint.clone(),
                                             s.demo,
@@ -2742,7 +2734,9 @@ impl Render for Desk {
                                             w,
                                             cx,
                                         )
-                                    }));
+                                    });
+                                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                                    s.models = Some(panel);
                                 }
                             },
                         ))
@@ -2778,7 +2772,7 @@ impl Render for Desk {
                         )),
                 )
                 .child(line())
-                .when(self.tabs.chat_permissions.is_some(), |d| {
+                .when(self.tabs.initialized, |d| {
                     d.child(self.permission_defaults(cx))
                 });
             if self.style_open {
@@ -2786,10 +2780,14 @@ impl Render for Desk {
             } else if self.github.open {
                 panel = panel.child(self.github_panel(cx));
             } else if let Some(models) = &self.models {
+                if self.tabs.agents {
+                    panel = panel.child(self.dialogue_defaults(&models.read(cx).catalog, cx));
+                }
                 panel = panel.child(models.clone());
             } else {
                 panel = panel
                     .when(self.tabs.agents, |d| d.child(self.agent_defaults(cx)))
+                    .when(self.tabs.initialized, |d| d.child(self.router_settings(cx)))
                     .child(self.editor_options(cx));
                 if let Some(host) = self.workspace.upgrade() {
                     let updates = &host.read(cx).updates;

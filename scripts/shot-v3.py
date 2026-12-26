@@ -216,35 +216,36 @@ def exercise_tex_batch(root, automatic=False, overwrite=False):
 
 def exercise_permission_defaults(directory, api):
     record = directory / "local/chat-permissions.json"
-    time.sleep(2.2)
+    time.sleep(2.2 * PACE)
     click(1238, 18)
-    time.sleep(.8)
+    time.sleep(.8 * PACE)
     click(434, 183)
-    shot("permission-choices")
+    shot("permission-choices", delay=1)
     click(481, 354)
     wait(lambda: record.exists() and json.loads(record.read_text()).get("default") == "allow_all",
          "global permission")
-    shot("default-permission")
+    shot("default-permission", delay=1)
     click(1010, 65)
+    time.sleep(.6 * PACE)
     click(27, 842)
-    time.sleep(.9)
+    time.sleep(1.5 * PACE)
     click(892, 776)
-    shot("inherited")
+    shot("inherited", delay=1.2)
     choose_permission(directory, 688, "plan")
     previous = json.loads(record.read_text())
     count = len(api("list", "files")["threads"])
     click(222, 63)
     click(127, 102)
     wait(lambda: len(api("list", "files")["threads"]) > count, "new thread")
-    time.sleep(.9)
+    time.sleep(1.5 * PACE)
     click(892, 776)
-    shot("new-permission")
+    shot("new-permission", delay=1.2)
     assert json.loads(record.read_text()) == previous
     key("Escape")
     click(140, 190)
-    time.sleep(.6)
+    time.sleep(1.2 * PACE)
     click(876, 776)
-    shot("permission-override")
+    shot("permission-override", delay=1.2)
     click(727, 603)
     wait(lambda: json.loads(record.read_text()) == {"default": "allow_all"}, "reset override")
     shot("permission-reset")
@@ -711,11 +712,11 @@ def choose_permission(directory, y, name):
     time.sleep(.35)
 
 
-def request_review(directory, *, commands=False, row=776):
-    # The demo menu omits the two Codex command modes.
+def request_review(directory, *, row=776):
+    # All five rows remain visible even when the server denies commands.
     click(883, row)
     time.sleep(.5)
-    choose_permission(directory, row - (146 if commands else 90), "confirm")
+    choose_permission(directory, row - 146, "confirm")
 
 
 def open_suggestion(index):
@@ -875,7 +876,7 @@ def exercise_project(api, directory):
             assert target.read_text().rindex(r"\frame[") > target.read_text().rindex(r"\pause()")
         return
     # Keep exercising the opt-in proposal UI.
-    request_review(directory, commands=True)
+    request_review(directory)
     if os.environ.get("V3_SHOT_TEX") in ("refs", "images"):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
         images = os.environ["V3_SHOT_TEX"] == "images"
@@ -4278,17 +4279,18 @@ def check_templates(server, directory):
 
 
 def exercise_models(addr, settings):
-    time.sleep(4)
+    time.sleep(5 * PACE)
     click(1237, 20)
     time.sleep(0.5)
     click(458, 121)
-    time.sleep(0.8)
-    model_y, rule_y = 293, 492
+    time.sleep(1.2 * PACE)
+    shot("models-default", delay=1.)
+    model_y, rule_y = 344, 543
     click(855, model_y)
     click(380, model_y + 71)  # General
     click(940, model_y)
     click(930, model_y + 69)  # Medium
-    click(953, 358)  # Add a rule
+    click(953, 409)  # Add a rule
     click(350, rule_y)
     click(290, rule_y + 148)  # Book
     click(575, rule_y)
@@ -4553,7 +4555,7 @@ with tempfile.TemporaryDirectory() as tmp:
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=team_fixture(d, root)
         )
-    elif development == "office-plus":
+    elif development in ("office-plus", "office-stop"):
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
         os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
@@ -4561,7 +4563,7 @@ with tempfile.TemporaryDirectory() as tmp:
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys, agents=True
         )
-    elif development == "office":
+    elif development in ("office", "hub"):
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
         os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
@@ -4578,6 +4580,28 @@ with tempfile.TemporaryDirectory() as tmp:
         (d / "worker").mkdir()
         fake = dev["git_fixture"](d / "worker", root)
         primary = helpers["server"](os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=fake)
+    elif development in ("router", "providers"):
+        os.environ["OPENROUTER_API_KEY"] = "fixture-only"
+        keys = {}
+        (d / "home").mkdir(exist_ok=True)
+        models = [
+            dict(id=f"example/{slug}", name=name, input=i, output=o, context=n,
+                 request=0., free=i == o == 0)
+            for slug, name, i, o, n in [
+                ("cedar", "Cedar 32B", .1, .35, 131072),
+                ("cedar:free", "Cedar 32B (Free)", 0, 0, 65536),
+                ("field", "Field", .5, 1.2, 131072),
+                ("harbor", "Harbor Pro", 1.2, 3.4, 262144),
+                ("lake", "Lake Mini", .05, .1, 32768),
+                ("maple:free", "Maple (Free)", 0, 0, 65536),
+            ]
+        ]
+        (d / "home/openrouter-models.json").write_text(json.dumps(dict(
+            updated=int(time.time()), models=models
+        )))
+        primary = helpers["server"](os.environ["V3SERVER"], root, d / "home", desktop=keys, agents=True)
+    elif development == "restricted":
+        primary = helpers["server"](os.environ["V3SERVER"], root, d / "home")
     elif development == "agents":
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(d / "claude")
@@ -4631,7 +4655,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 dev["job"]("body", "本文を統一", agents=dict(front="planner")),
             ])
             dev["wait"](lambda: sum(j["needs_input"] for j in desk()["jobs"]) == 2, "two decisions")
-        elif development == "office-plus":
+        elif development in ("office-plus", "office-stop"):
             desk = dev["office"](api, keys)
             api("rename_thread", "thread", file=":dialogue", previous="", title="数式")
             (d / "local").mkdir(exist_ok=True)
@@ -4639,7 +4663,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (d / "local/chat-permissions.json").write_text('{"default":"plan"}')
             space = (d / "home/space").read_text()
             office_pin = d / "local" / f"tabs-{space}.office.json"
-        elif development == "office":
+        elif development in ("office", "hub"):
             desk = dev["office"](api, keys)
             job = dev["job"]
             api("rename_thread", "thread", file=":dialogue", previous="", title="数式")
@@ -4666,6 +4690,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 candidates=["claude:haiku"]
             )))
             (d / "local/chat-permissions.json").write_text('{"default":"auto"}')
+        elif development in ("router", "providers"):
+            token = next(iter(keys.values()))
+            def router_state():
+                return api("router", "router", file=":dialogue", key=token, action=dict(kind="status"))["state"]
+            state = router_state()
+            assert state["can_manage"] and len(state["models"]) == 6
+            space = (d / "home/space").read_text()
+            choices = d / "local" / f"tabs-{space}.agents.json"
+        elif development == "restricted":
+            assert api("list", "files")["chat_permissions"] is False
         elif development:
             dev["prepare"](api, keys, submit=False)
         if desktop_chat:
@@ -4964,6 +4998,39 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(705, 174)
                 shot("team-report", delay=1.8)
                 print("team: single goal, topic review and apply, decisions, skill approval, budget, opt-in Codex limits and report passed")
+            elif development == "office-stop":
+                time.sleep(2 * PACE)
+                click(26, 842)
+                time.sleep(1.5 * PACE)
+                (d / "hold").touch()
+                desk("enqueue", jobs=[
+                    dev["job"]("first", "数式の見出しをそろえて", file=":dialogue", held=True),
+                    dev["job"]("second", "図の説明を追加して"),
+                ])
+                desk("change", id="first", change="cancel")
+                desk("change", id="first", change="retry")
+
+                def states():
+                    return {job["id"]: job["status"] for job in desk()["jobs"]}
+
+                wait(lambda: states() == {"first": "running", "second": "running"}, "two live jobs")
+                # The board refreshes every six seconds while the dialogue is open.
+                time.sleep(7)
+                click(450, 826)
+                draft = "見出しは章ごとに分けて"
+                paste(draft)
+                shot("office-stop", delay=1)
+                click(945, 826)
+                wait(lambda: states() == {"first": "cancelled", "second": "running"}, "stop displayed retry")
+                (d / "go").touch()
+                wait(lambda: states()["second"] == "done", "other job continues")
+                shot("office-stopped", delay=1)
+                click(450, 826)
+                sp.run(["xsel", "-ib"], input=b"empty", check=True)
+                key("Control_L", "a")
+                key("Control_L", "c")
+                assert sp.check_output(["xsel", "-ob"]).decode() == draft
+                print("office: stop the displayed retry, keep its draft and finish the other job passed")
             elif development == "office-plus":
                 def pinned():
                     return office_pin.exists() and json.loads(office_pin.read_text()) is True
@@ -4980,6 +5047,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(1.5 * PACE)
                 threads = api("list", "files")["threads"]
                 assert not pinned()
+                click(883, 776)
+                shot("office-plus-text-permissions", delay=1.2)
+                click(813, 740)
+                key("Escape")
+                assert json.loads((d / "local/chat-permissions.json").read_text()) == {"default": "plan"}
                 click(421, 827)
                 paste("対話の書きかけ")
                 click(224, 63)
@@ -4992,6 +5064,18 @@ with tempfile.TemporaryDirectory() as tmp:
                 shot("office-plus-intake", delay=1.4)
                 click(396, 326)
                 shot("office-plus-plan", delay=1.5)
+                # This reservation uses Claude alone until a Git worker is
+                # assigned. Opening either menu must preserve the draft.
+                click(503, 436)
+                shot("office-plus-permissions", delay=1.2)
+                key("Escape", delay=.5)
+                click(660, 436)
+                time.sleep(.7 * PACE)
+                click(503, 436)
+                shot("office-plus-git-permissions", delay=1.2)
+                key("Escape", delay=.5)
+                click(660, 436)
+                assert json.loads((d / "local/chat-permissions.json").read_text()) == {"default": "plan"}
                 click(87, 193)
                 shot("office-plus-chat", delay=1.4)
                 click(93, 150)
@@ -5004,10 +5088,15 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert api("list", "files")["threads"] == threads and not desk()["jobs"]
                 # The reviewed draft survives both navigation and unpinning.
                 click(1239, 563)
+                # Wait for the fixture's final write before deleting its temporary home.
                 wait(lambda: any(j["file"] == ":dialogue" and request in j["message"]
-                                 for j in desk()["jobs"]), "submit the preserved request")
+                                 and j["status"] == "done" for j in desk()["jobs"]),
+                     "complete the preserved request")
                 assert len(api("list", "files")["threads"]) == len(threads)
                 print("office-plus: pin, switch, resume, unpin, restore and submit without a folder passed")
+            elif development == "hub":
+                runpy.run_path(str(ROOT / "scripts/shot-v3-hub.py"))["exercise"](
+                    desk, d, click, key, shot, wait, PACE)
             elif development == "office":
                 time.sleep(2)
                 key("Control_L", "Shift_L", "o", delay=1.2)
@@ -5056,6 +5145,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     x.XFlush(display)
                     time.sleep(.08 * PACE)
                 shot("agents-review", delay=1.2)
+                for _ in range(10):
+                    for pressed in (1, 0):
+                        xt.XTestFakeButtonEvent(display, 5, pressed, 0)
+                    x.XFlush(display)
+                    time.sleep(.05 * PACE)
+                shot("agents-tools", delay=1.2)
                 click(929, 796)
                 wait(lambda: json.loads(common.read_text())["workers"] == 3, "save default roles")
                 assert not choices.exists()
@@ -5094,6 +5189,101 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert json.loads(common.read_text())["workers"] == 3
                 shot("agents-restored", delay=1.2)
                 print("v3 agents: defaults, override, parallel merge and reset passed")
+            elif development == "providers":
+                common = d / "local/chat-agent-defaults.json"
+                time.sleep(2 * PACE)
+                click(1238, 18)
+                time.sleep(.9 * PACE)
+                click(487, 123)
+                shot("providers-default", delay=1.5)
+                click(740, 233)
+                shot("providers-claude", delay=1.1)
+                click(771, 294)
+                shot("providers-draft", delay=1.6)
+                assert not common.exists()
+                click(939, 475)
+                wait(lambda: common.is_file() and json.loads(common.read_text())["model"] == "claude:sonnet",
+                     "Claude as default chat model")
+                shot("providers-saved", delay=1.6)
+                click(877, 228)
+                shot("providers-router", delay=1.5)
+                click(590, 206)
+                shot("providers-choice", delay=1.6)
+                assert json.loads(common.read_text())["model"] == "claude:sonnet"
+                click(934, 464)
+                wait(lambda: json.loads(common.read_text())["model"] == "openrouter:fuzukue/auto-cost",
+                     "OpenRouter as default chat model")
+                assert not choices.exists()
+                settings = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))["settings"]
+                assert not settings(addr)["models"]["default"]
+                shot("providers-automatic", delay=1.5)
+                print("providers: Claude and OpenRouter chat defaults, Codex policy preserved")
+            elif development == "router":
+                time.sleep(2 * PACE)
+                click(1238, 18)
+                shot("router-settings", delay=1.2)
+                click(540, 284)
+                shot("router-connection", delay=1.4)
+                click(396, 353)
+                paste("12.5")
+                click(957, 404)
+                wait(lambda: router_state()["monthly"] == 12.5, "monthly OpenRouter budget")
+                key("Escape", delay=.6)
+                click(1010, 65)
+                click(26, 842)
+                time.sleep(1.5 * PACE)
+                click(745, 776)
+                shot("router-roles", delay=1.2)
+                click(668, 149)
+                shot("router-models", delay=1.4)
+                click(468, 277)
+                paste("cedar")
+                click(868, 277)
+                shot("router-search", delay=1.0)
+                click(392, 165)
+                click(730, 370)
+                paste("0.75")
+                click(914, 295)
+                click(969, 417)
+                wait(lambda: router_state()["chat"] == .75 and router_state()["free_only"],
+                     "per-chat OpenRouter budget and free policy")
+                shot("router-chat", delay=1.0)
+                click(480, 164)
+                time.sleep(1.1 * PACE)
+                click(988, 355)
+                shot("router-selected", delay=1.6)
+                click(630, 365)
+                time.sleep(1.6 * PACE)
+                click(676, 207)
+                shot("router-automatic", delay=1.6)
+                click(939, 607)
+                wait(lambda: choices.is_file() and ":dialogue" in json.loads(choices.read_text()),
+                     "save OpenRouter roles")
+                choice = json.loads(choices.read_text())[":dialogue"]
+                assert choice["front"] == "openrouter:example/cedar:free"
+                assert choice["model"] == "openrouter:fuzukue/auto-speed"
+                print("router: monthly and chat budgets, free filter, front and automatic worker passed")
+            elif development == "restricted":
+                record = d / "local/chat-permissions.json"
+                time.sleep(2 * PACE)
+                click(1238, 18)
+                time.sleep(.9 * PACE)
+                click(500, 183)
+                shot("restricted-defaults", delay=1.2)
+                click(552, 354)
+                key("Escape")
+                assert not record.exists(), "blocked server default must not be saved"
+                click(1010, 65)
+                click(26, 842)
+                time.sleep(1.5 * PACE)
+                click(883, 776)
+                shot("restricted-chat", delay=1.2)
+                click(813, 712)
+                key("Escape")
+                assert not record.exists(), "blocked chat override must not be saved"
+                request_review(d)
+                shot("restricted-confirm", delay=1.2)
+                print("restricted: unavailable command modes leave settings unchanged")
             elif development == "defaults":
                 exercise_permission_defaults(d, api)
             elif development == "local":
@@ -5175,7 +5365,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 key("Control_L", "a")
                 paste("結果をもう一度確認して")
                 shot("development-send")
-                click(1000, 826)  # Send replaces Stop while composing.
+                click(1000, 826)  # Send stays to the right of Stop while composing.
                 wait(lambda: supplements()==["結果をもう一度確認して"], "button steers active work")
                 time.sleep(.6)
                 click(450, 826)
@@ -5201,9 +5391,22 @@ with tempfile.TemporaryDirectory() as tmp:
                     time.sleep(.7)
                     shot("development-attachment")
                 shot("development-stream")
+                # Hold the supplement button across completion. Releasing it on
+                # the new Send button must never start another conversation turn.
+                click(450, 826)
+                paste("作業中だけの補足")
+                move(1000, 826)
+                mouse(True)
                 hold.unlink()
                 wait(lambda: (root / "notes/result.txt").exists(), "development turn")
                 wait(lambda: dev_messages()[-1]["phase"]=="done", "same turn completed")
+                time.sleep(1.2 * PACE)
+                mouse(False)
+                time.sleep(.8 * PACE)
+                assert len(dev_messages()) == 2, "late supplement started a new turn"
+                click(450, 826)
+                key("Control_L", "a")
+                key("BackSpace")
                 assert all(text in dev_messages()[-1]["reply"] for text in supplements())
                 time.sleep(1)
                 shot("development")
@@ -5246,7 +5449,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(26, 842)
                 time.sleep(1.7)
                 shot("workspaces")
-                request_review(d, commands=True)
+                request_review(d)
                 click(455, 825)
                 paste("desktop")
                 key("Control_L", "Return", delay=2)

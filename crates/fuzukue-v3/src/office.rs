@@ -2,10 +2,26 @@
 use super::{AgentRun, PermissionMode};
 use serde::{Deserialize, Serialize};
 
+mod schedules;
+pub use schedules::{Schedule, ScheduleControl, Trigger};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     List,
+    Supervise {
+        enabled: bool,
+    },
+    Handoff {
+        id: String,
+        turn: String,
+        model: String,
+    },
+    Relay {
+        id: String,
+        turn: String,
+        text: String,
+    },
     CodexLimits {
         enabled: bool,
     },
@@ -35,8 +51,21 @@ pub enum Action {
     Enqueue {
         jobs: Vec<Reservation>,
     },
+    /// Copy the indicated reservation on future triggers. Keep the original unchanged.
+    Schedule {
+        id: String,
+        trigger: Trigger,
+        limit: u32,
+    },
+    ScheduleControl {
+        generation: String,
+        control: ScheduleControl,
+    },
     Change {
         id: String,
+        /// Missing on older clients, which may only act on the first attempt.
+        #[serde(default, skip_serializing_if = "super::is_zero")]
+        generation: u64,
         change: Change,
     },
     Fork {
@@ -103,6 +132,26 @@ pub enum Status {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_micros: Option<u64>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub elapsed: u64,
+    #[serde(default)]
+    pub permission: PermissionMode,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub original_models: Vec<String>,
+    #[serde(default)]
+    pub checkpoint: String,
+    #[serde(default)]
+    pub handoff: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub can_relay: bool,
     #[serde(default)]
     pub branch: String,
     #[serde(default)]
@@ -122,6 +171,10 @@ pub struct Job {
     #[serde(default)]
     pub needs_input: bool,
     pub id: String,
+    /// Stable from queueing through completion, even before a turn exists.
+    /// Increments on retry or continuation after an answer.
+    #[serde(default)]
+    pub generation: u64,
     pub file: String,
     pub turn: String,
     pub title: String,
@@ -156,7 +209,19 @@ pub struct Route {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Supervisor {
+    pub enabled: bool,
+    pub summary: String,
+    pub advice: Vec<String>,
+    pub scores: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default)]
+    pub supervisor: Supervisor,
+    #[serde(default)]
+    pub schedules: Vec<Schedule>,
     #[serde(default)]
     pub team: TeamBoard,
     #[serde(default)]

@@ -314,8 +314,12 @@ impl Entry {
         Ok(())
     }
 
-    pub(super) fn restart(&mut self) {
+    pub(super) fn restart(&mut self) -> Result<()> {
         let job = &mut self.job;
+        job.generation = job
+            .generation
+            .checked_add(1)
+            .context("再試行の上限に達しました")?;
         job.status = Status::Queued;
         job.needs_input = false;
         job.seen = false;
@@ -324,9 +328,15 @@ impl Entry {
         job.detail.clear();
         job.workers.clear();
         job.activity.clear();
+        self.resume.eligible = false;
+        self.resume.from.clear();
+        job.notes.clear();
+        job.router_micros = None;
+        job.elapsed = 0;
         job.input_tokens = 0;
         job.output_tokens = 0;
         self.head.clear();
+        Ok(())
     }
 
     pub(super) fn prepare(&self, config: &fuzukue_v3_chat::Config, conserve: bool) -> Reservation {
@@ -511,7 +521,7 @@ impl Queue {
                 entry.prepare(&server.chat, false).message.len() <= 16384,
                 "元の依頼と回答が長すぎます。対話から回答してください"
             );
-            entry.restart();
+            entry.restart()?;
         }
         Ok(())
     }
@@ -595,6 +605,11 @@ impl Queue {
         server: &Server,
     ) -> Result<String> {
         match action {
+            Action::Supervise { enabled } => self.oversight.enabled = enabled,
+            Action::Relay { id, turn, text } => self.relay(&id, &turn, &text)?,
+            Action::Handoff { id, turn, model } => {
+                self.handoff(store, server.demo, &id, &turn, model)?
+            }
             Action::Answers { answers } => self.answer(answers, store, server)?,
             Action::CodexLimits { enabled } => {
                 ensure!(

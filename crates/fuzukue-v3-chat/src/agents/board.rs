@@ -85,6 +85,11 @@ impl Board {
         serde_json::json!(self.0.lock().unwrap().cards)
     }
 
+    pub(super) fn replace(&self, index: usize, model: &str, root: Option<&Path>) -> Result<()> {
+        self.0.lock().unwrap().cards[index].model = model.into();
+        self.update(index, "assisting", root)
+    }
+
     pub(super) fn update(
         &self,
         index: usize,

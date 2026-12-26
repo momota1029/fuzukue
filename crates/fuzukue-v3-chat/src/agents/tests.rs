@@ -421,3 +421,32 @@ async fn solitary_goal_works_only_on_topic_without_unrequested_checks_or_retries
     assert_eq!(fs::read_to_string(dir.path().join("log"))?,"survey processor\nsurvey processor\ndispatch processor\nimpl processor\nconsult processor\nrespond processor\n");
     Ok(())
 }
+
+#[test]
+fn assistance_stays_within_the_approved_isolated_role() -> Result<()> {
+    let (_dir, _repo, mut config) = setup()?;
+    config = config.with_preferences("claude:primary".into(), String::new(), vec![]);
+    let mut run = AgentRun {
+        model: "claude:primary".into(),
+        workers: 1,
+        autonomous: true,
+        candidates: vec!["review".into(), "spare".into()],
+        reviewer: "review".into(),
+        ..Default::default()
+    };
+    assert!(backup_for(&config, &run).is_none());
+    config.supervised = true;
+    assert_eq!(backup_for(&config, &run).unwrap().models.default, "spare");
+    run.tools.push("tests".into());
+    assert!(backup_for(&config, &run).is_none());
+    run.tools.clear();
+    run.autonomous = false;
+    assert!(backup_for(&config, &run).is_none());
+    run.autonomous = true;
+    run.candidates.pop();
+    assert!(backup_for(&config, &run).is_none());
+    run.candidates.push("spare".into());
+    let codex = config.with_preferences("processor".into(), String::new(), vec![]);
+    assert!(backup_for(&codex, &run).is_none());
+    Ok(())
+}

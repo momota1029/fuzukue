@@ -58,6 +58,11 @@ impl Desk {
                                 })),
                         )
                         .child(label(tr!("v3-apps-send")).whitespace_normal());
+                } else if let Some(reason) = self
+                    .chat_modes()
+                    .restriction(fuzukue_v3::PermissionMode::AllowAll)
+                {
+                    local = local.child(label(reason).whitespace_normal());
                 } else {
                     local = local
                         .child(label(tr!("v3-apps-access")).whitespace_normal())
