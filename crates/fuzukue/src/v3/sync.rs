@@ -205,6 +205,7 @@ enum Response {
     List(
         Option<tabs::Session>,
         bool,
+        bool,
         Option<bool>,
         bool,
         bool,
@@ -246,6 +247,7 @@ fn exchange(
     if list {
         if let Reply::Files {
             agents,
+            office,
             chat_permissions,
             dialogue_commands,
             app_skills,
@@ -269,6 +271,7 @@ fn exchange(
             return Ok(Response::List(
                 session,
                 agents,
+                office,
                 chat_permissions,
                 dialogue_commands,
                 app_skills,
@@ -290,6 +293,7 @@ fn exchange(
 
 impl Desk {
     pub fn tick(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.poll_office(w, cx);
         let roots_version = roots::version();
         let roots_changed = self.tabs.roots_version != roots_version;
         if roots_changed && !self.sync_busy && self.online {
@@ -497,6 +501,7 @@ impl Desk {
                             Response::List(
                                 session,
                                 agents,
+                                office,
                                 chat_permissions,
                                 dialogue_commands,
                                 app_skills,
@@ -515,6 +520,8 @@ impl Desk {
                                 this.journal = journal;
                                 this.tabs.app_skills = app_skills;
                                 this.tabs.agents = agents && !demo;
+                                this.office.enabled =
+                                    office && roots::key(&this.config.endpoint).is_some();
                                 this.tabs.chat_permissions = chat_permissions;
                                 this.tabs.dialogue_commands = dialogue_commands;
                                 this.tabs.thread_settings = thread_settings;

@@ -1,0 +1,225 @@
+//! Desktop-only work queue. Planning, importing and branching never run jobs.
+use super::{AgentRun, PermissionMode};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    List,
+    Plan {
+        message: String,
+        #[serde(default)]
+        agents: Option<AgentRun>,
+    },
+    Enqueue {
+        jobs: Vec<Reservation>,
+    },
+    Change {
+        id: String,
+        change: Change,
+    },
+    Fork {
+        file: String,
+        through: String,
+    },
+    Adopt {
+        file: String,
+        from: String,
+        turn: String,
+    },
+    Import {
+        title: String,
+        turns: Vec<Exchange>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Up,
+    Down,
+    Hold,
+    Resume,
+    Retry,
+    Cancel,
+    Dismiss,
+    Resolve,
+    After(Vec<String>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reservation {
+    /// Client-generated idempotency key, also referenced by after.
+    pub id: String,
+    /// Empty creates a fresh, unbound dialogue.
+    pub file: String,
+    pub message: String,
+    #[serde(default)]
+    pub after: Vec<String>,
+    #[serde(default)]
+    pub agents: Option<AgentRun>,
+    #[serde(default)]
+    pub permission: PermissionMode,
+    #[serde(default)]
+    pub workspaces: Vec<String>,
+    #[serde(default)]
+    pub held: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Queued,
+    Held,
+    Blocked,
+    Running,
+    Attention,
+    Done,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Job {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub workers: Vec<super::Worker>,
+    #[serde(default)]
+    pub needs_input: bool,
+    pub id: String,
+    pub file: String,
+    pub turn: String,
+    pub title: String,
+    pub message: String,
+    pub status: Status,
+    pub detail: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub after: Vec<String>,
+    /// False for direct Ask turns outside the queue.
+    pub managed: bool,
+    pub seen: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Exchange {
+    pub message: String,
+    pub reply: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Route {
+    pub held: bool,
+    pub read_only: bool,
+    /// Status questions can be answered from the board without a model call.
+    pub answer: String,
+    pub file: String,
+    pub title: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Board {
+    pub jobs: Vec<Job>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub routes: Vec<Route>,
+    /// File to open after Fork, Adopt, Import.
+    #[serde(default)]
+    pub opened: String,
+}
+
+/// One optional, explicit reservation prefix. These are literal paths, not
+/// globs, shell arguments, Git pathspecs or filesystem capabilities.
+pub fn areas(message: &str) -> Vec<String> {
+    let Some((list, rest)) = message
+        .trim_start()
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']'))
+    else {
+        return vec![];
+    };
+    if !rest.starts_with(char::is_whitespace) || rest.trim().is_empty() {
+        return vec![];
+    }
+    let mut paths = Vec::new();
+    for part in list.split([',', '、']) {
+        let path = part.trim().trim_end_matches('/');
+        if paths.len() >= 16 || !valid_area(path) {
+            return vec![];
+        }
+        paths.push(path.to_owned());
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+pub fn valid_area(path: &str) -> bool {
+    path.len() <= 240
+        && !path
+            .chars()
+            .any(|c| c.is_control() || "\\:<>|*?[]\"".contains(c))
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && part.trim() == part
+                && !part.eq_ignore_ascii_case(".git")
+        })
+}
+
+pub fn covers(area: &str, file: &str) -> bool {
+    file == area
+        || file
+            .strip_prefix(area)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Treat unscoped changes as exclusive. Be conservative even on a host with
+/// case-sensitive files, since workspaces can be shared with another OS.
+pub fn overlap(left: &[String], right: &[String]) -> bool {
+    left.is_empty()
+        || right.is_empty()
+        || left.iter().any(|item| {
+            let item = item.to_lowercase();
+            right.iter().any(|other| {
+                let other = other.to_lowercase();
+                covers(&item, &other) || covers(&other, &item)
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn areas_are_literal_and_directory_aware() {
+        let parts = areas("[docs/, src/lib.rs] update");
+        assert_eq!(parts, ["docs", "src/lib.rs"]);
+        assert!(overlap(&parts, &areas("[DOCS/test.md] update")));
+        assert!(!overlap(&parts, &areas("[docs2,src/lib.rs.bak] update")));
+        assert!(overlap(&parts, &[]));
+        for value in [
+            "../file",
+            "src/../a",
+            "./hello",
+            "/absolute",
+            "C:/x",
+            ".GIT/config",
+            "src/*",
+            "src//q",
+            "a\\b",
+            "A.",
+        ] {
+            assert!(areas(&format!("[{value}] do")).is_empty(), "{value}");
+        }
+        assert!(!covers("src", "src2/file"));
+    }
+}

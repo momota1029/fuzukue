@@ -227,7 +227,7 @@ impl Desk {
             .on_click(cx.listener(|s, _, w, cx| s.edit_agents(false, w, cx)))
     }
 
-    fn edit_agents(&mut self, common: bool, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn edit_agents(&mut self, common: bool, w: &mut Window, cx: &mut Cx) {
         if !self.tabs.agents || (!common && !self.offers_agents()) || w.has_marked_text(cx) {
             return;
         }
@@ -258,6 +258,7 @@ impl Desk {
 enum Role {
     Front,
     Processor,
+    Reviewer,
 }
 
 impl Role {
@@ -265,6 +266,7 @@ impl Role {
         match self {
             Self::Front => tr!("v3-agent-front"),
             Self::Processor => tr!("v3-agent-processor"),
+            Self::Reviewer => tr!("v3-agent-reviewer"),
         }
     }
 }
@@ -310,6 +312,10 @@ struct Panel {
     processor: ModelField,
     front: ModelField,
     use_front: bool,
+    reviewer: ModelField,
+    use_reviewer: bool,
+    verify: bool,
+    economy: bool,
     guidance: Entity<TextareaState>,
     workers: u8,
     candidates: Entity<InputState>,
@@ -335,6 +341,7 @@ impl Panel {
         match role {
             Role::Front => &self.front,
             Role::Processor => &self.processor,
+            Role::Reviewer => &self.reviewer,
         }
     }
 
@@ -342,6 +349,7 @@ impl Panel {
         match role {
             Role::Front => &mut self.front,
             Role::Processor => &mut self.processor,
+            Role::Reviewer => &mut self.reviewer,
         }
     }
 
@@ -361,6 +369,7 @@ impl Panel {
         .unwrap_or_default();
         let processor = ModelField::new(Role::Processor, &initial.model, initial.effort, w, cx);
         let front = ModelField::new(Role::Front, &initial.front, initial.front_effort, w, cx);
+        let reviewer = ModelField::new(Role::Reviewer, &initial.reviewer, String::new(), w, cx);
         let guidance = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .placeholder(tr!("v3-agent-guidance-example"))
@@ -409,6 +418,10 @@ impl Panel {
             processor,
             front,
             use_front: !initial.front.is_empty(),
+            reviewer,
+            use_reviewer: !initial.reviewer.is_empty(),
+            verify: initial.verify,
+            economy: initial.economy,
             guidance,
             workers: initial.workers,
             candidates,
@@ -439,6 +452,18 @@ impl Panel {
                 run.front_effort.clone_from(&self.front.effort);
                 run.guidance = self.guidance.read(cx).value().to_string();
             }
+            if run.workers > 0 {
+                if self.use_reviewer {
+                    anyhow::ensure!(
+                        !self.reviewer.model.read(cx).value().trim().is_empty(),
+                        tr!("v3-agent-reviewer-required")
+                    );
+                    run.reviewer = self.reviewer.id(cx)?;
+                }
+                run.verify = self.verify;
+                run.economy = self.economy;
+            }
+            run.validate()?;
             Ok(run)
         };
         let run = if reset { Ok(None) } else { form().map(Some) };
@@ -474,6 +499,8 @@ impl Panel {
         }
         if role == Role::Front {
             self.use_front = true;
+        } else if role == Role::Reviewer {
+            self.use_reviewer = true;
         }
         self.error.clear();
         let field = self.field_mut(role);
@@ -605,23 +632,35 @@ impl Panel {
     }
     fn role_fields(&self, role: Role, cx: &Context<Self>) -> impl IntoElement {
         let field = self.field(role);
-        let active = role != Role::Front || self.use_front;
+        let active = match role {
+            Role::Front => self.use_front,
+            Role::Reviewer => self.use_reviewer,
+            Role::Processor => true,
+        };
         let mut providers = h_flex()
             .gap_1()
             .flex_wrap()
             .child(div().font_semibold().mr_2().child(role.label()));
-        if role == Role::Front {
+        if role != Role::Processor {
             providers = providers.child(
-                Button::new("agent-front-off")
-                    .label(tr!("v3-agent-front-off"))
-                    .when(!active, |b| b.primary())
-                    .on_click(cx.listener(|panel, _, w, cx| {
-                        if !w.has_marked_text(cx) {
+                Button::new(if role == Role::Front {
+                    "agent-front-off"
+                } else {
+                    "agent-reviewer-off"
+                })
+                .label(tr!("v3-agent-front-off"))
+                .when(!active, |b| b.primary())
+                .on_click(cx.listener(move |panel, _, w, cx| {
+                    if !w.has_marked_text(cx) {
+                        if role == Role::Front {
                             panel.use_front = false;
-                            panel.error.clear();
-                            cx.notify();
+                        } else {
+                            panel.use_reviewer = false;
                         }
-                    })),
+                        panel.error.clear();
+                        cx.notify();
+                    }
+                })),
             );
         }
         for p in [Provider::Codex, Provider::Claude, Provider::OpenRouter] {
@@ -639,10 +678,10 @@ impl Panel {
                     .child(
                         div().flex_1().min_w_0().child(
                             Field::new(&field.model)
-                                .id(if role == Role::Front {
-                                    "agent-front-model"
-                                } else {
-                                    "agent-model"
+                                .id(match role {
+                                    Role::Front => "agent-front-model",
+                                    Role::Processor => "agent-model",
+                                    Role::Reviewer => "agent-reviewer-model",
                                 })
                                 .aria_label(format!("{} · {}", role.label(), tr!("v3-model-name"))),
                         ),
@@ -650,8 +689,10 @@ impl Panel {
                     .when(field.provider != Provider::OpenRouter, |row| {
                         row.child(self.menu(role, false, cx))
                     })
-                    .child(hint(tr!("v3-model-effort")))
-                    .child(self.menu(role, true, cx)),
+                    .when(role != Role::Reviewer, |row| {
+                        row.child(hint(tr!("v3-model-effort")))
+                            .child(self.menu(role, true, cx))
+                    }),
             )
         })
     }
@@ -666,7 +707,7 @@ fn hint(text: &'static str) -> gpui_kit::Div {
 }
 
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let guidance_len = self.guidance.read(cx).value().chars().count();
         let too_long = self.use_front && guidance_len > 1024;
         let mut workers = h_flex().gap_1().flex_wrap();
@@ -688,7 +729,8 @@ impl Render for Panel {
                     })),
             );
         }
-        v_flex()
+        let fields = v_flex()
+            .flex_none()
             .gap_2()
             .child(self.role_fields(Role::Front, cx))
             .child(hint(tr!("v3-agent-front-help")))
@@ -746,6 +788,43 @@ impl Render for Panel {
                             .aria_label(tr!("v3-agent-candidates")),
                     )
                     .child(hint(tr!("v3-agent-routing")))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("agent-economy")
+                                    .label(tr!("v3-agent-economy"))
+                                    .when(self.economy, |b| b.primary())
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.economy = !s.economy;
+                                        s.error.clear();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(hint(tr!("v3-agent-economy-help")).flex_1().min_w_0()),
+                    )
+                    .child(div().h(px(1.)).bg(rgb(0xdfe6e3)).flex_none())
+                    .child(self.role_fields(Role::Reviewer, cx))
+                    .child(hint(tr!("v3-agent-reviewer-help")))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("agent-verify")
+                                    .label(if self.verify {
+                                        tr!("v3-agent-verify-on")
+                                    } else {
+                                        tr!("v3-agent-verify-off")
+                                    })
+                                    .when(self.verify, |b| b.primary())
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.verify = !s.verify;
+                                        s.error.clear();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(hint(tr!("v3-agent-verify-help")).flex_1().min_w_0()),
+                    )
             })
             .when(
                 (self.use_front || self.processor.provider != Provider::Codex) && self.workers == 0,
@@ -762,6 +841,15 @@ impl Render for Panel {
                             .child(hint(tr!("v3-agent-sharing"))),
                     )
                 },
+            );
+        v_flex()
+            .gap_2()
+            .child(
+                v_flex()
+                    .id("agent-fields")
+                    .max_h((w.viewport_size().height - px(226.)).max(px(150.)))
+                    .overflow_y_scroll()
+                    .child(fields),
             )
             .when(!self.error.is_empty(), |panel| {
                 panel.child(

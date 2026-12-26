@@ -600,6 +600,9 @@ mod tests {
             workers: 3,
             candidates: vec!["openrouter:provider/model".into()],
             effort: "high".into(),
+            reviewer: "claude:haiku".into(),
+            verify: true,
+            economy: true,
         };
         let other = ":dialogue:0123456789abcdef0123456789abcdef";
         tabs.save_agents(true, Some(DIALOGUE), Some(team.clone()))?;

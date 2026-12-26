@@ -65,7 +65,12 @@ struct Choice {
 
 /// The router can only return a one-based rule index. Neither its output nor
 /// the user's message may supply an executable, option or model identifier.
-pub(super) async fn select(config: &Config, path: &Path, input: &Input) -> (String, String) {
+pub(super) async fn select(
+    config: &Config,
+    path: &Path,
+    input: &Input,
+    tx: &super::mpsc::Sender<super::Event>,
+) -> (String, String) {
     let models = &config.models;
     if !models.rules.is_empty() {
         let stage = codex::Stage::Select {
@@ -78,7 +83,7 @@ pub(super) async fn select(config: &Config, path: &Path, input: &Input) -> (Stri
         // Fall back to the default model if this optional selection stalls.
         let selection = tokio::time::timeout(
             config.selector_limit,
-            codex::invoke::<Choice>(config, path, input, stage, None),
+            codex::invoke::<Choice>(config, path, input, stage, Some(tx)),
         )
         .await;
         if let Ok(Ok(choice)) = selection {

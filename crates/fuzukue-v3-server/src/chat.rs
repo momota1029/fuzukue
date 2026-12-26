@@ -50,7 +50,8 @@ fn wsl_apps_path(path: &str, distro: &str) -> Option<String> {
 
 type TurnKey = (String, String, String);
 pub(super) struct Active {
-    pub abort: tokio::task::AbortHandle,
+    abort: tokio::task::AbortHandle,
+    queued: bool,
     steering: chat::Steering,
     desktop_only: bool,
     development: bool,
@@ -60,6 +61,21 @@ pub(super) type Running =
     std::sync::Arc<std::sync::Mutex<std::collections::HashMap<TurnKey, std::sync::Arc<Active>>>>;
 
 impl Server {
+    pub(super) fn stop_turn(&self, key: TurnKey, via_office: bool) -> Result<()> {
+        let mut running = self.running.lock().unwrap();
+        let active = running
+            .get(&key)
+            .context("この依頼はすでに終了しています")?;
+        ensure!(
+            via_office || !active.queued,
+            "予約した依頼は作業一覧から停止してください"
+        );
+        let active = running.remove(&key).unwrap();
+        drop(running);
+        active.abort.abort();
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn steer(
         &self,
@@ -158,10 +174,12 @@ impl Server {
         open_apps: std::collections::BTreeMap<String, String>,
         notebook: String,
         skills: fuzukue_v3::skills::Skills,
+        launch: Option<super::office::Launch<'_>>,
     ) -> Result<Reply> {
         ensure!(
             !id.is_empty()
                 && id.len() <= 128
+                && (launch.is_some() || !id.starts_with("office/"))
                 && (!message.trim().is_empty() || !attachments.is_empty())
                 && message.len() <= 16384,
             "依頼または識別子が不正です"
@@ -171,8 +189,10 @@ impl Server {
         } else {
             message
         };
-        let desktop_only = local_cli || desktop.is_some();
+        let queued = launch.is_some();
+        let desktop_only = queued || local_cli || desktop.is_some();
         let command_access = permission.commands() || development.is_some();
+        super::office::check_scope(command_access, agents.as_ref(), &message)?;
         let mut store = self.store.lock().unwrap();
         ensure!(
             fuzukue_v3::is_dialogue(&file)
@@ -260,6 +280,11 @@ impl Server {
                 }
             }
         }
+        let paths = roots
+            .iter()
+            .chain(&workspaces)
+            .map(|(_, path)| path.clone())
+            .collect::<Vec<_>>();
         let bridge = chat::Bridge::new(project, tabs, store.folders.references(&references)?)?
             .with_permission(permission)
             .with_apps(open_apps)?;
@@ -403,6 +428,20 @@ impl Server {
             .filter(|_| !research && development.is_none())
             .map(|r| r.kind.clone())
             .unwrap_or_default();
+        let areas = super::office::areas(agents.as_ref(), &message);
+        let conflict = store.command_conflict(queued, &paths, &areas);
+        // A reservation is already accepted. A busy room, root or process
+        // leaves it queued. Releasing the competing permit wakes dispatch.
+        // Check before copying a potentially large running transcript.
+        if queued
+            && (conflict
+                || store
+                    .cached(&file)?
+                    .room(&file, &room)
+                    .is_some_and(|r| r.active()))
+        {
+            return Ok(Reply::Accepted);
+        }
         let mut document = store.doc(&file)?;
         let doc = document.room_mut(&room)?;
         let pending = super::inbox::prepare(doc, attachments)?;
@@ -412,7 +451,8 @@ impl Server {
             .collect::<Vec<_>>();
         if let Some(t) = doc.turns.iter().find(|t| t.id == id) {
             ensure!(
-                t.attachments == names
+                !queued
+                    && t.attachments == names
                     && t.agents == agents
                     && t.permission.is_none_or(|p| p == permission)
                     && t.skill_bases == skill_bases
@@ -424,12 +464,13 @@ impl Server {
             );
             return Ok(Reply::Accepted);
         }
+        let permit = self.jobs.clone().try_acquire_owned();
+        if queued && permit.is_err() {
+            return Ok(Reply::Accepted);
+        }
         ensure!(!doc.active(), "この対話では別の依頼を処理中です");
-        let permit = self
-            .jobs
-            .clone()
-            .try_acquire_owned()
-            .context("依頼が集中しています")?;
+        ensure!(!conflict, "同じ範囲で別の作業を処理中です");
+        let permit = permit.context("依頼が集中しています")?;
         let mut remaining = 96 * 1024usize;
         let mut history = doc
             .turns
@@ -453,8 +494,16 @@ impl Server {
             .map(|t| (t.user_message(), t.reply.clone()))
             .collect::<Vec<_>>();
         history.reverse();
+        if let Some(launch) = launch {
+            launch.claim(&store, &paths, &id)?;
+        }
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
+            workspaces: roots
+                .iter()
+                .chain(&workspaces)
+                .map(|(alias, _)| alias.clone())
+                .collect(),
             agents: agents.clone(),
             permission: Some(permission),
             cancellable: true,
@@ -475,12 +524,28 @@ impl Server {
         let steering = chat::Steering::default();
         let config = store
             .configured(self.chat.clone(), app_id)
+            .with_recovery(store.home.join("agent-recovery"))
             .with_steering(steering.clone())
             .with_access(permission, roots)
             .with_local_cli(local_cli, apps)
             .with_journal(journal)
             .with_bridge(bridge)
             .with_inbox(inbox, names);
+        let config = if areas.is_empty() {
+            config
+        } else {
+            config.with_bulletin(areas.clone(), store.bulletin(&paths, &areas))
+        };
+        if !paths.is_empty() {
+            store.command_roots.insert(
+                file.clone(),
+                super::office::Claim {
+                    queued,
+                    roots: paths,
+                    paths: areas,
+                },
+            );
+        }
         if let Some(app) = app {
             documents.insert("app.yu".into(), app);
         }
@@ -525,6 +590,7 @@ impl Server {
             key.clone(),
             std::sync::Arc::new(Active {
                 abort: runner.abort_handle(),
+                queued,
                 steering,
                 desktop_only,
                 development: command_access,
@@ -533,6 +599,7 @@ impl Server {
         );
         drop(store);
         self.runtime.spawn(async move {
+            let _wake = owner.office.wake_on_drop();
             let _permit = permit;
             while let Some(event) = rx.recv().await {
                 if let Err(e) = progress(&mut owner.store.lock().unwrap(), &file, &room, &id, event)
@@ -605,16 +672,25 @@ impl Server {
             }
             let mut store = owner.store.lock().unwrap();
             store.drafts.remove(&key);
-            if cancelled {
+            let finished = if cancelled {
                 if let Err(e) = stopped(&mut store, &file, &room, &id) {
                     eprintln!("chat stop: {e:#}");
                 }
-                return;
-            }
-            if let Err(e) = finish(&mut store, &file, &room, &id, result) {
+                false
+            } else if let Err(e) = finish(&mut store, &file, &room, &id, result) {
                 eprintln!("chat: {e:#}");
                 let _ = finish(&mut store, &file, &room, &id, Err(e));
-            } else if let Ok(doc) = store.doc(&file) {
+                false
+            } else {
+                true
+            };
+            if let Err(e) = store.release_claim(&file, &id) {
+                eprintln!("claim: {e:#}");
+            }
+            if !finished {
+                return;
+            }
+            if let Ok(doc) = store.doc(&file) {
                 drop(store);
                 if let Some(turn) = doc
                     .room(&file, &room)
@@ -798,6 +874,12 @@ fn finish(
             );
             t.suggestions = out.suggestions;
             t.reply = out.reply;
+            if t.tasks.is_empty() && t.agents.as_ref().is_some_and(|run| !run.front.is_empty()) {
+                if let Some(question) = t.reply.trim_start().strip_prefix("[decision]") {
+                    t.reply = question.trim_start().to_owned();
+                    t.needs_input = true;
+                }
+            }
             t.skill_edit = skill;
             t.document_edit = out.edits.contains_key("manuscript.yu");
             t.phase = if let Some(edit) = out.edits.values().next() {
@@ -1123,6 +1205,57 @@ mod tests {
             panic!()
         };
         assert!(unchanged.chat.is_none() && unchanged.earlier == 0);
+        Ok(())
+    }
+
+    #[test]
+    fn decision_markers_require_a_direct_reply_from_the_front() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut store = Store::open(d.path(), &d.path().join("history"))?;
+        let file = fuzukue_v3::DIALOGUE;
+        for (i, front, assigned) in [(0, "front", false), (1, "", false), (2, "front", true)] {
+            let id = format!("ask-{i}");
+            let mut doc = store.doc(file)?;
+            doc.room_mut("")?.turns.push(Turn {
+                id: id.clone(),
+                message: "決めたいこと".into(),
+                agents: Some(fuzukue_v3::AgentRun {
+                    front: front.into(),
+                    ..Default::default()
+                }),
+                tasks: if assigned {
+                    vec![Worker::default()]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            });
+            store.commit(file, doc)?;
+            finish(
+                &mut store,
+                file,
+                "",
+                &id,
+                Ok(Output {
+                    saves: vec![],
+                    suggestions: vec![],
+                    note: String::new(),
+                    edits: BTreeMap::new(),
+                    reply: "[decision] 選択は？".into(),
+                }),
+            )?;
+            let doc = store.doc(file)?;
+            let turn = doc.room(file, "").unwrap().turns.last().unwrap();
+            assert_eq!(turn.needs_input, i == 0);
+            assert_eq!(
+                turn.reply,
+                if i == 0 {
+                    "選択は？"
+                } else {
+                    "[decision] 選択は？"
+                }
+            );
+        }
         Ok(())
     }
 

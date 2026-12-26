@@ -5,6 +5,7 @@ pub mod math;
 pub mod memory;
 pub mod merge;
 pub mod migration;
+pub mod office;
 pub mod replica;
 pub mod skills;
 pub mod wire;
@@ -123,6 +124,12 @@ pub struct AgentRun {
     /// Zero keeps the ordinary dialogue. Nonzero opts in to Git integration.
     pub workers: u8,
     pub candidates: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviewer: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub verify: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub economy: bool,
 }
 
 impl AgentRun {
@@ -163,13 +170,25 @@ impl AgentRun {
                 "Claude の推論の強さを確認してください"
             );
         }
+        ensure!(
+            self.workers > 0 || (self.reviewer.is_empty() && !self.verify && !self.economy),
+            "レビュー・統合テスト・節約運転には Git の作業先が必要です"
+        );
+        ensure!(
+            self.reviewer.is_empty() || valid_model(&self.reviewer),
+            "レビュー担当のモデル名を確認してください"
+        );
         for (i, model) in self.candidates.iter().enumerate() {
             ensure!(
                 valid_model(model) && model != &self.model && !self.candidates[..i].contains(model),
                 "候補には重複のないモデル名を指定してください"
             );
         }
-        for model in self.candidates.iter().chain([&self.model, &self.front]) {
+        for model in self
+            .candidates
+            .iter()
+            .chain([&self.model, &self.front, &self.reviewer])
+        {
             if let Some(id) = model.strip_prefix("claude:") {
                 ensure!(valid_model(id), "Claude のモデル名を確認してください");
             }
@@ -426,6 +445,10 @@ pub enum WorkspaceOp {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Office {
+        key: String,
+        action: office::Action,
+    },
     ModelCatalog,
     ModelPreferences,
     SetModelPreferences {
@@ -740,6 +763,9 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    Office {
+        board: office::Board,
+    },
     DevelopmentDiff {
         text: String,
     },
@@ -799,6 +825,8 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        office: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         agents: bool,
         #[serde(default)]
@@ -953,6 +981,10 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_input: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<AgentRun>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1053,6 +1085,8 @@ impl Phase {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Worker {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

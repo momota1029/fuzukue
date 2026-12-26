@@ -21,6 +21,7 @@ mod chat_start;
 #[path = "../chat_ui.rs"]
 #[allow(dead_code)]
 mod chat_ui;
+mod codex_import;
 mod compared;
 mod forge;
 #[path = "../i18n.rs"]
@@ -62,6 +63,7 @@ mod language;
 mod manuscripts;
 use fuzukue_v3::merge;
 mod models;
+mod office;
 mod paper;
 mod permissions;
 mod picture;
@@ -241,6 +243,9 @@ fn main() -> Result<()> {
         local,
         addr,
     };
+    // Some local launchers stop the server as soon as this process exits.
+    // Keep its private pipe alive after the last window closes.
+    let launched = roots::key(&config.endpoint).map(|key| (config.endpoint.clone(), key));
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -249,6 +254,9 @@ fn main() -> Result<()> {
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             open_desk(config, cx).expect("open v3 window");
         });
+    if let Some((endpoint, key)) = launched {
+        roots::drain(&endpoint, key);
+    }
     Ok(())
 }
 
@@ -345,6 +353,7 @@ struct Desk {
     appearance: appearance::Style,
     style_open: bool,
     models: Option<Entity<models::Panel>>,
+    office: office::Office,
     materials: Entity<materials::Materials>,
     attachments: HashMap<(String, usize), Entity<materials::Materials>>,
     last_app: usize,
@@ -563,6 +572,7 @@ impl Desk {
             chatting: false,
             settings: false,
             models: None,
+            office: Default::default(),
             materials,
             attachments: Default::default(),
             last_app: active,
@@ -661,6 +671,7 @@ impl Desk {
             || self.prompt.read(cx).text().len() != 0
             || self.drafts.values().any(|draft| !draft.is_empty())
             || self.uploads.unsent()
+            || self.office.unsent(cx)
             || self
                 .supplements
                 .values()

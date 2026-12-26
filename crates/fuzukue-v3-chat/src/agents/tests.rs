@@ -1,0 +1,311 @@
+//! A deterministic CLI fixture exercises the full worker protocol. The
+//! verifier runs the fixture's real unittest suite, never the user's project.
+use super::*;
+use std::{fs, os::unix::fs::PermissionsExt};
+use tempfile::TempDir;
+
+const CLI: &str = r#"#!/usr/bin/env python3
+from pathlib import Path
+import os, json, sys, subprocess
+args = sys.argv[1:]
+if args == ["exec", "--help"]:
+    print("--json\n--output-last-message\n--no-subagents")
+    sys.exit()
+def opt(name):
+    return args[args.index(name)+1]
+def log(message):
+    with Path(__file__).with_name("log").open("a") as out:
+        print(message, file=out)
+assert not {"OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"} & os.environ.keys()
+code = Path("answer.py")
+if args[0] == "sandbox":
+    assert "sandbox_workspace_write.network_access=false" in args
+    assert not {"OPENAI_API_KEY", "CODEX_API_KEY", "GH_TOKEN"} & os.environ.keys()
+    argv = args[args.index("--")+1:]
+    assert Path(argv[0]).is_absolute() and "unittest" in argv
+    assert Path.cwd().name.startswith("fuzukue-job-")
+    assert not Path("temp.result").exists()
+    Path("temp.result").touch()
+    log("test " + code.read_text().strip())
+    sys.exit(subprocess.run(argv).returncode)
+assert "--json" in args and not any("mcp_servers" in a for a in args)
+prompt = sys.stdin.read()
+packet = json.loads(prompt.splitlines()[-1])
+model = opt("--model")
+if opt("--sandbox") == "read-only":
+    assert not code.exists() and "features.shell_tool=false" in args
+    phase = packet["stage"]["phase"]
+    log(phase+" "+model)
+    msg = packet["input"]["message"]
+    if phase == "review":
+        assert model == "inspector"
+        if json.loads(msg)["request"] == "scoped":
+            assert json.loads(msg)["office"]["areas"] == ["answer.py"]
+        approved = "+answer = 42" in json.loads(msg)["diff"] and json.loads(msg)["request"] != "reject"
+        result = dict(approved=approved,findings="" if approved else "use 42")
+    elif phase == "dispatch":
+        assert "[decision]" in prompt
+        if json.loads(msg)["request"]["message"] == "scoped":
+            assert json.loads(msg)["request"]["office"]["bulletin"] == "docs"
+            result = dict(reply="",tasks=[dict(task=t,choice=0,paths=["answer.py"]) for t in ["one","two"]])
+        else:
+            result = dict(reply="",tasks=[dict(task=t,choice=0) for t in ["A","B"]])
+    else:
+        assert phase == "respond" and msg == "which"
+        result = dict(reply="1")
+    response = json.dumps(result)
+else:
+    assert opt("--sandbox") == "workspace-write" and "--add-dir" not in args
+    assert "sandbox_workspace_write.network_access=false" in args
+    msg = packet["message"]
+    task = json.loads(msg)["assignment"] if msg.startswith("{") else msg
+    log(task+" "+model)
+    if task in ("A", "B"):
+        payload = json.loads(msg)
+        board = payload["board"]
+        assert board == json.loads(Path(".git/fuzukue-board.json").read_text())
+        assert {entry["task"] for entry in board} == {"A", "B"}
+        assert board[payload["worker_id"]]["state"] == "running"
+    if task == "one\ntwo":
+        assert json.loads(msg)["office"]["areas"] == ["answer.py"]
+        assert json.loads(msg)["paths"] == ["answer.py"]
+    if task == "競合修復":
+        assert "<<<<<<< " in code.read_text()
+    if task == "レビュー指摘の修正":
+        assert json.loads(msg)["issue"] == "use 42"
+    if task in ("A", "B", "first", "fail", "reject", "broken"):
+        answer = 1 if task == "A" else 2
+    elif task in ("テスト失敗の修正", "競合修復"):
+        answer = 4 if json.loads(msg)["original_request"] == "broken" else 3
+    else:
+        answer = 42
+    code.write_text("answer = %d\n" % answer)
+    if task == "fail":
+        sys.exit(1)
+    response = "done"
+Path(opt("--output-last-message")).write_text(response)
+print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=7,output_tokens=3))))
+"#;
+
+fn setup() -> Result<(TempDir, TempDir, Config)> {
+    let dir = tempfile::tempdir()?;
+    let cli = dir.path().join("codex");
+    fs::write(&cli, CLI)?;
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+    let repo = crate::isolated::tests::python_fixture()?;
+    let config = Config::codex(cli)
+        .with_recovery(dir.path().join("backups"))
+        .with_slots(1)?
+        .with_access(
+            PermissionMode::Auto,
+            vec![("repo".into(), repo.path().to_owned())],
+        );
+    Ok((dir, repo, config))
+}
+
+fn run() -> AgentRun {
+    AgentRun {
+        model: "processor".into(),
+        workers: 1,
+        verify: true,
+        reviewer: "inspector".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn independent_conflict_repair_then_review_and_reverification() -> Result<()> {
+    let (dir, repo, config) = setup()?;
+    let (tx, mut rx) = mpsc::channel(64);
+    let (output, pending) = prepare(
+        config,
+        text("split".into()),
+        tx,
+        Some(AgentRun {
+            workers: 2,
+            ..run()
+        }),
+    )
+    .await?;
+    let mut usage = (0, 0);
+    while let Some(event) = rx.recv().await {
+        if let Event::Usage { input, output } = event {
+            usage.0 += input;
+            usage.1 += output;
+        }
+    }
+    assert_eq!(usage, (7 * 7, 3 * 7));
+    let log = fs::read_to_string(dir.path().join("log"))?;
+    assert!(log.ends_with("競合修復 processor\ntest answer = 3\nreview inspector\nレビュー指摘の修正 processor\ntest answer = 42\nreview inspector\n"),"{log}");
+    assert!(output.reply.contains("検査合格") && output.reply.contains("承認"));
+    let code = repo.path().join("answer.py");
+    assert_eq!(fs::read_to_string(&code)?, "answer = 0\n");
+    pending.unwrap().apply(repo.path())?;
+    assert_eq!(fs::read_to_string(code)?, "answer = 42\n");
+    assert!(!repo.path().join("temp.result").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_failure_gets_one_repair_and_real_rerun() -> Result<()> {
+    let (dir, repo, config) = setup()?;
+    let (tx, _rx) = mpsc::channel(64);
+    let (_, pending) = prepare(
+        config,
+        text("first".into()),
+        tx,
+        Some(AgentRun {
+            reviewer: String::new(),
+            ..run()
+        }),
+    )
+    .await?;
+    assert_eq!(
+        fs::read_to_string(dir.path().join("log"))?,
+        "first processor\ntest answer = 2\nテスト失敗の修正 processor\ntest answer = 3\n"
+    );
+    pending.unwrap().apply(repo.path())?;
+    assert_eq!(
+        fs::read_to_string(repo.path().join("answer.py"))?,
+        "answer = 3\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_on_worker_error_conflict_and_late_live_edit() -> Result<()> {
+    for (task, workers) in [("fail", 1), ("split", 2), ("edit", 1)] {
+        let (dir, repo, config) = setup()?;
+        let (tx, _rx) = mpsc::channel(64);
+        let result = prepare(
+            config,
+            text(task.into()),
+            tx,
+            Some(AgentRun {
+                workers,
+                verify: false,
+                reviewer: String::new(),
+                ..run()
+            }),
+        )
+        .await;
+        let code = repo.path().join("answer.py");
+        let error = if task == "edit" {
+            let (_, pending) = result?;
+            fs::write(&code, "answer = 99\n")?;
+            pending.unwrap().apply(repo.path()).unwrap_err()
+        } else {
+            result.err().context("expected preparation to fail")?
+        };
+        assert!(error.to_string().contains("保管"), "{error:#}");
+        assert_eq!(
+            fs::read_to_string(&code)?,
+            if task == "edit" {
+                "answer = 99\n"
+            } else {
+                "answer = 0\n"
+            }
+        );
+        let saved = fs::read_dir(dir.path().join("backups"))?
+            .next()
+            .unwrap()?
+            .path();
+        assert!(saved.join("base.txt").is_file());
+        assert!(fs::read_to_string(saved.join("worker-1.patch"))?.contains("answer = "));
+        assert_eq!(saved.join("worker-2.patch").exists(), workers == 2);
+        assert_eq!(saved.join("integrated.patch").exists(), task == "edit");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn economy_and_stateless_route_preserve_usage() -> Result<()> {
+    let (dir, _repo, config) = setup()?;
+    let result = route(config.clone(), "desk".into(), String::new(), "which".into()).await?;
+    assert_eq!(result, ("1".into(), 7, 3));
+    let (tx, _rx) = mpsc::channel(64);
+    let _ = prepare(
+        config,
+        text("誤字を直して".into()),
+        tx,
+        Some(AgentRun {
+            workers: 4,
+            candidates: vec!["small".into(), "other".into()],
+            economy: true,
+            reviewer: String::new(),
+            verify: false,
+            ..run()
+        }),
+    )
+    .await?;
+    assert_eq!(
+        fs::read_to_string(dir.path().join("log"))?,
+        "respond desk\n誤字を直して small\n"
+    );
+    assert!(!economy::light("誤字の自動修正を実装して"));
+    assert!(!economy::direct_edit("誤字を修正してもいい？"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_file_is_assigned_once_and_scope_reaches_roles() -> Result<()> {
+    let (dir, repo, config) = setup()?;
+    let (tx, mut rx) = mpsc::channel(64);
+    let (_, pending) = prepare(
+        config.with_bulletin(vec!["answer.py".into()], "docs".into()),
+        text("scoped".into()),
+        tx,
+        Some(AgentRun {
+            workers: 2,
+            verify: false,
+            ..run()
+        }),
+    )
+    .await?;
+    let mut assigned = vec![];
+    while let Some(event) = rx.recv().await {
+        if let Event::Assign(workers) = event {
+            assigned = workers;
+        }
+    }
+    assert_eq!(assigned.len(), 1);
+    assert_eq!(assigned[0].paths, ["answer.py"]);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("log"))?,
+        "dispatch processor\none\ntwo processor\nreview inspector\n"
+    );
+    pending.unwrap().apply(repo.path())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_failure_keeps_work_without_publication() -> Result<()> {
+    for task in ["reject", "broken"] {
+        let (dir, repo, config) = setup()?;
+        let (tx, _rx) = mpsc::channel(64);
+        let result = prepare(
+            config,
+            text(task.into()),
+            tx,
+            Some(AgentRun {
+                verify: task == "broken",
+                ..run()
+            }),
+        )
+        .await;
+        let error = result.err().context("a failing revision must not land")?;
+        let log = fs::read_to_string(dir.path().join("log"))?;
+        let counter = if task == "reject" {
+            "review inspector"
+        } else {
+            "test answer ="
+        };
+        assert_eq!(log.matches(counter).count(), 2, "{error:#} {log}");
+        assert!(format!("{error:#}").contains("保管"));
+        assert_eq!(
+            fs::read_to_string(repo.path().join("answer.py"))?,
+            "answer = 0\n"
+        );
+    }
+    Ok(())
+}

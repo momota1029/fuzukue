@@ -76,6 +76,19 @@ V3_SHOT_PACE=3 V3_SHOT_DEVELOPMENT=agents bash scripts/shot.sh --fuzukue-v3 /tmp
 `agents-merged.png` で担当別の報告、変更の統合とトークン数、`agents-restored.png` で共通設定に戻した状態を確認できます。
 `python3 -B scripts/test-v3-agents.py /path/to/fuzukue-v3-server` では単独回答、競合、中断、再接続も検査します。
 
+### 総合受付・AI 掲示板
+
+```sh
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=office bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-office
+python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
+```
+
+模擬 CLI と使い捨ての Git リポジトリで、［総合受付］からの振り分け（`office-plan.png`）、
+予約と判断待ち（`office-queue.png`）、重複した担当範囲の待機（`office-progress.png`）を確認します。
+`office-preview.png` と `office-branch.png` は一時ホームの模擬履歴を取り込む前後です。
+窓を閉じた後に先行作業を完了させ、待機していた予約の終了まで検査します。
+モデルや検査の共通設定は `V3_SHOT_DEVELOPMENT=agents` の `agents-review.png` で確認できます。
+
 ### すべて閉じて更新
 
 ```sh

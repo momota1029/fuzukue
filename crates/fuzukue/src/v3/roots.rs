@@ -60,6 +60,20 @@ pub fn init() {
 pub(super) fn key(server: &Endpoint) -> Option<String> {
     keys().read().unwrap().get(&server.address()).cloned()
 }
+// Only an explicit busy reply from the launcher-owned server keeps us
+// around. On disconnect never reconnect with the old launch secret.
+pub(super) fn drain(server: &Endpoint, key: String) {
+    let mut connection = server.connection();
+    loop {
+        match connection.call(Request::DesktopIdle { key: key.clone() }) {
+            Err(error) if error.to_string() == "work in progress" => {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+            _ => break,
+        }
+    }
+}
+
 // Never grant other launcher-only operations to a remote workspace manager.
 fn manager_key(server: &Endpoint) -> Option<String> {
     if server.manages_workspaces() {

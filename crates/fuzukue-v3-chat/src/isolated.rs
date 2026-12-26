@@ -8,12 +8,16 @@ use std::{
     sync::Mutex,
 };
 use tempfile::TempDir;
+mod proposals;
 
 pub(crate) struct Workspace {
+    areas: Vec<String>,
     root: PathBuf,
     source: Source,
     scratch: TempDir,
     workers: Mutex<BTreeMap<usize, TempDir>>,
+    proposals: BTreeMap<usize, String>,
+    conflict: Option<(String, BTreeSet<String>)>,
     merged: Option<String>,
     failed: bool,
 }
@@ -230,7 +234,10 @@ impl Workspace {
             root,
             source,
             scratch,
+            areas: vec![],
             workers: Default::default(),
+            proposals: Default::default(),
+            conflict: None,
             merged: None,
             failed: false,
         })
@@ -276,67 +283,17 @@ impl Workspace {
         ]))
     }
 
-    pub(crate) fn collect(&mut self, index: usize) -> Result<String> {
-        ensure!(!self.failed, "統合を中止しました");
-        self.failed = true;
-        let copy = self
-            .workers
-            .get_mut()
-            .unwrap()
-            .remove(&index)
-            .context("担当の作業先がありません")?;
-        ensure!(
-            copy.path().symlink_metadata()?.is_dir(),
-            "担当の作業先が変わりました"
-        );
-        let work = copy.path().canonicalize()?;
-        // Ignore the worker's index, refs and local Git configuration. Capture
-        // commits, staged files, unstaged edits and non-ignored new files alike.
-        run(self.scratch(&work)?.args(["read-tree", &self.source.head]))?;
-        run(self.scratch(&work)?.args(["add", "--all", "--", "."]))?;
-        let tree = run(self.scratch(&work)?.arg("write-tree"))?;
-        let stat = self.stat(&tree)?;
-        if !stat.is_empty() {
-            let candidate = self.commit(&tree)?;
-            self.merged = Some(if let Some(previous) = &self.merged {
-                // Each snapshot has the same parent. A clean three-way merge
-                // can include disjoint edits within a single file.
-                let out = git(self.scratch.path())
-                    .args([
-                        "merge-tree",
-                        "--write-tree",
-                        "--name-only",
-                        "--no-messages",
-                        previous,
-                        &candidate,
-                    ])
-                    .output()?;
-                let result = String::from_utf8(out.stdout)?;
-                if out.status.code() == Some(1) {
-                    let paths = result
-                        .lines()
-                        .skip(1)
-                        .take(8)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    bail!("担当間で変更が競合しました。作業先は変更していません。{paths}");
-                }
-                ensure!(
-                    out.status.success(),
-                    "Git 2.38 以降の merge-tree が必要です"
-                );
-                self.commit(
-                    result
-                        .lines()
-                        .next()
-                        .context("Git の統合結果がありません")?,
-                )?
-            } else {
-                candidate
-            });
-        }
-        self.failed = false;
-        Ok(stat)
+    #[cfg(test)]
+    fn collect(&mut self, index: usize) -> Result<String> {
+        self.capture(index)?;
+        self.integrate(index)?;
+        self.proposals
+            .get(&index)
+            .map_or(Ok(String::new()), |id| self.stat(id))
+    }
+
+    pub(crate) fn limit(&mut self, areas: Vec<String>) {
+        self.areas = areas;
     }
 
     pub(crate) fn preview(&self) -> Result<String> {
@@ -344,10 +301,32 @@ impl Workspace {
             !self.failed && self.workers.lock().unwrap().is_empty(),
             "全担当の変更が揃っていません"
         );
-        self.stat(self.merged.as_ref().unwrap_or(&self.source.head))
+        let tree = self.merged.as_ref().unwrap_or(&self.source.head);
+        if !self.areas.is_empty() {
+            let changed = run(git(self.scratch.path()).args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &self.source.head,
+                tree,
+                "--",
+            ]))?;
+            for path in changed.split_terminator('\0') {
+                ensure!(
+                    self.areas
+                        .iter()
+                        .any(|area| fuzukue_v3::office::covers(area, path)),
+                    "掲示板で指定した担当範囲の外に変更があります。{path}"
+                );
+            }
+        }
+        self.stat(tree)
     }
 
-    pub(crate) fn apply(self) -> Result<String> {
+    pub(crate) fn apply(&self) -> Result<String> {
         let stat = self.preview()?;
         let Some(merged) = &self.merged else {
             return Ok(stat);
@@ -438,7 +417,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
@@ -454,6 +433,33 @@ mod tests {
         run(git(path).args(["add", "."]))?;
         run(git(path).args(["commit", "-qm", "base"]))?;
         Ok(dir)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn python_fixture() -> Result<TempDir> {
+        let dir = repo()?;
+        let path = dir.path();
+        fs::write(path.join("answer.py"), "answer = 0\n")?;
+        fs::write(path.join("test_answer.py"), "import unittest\nfrom answer import answer\nclass TestAnswer(unittest.TestCase):\n    def test_answer(self): self.assertIn(answer, [3,42])\n")?;
+        run(git(path).args(["add", "."]))?;
+        run(git(path).args(["commit", "-qm", "test fixture"]))?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn every_file_must_belong_to_the_claim_before_promotion() -> Result<()> {
+        let dir = repo()?;
+        let mut job = Workspace::new(dir.path())?;
+        job.limit(vec!["code".to_owned()]);
+        let fork = job.fork(0)?;
+        fs::write(fork.join("code"), "permitted")?;
+        fs::write(fork.join("code2"), "outside")?;
+        job.collect(0)?;
+        assert!(job.preview().is_err());
+        assert!(job.apply().is_err());
+        assert_eq!(fs::read_to_string(dir.path().join("code"))?, SOURCE);
+        assert!(!dir.path().join("code2").exists());
+        Ok(())
     }
 
     #[test]

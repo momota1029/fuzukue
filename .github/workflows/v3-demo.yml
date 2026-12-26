@@ -153,6 +153,7 @@ jobs:
           python3 -B scripts/test-v3-tls.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-development.py "$PWD/target/release/fuzukue-v3-server"
           python3 -B scripts/test-v3-agents.py "$PWD/target/release/fuzukue-v3-server"
+          python3 -B scripts/test-v3-office.py "$PWD/target/release/fuzukue-v3-server"
           mkdir linux
           for binary in target/release/{fuzukue-v3-server,fuzukue-v3-client,yumark-app,yulang-lsp,examples/yumark_canvas}; do
             strip --strip-unneeded -o "linux/$(basename "$binary")" "$binary"

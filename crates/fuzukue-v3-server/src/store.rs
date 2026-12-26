@@ -137,7 +137,9 @@ pub struct Store {
     guides: std::sync::Mutex<HashMap<PathBuf, LayoutGuide>>,
     pub folders: crate::folders::Folders,
     root: PathBuf,
-    home: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) summaries: HashMap<String, super::office::Summary>,
+    pub(super) command_roots: HashMap<String, super::office::Claim>,
     cache: HashMap<String, Document>,
     pub drafts: HashMap<(String, String, String), String>,
     threads: Vec<Thread>,
@@ -392,6 +394,8 @@ impl Store {
             root,
             home,
             cache: HashMap::new(),
+            summaries: HashMap::new(),
+            command_roots: HashMap::new(),
             guides: Default::default(),
             drafts: HashMap::new(),
             _lock: lock,
@@ -411,12 +415,18 @@ impl Store {
         }
         Ok(())
     }
-    fn publish_thread(&mut self, thread: Thread) -> Result<Reply> {
+    pub(super) fn publish_thread(&mut self, thread: Thread) -> Result<Reply> {
+        self.publish_threads(std::slice::from_ref(&thread))?;
+        Ok(Reply::Thread { thread })
+    }
+    pub(super) fn publish_threads(&mut self, changes: &[Thread]) -> Result<()> {
         let mut updated = self.threads.clone();
-        if let Some(item) = updated.iter_mut().find(|t| t.key == thread.key) {
-            *item = thread.clone();
-        } else {
-            updated.insert(0, thread.clone());
+        for thread in changes {
+            if let Some(item) = updated.iter_mut().find(|t| t.key == thread.key) {
+                *item = thread.clone();
+            } else {
+                updated.insert(0, thread.clone());
+            }
         }
         let bytes = serde_json::to_vec(&updated)?;
         ensure!(
@@ -425,7 +435,7 @@ impl Store {
         );
         replace(&self.home.join("threads.json"), &bytes)?;
         self.threads = updated;
-        Ok(Reply::Thread { thread })
+        Ok(())
     }
     pub fn thread(&self, file: &str) -> Result<&Thread> {
         self.threads
@@ -685,7 +695,7 @@ impl Store {
     pub fn doc(&mut self, file: &str) -> Result<Document> {
         Ok(self.cached(file)?.clone())
     }
-    fn cached(&mut self, file: &str) -> Result<&Document> {
+    pub(super) fn cached(&mut self, file: &str) -> Result<&Document> {
         if self.cache.contains_key(file) {
             return Ok(&self.cache[file]);
         }
@@ -706,7 +716,11 @@ impl Store {
                 t.phase = Phase::Failed;
                 t.cancellable = false;
                 t.steerable = false;
-                t.reply = "サーバーの終了で処理が中断されました。原稿を確認してください。".into();
+                t.reply = if is_dialogue(file) {
+                    "サーバーの終了で処理が中断されました。再試行する前に作業先の変更を確認してください。"
+                } else {
+                    "サーバーの終了で処理が中断されました。原稿を確認してください。"
+                }.into();
             }
             self.commit(file, doc)?;
         } else {
@@ -745,6 +759,7 @@ impl Store {
             room.index.take();
         }
         replace(&self.path(file), &serde_json::to_vec(&doc)?)?;
+        self.summaries.remove(file);
         // The transcript is authoritative. Retry a failed title update on the
         // next commit without failing a message that was already persisted.
         if is_dialogue(file)

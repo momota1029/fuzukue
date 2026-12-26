@@ -15,7 +15,7 @@ pub use bridge::{
 mod agents;
 mod codex;
 mod demo;
-pub use agents::{prepare, PendingMerge};
+pub use agents::{prepare, route, PendingMerge};
 mod isolated;
 mod models;
 mod providers;
@@ -45,6 +45,9 @@ const MAX_INPUT: usize = 384 * 1024;
 #[derive(Clone)]
 pub struct Config {
     live: bool,
+    recovery: Option<PathBuf>,
+    areas: Vec<String>,
+    bulletin: String,
     steering: Option<Steering>,
     permission: fuzukue_v3::PermissionMode,
     roots: Vec<(String, PathBuf)>,
@@ -66,6 +69,32 @@ pub struct Config {
 }
 
 impl Config {
+    /// Server-owned private storage for patches that could not be promoted.
+    pub fn with_recovery(mut self, dir: PathBuf) -> Self {
+        self.recovery = Some(dir);
+        self
+    }
+
+    pub fn with_bulletin(mut self, areas: Vec<String>, bulletin: String) -> Self {
+        self.areas = areas;
+        self.bulletin = bulletin;
+        self
+    }
+
+    fn isolated(self) -> Self {
+        Self {
+            live: self.live,
+            recovery: self.recovery,
+            areas: self.areas,
+            bulletin: self.bulletin,
+            slots: self.slots,
+            cli_options: self.cli_options,
+            models: self.models,
+            executable: self.executable,
+            ..Self::demo()
+        }
+    }
+
     /// Set once on the server before cloning this config for any turn.
     pub fn with_slots(mut self, slots: usize) -> Result<Self> {
         ensure!(
@@ -150,6 +179,9 @@ impl Config {
     pub fn demo() -> Self {
         Self {
             live: false,
+            recovery: None,
+            areas: vec![],
+            bulletin: String::new(),
             steering: None,
             permission: fuzukue_v3::PermissionMode::Confirm,
             roots: vec![],
@@ -381,7 +413,7 @@ async fn execute(
         .as_deref()
         .filter(|_| config.models.configured())
     {
-        let (name, effort) = models::select(&config, path, &input).await;
+        let (name, effort) = models::select(&config, path, &input, &tx).await;
         let _ = tx.send(Event::Model(name.clone())).await;
         if !effort.is_empty() {
             let _ = tx.send(Event::Effort(effort.clone())).await;

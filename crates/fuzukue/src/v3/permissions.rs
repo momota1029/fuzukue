@@ -30,7 +30,7 @@ pub(super) fn load(profile: &Path) -> Choices {
         .unwrap_or_default()
 }
 
-fn labels(mode: PermissionMode) -> (&'static str, &'static str) {
+pub(super) fn labels(mode: PermissionMode) -> (&'static str, &'static str) {
     use PermissionMode::*;
     match mode {
         Confirm => (
@@ -182,6 +182,15 @@ impl Desk {
             self.servers.name(self.servers.current),
             room
         ))
+    }
+
+    pub(super) fn office_permission(&self, file: &str) -> PermissionMode {
+        resolve(
+            &self.permissions,
+            &self.permission_key(file),
+            &self.default_scope(),
+            self.tabs.chat_permissions == Some(true),
+        )
     }
 
     pub(super) fn chat_permission(&self) -> Option<PermissionMode> {

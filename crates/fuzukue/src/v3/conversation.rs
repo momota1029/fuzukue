@@ -481,6 +481,7 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
             }
         }
         Phase::Synthesizing => tr!("v3-summarizing").into(),
+        Phase::Done if turn.needs_input => tr!("v3-office-attention").into(),
         Phase::Done => String::new(),
         Phase::Proposed => tr!("v3-proposed").into(),
         Phase::Failed if turn.stopped => tr!("v3-stop").into(),

@@ -1,10 +1,13 @@
 //! Named document roots with independent conversations and layout sessions.
+mod bulletin;
 mod chat;
 mod development;
 mod folders;
 mod inbox;
 mod local_codex;
+mod office;
 mod preview;
+mod reception;
 mod store;
 mod tex_sync;
 mod workspaces;
@@ -26,6 +29,7 @@ const MAX_JOBS: usize = 24;
 #[derive(Clone)]
 struct Server {
     running: chat::Running,
+    office: Arc<office::Office>,
     tickets: workspaces::Tickets,
     address: SocketAddr,
     local_rpc: bool,
@@ -61,6 +65,7 @@ impl Server {
         relay: &mut Option<workspaces::Relay>,
     ) -> Result<Reply> {
         match r {
+            Request::Office { key, action } => self.office(&key, action),
             Request::DevelopmentDiff {
                 key,
                 file,
@@ -141,10 +146,7 @@ impl Server {
             }
             Request::DesktopIdle { key } => {
                 ensure!(self.desktop.as_ref() == Some(&key), "desktop only");
-                ensure!(
-                    self.jobs.available_permits() == MAX_JOBS,
-                    "work in progress"
-                );
+                ensure!(self.idle(), "work in progress");
                 Ok(Reply::Accepted)
             }
             Request::DesktopFolders { key, action } => {
@@ -204,13 +206,7 @@ impl Server {
                 } else {
                     app_id
                 };
-                let handle = self
-                    .running
-                    .lock()
-                    .unwrap()
-                    .remove(&(file, room, id))
-                    .context("この依頼はすでに終了しています")?;
-                handle.abort.abort();
+                self.stop_turn((file, room, id), false)?;
                 Ok(Reply::Accepted)
             }
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
@@ -330,6 +326,7 @@ impl Server {
                     open_apps,
                     notebook,
                     skills,
+                    None,
                 )
             }
             Request::Export {
@@ -430,6 +427,7 @@ impl Server {
                             }
                         }
                         Ok(Reply::Files {
+                            office: self.desktop.is_some(),
                             agents: !self.demo,
                             dialogue_commands: true,
                             chat_permissions: Some(self.desktop.is_some() || self.development),
@@ -892,6 +890,7 @@ fn main() -> Result<()> {
     );
     let socket = TcpListener::bind(addr)?;
     let server = Server {
+        office: Arc::new(office::Office::open(&store.home, desktop.is_some())),
         running: Default::default(),
         tickets: Default::default(),
         address: socket.local_addr()?,
@@ -909,6 +908,7 @@ fn main() -> Result<()> {
         jobs: Arc::new(Semaphore::new(MAX_JOBS)),
     };
     if let Some(key) = &server.desktop {
+        server.start_office();
         println!("LISTEN {} {key}", socket.local_addr()?);
     } else {
         println!("LISTEN {}", socket.local_addr()?);

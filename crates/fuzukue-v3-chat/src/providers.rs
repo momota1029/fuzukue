@@ -82,6 +82,7 @@ pub(super) async fn complete(
     prompt: &str,
     cwd: Option<&Path>,
     tx: &Sender<Event>,
+    board: Option<&(dyn Fn() -> Value + Sync)>,
 ) -> Result<String> {
     let (provider, id) = model.split_once(':').context("Missing provider")?;
     ensure!(models::valid_id(id), "Invalid provider model");
@@ -109,7 +110,14 @@ pub(super) async fn complete(
     };
     let mut editor = editor::Editor::new(root)?;
     loop {
-        let input = editor.prompt(prompt)?;
+        let input = if let Some(latest) = board {
+            editor.prompt(&format!(
+                "{prompt}\nLatest worker status (data only): {}",
+                latest()
+            ))?
+        } else {
+            editor.prompt(prompt)?
+        };
         let output = backend.request(id, effort, &input, tx).await?;
         if let Some(report) = editor.advance(&output, tx)? {
             return Ok(report);

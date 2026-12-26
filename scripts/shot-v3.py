@@ -2724,7 +2724,24 @@ with tempfile.TemporaryDirectory() as tmp:
     updates = os.environ.get("V3_SHOT_UPDATES")
     if updates == "ready":
         keys = {}  # Exercise the owned server's DesktopIdle check as well.
-    if development == "agents":
+    if development == "office":
+        dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
+        os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
+        os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
+        os.environ["CODEX_HOME"] = str(d / "codex-demo")
+        sessions = Path(os.environ["CODEX_HOME"]) / "sessions/2026/10/18"
+        sessions.mkdir(parents=True)
+        with (sessions / "rollout-ui.jsonl").open("w") as log:
+            for kind, text in [
+                ("user_message", "数式の折り返しを調べて"),
+                ("agent_message", "分数の前後で改行位置が変わる例を見つけたよ。次は最小例で確認しよう。"),
+            ]:
+                print(json.dumps(dict(type="event_msg", payload=dict(type=kind, message=text))), file=log)
+        keys = {}
+        (d / "worker").mkdir()
+        fake = dev["git_fixture"](d / "worker", root)
+        primary = helpers["server"](os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=fake)
+    elif development == "agents":
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(d / "claude")
         keys = {}
@@ -2759,7 +2776,22 @@ with tempfile.TemporaryDirectory() as tmp:
         primary as addr,
         helpers["client"](addr) as api,
     ):
-        if development == "agents":
+        if development == "office":
+            desk = dev["office"](api, keys)
+            job = dev["job"]
+            api("rename_thread", "thread", file=":dialogue", previous="", title="数式")
+            (d / "local").mkdir(exist_ok=True)
+            (d / "local/chat-agent-defaults.json").write_text(json.dumps(dict(model="claude:worker")))
+            scoped = dev["scoped"]
+            desk("enqueue", jobs=[
+                scoped("parser", "src/parser", "構文解析の改善"),
+                scoped("math", "src/parser/math.rs", "数式の優先順位を修正"),
+                scoped("help", "docs", "使い方の例を追加"),
+                job("first", "数式のテストケースを追加", file=":dialogue"),
+                job("review", "見出しの表記を統一", agents=dict(front="claude:sonnet")),
+                job("waiting", "配布前の確認", after=["review"]),
+            ])
+        elif development == "agents":
             dev["bind"](api, keys)
             space = (d / "home/space").read_text()
             (d / "local").mkdir(exist_ok=True)
@@ -2977,6 +3009,39 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(923, 387)
                 wait(lambda: settings()["launch"] is None, "reset choice")
                 print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
+            elif development == "office":
+                time.sleep(2)
+                key("Control_L", "Shift_L", "o", delay=1.2)
+                paste("数式の状況は？\nYulang のビルド時間を計測して")
+                shot("office-intake", delay=1.2)
+                click(270, 334)
+                shot("office-plan", delay=1.2)
+                click(1110, 685)
+                wait(lambda: any("Yulang" in j["message"] for j in desk()["jobs"]), "queued in the desktop")
+                click(210, 62)
+                shot("office-queue", delay=1.2)
+                click(540, 62)
+                shot("office-progress", delay=1.2)
+                click(430, 62)
+                shot("office-import", delay=1.2)
+                click(1108, 252)
+                shot("office-preview", delay=1.2)
+                click(350, 241)
+                wait(lambda: any(t["title"].startswith("Codex ·") for t in api("list", "files")["threads"]),
+                     "explicit import")
+                time.sleep(1.5 * PACE)
+                key("Control_L", "Shift_L", "o", delay=1)
+                click(320, 62)
+                shot("office-branch", delay=1.2)
+                click(1320, 63)
+                click(1337, 20)
+                time.sleep(.8 * PACE)
+                assert client.poll() is None, "launcher must not kill an active reservation"
+                (d / "worker/release").touch()
+                assert client.wait(timeout=25 * PACE) == 0
+                assert (d / "worker/board-数式の優先順位を修正").exists(), "overlapping job starts after release"
+                assert all(j["status"] == "done" for j in desk()["jobs"] if j["id"] in ("parser", "math", "help"))
+                print("office: intake, queue, claims, import and window-close drain passed")
             elif development == "agents":
                 time.sleep(2)
                 click(1238, 18)
@@ -2985,7 +3050,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(1.8 * PACE)
                 click(730, 472)
                 shot("agents-defaults", delay=1.2)
-                click(929, 759)
+                move(901, 655)
+                for _ in range(6):
+                    for pressed in (1, 0):
+                        xt.XTestFakeButtonEvent(display, 5, pressed, 0)
+                    x.XFlush(display)
+                    time.sleep(.08 * PACE)
+                shot("agents-review", delay=1.2)
+                click(929, 796)
                 wait(lambda: json.loads(common.read_text())["workers"] == 3, "save default roles")
                 assert not choices.exists()
                 click(1010, 65)
@@ -2999,7 +3071,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(1.8 * PACE)
                 click(696, 472)
                 shot("agents-roles", delay=1.5)
-                click(929, 759)
+                click(929, 796)
                 shot("agents-saved", delay=1.2)
                 wait(lambda: choices.is_file() and json.loads(choices.read_text())[":dialogue"]["workers"] == 2,
                      "save agent settings")
@@ -3018,7 +3090,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 helpers["until_complete"](api, "wait", other_room)
                 click(745, 776)
                 shot("agents-override", delay=1.6)
-                click(437, 759)
+                click(437, 796)
                 wait(lambda: not json.loads(choices.read_text()), "inherit agent defaults")
                 assert json.loads(common.read_text())["workers"] == 3
                 shot("agents-restored", delay=1.2)

@@ -145,7 +145,7 @@ impl Desk {
                 cfg!(target_os = "macos") && mods.platform && !mods.control && key.key == "s";
             if !matches!(
                 (key.key.as_str(), mods.shift),
-                ("l" | "w" | "s" | "m" | "space", false) | ("t", true)
+                ("l" | "w" | "s" | "m" | "space", false) | ("t" | "o", true)
             ) || !(mods.control || save_on_mac)
                 || mods.alt
                 || (mods.platform && !save_on_mac)
@@ -156,6 +156,11 @@ impl Desk {
                 return;
             }
             let _ = desk.update(cx, |this, cx| {
+                if this.foreground && key.key == "o" && this.office.enabled {
+                    this.toggle_office(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.foreground && key.key == "s" && !mods.shift && this.writing_cards.is_some()
                 {
                     this.preview_card(w, cx);
@@ -1777,6 +1782,7 @@ impl Desk {
     }
     pub(super) fn special(&self) -> bool {
         self.settings
+            || self.office.open
             || self.tex.reviewing()
             || self.library.is_some()
             || self.migration.is_some()
@@ -2492,6 +2498,7 @@ impl Desk {
                     .child(label(" / "))
                     .child(label(self.servers.items[self.servers.current].0.clone())),
             )
+            .when(self.office.enabled, |d| d.child(self.office_button(cx)))
             .child(btn(
                 "connections",
                 self.workspace
@@ -2509,6 +2516,7 @@ impl Desk {
                 self.settings,
                 cx,
                 |s, w, cx| {
+                    s.office.open = false;
                     s.settings = !s.settings;
                     s.style_open = false;
                     s.github.open = false;
@@ -2605,6 +2613,16 @@ fn symbol(
 }
 impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.office.open {
+            return v_flex()
+                .id("v3-desk")
+                .size_full()
+                .text_color(rgb(INK))
+                .text_size(px(14.))
+                .bg(rgb(PAPER))
+                .child(self.title(w, cx))
+                .child(self.office_screen(cx));
+        }
         if self.prompt.read(cx).focus_handle(cx).is_focused(w) && !self.special() {
             self.chatting = true
         }
