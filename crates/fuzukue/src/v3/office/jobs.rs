@@ -73,7 +73,7 @@ pub(super) fn subject<'a>(job: &Job, text: &'a str) -> &'a str {
     text
 }
 
-fn status(status: Status) -> (&'static str, u32) {
+pub(super) fn status(status: Status) -> (&'static str, u32) {
     match status {
         Status::Running => (tr!("v3-working"), GREEN),
         Status::Queued => (tr!("v3-office-queued"), MUTED),
@@ -117,7 +117,13 @@ pub(super) fn dependencies(
 }
 
 impl Desk {
-    fn job_change(&self, job: &Job, label: &'static str, change: Change, cx: &Cx) -> Button {
+    pub(super) fn job_change(
+        &self,
+        job: &Job,
+        label: &'static str,
+        change: Change,
+        cx: &Cx,
+    ) -> Button {
         let id = format!("office-{}-{}-{change:?}", job.id, job.generation);
         let action = job_action(job, change);
         control(id, label, cx, move |s, w, cx| {
@@ -294,7 +300,7 @@ impl Desk {
                 d.child(hint(tr!("v3-office-resolve-help")).text_color(rgb(WARN)))
             })
             .when(
-                matches!(self.office.page, Page::Progress | Page::Team),
+                matches!(self.office.page, Page::Progress | Page::Team | Page::Hub),
                 |d| d.children(self.team_progress(job)),
             )
             .when(!job.branch.is_empty(), |d| {

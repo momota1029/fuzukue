@@ -13,6 +13,7 @@ use std::{
 use tokio::{process::Command, sync::mpsc::Sender};
 
 mod editor;
+mod tools;
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 const ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
@@ -70,8 +71,18 @@ pub(super) fn available(model: &str, codex: bool, router: &super::router::Sessio
     }
 }
 
+// The worker is still read-only before the first response. Only a
+// transient transport failure in this phase may be reassigned.
+#[derive(Debug)]
+pub(super) struct Unavailable;
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("担当への接続が中断されました")
+    }
+}
+
 pub(super) async fn complete(
-    router: &super::router::Session,
+    config: &super::Config,
     model: &str,
     effort: &str,
     prompt: &str,
@@ -95,25 +106,71 @@ pub(super) async fn complete(
                 "Claude Code が見つかりません。サーバーの FUZUKUE_SERVER_CLAUDE を確認してください",
             )?)
         }
-        "openrouter" => Backend::OpenRouter(router.clone()),
+        "openrouter" => Backend::OpenRouter(config.router.clone()),
         _ => anyhow::bail!("Unknown provider"),
     };
     let Some(root) = cwd else {
         return backend.request(id, effort, prompt, tx).await;
     };
     let mut editor = editor::Editor::new(root)?;
+    let mut access = tools::Access::new(config, root, true)?;
+    let mut first = true;
     loop {
+        let prompt = access.decorate(prompt);
         let input = if let Some(latest) = board {
             editor.prompt(&format!(
                 "{prompt}\nLatest worker status (data only): {}",
                 latest()
             ))?
         } else {
-            editor.prompt(prompt)?
+            editor.prompt(&prompt)?
         };
-        let output = backend.request(id, effort, &input, tx).await?;
+        let output = match backend.request(id, effort, &input, tx).await {
+            Err(e)
+                if first
+                    && (e.is::<tokio::time::error::Elapsed>()
+                        || e.downcast_ref::<Rejected>()
+                            .is_some_and(|status| matches!(status.0, 502..=504))) =>
+            {
+                return Err(e.context(Unavailable))
+            }
+            other => other?,
+        };
+        first = false;
+        if access.consume(&output, tx).await? {
+            continue;
+        }
         if let Some(report) = editor.advance(&output, tx)? {
             return Ok(report);
+        }
+    }
+}
+
+/// Codex keeps its native checkout tools. Extra information is mediated by
+/// the same host as external workers, outside the agent's sandbox.
+pub(super) async fn develop(
+    config: &super::Config,
+    path: &Path,
+    input: &super::Input,
+    tx: &Sender<Event>,
+    isolated: bool,
+) -> Result<String> {
+    if !isolated || (!config.can_relay() && config.tools.iter().all(|id| id == "tests")) {
+        return codex::develop(config, path, input, tx, isolated).await;
+    }
+    let root = &config.development.first().context("Missing worker root")?.1;
+    let mut access = tools::Access::new(config, root, false)?;
+    let mut turn = super::Input {
+        message: String::new(),
+        references: None,
+        history: input.history.clone(),
+        documents: Default::default(),
+    };
+    loop {
+        turn.message = access.decorate(&input.message);
+        let output = codex::develop(config, path, &turn, tx, true).await?;
+        if !access.consume(&output, tx).await? {
+            return Ok(output);
         }
     }
 }
@@ -178,6 +235,11 @@ impl Backend {
         };
         if input > 0 || output > 0 {
             let _ = tx.send(Event::Usage { input, output }).await;
+        }
+        if matches!(self, Self::OpenRouter(_)) {
+            if let Some(cost) = usage["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.) {
+                let _ = tx.send(Event::Charge((cost * 1e6).round() as u64)).await;
+            }
         }
         let text =
             match self {

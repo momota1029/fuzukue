@@ -175,6 +175,7 @@ impl Checks {
             Some(copy.path().canonicalize()?),
             tx,
             None,
+            false,
         )
         .await?;
         area.git(move |ws| ws.revise(copy)).await?;
@@ -227,7 +228,7 @@ impl Checks {
         let verdict: Verdict = if AgentRun::external(&self.reviewer) {
             let _slot = self.repair.slots.acquire().await?;
             let reply = providers::complete(
-                &self.repair.router,
+                &self.repair,
                 &self.reviewer,
                 "",
                 &format!("{REVIEW}\n{data}"),

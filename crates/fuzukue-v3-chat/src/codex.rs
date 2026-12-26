@@ -13,7 +13,7 @@ use tokio::{
 pub(crate) mod check;
 pub(crate) mod harness;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[derive(Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
@@ -585,7 +585,7 @@ async fn exchange_events(
 }
 
 #[cfg(unix)]
-struct Group(Option<rustix::process::Pid>);
+pub(crate) struct Group(pub(crate) Option<rustix::process::Pid>);
 
 #[cfg(unix)]
 impl Drop for Group {

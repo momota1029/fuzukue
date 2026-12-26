@@ -2805,7 +2805,7 @@ with tempfile.TemporaryDirectory() as tmp:
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys, agents=True
         )
-    elif development == "office":
+    elif development in ("office", "hub"):
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
         os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
@@ -2905,7 +2905,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (d / "local/chat-permissions.json").write_text('{"default":"plan"}')
             space = (d / "home/space").read_text()
             office_pin = d / "local" / f"tabs-{space}.office.json"
-        elif development == "office":
+        elif development in ("office", "hub"):
             desk = dev["office"](api, keys)
             job = dev["job"]
             api("rename_thread", "thread", file=":dialogue", previous="", title="数式")
@@ -3322,6 +3322,9 @@ with tempfile.TemporaryDirectory() as tmp:
                      "complete the preserved request")
                 assert len(api("list", "files")["threads"]) == len(threads)
                 print("office-plus: pin, switch, resume, unpin, restore and submit without a folder passed")
+            elif development == "hub":
+                runpy.run_path(str(ROOT / "scripts/shot-v3-hub.py"))["exercise"](
+                    desk, d, click, key, shot, wait, PACE)
             elif development == "office":
                 time.sleep(2)
                 key("Control_L", "Shift_L", "o", delay=1.2)
@@ -3370,6 +3373,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     x.XFlush(display)
                     time.sleep(.08 * PACE)
                 shot("agents-review", delay=1.2)
+                for _ in range(10):
+                    for pressed in (1, 0):
+                        xt.XTestFakeButtonEvent(display, 5, pressed, 0)
+                    x.XFlush(display)
+                    time.sleep(.05 * PACE)
+                shot("agents-tools", delay=1.2)
                 click(929, 796)
                 wait(lambda: json.loads(common.read_text())["workers"] == 3, "save default roles")
                 assert not choices.exists()

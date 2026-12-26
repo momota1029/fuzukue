@@ -51,6 +51,7 @@ fn for_route(agents: Option<&AgentRun>, read_only: bool) -> Option<AgentRun> {
     run.cooperate = false;
     if read_only {
         run.workers = 0;
+        run.tools.clear();
         run.candidates.clear();
         run.reviewer.clear();
         run.verify = false;

@@ -13,6 +13,8 @@ pub use bridge::{
     Desktop, Project, TexExport,
 };
 mod agents;
+mod coordination;
+pub use coordination::Coordination;
 mod codex;
 mod demo;
 pub use agents::{prepare, route, PendingMerge};
@@ -46,6 +48,10 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    coordination: Option<Coordination>,
+    tools: Vec<String>,
+    supervised: bool,
+    handover: Option<String>,
     router: router::Session,
     live: bool,
     recovery: Option<PathBuf>,
@@ -125,6 +131,10 @@ impl Config {
     }
     fn isolated(self) -> Self {
         Self {
+            coordination: self.coordination,
+            tools: self.tools,
+            supervised: self.supervised,
+            handover: self.handover,
             router: self.router,
             live: self.live,
             recovery: self.recovery,
@@ -242,6 +252,10 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            coordination: None,
+            tools: vec![],
+            supervised: false,
+            handover: None,
             router: Default::default(),
             live: false,
             recovery: None,
@@ -302,6 +316,9 @@ pub struct Input {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
+    Charge(u64),
+    Measured(fuzukue_v3::Measurement),
+    Reassigned(usize, String),
     Usage {
         input: u64,
         output: u64,

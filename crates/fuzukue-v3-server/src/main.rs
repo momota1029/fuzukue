@@ -267,6 +267,10 @@ impl Server {
                             && !self.store.lock().unwrap().thread(&file)?.research,
                         "モデル・分担の指定は通常の対話でのみ使えます"
                     );
+                    ensure!(run.tools.is_empty() ||
+                        desktop.as_ref().is_some_and(|d|self.desktop.as_ref()==Some(&d.key)) ||
+                        (self.development && self.manage_workspaces && desktop.as_ref().is_none_or(|d| d.key.is_empty())),
+                        "担当の追加ツールには起動元の端末または作業先を管理できる開発接続が必要です");
                     if run.workers > 0 {
                         ensure!(
                             mode.commands()

@@ -381,6 +381,7 @@ struct Panel {
     use_front: bool,
     reviewer: ModelField,
     use_reviewer: bool,
+    tools: Vec<String>,
     verify: bool,
     economy: bool,
     guidance: Entity<TextareaState>,
@@ -489,6 +490,7 @@ impl Panel {
             use_front: !initial.front.is_empty(),
             reviewer,
             use_reviewer: !initial.reviewer.is_empty(),
+            tools: initial.tools,
             verify: initial.verify,
             economy: initial.economy,
             guidance,
@@ -529,6 +531,7 @@ impl Panel {
                     );
                     run.reviewer = self.reviewer.id(cx)?;
                 }
+                run.tools.clone_from(&self.tools);
                 run.verify = self.verify;
                 run.economy = self.economy;
             }
@@ -1017,6 +1020,49 @@ impl Render for Panel {
                     })),
             );
         }
+        let mut tools = h_flex().gap_1().flex_wrap();
+        for (id, label, help) in [
+            (
+                "tests",
+                tr!("v3-agent-tool-tests"),
+                tr!("v3-agent-tool-tests-help"),
+            ),
+            (
+                "browser",
+                tr!("v3-agent-tool-browser"),
+                tr!("v3-agent-tool-browser-help"),
+            ),
+            (
+                "desktop",
+                tr!("v3-agent-tool-desktop"),
+                tr!("v3-agent-tool-desktop-help"),
+            ),
+            ("github", "GitHub", tr!("v3-agent-tool-github-help")),
+            ("mcp", "MCP", tr!("v3-agent-tool-mcp-help")),
+        ] {
+            let enabled = self.tools.iter().any(|t| t == id);
+            let caption = if enabled {
+                format!("✓ {label}")
+            } else {
+                label.to_owned()
+            };
+            tools = tools.child(
+                Button::new(format!("agent-tool-{id}"))
+                    .accessibility_label(format!("{caption} · {help}"))
+                    .label(caption)
+                    .tooltip(help)
+                    .when(enabled, |b| b.primary())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(index) = s.tools.iter().position(|t| t == id) {
+                            s.tools.remove(index);
+                        } else {
+                            s.tools.push(id.to_owned());
+                        }
+                        s.error.clear();
+                        cx.notify();
+                    })),
+            );
+        }
         let fields = v_flex()
             .flex_none()
             .gap_2()
@@ -1108,6 +1154,13 @@ impl Render for Panel {
                             )
                             .child(hint(tr!("v3-agent-verify-help")).flex_1().min_w_0()),
                     )
+                    .child(div().h(px(1.)).bg(rgb(0xdfe6e3)).flex_none())
+                    .child(div().font_semibold().child(tr!("v3-agent-tools")))
+                    .child(tools)
+                    .child(hint(tr!("v3-agent-tools-help")))
+                    .when(self.tools.iter().any(|id| id == "tests"), |panel| {
+                        panel.child(hint(tr!("v3-agent-tool-tests-help")))
+                    })
             })
             .when(
                 (self.use_front || self.processor.provider != Provider::Codex) && self.workers == 0,

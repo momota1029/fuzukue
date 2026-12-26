@@ -136,6 +136,19 @@ python3 -B scripts/test-v3-office.py /path/to/fuzukue-v3-server
 通信検査では、再試行前の古い停止操作が届いても、新しい試行と別の予約が続くことを確認します。
 モデルや検査の共通設定は `V3_SHOT_DEVELOPMENT=agents` の `agents-review.png` で確認できます。
 
+### 作業モニターと定期実行
+
+```bash
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=hub bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-hub
+python3 -B scripts/test-v3-hub.py /path/to/fuzukue-v3-server
+python3 -B scripts/test-v3-schedules.py /path/to/fuzukue-v3-server
+```
+
+模擬モデルを使って、複数の作業と判断待ち（`hub-overview.png`）、進捗と担当範囲（`hub-task.png`）、
+繰り返しの条件（`hub-repeat.png`）、自動調整と作業実績（`hub-supervisor.png`）、
+登録済みの予定（`hub-schedules.png`）を確認します。追加ツールの選択は `agents` の `agents-tools.png` で確認できます。
+サーバー検査では通信中の連絡、失敗と再起動、許可済みモデルへの引き継ぎ、予定の重複防止と一時停止も確認します。
+
 ### すべて閉じて更新
 
 ```sh

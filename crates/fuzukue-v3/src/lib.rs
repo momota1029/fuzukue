@@ -124,6 +124,8 @@ pub struct AgentRun {
     pub effort: String,
     /// Zero keeps the ordinary dialogue. Nonzero opts in to Git integration.
     pub workers: u8,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
     pub candidates: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reviewer: String,
@@ -150,6 +152,14 @@ impl AgentRun {
 
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::ensure;
+        ensure!(
+            (self.workers != 0 || self.tools.is_empty())
+                && self.tools.iter().enumerate().all(|(i, t)| matches!(
+                    t.as_str(),
+                    "tests" | "browser" | "desktop" | "github" | "mcp"
+                ) && !self.tools[..i].contains(t)),
+            "Git の担当に許可するツールを確認してください"
+        );
         ensure!(
             self.workers <= 4
                 && self.candidates.len() <= 8
@@ -1015,6 +1025,10 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measurements: Vec<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_micros: Option<u64>,
     /// The exact Git commit produced by this server, never set by a model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub topic_head: String,
@@ -1134,6 +1148,17 @@ pub struct Worker {
     pub started: bool,
     pub report: Option<String>,
 }
+/// Isolated worker observations. The coordinator and reviewer are billed
+/// to the whole turn, never attributed to a worker chosen by the dispatcher.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Measurement {
+    pub model: String,
+    pub success: bool,
+    pub millis: u64,
+    pub tokens: u64,
+    pub router_micros: Option<u64>,
+}
+
 /// Zero-based page and a rectangle in points, measured from its top left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreviewSite {

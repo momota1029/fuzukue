@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 mod history;
+mod hub;
 mod intake;
 mod jobs;
 mod progress;
@@ -38,6 +39,7 @@ enum Page {
     History,
     Import,
     Team,
+    Hub,
 }
 
 #[derive(Default)]
@@ -48,6 +50,7 @@ pub(super) struct Office {
     page: Page,
     board: Board,
     team: team::State,
+    hub: hub::State,
     listed: bool,
     // A delayed background List must never overwrite a newer action.
     sequence: u64,
@@ -86,6 +89,7 @@ impl Office {
 
     pub fn unsent(&self, cx: &gpui_kit::App) -> bool {
         self.busy
+            || self.hub.unsent(cx)
             || self.team.unsent(cx)
             || self
                 .draft
@@ -277,6 +281,7 @@ impl Desk {
         let enqueue = matches!(action, Action::Enqueue { .. });
         let import = matches!(action, Action::Import { .. });
         let receipt = team::Receipt::for_action(&action);
+        let hub_receipt = hub::Receipt::for_action(&action);
         let goal = matches!(&action, Action::Enqueue { jobs } if jobs.iter().any(|job| job.agents.as_ref().is_some_and(|a| a.autonomous)));
         if poll {
             if self.office.polling {
@@ -338,6 +343,7 @@ impl Desk {
                         s.office.listed = true;
                         s.office.board = board;
                         s.office.team.received(receipt);
+                        s.office.hub.received(hub_receipt);
                         if s.office.page == Page::Team {
                             s.prepare_team(w, cx);
                         }
@@ -411,6 +417,10 @@ impl Desk {
 
     fn show_office(&mut self, page: Page, w: &mut Window, cx: &mut Cx) {
         w.blur(cx);
+        if self.office.page == Page::Hub || page == Page::Hub {
+            self.office.hub.clear_confirmation();
+            self.office.team.clear_selection();
+        }
         self.office.open = true;
         self.office.page = page;
         self.office.job_page = 0;
@@ -488,6 +498,7 @@ impl Desk {
             (Page::Import, tr!("v3-office-import")),
             (Page::Progress, tr!("v3-office-progress")),
             (Page::Team, tr!("v3-team")),
+            (Page::Hub, tr!("v3-hub")),
         ] {
             nav = nav.child(
                 control(format!("office-{tab:?}"), label, cx, move |s, w, cx| {
@@ -513,6 +524,7 @@ impl Desk {
             Page::History => self.history_page(cx),
             Page::Import => self.import_page(cx),
             Page::Team => self.team_page(cx),
+            Page::Hub => self.hub_page(cx),
         };
         v_flex()
             .id("office")
@@ -547,7 +559,10 @@ impl Desk {
             })
             .child(
                 v_flex()
-                    .id(format!("office-body-{page:?}-{:?}", self.office.team.tab))
+                    .id(format!(
+                        "office-body-{page:?}-{:?}-{:?}",
+                        self.office.team.tab, self.office.hub.tab
+                    ))
                     .min_h_0()
                     .flex_1()
                     .w_full()
