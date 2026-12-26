@@ -1190,6 +1190,19 @@ impl Document {
         Ok(())
     }
 
+    // Alignment environments form a TeX group even when a mixture of
+    // prose and tables prevents conversion as a single block.
+    fn render_alignment(&mut self, body: &str, depth: usize) -> Result<()> {
+        let face = self.body_face;
+        self.scopes.push(BTreeMap::new());
+        self.render(body.trim(), depth + 1)?;
+        self.restore_bindings();
+        if self.body_face != face {
+            self.set_body_face(face);
+        }
+        Ok(())
+    }
+
     fn set_body_face(&mut self, face: (u8, Option<i32>)) {
         self.body_face = face;
         let size = if face.0 == 0 { 10 } else { face.0 };
@@ -3144,7 +3157,7 @@ impl Document {
                                 self.emit(format!("\\quote({n}){{"));
                             }
                             self.paragraph();
-                            self.render(body.trim(), depth + 1)?;
+                            self.render_alignment(body, depth)?;
                             self.paragraph();
                             self.emit("}");
                             self.paragraph();
@@ -3182,6 +3195,22 @@ impl Document {
                                         self.paragraph();
                                         next = rest;
                                     }
+                                }
+                            }
+                            if open
+                                && !self.slides
+                                && matches!(
+                                    kind,
+                                    "center" | "flushleft" | "flushright" | "quote" | "quotation"
+                                )
+                            {
+                                if let Some((body, after)) = environments::parts(tail, kind) {
+                                    let centered = self.table.centered;
+                                    self.table.centered = kind == "center";
+                                    self.render_alignment(body, depth)?;
+                                    self.table.centered = centered;
+                                    self.paragraph();
+                                    next = after;
                                 }
                             }
                             self.notes.insert(format!("配置を調整: {kind}"));

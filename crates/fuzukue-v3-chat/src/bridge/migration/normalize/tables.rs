@@ -13,6 +13,28 @@ pub(super) struct Format {
 }
 
 impl Format {
+    // Read table declarations on a copy. A failed probe must not alter
+    // the surrounding paragraph or the next table.
+    fn settings<'s>(&mut self, mut s: &'s str) -> Option<&'s str> {
+        loop {
+            s = s.trim_start();
+            if let Some(after) = opaque(s).filter(|_| s.starts_with('%')) {
+                s = after;
+            } else if let Some(t) = s.strip_prefix(r"\setlength") {
+                s = self.set("setlength", t)?;
+            } else if let Some(decl) =
+                declaration(s).filter(|d| d.name == "arraystretch" && d.count == 0)
+            {
+                if !self.stretch(decl.body) {
+                    return None;
+                }
+                s = decl.tail;
+            } else {
+                return Some(s);
+            }
+        }
+    }
+
     pub(super) fn set<'a>(&mut self, cmd: &str, tail: &'a str) -> Option<&'a str> {
         if matches!(cmd, "usepackage" | "RequirePackage") {
             if let Some((names, _)) = group(skip_option(tail)) {
@@ -421,29 +443,9 @@ impl Table {
     // A size declaration before tabcolsep applies to the table, not to
     // an empty inline group on the preceding line. Probe on local state
     // so an unsupported table can still follow the ordinary fallback.
-    pub(super) fn sized<'s>(
-        doc: &mut Document,
-        mut s: &'s str,
-        size: u8,
-    ) -> Option<(Self, &'s str)> {
+    pub(super) fn sized<'s>(doc: &mut Document, s: &'s str, size: u8) -> Option<(Self, &'s str)> {
         let mut local = doc.table.clone();
-        loop {
-            s = s.trim_start();
-            if let Some(after) = opaque(s).filter(|_| s.starts_with('%')) {
-                s = after;
-            } else if let Some(t) = s.strip_prefix(r"\setlength") {
-                s = local.set("setlength", t)?;
-            } else if let Some(decl) =
-                declaration(s).filter(|d| d.name == "arraystretch" && d.count == 0)
-            {
-                if !local.stretch(decl.body) {
-                    return None;
-                }
-                s = decl.tail;
-            } else {
-                break;
-            }
-        }
+        let s = local.settings(s)?;
         let (kind, t) = group(s.strip_prefix(r"\begin")?)?;
         if !matches!(kind, "tabular" | "tabularx") {
             return None;
@@ -496,17 +498,30 @@ impl Table {
         }
         let ambient = size;
         let mut s = text.trim_start();
-        if center {
-            if let Some((name, tail)) = command(s).filter(|(c, _)| font(c).is_some()) {
+        let mut format = doc.table.clone();
+        let kind = if center {
+            loop {
+                s = format.settings(s)?;
+                let Some((name, tail)) = command(s).filter(|(c, _)| font(c).is_some()) else {
+                    break;
+                };
                 size = if doc.slides {
                     doc.slide_spacing.em_for(name).round() as u8
                 } else {
                     font(name)?
                 };
-                s = tail.trim_start();
+                s = tail;
             }
-            s = s.strip_prefix(r"\begin{tabular}")?;
-        } else if kind == "tabularx" {
+            let (inner, tail) = group(s.strip_prefix(r"\begin")?)?;
+            if !matches!(inner, "tabular" | "tabularx") {
+                return None;
+            }
+            s = tail;
+            inner
+        } else {
+            kind
+        };
+        if kind == "tabularx" {
             let (width, rest) = group(s)?;
             if !matches!(width.trim(), r"\linewidth" | r"\textwidth") {
                 return None;
@@ -514,7 +529,7 @@ impl Table {
             s = rest;
         }
         let (cols, t) = group(skip_option(s))?;
-        let (body, t) = environments::parts(t, if center { "tabular" } else { kind })?;
+        let (body, t) = environments::parts(t, kind)?;
         let Prepared {
             caption,
             text: body,
@@ -542,7 +557,6 @@ impl Table {
         {
             return None;
         }
-        let format = &doc.table;
         let length = |s: &str| {
             if let Some(js) = js {
                 js.front_space(s, size).filter(|x| (0..=72000).contains(x))

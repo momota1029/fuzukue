@@ -1627,6 +1627,75 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         Ok(())
     }
     #[test]
+    fn centered_table_declarations_do_not_shrink_following_chapters() -> Result<()> {
+        let src = r"\documentclass[11pt]{jsarticle}
+\usepackage{array,tabularx}
+\begin{document}
+\begin{center}
+  \small
+  \renewcommand{\arraystretch}{1.18}
+  \begin{tabular}{ll} A & B\\ \end{tabular}
+\end{center}
+\begin{center}
+  \setlength{\tabcolsep}{3pt}
+  \scriptsize % the following table only
+  \renewcommand{\arraystretch}{1.22}
+  \begin{tabularx}{\linewidth}{lX} C & D\\ \end{tabularx}
+\end{center}
+\section{本文}
+通常の大きさ。
+\begin{tabular}{ll} E & F\\ \end{tabular}
+\end{document}";
+        let doc = normalize::Document::parse(src, false)?;
+        let lines = doc.markers.join("\n");
+        assert!(!lines.contains(r"\body_font("), "{lines}");
+        let tables = lines
+            .lines()
+            .filter(|s| s.starts_with(r"\table("))
+            .collect::<Vec<_>>();
+        assert_eq!(tables.len(), 3, "{lines}");
+        for (i, size, stretch) in [(0, 9, "1.18"), (1, 7, "1.22")] {
+            let table = tables[i];
+            assert!(table.contains(&format!("size={size}")), "{lines}");
+            assert!(table.contains(&format!("stretch={stretch}")), "{lines}");
+            assert!(!table.contains("centered=false"), "{lines}");
+        }
+        assert!(tables[1].contains("padding=3"));
+        assert!(tables[2].contains("centered=false"));
+        for key in ["stretch=", "padding=", "size="] {
+            assert!(!tables[2].contains(key), "{lines}");
+        }
+        verify_layout_fixture(src, &["通常の大きさ", "size=7", "stretch=1.18"])
+    }
+
+    #[test]
+    fn size_inside_a_mixed_alignment_environment_stays_local() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\begin{document}
+\large
+本文。
+\begin{center}
+\scriptsize
+見出し。
+\begin{tabular}{cc} a&b\\ \end{tabular}
+\end{center}
+通常の本文。
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let sizes: Vec<_> = doc
+            .markers
+            .iter()
+            .map(String::as_str)
+            .filter(|s| s.starts_with(r"\body_font("))
+            .collect();
+        assert_eq!(
+            sizes,
+            [r"\body_font(12)", r"\body_font(7)", r"\body_font(12)"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn table_lengths_are_local_and_continuation_headers_do_not_duplicate() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{graphicx,array,url,longtable,booktabs}
