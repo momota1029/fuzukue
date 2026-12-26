@@ -172,6 +172,28 @@ fn columns(mut s: &str) -> Option<Vec<&str>> {
     Some(cells)
 }
 
+// Only a top-level & rules out gather or multline. A matrix within
+// a row owns its column separators and its own row breaks.
+pub(super) fn unaligned_rows(s: &str) -> Option<Vec<&str>> {
+    rows(s).filter(|lines| {
+        lines.len() > 1
+            && lines
+                .iter()
+                .all(|row| !row.contains('&') || columns(row).is_some_and(|cells| cells.len() == 1))
+    })
+}
+
+#[test]
+fn unaligned_displays_keep_nested_columns_local() {
+    let inner = r"\begin{matrix}a&b\\c&d\end{matrix}";
+    assert_eq!(
+        unaligned_rows(&format!(r"x\\{inner}")),
+        Some(vec!["x", inner])
+    );
+    assert!(unaligned_rows(&format!(r"x\\{inner}&y")).is_none());
+    assert!(unaligned_rows(inner).is_none());
+}
+
 // Look through an invisible opening delimiter only for the two layouts
 // that rcases can reproduce. Keep complex arrays on the normal path.
 pub(super) fn right_cases(s: &str) -> Option<(Vec<Vec<&str>>, &str)> {

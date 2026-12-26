@@ -609,7 +609,6 @@ impl Document {
         let multline = kind.contains("multline");
         let plain = kind.contains('*');
         if !(multline || kind.contains("gather") && plain)
-            || body.contains('&')
             || body.contains(r"\tag")
             || body.contains(r"\notag")
             || body.contains(r"\nonumber")
@@ -627,7 +626,7 @@ impl Document {
         } else {
             ("", body)
         };
-        let Some(rows) = alignment::rows(body).filter(|rows| rows.len() > 1) else {
+        let Some(rows) = alignment::unaligned_rows(body) else {
             return Ok(false);
         };
         if body.contains(r"\label") {

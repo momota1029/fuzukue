@@ -318,3 +318,41 @@ fn adjacent_displays_keep_the_margin_and_never_join_separate_map_items() {
     assert_eq!(apply(0), "    $$ x $$\n\n    $$ y $$");
     assert_eq!(apply(1), source);
 }
+
+#[test]
+fn multline_and_gather_ignore_padding_at_the_ends_of_math_atoms() {
+    let apply = |text: &str| {
+        let start = text.find("$$").unwrap();
+        let end = text.rfind("$$").unwrap() + 2;
+        spaced(
+            text,
+            &json!({"math":{"formulas":[{"kind":"equation","yu_start":start,"yu_end":end}]}}),
+        )
+    };
+    let source = r#"\proof:
+    $$:eq_limit
+        multline( Delta(x, y) Big(bar) ,
+          " , " x+y,
+           Big(bar) + t )
+    $$"#;
+    let expected = r#"\proof:
+    $$:eq_limit
+        multline(Delta(x, y) Big(bar),
+          " , " x+y,
+          Big(bar) + t)
+    $$"#;
+    assert_eq!(apply(source), expected);
+    assert_eq!(apply(expected), expected);
+    let gathered = "$$\n    gather(p \",\" ,\n      \" and \" q)\n$$";
+    assert_eq!(
+        apply(gathered),
+        "$$\n    gather(p \",\",\n      \" and \" q)\n$$"
+    );
+    for text in [
+        "$$ gather(x, y) $$",
+        "$$\n    \\multline( x ,\n       y )\n$$",
+        "$$\n    gather( \"a,\n       b\" )\n$$",
+    ] {
+        assert_eq!(apply(text), text);
+    }
+}

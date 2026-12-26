@@ -15,7 +15,7 @@ fn separator(prefix: &str) -> Option<u8> {
         return None;
     }
     match &prefix[before.len()..] {
-        "cases" => Some(b','),
+        "cases" | "multline" | "gather" => Some(b','),
         "rcases" | "aligned" | "gathered" | "stack" | "array" | "matrix" | "mat" | "bmat"
         | "Bmat" | "vmat" | "Vmat" => Some(b';'),
         _ => None,
@@ -85,12 +85,72 @@ fn groups(body: &str) -> Vec<Table> {
     tables
 }
 
+// The importer already splits the arguments of multline and gather.
+// Separators between adjacent math atoms can leave a space just inside
+// a delimiter. Drop only that padding, keeping quoted text, nested calls
+// and the extra two spaces of each continuation line.
+fn display_rows(
+    body: &str,
+    offset: usize,
+    group: &Table,
+    changes: &mut Vec<Change>,
+) -> Option<std::ops::Range<usize>> {
+    let head = body[..group.open].rsplit('\n').next().unwrap_or_default();
+    let margin = head.len() - head.trim_start().len();
+    if !matches!(&head[margin..], "multline" | "gather") || group.end == 0 {
+        return None;
+    }
+    let mut cuts = group
+        .rows
+        .iter()
+        .copied()
+        .filter(|at| body.as_bytes().get(at + 1) == Some(&b'\n'))
+        .peekable();
+    let continuation = *cuts.peek()? + 2..group.end;
+    let mut first = group.open + 1;
+    for end in cuts.chain([group.end]) {
+        let arg = &body[first..end];
+        let text = arg.trim_matches([' ', '\t']);
+        if !text.is_empty() {
+            let start = end - arg.trim_start_matches([' ', '\t']).len();
+            let keep = if first == group.open + 1 {
+                0
+            } else {
+                margin + 2
+            };
+            if first + keep < start {
+                changes.push(Change {
+                    start: offset + first + keep,
+                    end: offset + start,
+                    insert: String::new(),
+                });
+            }
+            if start + text.len() < end && !text.ends_with('\\') {
+                changes.push(Change {
+                    start: offset + start + text.len(),
+                    end: offset + end,
+                    insert: String::new(),
+                });
+            }
+        }
+        first = end + 2; // comma and newline
+    }
+    Some(continuation)
+}
+
 pub(super) fn format(body: &str, offset: usize, margin: &str, changes: &mut Vec<Change>) {
     if !body.contains('(') || !body.contains([',', ';']) {
         return;
     }
     let mut ends = Vec::new();
+    let mut continuation = 0..0;
     for table in groups(body) {
+        if body[..table.open].ends_with("multline") || body[..table.open].ends_with("gather") {
+            if let Some(lines) = display_rows(body, offset, &table, changes) {
+                continuation = lines;
+            }
+            continue;
+        }
         let Table {
             open, end, rows, ..
         } = table;
@@ -106,7 +166,14 @@ pub(super) fn format(body: &str, offset: usize, margin: &str, changes: &mut Vec<
         while ends.last().is_some_and(|&last| last < open) {
             ends.pop();
         }
-        let indent = format!("{margin}    {}", "    ".repeat(ends.len()));
+        // A matrix opened in a continuation must close at that row's
+        // margin, not at the margin of the display's first line.
+        let row = if continuation.contains(&open) {
+            "  "
+        } else {
+            ""
+        };
+        let indent = format!("{margin}    {row}{}", "    ".repeat(ends.len()));
         ends.push(end);
         // The array column specification belongs on its opening line.
         // A row gap is the optional length following the row it modifies.

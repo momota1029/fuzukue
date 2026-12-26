@@ -3211,6 +3211,8 @@ Normal again.
 \begin{multline*}a+b+c\\ =d+e\\[2pt] +f\end{multline*}
 \begin{multline}\label{eq:one}\Bigl|f(x,y)\\=g(x,y)\Bigr|\end{multline}
 \begin{gather*}x,y\in X\\y=x\end{gather*}
+\begin{multline*}\Delta(x,y)\Bigl|\\ x-y\\ \Bigr|+z\end{multline*}
+\begin{multline*}x\\ \begin{matrix}a&b\\c&d\end{matrix}\end{multline*}
 \[\min\left\{\begin{gathered}x,y\\ y,z\end{gathered}\right\}\]
 \begin{align*}
   & a=b \\
@@ -3225,6 +3227,8 @@ See \eqref{eq:one}.
                 "$$:\n    multline(",
                 "$$:eq_one\n    multline(",
                 "$$\n    gather(x \",\" y in X,\n      y=x)\n$$",
+                "multline(Delta (x,y) Big(bar),\n      x-y,\n      Big(bar) +z)",
+                "multline(x,\n      matrix(\n          a, b;\n          c, d\n      ))",
                 "gathered(\n        x,y;\n        y,z\n    )",
                 "stack(\n        x,y;\n        z,w\n    )",
                 "f(x,y)",
