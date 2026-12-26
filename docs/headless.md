@@ -207,6 +207,9 @@ python3 -B scripts/test-v3-schedules.py /path/to/fuzukue-v3-server
 FUZUKUE_BUILD_ID=1 V3_SHOT_UPDATES=ready V3_SHOT_PACE=2 bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-update
 ```
 
+GitHub Actions でビルドした Linux 版も検査できます。展開先の `V3SERVER` と `V3CLIENT` を指定し、
+上のコマンドで `FUZUKUE_BUILD_ID=1` の代わりに `V3_SKIP_BUILD=1` を使います。
+
 一時ホームの模擬 `gh` から開発版を取得し、照合後のボタン（`update-ready.png`）と未送信時の中止
 （`update-unsent.png`）を確認します。別のウィンドウからも未送信の入力がある間は終了を止めます
 （`update-peer-blocked.png`）。入力を片付けた後、両方の終了後に模擬インストーラーが一度だけ動くことも検査します。

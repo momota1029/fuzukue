@@ -385,12 +385,33 @@ def control_click(a, b):
 
 def open_editor_settings():
     click(1238, 20)
-    # The OpenRouter connection row sits above the preview and TeX options.
-    wait(lambda: bytes.fromhex("e2f1eb") * 10 in paper_pixels("290x36+262+262"),
-         "preview options visible")
+    # The account controls above the editor options can wrap. Locate the two
+    # selected buttons (preview and TeX) together, even in a packaged build.
+    selected = bytes.fromhex("e2f1eb") * 10
+    preview = None
+
+    def find_rows():
+        nonlocal preview
+        pixels = paper_pixels("264x240+340+196")
+        stride = 264 * 3
+        rows = {y for y in range(240) if selected in pixels[y * stride:(y + 1) * stride]}
+        paired = rows & {y - 61 for y in rows}
+        if len(paired) >= 16:
+            preview = 196 + min(paired) + 15
+            return True
+
+    wait(find_rows, "preview and TeX options visible")
+    return preview
 
 
-def exercise_locator(path):
+def select_editor_option(profile, x, y, key, expected):
+    options = profile / "editor.json"
+    click(x, y)
+    wait(lambda: options.exists() and json.loads(options.read_text()).get(key) == expected,
+         f"save {key} = {expected}")
+
+
+def exercise_locator(path, profile):
     def read_region(box):
         return sp.check_output([
             "import", "-window", "root", "-crop", box, "-depth", "8", "rgb:-",
@@ -445,9 +466,9 @@ def exercise_locator(path):
     shot("locate-hidden")
     control_click(362, 272)
     assert marked("locate-shown", last) == second, "clicking in code-only view must open the paper"
-    open_editor_settings()
+    preview = open_editor_settings()
     shot("locate-settings")
-    click(482, 279)
+    select_editor_option(profile, 482, preview, "preview_on_save", False)
     click(1006, 64)
     wait(lambda: position() == second, "return from preview options")
     click(375, 512)
@@ -493,7 +514,7 @@ The proof follows from the triangle inequality.
     assert draft.is_file()
 
 
-def exercise_tex_sync(root):
+def exercise_tex_sync(root, profile):
     draft, part = root / PAPER, root / "sections/proof.tex"
     entry = draft.with_suffix(".tex")
     original = entry.read_bytes()
@@ -523,9 +544,9 @@ def exercise_tex_sync(root):
     assert "The conclusion" in draft.read_text() and "The conclusion" in part.read_text()
     time.sleep(.7 * PACE)
     shot("tex-sync-done")
-    open_editor_settings()
+    preview = open_editor_settings()
     shot("tex-sync-settings")
-    click(491, 340)  # notify
+    select_editor_option(profile, 491, preview + 61, "tex", "notify")
     click(1006, 64)
     saved = draft.read_bytes()
     part.write_text(part.read_text().replace("The conclusion", "The assertion"))
@@ -534,8 +555,8 @@ def exercise_tex_sync(root):
     shot("tex-sync-notify")
     click(766, 63)
     wait(lambda: "The assertion" in draft.read_text(), "acknowledge a TeX update", timeout=20)
-    open_editor_settings()
-    click(554, 340)  # off
+    preview = open_editor_settings()
+    select_editor_option(profile, 554, preview + 61, "tex", "off")
     shot("tex-sync-off")
     click(1006, 64)
     saved = draft.read_bytes()
@@ -543,8 +564,8 @@ def exercise_tex_sync(root):
     time.sleep(5 * PACE)
     assert draft.read_bytes() == saved, "off must not update the paired draft"
     shot("tex-sync-paused")
-    open_editor_settings()
-    click(401, 340)  # resume
+    preview = open_editor_settings()
+    select_editor_option(profile, 401, preview + 61, "tex", "update")
     click(1006, 64)
     wait(lambda: "The estimate" in draft.read_text(), "resume following", timeout=20)
     assert entry.read_bytes() == original.replace(b"short", b"long")
@@ -1452,14 +1473,12 @@ def exercise_threads(api, profile, older, newer, history):
     wait(lambda: threads() == {**closed, older: opened[older]}, "restore the older chat")
     assert api("sync", "snapshot", file=older)["chat"] == history
     shot("threads-restored", delay=1.2)
-    open_editor_settings()
-    shot("threads-settings", delay=1.2)
-    options = profile / "editor.json"
 
     def select_policy(x, policy):
-        click(x, 441)
-        wait(lambda: options.exists() and json.loads(options.read_text()).get("auto_archive") == policy,
-             f"save {policy} preference")
+        preview = open_editor_settings()
+        if policy == "five_minutes":
+            shot("threads-settings", delay=1.2)
+        select_editor_option(profile, x, preview + 162, "auto_archive", policy)
         click(1008, 65)
         time.sleep(.8 * PACE)
 
@@ -1472,7 +1491,6 @@ def exercise_threads(api, profile, older, newer, history):
     shot("threads-pending", delay=1)
     click(80, 194)
     wait(lambda: threads()[older] == opened[older], "reopening cancels the timer")
-    open_editor_settings()
     select_policy(592, "off")
     click(194, 150)
     wait(lambda: threads()[older].get("closed_at"), "manual archive")
@@ -2129,9 +2147,11 @@ echo applied >> "$HOME/installed"
     (home / "SHA256SUMS").write_text(f"{digest}  {payload.name}\n")
     repo = {"full_name": "momota1029/fuzukue"}
     commit = "a" * 40
-    (home / "BUILD").write_text(f"2 {commit}\n")
+    # A packaged client has a real Actions run number, unlike a local build.
+    update_id = 10**12
+    (home / "BUILD").write_text(f"{update_id} {commit}\n")
     (home / "runs").write_text(json.dumps({"workflow_runs": [dict(
-        id=2, head_sha=commit, repository=repo, head_repository=repo,
+        id=update_id, head_sha=commit, repository=repo, head_repository=repo,
         path=".github/workflows/v3-demo.yml", head_branch="main",
         event="workflow_dispatch", status="completed", conclusion="success",
     )]}))
@@ -2142,14 +2162,14 @@ echo applied >> "$HOME/installed"
     for name in "bash cat cp dirname gzip mktemp readlink rm rmdir sha256sum sleep tar uname".split():
         (tools / name).symlink_to(Path("/usr/bin") / name)
     gh = tools / "gh"
-    gh.write_text(r'''#!/bin/bash
+    gh.write_text(rf'''#!/bin/bash
 set -eu
 [[ "$PWD" == "$HOME"/tmp/* ]]
 if [[ $1 == api && $2 == --hostname && $3 == github.com ]]; then
     cat "$HOME/runs"
     exit
 fi
-[[ "$1 $2 $3 $4 $5 $6" == "run download 2 --repo momota1029/fuzukue --name" ]]
+[[ "$1 $2 $3 $4 $5 $6" == "run download {update_id} --repo momota1029/fuzukue --name" ]]
 [[ $8 == --dir && $9 == "$PWD" ]]
 case $7 in
     verified-desktop) cp "$HOME/BUILD" "$HOME/SHA256SUMS" . ;;
@@ -2172,9 +2192,22 @@ def exercise_update(home, profile, start):
         ])
 
     def open_settings():
-        open_editor_settings()
-        # The verified payload exists before the old executable has been hashed.
-        wait(lambda: max(pixel(899, 404)) < 100, "close-all button", timeout=30)
+        preview = open_editor_settings()
+        # A longer build ID can wrap the update text. Detect the solid left
+        # edge of the apply button after the old executable has been hashed.
+        top = preview + 90
+        button = None
+
+        def ready():
+            nonlocal button
+            strip = paper_pixels(f"1x110+894+{top}")
+            for i in range(110 - 20):
+                if max(strip[3 * i:3 * (i + 20)]) < 100:
+                    button = (950, top + i + 15)
+                    return True
+
+        wait(ready, "close-all button", timeout=30)
+        return button
 
     def blocked():
         wait(lambda: pixel(936, 107) == bytes.fromhex("fff4dc"), "update warning")
@@ -2187,9 +2220,8 @@ def exercise_update(home, profile, start):
     click(26, 842)
     key("Control_L", "l", delay=0.6)
     paste(draft)
-    open_settings()
+    apply = open_settings()
     shot("update-ready")
-    apply = (950, 412)
     click(*apply)
     blocked()
     shot("update-unsent")
@@ -2203,8 +2235,7 @@ def exercise_update(home, profile, start):
             wait(lambda: set((home / "tmp").glob("fuzukue-update-*/payload")) - before,
                  "second window download", timeout=30)
             time.sleep(1.5 * PACE)
-            open_settings()
-            click(*apply)
+            click(*open_settings())
             if expect_exit:
                 assert client.wait(timeout=15 * PACE) == 0
             else:
@@ -5734,9 +5765,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     if t["key"] == ":dialogue"
                 )["archived"]
             elif tex_sync:
-                exercise_tex_sync(root)
+                exercise_tex_sync(root, d / "local")
             elif locate:
-                exercise_locator(root / PAPER)
+                exercise_locator(root / PAPER, d / "local")
             elif pages:
                 exercise_continuous(root / PAPER)
             elif drawing:
