@@ -31,10 +31,18 @@ struct Origin {
     original: usize,
 }
 
+// The spelling of the active input is also the forward-search target.
+// It is never an editable range of the expanded document.
+#[derive(Clone, Copy)]
+struct Inclusion<'s> {
+    name: &'s str,
+    command: &'s str,
+}
+
 // A submission wrapper can choose one of two spellings of the same
 // input. Only accept a literal inclusion in each branch, with no other
 // commands. The selected name still goes through the normal resolver.
-fn alternatives(t: &str) -> Option<(&str, &str, &str)> {
+fn alternatives(t: &str) -> Option<(Inclusion<'_>, Inclusion<'_>, &str)> {
     fn skip(mut s: &str) -> &str {
         s = s.trim_start();
         while s.starts_with('%') {
@@ -42,12 +50,16 @@ fn alternatives(t: &str) -> Option<(&str, &str, &str)> {
         }
         s
     }
-    fn single(s: &str) -> Option<&str> {
-        let ("input", t) = command(skip(s))? else {
+    fn single(s: &str) -> Option<Inclusion<'_>> {
+        let s = skip(s);
+        let ("input", t) = command(s)? else {
             return None;
         };
         let (path, rest) = group(t)?;
-        (skip(rest).is_empty() && !path.contains('\\')).then_some(path.trim())
+        (skip(rest).is_empty() && !path.contains('\\')).then_some(Inclusion {
+            name: path.trim(),
+            command: &s[..s.len() - rest.len()],
+        })
     }
     let (probe, t) = group(t)?;
     let (yes, t) = group(t)?;
@@ -57,7 +69,7 @@ fn alternatives(t: &str) -> Option<(&str, &str, &str)> {
         let path = path.trim().trim_start_matches("./");
         path.strip_suffix(".tex").unwrap_or(path)
     }
-    (key(probe) == key(original)).then_some((original, single(no)?, t))
+    (key(probe) == key(original.name)).then_some((original, single(no)?, t))
 }
 
 fn input_extension(name: &str) -> &'static str {
@@ -75,6 +87,8 @@ pub(super) struct Book {
     // revalidation for a write always uses the actual files.
     buffers: BTreeMap<String, String>,
     pub(super) leaves: Vec<Leaf>,
+    // The command in its source file and this expansion’s range of leaves.
+    pub(super) inclusions: Vec<(Leaf, std::ops::Range<usize>)>,
     pub(super) parent: Option<String>,
     shared_parents: Vec<String>,
     alternatives: std::collections::BTreeSet<String>,
@@ -1035,9 +1049,10 @@ impl Book {
                         && expanded.is_none()
                         && group(tail).is_some_and(|(name, _)| name.contains('\\')))
                 {
-                    let (name, after) = if let Some((primary, fallback, after)) = alternate {
-                        let first = self.relative(project, primary, input_extension(primary))?;
-                        let name = match project.resolve(&first) {
+                    let (site, after) = if let Some((primary, fallback, after)) = alternate {
+                        let first =
+                            self.relative(project, primary.name, input_extension(primary.name))?;
+                        let active = match project.resolve(&first) {
                             Ok(_) => primary,
                             Err(e)
                                 if e.downcast_ref::<std::io::Error>()
@@ -1047,13 +1062,20 @@ impl Book {
                             }
                             Err(e) => return Err(e),
                         };
-                        (name, after)
+                        (active, after)
                     } else {
-                        group(tail).with_context(|| {
+                        let (name, after) = group(tail).with_context(|| {
                             format!("{path}: \\{cmd} のファイル名を確認してください")
-                        })?
+                        })?;
+                        (
+                            Inclusion {
+                                name,
+                                command: &rest[..rest.len() - after.len()],
+                            },
+                            after,
+                        )
                     };
-                    let name = expanded.as_deref().unwrap_or(name);
+                    let name = expanded.as_deref().unwrap_or(site.name);
                     if matches!(cmd, "bibliography" | "addbibresource") {
                         for name in name.split(',').filter(|name| !name.trim().is_empty()) {
                             let file = self.relative(project, name, ".bib")?;
@@ -1102,7 +1124,28 @@ impl Book {
                                     self.tex.push('\n');
                                 }
                             } else {
+                                let first = self.leaves.len();
                                 self.include(project, &file, cmd == "subfile")?;
+                                // Both spellings above are slices of rest. Generated
+                                // hooks outside the verbatim part have no source site.
+                                let offset = site.command.as_ptr().addr() - rest.as_ptr().addr();
+                                let start = origin.end - rest.len() + offset;
+                                let end = start + site.command.len();
+                                if self.leaves.len() > first
+                                    && start >= origin.body.start
+                                    && end <= origin.body.end
+                                    && path.to_ascii_lowercase().ends_with(".tex")
+                                    && file.to_ascii_lowercase().ends_with(".tex")
+                                {
+                                    self.inclusions.push((
+                                        Leaf {
+                                            path: path.to_owned(),
+                                            start: origin.original + (start - origin.body.start),
+                                            end: origin.original + (end - origin.body.start),
+                                        },
+                                        first..self.leaves.len(),
+                                    ));
+                                }
                             }
                         }
                         start = after;

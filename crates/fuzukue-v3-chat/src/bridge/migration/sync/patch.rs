@@ -923,6 +923,46 @@ fn inline_groups_wrap_only_the_word_preserving_author_whitespace() -> Result<()>
     Ok(())
 }
 
+#[derive(Default)]
+pub(super) struct Positions {
+    pub(super) spans: Spans,
+    pub(super) commands: Spans,
+    // A TeX file can be included twice on different pages.
+    // Keep the first mapped word for each individual expansion.
+    first: Vec<Option<(usize, usize)>>,
+}
+
+impl Positions {
+    fn record(&mut self, leaf: usize, draft: &str, start: usize, end: usize) {
+        if self.first[leaf].is_some_and(|(at, _)| at <= start) {
+            return;
+        }
+        // A delimiter like "[" may precede all printable text.
+        if let Some(offset) = draft[start..end].find(char::is_alphanumeric) {
+            let word = (start + offset, end);
+            self.first[leaf] = Some(self.first[leaf].map_or(word, |old| old.min(word)));
+        }
+    }
+
+    // Forward only. Clicking the printed word still reveals the child's
+    // source. Nested wrappers each cover the leaves of their active inputs.
+    pub(super) fn include_targets(&self, calls: &[(Leaf, std::ops::Range<usize>)]) -> Spans {
+        let mut targets = Spans::new();
+        for (site, range) in calls {
+            let Some(parts) = self.first.get(range.clone()) else {
+                continue;
+            };
+            if let Some(&(a, b)) = parts.iter().flatten().min() {
+                targets
+                    .entry(site.path.clone())
+                    .or_default()
+                    .push([site.start, site.end, a, b]);
+            }
+        }
+        targets
+    }
+}
+
 /// Bidirectional UTF-8 anchors for viewing, never for committing a patch.
 /// Coalesce uninterrupted literal runs, including matching whitespace.
 pub(super) fn positions(
@@ -930,7 +970,7 @@ pub(super) fn positions(
     files: &BTreeMap<String, String>,
     leaves: &[Leaf],
     report: &serde_json::Value,
-) -> Result<(Spans, Spans)> {
+) -> Result<Positions> {
     let draft = &notation.text;
     let start = draft.find("\n...\n").map_or(0, |i| i + 5);
     let mut output = vec![];
@@ -951,13 +991,18 @@ pub(super) fn positions(
             input.retain(|t| first[t.leaf]);
         }
     }
-    let mut spans = Spans::new();
+    let mut positions = Positions {
+        first: vec![None; leaves.len()],
+        ..Positions::default()
+    };
     let mut pairs = align::pairs(&input, &output)?;
     nodes::fill(&mut pairs, nodes::anchors(&input, &output));
     for &(a, b) in &pairs {
         let src = input[a];
         let dest = output[b];
         let path = &leaves[src.leaf].path;
+        positions.record(src.leaf, draft, dest.offset, dest.end());
+        let spans = &mut positions.spans;
         if !spans.contains_key(path) {
             spans.insert(path.clone(), vec![]);
         }
@@ -974,8 +1019,15 @@ pub(super) fn positions(
         }
         lines.push([src.offset, src.end(), dest.offset, dest.end()]);
     }
-    let commands = commands::anchors(notation, report, leaves, &input, &output, &pairs);
-    Ok((spans, commands))
+    commands::anchors(notation, report, &input, &output, &pairs, |leaf, span| {
+        positions.record(leaf, draft, span[2], span[3]);
+        positions
+            .commands
+            .entry(leaves[leaf].path.clone())
+            .or_default()
+            .push(span);
+    });
+    Ok(positions)
 }
 
 #[test]
@@ -994,16 +1046,18 @@ fn repeated_includes_share_a_source_address_for_navigation() -> Result<()> {
     let files = BTreeMap::from([(leaf.path.clone(), chapter)]);
     let preview = fuzukue_v3::math::for_composer("別の節。ここからが後半の議論である。末尾。");
     let page = preview.text.find("後半").unwrap();
-    let (spans, _) = positions(
+    let positions = positions(
         &preview,
         &files,
         &[leaf.clone(), leaf],
         &serde_json::Value::Null,
     )?;
-    assert!(spans["chapter.tex"].iter().any(|&[a, b, c, d]| a <= source
-        && source < b
-        && c <= page
-        && page < d
-        && source - a == page - c));
+    assert!(positions.spans["chapter.tex"]
+        .iter()
+        .any(|&[a, b, c, d]| a <= source
+            && source < b
+            && c <= page
+            && page < d
+            && source - a == page - c));
     Ok(())
 }

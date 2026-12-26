@@ -63,7 +63,8 @@ pub(super) fn preview(request: Value) -> Result<Value> {
     book.load_media(&project, &entry, true, &[])?;
     let mut texts = BTreeMap::new();
     let leaves: Vec<Leaf> = book.leaves.clone();
-    for part in &leaves {
+    let inclusions = std::mem::take(&mut book.inclusions);
+    for part in leaves.iter().chain(inclusions.iter().map(|(site, _)| site)) {
         if !texts.contains_key(&part.path) {
             let text = match buffers.get(&part.path) {
                 Some(s) => s.clone(),
@@ -138,12 +139,12 @@ pub(super) fn preview(request: Value) -> Result<Value> {
     let notation = fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(&source));
     // A very large edit may exceed the token alignment budget. Its preview
     // remains useful even if it has no reliable forward/inverse search.
-    let (spans, commands) =
-        patch::positions(&notation, &texts, &leaves, &report).unwrap_or_default();
+    let positions = patch::positions(&notation, &texts, &leaves, &report).unwrap_or_default();
+    let includes = positions.include_targets(&inclusions);
     files.insert(leaf(&draft).to_owned(), notation.text);
     Ok(json!({
         "status":"preview", "entry":entry, "draft":draft, "inputs":inputs,
-        "files":files, "images":images, "originals":texts, "spans":spans,
-        "pending":pending, "raw":raw, "commands":commands
+        "files":files, "images":images, "originals":texts, "spans":positions.spans,
+        "pending":pending, "raw":raw, "commands":positions.commands, "includes":includes
     }))
 }

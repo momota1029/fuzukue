@@ -189,7 +189,7 @@ mod tests {
         let before = format!("---\n...\n{}\n#:last {chapter}\n", "bb(R) ".repeat(18_000));
         let notation = fuzukue_v3::math::for_composer(&before);
         let map = serde_json::Value::Null;
-        let (spans, _) = positions(&notation, &files, &leaves, &map)?;
+        let spans = positions(&notation, &files, &leaves, &map)?.spans;
         let src = files["last.tex"].find("結論").unwrap();
         let dst = notation.text.find("結論").unwrap();
         assert!(spans["last.tex"]

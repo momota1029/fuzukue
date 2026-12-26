@@ -10,12 +10,11 @@ use std::collections::BTreeSet;
 pub(super) fn anchors(
     notation: &fuzukue_v3::math::Notation,
     report: &Value,
-    leaves: &[super::Leaf],
     input: &[super::Token<'_>],
     output: &[super::Token<'_>],
     pairs: &[(usize, usize)],
-) -> super::Spans {
-    let mut calls = super::Spans::new();
+    mut record: impl FnMut(usize, [usize; 4]),
+) {
     let usage = report["math"]["formulas"]
         .as_array()
         .into_iter()
@@ -51,12 +50,8 @@ pub(super) fn anchors(
         if token.leaf != input[first - 1].leaf || token.leaf != input[last].leaf {
             continue;
         }
-        calls
-            .entry(leaves[token.leaf].path.clone())
-            .or_default()
-            .push([token.offset, token.end(), start, end]);
+        record(token.leaf, [token.offset, token.end(), start, end]);
     }
-    calls
 }
 
 pub(super) struct Expansions<'a> {

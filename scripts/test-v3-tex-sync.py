@@ -382,6 +382,70 @@ def preview(root):
     assert snapshot(root) == saved
 
 
+def included_targets(root):
+    # Only active inputs supply forward search. The inverse anchors still
+    # belong to the file containing the printed words. An intermediate
+    # file may consist of a single input with no final newline.
+    root.mkdir()
+    main = "% 原稿\r\n" + r"""\documentclass{article}
+\begin{document}
+\IfFileExists{outer.tex}{%
+  \input{outer.tex}%
+}{%
+  \input{fallback.tex}%
+}
+\end{document}
+"""
+    middle = r"\input{inner}"
+    for path, text in [
+        ("main.tex", main), ("outer.tex", middle), ("inner.tex", "Earlier wording."),
+        ("fallback.tex", "Should not be printed."),
+    ]:
+        (root / path).write_bytes(text.encode())
+    before = snapshot(root)
+    result = request(root, "preview", "main.tex", "preview", buffers={"inner.tex": "Changed wording."})
+    draft = result["files"]["main.yu"].encode()
+    assert "fallback.tex" not in result["inputs"]
+    assert result["originals"]["outer.tex"] == middle
+    [parent] = result["includes"]["main.tex"]
+    [child] = result["includes"]["outer.tex"]
+    assert main.encode()[parent[0]:parent[1]] == br"\input{outer.tex}"
+    assert child[:2] == [0, len(middle)] and child[2:] == parent[2:]
+    assert draft[child[2]:child[3]].startswith(b"Changed")
+    assert any(start == child[2] for _, _, start, _ in result["spans"]["inner.tex"])
+    assert "outer.tex" not in result["commands"]
+    assert before == snapshot(root)
+
+    (root / "outer.tex").unlink()
+    fallback = request(root, "preview", "main.tex", "preview")
+    [site] = fallback["includes"]["main.tex"]
+    assert main.encode()[site[0]:site[1]] == br"\input{fallback.tex}"
+    assert "outer.tex" not in fallback["originals"]
+    assert fallback["files"]["main.yu"].encode()[site[2]:site[3]].startswith(b"Should")
+
+    # Include the very same bytes on two pages. Only the printed copies
+    # receive destinations, even with a literal delimiter before a word.
+    repeated = r"""\documentclass{article}
+\begin{document}
+\input{inner}
+\newpage
+\include{inner}
+\input{silent}
+\end{document}
+"""
+    (root / "silent.tex").write_text("% No printed text.\n")
+    (root / "inner.tex").write_text("[A sentence.]\n")
+    (root / "main.tex").write_bytes(repeated.encode())
+    before = snapshot(root)
+    both = request(root, "preview", "main.tex", "preview")
+    first, second = both["includes"]["main.tex"]
+    assert first[2] < second[2]
+    for call, site in [(br"\input{inner}", first), (br"\include{inner}", second)]:
+        assert repeated.encode()[site[0]:site[1]] == call
+        assert both["files"]["main.yu"].encode()[site[2]:site[3]].startswith(b"A")
+    assert before == snapshot(root)
+
+
 def relative_paths(root):
     fixture(root)
     outside = root.parent / "main.tex"
@@ -929,6 +993,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
