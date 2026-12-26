@@ -69,10 +69,12 @@ tex_files=(
     fonts/STIX-LICENSE.txt
 )
 italic_files=(fonts/lmroman{7,8,9,10,12}-italic.otf)
-includes_italic() {
-    local file
-    for file in "${italic_files[@]}"; do
-        if exists "$1/$file"; then return 0; fi
+mono_files=(fonts/lmmono{8,9,10,12}-regular.otf)
+includes_any_font() {
+    local dir=$1 file
+    shift
+    for file in "$@"; do
+        if exists "$dir/$file"; then return 0; fi
     done
     return 1
 }
@@ -90,9 +92,13 @@ if exists "$data/fonts/FuzukueSymbols-Regular.otf"; then
     has_roman "$data" || fail 'Latin Modern の書体一式がありません。'
     files+=("${tex_files[@]}")
 fi
-if includes_italic "$data"; then
+if includes_any_font "$data" "${italic_files[@]}"; then
     exists "$data/fonts/FuzukueSymbols-Regular.otf" || fail 'TeX 用の書体一式がありません。'
     files+=("${italic_files[@]}")
+fi
+if includes_any_font "$data" "${mono_files[@]}"; then
+    includes_any_font "$data" "${italic_files[@]}" || fail 'TeX 用の斜体がありません。'
+    files+=("${mono_files[@]}")
 fi
 if exists "$data/skills"; then files+=("${skill_files[@]}"); fi
 for file in "${files[@]}"; do
@@ -116,9 +122,13 @@ managed() {
         has_roman "$dir" || return 1
         files+=("${tex_files[@]}")
     fi
-    if includes_italic "$dir"; then
+    if includes_any_font "$dir" "${italic_files[@]}"; then
         exists "$dir/fonts/FuzukueSymbols-Regular.otf" || return 1
         files+=("${italic_files[@]}")
+    fi
+    if includes_any_font "$dir" "${mono_files[@]}"; then
+        includes_any_font "$dir" "${italic_files[@]}" || return 1
+        files+=("${mono_files[@]}")
     fi
     if exists "$dir/skills"; then files+=("${skill_files[@]}"); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&

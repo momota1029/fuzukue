@@ -13,13 +13,14 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "3688ef91adadab00c34f4265f082fe9d2869280a"
+REVISION = "4f49b2e7cb7f9e7a73c14daaea0c81885a4ae6eb"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",
     "lmsans12-regular", "lmsans17-regular",
 )
 ITALIC = tuple(f"lmroman{n}-italic" for n in (7, 8, 9, 10, 12))
+MONO = tuple(f"lmmono{n}-regular" for n in (8, 9, 10, 12))
 
 
 def extract(repo, dest):
@@ -48,7 +49,7 @@ def copy_fonts(src, dest):
     for item in src.iterdir():
         if item.is_file() and (item.suffix in (".otf", ".ttf") or item.name.endswith(("LICENSE.txt", "-OFL.txt"))):
             shutil.copyfile(item, dest / item.name)
-    for stem in (*FAMILY, *ITALIC):
+    for stem in (*FAMILY, *ITALIC, *MONO):
         filename = stem + ".otf"
         path = dest / filename
         if path.is_file():
@@ -56,8 +57,8 @@ def copy_fonts(src, dest):
         lookup = shutil.which("kpsewhich")
         found = subprocess.run([lookup, filename], capture_output=True, text=True) if lookup else None
         if not found or found.returncode or not Path(found.stdout.strip()).is_file():
-            if stem in ITALIC:
-                # Locally installed older previews only ship upright Roman faces.
+            if stem in ITALIC or stem in MONO:
+                # Older local previews may lack either optional family.
                 continue
             raise SystemExit(f"Missing Latin Modern font {filename} in {src} and TeX Live")
         shutil.copyfile(found.stdout.strip(), path)

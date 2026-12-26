@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/3688ef91adadab00c34f4265f082fe9d2869280a) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/4f49b2e7cb7f9e7a73c14daaea0c81885a4ae6eb) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -9,6 +9,10 @@ python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /t
 指定する Yulang のローカルリポジトリに固定コミットが含まれていることを確かめる。出力先には存在しないパスを指定する。通常のローカルビルドでは `--source-only` を外し、必要に応じて `--release` と `--fonts` を指定する。実際の配布版では [フォントの収集処理](../../scripts/release/tex-fonts.py) により配布許諾文と一緒に書体を用意する。[Yulang の寸法表生成スクリプト](https://github.com/momota1029/yulang/blob/c15106186c7ae7112ee1006af190acf939dd0b02/tools/tex-layout/metrics.py) は TeX Live の TFM から寸法を取得し、`ams_symbols.py` は AMS の記号から改名した補助書体を作る。原稿内の TeX コマンドやスクリプトは実行しない。
 
 配布版の `ams_symbols.py --subscripts` は、配布用フォルダの `LiberationSans-Regular.ttf` から下付き文字も取り込む。同じフォルダに `Liberation-LICENSE.txt` が必要となる。生成した補助書体と一緒に、両書体のライセンスを収録した `FuzukueSymbols-OFL.txt` を配布する。
+
+`\texttt` と行内の `\verb` は `\code("...")` に変換する。
+配布版には等幅の Latin Modern Mono の 8・9・10・12 ポイント用の書体も含める。
+WSL へのコピーでは書体一式を照合する。旧版の配布物にこの四つの書体がない場合も起動できる。
 
 jsclasses で使う欧文斜体は Latin Modern Roman Italic の 7・8・9・10・12 ポイント用の書体をまとめて読み込む。
 拡大率を適用する前の文字サイズで書体を選ぶ。旧版のフォント一式でも読み込めるように、
