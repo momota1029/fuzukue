@@ -33,6 +33,7 @@ pub enum Operation {
         project: String,
     },
     Ask {
+        agents: Option<fuzukue_v3::AgentRun>,
         permission: Option<fuzukue_v3::PermissionMode>,
         commands: Option<fuzukue_v3::CommandContext>,
         skills: fuzukue_v3::skills::Skills,
@@ -91,6 +92,7 @@ impl Operation {
                 project: project.clone(),
             },
             Self::Ask {
+                agents,
                 permission,
                 commands,
                 skills,
@@ -107,6 +109,7 @@ impl Operation {
                 selected,
                 attachments,
             } => Request::Ask {
+                agents: agents.clone(),
                 permission: *permission,
                 skills: skills.clone(),
                 commands: commands.clone(),
@@ -201,6 +204,7 @@ impl Operation {
 enum Response {
     List(
         Option<tabs::Session>,
+        bool,
         Option<bool>,
         bool,
         bool,
@@ -241,6 +245,7 @@ fn exchange(
     }
     if list {
         if let Reply::Files {
+            agents,
             chat_permissions,
             dialogue_commands,
             app_skills,
@@ -263,6 +268,7 @@ fn exchange(
             });
             return Ok(Response::List(
                 session,
+                agents,
                 chat_permissions,
                 dialogue_commands,
                 app_skills,
@@ -290,8 +296,8 @@ impl Desk {
             self.last_list = Instant::now() - Duration::from_secs(5);
             self.next_sync = Instant::now();
         }
-        // Finish background writes on their original connection. A hidden
-        // desk does not need layout, completions or an idle polling loop.
+        // Finish background writes on their original connection. While a
+        // hidden server has active threads, refresh just its list for the rail.
         if !self.foreground
             && self.tabs.initialized
             && !roots_changed
@@ -299,6 +305,8 @@ impl Desk {
             && !self.dirty(cx)
             && self.app_event.is_none()
             && self.app_dirty(cx).is_none()
+            && (self.last_list.elapsed() <= Duration::from_secs(4)
+                || !self.threads.iter().any(|thread| thread.running))
         {
             return;
         }
@@ -488,6 +496,7 @@ impl Desk {
                         match result {
                             Response::List(
                                 session,
+                                agents,
                                 chat_permissions,
                                 dialogue_commands,
                                 app_skills,
@@ -505,6 +514,7 @@ impl Desk {
                                 this.demo = demo;
                                 this.journal = journal;
                                 this.tabs.app_skills = app_skills;
+                                this.tabs.agents = agents && !demo;
                                 this.tabs.chat_permissions = chat_permissions;
                                 this.tabs.dialogue_commands = dialogue_commands;
                                 this.tabs.thread_settings = thread_settings;
@@ -655,6 +665,11 @@ impl Desk {
                                             this.inbox = "@files".into();
                                         }
                                         if is_dialogue(&this.file) {
+                                            if let Some(thread) =
+                                                this.threads.iter_mut().find(|t| t.key == this.file)
+                                            {
+                                                thread.running = true;
+                                            }
                                             this.last_list =
                                                 Instant::now() - Duration::from_secs(5);
                                         }
@@ -855,6 +870,9 @@ impl Desk {
             }
             self.chat.truncate(s.earlier);
             self.chat.extend(chat);
+            if let Some(thread) = self.threads.iter_mut().find(|t| t.key == self.file) {
+                thread.running = self.chat.last().is_some_and(|turn| turn.phase.active());
+            }
             self.confirm_supplement(w, cx);
             self.known.chat = s.known.chat;
             self.known.history = s.known.history;

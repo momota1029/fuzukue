@@ -242,7 +242,7 @@ impl Desk {
                 .p_2(),
             );
         }
-        for (server, key, title) in entries {
+        for (server, key, title, running) in entries {
             let close_key = key.clone();
             let title = title.strip_prefix(fuzukue_v3::DRAFT).unwrap_or(&title);
             let selected = server == self.servers.current && self.file == key;
@@ -283,6 +283,15 @@ impl Desk {
                                 )
                             }),
                     )
+                    .when(running, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(rgb(GREEN))
+                                .child(tr!("v3-working")),
+                        )
+                    })
                     .when(!history, |el| {
                         el.child(
                             h_flex()
@@ -2074,7 +2083,11 @@ impl Desk {
                         ))
                     },
                 )
-                .child(label(if self.demo { tr!("v3-demo") } else { "Codex" }))
+                .child(label(if self.demo {
+                    tr!("v3-demo")
+                } else {
+                    agents::provider(self.agent_choice().map_or("", agents::responder))
+                }))
                 .when(!is_dialogue(&self.file), |d| {
                     d.child(btn(
                         "exit-chat",
@@ -2175,6 +2188,15 @@ impl Desk {
             let key_target = target.clone();
             let key_room = room.clone();
             let steering = self.supplement_sending();
+            let selected = self.agent_choice().filter(|_| target.is_none());
+            let dedicated = selected.is_some_and(fuzukue_v3::AgentRun::dedicated);
+            let text_only = dedicated && selected.is_some_and(|run| run.workers == 0);
+            let agent_error = selected.and_then(|run| {
+                self.check_agents(run, !files.is_empty())
+                    .err()
+                    .map(|e| e.to_string())
+            });
+            let can_start = agent_error.is_none();
             let blocked = target.is_some()
                 && (!self.accepts_supplement() || !self.uploads.supported && !files.is_empty());
             let send_label = if steering {
@@ -2188,6 +2210,7 @@ impl Desk {
                 .supplements
                 .get(&room)
                 .and_then(|p| p.error.clone())
+                .or(agent_error)
                 .or_else(|| {
                     if steering {
                         Some(tr!("v3-steering").to_owned())
@@ -2204,6 +2227,7 @@ impl Desk {
             let has_content =
                 !files.is_empty() || !self.prompt.read(cx).text().to_string().trim().is_empty();
             let enabled = has_content
+                && can_start
                 && (!busy || target.is_some())
                 && !loading
                 && self.online
@@ -2271,7 +2295,7 @@ impl Desk {
                                 |s, _, cx| s.materials.update(cx, |m, cx| m.clear(cx)),
                             ))
                         })
-                        .when(self.previous.is_some(), |d| {
+                        .when(self.previous.is_some() && !dedicated, |d| {
                             let keys = self
                                 .references
                                 .get(&self.room_key())
@@ -2296,9 +2320,14 @@ impl Desk {
                             ))
                         })
                         .child(div().flex_1())
-                        .when_some(self.chat_permission(), |d, mode| {
-                            d.child(self.permission_menu(mode, cx))
-                        })
+                        .when(self.offers_agents(), |d| d.child(self.agent_button(cx)))
+                        .when(text_only, |d| d.child(label(tr!("v3-agent-text"))))
+                        .when_some(
+                            self.chat_permission().filter(|mode| {
+                                !text_only || *mode == fuzukue_v3::PermissionMode::Plan
+                            }),
+                            |d, mode| d.child(self.permission_menu(mode, cx)),
+                        )
                         .child(
                             label(tr!(
                                 "v3-chat-key",
@@ -2327,7 +2356,9 @@ impl Desk {
                                 .outline()
                                 .tooltip(tr!("v3-attach"))
                                 .accessibility_label(tr!("v3-attach"))
-                                .disabled(loading || files.len() >= fuzukue_v3::UPLOAD_COUNT)
+                                .disabled(
+                                    dedicated || loading || files.len() >= fuzukue_v3::UPLOAD_COUNT,
+                                )
                                 .on_click(cx.listener(|s, _, w, cx| s.pick_attachment(w, cx))),
                         )
                         .child(

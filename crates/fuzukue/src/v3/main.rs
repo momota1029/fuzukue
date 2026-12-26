@@ -12,6 +12,7 @@ macro_rules! tr {
     }};
 }
 
+mod agents;
 mod app_skills;
 mod appearance;
 mod catalog;
@@ -1036,6 +1037,15 @@ impl Desk {
             .map(|p| p.upload.clone())
             .collect::<Vec<_>>();
         if !w.has_marked_text(cx) && (!message.trim().is_empty() || !attachments.is_empty()) {
+            let agents = self.agent_choice().cloned();
+            let dedicated = agents.as_ref().is_some_and(fuzukue_v3::AgentRun::dedicated);
+            if let Some(run) = &agents {
+                if let Err(e) = self.check_agents(run, !attachments.is_empty()) {
+                    self.status = e.to_string();
+                    cx.notify();
+                    return;
+                }
+            }
             let selected = match self.materials.read(cx).selection() {
                 Ok(s) => s,
                 Err(e) => {
@@ -1051,7 +1061,7 @@ impl Desk {
             self.dev_changes = None;
             self.task = None;
             self.review = None;
-            let skills = if self.tabs.app_skills {
+            let skills = if self.tabs.app_skills && !dedicated {
                 match app_skills::request(
                     &self.config.profile,
                     self.tab_app(),
@@ -1068,28 +1078,39 @@ impl Desk {
             } else {
                 Default::default()
             };
-            let permission = self.chat_permission();
+            let mut permission = self.chat_permission();
+            let text_only = dedicated && agents.as_ref().is_some_and(|run| run.workers == 0);
+            if text_only && permission != Some(fuzukue_v3::PermissionMode::Plan) {
+                permission = Some(fuzukue_v3::PermissionMode::Confirm);
+            }
             let folders = self.development().cloned();
             let commands = (self.tabs.dialogue_commands
                 && self.tab_app().is_empty()
                 && permission.is_some_and(|p| p.commands()))
             .then(|| fuzukue_v3::CommandContext {
                 workspaces: folders.clone().unwrap_or_default(),
-                apps: if permission == Some(fuzukue_v3::PermissionMode::AllowAll) {
+                apps: if !dedicated && permission == Some(fuzukue_v3::PermissionMode::AllowAll) {
                     self.command_apps()
                 } else {
                     None
                 },
             });
-            let legacy = self.legacy_development();
+            let bridge = !dedicated && !self.legacy_development();
             let op = sync::Operation::Ask {
+                agents,
                 permission,
                 commands,
                 skills,
                 development: folders,
-                desktop: self.desktop_chat(cx),
+                desktop: if text_only {
+                    None
+                } else if dedicated {
+                    self.direct_chat()
+                } else {
+                    self.desktop_chat(cx)
+                },
                 notebook: self.notebook().to_owned(),
-                open_apps: if !legacy
+                open_apps: if bridge
                     && self.tabs.thread_settings
                     && is_dialogue(&self.file)
                     && (!self.project().is_empty() || self.tabs.desktop_projects.is_some())
@@ -1101,31 +1122,39 @@ impl Desk {
                 } else {
                     Default::default()
                 },
-                tabs: if !legacy && is_dialogue(&self.file) && self.previous.is_some() {
+                tabs: if bridge && is_dialogue(&self.file) && self.previous.is_some() {
                     self.open_tools(cx)
                 } else {
                     vec![]
                 },
-                project: if !legacy {
+                project: if bridge {
                     self.project().to_owned()
                 } else {
                     String::new()
                 },
-                references: self
-                    .references
-                    .get(&self.room_key())
-                    .cloned()
-                    .unwrap_or_default(),
+                references: if dedicated {
+                    vec![]
+                } else {
+                    self.references
+                        .get(&self.room_key())
+                        .cloned()
+                        .unwrap_or_default()
+                },
                 attachments,
                 message,
-                app: Some(if self.tab_app().is_empty() {
-                    self.apps[0].source.clone()
+                app: if dedicated {
+                    None
+                } else if self.tab_app().is_empty() {
+                    Some(self.apps[0].source.clone())
                 } else {
-                    self.apps[self.active].source.clone()
-                }),
+                    Some(self.apps[self.active].source.clone())
+                },
                 selected,
                 id: format!("{:032x}", rand::random::<u128>()),
             };
+            if dedicated && !text_only {
+                self.inbox = "todo".into();
+            }
             self.schedule(op, cx);
         }
     }

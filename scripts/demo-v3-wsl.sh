@@ -25,7 +25,7 @@ bin=$(mktemp -d "$run/bin.XXXXXXXXXX")
 install -m 700 linux/fuzukue-v3-server linux/yumark_canvas "$bin/"
 if [[ $backend == --auto-codex ]]; then
     backend=--demo
-    if [[ $("$bin/fuzukue-v3-server" --check-codex) == local ]]; then backend=--local-codex; fi
+    if [[ $("$bin/fuzukue-v3-server" --check-agents) == local ]]; then backend=--agents; fi
 fi
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas" YUMARK_FONTS="$PWD/fonts"
 "$bin/fuzukue-v3-server" --desktop --root "$run/documents" "${folders[@]}" \

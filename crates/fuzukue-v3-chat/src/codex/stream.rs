@@ -228,6 +228,7 @@ pub(super) async fn answer(
     let mut visible_len = 0;
     let mut completed_answer = false;
     let mut commentary = None;
+    let mut usage = None;
     loop {
         let frame = live.frame(&mut rpc).await?;
         let p = &frame["params"];
@@ -235,6 +236,15 @@ pub(super) async fn answer(
             continue;
         }
         match frame["method"].as_str() {
+            Some("thread/tokenUsage/updated") if p["turnId"] == turn => {
+                // An ephemeral thread has one turn. Later notifications replace
+                // the cumulative values instead of adding a second charge.
+                let total = &p["tokenUsage"]["total"];
+                usage = Some(Event::Usage {
+                    input: total["inputTokens"].as_u64().unwrap_or_default(),
+                    output: total["outputTokens"].as_u64().unwrap_or_default(),
+                });
+            }
             Some("item/started") if p["turnId"] == turn && p["item"]["type"] == "agentMessage" => {
                 // A phase can also be missing until item/completed. In that
                 // case wait for the final item before exposing commentary.
@@ -315,6 +325,9 @@ pub(super) async fn answer(
             }
             Some("turn/completed") if p["turn"]["id"] == turn => {
                 live.close(&mut rpc).await;
+                if let Some(event) = usage {
+                    let _ = tx.send(event).await;
+                }
                 if p["turn"]["status"] != "completed" {
                     return Err(failure(&p["turn"]["error"]));
                 }

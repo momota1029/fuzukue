@@ -20,7 +20,8 @@ use std::{
 use store::Store;
 use tokio::{runtime::Handle, sync::Semaphore};
 
-const MAX_JOBS: usize = 8;
+// A topic waiting for a model permit still owns a cancellable turn.
+const MAX_JOBS: usize = 24;
 
 #[derive(Clone)]
 struct Server {
@@ -214,6 +215,7 @@ impl Server {
             }
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
             Request::Ask {
+                agents,
                 permission,
                 commands,
                 skills,
@@ -236,6 +238,44 @@ impl Server {
                 } else {
                     fuzukue_v3::PermissionMode::Confirm
                 });
+                if let Some(run) = &agents {
+                    run.validate()?;
+                    ensure!(
+                        !self.demo
+                            && fuzukue_v3::is_dialogue(&file)
+                            && scope.is_none()
+                            && development.is_none()
+                            && !self.store.lock().unwrap().thread(&file)?.research,
+                        "モデル・分担の指定は通常の対話でのみ使えます"
+                    );
+                    if run.workers > 0 {
+                        ensure!(
+                            mode.commands()
+                                && commands
+                                    .as_ref()
+                                    .is_some_and(|c| c.workspaces.len() == 1 && c.apps.is_none()),
+                            "並列開発には自動または全て許可と、Git の作業先が 1 つ必要です"
+                        );
+                    } else if run.dedicated() {
+                        ensure!(
+                            !mode.commands() && commands.is_none(),
+                            "開発には Git の並列数を指定してください"
+                        );
+                    }
+                    if run.dedicated() {
+                        ensure!(
+                            attachments.is_empty()
+                                && project.is_empty()
+                                && tabs.is_empty()
+                                && references.is_empty()
+                                && open_apps.is_empty()
+                                && skills.is_empty()
+                                && app.is_none()
+                                && desktop.as_ref().is_none_or(|d| d.peers.is_empty()),
+                            "このモードには添付やアプリの資料を追加できません"
+                        );
+                    }
+                }
                 if mode.commands() || development.is_some() {
                     self.authorize_development(desktop.as_ref().map_or("", |d| d.key.as_str()))?;
                 }
@@ -272,6 +312,7 @@ impl Server {
                     self.workspace_access(desktop, relay, mode, &file, &project)?
                 };
                 self.ask(
+                    agents,
                     mode,
                     commands,
                     local_cli,
@@ -380,7 +421,16 @@ impl Server {
                     Request::WriteFile { path, base, bytes } => s.folders.write(&path, base, bytes),
                     Request::List => {
                         let (drafts, draft_apps) = s.drafts()?;
+                        let mut threads = s.threads();
+                        {
+                            let active = self.running.lock().unwrap();
+                            for thread in &mut threads {
+                                thread.running =
+                                    active.keys().any(|(key, _, _)| key == &thread.key);
+                            }
+                        }
                         Ok(Reply::Files {
+                            agents: !self.demo,
                             dialogue_commands: true,
                             chat_permissions: Some(self.desktop.is_some() || self.development),
                             manage_workspaces: self.manage_workspaces,
@@ -395,7 +445,7 @@ impl Server {
                             files: s.files()?,
                             drafts,
                             draft_apps,
-                            threads: s.threads(),
+                            threads,
                             demo: self.demo,
                         })
                     }
@@ -721,10 +771,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut args = std::env::args().skip(1);
-    if std::env::args().nth(1).as_deref() == Some("--check-codex") {
+    let probe = std::env::args().nth(1);
+    if matches!(probe.as_deref(), Some("--check-codex" | "--check-agents")) {
+        let external = probe.as_deref() == Some("--check-agents")
+            && (fuzukue_v3_chat::claude_path().is_some()
+                || std::env::var("OPENROUTER_API_KEY").is_ok_and(|v| !v.trim().is_empty()));
         println!(
             "{}",
-            if local_codex::find().is_some() {
+            if external || local_codex::find().is_some() {
                 "local"
             } else {
                 "missing"
@@ -747,6 +801,7 @@ fn main() -> Result<()> {
     let mut desktop = None;
     let mut development = false;
     let mut manage_workspaces = false;
+    let mut agents = false;
     while let Some(option) = args.next() {
         let mut path = || args.next().map(PathBuf::from).context("expected path");
         match option.as_str() {
@@ -758,10 +813,11 @@ fn main() -> Result<()> {
             "--home" => home = Some(path()?),
             "--tls" => tls = Some(path()?),
             "--codex" => codex = Some(path()?),
+            "--agents" => agents = true,
             "--local-codex" => codex = Some(local_codex::find().context("No local Codex CLI. Set FUZUKUE_SERVER_CODEX to the full executable path.")?),
             "--demo" => demo = true,
             "--connect" | "--listen" => addr = args.next().context("expected ip:port")?.parse()?,
-            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] [--development] [--manage-workspaces] (--demo | --codex EXE | --local-codex)"),
+            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] [--development] [--manage-workspaces] (--demo | --agents | --codex EXE | --local-codex)"),
         }
     }
     let home = home.context("--home DIR")?;
@@ -785,15 +841,29 @@ fn main() -> Result<()> {
         !development || addr.ip().is_loopback() || tls.is_some(),
         "Remote development requires TLS"
     );
-    ensure!(demo != codex.is_some(), "choose --demo or --codex EXE");
+    ensure!(
+        u8::from(demo) + u8::from(codex.is_some()) + u8::from(agents) == 1,
+        "choose --demo, --agents or --codex EXE"
+    );
+    if agents {
+        codex = local_codex::find();
+    }
     let chat = if let Some(path) = codex {
         ensure!(
             path.is_absolute() && path.is_file(),
             "--codex needs an absolute executable path"
         );
         Config::codex(path)
+    } else if agents {
+        Config::external_only()
     } else {
         Config::demo()
+    };
+    let chat = match std::env::var("FUZUKUE_AGENT_SLOTS") {
+        Ok(value) if !demo => {
+            chat.with_slots(value.parse().context("FUZUKUE_AGENT_SLOTS must be 1..16")?)?
+        }
+        _ => chat,
     };
     let mut store = Store::open(&root.context("--root DIR")?, &home)?;
     store.folders.register(extra)?;

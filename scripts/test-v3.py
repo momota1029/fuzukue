@@ -44,7 +44,7 @@ write_presentation manuscript::get()
 
 
 @contextmanager
-def server(executable, root, home, *, desktop=None, codex=None, development=False):
+def server(executable, root, home, *, desktop=None, codex=None, development=False, agents=False):
     cmd = [
         executable,
         "--root",
@@ -53,7 +53,7 @@ def server(executable, root, home, *, desktop=None, codex=None, development=Fals
         home,
         "--listen",
         "127.0.0.1:0",
-        *(["--codex", codex] if codex else ["--demo"]),
+        *(["--codex", codex] if codex else ["--agents" if agents else "--demo"]),
         *(["--development"] if development else []),
     ]
     env = os.environ.copy()

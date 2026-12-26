@@ -141,7 +141,11 @@ impl Desk {
                 );
         }
         if let Some(t) = self.chat.last().filter(|t| !t.tasks.is_empty()) {
-            panel = panel.child(line()).child(label("Codex"));
+            panel = panel.child(line()).child(label(if agents::has_front(t) {
+                tr!("v3-agent-processor")
+            } else {
+                agents::provider(agents::turn_model(t))
+            }));
             if t.phase.active() && !t.reply.is_empty() {
                 panel = panel.child(div().flex_none().whitespace_normal().child(t.reply.clone()));
             }

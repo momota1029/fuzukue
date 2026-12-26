@@ -351,6 +351,7 @@ impl Store {
         } else {
             // The original standalone conversation keeps its history and proposals.
             vec![Thread {
+                running: false,
                 key: DIALOGUE.to_owned(),
                 archived: false,
                 research: false,
@@ -506,6 +507,7 @@ impl Store {
         );
         self.publish_thread(Thread {
             key,
+            running: false,
             archived: false,
             research,
             development: development.then(Vec::new),

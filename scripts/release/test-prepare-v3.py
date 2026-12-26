@@ -366,7 +366,7 @@ class MacSupervisor(unittest.TestCase):
                 'echo "${FUZUKUE_DESKTOP-}" > "$HOME/desktop"'
             ),
             "fuzukue-v3-server": (
-                'if [ "$1" = --check-codex ]; then echo local; exit; fi\n'
+                'if [ "$1" = --check-agents ]; then echo local; exit; fi\n'
                 'printf "%s\\n" "$@" > "$HOME/server"\n'
                 'echo "LISTEN 127.0.0.1:12345 0123456789abcdef0123456789abcdef"\n'
                 "exec sleep 5"
@@ -401,6 +401,7 @@ class MacSupervisor(unittest.TestCase):
             ([], "--demo", ["--remember-start", "demo"]),
             (["--demo"], "--demo", []),
             (["--codex"], "--local-codex", []),
+            (["--agents"], "--agents", []),
         ):
             with self.subTest(args=args):
                 self.assertEqual(

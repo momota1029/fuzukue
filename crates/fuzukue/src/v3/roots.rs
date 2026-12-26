@@ -445,16 +445,20 @@ pub(super) struct Chat {
 }
 
 impl Desk {
+    pub(super) fn direct_chat(&self) -> Option<Chat> {
+        key(&self.config.endpoint)?;
+        Some(Chat {
+            host: self.config.endpoint.clone(),
+            peers: HashMap::new(),
+        })
+    }
+
     pub(super) fn desktop_chat(&self, cx: &Cx) -> Option<Chat> {
         if self.legacy_development() || !is_dialogue(&self.file) {
             if !is_dialogue(&self.file) && !self.chat_permission().is_some_and(|p| p.commands()) {
                 return None;
             }
-            key(&self.config.endpoint)?;
-            return Some(Chat {
-                host: self.config.endpoint.clone(),
-                peers: HashMap::new(),
-            });
+            return self.direct_chat();
         }
         self.tabs.desktop_projects.as_ref()?;
         let mut peers = HashMap::new();

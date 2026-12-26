@@ -52,6 +52,9 @@ pub fn is_dialogue(key: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Thread {
+    /// Derived from live requests when listing threads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -98,19 +101,97 @@ pub struct ModelOption {
     pub efforts: Vec<String>,
 }
 
+fn valid_model(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/:[]".contains(&b))
+}
+
+/// A turn-local selection. Only these explicit choices can grant another
+/// provider access to a dialogue or to the contents of its Git checkout.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentRun {
+    pub front: String,
+    pub front_effort: String,
+    pub guidance: String,
+    pub model: String,
+    pub effort: String,
+    /// Zero keeps the ordinary dialogue. Nonzero opts in to Git integration.
+    pub workers: u8,
+    pub candidates: Vec<String>,
+}
+
+impl AgentRun {
+    pub fn dedicated(&self) -> bool {
+        self.workers > 0 || !self.front.is_empty() || Self::external(&self.model)
+    }
+
+    pub fn external(model: &str) -> bool {
+        model.starts_with("claude:") || model.starts_with("openrouter:")
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        ensure!(
+            self.workers <= 4
+                && self.candidates.len() <= 8
+                && (self.workers != 0 || self.candidates.is_empty()),
+            "Git の並列数は 1〜4、モデル候補は 8 件までです"
+        );
+        ensure!(
+            self.guidance.chars().count() <= 1024
+                && !self.guidance.contains('\0')
+                && (!self.front.is_empty() || self.guidance.is_empty()),
+            "応対方針は応対役を選び、1024 文字までで指定してください"
+        );
+        for (model, effort) in [
+            (&self.model, &self.effort),
+            (&self.front, &self.front_effort),
+        ] {
+            Models {
+                default: model.clone(),
+                effort: effort.clone(),
+                rules: vec![],
+            }
+            .validate()?;
+            ensure!(
+                !model.starts_with("claude:") || !matches!(effort.as_str(), "none" | "minimal"),
+                "Claude の推論の強さを確認してください"
+            );
+        }
+        for (i, model) in self.candidates.iter().enumerate() {
+            ensure!(
+                valid_model(model) && model != &self.model && !self.candidates[..i].contains(model),
+                "候補には重複のないモデル名を指定してください"
+            );
+        }
+        for model in self.candidates.iter().chain([&self.model, &self.front]) {
+            if let Some(id) = model.strip_prefix("claude:") {
+                ensure!(valid_model(id), "Claude のモデル名を確認してください");
+            }
+            if let Some(id) = model.strip_prefix("openrouter:") {
+                ensure!(
+                    valid_model(id)
+                        && id
+                            .split_once('/')
+                            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()),
+                    "OpenRouter は提供元/モデル名で指定してください"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Models {
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::ensure;
-        fn model(id: &str) -> bool {
-            !id.is_empty()
-                && !id.starts_with('-')
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-/:[]".contains(&b))
-        }
         ensure!(
-            self.default.is_empty() || model(&self.default),
+            self.default.is_empty() || valid_model(&self.default),
             "既定のモデル名を確認してください"
         );
         fn valid_effort(model: &str, effort: &str) -> bool {
@@ -132,7 +213,7 @@ impl Models {
                 r.app.len() <= 128 && !r.app.chars().any(char::is_control),
                 "対象アプリを確認してください"
             );
-            ensure!(model(&r.model), "モデル名を確認してください");
+            ensure!(valid_model(&r.model), "モデル名を確認してください");
             ensure!(
                 !r.condition.trim().is_empty()
                     && r.condition.chars().count() <= 256
@@ -568,6 +649,8 @@ pub enum Request {
     },
     Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        agents: Option<AgentRun>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         permission: Option<PermissionMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commands: Option<CommandContext>,
@@ -716,6 +799,8 @@ pub enum Reply {
         file: String,
     },
     Files {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agents: bool,
         #[serde(default)]
         app_skills: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -868,6 +953,12 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<AgentRun>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steerable: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -910,6 +1001,10 @@ pub struct Turn {
     pub reply: String,
     pub phase: Phase,
     pub tasks: Vec<Worker>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl Supplement {
@@ -956,8 +1051,12 @@ impl Phase {
         matches!(self, Self::Planning | Self::Running | Self::Synthesizing)
     }
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Worker {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
     pub task: String,

@@ -380,11 +380,30 @@ def exercise_commands(root, call, v3, api, key):
         assert (study / (mode + ".txt")).read_text() == mode
         assert len(api.observed) == api.native[0] + 2, api.observed
     print("v3 Codex CLI: both command modes write inside the selected project")
+    repo = root / "parallel"
+    repo.mkdir()
+    for args in (["init", "-q"],
+                 ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "start"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    room = call("create_thread", "thread")["thread"]["key"]
+    folders = ["原稿/parallel"]
+    call("develop", "thread", file=room, key=key, previous=None, workspaces=folders)
+    api.native = (len(api.observed), "isolated")
+    call("ask", "accepted", file=room, id="isolated", permission="auto",
+         commands={"workspaces": folders}, agents={"workers": 1},
+         desktop={"key": key, "peers": []}, message="isolated.txt を作成して。")
+    turn = v3["until_complete"](call, "isolated", room)["chat"][-1]
+    assert turn["phase"] == "done" and "未ステージ" in turn["reply"], turn
+    assert (repo / "isolated.txt").read_text() == "isolated"
+    assert len(api.observed) == api.native[0] + 2
+    print("v3 Codex CLI: isolated Git worker with a single shared slot passed")
 
 
 def exercise(folder, binary, api):
     v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
     env = fixture(folder, api)
+    env["FUZUKUE_AGENT_SLOTS"] = "1"
     root = folder / "docs"
     root.mkdir()
     (root / v3["FILE"]).write_text(MARKER, encoding="utf-8")

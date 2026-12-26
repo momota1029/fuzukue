@@ -109,6 +109,8 @@ pub(super) struct Tabs {
     pub roots_version: usize,
     pub thread_settings: bool,
     pub chat_permissions: Option<bool>,
+    pub agents: bool,
+    pub agent_choices: HashMap<String, fuzukue_v3::AgentRun>,
     pub dialogue_commands: bool,
     pub app_skills: bool,
     rails: HashMap<String, Rail>,
@@ -121,6 +123,7 @@ pub(super) struct Tabs {
 
 impl Tabs {
     fn restore(&mut self, session: Session) {
+        self.agent_choices = Self::read_agents(&session.path).unwrap_or_default();
         self.path = Some(session.path);
         self.active = session.active;
         for (app, saved) in session.rails {
@@ -128,6 +131,32 @@ impl Tabs {
             rail.open = saved.open;
             rail.last = saved.last;
         }
+    }
+
+    // Per-server, local opt-ins. A remote thread's history must never turn
+    // on a provider or automatic Git integration on another desktop.
+    fn read_agents(path: &std::path::Path) -> Result<HashMap<String, fuzukue_v3::AgentRun>> {
+        match std::fs::read(path.with_extension("agents.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn save_agents(&mut self, file: &str, agents: fuzukue_v3::AgentRun) -> Result<()> {
+        let path = self.path.as_ref().context(tr!("v3-agent-profile"))?;
+        let mut choices = Self::read_agents(path)?;
+        if agents == Default::default() {
+            choices.remove(file);
+        } else {
+            agents.validate()?;
+            choices.insert(file.to_owned(), agents);
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("tab profile")?)?;
+        serde_json::to_writer(&mut tmp, &choices)?;
+        tmp.persist(path.with_extension("agents.json"))?;
+        self.agent_choices = choices;
+        Ok(())
     }
 
     fn save(&self) {
@@ -348,7 +377,7 @@ impl Desk {
         global: bool,
         history: bool,
         cx: &Cx,
-    ) -> Vec<(usize, String, String)> {
+    ) -> Vec<(usize, String, String, bool)> {
         let mut rows = Vec::new();
         let Some(host) = self.workspace.upgrade() else {
             return rows;
@@ -378,13 +407,13 @@ impl Desk {
                     } else {
                         key.clone()
                     };
-                    rows.push((server, key.clone(), text));
+                    rows.push((server, key.clone(), text, false));
                 }
             } else {
                 if global || self.tab_app() == "research" {
                     for t in &desk.threads {
                         if t.app() == self.tab_app() && !desk.tabs.closed(self.tab_app(), &t.key) {
-                            rows.push((server, t.key.clone(), title(&t.title)));
+                            rows.push((server, t.key.clone(), title(&t.title), t.running));
                         }
                     }
                 }
@@ -395,7 +424,7 @@ impl Desk {
                     desk.tabs
                         .open(self.tab_app())
                         .iter()
-                        .map(|key| (server, key.clone(), key.clone())),
+                        .map(|key| (server, key.clone(), key.clone(), false)),
                 );
             }
         }
@@ -504,6 +533,41 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_choices_follow_the_local_server_and_thread_and_reset_individually() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("first.json");
+        let read = |path| -> Result<Tabs> {
+            let mut tabs = Tabs::default();
+            tabs.restore(Session::read(path)?);
+            Ok(tabs)
+        };
+        let mut tabs = read(path.clone())?;
+        let mut other_window = read(path.clone())?;
+        let team = fuzukue_v3::AgentRun {
+            front: "claude:opus".into(),
+            front_effort: "low".into(),
+            guidance: "State assumptions first.\nCheck related tests.".into(),
+            model: "claude:sonnet".into(),
+            workers: 3,
+            candidates: vec!["openrouter:provider/model".into()],
+            effort: "high".into(),
+        };
+        let other = ":dialogue:0123456789abcdef0123456789abcdef";
+        tabs.save_agents(DIALOGUE, team.clone())?;
+        other_window.save_agents(other, team.clone())?;
+        assert!(read(profile.path().join("second.json"))?
+            .agent_choices
+            .is_empty());
+        let restored = read(path.clone())?;
+        assert_eq!(restored.agent_choices[DIALOGUE], team);
+        assert_eq!(restored.agent_choices[other], team);
+        tabs.save_agents(other, Default::default())?;
+        assert!(!read(path.clone())?.agent_choices.contains_key(other));
+        assert_eq!(read(path)?.agent_choices[DIALOGUE], team);
+        Ok(())
+    }
+
     #[test]
     fn restart_preserves_document_order_selection_and_server_boundaries() -> Result<()> {
         let profile = tempfile::tempdir()?;

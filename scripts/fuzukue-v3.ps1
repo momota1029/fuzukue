@@ -127,8 +127,8 @@ try {
         $chatBackend = '--demo'
         $wslBackend = '--demo'
         if ($Mode -eq 'Start') {
-            $available = & $server --check-codex
-            if ($LASTEXITCODE) { throw 'Failed to locate the Codex CLI.' }
+            $available = & $server --check-agents
+            if ($LASTEXITCODE) { throw 'Failed to check AI providers.' }
             $windowsReady = $available -eq 'local'
             $paired = Test-Path -LiteralPath (Join-Path $Yulang 'scripts/demo-v3-wsl.sh') -PathType Leaf
             if ($WithWsl) {
@@ -146,7 +146,7 @@ try {
             if ($choice -cnotmatch '^FUZUKUE_CHAT=(codex|demo)(\+wsl)?$') { throw 'Unknown chat mode.' }
             $startMode = $choice.Substring('FUZUKUE_CHAT='.Length)
             if (!$Name) { $Name = 'Windows' }
-            if ($windowsReady -and $startMode.StartsWith('codex')) { $chatBackend = '--local-codex' }
+            if ($windowsReady -and $startMode.StartsWith('codex')) { $chatBackend = '--agents' }
             # The client owns the optional WSL child so that connections can
             # be added and removed without tearing down the Windows session.
             $WithWsl = $false

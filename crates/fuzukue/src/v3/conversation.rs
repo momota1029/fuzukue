@@ -4,7 +4,7 @@ mod diagram;
 mod headless;
 mod markup;
 
-use crate::{appearance::rgb, rows::Rows};
+use crate::{agents, appearance::rgb, rows::Rows};
 use fuzukue_v3::{Phase, Turn, Worker};
 use gpui_kit::{
     base::{ElementExt as _, Scrollbar, ScrollbarMode, StyledExt as _, TextSelectionScopeId},
@@ -457,6 +457,7 @@ fn progress_text(update: &fuzukue_v3::ChatUpdate, current: bool) -> Option<Strin
 }
 
 fn header(turn: &Turn, reply: SharedString) -> Div {
+    let model = agents::model_name(turn);
     let status = match turn.phase {
         Phase::Planning if !turn.progress.is_empty() => match turn.progress.last() {
             Some(
@@ -490,37 +491,62 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
         .gap(px(6.))
         .text_size(px(13.))
         .line_height(px(18.))
+        .when(agents::has_front(turn), |row| {
+            row.child(
+                div()
+                    .font_semibold()
+                    .text_color(rgb(GREEN))
+                    .child(tr!("v3-agent-front")),
+            )
+        })
         .child(
             div()
                 .font_semibold()
                 .text_color(rgb(GREEN))
                 .child(match turn.demo {
-                    _ if matches!(
-                        turn.message.split_whitespace().next(),
-                        Some("/tex" | "/card" | "/cards-yu")
-                    ) && turn.permission != Some(fuzukue_v3::PermissionMode::Plan) =>
+                    _ if !turn
+                        .agents
+                        .as_ref()
+                        .is_some_and(fuzukue_v3::AgentRun::dedicated)
+                        && matches!(
+                            turn.message.split_whitespace().next(),
+                            Some("/tex" | "/card" | "/cards-yu")
+                        )
+                        && turn.permission != Some(fuzukue_v3::PermissionMode::Plan) =>
                     {
                         "fuzukue"
                     }
                     Some(true) => tr!("v3-demo"),
-                    Some(false) => "Codex",
+                    Some(false) => agents::provider(agents::turn_model(turn)),
                     None => "fuzukue",
                 }),
         )
-        .when(!turn.model.is_empty(), |row| {
+        .when(!model.is_empty(), |row| {
             row.child(div().truncate().min_w_0().text_color(rgb(MUTED)).child(
                 if turn.effort.is_empty() {
-                    turn.model.clone()
+                    model.to_owned()
                 } else {
-                    format!(
-                        "{} · {}",
-                        turn.model,
-                        super::models::effort_label(&turn.effort)
-                    )
+                    format!("{} · {}", model, super::models::effort_label(&turn.effort))
                 },
             ))
         })
+        .when_some(agents::processors(turn), |row, models| {
+            row.child(
+                div()
+                    .truncate()
+                    .min_w_0()
+                    .text_color(rgb(MUTED))
+                    .child(models),
+            )
+        })
         .child(div().flex_1())
+        .when(turn.input_tokens > 0 || turn.output_tokens > 0, |row| {
+            row.child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(tr!(
+                "v3-agent-usage",
+                input = turn.input_tokens,
+                output = turn.output_tokens
+            )))
+        })
         .child(
             div()
                 .text_color(rgb(if turn.phase.active() { GREEN } else { MUTED }))
@@ -564,6 +590,24 @@ pub(super) fn task(id: String, worker: &Worker, phase: Phase) -> Div {
         .min_w_0()
         .gap(px(3.))
         .line_height(px(20.))
+        .when(!worker.model.is_empty(), |item| {
+            let model = if worker.effort.is_empty() {
+                worker.model.clone()
+            } else {
+                format!(
+                    "{} · {}",
+                    worker.model,
+                    crate::models::effort_label(&worker.effort)
+                )
+            };
+            item.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(GREEN))
+                    .truncate()
+                    .child(model),
+            )
+        })
         .child(
             h_flex()
                 .items_start()

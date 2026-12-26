@@ -2530,7 +2530,7 @@ with tempfile.TemporaryDirectory() as tmp:
             stdout=sp.PIPE,
         ) as client:
             try:
-                time.sleep(2)
+                time.sleep(2 * PACE)
                 shot("choice")
                 click(596, 426)
                 shot("paired")
@@ -2587,7 +2587,14 @@ with tempfile.TemporaryDirectory() as tmp:
         options = ["--manage-workspaces", "--development"] if remote_roots else []
         peer = tls["listen"](os.environ["V3SERVER"], service, identities / "server", *options)
     project = os.environ.get("V3_SHOT_PROJECT")
-    if development:
+    if development == "agents":
+        dev = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
+        os.environ["FUZUKUE_SERVER_CLAUDE"] = str(d / "claude")
+        keys = {}
+        primary = helpers["server"](
+            os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=dev["fixture"](d, root)
+        )
+    elif development:
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-development.py"))
         keys = {}
         primary = helpers["server"](
@@ -2615,7 +2622,18 @@ with tempfile.TemporaryDirectory() as tmp:
         primary as addr,
         helpers["client"](addr) as api,
     ):
-        if development:
+        if development == "agents":
+            dev["bind"](api, keys)
+            space = (d / "home/space").read_text()
+            (d / "local").mkdir(exist_ok=True)
+            choices = d / "local" / f"tabs-{space}.agents.json"
+            choices.write_text(json.dumps({":dialogue": dict(
+                front="claude:sonnet", front_effort="medium", model="gpt-5.4", workers=3,
+                guidance="やさしく簡潔に。関連する不具合も調べて、大きな変更の前には相談して。",
+                candidates=["claude:haiku"]
+            )}))
+            (d / "local/chat-permissions.json").write_text('{"default":"auto"}')
+        elif development:
             dev["prepare"](api, keys, submit=False)
         if desktop_chat:
             register = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["register"]
@@ -2817,6 +2835,34 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(923, 387)
                 wait(lambda: settings()["launch"] is None, "reset choice")
                 print("v3 connections: add over mutual TLS, reopen, switch, remove, choose again passed")
+            elif development == "agents":
+                time.sleep(2)
+                click(26, 842)
+                time.sleep(1.5)
+                other_room = api("create_thread", "thread")["thread"]["key"]
+                api("ask", "accepted", id="wait", message="別の実装を検証中",
+                    agents=dict(model="worker", workers=1), **dev["bind"](api, keys, other_room))
+                wait(lambda: (d / "started-別の実装を検証中").exists(), "background thread")
+                click(745, 776)
+                time.sleep(1.8 * PACE)
+                click(696, 472)
+                shot("agents-roles", delay=1.5)
+                click(929, 759)
+                shot("agents-saved", delay=1.2)
+                wait(lambda: json.loads(choices.read_text())[":dialogue"]["workers"] == 2,
+                     "save agent settings")
+                click(451, 826)
+                paste("answer を 42 に直してテストし、README の説明もそろえて。")
+                key("Control_L", "Return")
+                def merged():
+                    chat = api("sync", "snapshot", file=":dialogue")["chat"]
+                    assert not chat or chat[-1]["phase"] != "failed", chat
+                    return chat and chat[-1]["phase"] == "done"
+                wait(merged, "front desk and Git integration", timeout=30)
+                assert (root / "example/README.md").read_text() == "The answer is 42."
+                shot("agents-merged", delay=1.6)
+                api("cancel_turn", "accepted", file=other_room, id="wait", app_id="")
+                helpers["until_complete"](api, "wait", other_room)
             elif development == "defaults":
                 exercise_permission_defaults(d, api)
             elif development == "local":

@@ -12,6 +12,7 @@ usage() {
         '  fuzukue                         前回の環境で起動（初回は選択）' \
         '  fuzukue --demo                  デモで起動' \
         '  fuzukue --codex                 この端末の Codex CLI を使用' \
+        '  fuzukue --agents                対話で AI の接続先を選択' \
         '  fuzukue --github-login          GitHub CLI でログイン' \
         '  fuzukue --connect IP:PORT [--tls DIR]  起動済みの v3 に接続'
     if [[ $OSTYPE == linux* ]]; then
@@ -20,7 +21,7 @@ usage() {
 }
 case ${1-} in
     --help|-h) usage; exit 0 ;;
-    --demo|--codex|--github-login) (( $# == 1 )) || { usage >&2; exit 2; } ;;
+    --demo|--codex|--agents|--github-login) (( $# == 1 )) || { usage >&2; exit 2; } ;;
     --connect) [[ -n ${2-} ]] || { usage >&2; exit 2; } ;;
     *) (( $# == 0 )) || { usage >&2; exit 2; } ;;
 esac
@@ -59,11 +60,12 @@ remember=
 case ${1-} in
     --demo) backend=--demo ;;
     --codex) backend=--local-codex ;;
+    --agents) backend=--agents ;;
     *)
-        available=$("$bin/fuzukue-v3-server" --check-codex)
+        available=$("$bin/fuzukue-v3-server" --check-agents)
         choice=$("$bin/$client" --profile "$profile" --choose-chat "$available")
         case "$choice" in
-            FUZUKUE_CHAT=codex) [[ $available == local ]] || exit 1; backend=--local-codex ;;
+            FUZUKUE_CHAT=codex) [[ $available == local ]] || exit 1; backend=--agents ;;
             FUZUKUE_CHAT=demo) backend=--demo ;;
             '') exit 0 ;;
             *) fail 'チャットの選択を確認できませんでした。' ;;

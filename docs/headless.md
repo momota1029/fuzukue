@@ -64,6 +64,17 @@ V3_SHOT_DEVELOPMENT=local scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-dialogue
 補足した結果は `development-stream.png` で確認できます。
 `V3_SHOT_DEVELOPMENT=attachments` は、さらに画像だけを貼り付け、送信前後の inbox と会話を照合します。
 
+### 応対役と Git 作業の分担
+
+```sh
+V3_SHOT_PACE=3 V3_SHOT_DEVELOPMENT=agents bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-agents
+```
+
+模擬の Claude と Codex、一時 Git リポジトリを使います。別スレッドが作業中のまま並列数を変更し、
+`agents-roles.png` で応対方針と担当候補、`agents-saved.png` で保存後の表示、
+`agents-merged.png` で担当別の報告、変更の統合とトークン数を確認できます。
+`python3 -B scripts/test-v3-agents.py /path/to/fuzukue-v3-server` では単独回答、競合、中断、再接続も検査します。
+
 ## シナリオを追加する
 
 [shot-v3.py](../scripts/shot-v3.py) の既存の操作関数を使い、仮の原稿と資料を用意します。

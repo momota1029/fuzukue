@@ -140,6 +140,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     pub fn ask(
         &self,
+        agents: Option<fuzukue_v3::AgentRun>,
         permission: fuzukue_v3::PermissionMode,
         commands: Option<fuzukue_v3::CommandContext>,
         local_cli: bool,
@@ -412,6 +413,7 @@ impl Server {
         if let Some(t) = doc.turns.iter().find(|t| t.id == id) {
             ensure!(
                 t.attachments == names
+                    && t.agents == agents
                     && t.permission.is_none_or(|p| p == permission)
                     && t.skill_bases == skill_bases
                     && t.notebook == notebook
@@ -453,6 +455,7 @@ impl Server {
         history.reverse();
         let inbox = super::inbox::persist(&self.home, doc, pending)?;
         doc.turns.push(Turn {
+            agents: agents.clone(),
             permission: Some(permission),
             cancellable: true,
             skill_bases,
@@ -492,7 +495,8 @@ impl Server {
         let context = self.clone();
         let runner = self.runtime.spawn(async move {
             let _lease = lease;
-            let (input, memory) = if context.demo {
+            let (input, memory) = if context.demo || agents.as_ref().is_some_and(|a| a.dedicated())
+            {
                 (input, String::new())
             } else {
                 let home = context.home.clone();
@@ -508,10 +512,11 @@ impl Server {
                 .await
                 .expect("memory search")
             };
-            chat::run(
+            chat::prepare(
                 config.with_memory(memory).with_development(workspaces),
                 input,
                 tx,
+                agents,
             )
             .await
         });
@@ -535,10 +540,41 @@ impl Server {
                     eprintln!("chat progress: {e:#}");
                 }
             }
-            let mut result = runner.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let prepared = runner.await.map_err(anyhow::Error::from).and_then(|r| r);
             // Cancellation that wins this race discards even an already
             // produced reply before suggestions or journal updates commit.
             let cancelled = owner.running.lock().unwrap().remove(&key).is_none();
+            let mut result = match prepared {
+                Ok((mut out, Some(pending))) if !cancelled => {
+                    let server = owner.clone();
+                    let file = file.clone();
+                    tokio::task::spawn_blocking(move || {
+                        ensure!(permission.commands(), "開発の権限がありません");
+                        let root = {
+                            let store = server.store.lock().unwrap();
+                            let repos = store
+                                .thread(&file)?
+                                .development
+                                .as_deref()
+                                .unwrap_or_default();
+                            ensure!(repos == [pending.alias()], "開発の作業先が変わりました");
+                            store.folders.development_path(pending.alias())?
+                        };
+                        let changes = pending.apply(&root)?;
+                        if changes.is_empty() {
+                            out.reply.push_str("\n\nGit の変更はありません。");
+                        } else {
+                            out.reply.push_str(&format!(
+                                "\n\n作業先に反映済み（未ステージ）\n\n```text\n{changes}\n```"
+                            ));
+                        }
+                        Ok(out)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.into()))
+                }
+                other => other.map(|(out, _)| out),
+            };
             if !cancelled && result.as_ref().is_ok_and(|o| !o.saves.is_empty()) {
                 let server = owner.clone();
                 let thread = file.clone();
@@ -615,6 +651,10 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         .filter(|t| t.id == id && t.phase.active())
         .context("inactive turn")?;
     match event {
+        Event::Usage { input, output } => {
+            t.input_tokens = t.input_tokens.saturating_add(input);
+            t.output_tokens = t.output_tokens.saturating_add(output);
+        }
         Event::Draft(_) => unreachable!(),
         Event::Steering(available) => t.steerable = available,
         Event::Supplement(mut delivery) => {
@@ -648,6 +688,11 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         }
         Event::Model(model) => t.model = model,
         Event::Effort(effort) => t.effort = effort,
+        Event::Assign(workers) => {
+            store.drafts.remove(&(file.into(), app.into(), id.into()));
+            t.tasks = workers;
+            t.phase = Phase::Running;
+        }
         Event::Plan(tasks) => {
             store.drafts.remove(&(file.into(), app.into(), id.into()));
             t.tasks = tasks
@@ -670,6 +715,7 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
                 failed,
                 started: true,
                 report: Some(String::new()),
+                ..Default::default()
             })
         }
         Event::Synthesizing => t.phase = Phase::Synthesizing,
@@ -711,6 +757,11 @@ fn finish(
     match result {
         Err(e) => {
             t.phase = Phase::Failed;
+            for task in &mut t.tasks {
+                if task.report.is_none() {
+                    task.failed = true;
+                }
+            }
             t.reply = format!("{e:#}");
         }
         Ok(out) => {

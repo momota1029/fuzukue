@@ -20,6 +20,7 @@ tempfile = "3"
 unicode-normalization = "0.1"
 tokio.workspace = true
 url = "2"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 hayro-interpret = { version = "0.10.0", default-features = false, features = ["embed-cmaps"] }
 hayro = { version = "0.10.0", default-features = false }
 hayro-write = { version = "0.11.0", default-features = false }

@@ -12,9 +12,14 @@ pub use bridge::{
     destination, pdf_figure_size, pdf_preview, project_component, serve_tex_pdf, tex_sync, Bridge,
     Desktop, Project, TexExport,
 };
+mod agents;
 mod codex;
 mod demo;
+pub use agents::{prepare, PendingMerge};
+mod isolated;
 mod models;
+mod providers;
+pub use providers::claude_path;
 mod steering;
 pub use steering::{Delivery, Steering};
 mod workspace;
@@ -39,6 +44,7 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    live: bool,
     steering: Option<Steering>,
     permission: fuzukue_v3::PermissionMode,
     roots: Vec<(String, PathBuf)>,
@@ -60,6 +66,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// Set once on the server before cloning this config for any turn.
+    pub fn with_slots(mut self, slots: usize) -> Result<Self> {
+        ensure!(
+            (1..=16).contains(&slots),
+            "FUZUKUE_AGENT_SLOTS must be 1..16"
+        );
+        self.slots = Arc::new(Semaphore::new(slots));
+        Ok(self)
+    }
+
     /// One fresh handle per visible turn, never part of a shared profile.
     pub fn with_steering(mut self, steering: Steering) -> Self {
         self.steering = Some(steering);
@@ -133,6 +149,7 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            live: false,
             steering: None,
             permission: fuzukue_v3::PermissionMode::Confirm,
             roots: vec![],
@@ -157,7 +174,16 @@ impl Config {
     /// The caller must supply the absolute path to a trusted Codex CLI.
     pub fn codex(path: PathBuf) -> Self {
         Self {
+            live: true,
             executable: Some(path),
+            ..Self::demo()
+        }
+    }
+
+    /// Live server without Codex. Require explicit provider selection.
+    pub fn external_only() -> Self {
+        Self {
+            live: true,
             ..Self::demo()
         }
     }
@@ -176,6 +202,10 @@ pub struct Input {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
+    Usage {
+        input: u64,
+        output: u64,
+    },
     /// The coordinator is listening for additional user input.
     Steering(bool),
     /// Codex acknowledged this specific turn. The caller records the
@@ -186,6 +216,7 @@ pub enum Event {
     Effort(String),
     /// Empty for a direct answer. All worker indices are zero-based.
     Plan(Vec<String>),
+    Assign(Vec<fuzukue_v3::Worker>),
     /// Replace the visible draft only. Never add it to history.
     Draft(String),
     /// A public intermediate message, never a partial structured response.
@@ -376,7 +407,7 @@ async fn execute(
             )]))
             .await;
         let _ = tx.send(Event::Started(0)).await;
-        let reply = codex::develop(&config, path, &input, &tx).await?;
+        let reply = codex::develop(&config, path, &input, &tx, false).await?;
         let _ = tx.send(Event::Finished(0, String::new())).await;
         return Ok(Output {
             reply,
