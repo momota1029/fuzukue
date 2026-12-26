@@ -21,6 +21,7 @@ V3_SHOT_PAGES=locate bash scripts/shot.sh --fuzukue-v3 /tmp/v3-locate
 V3_SHOT_PAGES=locate V3_SHOT_REMOTE_PREVIEW=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-locate
 V3_SHOT_TEX_SYNC=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tex-sync
 V3_SHOT_DEVELOPMENT=defaults bash scripts/shot.sh --fuzukue-v3 /tmp/v3-defaults
+V3_SHOT_DEVELOPMENT=restricted bash scripts/shot.sh --fuzukue-v3 /tmp/v3-restricted
 ```
 
 この例は実際に［対話］からフォルダを開き、別の階層にある同名の TeX 原稿を二つ選びます。
@@ -50,6 +51,15 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 二つの変更を表示します。片方を選んだ後、親原稿が一語だけ変わり証明の変更も残ることを
 検査します。`tex-sync-notify.png`、`tex-sync-paused.png`、`tex-sync-resumed.png`
 の順に［通知のみ］、［オフ］、［自動で取り込む］へ切り替え、反映の有無を確認できます。
+
+### 対話の権限を確認する
+
+`defaults` では共通設定の［すべて許可］が新しい対話にも適用され、個別の［プランのみ］を解除すると既定に戻ることを確認します。
+`restricted` では開発を許可していないサーバーに接続します。共通設定（`restricted-defaults.png`）と
+対話（`restricted-chat.png`）の両方で［自動で許可］と［すべて許可］が無効の理由とともに表示されます。
+無効な項目をクリックしても設定が変わらず、［確認］は選択できることを検査します。
+`office-plus` では文章のみの対話（`office-plus-text-permissions.png`）のほか、総合受付で［自律開発］に
+切り替える前後の権限メニュー（`office-plus-permissions.png`、`office-plus-git-permissions.png`）を比較できます。
 
 ### 対話と手元のアプリを確認する
 

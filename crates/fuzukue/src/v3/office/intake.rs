@@ -22,10 +22,22 @@ impl Draft {
     }
 
     fn reservation(&self) -> Reservation {
-        Reservation {
+        let mut job = Reservation {
             agents: self.agents(),
             ..self.job.clone()
+        };
+        // Resolve after applying the per-reservation Git choice. Switching
+        // back to text chat must never send a command grant or its folders.
+        if job
+            .agents
+            .as_ref()
+            .is_some_and(|run| run.workers == 0 && run.dedicated())
+            && job.permission.automatic()
+        {
+            job.permission = PermissionMode::Confirm;
+            job.workspaces.clear();
         }
+        job
     }
 
     fn git(&self) -> bool {
@@ -224,6 +236,13 @@ impl Desk {
                 self.office.error = tr!("v3-office-replan").into();
                 return;
             }
+            if let Some(reason) = self
+                .reservation_modes(&job, draft.route.read_only)
+                .restriction(job.permission)
+            {
+                self.office.error = reason.into();
+                return;
+            }
             if !valid(&job) {
                 self.office.error = tr!("v3-office-grant").into();
                 return;
@@ -233,6 +252,38 @@ impl Desk {
         if !jobs.is_empty() {
             self.office_request(Action::Enqueue { jobs }, w, cx);
         }
+    }
+
+    fn reservation_modes(&self, job: &Reservation, question: bool) -> permissions::Modes {
+        permissions::Modes::office(
+            self.tabs.chat_permissions,
+            self.tabs.dialogue_commands,
+            job.agents.as_ref(),
+            question,
+        )
+    }
+
+    fn choose_reservation_mode(&mut self, index: usize, mode: PermissionMode, cx: &mut Cx) {
+        let Some(row) = self.office.routes.get(index) else {
+            return;
+        };
+        if self.office.busy
+            || self
+                .reservation_modes(&row.reservation(), row.route.read_only)
+                .restriction(mode)
+                .is_some()
+        {
+            return;
+        }
+        let roots = self.workspaces_for(&row.job.file);
+        let draft = &mut self.office.routes[index];
+        let job = &mut draft.job;
+        if mode.commands() != job.permission.commands() {
+            job.workspaces = if mode.commands() { roots } else { vec![] };
+            draft.cooperate = false;
+        }
+        job.permission = mode;
+        cx.notify();
     }
 
     fn choose_office_workspace(&mut self, index: usize, w: &mut Window, cx: &mut Cx) {
@@ -346,50 +397,23 @@ impl Desk {
                     s.office.routes[index] = draft;
                 },
             ));
-        if row.route.read_only {
-            actions = actions.child(hint(tr!("v3-permission-plan")));
-        } else {
-            let modes = PermissionMode::LEVELS
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| {
-                    !m.commands()
-                        || (self.tabs.dialogue_commands && self.tabs.chat_permissions == Some(true))
-                })
-                .map(|(n, m)| {
-                    let (label, details) = permissions::labels(*m);
-                    (
-                        n.to_string(),
-                        format!("{label} · {details}"),
-                        *m == job.permission,
-                    )
-                })
-                .collect();
-            actions = actions.child(select(
-                format!("office-permission-{index}"),
-                permissions::labels(job.permission).0,
-                modes,
-                cx,
-                move |s, n, _, _| {
-                    let Some(mode) = n
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|n| PermissionMode::LEVELS.get(n).copied())
-                    else {
-                        return;
-                    };
-                    let roots = s.workspaces_for(&s.office.routes[index].job.file);
-                    let draft = &mut s.office.routes[index];
-                    let job = &mut draft.job;
-                    if mode.commands() != job.permission.commands() {
-                        job.workspaces = if mode.commands() { roots } else { vec![] };
-                        draft.cooperate = false;
-                    }
-                    job.permission = mode;
-                },
-            ));
-        }
-        if job.permission.commands() && job.file.is_empty() {
+        let modes = self.reservation_modes(job, row.route.read_only);
+        let current = job.permission;
+        let reason = modes.restriction(current);
+        let (label, detail) = permissions::labels(current);
+        let owner = cx.weak_entity();
+        actions = actions.child(
+            Button::new(format!("office-permission-{index}"))
+                .label(format!("{label}  ▾"))
+                .tooltip(reason.unwrap_or(detail))
+                .disabled(self.office.busy)
+                .dropdown_menu(move |menu, _, _| {
+                    modes.items(menu, Some(current), &owner, move |s, mode, cx| {
+                        s.choose_reservation_mode(index, mode, cx);
+                    })
+                }),
+        );
+        if reason.is_none() && job.permission.commands() && job.file.is_empty() {
             actions = actions.child(
                 control(
                     format!("office-folder-{index}"),
@@ -532,7 +556,10 @@ impl Desk {
             .when(!titles.is_empty(), |d| {
                 d.child(hint(format!("{}  {titles}", tr!("v3-office-after"))))
             })
-            .when(!valid(job), |d| {
+            .when_some(reason, |d, message| {
+                d.child(hint(message).text_color(rgb(WARN)))
+            })
+            .when(reason.is_none() && !valid(job), |d| {
                 let unbound =
                     row.git() && !job.file.is_empty() && self.workspaces_for(&job.file).len() != 1;
                 d.child(
@@ -646,7 +673,12 @@ impl Desk {
         for (i, route) in self.office.routes.iter().enumerate() {
             if route.included {
                 count += 1;
-                can_enqueue &= valid(&route.reservation());
+                let job = route.reservation();
+                can_enqueue &= valid(&job)
+                    && self
+                        .reservation_modes(&job, route.route.read_only)
+                        .restriction(job.permission)
+                        .is_none();
             }
             page = page.child(self.route_card(i, route, cx));
         }
@@ -715,6 +747,35 @@ mod tests {
         draft.route.read_only = true;
         assert!(draft.reservation().agents.is_none());
         assert!(for_route(Some(&run), true).is_some_and(|a| !a.autonomous && !a.cooperate));
+    }
+
+    #[test]
+    fn text_only_reservations_cannot_inherit_command_authority_from_a_git_goal() {
+        let mut draft = Draft {
+            job: Reservation {
+                agents: Some(AgentRun {
+                    front: "claude:sonnet".into(),
+                    ..Default::default()
+                }),
+                permission: PermissionMode::Auto,
+                workspaces: vec!["app".into()],
+                ..Default::default()
+            },
+            route: Route::default(),
+            included: true,
+            autonomous: false,
+            cooperate: false,
+        };
+        let text = draft.reservation();
+        assert_eq!(text.permission, PermissionMode::Confirm);
+        assert!(text.workspaces.is_empty());
+        draft.autonomous = true;
+        let git = draft.reservation();
+        assert_eq!(git.permission, PermissionMode::Auto);
+        assert_eq!(git.workspaces, ["app"]);
+        assert!(valid(&git));
+        draft.autonomous = false;
+        assert!(draft.reservation().workspaces.is_empty());
     }
 
     #[test]

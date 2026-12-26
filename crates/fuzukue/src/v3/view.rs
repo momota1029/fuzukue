@@ -2374,12 +2374,7 @@ impl Desk {
                         .child(div().flex_1())
                         .when(self.offers_agents(), |d| d.child(self.agent_button(cx)))
                         .when(text_only, |d| d.child(label(tr!("v3-agent-text"))))
-                        .when_some(
-                            self.chat_permission().filter(|mode| {
-                                !text_only || *mode == fuzukue_v3::PermissionMode::Plan
-                            }),
-                            |d, mode| d.child(self.permission_menu(mode, cx)),
-                        )
+                        .when(self.tabs.initialized, |d| d.child(self.permission_menu(cx)))
                         .child(
                             label(tr!(
                                 "v3-chat-key",
@@ -2766,7 +2761,7 @@ impl Render for Desk {
                         )),
                 )
                 .child(line())
-                .when(self.tabs.chat_permissions.is_some(), |d| {
+                .when(self.tabs.initialized, |d| {
                     d.child(self.permission_defaults(cx))
                 });
             if self.style_open {

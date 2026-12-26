@@ -212,35 +212,36 @@ def exercise_tex_batch(root, automatic=False, overwrite=False):
 
 def exercise_permission_defaults(directory, api):
     record = directory / "local/chat-permissions.json"
-    time.sleep(2.2)
+    time.sleep(2.2 * PACE)
     click(1238, 18)
-    time.sleep(.8)
+    time.sleep(.8 * PACE)
     click(434, 183)
-    shot("permission-choices")
+    shot("permission-choices", delay=1)
     click(481, 354)
     wait(lambda: record.exists() and json.loads(record.read_text()).get("default") == "allow_all",
          "global permission")
-    shot("default-permission")
+    shot("default-permission", delay=1)
     click(1010, 65)
+    time.sleep(.6 * PACE)
     click(27, 842)
-    time.sleep(.9)
+    time.sleep(1.5 * PACE)
     click(892, 776)
-    shot("inherited")
+    shot("inherited", delay=1.2)
     choose_permission(directory, 688, "plan")
     previous = json.loads(record.read_text())
     count = len(api("list", "files")["threads"])
     click(222, 63)
     click(127, 102)
     wait(lambda: len(api("list", "files")["threads"]) > count, "new thread")
-    time.sleep(.9)
+    time.sleep(1.5 * PACE)
     click(892, 776)
-    shot("new-permission")
+    shot("new-permission", delay=1.2)
     assert json.loads(record.read_text()) == previous
     key("Escape")
     click(140, 190)
-    time.sleep(.6)
+    time.sleep(1.2 * PACE)
     click(876, 776)
-    shot("permission-override")
+    shot("permission-override", delay=1.2)
     click(727, 603)
     wait(lambda: json.loads(record.read_text()) == {"default": "allow_all"}, "reset override")
     shot("permission-reset")
@@ -498,11 +499,11 @@ def choose_permission(directory, y, name):
     time.sleep(.35)
 
 
-def request_review(directory, *, commands=False, row=776):
-    # The demo menu omits the two Codex command modes.
+def request_review(directory, *, row=776):
+    # All five rows remain visible even when the server denies commands.
     click(883, row)
     time.sleep(.5)
-    choose_permission(directory, row - (146 if commands else 90), "confirm")
+    choose_permission(directory, row - 146, "confirm")
 
 
 def open_suggestion(index):
@@ -662,7 +663,7 @@ def exercise_project(api, directory):
             assert target.read_text().rindex(r"\frame[") > target.read_text().rindex(r"\pause()")
         return
     # Keep exercising the opt-in proposal UI.
-    request_review(directory, commands=True)
+    request_review(directory)
     if os.environ.get("V3_SHOT_TEX") in ("refs", "images"):
         sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))
         images = os.environ["V3_SHOT_TEX"] == "images"
@@ -2820,6 +2821,8 @@ with tempfile.TemporaryDirectory() as tmp:
         (d / "worker").mkdir()
         fake = dev["git_fixture"](d / "worker", root)
         primary = helpers["server"](os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=fake)
+    elif development == "restricted":
+        primary = helpers["server"](os.environ["V3SERVER"], root, d / "home")
     elif development == "agents":
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(d / "claude")
@@ -2908,6 +2911,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 candidates=["claude:haiku"]
             )))
             (d / "local/chat-permissions.json").write_text('{"default":"auto"}')
+        elif development == "restricted":
+            assert api("list", "files")["chat_permissions"] is False
         elif development:
             dev["prepare"](api, keys, submit=False)
         if desktop_chat:
@@ -3208,6 +3213,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(1.5 * PACE)
                 threads = api("list", "files")["threads"]
                 assert not pinned()
+                click(883, 776)
+                shot("office-plus-text-permissions", delay=1.2)
+                click(813, 740)
+                key("Escape")
+                assert json.loads((d / "local/chat-permissions.json").read_text()) == {"default": "plan"}
                 click(421, 827)
                 paste("対話の書きかけ")
                 click(224, 63)
@@ -3220,6 +3230,18 @@ with tempfile.TemporaryDirectory() as tmp:
                 shot("office-plus-intake", delay=1.4)
                 click(396, 326)
                 shot("office-plus-plan", delay=1.5)
+                # This reservation uses Claude alone until a Git worker is
+                # assigned. Opening either menu must preserve the draft.
+                click(503, 436)
+                shot("office-plus-permissions", delay=1.2)
+                key("Escape", delay=.5)
+                click(660, 436)
+                time.sleep(.7 * PACE)
+                click(503, 436)
+                shot("office-plus-git-permissions", delay=1.2)
+                key("Escape", delay=.5)
+                click(660, 436)
+                assert json.loads((d / "local/chat-permissions.json").read_text()) == {"default": "plan"}
                 click(87, 193)
                 shot("office-plus-chat", delay=1.4)
                 click(93, 150)
@@ -3232,8 +3254,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert api("list", "files")["threads"] == threads and not desk()["jobs"]
                 # The reviewed draft survives both navigation and unpinning.
                 click(1239, 563)
+                # Wait for the fixture's final write before deleting its temporary home.
                 wait(lambda: any(j["file"] == ":dialogue" and request in j["message"]
-                                 for j in desk()["jobs"]), "submit the preserved request")
+                                 and j["status"] == "done" for j in desk()["jobs"]),
+                     "complete the preserved request")
                 assert len(api("list", "files")["threads"]) == len(threads)
                 print("office-plus: pin, switch, resume, unpin, restore and submit without a folder passed")
             elif development == "office":
@@ -3322,6 +3346,27 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert json.loads(common.read_text())["workers"] == 3
                 shot("agents-restored", delay=1.2)
                 print("v3 agents: defaults, override, parallel merge and reset passed")
+            elif development == "restricted":
+                record = d / "local/chat-permissions.json"
+                time.sleep(2 * PACE)
+                click(1238, 18)
+                time.sleep(.9 * PACE)
+                click(500, 183)
+                shot("restricted-defaults", delay=1.2)
+                click(552, 354)
+                key("Escape")
+                assert not record.exists(), "blocked server default must not be saved"
+                click(1010, 65)
+                click(26, 842)
+                time.sleep(1.5 * PACE)
+                click(883, 776)
+                shot("restricted-chat", delay=1.2)
+                click(813, 712)
+                key("Escape")
+                assert not record.exists(), "blocked chat override must not be saved"
+                request_review(d)
+                shot("restricted-confirm", delay=1.2)
+                print("restricted: unavailable command modes leave settings unchanged")
             elif development == "defaults":
                 exercise_permission_defaults(d, api)
             elif development == "local":
@@ -3474,7 +3519,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(26, 842)
                 time.sleep(1.7)
                 shot("workspaces")
-                request_review(d, commands=True)
+                request_review(d)
                 click(455, 825)
                 paste("desktop")
                 key("Control_L", "Return", delay=2)
