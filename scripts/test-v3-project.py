@@ -717,7 +717,9 @@ def check_bibliography(api, root):
     original.write_text(tex)
     (original.parent / "intro.tex").write_text("Study.")
     bib = original.parent / "refs.bib"
-    text = "@article{test,author={A Test},title={Worked example},year={2008}}"
+    text = r"""@misc{other,title={Uncited $3/16-\varepsilon$}}
+@article{test,author={A Test},title={Worked example in $l_p$},year={2008},
+  note={\href{https://example.org/a--b}{Study}, \textbf{71}, pp.~8--10}}"""
     bib.write_text(text)
     query = dict(file=THREAD, project=PROJECT, path=name)
     draft = api("preview_migration", "migration_draft", **query)
@@ -759,8 +761,19 @@ def check_bibliography(api, root):
     assert {p.name: p.read_bytes() for p in backup.iterdir()} == old
     file = PROJECT + "/" + dest
     known = api("sync", "snapshot", file=file)["known"]
-    v3["export"](api, file, known, "pdf")
-    print("Nested multi-dot TeX, included file, sibling bibliography and PDF passed")
+    pdf = v3["export"](api, file, known, "pdf")
+    exported = v3["export"](api, file, known, "tex")
+    for part in (r"  \bibitem{test}", r"$ l_{p} $", r"\href{https://example.org/a--b}{Study}",
+                 r"\textbf{71}", "pp.~8--10"):
+        assert part in exported, exported
+    assert r"\textbackslash" not in exported and "Uncited" not in exported, exported
+    if shutil.which("pdftotext"):
+        content = subprocess.run(["pdftotext", "-", "-"], input=pdf, stdout=subprocess.PIPE,
+                                 check=True).stdout.decode()
+        assert "Study" in content and "71" in content and "Uncited" not in content, content
+        assert all(token not in content for token in ("$", "href", "textbf", "example.org")), content
+    assert bib.read_text() == text and original.read_text() == tex
+    print("Nested multi-dot TeX, included file and sibling BibTeX in PDF and LaTeX passed")
 
 
 def make_reference(api, name):

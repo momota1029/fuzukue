@@ -273,6 +273,31 @@ AMS の TeX を書き出すときは、数式の前後が一続きの段落な�
 旧版の証明で語句や変数を編集していても、行と区切りを対応付けられれば、字下げの変更を先にそろえてから本文を比較します。
 別行数式の変数を 1 文字置き換える場合も、対応する式と変数の位置を特定し、再変換で結果を照合します。
 
+## 文献の題名にある数式とリンク
+
+本文と文献を分けている原稿では、元の `refs.bib` を共著者と編集します。
+たとえば `papers/talk.tex` に `\cite{example}` と `\bibliography{refs}` があれば、
+同期した `papers/talk.yu` は隣の `talk.yu.bib` を読みます。
+文献を更新するには `refs.bib` を保存して親原稿を同期します。
+
+```bibtex
+@article{example,
+  title = {Worked example in $l_p$},
+  note = {\href{https://example.org/a--b}{Study}, \textbf{71}, pp.~8--10}
+}
+```
+
+この例の PDF では p が下付きになり、Study をクリックするとリンク先が開きます。
+新たに TeX を書き出すと `thebibliography` の中に次のような項目ができます。
+
+```tex
+  \bibitem{example} 「Worked example in $ l_{p} $」 \href{https://example.org/a--b}{Study}, \textbf{71}, pp.~8--10
+```
+
+字形や記号、上下付きなどを含む短い式を対象としています。
+文献に書いた独自マクロは実行しません。対応していない式は文献中に文字として残ります。
+元の `.bib` や `.tex` は、PDF や TeX を書き出してもそのままです。
+
 ## 図表とキャプション
 
 後続の開発版では、`amsart`、`article`、`jsarticle`、`ltjsarticle` などの原稿から
