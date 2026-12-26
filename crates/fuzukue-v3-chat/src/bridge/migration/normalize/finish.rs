@@ -678,13 +678,14 @@ impl Document {
                 }
             }
             let mut start = at - usize::from(quoted);
-            if quoted && !in_literal && insert == "multline(" {
+            if quoted && !in_literal && matches!(insert.as_str(), "multline(" | "gather(") {
                 // A multline has one group header even without a number.
                 // Labelled equations already have $$:name on the first line.
                 let header = old[..start].trim_end();
                 if header.ends_with("$$") {
                     start = header.len();
-                    insert.insert_str(0, ":\n");
+                    let opening = if insert == "multline(" { ":\n" } else { "\n" };
+                    insert.insert_str(0, opening);
                 }
             }
             changes.push(Change {

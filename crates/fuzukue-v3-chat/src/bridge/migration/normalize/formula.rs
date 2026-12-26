@@ -642,7 +642,7 @@ impl Document {
             self.formula_body(line, 0, MathContext::Argument)?;
         }
         // An equation label already moves the final $$ to its own line.
-        self.atom(if multline && plain { ")\n" } else { ")" });
+        self.atom(if plain { ")\n" } else { ")" });
         Ok(true)
     }
 

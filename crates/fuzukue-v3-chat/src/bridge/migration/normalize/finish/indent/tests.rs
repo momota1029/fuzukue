@@ -301,3 +301,20 @@ $$"#;
         assert_eq!(apply(s), s);
     }
 }
+
+#[test]
+fn adjacent_displays_keep_the_margin_and_never_join_separate_map_items() {
+    let source = "    $$ x $$\n\n \t \n\n    $$ y $$";
+    let second = source.rfind("$$ y").unwrap();
+    let apply = |item| {
+        spaced(
+            source,
+            &json!({"math":{"formulas":[
+                {"item":0,"kind":"display","yu_start":4,"yu_end":11},
+                {"item":item,"kind":"display","yu_start":second,"yu_end":source.len()}
+            ]}}),
+        )
+    };
+    assert_eq!(apply(0), "    $$ x $$\n\n    $$ y $$");
+    assert_eq!(apply(1), source);
+}

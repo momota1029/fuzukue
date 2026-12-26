@@ -84,6 +84,26 @@ fn rows(source: &str, start: usize, end: usize, changes: &mut Vec<Change>) {
     }
 }
 
+// Two displays in one source paragraph can each contribute a pair
+// of newlines around a single flattened TeX space. Keep the first
+// pair and the next display's own margin.
+fn display_gap(source: &str, last: usize, start: usize) -> Option<Change> {
+    let gap = source.get(last..start)?.trim_end_matches([' ', '\t']);
+    let middle = gap.strip_prefix("\n\n")?.strip_suffix("\n\n")?;
+    if !source[..last].ends_with("$$")
+        || !source[start..].starts_with("$$")
+        || middle.is_empty()
+        || !middle.bytes().all(|c| matches!(c, b' ' | b'\t'))
+    {
+        return None;
+    }
+    Some(Change {
+        start: last + 2,
+        end: last + gap.len(),
+        insert: String::new(),
+    })
+}
+
 fn bounds(item: &Value) -> Option<(usize, usize)> {
     Some((
         item["yu_start"].as_u64()? as usize,
@@ -94,11 +114,21 @@ fn bounds(item: &Value) -> Option<(usize, usize)> {
 pub(in super::super) fn spacing(source: &str, map: &Value) -> Vec<Change> {
     let mut changes = Vec::new();
     let mut protected = Vec::new();
+    let mut previous = None;
     for f in map["math"]["formulas"].as_array().into_iter().flatten() {
         if let Some((a, b)) = bounds(f) {
             protected.push((a, b));
             if !f["reason"].is_string() && f["kind"] != "inline" {
                 rows(source, a, b, &mut changes);
+                let item = f["item"].as_u64();
+                if let Some((last, Some(id))) = previous {
+                    if item == Some(id) {
+                        changes.extend(display_gap(source, last, a));
+                    }
+                }
+                previous = Some((b, item));
+            } else {
+                previous = None;
             }
         }
     }

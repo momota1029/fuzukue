@@ -1952,11 +1952,17 @@ P\qquad\begin{array}{@{}c@{\quad\Longrightarrow\quad}c@{}}
         verify_layout_fixture(
             input,
             &[
-                r#"array("c|lc";"#,
-                "; hline;",
-                "; rowgap(2);",
-                r#"wide array("@c@c@c@";"#,
-                "; rowgap(-1mm);",
+                r#"    array("c|lc";
+        & i in J & j in K;
+        hline;
+        T(t) & B_0 & A+frac(t,1-t); rowgap(2);
+        T_0(t) & A & x
+    )"#,
+                r#"    P wide array("@c@c@c@";
+        array("c";
+            a; rowgap(-1mm);
+            b
+        )"#,
                 r#"";""#,
                 "; rowgap(-0.2em);",
                 "colspan(3;",
@@ -3081,7 +3087,10 @@ Normal again.
 \[\left.\begin{aligned}x &\le a,\\y &= b\end{aligned}\right\}\quad\Rightarrow z\]
 \[\left.\begin{array}{l}p\\q\end{array}\right\rbrace\]
 \end{document}",
-            &["rcases(x", "rcases(p", "=> z"],
+            &[
+                "rcases(\n        x & <= a,;\n        y & =b\n    ) quad => z",
+                "rcases(\n        p;\n        q\n    )",
+            ],
         )
     }
     #[test]
@@ -3128,9 +3137,9 @@ See \eqref{eq:one}.
             &[
                 "$$:\n    multline(",
                 "$$:eq_one\n    multline(",
-                "gather(",
-                "gathered(x,y; y,z)",
-                "stack(x,y; z,w)",
+                "$$\n    gather(x \",\" y in X,\n      y=x)\n$$",
+                "gathered(\n        x,y;\n        y,z\n    )",
+                "stack(\n        x,y;\n        z,w\n    )",
                 "f(x,y)",
                 "Big(bar)",
             ],
@@ -3492,14 +3501,14 @@ c &=& d
             r"\large[Large text]",
             "cal(F)",
             "subset.eq bb(R)^*",
-            "mat(1, 2; 3, 4)",
+            "mat(\n        1, 2;\n        3, 4\n    )",
             "cases(",
             r#"limits("arg min")"#,
             r#"limits("arg max")"#,
             r#"op("X-1")"#,
             r#"op("w-lim")"#,
             "subset.neq",
-            "matrix(1, 2; 3, 4)",
+            "matrix(\n        1, 2;\n        3, 4\n    )",
             "substack(",
             "root(n, x_i)",
             "frac(1,2)_3",

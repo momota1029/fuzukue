@@ -108,9 +108,16 @@ pub(super) fn format(body: &str, offset: usize, margin: &str, changes: &mut Vec<
         }
         let indent = format!("{margin}    {}", "    ".repeat(ends.len()));
         ends.push(end);
-        for &at in std::iter::once(&open).chain(rows) {
+        // The array column specification belongs on its opening line.
+        // A row gap is the optional length following the row it modifies.
+        let array = body[..open].ends_with("array");
+        let start = (!array).then_some(open);
+        for at in start.into_iter().chain(rows.iter().copied()) {
             let first = at + 1;
             let text = body[first..end].trim_start_matches([' ', '\t']);
+            if array && text.starts_with("rowgap(") {
+                continue;
+            }
             changes.push(Change {
                 start: offset + first,
                 end: offset + end - text.len(),
