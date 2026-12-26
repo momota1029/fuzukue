@@ -15,10 +15,20 @@ pub(crate) enum Follow {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AutoArchive {
+    Immediate,
+    FiveMinutes,
+    ThirtyMinutes,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub(crate) struct EditorOptions {
     pub preview_on_save: bool,
     pub tex: Follow,
+    pub auto_archive: AutoArchive,
 }
 
 impl Default for EditorOptions {
@@ -26,6 +36,7 @@ impl Default for EditorOptions {
         Self {
             preview_on_save: true,
             tex: Follow::Update,
+            auto_archive: AutoArchive::Immediate,
         }
     }
 }
@@ -131,6 +142,46 @@ impl Desk {
                     ),
             )
             .child(label(tr!("v3-tex-sync-hint")))
+            .into_any_element()
+    }
+
+    pub(super) fn archive_options(&self, cx: &Cx) -> AnyElement {
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .mt_1()
+                    .child(label(tr!("v3-auto-archive")))
+                    .children(
+                        [
+                            ("archive-now", AutoArchive::Immediate, tr!("v3-archive-now")),
+                            (
+                                "archive-five",
+                                AutoArchive::FiveMinutes,
+                                tr!("v3-archive-five"),
+                            ),
+                            (
+                                "archive-thirty",
+                                AutoArchive::ThirtyMinutes,
+                                tr!("v3-archive-thirty"),
+                            ),
+                            ("archive-off", AutoArchive::Off, tr!("v3-archive-off")),
+                        ]
+                        .into_iter()
+                        .map(|(id, value, name)| {
+                            btn(
+                                id,
+                                name,
+                                self.editor_options.auto_archive == value,
+                                cx,
+                                move |s, _, _| s.change_editor_options(|o| o.auto_archive = value),
+                            )
+                        }),
+                    ),
+            )
+            .child(label(tr!("v3-auto-archive-hint")).whitespace_normal())
             .into_any_element()
     }
 
@@ -245,8 +296,16 @@ mod tests {
     #[test]
     fn editor_choices_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"preview_on_save":true,"tex":"off"}"#,
+        )
+        .unwrap();
         let mut opts = EditorOptions::load(dir.path());
+        assert_eq!(opts.tex, Follow::Off);
         assert!(opts.preview_on_save);
+        assert_eq!(opts.auto_archive, AutoArchive::Immediate);
+        opts.auto_archive = AutoArchive::FiveMinutes;
         opts.preview_on_save = false;
         opts.tex = Follow::Notify;
         opts.save(dir.path()).unwrap();

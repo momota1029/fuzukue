@@ -70,12 +70,10 @@ pub(super) struct Office {
 }
 
 impl Office {
-    pub(super) fn open(home: &Path, desktop: bool) -> Self {
-        let queue = if desktop {
-            Queue::read(home).map_err(|e| format!("予約を読み込めません。{e:#}"))
-        } else {
-            Ok(Queue::default())
-        };
+    pub(super) fn open(home: &Path) -> Self {
+        // Protect queued threads across standalone sessions, too. Only the
+        // owning desktop can inspect or run the reservations.
+        let queue = Queue::read(home).map_err(|e| format!("予約を読み込めません。{e:#}"));
         Self {
             queue: Mutex::new(queue),
             wake: Notify::new(),
@@ -493,6 +491,8 @@ impl Queue {
                     title: String::new(),
                     running: false,
                     archived: false,
+                    closed_at: 0,
+                    archive_at: 0,
                     research: false,
                     development: request
                         .permission
@@ -857,7 +857,24 @@ impl Launch<'_> {
 }
 
 impl Server {
+    pub(super) fn archive_due(&self, now: u64) -> Result<()> {
+        let guard = self.office.queue.lock().unwrap();
+        let Ok(queue) = guard.as_ref() else {
+            // We cannot tell which threads have reservations. Keep them all.
+            return Ok(());
+        };
+        let mut store = self.store.lock().unwrap();
+        store.archive_due(now, |file| {
+            queue.entries.iter().any(|e| {
+                e.job.file == file && !matches!(e.job.status, Status::Done | Status::Cancelled)
+            })
+        })
+    }
+
     pub(super) fn idle(&self) -> bool {
+        if self.desktop.is_none() {
+            return self.jobs.available_permits() == MAX_JOBS;
+        }
         let guard = self.office.queue.lock().unwrap();
         self.jobs.available_permits() == MAX_JOBS
             && !guard.as_ref().is_ok_and(|queue| {

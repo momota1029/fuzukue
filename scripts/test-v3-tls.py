@@ -147,6 +147,7 @@ def main():
             if reply != {
                 "result": "files",
                 "thread_settings": True,
+                "thread_archive": True,
                 "app_skills": True,
                 "chat_permissions": False,
                 "dialogue_commands": True,

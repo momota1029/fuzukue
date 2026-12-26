@@ -99,6 +99,31 @@ struct Rail {
     last: Option<(SystemTime, String)>,
 }
 
+pub(super) struct TabEntry {
+    pub server: usize,
+    pub key: String,
+    pub title: String,
+    pub running: bool,
+    pub closed_at: u64,
+    // Some(0) means manual archiving, None means no pending action.
+    pub archive_at: Option<u64>,
+}
+
+impl TabEntry {
+    fn new(server: usize, key: &str, title: String, thread: Option<&Thread>) -> Self {
+        Self {
+            server,
+            key: key.to_owned(),
+            title,
+            running: thread.is_some_and(|t| t.running),
+            closed_at: thread.map_or(0, |t| t.closed_at),
+            archive_at: thread
+                .filter(|t| t.closed_at != 0 && !t.archived)
+                .map(|t| t.archive_at),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tabs {
     pub initialized: bool,
@@ -108,6 +133,7 @@ pub(super) struct Tabs {
     pub desktop_projects: Option<Vec<String>>,
     pub roots_version: usize,
     pub thread_settings: bool,
+    pub thread_archive: bool,
     pub chat_permissions: Option<bool>,
     pub agents: bool,
     pub agent_default: Option<fuzukue_v3::AgentRun>,
@@ -301,7 +327,7 @@ impl Tabs {
             for thread in threads
                 .iter()
                 .rev()
-                .filter(|t| t.archived && t.app() == app)
+                .filter(|t| t.closed() && t.app() == app)
             {
                 rail.closed.push(thread.key.clone());
             }
@@ -448,12 +474,7 @@ impl Desk {
         }
     }
     // Within one app a tab is identified by server and document, never title.
-    pub(super) fn entries(
-        &self,
-        global: bool,
-        history: bool,
-        cx: &Cx,
-    ) -> Vec<(usize, String, String, bool)> {
+    pub(super) fn entries(&self, global: bool, history: bool, cx: &Cx) -> Vec<TabEntry> {
         let mut rows = Vec::new();
         // A pinned front desk can be selected from another connection while a
         // manuscript is still open behind it. Always list the requested rail.
@@ -476,23 +497,21 @@ impl Desk {
             };
             if history {
                 for key in desk.tabs.archived(app) {
+                    let thread = desk.threads.iter().find(|t| t.key == *key);
                     let text = if is_dialogue(key) {
-                        title(
-                            desk.threads
-                                .iter()
-                                .find(|t| t.key == *key)
-                                .map_or("", |t| t.title.as_str()),
-                        )
+                        title(thread.map_or("", |t| t.title.as_str()))
                     } else {
                         key.clone()
                     };
-                    rows.push((server, key.clone(), text, false));
+                    rows.push(TabEntry::new(server, key, text, thread));
                 }
             } else {
                 if global || app == "research" {
                     for t in &desk.threads {
-                        if t.app() == app && !desk.tabs.closed(app, &t.key) {
-                            rows.push((server, t.key.clone(), title(&t.title), t.running));
+                        if t.app() == app
+                            && (!desk.tabs.closed(app, &t.key) || (t.closed_at != 0 && !t.archived))
+                        {
+                            rows.push(TabEntry::new(server, &t.key, title(&t.title), Some(t)));
                         }
                     }
                 }
@@ -503,9 +522,15 @@ impl Desk {
                     desk.tabs
                         .open(app)
                         .iter()
-                        .map(|key| (server, key.clone(), key.clone(), false)),
+                        .map(|key| TabEntry::new(server, key, key.clone(), None)),
                 );
             }
+        }
+        if history {
+            // Keep drafts first and preserve old server order for undated chats.
+            rows.sort_by_key(|row| (is_dialogue(&row.key), std::cmp::Reverse(row.closed_at)));
+        } else {
+            rows.sort_by_key(|row| row.archive_at.is_some());
         }
         rows
     }
@@ -594,7 +619,25 @@ impl Desk {
         }
         self.tabs.close(app, key);
         if global && self.tabs.thread_settings {
-            self.schedule(sync::Operation::Archive(key.to_owned(), true), cx);
+            // A row on another connection can be closed without switching desks.
+            let policy = if !self.tabs.thread_archive {
+                view::AutoArchive::Immediate
+            } else if self.foreground {
+                self.editor_options.auto_archive
+            } else {
+                view::EditorOptions::load(&self.config.profile).auto_archive
+            };
+            let op = match policy {
+                view::AutoArchive::Immediate => sync::Operation::Archive(key.to_owned(), true),
+                view::AutoArchive::FiveMinutes => {
+                    sync::Operation::CloseThread(key.to_owned(), Some(5))
+                }
+                view::AutoArchive::ThirtyMinutes => {
+                    sync::Operation::CloseThread(key.to_owned(), Some(30))
+                }
+                view::AutoArchive::Off => sync::Operation::CloseThread(key.to_owned(), None),
+            };
+            self.schedule(op, cx);
         }
         self.tab_closed(app.to_owned(), key.to_owned(), current, w, cx);
         if key == self.last_thread {

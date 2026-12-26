@@ -357,6 +357,31 @@ impl Desk {
         });
     }
 
+    pub(super) fn archive_now(
+        &self,
+        server: usize,
+        key: String,
+        closed_at: u64,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if w.has_marked_text(cx) {
+            return;
+        }
+        self.with_workspace(w, cx, move |s, _, cx| {
+            s.desks[server].update(cx, |desk, cx| {
+                if desk.threads.iter().any(|t| {
+                    t.key == key
+                        && !t.archived
+                        && t.closed_at == closed_at
+                        && desk.tabs.closed(t.app(), &key)
+                }) {
+                    desk.schedule(sync::Operation::Archive(key, true), cx);
+                }
+            });
+        });
+    }
+
     pub(super) fn close_at(&self, server: usize, key: String, w: &mut Window, cx: &mut Cx) {
         if w.has_marked_text(cx) || self.paper.read(cx).composing() {
             return;

@@ -14,7 +14,7 @@ fn host(dir: &Path) -> Result<(Runtime, Server)> {
     let store = Store::open(&root, &home)?;
     let server = Server {
         running: Default::default(),
-        office: Arc::new(Office::open(&home, true)),
+        office: Arc::new(Office::open(&home)),
         tickets: Default::default(),
         address: "127.0.0.1:0".parse()?,
         local_rpc: true,
@@ -82,6 +82,28 @@ fn only_the_owning_desktop_can_use_the_queue() -> Result<()> {
     assert!(server.office("", Action::List).is_err());
     assert!(server.office("private", Action::List).is_err());
     assert!(!server.home.join("office.json").exists());
+    Ok(())
+}
+
+#[test]
+fn standalone_restart_does_not_archive_a_desktop_reservation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_runtime, server) = host(dir.path())?;
+    let mut job = task("a");
+    job.file = DIALOGUE.into();
+    request(&server, Action::Enqueue { jobs: vec![job] })?;
+    server
+        .store
+        .lock()
+        .unwrap()
+        .close_thread(DIALOGUE, Some(5))?;
+    drop(server);
+
+    let (_runtime, mut server) = host(dir.path())?;
+    server.desktop = None;
+    server.archive_due(u64::MAX)?;
+    assert!(!server.store.lock().unwrap().thread(DIALOGUE)?.archived);
+    assert!(server.idle());
     Ok(())
 }
 

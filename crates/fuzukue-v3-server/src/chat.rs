@@ -533,7 +533,17 @@ impl Server {
             message: message.clone(),
             ..Default::default()
         });
-        store.commit(&file, document)?;
+        // A fresh request from another device supersedes a pending archive.
+        if fuzukue_v3::is_dialogue(&file) && store.thread(&file)?.closed() {
+            let previous = store.thread(&file)?.clone();
+            store.archive_thread(&file, false)?;
+            if let Err(error) = store.commit(&file, document) {
+                store.publish_thread(previous)?;
+                return Err(error);
+            }
+        } else {
+            store.commit(&file, document)?;
+        }
         let app_id = references
             .as_ref()
             .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());

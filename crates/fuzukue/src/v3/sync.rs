@@ -63,6 +63,7 @@ pub enum Operation {
         notebook: String,
     },
     Archive(String, bool),
+    CloseThread(String, Option<u16>),
     RenameThread {
         previous: String,
         title: String,
@@ -161,6 +162,10 @@ impl Operation {
                 file: key.clone(),
                 archived: *archived,
             },
+            Self::CloseThread(key, after_minutes) => Request::CloseThread {
+                file: key.clone(),
+                after_minutes: *after_minutes,
+            },
             Self::RenameThread { previous, title } => Request::RenameThread {
                 file,
                 previous: previous.clone(),
@@ -210,6 +215,7 @@ enum Response {
         bool,
         bool,
         bool,
+        bool,
         Option<Vec<String>>,
         Vec<String>,
         std::collections::BTreeMap<String, String>,
@@ -252,6 +258,7 @@ fn exchange(
             dialogue_commands,
             app_skills,
             thread_settings,
+            thread_archive,
             desktop_projects,
             workspaces,
             journal,
@@ -276,6 +283,7 @@ fn exchange(
                 dialogue_commands,
                 app_skills,
                 thread_settings,
+                thread_archive,
                 desktop_projects,
                 workspaces,
                 draft_apps,
@@ -310,7 +318,10 @@ impl Desk {
             && self.app_event.is_none()
             && self.app_dirty(cx).is_none()
             && (self.last_list.elapsed() <= Duration::from_secs(4)
-                || !self.threads.iter().any(|thread| thread.running))
+                || !self
+                    .threads
+                    .iter()
+                    .any(|thread| thread.running || thread.archive_at != 0))
         {
             return;
         }
@@ -506,6 +517,7 @@ impl Desk {
                                 dialogue_commands,
                                 app_skills,
                                 thread_settings,
+                                thread_archive,
                                 desktop_projects,
                                 workspaces,
                                 draft_apps,
@@ -528,11 +540,15 @@ impl Desk {
                                 this.tabs.chat_permissions = chat_permissions;
                                 this.tabs.dialogue_commands = dialogue_commands;
                                 this.tabs.thread_settings = thread_settings;
+                                this.tabs.thread_archive = thread_archive;
                                 this.tabs.desktop_projects = desktop_projects
                                     .filter(|_| roots::key(&this.config.endpoint).is_some());
                                 this.tabs.workspaces = workspaces;
                                 if thread_settings
-                                    && !matches!(this.pending, Some(Operation::Archive(..)))
+                                    && !matches!(
+                                        this.pending,
+                                        Some(Operation::Archive(..) | Operation::CloseThread(..))
+                                    )
                                 {
                                     this.tabs.sync_archives(&threads);
                                 }
@@ -611,10 +627,22 @@ impl Desk {
                                         }
                                     }
                                     (
+                                        Operation::Archive(..) | Operation::CloseThread(..),
+                                        Reply::Thread { mut thread },
+                                    ) => {
+                                        if let Some(t) =
+                                            this.threads.iter_mut().find(|t| t.key == thread.key)
+                                        {
+                                            // Only a list response carries the live running flag.
+                                            thread.running = t.running;
+                                            *t = thread;
+                                        }
+                                        this.tabs.sync_archives(&this.threads);
+                                    }
+                                    (
                                         Operation::RenameThread { .. }
                                         | Operation::Develop { .. }
                                         | Operation::SetNotebook { .. }
-                                        | Operation::Archive(..)
                                         | Operation::BindProject { .. },
                                         Reply::Thread { thread },
                                     ) => {

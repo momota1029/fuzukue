@@ -59,6 +59,12 @@ pub struct Thread {
     pub running: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// Unix milliseconds. Legacy archives have no recorded closing time.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub closed_at: u64,
+    /// Unix milliseconds, or zero when no automatic archive is scheduled.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub archive_at: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub research: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -655,6 +661,10 @@ pub enum Request {
         file: String,
         archived: bool,
     },
+    CloseThread {
+        file: String,
+        after_minutes: Option<u16>,
+    },
     RenameThread {
         file: String,
         previous: String,
@@ -888,6 +898,8 @@ pub enum Reply {
         dialogue_commands: bool,
         #[serde(default)]
         thread_settings: bool,
+        #[serde(default)]
+        thread_archive: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         workspaces: Vec<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1233,6 +1245,10 @@ pub struct DesktopFolders {
 }
 
 impl Thread {
+    pub fn closed(&self) -> bool {
+        self.archived || self.closed_at != 0
+    }
+
     // Legacy development threads and ordinary dialogue already share the
     // same storage room. Keep the keys, attachments and folder selections.
     pub fn app(&self) -> &'static str {

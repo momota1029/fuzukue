@@ -437,6 +437,8 @@ fn transfer(store: &mut Store, action: Action) -> Result<String> {
         title: name,
         running: false,
         archived: false,
+        closed_at: 0,
+        archive_at: 0,
         research: false,
         development: None,
         notebook: String::new(),
