@@ -41,13 +41,13 @@ preview.10 以降は、[節だけを移す場合と原本が足りない場合](
 [Mac のカード編集版](../card-editor.md)にはコピーの作成と TeX の診断用スクリプトも入っている。作業先を分けるには
 [執筆用カードを作業コピーで編集する](project-dialogue.md#執筆用カードを作業コピーで編集する)を参照。
 
-導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。全環境の照合値は同じ Release の `SHA256SUMS` にもある。
+導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。照合値は同じ Release の `SHA256SUMS` にある。preview.20 に追加した Windows インストーラーの照合値は [SHA256SUMS-setup](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.20/SHA256SUMS-setup) にある。
 Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
 組織のポリシーなどで実行できない場合は、設定を変えずにソースからのビルドを検討する。
 
 ### 以前の v3 から更新する
 
-原稿を保存し、起動中の v3 を終了してから下のコマンドを実行する。各端末の v3 の原稿と会話は引き継がれる。
+原稿を保存し、起動中の v3 を終了してから下の手順で更新する。各端末の v3 の原稿と会話は引き継がれる。
 Mac は `~/Applications/Fuzukue v3.app` の署名と識別情報を確認してから入れ替える。既存のアプリを確認できない場合は中止する。
 Windows と WSL ではインストーラーが管理するファイルに変更がなければ、そのまま更新できる。
 
@@ -58,7 +58,7 @@ Windows と WSL ではインストーラーが管理するファイルに変更�
 
 ### 自動更新
 
-Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度だけ下のコマンドで更新する。
+Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度だけ手動で更新する。
 Windows の preview.5、preview.6、および同時期の開発版では、更新処理と起動元が互いの終了を待ち、30 秒後に更新を取り消すことがある。
 同じ更新が繰り返し表示され、`%LOCALAPPDATA%\Fuzukue-v3\desk\client\desktop-update.log` に
 `Fuzukue is still running.` と記録された場合は、画面を閉じて起動元の終了を待ち、[Windows 用の手順](#windows-から導入する)で更新する。
@@ -97,7 +97,15 @@ curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-previe
 
 ### Windows から導入する
 
-Windows x64 の PowerShell で実行する。WSL を使わず Windows だけでも起動できる。
+1. [Windows x64 版 Fuzukue-Setup.exe](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.20/Fuzukue-Setup.exe) をダウンロードして開く。
+2. ［インストール］を押す。既に導入済みのときは、同じ導入先を使う画面とサーバーを終了してから［更新］を押す。ターミナルでも使いたい場合だけ PATH への追加を選ぶ。
+3. 初回の起動時に［Windows］か［Windows + WSL］を選ぶ。次回からはスタートメニューの「Fuzukue v3」で起動できる。
+
+管理者権限は不要。公開済みの Windows ZIP をそのまま同梱し、展開前に SHA-256 を照合する。導入には Windows 標準の PowerShell を内部で使う。preview.20 を使っている場合は再導入不要。
+
+#### PowerShell から導入する場合
+
+ターミナルから導入する場合は Windows x64 の PowerShell で次を実行する。
 
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
@@ -846,7 +854,7 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `APPS_REV` に固定している。[TeX 移行用の組版エンジン](../../tools/tex-layout/README.md)を全環境で使う。ビルドには公開権限を渡さない。
 公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.20`。
-`main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の5ファイルに加え、開発版更新用の `preview-linux` も生成される。
+`main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の6ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
 `preview-*` の成果物に入る。Mac はアーカイブを展開した後にも署名を確認する。
@@ -857,11 +865,11 @@ Windows は展開後に一時ディレクトリでインストールと更新を
 一時プロファイルでは起動時の選択を画面を開かずに読み取る。
 
 配布担当者はビルドの対象コミット、実行結果、各成果物のダイジェストを確認する。
-Windows 用 ZIP、通常の Mac 版 2 本、カード編集用の `cards-macos-26` と `cards-macos-26-intel` から取り出した tar.gz 2 本を空のディレクトリ `input` に置き、Linux で次を実行する。例のタグは対象の版に合わせる。
+Windows 用 ZIP、`preview-windows-setup` の `Fuzukue-Setup.exe`、通常の Mac 版 2 本、カード編集用の `cards-macos-26` と `cards-macos-26-intel` から取り出した tar.gz 2 本を空のディレクトリ `input` に置き、Linux で次を実行する。例のタグは対象の版に合わせる。
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py --cards input staged v3.0.0-preview.20
+python3 -B scripts/release/prepare-v3.py --cards --windows-setup input staged v3.0.0-preview.20
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 
@@ -869,7 +877,8 @@ WSL 専用の tar.gz は Windows 用 ZIP の中から Linux に必要なファ�
 各導入スクリプトには対象タグとアーカイブの SHA-256 が入る。
 `--cards` は Mac のカード編集版と通常版の署名済みアプリについて、全ファイルの内容と実行権を照合する。
 起動・診断用のファイルも対象コミットの内容と比較する。全環境を一緒に出す場合は
-アーカイブ6本、導入スクリプト2本、`SHA256SUMS` の計9ファイルを添付する。
+アーカイブ6本、Windows インストーラー、導入スクリプト2本、`SHA256SUMS` の計10ファイルを添付する。
+`--windows-setup` は EXE に埋め込んだ ZIP 全体と照合値が配布用の ZIP と一致することを検査する。インストーラーを含まない従来の構成ではこの指定を省く。
 カード編集版を含まない従来の配布物を作るときは `--cards` を省く。
 従来の構成で Intel 版の完成を待たずに他の環境を配布するときは、`prepare-v3.py` に `--defer-intel` を付ける。
 この場合は先に 6 ファイルを添付する。後から Intel の成果物の検査が通ったら、入力ディレクトリで
