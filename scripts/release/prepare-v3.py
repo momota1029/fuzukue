@@ -9,12 +9,14 @@ import gzip
 import hashlib
 import re
 import shutil
+import struct
 import tarfile
 import unicodedata
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+WINDOWS_SETUP = "Fuzukue-Setup.exe"
 ARCHIVES = {
     "WINDOWS": "fuzukue-v3-windows-wsl-x64.zip",
     "ARM64": "fuzukue-v3-macos-arm64.tar.gz",
@@ -93,6 +95,53 @@ def checksum(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def check_windows_setup(path, windows, digest):
+    # Check the GUI subsystem on either PE32 or PE32+ without running the
+    # installer. The optional header starts 24 bytes after the PE signature.
+    with path.open("rb") as setup, windows.open("rb") as archive:
+        dos = setup.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            raise ValueError(f"Expected Windows GUI executable in {path}")
+        pe_offset = struct.unpack_from("<I", dos, 60)[0]
+        setup.seek(pe_offset)
+        pe = setup.read(24 + 70)
+        # IMAGE_FILE_EXECUTABLE_IMAGE must be set, IMAGE_FILE_DLL clear.
+        if (pe_offset < 64 or len(pe) != 94 or pe[:4] != b"PE\0\0"
+                or struct.unpack_from("<H", pe, 20)[0] < 70
+                or (struct.unpack_from("<H", pe, 22)[0] & 0x2002) != 0x0002
+                or pe[24:26] not in (b"\x0b\x01", b"\x0b\x02")
+                or pe[24 + 68:] != b"\x02\x00"):
+            raise ValueError(f"Expected Windows GUI executable in {path}")
+
+        # Raw .NET manifest resources start with their length as a UInt32.
+        # Match the ZIP byte-for-byte, keeping its contents out of the
+        # metadata search. The compiler may emit the resources in either order.
+        prefix = struct.pack("<I", windows.stat().st_size) + b"PK\x03\x04"
+        marker = re.compile(b"FUZUKUE_SETUP_ZIP_SHA256=" + digest.encode("ascii") + rb"\r?\n")
+        found_zip = found_marker = False
+        overlap = b""
+        while block := setup.read(1024 * 1024):
+            data = overlap + block
+            start = data.find(prefix)
+            if start < 0:
+                found_marker |= marker.search(data) is not None
+                overlap = data[-len(marker.pattern):]
+                continue
+            if found_zip:
+                raise ValueError(f"Duplicate Windows ZIP resource in {path}")
+            found_marker |= marker.search(data, 0, start) is not None
+            setup.seek(start + 4 - len(data), 1)
+            while chunk := archive.read(1024 * 1024):
+                if setup.read(len(chunk)) != chunk:
+                    raise ValueError(f"Windows ZIP resource mismatch in {path}")
+            found_zip = True
+            overlap = b""
+        if not found_zip:
+            raise ValueError(f"Missing Windows ZIP resource in {path}")
+        if not found_marker:
+            raise ValueError(f"Missing or mismatched Windows ZIP hash in {path}")
 
 
 def check_mac(path):
@@ -188,7 +237,7 @@ def package_linux(windows, linux):
                     dest.addfile(entry, data)
 
 
-def prepare(source, output, tag, *, defer_intel=False, cards=False):
+def prepare(source, output, tag, *, defer_intel=False, cards=False, windows_setup=False):
     if not re.fullmatch(r"v3\.0\.0-preview\.[1-9][0-9]*", tag):
         raise ValueError("Expected a v3.0.0-preview.N tag")
     output.mkdir()
@@ -206,6 +255,9 @@ def prepare(source, output, tag, *, defer_intel=False, cards=False):
                 check_cards(output / kit, output / name)
     package_linux(output / ARCHIVES["WINDOWS"], output / ARCHIVES["WSL"])
     hashes = {key: checksum(output / name) for key, name in archives.items()}
+    if windows_setup:
+        check_windows_setup(source / WINDOWS_SETUP, output / ARCHIVES["WINDOWS"], hashes["WINDOWS"])
+        shutil.copyfile(source / WINDOWS_SETUP, output / WINDOWS_SETUP)
     if defer_intel:
         hashes["INTEL"] = "pending"
     for name in ("install-v3.ps1", "install-v3.sh"):
@@ -231,5 +283,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--cards", action="store_true",
                         help="Also include matching Mac card editor and TeX migration kits")
+    parser.add_argument("--windows-setup", action="store_true",
+                        help="Require the Windows GUI installer containing the matching Windows ZIP")
     args = parser.parse_args()
-    prepare(args.artifacts, args.output, args.tag, defer_intel=args.defer_intel, cards=args.cards)
+    prepare(args.artifacts, args.output, args.tag, defer_intel=args.defer_intel,
+            cards=args.cards, windows_setup=args.windows_setup)

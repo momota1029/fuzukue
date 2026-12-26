@@ -4,7 +4,9 @@ import io
 import os
 import runpy
 import shutil
+import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -168,6 +170,92 @@ class Preview(unittest.TestCase):
             bundle.writestr("Fuzukue-v3/Install.ps1", b"stub")
         with self.assertRaisesRegex(ValueError, "Start[.]exe"):
             BUILD["package_linux"](windows, linux)
+
+    def windows_setup(self, *, subsystem=2, flags=2, marker=True, payload=True, corrupt=False, reverse=False):
+        # Minimal GUI PE header and raw .NET resources. No Windows runtime
+        # or installer execution is needed for the offline staging tests.
+        exe = bytearray(512)
+        exe[:2] = b"MZ"
+        struct.pack_into("<I", exe, 60, 128)
+        exe[128:132] = b"PE\0\0"
+        struct.pack_into("<HHH", exe, 128 + 20, 224, flags, 0x10b)
+        struct.pack_into("<H", exe, 128 + 24 + 68, subsystem)
+        windows = self.input / ARCHIVES["WINDOWS"]
+        data = bytearray(windows.read_bytes())
+        if corrupt:
+            data[-1] ^= 1
+        metadata = f"FUZUKUE_SETUP_ZIP_SHA256={BUILD['checksum'](windows)}\n".encode("ascii")
+        resources = []
+        if marker:
+            resources.append(metadata)
+        if payload:
+            resources.append(data)
+        if reverse:
+            resources.reverse()
+        for item in resources:
+            exe.extend(struct.pack("<I", len(item)))
+            exe.extend(item)
+        return exe
+
+    def test_windows_setup_staged_only_when_requested(self):
+        name = "Fuzukue-Setup.exe"
+        setup = self.input / name
+        setup.write_bytes(self.windows_setup())
+        old = self.out.with_name("legacy")
+        BUILD["prepare"](self.input, old, TAG)
+        self.assertFalse((old / name).exists())
+        self.assertEqual((self.out / "SHA256SUMS").read_text(), (old / "SHA256SUMS").read_text())
+        out = self.out.with_name("with setup")
+        subprocess.run([sys.executable, "-B", HERE / "prepare-v3.py", "--windows-setup",
+                        self.input, out, TAG], check=True)
+        self.assertEqual((out / name).read_bytes(), setup.read_bytes())
+        manifest = (out / "SHA256SUMS").read_text().splitlines()
+        self.assertIn(f"{BUILD['checksum'](setup)}  {name}", manifest)
+        self.assertEqual((out / "install-v3.ps1").read_bytes(), (old / "install-v3.ps1").read_bytes())
+
+    def test_windows_setup_required_and_validated_before_copy(self):
+        name = BUILD["WINDOWS_SETUP"]
+        setup = self.input / name
+        with self.assertRaises(FileNotFoundError):
+            BUILD["prepare"](self.input, self.out.with_name("missing"), TAG, windows_setup=True)
+        windows = self.input / ARCHIVES["WINDOWS"]
+        digest = BUILD["checksum"](windows).encode()
+        for label, binary, error in (
+            ("not executable", b"stub", "GUI executable"),
+            ("console", self.windows_setup(subsystem=3), "GUI executable"),
+            ("DLL", self.windows_setup(flags=0x2002), "GUI executable"),
+            ("no hash", self.windows_setup(marker=False), "ZIP hash"),
+            ("wrong hash", self.windows_setup().replace(digest, b"0" * 64), "ZIP hash"),
+            ("long hash", self.windows_setup().replace(digest, digest + b"0"), "ZIP hash"),
+            ("no ZIP", self.windows_setup(payload=False), "ZIP resource"),
+            ("wrong bytes", self.windows_setup(corrupt=True), "ZIP resource"),
+            ("truncated", self.windows_setup()[:-1], "ZIP resource"),
+        ):
+            with self.subTest(label=label):
+                setup.write_bytes(binary)
+                out = self.out.with_name(label)
+                with self.assertRaisesRegex(ValueError, error):
+                    BUILD["prepare"](self.input, out, TAG, windows_setup=True)
+                self.assertFalse((out / name).exists())
+                self.assertFalse((out / "SHA256SUMS").exists())
+
+    def test_windows_setup_streams_across_resource_boundaries(self):
+        windows = self.input / ARCHIVES["WINDOWS"]
+        with zipfile.ZipFile(windows, "a") as bundle:
+            bundle.writestr("large", b"x" * (1024 * 1024))
+        setup = self.input / BUILD["WINDOWS_SETUP"]
+        for reverse in (False, True):
+            exe = self.windows_setup(reverse=reverse)
+            # Split either the metadata marker or the resource prefix across
+            # two blocks. The first read starts after the PE subsystem.
+            boundary = 128 + 24 + 70 + 1024 * 1024
+            start = boundary - (6 if reverse else 16)
+            exe[512:512] = bytes(start - 512)
+            setup.write_bytes(exe)
+            BUILD["check_windows_setup"](setup, windows, BUILD["checksum"](windows))
+        setup.write_bytes(exe[:start + 1024 * 1024] + b"?" + exe[start + 1024 * 1024 + 1:])
+        with self.assertRaisesRegex(ValueError, "ZIP resource mismatch"):
+            BUILD["check_windows_setup"](setup, windows, BUILD["checksum"](windows))
 
     def test_mac_roman_family_needs_all_faces_and_license(self):
         archive = self.input / ARCHIVES["ARM64"]

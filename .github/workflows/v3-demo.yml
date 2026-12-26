@@ -287,6 +287,21 @@ jobs:
           Set-Content -LiteralPath "$testProfile\connections.json" -Encoding Ascii -Value '{"launch":"demo+wsl","sites":[]}'
           $choice = & $entry --profile $testProfile --choose-chat offer-local | Out-String
           if ($LASTEXITCODE -ne 0 -or $choice.Trim() -cne 'FUZUKUE_CHAT=demo+wsl') { throw "Unexpected saved choice: $choice" }
+      - name: Build and test the offline Windows installer
+        shell: powershell
+        env:
+          PREVIEW_TAG: ${{ inputs['release-tag'] }}
+        run: |
+          $version = if ($env:PREVIEW_TAG) { $env:PREVIEW_TAG } else { "Build $env:GITHUB_RUN_NUMBER" }
+          .\scripts\release\build-windows-setup.ps1 -Archive .\fuzukue-v3-windows-wsl-x64.zip -Destination .\Fuzukue-Setup.exe -Version $version
+          & powershell.exe -NoProfile -STA -NonInteractive -File .\scripts\test-v3-setup.ps1 -Setup .\Fuzukue-Setup.exe
+          if ($LASTEXITCODE) { throw 'Windows GUI installation test failed' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: preview-windows-setup
+          path: Fuzukue-Setup.exe
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/upload-artifact@v7
         with:
           name: preview-windows-wsl
@@ -317,7 +332,7 @@ jobs:
           PREVIEW_TAG: ${{ inputs['release-tag'] }}
         run: |
           python3 -B scripts/release/test-prepare-v3.py
-          python3 -B scripts/release/prepare-v3.py --cards input stage "${PREVIEW_TAG:-v3.0.0-preview.$GITHUB_RUN_NUMBER}"
+          python3 -B scripts/release/prepare-v3.py --cards --windows-setup input stage "${PREVIEW_TAG:-v3.0.0-preview.$GITHUB_RUN_NUMBER}"
           (cd stage && sha256sum -c SHA256SUMS)
           cp stage/SHA256SUMS .
           printf '%s %s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" > BUILD
