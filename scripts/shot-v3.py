@@ -2795,7 +2795,7 @@ with tempfile.TemporaryDirectory() as tmp:
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=team_fixture(d, root)
         )
-    elif development == "office-plus":
+    elif development in ("office-plus", "office-stop"):
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-office.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(dev["fixture"](d))
         os.environ["FUZUKUE_SERVER_CODEX"] = str(d / "missing")
@@ -2873,7 +2873,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 dev["job"]("body", "本文を統一", agents=dict(front="planner")),
             ])
             dev["wait"](lambda: sum(j["needs_input"] for j in desk()["jobs"]) == 2, "two decisions")
-        elif development == "office-plus":
+        elif development in ("office-plus", "office-stop"):
             desk = dev["office"](api, keys)
             api("rename_thread", "thread", file=":dialogue", previous="", title="数式")
             (d / "local").mkdir(exist_ok=True)
@@ -3192,6 +3192,39 @@ with tempfile.TemporaryDirectory() as tmp:
                 click(705, 174)
                 shot("team-report", delay=1.8)
                 print("team: single goal, topic review and apply, decisions, skill approval, budget, opt-in Codex limits and report passed")
+            elif development == "office-stop":
+                time.sleep(2 * PACE)
+                click(26, 842)
+                time.sleep(1.5 * PACE)
+                (d / "hold").touch()
+                desk("enqueue", jobs=[
+                    dev["job"]("first", "数式の見出しをそろえて", file=":dialogue", held=True),
+                    dev["job"]("second", "図の説明を追加して"),
+                ])
+                desk("change", id="first", change="cancel")
+                desk("change", id="first", change="retry")
+
+                def states():
+                    return {job["id"]: job["status"] for job in desk()["jobs"]}
+
+                wait(lambda: states() == {"first": "running", "second": "running"}, "two live jobs")
+                # The board refreshes every six seconds while the dialogue is open.
+                time.sleep(7)
+                click(450, 826)
+                draft = "見出しは章ごとに分けて"
+                paste(draft)
+                shot("office-stop", delay=1)
+                click(945, 826)
+                wait(lambda: states() == {"first": "cancelled", "second": "running"}, "stop displayed retry")
+                (d / "go").touch()
+                wait(lambda: states()["second"] == "done", "other job continues")
+                shot("office-stopped", delay=1)
+                click(450, 826)
+                sp.run(["xsel", "-ib"], input=b"empty", check=True)
+                key("Control_L", "a")
+                key("Control_L", "c")
+                assert sp.check_output(["xsel", "-ob"]).decode() == draft
+                print("office: stop the displayed retry, keep its draft and finish the other job passed")
             elif development == "office-plus":
                 def pinned():
                     return office_pin.exists() and json.loads(office_pin.read_text()) is True
@@ -3403,7 +3436,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 key("Control_L", "a")
                 paste("結果をもう一度確認して")
                 shot("development-send")
-                click(1000, 826)  # Send replaces Stop while composing.
+                click(1000, 826)  # Send stays to the right of Stop while composing.
                 wait(lambda: supplements()==["結果をもう一度確認して"], "button steers active work")
                 time.sleep(.6)
                 click(450, 826)
@@ -3429,9 +3462,22 @@ with tempfile.TemporaryDirectory() as tmp:
                     time.sleep(.7)
                     shot("development-attachment")
                 shot("development-stream")
+                # Hold the supplement button across completion. Releasing it on
+                # the new Send button must never start another conversation turn.
+                click(450, 826)
+                paste("作業中だけの補足")
+                move(1000, 826)
+                mouse(True)
                 hold.unlink()
                 wait(lambda: (root / "notes/result.txt").exists(), "development turn")
                 wait(lambda: dev_messages()[-1]["phase"]=="done", "same turn completed")
+                time.sleep(1.2 * PACE)
+                mouse(False)
+                time.sleep(.8 * PACE)
+                assert len(dev_messages()) == 2, "late supplement started a new turn"
+                click(450, 826)
+                key("Control_L", "a")
+                key("BackSpace")
                 assert all(text in dev_messages()[-1]["reply"] for text in supplements())
                 time.sleep(1)
                 shot("development")

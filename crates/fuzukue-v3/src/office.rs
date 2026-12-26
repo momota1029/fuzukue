@@ -37,6 +37,9 @@ pub enum Action {
     },
     Change {
         id: String,
+        /// Missing on older clients, which may only act on the first attempt.
+        #[serde(default, skip_serializing_if = "super::is_zero")]
+        generation: u64,
         change: Change,
     },
     Fork {
@@ -122,6 +125,10 @@ pub struct Job {
     #[serde(default)]
     pub needs_input: bool,
     pub id: String,
+    /// Stable from queueing through completion, even before a turn exists.
+    /// Increments on retry or continuation after an answer.
+    #[serde(default)]
+    pub generation: u64,
     pub file: String,
     pub turn: String,
     pub title: String,

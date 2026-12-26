@@ -2288,7 +2288,9 @@ impl Desk {
             let stop = self
                 .chat
                 .last()
-                .filter(|t| !has_content && !loading && t.phase.active() && t.cancellable);
+                .filter(|t| t.phase.active() && t.cancellable)
+                .and_then(|turn| self.turn_stop_button(&turn.id, cx));
+            let show_send = stop.is_none() || has_content || loading;
             d = d
                 .max_w(px(conversation::WIDTH))
                 .mx_auto()
@@ -2440,25 +2442,20 @@ impl Desk {
                                         }),
                                 ),
                         )
-                        .child(if let Some(turn) = stop {
-                            let id = turn.id.clone();
-                            sizes::touch_button("stop-turn")
-                                .label(tr!("v3-stop"))
-                                .outline()
-                                .disabled(self.busy())
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.schedule(sync::Operation::Stop(id.clone()), cx)
-                                }))
-                        } else {
-                            sizes::touch_button("send")
-                                .icon(IconName::ArrowUp)
-                                .primary()
-                                .disabled(!enabled)
-                                .tooltip(send_label)
-                                .accessibility_label(send_label)
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.submit_to(&room, target.as_deref(), w, cx)
-                                }))
+                        .when_some(stop, |row, button| row.child(button))
+                        .when(show_send, |row| {
+                            row.child(
+                                // A held click must not turn a supplement into a new request.
+                                sizes::touch_button(format!("send-{room:?}-{target:?}"))
+                                    .icon(IconName::ArrowUp)
+                                    .primary()
+                                    .disabled(!enabled)
+                                    .tooltip(send_label)
+                                    .accessibility_label(send_label)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.submit_to(&room, target.as_deref(), w, cx)
+                                    })),
+                            )
                         }),
                 );
         } else {

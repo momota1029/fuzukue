@@ -551,6 +551,7 @@ impl Queue {
     fn change(
         &mut self,
         id: &str,
+        generation: u64,
         change: Change,
         store: &mut Store,
         server: &Server,
@@ -560,7 +561,7 @@ impl Queue {
                 .board(store)
                 .jobs
                 .into_iter()
-                .find(|j| j.id == id)
+                .find(|j| j.id == id && j.generation == generation)
                 .context("この対話の最新の依頼を選び直してください")?;
             match change {
                 Change::Dismiss if job.status != Status::Running => {
@@ -579,6 +580,10 @@ impl Queue {
         let pending = |e: &Entry| matches!(e.job.status, Status::Queued | Status::Held);
         let waiting = pending(&self.entries[i]);
         let job = &mut self.entries[i].job;
+        ensure!(
+            job.generation == generation,
+            "再試行または回答で作業が更新されました。作業一覧から選び直してください"
+        );
         match change {
             Change::Up | Change::Down if waiting => {
                 let target = if matches!(change, Change::Up) {
@@ -651,7 +656,7 @@ impl Queue {
                     );
                     entry.answer_to.clone_from(&last.id);
                 }
-                entry.restart();
+                entry.restart()?;
             }
             Change::Dismiss
                 if matches!(
@@ -849,8 +854,12 @@ impl Server {
                     let mut staged = queue.clone();
                     match action {
                         Action::Enqueue { jobs } => staged.enqueue(&mut store, self.demo, jobs)?,
-                        Action::Change { id, change } => {
-                            staged.change(&id, change, &mut store, self)?;
+                        Action::Change {
+                            id,
+                            generation,
+                            change,
+                        } => {
+                            staged.change(&id, generation, change, &mut store, self)?;
                             staged.save(&store.home)?;
                         }
                         other => {
