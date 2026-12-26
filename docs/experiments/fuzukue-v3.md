@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
 2026-12-26 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/19b76ad2c2a9c91412fccc7871cd62756e369722) の `yumark-app desk-v3` と
+開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/fbefe325d23bc6c0374764ed38124c632016dd1e) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -967,7 +967,7 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
 ## Linux のデモと回帰検査
 
 `YULANG_DIR` には[配布用スクリプトで展開した固定版](../../tools/tex-layout/README.md)のルートを指定する。
-展開時に字下げしたスライドの挿入位置を補うため、`yumark_canvas` もそのツリーでビルドする。
+展開時に通過曲線と関数グラフの定義を加えるため、`yumark_canvas` もそのツリーでビルドする。
 初回は fuzukue のルートから次のように準備する。展開先はまだ存在しないパスを選ぶ。
 書体を別の場所に置いた場合は `YUMARK_FONTS` を変更する。
 

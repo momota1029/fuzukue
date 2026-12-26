@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "19b76ad2c2a9c91412fccc7871cd62756e369722"
+REVISION = "fbefe325d23bc6c0374764ed38124c632016dd1e"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",
@@ -42,13 +42,6 @@ def extract(repo, dest):
         dest.mkdir()
         tar.seek(0)
         subprocess.run(["tar", "-xf", "-"], cwd=dest, stdin=tar, check=True)
-    # This revision's canvas only exports insertion points for braced slides.
-    # Keep the compiler's resolved, unique slide/pause trace for both forms.
-    patch = ROOT / "tools/tex-layout/slide-insertions.patch"
-    subprocess.run(
-        ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
-         "apply", "--no-index", patch], cwd=dest, check=True,
-    )
     # Standalone articles import drawing. In the bundle the same files
     # extend drawing itself, so omit that import.
     drawing = dest / "lib/std/mark/drawing.yu"

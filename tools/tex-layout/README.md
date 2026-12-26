@@ -1,16 +1,15 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/19b76ad2c2a9c91412fccc7871cd62756e369722) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/fbefe325d23bc6c0374764ed38124c632016dd1e) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
 ```
 
 固定版には Yumark の字下げブロックと本文不足の診断が含まれる。
-展開時に [スライドの挿入位置を補う差分](slide-insertions.patch) を作業用のコピーに適用する。
-この版の `yumark_canvas` は波括弧の末尾だけを挿入位置として返すため、
-組版エンジンが一意に特定した `\slide[題]:` と `\frame[題]:` について、
-字下げした本文の最終行の直後を返すようにする。最後の図の閉じ括弧は図に残る。
+`yumark_canvas` は、波括弧と字下げの両方でスライドへの挿入位置を返す。
+`\slide[題]:` と `\frame[題]:` では、字下げした本文の最終行の直後を使う。
+末尾に図がある場合は図の閉じ括弧の後になる。波括弧でスライド全体を囲んだときは、その閉じ括弧の前になる。
 実行時に生成されたスライドなどで位置を一意に定められない場合は挿入位置を返さない。
 手元でも配布版と同じ動作を試すには、展開先で `yumark_canvas` をビルドする。
 Windows の `scripts/fuzukue-v3.ps1` では展開先を `-Yulang` に指定する。
