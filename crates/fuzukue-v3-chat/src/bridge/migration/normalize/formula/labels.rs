@@ -221,7 +221,7 @@ impl Document {
                     }
                     "%" => {
                         flush(&mut self.text, &mut label);
-                        self.atom(r#""\u{25}""#);
+                        self.atom(r#""%""#);
                         body = t;
                         continue;
                     }

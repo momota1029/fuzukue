@@ -2127,7 +2127,9 @@ impl Document {
                     self.notes.insert("式の色を確認".into());
                 }
                 "essinf" | "esssup" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
-                "%" => self.atom(r#""\u{25}""#),
+                // A math text atom uses literal characters. Only an ordinary
+                // Yulang string would decode a Unicode escape here.
+                "%" => self.atom(r#""%""#),
                 "tag" | "hspace" if group(t.trim_start().trim_start_matches('*')).is_some() => {
                     let (v, a) = group(t.trim_start().trim_start_matches('*')).unwrap();
                     s = a;

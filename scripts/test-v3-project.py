@@ -80,6 +80,7 @@ NUMBERED_CLAIMS = r"""\documentclass{jsarticle}
 補題\ref{first}と補題\ref{next}を使う。
 \Claim{first}{ある数列の収束を考える。}\hfill\go{証明 p.}{proof}
 \Claim{next}{$x^2 \geq 0$ を使う。}
+比率は $95\%$ である。残りは $\text{5\%}$ である。
 \newpage
 \section{証明}\label{proof}
 補題\ref{first}の証明。
@@ -1251,10 +1252,15 @@ def check_claims(api, root):
         assert rf"\begin{{lemma}}\label{{{name}}}" in tex and rf"\ref{{{name}}}" in tex
     assert tex.count(r"\end{lemma}") == 2 and r"\pageref{sec_proof}" in tex and r"\hfill" in tex
     assert r"\textbackslash{}go" not in tex
+    # Quoted math atoms are literal. A string escape would print as source.
+    assert source.count('"%"') == 2 and r'\u{25}' not in source, source
+    assert tex.count(r"\%") == 2 and r"\textbackslash{}u" not in tex, tex
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,
                               stdout=subprocess.PIPE, check=True).stdout.decode()
-        assert "証明p.2" in "".join(text.split()), text
+        tight = "".join(text.split())
+        for value in ("証明p.2", "95%", "残りは5%"):
+            assert value in tight, text
     print("Numbered lemmas, links and live TeX page references passed")
 
 
