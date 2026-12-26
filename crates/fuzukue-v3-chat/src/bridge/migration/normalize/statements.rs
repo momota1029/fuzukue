@@ -197,6 +197,10 @@ impl Statements {
         self.declarations.contains_key(kind)
     }
 
+    pub(super) fn rewrites(&self, at: usize) -> bool {
+        self.blocks.contains_key(&at)
+    }
+
     pub(super) fn apply(
         &self,
         old: &str,

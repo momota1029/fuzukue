@@ -1,3 +1,4 @@
+mod arguments;
 mod styles;
 use super::*;
 use fuzukue_v3::stamp;
@@ -12,6 +13,7 @@ impl Document {
     /// Apply generated syntax and rebase *all* nested Yumark spans. Keep
     /// half-open UTF-8 ranges usable by the independent --check-map reader.
     pub fn finish(&mut self, reply: &mut Value, bib: Option<&str>) -> Result<()> {
+        self.delimit_arguments(reply)?;
         self.resolve_slide_links(&reply["map"]);
         let old = reply["source"].as_str().context("Missing draft")?;
         let mut changes = Vec::new();
@@ -762,11 +764,56 @@ impl Document {
                 insert: helper,
             });
         }
+        let mut suffix = String::new();
+        if let Some(path) = bib.filter(|_| {
+            (nocite || !self.bib_fields.is_empty()) && !old.contains("my references = [\n")
+        }) {
+            if self.slides {
+                suffix.push_str(if native {
+                    "\n\n\\frame[References]{"
+                } else {
+                    "\n\n\\slide[References]{"
+                });
+            }
+            suffix.push_str(&format!(
+                "\n\n{bibliography}{})\n",
+                if self.bib_fields.is_empty() {
+                    serde_json::to_string(path)?
+                } else {
+                    "references".into()
+                }
+            ));
+            if self.slides {
+                suffix.push_str("}\n");
+            }
+        }
+        if !self.bib_fields.is_empty() {
+            let mut keys = self.bib_fields.clone();
+            keys.extend(
+                reply["map"]["citation_keys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned),
+            );
+            reply["map"]["citation_keys"] = json!(keys);
+        }
+        Self::rewrite(reply, changes, &suffix, bib.is_some())
+    }
+
+    fn rewrite(
+        reply: &mut Value,
+        mut changes: Vec<Change>,
+        suffix: &str,
+        bibliography: bool,
+    ) -> Result<()> {
         changes.sort_by_key(|c| (c.start, c.end));
-        if changes.is_empty() {
+        if changes.is_empty() && suffix.is_empty() {
             return Ok(());
         }
-        let mut source = String::new();
+        let old = reply["source"].as_str().context("Missing draft")?;
+        let mut source = String::with_capacity(old.len());
         let mut last = 0;
         let mut delta = Vec::new();
         for c in changes {
@@ -785,40 +832,7 @@ impl Document {
             ));
         }
         source.push_str(&old[last..]);
-        if let Some(path) = bib.filter(|_| {
-            (nocite || !self.bib_fields.is_empty()) && !old.contains("my references = [\n")
-        }) {
-            if self.slides {
-                source.push_str(if native {
-                    "\n\n\\frame[References]{"
-                } else {
-                    "\n\n\\slide[References]{"
-                });
-            }
-            source.push_str(&format!(
-                "\n\n{bibliography}{})\n",
-                if self.bib_fields.is_empty() {
-                    serde_json::to_string(path)?
-                } else {
-                    "references".into()
-                }
-            ));
-            if self.slides {
-                source.push_str("}\n");
-            }
-        }
-        if !self.bib_fields.is_empty() {
-            let mut keys = self.bib_fields.clone();
-            keys.extend(
-                reply["map"]["citation_keys"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned),
-            );
-            reply["map"]["citation_keys"] = json!(keys);
-        }
+        source.push_str(suffix);
         let shift = |v: &mut Value, before_insert: bool| -> Result<()> {
             let byte = v.as_u64().context("Invalid source map offset")? as usize;
             let n = delta.partition_point(|&(end, insert, _)| {
@@ -854,7 +868,7 @@ impl Document {
                     reasons.retain(|v| v != "literal TeX");
                 }
             }
-            if bib.is_some() {
+            if bibliography {
                 if let Some(reasons) = block["review"].as_array_mut() {
                     reasons.retain(|v| v != "bibliography placeholder");
                 }

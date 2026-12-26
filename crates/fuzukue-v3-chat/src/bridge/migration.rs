@@ -1257,6 +1257,34 @@ After both paths
     }
 
     #[test]
+    fn indented_theorem_keeps_its_declaration_label_and_formula_sites() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{amsmath}
+\newcommand{\Meas}{\mathcal M^{+}}
+\newtheorem{thm}{Theorem}
+\begin{document}
+\begin{thm}[A bound]\label{thm:first}
+First paragraph with $\Meas$.
+
+Second paragraph.
+\[
+x\in\Meas
+\]
+\end{thm}
+See Theorem~\ref{thm:first}.
+\end{document}",
+            &[
+                "my thm = newtheorem",
+                "\\thm(ref=\"thm_first\", title=\"A\u{a0}bound\")",
+                r"\number_ref:thm_first;",
+                r"$$ x in\Meas; $$",
+                "Second paragraph.",
+            ],
+        )
+    }
+
+    #[test]
     fn punctuation_after_a_marker_stays_outside_generated_arguments() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

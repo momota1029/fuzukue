@@ -34,6 +34,16 @@ fn declarations<'s>(
     })
 }
 
+// Only names recorded by this import, including dependencies loaded via
+// RequirePackage or input. No directory scan and no editor-provided paths.
+pub(in super::super) fn styles(map: &Value) -> impl Iterator<Item = &str> {
+    map["project"]["styles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
 fn rows(map: &Value) -> impl Iterator<Item = &Value> {
     map["math"]["definitions"].as_array().into_iter().flatten()
 }
@@ -149,9 +159,32 @@ pub(super) fn edits(
         );
     }
     ensure!(new.next().is_none(), "{UNSUPPORTED}");
+    // Tokens in a style file have their own source coordinate space.
+    // Keep them out of both the manuscript diff and navigation anchors.
+    let mut package_leaves = Vec::new();
+    let mut package_tokens = Vec::new();
+    for path in styles(map) {
+        let text = files.get(path).context("スタイルの原本を読み取れません")?;
+        let begin = package_tokens.len();
+        super::lex(text, 0, package_leaves.len(), true, &mut package_tokens)?;
+        let mut end = text.len();
+        if let Some(n) = package_tokens[begin..]
+            .iter()
+            .position(|t| t.value == r"\endinput")
+        {
+            end = package_tokens[begin + n].offset;
+            package_tokens.truncate(begin + n);
+        }
+        package_leaves.push(Leaf {
+            path: path.to_owned(),
+            start: 0,
+            end,
+        });
+    }
     let mut found = BTreeMap::new();
     let mut patches = Vec::new();
-    for (path, name, arity, body, offset) in declarations(files, leaves, raw) {
+    let packages = declarations(files, &package_leaves, &package_tokens);
+    for (path, name, arity, body, offset) in declarations(files, leaves, raw).chain(packages) {
         let Some(edit) = todo.get(name) else {
             continue;
         };

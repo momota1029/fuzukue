@@ -689,6 +689,58 @@ Another $\Meas$ and $\Lipplus$ and $\nK{y}$.
     assert snapshot(root) == old
 
 
+def style_definitions(root):
+    # A shared package is a source for the declaration, never for the
+    # prose alignment. Inactive comments and text after endinput stay put.
+    root.mkdir()
+    main = root / "main.tex"
+    package = root / "notation.sty"
+    part = root / "example.tex"
+    draft = root / "main.yu"
+    source = br"""\documentclass{amsart}
+\usepackage{amsmath,amssymb}
+\usepackage{notation}
+\begin{document}
+\tableofcontents
+\section*{Notation}
+\addcontentsline{toc}{section}{Notation}
+Write $\Meas$ for the positive measures.
+\input{example}
+\end{document}
+"""
+    definitions = (
+        "% 共通表記\r\n".encode()
+        + b"% \\newcommand{\\Meas}{\\mathcal M^{+}}\r\n"
+        + b"\\newcommand{\\Meas}{\\mathcal M^{+}} % belongs to\r\n"
+        + b"\\endinput\r\n\\newcommand{\\Meas}{\\mathcal M^{+}}\r\n"
+    )
+    text = b"Every Dirac measure belongs to $\\Meas$.\n"
+    main.write_bytes(source)
+    package.write_bytes(definitions)
+    part.write_bytes(text)
+    request(root, "applied", "main.tex", "sync")
+    change(draft, "cal(M)", "bb(G)")
+    change(draft, "[Notation]", "[Conventions]")
+    change(draft, "belongs to", "lies in")
+    plan = request(root, "ready", "main.yu")
+    assert {item["path"] for item in plan["files"]} >= {"notation.sty", "main.tex", "example.tex"}
+    apply(root, "applied", plan, "main.yu")
+    now = definitions.replace(b"mathcal M^{+}} %", b"mathbb G^{+}} %")
+    assert package.read_bytes() == now
+    assert main.read_bytes() == source.replace(b"{Notation}", b"{Conventions}")
+    assert part.read_bytes() == text.replace(b"belongs to", b"lies in")
+    assert any(p.read_bytes() == definitions for p in root.glob("Fuzukue-backups/sync-*/notation.sty"))
+    request(root, "clean", "main.tex")
+
+    # A change in the package after planning invalidates the complete plan.
+    change(draft, "bb(G)", "cal(P)")
+    plan = request(root, "ready", "main.yu")
+    package.write_bytes(b"% coauthor\n" + now)
+    old = snapshot(root)
+    apply(root, "error", plan, "main.yu")
+    assert snapshot(root) == old
+
+
 def listed_heading(root):
     # One editable title supplies two arguments. Running heads, comments
     # and occurrences of the same words in the body remain independent.
@@ -877,6 +929,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -1200,6 +1200,7 @@ def check_claims(api, root):
     draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT, path=entry.name)
     source = draft["source"]
     assert source.count(r"\claim(") == 2 and r"\literal(" not in source
+    assert '\\lemma(ref="lem_first")' in source and '\\lemma(ref="lem_next")' in source
     api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
         source=source, map=draft["map"])
     file = PROJECT + "/lemmas.yu"

@@ -166,13 +166,13 @@ impl Import {
     ) -> Result<(Import, Files)> {
         let leaves: Vec<Leaf> = serde_json::from_value(self.map["sync"]["leaves"].clone())?;
         let mut texts = BTreeMap::new();
-        for part in &leaves {
-            if !texts.contains_key(&part.path) {
-                let bytes = batch
-                    .old
-                    .get(&part.path)
-                    .context("読み込まれていない入力です")?;
-                texts.insert(part.path.clone(), std::str::from_utf8(bytes)?.to_owned());
+        // Literal declarations may live in a captured style. Never include
+        // package implementation text in prose or formula alignment.
+        let styles = patch::definitions::styles(&self.map);
+        for path in leaves.iter().map(|part| part.path.as_str()).chain(styles) {
+            if !texts.contains_key(path) {
+                let bytes = batch.old.get(path).context("読み込まれていない入力です")?;
+                texts.insert(path.to_owned(), std::str::from_utf8(bytes)?.to_owned());
             }
         }
         let check = |before: &str, after: &str, tex| -> Result<(Import, Files)> {
