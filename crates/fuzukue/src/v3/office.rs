@@ -333,7 +333,15 @@ impl Desk {
                         // may contain several finishes between polls, even for a
                         // direct request that never appeared as Running here.
                         if s.office.listed && s.foreground {
-                            if let Some(note) = jobs::notification(&s.office.board, &board) {
+                            // Polling can finish just before the user opens a proposal.
+                            // Keep its Save and Apply actions clear of duplicate alerts.
+                            let dialogue = (s.dialogue()
+                                && s.archive.is_none()
+                                && (!s.special() || s.task.is_some() || s.review.is_some()))
+                            .then_some(s.file.as_str());
+                            if let Some(note) =
+                                jobs::notification(&s.office.board, &board, dialogue)
+                            {
                                 w.push_notification(note, cx);
                             }
                         }

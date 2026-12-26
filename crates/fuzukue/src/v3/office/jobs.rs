@@ -35,7 +35,11 @@ pub(super) fn unread(job: &Job) -> bool {
         )
 }
 
-pub(super) fn notification(previous: &Board, current: &Board) -> Option<String> {
+pub(super) fn notification(
+    previous: &Board,
+    current: &Board,
+    dialogue: Option<&str>,
+) -> Option<String> {
     let known: HashMap<_, _> = previous
         .jobs
         .iter()
@@ -47,6 +51,11 @@ pub(super) fn notification(previous: &Board, current: &Board) -> Option<String> 
         .filter(|job| {
             unread(job)
                 && job.status != Status::Cancelled
+                // The foreground conversation already presents a direct
+                // request for input. Do not mark it read on the board.
+                && !(job.status == Status::Attention
+                    && !job.managed
+                    && dialogue == Some(job.file.as_str()))
                 && known.get(&(&job.id, job.generation, &job.turn)) != Some(&job.status)
         })
         .collect();
@@ -470,10 +479,36 @@ mod tests {
         });
         let mut complete = board.clone();
         complete.jobs[0].status = Status::Done;
-        assert!(notification(&board, &complete).is_some());
-        assert!(notification(&complete, &complete).is_none());
+        assert!(notification(&board, &complete, None).is_some());
+        assert!(notification(&complete, &complete, None).is_none());
         complete.jobs[0].seen = true;
-        assert!(notification(&board, &complete).is_none());
+        assert!(notification(&board, &complete, None).is_none());
+    }
+
+    #[test]
+    fn direct_questions_in_the_open_chat_stay_unread_without_covering_the_review() {
+        let previous = Board::default();
+        let mut board = Board::default();
+        board.jobs.push(Job {
+            file: "open".into(),
+            status: Status::Attention,
+            ..Default::default()
+        });
+        let alert = |board: &Board| notification(&previous, board, Some("open"));
+        assert!(alert(&board).is_none());
+        assert!(unread(&board.jobs[0]));
+        assert!(notification(&previous, &board, None).is_some());
+        let mut other = board.jobs[0].clone();
+        other.file = "background".into();
+        other.title = "Other thread".into();
+        board.jobs.push(other);
+        assert!(alert(&board).unwrap().contains("Other thread"));
+        board.jobs.pop();
+        board.jobs[0].managed = true;
+        assert!(alert(&board).is_some());
+        board.jobs[0].managed = false;
+        board.jobs[0].status = Status::Done;
+        assert!(alert(&board).is_some());
     }
 
     #[test]
@@ -485,9 +520,9 @@ mod tests {
         });
         let mut current = previous.clone();
         current.jobs[0].generation += 1;
-        assert!(notification(&previous, &current).is_some());
+        assert!(notification(&previous, &current, None).is_some());
         current.jobs[0].status = Status::Cancelled;
-        assert!(notification(&previous, &current).is_none());
+        assert!(notification(&previous, &current, None).is_none());
     }
 
     #[test]
