@@ -4,6 +4,8 @@
 use super::{diff, Algorithm, DiffTag, Result, Token};
 use std::collections::HashMap;
 
+pub(super) mod preview;
+
 type Pair = (usize, usize);
 
 pub(super) fn pairs<'a>(a: &[Token<'a>], b: &[Token<'a>]) -> Result<Vec<Pair>> {
@@ -15,6 +17,11 @@ pub(super) fn pairs<'a>(a: &[Token<'a>], b: &[Token<'a>]) -> Result<Vec<Pair>> {
             .collect());
     }
 
+    let (a, b) = ids(a, b);
+    Ok(partition(&a, &b))
+}
+
+fn ids<'a>(a: &[Token<'a>], b: &[Token<'a>]) -> (Vec<u32>, Vec<u32>) {
     // Intern once. Comparing windows of small integer IDs bounds the cost
     // even when one command name or a listing token is extremely long.
     let mut ids = HashMap::new();
@@ -27,9 +34,7 @@ pub(super) fn pairs<'a>(a: &[Token<'a>], b: &[Token<'a>]) -> Result<Vec<Pair>> {
             })
             .collect()
     };
-    let (a, b) = (encode(a), encode(b));
-    drop(ids);
-    Ok(partition(&a, &b))
+    (encode(a), encode(b))
 }
 
 // Index only disjoint phrases on the left, but check uniqueness at *all*
@@ -58,10 +63,14 @@ fn landmarks(a: &[u32], b: &[u32]) -> Vec<Pair> {
             *end = j;
         }
     }
-    let mut matches: Vec<_> = index
+    let matches: Vec<_> = index
         .into_values()
         .filter(|&(x, y)| x != NONE && y != NONE)
         .collect();
+    chain(matches)
+}
+
+fn chain(mut matches: Vec<Pair>) -> Vec<Pair> {
     matches.sort_unstable();
     // There can be moves (especially in front matter). Keep the longest
     // chain in reading order and drop any overlapping windows.
@@ -80,12 +89,12 @@ fn landmarks(a: &[u32], b: &[u32]) -> Vec<Pair> {
     }
     let mut chain = Vec::with_capacity(tails.len());
     let mut i = tails.last().copied().unwrap_or(NONE);
-    let mut next = b.len();
+    let mut next = (NONE, NONE);
     while i != NONE {
         let (x, y) = matches[i];
-        if y + WIDTH <= next {
+        if x + WIDTH <= next.0 && y + WIDTH <= next.1 {
             chain.push((x, y));
-            next = y;
+            next = (x, y);
         }
         i = prev[i];
     }
@@ -94,9 +103,13 @@ fn landmarks(a: &[u32], b: &[u32]) -> Vec<Pair> {
 }
 
 fn partition(a: &[u32], b: &[u32]) -> Vec<Pair> {
+    around(a, b, landmarks(a, b))
+}
+
+fn around(a: &[u32], b: &[u32], marks: Vec<Pair>) -> Vec<Pair> {
     let mut pairs = Vec::new();
     let (mut i, mut j) = (0, 0);
-    for (x, y) in landmarks(a, b).into_iter().chain([(a.len(), b.len())]) {
+    for (x, y) in marks.into_iter().chain([(a.len(), b.len())]) {
         while i < x && j < y && a[i] == b[j] {
             pairs.push((i, j));
             i += 1;

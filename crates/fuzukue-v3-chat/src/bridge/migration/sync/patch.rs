@@ -939,6 +939,17 @@ impl Positions {
         }
         // A delimiter like "[" may precede all printable text.
         if let Some(offset) = draft[start..end].find(char::is_alphanumeric) {
+            // The first match may be a label inside a generated \anchor.
+            // It has no ink, so use the following title or body instead.
+            let head = &draft[..start + offset];
+            let near = &head[head.ceil_char_boundary(head.len().saturating_sub(1024))..];
+            if draft[start..].starts_with(r"\anchor(")
+                || near
+                    .rsplit_once(r"\anchor(")
+                    .is_some_and(|(_, key)| !key.contains([')', '\n']))
+            {
+                return;
+            }
             let word = (start + offset, end);
             self.first[leaf] = Some(self.first[leaf].map_or(word, |old| old.min(word)));
         }
@@ -975,27 +986,12 @@ pub(super) fn positions(
     let start = draft.find("\n...\n").map_or(0, |i| i + 5);
     let mut output = vec![];
     lex(&draft[start..], start, 0, false, &mut output)?;
-    let (mut input, _) = source_tokens(files, leaves)?;
-    if input.len().max(output.len()) > SHORT_DOCUMENT {
-        // A deck may include the very same ranges several times with
-        // different switches. Repetition at one source address makes
-        // every phrase there look ambiguous to the long-book matcher.
-        // Count it once for navigation only. A second occurrence in a
-        // different file or at a different offset stays ambiguous.
-        let mut seen = std::collections::BTreeSet::new();
-        let first: Vec<_> = leaves
-            .iter()
-            .map(|p| seen.insert((&p.path, p.start, p.end)))
-            .collect();
-        if first.contains(&false) {
-            input.retain(|t| first[t.leaf]);
-        }
-    }
+    let (input, _) = source_tokens(files, leaves)?;
     let mut positions = Positions {
         first: vec![None; leaves.len()],
         ..Positions::default()
     };
-    let mut pairs = align::pairs(&input, &output)?;
+    let mut pairs = align::preview::pairs(&input, &output, leaves)?;
     nodes::fill(&mut pairs, nodes::anchors(&input, &output));
     for &(a, b) in &pairs {
         let src = input[a];

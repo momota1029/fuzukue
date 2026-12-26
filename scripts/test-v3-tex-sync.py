@@ -846,6 +846,26 @@ def included_targets(root):
         assert both["files"]["main.yu"].encode()[site[2]:site[3]].startswith(b"A")
     assert before == snapshot(root)
 
+    # A long book can print one source section in two parallel readings.
+    # There are no unique words in the shared section. Both calls must
+    # reach the corresponding printed copy and link back to the same bytes.
+    chapter = "共通の節から読み進める。異なる順番で同じ段落を確認する。\n"
+    (root / "inner.tex").write_text(chapter)
+    tail = ("甲" * 17000 + "\n").encode()
+    (root / "main.tex").write_bytes(repeated.encode().replace(br"\end{document}", tail + br"\end{document}"))
+    before = snapshot(root)
+    long = request(root, "preview", "inner.tex", "preview")
+    assert before == snapshot(root)
+    draft = long["files"]["main.yu"].encode()
+    first, second = long["includes"]["main.tex"]
+    assert first[2] < second[2]
+    word = "同じ段落".encode()
+    offset = chapter.encode().index(word)
+    for site, start in [(first, draft.index(word)), (second, draft.rindex(word))]:
+        assert site[2] + offset == start
+        assert any(a <= offset < b and c + offset - a == start
+                   for a, b, c, _ in long["spans"]["inner.tex"])
+
 
 def relative_paths(root):
     fixture(root)
