@@ -4371,10 +4371,12 @@ impl Document {
                     next = t.strip_prefix("{}").unwrap_or(t);
                 }
                 "dots" | "ldots" => self.text.push('…'),
-                "space" if !self.macros.contains_key(cmd) => {
-                    // Explicit \space is a normal breakable word separator.
-                    self.text.push(' ');
-                    next = jsclasses::after_control_word(t);
+                " " | "space" if cmd == " " || !self.macros.contains_key(cmd) => {
+                    if cmd == "space" {
+                        next = jsclasses::after_control_word(t);
+                    }
+                    let before = &input[..input.len() - s.len()];
+                    self.text.push(super::syntax::control_space(before, next));
                 }
                 "inst" if self.slides && group(t).is_some() => {
                     let (v, tail) = group(t).unwrap();
@@ -4894,7 +4896,6 @@ impl Document {
                 "," => self.emit(r"\thinspace()"),
                 ":" | ">" => self.emit(r"\medspace()"),
                 ";" => self.emit(r"\thickspace()"),
-                " " => self.text.push(' '),
                 "S" => self.text.push('§'),
                 "enlargethispage" if group(t.trim_start_matches('*')).is_some() => {
                     next = group(t.trim_start_matches('*')).unwrap().1;

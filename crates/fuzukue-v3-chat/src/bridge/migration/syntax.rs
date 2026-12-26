@@ -173,31 +173,45 @@ pub(super) fn fields(mut s: &str, delim: char) -> Option<Vec<&str>> {
     Some(result)
 }
 
+const MATH_DELIMITERS: &[(&str, &str)] = &[
+    ("$$", "$$"),
+    ("$", "$"),
+    (r"\[", r"\]"),
+    (r"\(", r"\)"),
+    (r"\begin{math}", r"\end{math}"),
+    (r"\begin{displaymath}", r"\end{displaymath}"),
+    (r"\begin{equation}", r"\end{equation}"),
+    (r"\begin{equation*}", r"\end{equation*}"),
+    (r"\begin{align}", r"\end{align}"),
+    (r"\begin{align*}", r"\end{align*}"),
+    (r"\begin{alignat}", r"\end{alignat}"),
+    (r"\begin{alignat*}", r"\end{alignat*}"),
+    (r"\begin{flalign}", r"\end{flalign}"),
+    (r"\begin{flalign*}", r"\end{flalign*}"),
+    (r"\begin{multline}", r"\end{multline}"),
+    (r"\begin{multline*}", r"\end{multline*}"),
+    (r"\begin{eqnarray}", r"\end{eqnarray}"),
+    (r"\begin{eqnarray*}", r"\end{eqnarray*}"),
+    (r"\begin{gather}", r"\end{gather}"),
+    (r"\begin{gather*}", r"\end{gather*}"),
+];
+
+// Preserve a requested word space at the edge of a block where the
+// draft reader is about to strip ordinary source indentation.
+pub(super) fn control_space(before: &str, after: &str) -> char {
+    let before = before.trim_end_matches([' ', '\t', '\r', '\n']);
+    let after = after.trim_start_matches([' ', '\t', '\r', '\n']);
+    if MATH_DELIMITERS.iter().any(|&(l, r)| {
+        !matches!(l, "$" | r"\(" | r"\begin{math}") && (before.ends_with(r) || after.starts_with(l))
+    }) {
+        '\u{a0}'
+    } else {
+        ' '
+    }
+}
+
 pub(super) fn math(s: &str) -> Option<(&str, &str, &str, &str)> {
-    let (left, right) = [
-        ("$$", "$$"),
-        ("$", "$"),
-        (r"\[", r"\]"),
-        (r"\(", r"\)"),
-        (r"\begin{math}", r"\end{math}"),
-        (r"\begin{displaymath}", r"\end{displaymath}"),
-        (r"\begin{equation}", r"\end{equation}"),
-        (r"\begin{equation*}", r"\end{equation*}"),
-        (r"\begin{align}", r"\end{align}"),
-        (r"\begin{align*}", r"\end{align*}"),
-        (r"\begin{alignat}", r"\end{alignat}"),
-        (r"\begin{alignat*}", r"\end{alignat*}"),
-        (r"\begin{flalign}", r"\end{flalign}"),
-        (r"\begin{flalign*}", r"\end{flalign*}"),
-        (r"\begin{multline}", r"\end{multline}"),
-        (r"\begin{multline*}", r"\end{multline*}"),
-        (r"\begin{eqnarray}", r"\end{eqnarray}"),
-        (r"\begin{eqnarray*}", r"\end{eqnarray*}"),
-        (r"\begin{gather}", r"\end{gather}"),
-        (r"\begin{gather*}", r"\end{gather*}"),
-    ]
-    .into_iter()
-    .find(|(l, _)| s.starts_with(l))?;
+    let &(left, right) = MATH_DELIMITERS.iter().find(|(l, _)| s.starts_with(l))?;
     let inner = &s[left.len()..];
     let mut it = inner.char_indices();
     let mut depth = 0usize;

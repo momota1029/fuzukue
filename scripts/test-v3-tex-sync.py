@@ -316,6 +316,63 @@ After the proof.""".encode() in original
     assert b"Fix\n            a positive" in draft.read_bytes()
 
 
+def display_continuation(root):
+    fixture(root)
+    main, part, draft, mapping = (root / p for p in (ENTRY, PART, DRAFT, MAP))
+    src = r"""\documentclass[11pt]{amsart}
+\usepackage{amsmath,amssymb}
+\newcommand{\R}{\mathbb{R}}
+\begin{document}
+\section{First estimate}
+\input{sections/proof}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    section = r"""% Preserve comments, tabs and line endings.
+We compute a distance.
+    \[
+        x+y=1.
+    \]
+    Then take $z=2$ in $\R$.
+
+\begin{proof}
+    We have
+        \[
+            z=2.
+        \]
+        By substitution we obtain the result.
+\end{proof}
+
+After this proof.
+
+Labeled \[ a \]~Keep this tie.
+
+Explicit \[ b \]\ Keep this space.
+
+The tilde is \textasciitilde{} and the accent is \~n.
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    main.write_bytes(src)
+    part.write_bytes(section)
+    request(root, "applied", action="sync")
+    yu = draft.read_bytes()
+    assert b"$$ x+y=1. $$\n\nThen take $ z=2 $ in $ bb(R) $." in yu, yu
+    assert b"    $$ z=2. $$\n\n    By substitution" in yu, yu
+    assert b"\n\nAfter this proof." in yu
+    assert "$$ a $$\n\n\u00a0Keep this tie.".encode() in yu, yu
+    assert "$$ b $$\n\n\u00a0Keep this space.".encode() in yu, yu
+    assert 'The tilde is \\chars("~") and the accent is ñ.'.encode() in yu
+    m = json.loads(mapping.read_bytes())
+    f = m["math"]["formulas"][2]
+    assert yu[f["yu_start"]:f["yu_end"]] == b"$ bb(R) $"
+    assert main.read_bytes() == src and part.read_bytes() == section
+    change(draft, "Then take", "Then fix")
+    change(main, "First estimate", "Next estimate")
+    request(root, "applied", DRAFT, "sync")
+    assert part.read_bytes() == section.replace(b"Then take", b"Then fix")
+    assert main.read_bytes() == src.replace(b"First estimate", b"Next estimate")
+    assert b"\n\nThen fix" in draft.read_bytes() and b"# Next estimate" in draft.read_bytes()
+    request(root, "clean", DRAFT)
+
+
 def equation_rows(root):
     fixture(root)
     main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
@@ -1337,6 +1394,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
