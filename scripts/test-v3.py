@@ -113,6 +113,7 @@ def check_files(root, a, b):
         "files": [],
         "journal": True,
         "thread_settings": True,
+        "thread_archive": True,
         "chat_permissions": False,
         "dialogue_commands": True,
         "app_skills": True,
@@ -547,6 +548,10 @@ def check_restart(client, latest):
     assert document["inputs"][copy] == document["source"]
 
 
+def thread_index(client):
+    return {t["key"]: t for t in client("list", "files")["threads"]}
+
+
 def check_threads(address):
     with client(address) as a, client(address) as b:
         original = a("list", "files")["threads"]
@@ -558,6 +563,7 @@ def check_threads(address):
         a("ask", "error", file=":dialogue:unknown", app=None, id="m", message="bad")
         first = a("sync", "snapshot", file=mail)
         assert first["inputs"] == {} and first["chat"] == [] and first["source"] == ""
+        pending = b("close_thread", "thread", file=mail, after_minutes=5)["thread"]
         a(
             "ask",
             "error",
@@ -567,6 +573,7 @@ def check_threads(address):
             message="bad scope",
             scope={"app_id": "studio", "known": first["known"], "selected": []},
         )
+        assert thread_index(b)[mail] == pending
         a(
             "ask",
             "accepted",
@@ -583,7 +590,9 @@ def check_threads(address):
             id="m",
             message="「旧」を「予定」に置換",
         )
-        assert "未送信" in until_complete(b, "m", mail)["chat"][0]["reply"]
+        mail_chat = until_complete(b, "m", mail)["chat"]
+        assert "closed_at" not in thread_index(b)[mail]
+        assert "未送信" in mail_chat[0]["reply"]
         assert until_complete(a, "m", plan)["chat"][0]["phase"] == "proposed"
         a("proposal", "error", file=mail, id="m")
         assert b("proposal", "proposal", file=plan, id="m")["source"] == "予定 アプリ"
@@ -607,8 +616,27 @@ def check_threads(address):
         a("rename_thread", "error", file=plan, previous="予定", title=" ")
         b("rename_thread", "error", file=FILE, previous="", title="原稿")
         a("save", "error", file=plan, base=first["known"]["source"], source="fake")
-        assert a("list", "files")["threads"][0]["title"] == "予定"
-        return mail, plan
+        opened = thread_index(a)
+        assert list(opened) == [plan, mail, ":dialogue"]
+        assert opened[plan] == {"key": plan, "title": "予定"}
+        a("close_thread", "error", file=FILE, after_minutes=5)
+        a("archive_thread", "error", file=FILE, archived=True)
+        closed = {}
+        start_ms = time.time_ns() // 1_000_000
+        for file, minutes in ((mail, 5), (plan, 30), (":dialogue", None)):
+            thread = a("close_thread", "thread", file=file, after_minutes=minutes)["thread"]
+            assert start_ms <= thread["closed_at"] <= time.time_ns() // 1_000_000 + len(closed), thread
+            assert "archived" not in thread
+            if minutes is None:
+                assert "archive_at" not in thread
+            else:
+                assert thread["archive_at"] - thread["closed_at"] == minutes * 60_000
+            closed[file] = thread
+        assert thread_index(b) == closed
+        archived = b("archive_thread", "thread", file=mail, archived=True)["thread"]
+        assert archived["archived"] and archived["closed_at"] == closed[mail]["closed_at"]
+        closed[mail] = archived
+        return mail, plan, mail_chat, opened, closed
 
 
 def main():
@@ -624,19 +652,15 @@ def main():
         root.mkdir()
         with server(args.server, root, home) as address:
             latest = check_session(address, root)
-            mail, plan = check_threads(address)
-            with client(address) as call:
-                call("archive_thread", "thread", file=mail, archived=True)
-                call("archive_thread", "error", file=FILE, archived=True)
+            mail, plan, mail_chat, opened, closed = check_threads(address)
         with server(args.server, root, home) as address, client(address) as after:
-            assert after("list", "files")["threads"][0] == {
-                "key": plan,
-                "title": "予定",
-            }
-            assert after("list", "files")["threads"][1]["archived"]
-            after("archive_thread", "thread", file=mail, archived=False)
-            assert "archived" not in after("list", "files")["threads"][1]
-            assert len(after("sync", "snapshot", file=mail)["chat"]) == 1
+            assert thread_index(after) == closed
+            # Reopen the scheduled conversation before its deadline as well.
+            for file in (plan, mail, ":dialogue"):
+                restored = after("archive_thread", "thread", file=file, archived=False)
+                assert restored["thread"] == opened[file]
+            assert thread_index(after) == opened
+            assert after("sync", "snapshot", file=mail)["chat"] == mail_chat
             assert (
                 after("proposal", "proposal", file=plan, id="m")["source"]
                 == "予定 アプリ"

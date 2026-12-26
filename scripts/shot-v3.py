@@ -1322,6 +1322,68 @@ def exercise_automatic_app(api, directory):
     shot("installed-app")
 
 
+def exercise_threads(api, profile, older, newer, history):
+    def threads():
+        return helpers["thread_index"](api)
+
+    opened = threads()
+    wait(first_project_frame, "first rendered frame", timeout=90)
+    time.sleep(1.0 * PACE)
+    click(26, 842)
+    time.sleep(1.0 * PACE)
+    # The original :dialogue stays open as the two newer rows disappear.
+    for file in (newer, older):
+        click(194, 150)
+        wait(lambda: threads()[file].get("archived"), f"archive {file}")
+        time.sleep(0.6 * PACE)
+    closed = threads()
+    assert closed[":dialogue"] == opened[":dialogue"]
+    assert closed[older]["closed_at"] > closed[newer]["closed_at"]
+    click(192, 110)
+    move(520, 360)
+    shot("threads-closed", delay=1.2)
+
+    # The most recently closed chat comes first, even though it was created earlier.
+    click(80, 150)
+    wait(lambda: threads() == {**closed, older: opened[older]}, "restore the older chat")
+    assert api("sync", "snapshot", file=older)["chat"] == history
+    shot("threads-restored", delay=1.2)
+    click(1238, 20)
+    shot("threads-settings", delay=1.2)
+    options = profile / "editor.json"
+
+    def select_policy(x, policy):
+        click(x, 397)
+        wait(lambda: options.exists() and json.loads(options.read_text()).get("auto_archive") == policy,
+             f"save {policy} preference")
+        click(1008, 65)
+        time.sleep(.8 * PACE)
+
+    select_policy(478, "five_minutes")
+    click(194, 150)
+    wait(lambda: threads()[older].get("archive_at"), "schedule the archive")
+    scheduled = threads()[older]
+    assert scheduled["archive_at"] == scheduled["closed_at"] + 300_000
+    move(520, 360)
+    shot("threads-pending", delay=1)
+    click(80, 194)
+    wait(lambda: threads()[older] == opened[older], "reopening cancels the timer")
+    click(1238, 20)
+    time.sleep(.8 * PACE)
+    select_policy(592, "off")
+    click(194, 150)
+    wait(lambda: threads()[older].get("closed_at"), "manual archive")
+    manual = threads()[older]
+    assert not manual.get("archived") and not manual.get("archive_at")
+    move(520, 360)
+    shot("threads-manual", delay=1)
+    click(194, 194)
+    wait(lambda: threads()[older].get("archived"), "archive from sidebar")
+    assert threads()[older]["closed_at"] == manual["closed_at"]
+    assert api("sync", "snapshot", file=older)["chat"] == history
+    print("threads: close order, history, restore, delayed and manual archive passed")
+
+
 def exercise_scroll(api):
     time.sleep(3)
     shot("paper")
@@ -4446,6 +4508,7 @@ with tempfile.TemporaryDirectory() as tmp:
     remote_roots = os.environ.get("V3_SHOT_REMOTE_ROOTS")
     connections = os.environ.get("V3_SHOT_CONNECTIONS") or remote_roots
     development = os.environ.get("V3_SHOT_DEVELOPMENT")
+    thread_test = os.environ.get("V3_SHOT_THREADS") == "1"
     desktop_chat = os.environ.get("V3_SHOT_WORKSPACES")
     keys = (
         {}
@@ -4668,6 +4731,13 @@ with tempfile.TemporaryDirectory() as tmp:
             (d / "local/chat-permissions.json").write_text('{"default":"auto"}')
         elif development:
             dev["prepare"](api, keys, submit=False)
+        elif thread_test:
+            older = api("create_thread", "thread")["thread"]["key"]
+            api("ask", "accepted", file=older, id="schedule", message="予定を整理\n15:00 面談\n9:00 読書")
+            history = helpers["until_complete"](api, "schedule", older)["chat"]
+            assert history[0]["phase"] == "done"
+            newer = api("create_thread", "thread")["thread"]["key"]
+            api("rename_thread", "thread", file=newer, previous="", title="読書会の資料")
         if desktop_chat:
             register = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["register"]
             local = d / "local-lab"
@@ -5382,6 +5452,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_comments(api)
             elif os.environ.get("V3_SHOT_AUTO_APP"):
                 exercise_automatic_app(api, d)
+            elif thread_test:
+                exercise_threads(api, d / "local", older, newer, history)
             elif os.environ.get("V3_SHOT_SCROLL"):
                 exercise_scroll(api)
             elif project:

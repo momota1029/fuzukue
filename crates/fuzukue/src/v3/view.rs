@@ -1,7 +1,7 @@
 use super::*;
 mod chat_files;
 mod editor;
-pub(crate) use editor::{EditorOptions, SourceJump};
+pub(crate) use editor::{AutoArchive, EditorOptions, SourceJump};
 mod tex;
 pub(crate) use tex::TexState;
 mod development;
@@ -262,7 +262,15 @@ impl Desk {
                 .p_2(),
             );
         }
-        for (server, key, title, running) in entries {
+        for tabs::TabEntry {
+            server,
+            key,
+            title,
+            running,
+            closed_at,
+            archive_at,
+        } in entries
+        {
             let close_key = key.clone();
             let title = title.strip_prefix(fuzukue_v3::DRAFT).unwrap_or(&title);
             let selected =
@@ -313,20 +321,39 @@ impl Desk {
                                 .child(tr!("v3-working")),
                         )
                     })
-                    .when(!history, |el| {
+                    .when(!history && archive_at.is_some() && !running, |el| {
                         el.child(
-                            h_flex()
-                                .id(format!("close-tab-{server}-{key}"))
+                            label(if archive_at == Some(0) {
+                                tr!("v3-archive-manual")
+                            } else {
+                                tr!("v3-archive-wait")
+                            })
+                            .flex_none(),
+                        )
+                    })
+                    .when(!history, |el| {
+                        use gpui_kit::component::button::{Button, ButtonVariants as _};
+                        let (icon, hint) = if archive_at.is_some() {
+                            (icon!("archive"), tr!("v3-archive-action"))
+                        } else if is_dialogue(&key) {
+                            (icon!("x"), tr!("v3-close-chat-hint"))
+                        } else {
+                            (icon!("x"), tr!("v3-close"))
+                        };
+                        el.child(
+                            Button::new(format!("close-tab-{server}-{key}-{closed_at}"))
+                                .ghost()
                                 .size(px(24.))
-                                .flex_none()
-                                .justify_center()
-                                .rounded_md()
-                                .text_color(rgb(MUTED))
-                                .hover(|d| d.bg(rgb(0xd4e3de)).text_color(rgb(GREEN)))
-                                .child(icon!("x").with_size(px(14.)))
+                                .tooltip(hint)
+                                .accessibility_label(hint)
+                                .icon(icon.with_size(px(14.)).text_color(rgb(MUTED)))
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
-                                    s.close_at(server, close_key.clone(), w, cx)
+                                    if archive_at.is_some() {
+                                        s.archive_now(server, close_key.clone(), closed_at, w, cx)
+                                    } else {
+                                        s.close_at(server, close_key.clone(), w, cx)
+                                    }
                                 })),
                         )
                     })
@@ -476,6 +503,14 @@ impl Desk {
                 pane.children(self.pinned_offices(cx))
             })
             .child(files)
+            .when(history && (global || self.tab_app() == "research"), |d| {
+                d.child(
+                    label(tr!("v3-closed-chat-hint"))
+                        .px_4()
+                        .py_2()
+                        .whitespace_normal(),
+                )
+            })
             .when(chat && !history && count > 0, |d| {
                 d.child(
                     v_flex()
@@ -2857,6 +2892,9 @@ impl Render for Desk {
                         }
                     }
                     panel = panel.child(row);
+                }
+                if self.tabs.thread_archive {
+                    panel = panel.child(self.archive_options(cx));
                 }
                 panel = panel.child(
                     div()

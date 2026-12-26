@@ -408,6 +408,12 @@ impl Server {
                 )?))
             }
             r => {
+                if matches!(r, Request::List) {
+                    if let Err(error) = self.archive_due(store::now_ms()) {
+                        // Keep listing the last persisted state and retry next time.
+                        eprintln!("thread archive: {error:#}");
+                    }
+                }
                 let mut s = self.store.lock().unwrap();
                 match r {
                     Request::Models => s.models(true),
@@ -435,6 +441,7 @@ impl Server {
                             manage_workspaces: self.manage_workspaces,
                             journal: true,
                             thread_settings: true,
+                            thread_archive: true,
                             app_skills: true,
                             desktop_projects: self
                                 .desktop
@@ -586,6 +593,10 @@ impl Server {
                         notebook,
                     } => s.set_notebook(&file, &previous, notebook),
                     Request::ArchiveThread { file, archived } => s.archive_thread(&file, archived),
+                    Request::CloseThread {
+                        file,
+                        after_minutes,
+                    } => s.close_thread(&file, after_minutes),
                     Request::RenameThread {
                         file,
                         previous,
@@ -926,7 +937,7 @@ fn run(reply: &mut session::Announcement) -> Result<()> {
     );
     let socket = TcpListener::bind(addr)?;
     let server = Server {
-        office: Arc::new(office::Office::open(&store.home, desktop.is_some())),
+        office: Arc::new(office::Office::open(&store.home)),
         running: Default::default(),
         tickets: Default::default(),
         address: socket.local_addr()?,

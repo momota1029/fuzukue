@@ -19,6 +19,13 @@ const MAX_INPUTS: usize = 4 * 1024 * 1024;
 const MAX_THREAD_INDEX: usize = 2 * 1024 * 1024;
 const CHAT_PAGE: usize = 4 * 1024 * 1024;
 
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Document {
     pub apps: HashMap<String, Vec<String>>,
@@ -355,6 +362,8 @@ impl Store {
                 running: false,
                 key: DIALOGUE.to_owned(),
                 archived: false,
+                closed_at: 0,
+                archive_at: 0,
                 research: false,
                 development: None,
                 notebook: String::new(),
@@ -427,6 +436,9 @@ impl Store {
                 updated.insert(0, thread.clone());
             }
         }
+        self.save_threads(updated)
+    }
+    fn save_threads(&mut self, updated: Vec<Thread>) -> Result<()> {
         let bytes = serde_json::to_vec(&updated)?;
         ensure!(
             bytes.len() <= MAX_THREAD_INDEX,
@@ -458,10 +470,57 @@ impl Store {
         thread.project = project;
         self.publish_thread(thread)
     }
+    fn closing_time(&self) -> u64 {
+        // Keep successive closes ordered even within one clock tick.
+        let last = self.threads.iter().map(|t| t.closed_at).max().unwrap_or(0);
+        now_ms().max(last.saturating_add(1))
+    }
+    pub fn close_thread(&mut self, file: &str, after_minutes: Option<u16>) -> Result<Reply> {
+        ensure!(
+            matches!(after_minutes, None | Some(5 | 30)),
+            "自動アーカイブは5分後または30分後を選んでください"
+        );
+        let mut thread = self.thread(file)?.clone();
+        if thread.closed() {
+            return Ok(Reply::Thread { thread });
+        }
+        thread.closed_at = self.closing_time();
+        if let Some(minutes) = after_minutes {
+            thread.archive_at = thread.closed_at.saturating_add(u64::from(minutes) * 60_000);
+        }
+        self.publish_thread(thread)
+    }
     pub fn archive_thread(&mut self, file: &str, archived: bool) -> Result<Reply> {
         let mut thread = self.thread(file)?.clone();
+        if !archived {
+            thread.closed_at = 0;
+        } else if thread.closed_at == 0 {
+            thread.closed_at = self.closing_time();
+        }
+        thread.archive_at = 0;
         thread.archived = archived;
         self.publish_thread(thread)
+    }
+    pub(super) fn archive_due(&mut self, now: u64, pending: impl Fn(&str) -> bool) -> Result<()> {
+        let mut updated = None;
+        for (i, thread) in self.threads.iter().enumerate() {
+            // Active documents stay cached through cancellation and final writes.
+            if thread.archive_at != 0
+                && thread.archive_at <= now
+                && thread.closed_at != 0
+                && !thread.archived
+                && !self.cache.get(&thread.key).is_some_and(Document::active)
+                && !pending(&thread.key)
+            {
+                let threads = updated.get_or_insert_with(|| self.threads.clone());
+                threads[i].archived = true;
+                threads[i].archive_at = 0;
+            }
+        }
+        if let Some(threads) = updated {
+            self.save_threads(threads)?;
+        }
+        Ok(())
     }
     pub fn set_notebook(&mut self, file: &str, previous: &str, notebook: String) -> Result<Reply> {
         let mut thread = self.thread(file)?.clone();
@@ -518,6 +577,8 @@ impl Store {
             key,
             running: false,
             archived: false,
+            closed_at: 0,
+            archive_at: 0,
             research,
             development: development.then(Vec::new),
             notebook: String::new(),
@@ -999,4 +1060,42 @@ impl Store {
         }
         Ok(images)
     }
+}
+
+#[test]
+fn closing_survives_restart_and_reopening_cancels_the_deadline() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("history");
+    let mut store = Store::open(root.path(), &home)?;
+    assert!(store.close_thread(DIALOGUE, Some(1)).is_err());
+    store.close_thread(DIALOGUE, Some(5))?;
+    let closed = store.thread(DIALOGUE)?.clone();
+    assert!(closed.closed() && !closed.archived);
+    assert_eq!(closed.archive_at, closed.closed_at + 300_000);
+    drop(store);
+
+    let mut store = Store::open(root.path(), &home)?;
+    store.archive_due(closed.archive_at - 1, |_| false)?;
+    assert_eq!(store.thread(DIALOGUE)?, &closed);
+    let mut active = Document::default();
+    active.previous.turns.push(Turn::default());
+    store.cache.insert(DIALOGUE.into(), active);
+    store.archive_due(closed.archive_at, |_| false)?;
+    assert_eq!(store.thread(DIALOGUE)?, &closed);
+    store.cache.remove(DIALOGUE);
+    store.archive_due(closed.archive_at, |_| false)?;
+    let archived = store.thread(DIALOGUE)?;
+    assert!(archived.archived);
+    assert_eq!(archived.closed_at, closed.closed_at);
+    assert_eq!(archived.archive_at, 0);
+
+    store.archive_thread(DIALOGUE, false)?;
+    store.close_thread(DIALOGUE, Some(30))?;
+    let deadline = store.thread(DIALOGUE)?.archive_at;
+    store.archive_thread(DIALOGUE, false)?;
+    store.archive_due(deadline, |_| false)?;
+    let reopened = store.thread(DIALOGUE)?;
+    assert!(!reopened.closed());
+    assert_eq!(reopened.archive_at, 0);
+    Ok(())
 }
