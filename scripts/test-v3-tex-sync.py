@@ -794,6 +794,39 @@ Here is $\spaceA$ and \cite{key}.
     assert snapshot(root) == before
 
 
+def self_contained_bib(root):
+    entry = root / ENTRY
+    entry.parent.mkdir(parents=True)
+    source = br"""\begin{filecontents*}[overwrite]{\jobname-local.bib}
+@book{key, author={Ada}, title={First Book}, year={2020}}
+\end{filecontents*}
+\documentclass{amsart}
+\begin{document}
+A short introduction.
+
+Here is \cite{key}.
+\bibliography{main-local}
+\end{document}
+"""
+    entry.write_bytes(source)
+    (root / "index.bib").write_bytes(b"@book{key, title={Unrelated}}\n")
+    request(root, "applied", action="sync")
+    bib = root / (DRAFT + ".bib")
+    assert b"First Book" in bib.read_bytes() and b"Unrelated" not in bib.read_bytes()
+    assert entry.read_bytes() == source
+    change(root / DRAFT, "short introduction", "longer introduction")
+    request(root, "applied", DRAFT, "sync")
+    assert entry.read_bytes() == source.replace(b"short introduction", b"longer introduction")
+    change(entry, "First Book", "New Edition")
+    status = request(root, "tracked", DRAFT, "status")
+    assert set(status["changed"]) == {ENTRY}
+    automatic = dict(paired_only=True, follow=status["version"])
+    apply(root, "applied", request(root, "ready", **automatic), **automatic)
+    assert b"New Edition" in bib.read_bytes() and b"longer introduction" in (root / DRAFT).read_bytes()
+    assert not (entry.parent / "main-local.bib").exists()
+    request(root, "clean", DRAFT)
+
+
 def preview(root):
     fixture(root)
     style, bib = "原稿/mylocal.sty", "原稿/refs.bib"
@@ -1673,6 +1706,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

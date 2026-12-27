@@ -2,6 +2,7 @@
 //! reader. Never run TeX, search TEXINPUTS or follow paths from a saved map.
 mod amsrefs;
 mod context;
+mod filecontents;
 mod paths;
 mod related;
 mod series;
@@ -131,6 +132,7 @@ pub(super) struct Book {
     parts: BTreeMap<String, Vec<std::ops::Range<usize>>>,
     cards: Option<Value>,
     pub bib: String,
+    embedded: BTreeMap<String, filecontents::Database>,
     files: BTreeMap<String, String>,
     styles: styles::Styles,
     paths: paths::Names,
@@ -1033,6 +1035,17 @@ impl Book {
         let mut depth = 0usize;
         let mut start = rest;
         while !rest.is_empty() {
+            if depth == 0 && external_from.is_empty() && rest.starts_with(r"\begin") {
+                if let Some(after) = self.embedded_database(rest) {
+                    // Only the enclosing TeX file is a real input. Split the source
+                    // intervals so later edits can never replace the database.
+                    self.copy_part(path, &origin, start, rest.len());
+                    self.tex.push('\n');
+                    rest = after;
+                    start = rest;
+                    continue;
+                }
+            }
             if let Some(tail) = opaque(rest) {
                 rest = tail;
                 continue;
@@ -1130,6 +1143,11 @@ impl Book {
                         };
                         (active, after)
                     } else {
+                        let tail = if cmd == "addbibresource" {
+                            super::syntax::option(tail).map_or(tail, |(_, after)| after)
+                        } else {
+                            tail
+                        };
                         let (name, after) = group(tail).with_context(|| {
                             format!("{path}: \\{cmd} のファイル名を確認してください")
                         })?;
@@ -1144,7 +1162,9 @@ impl Book {
                     let name = expanded.as_deref().unwrap_or(site.name);
                     if matches!(cmd, "bibliography" | "addbibresource") {
                         for name in name.split(',').filter(|name| !name.trim().is_empty()) {
-                            let file = self.relative(project, name, ".bib")?;
+                            let Some(file) = self.database_path(project, name)? else {
+                                continue;
+                            };
                             if !self.files.contains_key(&file) {
                                 let bib = match self.file(project, &file, true) {
                                     Ok(text) => text,

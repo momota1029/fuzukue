@@ -11,6 +11,96 @@ fn root(tmp: &tempfile::TempDir) -> Project {
 }
 
 #[test]
+fn embedded_bibliography_is_data_and_never_writes_a_database() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = root(&tmp);
+    let entry = "main.tex";
+    let src = r"\begin{filecontents*}[overwrite]{\jobname-local.bib}
+% \input{missing}
+@book{a, title={Inline}, year={2026}}
+\end{filecontents*}
+\begin{filecontents}{unused.bib}
+@book{ignored, title={Unused}}
+\end{filecontents}
+\documentclass{article}
+\addbibresource[location=local]{./main-local.bib}
+\begin{document}
+\cite{a}
+\bibliography{\jobname-local}
+\end{document}";
+    fs::write(project.root.join(entry), src.replace('\n', "\r\n"))?;
+    fs::write(project.root.join("main-local.bib"), "stale")?;
+    let book = Book::read(&project, entry)?;
+    assert!(!book.tex.contains("filecontents") && !book.tex.contains("Inline"));
+    assert_eq!(book.bib.matches("Inline").count(), 1);
+    assert!(!book.bib.contains("Unused") && !book.bib.contains("stale"));
+    assert!(book.missing.is_empty() && book.waiting.paths.is_empty());
+    assert_eq!(book.files.len(), 1);
+    assert_eq!(
+        fs::read_to_string(project.root.join("main-local.bib"))?,
+        "stale"
+    );
+    assert!(!project.root.join("unused.bib").exists());
+    Ok(())
+}
+
+#[test]
+fn filecontents_respects_existing_files_and_nosearch() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = root(&tmp);
+    let entry = "article/main.tex";
+    fs::create_dir(project.root.join("article"))?;
+    let source = r"\documentclass{article}
+% \begin{filecontents*}[force]{refs.bib}
+\begin{filecontents}{refs.bib}
+@book{b, title={Inline}}
+\end{filecontents}
+\begin{document}\cite{b}\bibliography{refs}\end{document}";
+    fs::write(project.root.join(entry), source)?;
+    let first = Book::read(&project, entry)?;
+    assert!(first.bib.contains("Inline"));
+    assert!(first.waiting.paths.contains("article/refs.bib"));
+    assert!(!project.root.join("article/refs.bib").exists());
+    fs::write(project.root.join("refs.bib"), "@book{b, title={Shared}}")?;
+    assert!(Book::read(&project, entry)?.bib.contains("Shared"));
+    let local = source.replace("{filecontents}{", "{filecontents}[nosearch]{");
+    fs::write(project.root.join(entry), &local)?;
+    assert!(Book::read(&project, entry)?.bib.contains("Inline"));
+    fs::write(
+        project.root.join("article/refs.bib"),
+        "@book{b, title={Local}}",
+    )?;
+    assert!(Book::read(&project, entry)?.bib.contains("Local"));
+    fs::write(
+        project.root.join(entry),
+        local.replace("[nosearch]", "[force,noheader]"),
+    )?;
+    assert!(Book::read(&project, entry)?.bib.contains("Inline"));
+    assert!(fs::read_to_string(project.root.join("article/refs.bib"))?.contains("Local"));
+    Ok(())
+}
+
+#[test]
+fn embedded_files_do_not_expand_inclusions_or_escape_the_project() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = root(&tmp);
+    let src = r"\begin{filecontents*}[force]{../outside.bib}
+\input{missing}
+\end{filecontents*}
+\documentclass{article}
+\begin{document}Body.\end{document}";
+    fs::write(project.root.join("main.tex"), src)?;
+    let book = Book::read(&project, "main.tex")?;
+    assert!(book.bib.is_empty() && book.embedded.is_empty());
+    fs::write(
+        project.root.join("main.tex"),
+        src.replace("Body.", r"\bibliography{../outside}"),
+    )?;
+    assert!(Book::read(&project, "main.tex").is_err());
+    Ok(())
+}
+
+#[test]
 fn explicit_listings_and_figures_can_live_under_a_papers_local_reference() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut p = root(&temp);

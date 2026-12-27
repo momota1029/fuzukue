@@ -27,7 +27,14 @@ pub(super) fn opaque(s: &str) -> Option<&str> {
         let (kind, t) = group(t)?;
         if matches!(
             kind,
-            "verbatim" | "verbatim*" | "lstlisting" | "minted" | "comment" | "tikzpicture"
+            "verbatim"
+                | "verbatim*"
+                | "lstlisting"
+                | "minted"
+                | "comment"
+                | "tikzpicture"
+                | "filecontents"
+                | "filecontents*"
         ) {
             return Some(
                 t.split_once(&format!("\\end{{{kind}}}"))
