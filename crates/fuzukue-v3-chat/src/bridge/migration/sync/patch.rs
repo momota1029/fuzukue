@@ -50,7 +50,13 @@ impl Token<'_> {
 fn heading_prefix<'a>(name: &str, tail: &'a str) -> Option<&'a str> {
     if !matches!(
         name,
-        r"\part" | r"\chapter" | r"\section" | r"\subsection" | r"\subsubsection"
+        r"\part"
+            | r"\chapter"
+            | r"\section"
+            | r"\subsection"
+            | r"\subsubsection"
+            | r"\paragraph"
+            | r"\subparagraph"
     ) {
         return None;
     }
@@ -62,7 +68,8 @@ fn heading_prefix<'a>(name: &str, tail: &'a str) -> Option<&'a str> {
     args.split(',')
         .all(|arg| {
             let arg = arg.trim();
-            arg == "toc=true" || arg.starts_with("ref=\"") && arg.ends_with('"')
+            matches!(arg, "toc=true" | "numbered=false")
+                || arg.starts_with("ref=\"") && arg.ends_with('"')
         })
         .then(|| &options[args.len() + 1..])
 }

@@ -4550,19 +4550,40 @@ impl Document {
                     self.notes.insert("脚注記号と脚注本文の対応を確認".into());
                 }
                 "paragraph" | "subparagraph"
-                    if self.layout.js.is_some()
-                        && group(skip_option(t.trim_start_matches('*'))).is_some() =>
+                    if !self.slides && group(skip_option(t.trim_start_matches('*'))).is_some() =>
                 {
                     let (body, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
                     let top = cmd == "paragraph";
-                    let article = self.layout.js.as_ref().unwrap().xe;
+                    let mark = self
+                        .layout
+                        .js
+                        .as_ref()
+                        .filter(|class| top && !class.xe && class.paragraph_mark != "■")
+                        .map(|class| class.paragraph_mark.clone());
                     self.paragraph();
-                    self.emit(if top { r#"\runin()"# } else { r#"\noindent()"# });
-                    self.paragraph();
-                    self.emit(r"\strong[");
-                    if top && !article {
-                        let mark = self.layout.js.as_ref().unwrap().paragraph_mark.clone();
-                        self.render_title(&mark, depth + 1)?;
+                    if let Some(mark) = &mark {
+                        self.emit(r"\runin()");
+                        self.paragraph();
+                        self.emit(r"\strong[");
+                        self.render_title(mark, depth + 1)?;
+                    } else {
+                        self.emit(&format!(r"\{cmd}_title"));
+                        if t.starts_with('*') {
+                            self.emit("(numbered=false)");
+                        } else if let Some((short, _)) = option(t) {
+                            if !short.contains([
+                                '\\', '$', '%', '#', '~', '^', '&', '_', '{', '}', '\n', '\r',
+                            ]) {
+                                self.emit(format!(
+                                    r#"(toc_title="{}")"#,
+                                    verbatim::quoted(short, false)
+                                ));
+                            } else {
+                                self.notes
+                                    .insert(format!("目次用の短い見出しを確認: \\{cmd}"));
+                            }
+                        }
+                        self.emit("[");
                     }
                     self.render_title(body, depth + 1)?;
                     self.emit("]");
@@ -4572,10 +4593,13 @@ impl Document {
                         .and_then(group)
                         .and_then(|(key, rest)| self.page_anchor(key).then_some(rest))
                         .unwrap_or(tail);
-                    if article {
-                        self.emit(r"\quad()");
-                    } else {
+                    if mark.is_some() {
                         self.text.push('　');
+                    } else if tail
+                        .trim_start()
+                        .starts_with(|c: char| c.is_alphanumeric() && !jsclasses::japanese(c))
+                    {
+                        self.text.push(' ');
                     }
                     next = tail.trim_start();
                 }

@@ -13,6 +13,10 @@ struct Axis {
     em: f64,
     min: Point,
     max: Point,
+    // A sampling domain can be narrower than the displayed frame.
+    domain: (f64, f64),
+    auto_x: bool,
+    margin: Point,
     samples: usize,
     grid: Option<Color>,
     x: Ticks,
@@ -41,7 +45,11 @@ struct Line {
     label: Option<String>,
 }
 enum Data {
-    Function(Expr),
+    Function {
+        expr: Expr,
+        domain: (f64, f64),
+        intervals: usize,
+    },
     Points(Vec<Point>),
 }
 
@@ -56,7 +64,35 @@ fn unwrap_group(s: &str) -> Option<&str> {
 
 fn bounds(s: &str) -> Option<(f64, f64)> {
     let (a, b) = s.split_once(':')?;
-    Some((scalar(a)?, scalar(b)?))
+    let range = (scalar(a)?, scalar(b)?);
+    (range.0 < range.1).then_some(range)
+}
+
+fn sample_count(s: &str) -> Option<usize> {
+    s.parse().ok().filter(|n| (2..=512).contains(n))
+}
+
+// pgfplots.code.tex, @enlargelimits/auto and enlarge@limit@ifconfigured.
+// A fixed limit has no automatic padding. An inferred limit is extended
+// by ten percent of the span at each end, without adding samples.
+fn margin(value: &str, automatic: bool) -> Option<f64> {
+    match value {
+        "auto" => Some(if automatic { 0.1 } else { 0. }),
+        "false" => Some(0.),
+        "true" => Some(0.1),
+        _ => {
+            scalar(value.strip_prefix("rel=").unwrap_or(value)).filter(|v| (0.0..=1.0).contains(v))
+        }
+    }
+}
+
+fn padded(low: f64, high: f64, relative: f64) -> (f64, f64) {
+    if relative == 0. {
+        return (low, high);
+    }
+    let dx = (high - low) * relative;
+    let round = |v: f64| (v * 1e12).round() / 1e12;
+    (round(low - dx), round(high + dx))
 }
 
 impl Legend {
@@ -164,7 +200,16 @@ impl Axis {
                 continue;
             }
             let (name, value) = field.split_once('=').unwrap_or((field, "true"));
-            keys.insert(name.trim(), unwrap_group(value.trim())?);
+            let value = unwrap_group(value.trim())?;
+            match name.trim() {
+                "enlargelimits" => {
+                    keys.insert("enlarge x limits", value);
+                    keys.insert("enlarge y limits", value);
+                }
+                name => {
+                    keys.insert(name, value);
+                }
+            }
         }
         let mut take = |key| keys.remove(key);
         // pgfplots.scaling.code.tex derives a missing dimension from
@@ -192,23 +237,26 @@ impl Axis {
         if !(5000..=64000).contains(&width) || !(3000..=36000).contains(&height) {
             return None;
         }
-        let domain = take("domain");
-        let (xmin, xmax) = match (take("xmin"), take("xmax")) {
-            (Some(lo), Some(hi)) => (scalar(lo)?, scalar(hi)?),
-            (None, None) => bounds(domain?)?,
+        let domain = match take("domain") {
+            Some(d) => Some(bounds(d)?),
+            None => None,
+        };
+        let ((xmin, xmax), auto_x) = match (take("xmin"), take("xmax")) {
+            (Some(lo), Some(hi)) => ((scalar(lo)?, scalar(hi)?), false),
+            (None, None) => (domain?, true),
             _ => return None,
         };
-        if let Some(d) = domain {
-            if bounds(d)? != (xmin, xmax) {
-                return None;
-            }
-        }
-        let ymin = scalar(take("ymin")?)?;
-        let ymax = scalar(take("ymax")?)?;
-        let samples = take("samples").unwrap_or("25").parse().ok()?;
-        if !(2..=512).contains(&samples) {
+        let domain = domain.unwrap_or((xmin, xmax));
+        if domain.0 < xmin || domain.1 > xmax || domain.0 >= domain.1 {
             return None;
         }
+        let margin = (
+            margin(take("enlarge x limits").unwrap_or("auto"), auto_x)?,
+            margin(take("enlarge y limits").unwrap_or("auto"), false)?,
+        );
+        let ymin = scalar(take("ymin")?)?;
+        let ymax = scalar(take("ymax")?)?;
+        let samples = sample_count(take("samples").unwrap_or("25"))?;
         let grid = match take("grid") {
             None | Some("none") => None,
             Some("major") => {
@@ -247,6 +295,9 @@ impl Axis {
             em,
             min: (xmin, ymin),
             max: (xmax, ymax),
+            domain,
+            auto_x,
+            margin,
             samples,
             grid,
             x,
@@ -267,9 +318,30 @@ impl Axis {
         let mut width = 0.4;
         let mut dash = None;
         let mut marks = false;
+        let mut domain = self.domain;
+        let mut samples = self.samples;
         let mut radius = (self.pt * 2.).round() as i32;
         let mut has_mark = false;
         for field in fields(style, ',')? {
+            if let Some((name, value)) = field.split_once('=') {
+                match name.trim() {
+                    "domain" => {
+                        domain = bounds(unwrap_group(value.trim())?)?;
+                        if domain.0 < self.min.0
+                            || domain.1 > self.max.0
+                            || (self.auto_x && domain != self.domain)
+                        {
+                            return None;
+                        }
+                        continue;
+                    }
+                    "samples" => {
+                        samples = sample_count(unwrap_group(value.trim())?)?;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             match field {
                 "" => {}
                 "solid" => dash = None,
@@ -316,14 +388,26 @@ impl Axis {
             if !f.continuous() {
                 return None;
             }
-            for i in 0..self.samples {
-                let x =
-                    self.min.0 + (self.max.0 - self.min.0) * i as f64 / (self.samples - 1) as f64;
+            let intervals = samples - 1;
+            for i in 0..samples {
+                let (lo, hi) = domain;
+                let x = if i == intervals {
+                    hi
+                } else {
+                    lo + (hi - lo) * i as f64 / intervals as f64
+                };
                 if !self.accepts((x, f.value(x)?)) {
                     return None;
                 }
             }
-            (Data::Function(f), rest)
+            (
+                Data::Function {
+                    expr: f,
+                    domain,
+                    intervals,
+                },
+                rest,
+            )
         };
         let rest = rest.trim_start().strip_prefix(';')?.trim_start();
         let (label, rest) = if let Some(rest) = rest.strip_prefix(r"\addlegendentry") {
@@ -386,6 +470,40 @@ pub(in super::super) fn chart(js: &Dimensions, preamble: &str, text: &str) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_sample_domain_from_displayed_limits() {
+        let js = Dimensions::article(360., 500., 11.);
+        let plot = |opts: &str, style: &str| {
+            let opts = format!("domain=-2:2,ymin=0,ymax=2,samples=101{opts}");
+            let axis = Axis::parse(&js, "", &opts)?;
+            let body = format!("\\addplot[blue{style}] {{1}};");
+            let (series, _) = axis.line(&body, "", &js)?;
+            axis.draw(&[series])
+        };
+        let auto = plot("", "").unwrap();
+        assert!(auto.contains("numeric_axis(-2.4, 2.4,"));
+        assert!(auto.contains("graph_on(frame, -2, 2, 100,"));
+        for opts in [
+            ",xmin=-2,xmax=2",
+            ",enlargelimits=false",
+            ",enlarge x limits=false",
+        ] {
+            let fixed = plot(opts, "").unwrap();
+            assert!(fixed.contains("numeric_axis(-2, 2,"));
+            assert!(fixed.contains("graph(frame, 100,"));
+        }
+        let fixed = ",xmin=-3,xmax=3";
+        let sub = plot(fixed, ",domain={-1:0.5},samples=33").unwrap();
+        assert!(sub.contains("numeric_axis(-3, 3,"));
+        assert!(sub.contains("graph_on(frame, -1, 0.5, 32,"));
+        let rel = plot(",enlargelimits=false,enlarge x limits={rel=0.2}", "").unwrap();
+        assert!(rel.contains("numeric_axis(-2.8, 2.8,"));
+        for style in [",samples=0", ",samples=513", ",domain=2:0", ",domain=-4:0"] {
+            assert!(plot(fixed, style).is_none());
+        }
+        assert!(plot(",enlarge x limits={abs=2cm}", "").is_none());
+    }
 
     #[test]
     fn label_reserve_precedes_rounding_and_automatic_tick_selection() {

@@ -16,6 +16,7 @@ pub(super) struct Layout {
     pub(super) theme: Option<super::theme::Theme>,
     grid: Option<ArticleGrid>,
     pub(super) ams: Option<String>,
+    pub(super) document_equations: bool,
     article: Option<Dimensions>,
     pub(super) js: Option<super::jsclasses::Japanese>,
     headers: Option<String>,
@@ -534,8 +535,19 @@ impl Layout {
                 )),
             )
         };
+        // A plain article needs no imported page geometry. Its equation
+        // counter still runs through the document, including after a tag.
+        let document_equations = !slides
+            && js.is_none()
+            && !custom_head
+            && super::strip_comments(preamble)
+                .split_once(r"\documentclass")
+                .and_then(|(_, rest)| group(super::skip_option(rest)))
+                .is_some_and(|(name, _)| name == "article")
+            && !super::numbering::by_section(preamble);
         Self {
             ams,
+            document_equations,
             article,
             js,
             screen,
@@ -708,13 +720,14 @@ impl Layout {
         }
         let [r, g, b] = self.ink.unwrap_or([22, 54, 82]);
         self.lecture(markers, changes, helper);
-        if let Some(ArticleGrid {
-            cols,
-            leading,
-            lines,
-            ..
-        }) = self.grid
-        {
+        let continuous = self.document_equations
+            && map["math"]["formulas"]
+                .as_array()
+                .is_some_and(|formulas| formulas.iter().any(|f| f["kind"] == "equation"));
+        if self.grid.is_some() || continuous {
+            let (cols, leading, lines) = self
+                .grid
+                .map_or((42, 17, 38), |g| (g.cols, g.leading, g.lines));
             let writer = "article(manuscript::get())";
             if let Some(start) = old
                 .find(writer)
@@ -742,6 +755,9 @@ impl Layout {
                 }
                 if let Some(headers) = &self.headers {
                     options.push(headers.clone());
+                }
+                if continuous {
+                    options.push(r#"equations="document""#.to_owned());
                 }
                 options.push("manuscript::get()".to_owned());
                 changes.push(Change {

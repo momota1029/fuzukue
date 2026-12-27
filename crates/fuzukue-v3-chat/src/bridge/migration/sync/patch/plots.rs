@@ -32,7 +32,9 @@ fn parts(s: &str) -> impl Iterator<Item = (Kind, &str)> {
         let start = offset;
         offset += line.len();
         let line = line.trim();
-        if line.starts_with("paint(") && line.contains(", graph(frame, ") {
+        if line.starts_with("paint(")
+            && (line.contains(", graph(frame, ") || line.contains(", graph_on(frame, "))
+        {
             let (_, expr) = line.split_once(r"\x -> ")?;
             return Some((Kind::Function, expr.strip_suffix("))")?));
         }

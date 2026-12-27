@@ -2619,7 +2619,10 @@ See Figure~\ref{fig:curve}.
 \end{document}";
         let doc = normalize::Document::parse(source, false)?;
         assert!(doc.pending.is_empty(), "{:?}", doc.pending);
-        assert!(doc.markers.iter().any(|s| s.contains("graph(frame, 99,")));
+        assert!(doc
+            .markers
+            .iter()
+            .any(|s| s.contains("graph_on(frame, -2, 2, 99,")));
         verify_layout_fixture(
             source,
             &[
@@ -2628,7 +2631,7 @@ See Figure~\ref{fig:curve}.
                 r"\framed_plot(",
                 "numeric_axis(",
                 "line_key(pen1, \"curve\")",
-                r"graph(frame, 99, \x -> exponential(-3.0 * square(1.0 - cos_rad(x)) / 2.0))",
+                r"graph_on(frame, -2, 2, 99, \x -> exponential(-3.0 * square(1.0 - cos_rad(x)) / 2.0))",
                 "ink(0, 0, 166)",
                 "p=0",
                 "θ",
@@ -3656,9 +3659,56 @@ See \eqref{eq:one} and \eqref{eq:two}.
             &[
                 "$$:eq_one\n    multline(a+b+c,\n      =d+e,\n      +f)\n$$",
                 "$$:eq_two\n    x & =y+1 \\\n    & =z\n$$",
-                "\\align:\n    $$ x & =a $$\n\n    $$ & =b $$\n\nSee",
+                "\\align:\n    $$\n        x & =a\n    $$\n\n    $$\n        & =b\n    $$\n\nSee",
                 r"\paren_ref:eq_one;",
                 r"\paren_ref:eq_two;",
+            ],
+        )
+    }
+
+    #[test]
+    fn unlabelled_ams_displays_and_rows_keep_live_numbering() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+\begin{equation}a=1 % \notag
+\end{equation}
+\begin{equation}b=2\notag\end{equation}
+\begin{equation*}c=3\end{equation*}
+\begin{equation}d=4\tag{X}\end{equation}
+\begin{align}e&=5\\ f&=6\nonumber\\g&=7\label{last}\end{align}
+See \eqref{last}.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"a=1 \numbered",
+                "b=2",
+                "c=3",
+                r#"d=4 \tag("X")"#,
+                r"\align:",
+                r"=5 \numbered",
+                "$$:eq_last",
+            ],
+        )
+    }
+
+    #[test]
+    fn anonymous_equation_groups_keep_their_single_counter() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+\begin{equation}
+    \begin{aligned} x &= y \\ z &= w \end{aligned}
+\end{equation}
+\begin{multline}a+b\\=c\end{multline}
+\begin{equation}\label{last}r=s\end{equation}
+See \eqref{last}.
+\end{document}",
+            &[
+                "$$:\n    x & =y \\\n    z & =w \\numbered\n$$",
+                "$$:\n    multline(a+b,\n      =c \\numbered)\n$$",
+                "$$:eq_last\n    r=s\n$$",
+                r"\paren_ref:eq_last;",
             ],
         )
     }
@@ -3708,10 +3758,11 @@ See $\eqref{eq:later}$.
         verify_layout_fixture(
             input,
             &[
-                r#"\tag("1")"#,
+                r#"article(equations="document", manuscript::get())"#,
+                r"x=1 \numbered",
                 r#"\tag("UI")"#,
                 r#"\tag_plain("Q")"#,
-                r#"\tag("2")"#,
+                r"z=3 \numbered",
                 "(UI)",
             ],
         )
@@ -4018,7 +4069,9 @@ c &=& d
             r"\large[Large text]",
             "cal(F)",
             "subset.eq bb(R)^*",
-            "mat(\n        1, 2;\n        3, 4\n    )",
+            "\\align:\n    $$:eq_A\n        A & = mat(\n            1, 2;\n            3, 4\n        )",
+            r"a & = & b \numbered",
+            r"c & = & d \numbered",
             "cases(",
             r#"limits("arg min")"#,
             r#"limits("arg max")"#,

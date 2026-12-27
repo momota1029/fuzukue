@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/43399e878a58a84a625e2eccd7828837d66ff38f) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/ca2d91739b787835783a22ca17ea86b52b18142e) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -81,6 +81,17 @@ TeX エンジンに渡すファイルはスクリプト内の固定例とその�
 和文の jsclasses 原稿を XeLaTeX に書き戻すときは、行内数式の前後で通常の改行候補を選べるよう
 `\tolerance=1000` を使う。数式の縮小や強制改行は行わない。長い式の前後では空きの大きい行が
 残ることがあるため、ログの Underfull と Overfull は分けて記録する。
+
+### AMS の別行数式
+
+    python3 -B scripts/test-ams-roundtrip.py target/debug/examples/tex_to_yumark \
+        target/debug/fuzukue-v3-server
+
+pdfLaTeX で `amsart` の固定例を組み、参照 PDF を使わずに移行する。Yumark の PDF と、
+編集サーバーで書き出した TeX を再度組版した PDF の両方を元の PDF と比較する。
+8〜12 pt の 5 サイズで左・右の採番を試し、各 25 例の式番号と行数を照合する。
+測るのは直前の文から各等号と次の文までの基線の距離、番号の基線と横位置。
+いずれも許容差は 0.06 PDF ポイント。ページの余白や数式の全字形はこの検査に含めない。
 
 ### Beamer
 

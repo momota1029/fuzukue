@@ -62,18 +62,32 @@ def export_case(api, file, name, directory):
     required = {
         "custom-tags": [r"\tag*{特例A}", r"\tag{通常B}"],
         "math-styles": [r"\scriptstyle", r"\scriptscriptstyle"],
-        "picture": [r"\captionof{figure}", "controls"],
+        "picture": [r"\begin{figure}", r"\caption{図形と曲線}\label{fig_curve}",
+                    r"\end{figure}", "controls"],
         "matter": [r"\frontmatter", r"\mainmatter", r"\backmatter", r"\chapter{基本}"],
         "appendix-jsbook": [r"\appendix", r"\chapter{証明}"],
         "counter-families": [r"\newtheorem*", "[section]"],
-        "list-numbering": [r"label={(\alph*)}", "start=3", r"label={\arabic*)}", "start=7"],
+        "list-numbering": [r"label=\textup{(\alph*)}", "start=3",
+                           r"label=\textup{\arabic*)}", "start=7"],
         "vertical-display": [r"\hrule width "],
-        "book-open-left": [r"\usepackage[even]{emptypage}"],
-        "display-size-large": [r"\fontsize", r"\newpage"],
+        "book-open-left": [r",openleft]{jsbook}"],
+        "display-size-large": [r"\large", r"\normalsize", r"\newpage",
+                               r"\begin{equation}", r"\begin{equation*}"],
         "double-breaks": [r"\newpage", r"\clearpage"],
     }.get(name, [])
+    if name in {"standard-sections", "double-sections", "standard-summary"}:
+        required.extend([r"\paragraph{段落の見出し}", r"\subparagraph{追記の見出し}",
+                         r"\paragraph*{別の見出し}"])
+    if name == "custom-tags" and tex.count(r"\begin{equation}") != 2:
+        raise ValueError("a custom tag consumed an automatic equation number")
     if name.startswith("proof-flow-"):
-        required.extend([r"\qedhere", "start=2,topsep=0pt"])
+        required.extend([r"\qedhere", r"\begin{proof}[]", r"\begin{enumerate}", r"\end{enumerate}"])
+        # The first item shares a rendered line with the proof title.
+        # Both remain real list entries in the standalone TeX.
+        if not re.search(r"\\begin\{proof\}(?:\[[^\]]*\])?\s*\\begin\{enumerate\}"
+                         r"(?:\[[^\]]*\])?\s*\\item\s+前半の文章。\s*"
+                         r"\\item\s+後半の文章。\s*\\end\{enumerate\}\s*\\end\{proof\}", tex):
+            raise ValueError("proof lost a real list item")
     if name in FIGURES:
         required.append(r"\begin{tikzpicture}")
     if name in TABLES:
@@ -193,13 +207,23 @@ def compile_and_check(name, directory, tex, env):
     folder = directory / "export"
     folder.mkdir()
     (folder / "main.tex").write_text(tex, encoding="utf-8")
-    engine = "xelatex" if "program = xelatex" in tex else "pdflatex"
+    # Native jsclasses exports need upLaTeX and a separate DVI step.
+    # Only the editor's fixed set of engines can be selected here.
+    program = re.fullmatch(r"% !TeX program = (pdflatex|xelatex|lualatex|uplatex)", tex.splitlines()[0])
+    if not program:
+        raise ValueError("missing or unsupported TeX engine in standalone export")
+    engine = program[1]
+    flags = ["-kanji=utf8"] if engine == "uplatex" else []
+    if engine == "lualatex":
+        env = dict(env, openin_any="r")
     for _ in range(3):
-        JS["run"]([engine, "-no-shell-escape", "-interaction=nonstopmode",
+        JS["run"]([engine, *flags, "-no-shell-escape", "-interaction=nonstopmode",
                    "-halt-on-error", "main.tex"], folder, env)
         log = (folder / "main.log").read_text(encoding="utf-8", errors="replace")
         if "Rerun" not in log and "undefined" not in log:
             break
+    if engine == "uplatex":
+        JS["run"](["dvipdfmx", "-q", "main.dvi"], folder, env)
     for warning in ("Missing character", "undefined references", "multiply defined", "Overfull "):
         if warning in log:
             raise ValueError(f"{engine}: {warning.strip()}")
@@ -263,23 +287,25 @@ def main():
         documents = root / "documents"
         documents.mkdir()
         positions, results = [], []
-        with V3["server"](args.server.resolve(), documents, root / "state") as address:
-            for i, name in enumerate(sorted(chosen)):
-                case = cases[name]
-                try:
-                    # Luaotfload opens its installed font database by absolute
-                    # path. Allow this only for our fixed LuaLaTeX inputs.
-                    source_env = dict(env, openin_any="a") if case.engine == "lualatex" else env
-                    positions.append(JS["test"](case, folder, args.converter.resolve(), source_env))
-                    directory = folder / name
-                    # TeX and font-cache creation may outlast an idle socket.
-                    # Keep the project but connect only for the actual edit.
-                    with V3["client"](address) as api:
-                        tex = export_case(api, f"paper{i}.yu", name, directory)
-                    results.append(compile_and_check(name, directory, tex, env))
-                except Exception as exc:
-                    raise RuntimeError(f"{name}: {exc}") from exc
-                print(f"{name} passed", flush=True)
+        for i, name in enumerate(sorted(chosen)):
+            case = cases[name]
+            try:
+                # Luaotfload opens its installed font database by absolute
+                # path. Allow this only for our fixed LuaLaTeX inputs.
+                source_env = dict(env, openin_any="a") if case.engine == "lualatex" else env
+                positions.append(JS["test"](case, folder, args.converter.resolve(), source_env))
+                directory = folder / name
+                # A font-cache rebuild can outlast the server's idle timeout.
+                # Own a fresh session just for the edit and export.
+                with (
+                    V3["server"](args.server.resolve(), documents, root / "state") as address,
+                    V3["client"](address) as api,
+                ):
+                    tex = export_case(api, f"paper{i}.yu", name, directory)
+                results.append(compile_and_check(name, directory, tex, env))
+            except Exception as exc:
+                raise RuntimeError(f"{name}: {exc}") from exc
+            print(f"{name} passed", flush=True)
         with (folder / "positions.csv").open("x", encoding="utf-8", newline="") as file:
             report = csv.writer(file)
             report.writerow(["case", "pages", "ja_glyphs", "max_dx_pt", "max_dy_pt", "max_size_pt"])

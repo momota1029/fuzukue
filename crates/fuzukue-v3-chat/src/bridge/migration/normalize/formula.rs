@@ -526,9 +526,10 @@ impl Document {
             body
         };
         if multi
-            && (self.layout.js.is_some()
+            && (!l.contains('*')
+                || self.layout.js.is_some()
                 || !self.slides && body.matches(r"\label{").count() > 1
-                || self.slides && (!l.contains('*') || numbering::tag(body).is_some()))
+                || self.slides && numbering::tag(body).is_some())
             && !l.contains("multline")
             && self.alignment(l, body)?
         {
@@ -536,9 +537,7 @@ impl Document {
         }
         let unnumbered = l.contains("equation*")
             || multi && l.contains('*')
-            || self.slides
-                && l.contains("equation")
-                && (body.contains(r"\notag") || body.contains(r"\nonumber"));
+            || l.contains("equation") && numbering::suppressed(body);
         let tag = numbering::tag(body);
         let explicit =
             tag.is_some() && (unnumbered || matches!(l, r"\[" | "$$" | r"\begin{displaymath}"));
@@ -616,12 +615,14 @@ impl Document {
             || body.contains(r"\notag")
             || body.contains(r"\nonumber")
             || !plain
-                && (self.layout.ams.is_none() && self.layout.js.is_none()
+                && (self.layout.ams.is_none()
+                    && self.layout.js.is_none()
+                    && !self.layout.document_equations
                     || self.macros.contains_key("theequation"))
         {
             return Ok(false);
         }
-        let (prefix, body) = if !plain {
+        let (prefix, body) = if !plain && body.starts_with(r"\label") {
             let Some((_, tail)) = body.strip_prefix(r"\label").and_then(group) else {
                 return Ok(false);
             };

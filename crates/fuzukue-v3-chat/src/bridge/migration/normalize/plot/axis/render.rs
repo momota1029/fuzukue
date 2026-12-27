@@ -1,7 +1,7 @@
 //! Keep the author's functions and data in the manuscript. The plot
 //! library lays out ticks and recomputes the legend as its titles change.
 use super::super::super::jsclasses::decimal;
-use super::{Axis, Color, Data, Line, Ticks};
+use super::{padded, Axis, Color, Data, Line, Ticks};
 use std::fmt::Write;
 
 fn ink([r, g, b]: Color) -> String {
@@ -16,9 +16,23 @@ impl Line {
         format!("pen(width={}, {dash}{})", self.width, ink(self.color))
     }
 
-    fn plot(&self, intervals: usize, pen: &str) -> String {
+    fn plot(&self, pen: &str, span: (f64, f64)) -> String {
         let item = match &self.data {
-            Data::Function(f) => format!("graph(frame, {intervals}, \\x -> {})", f.render()),
+            Data::Function {
+                expr,
+                domain,
+                intervals,
+            } => {
+                if *domain == span {
+                    format!("graph(frame, {intervals}, \\x -> {})", expr.render())
+                } else {
+                    let (lo, hi) = domain;
+                    format!(
+                        "graph_on(frame, {lo}, {hi}, {intervals}, \\x -> {})",
+                        expr.render()
+                    )
+                }
+            }
             Data::Points(points) => {
                 let items = points
                     .iter()
@@ -112,9 +126,19 @@ impl Axis {
             write!(code, ", grid=just({})", ink(color)).ok()?;
         }
         writeln!(code, ", {{").ok()?;
-        writeln!(code, "    {}", self.x.axis(self.min.0, self.max.0)).ok()?;
+        let function = curves
+            .iter()
+            .any(|c| matches!(c.data, Data::Function { .. }));
+        let x_margin = if self.auto_x && !function {
+            0.
+        } else {
+            self.margin.0
+        };
+        let (left, right) = padded(self.min.0, self.max.0, x_margin);
+        let (bottom, top) = padded(self.min.1, self.max.1, self.margin.1);
+        writeln!(code, "    {}", self.x.axis(left, right)).ok()?;
         writeln!(code, "}}, {{").ok()?;
-        writeln!(code, "    {}", self.y.axis(self.min.1, self.max.1)).ok()?;
+        writeln!(code, "    {}", self.y.axis(bottom, top)).ok()?;
         writeln!(code, "}}, {{\n    \\frame ->").ok()?;
 
         let mut paint = String::new();
@@ -134,7 +158,7 @@ impl Axis {
                 };
                 keys.push(key);
             }
-            writeln!(paint, "        {}", curve.plot(self.samples - 1, &tool)).ok()?;
+            writeln!(paint, "        {}", curve.plot(&tool, (left, right))).ok()?;
         }
         code.push_str(&paint);
         if !keys.is_empty() {

@@ -503,6 +503,67 @@ $$""".encode() in original
     request(root, "clean", DRAFT)
 
 
+def paragraph_counters(root):
+    """Independent heading edits, anonymous equations and a manual tag."""
+    for cls in ("{amsart}", "[uplatex]{jsarticle}", "{article}", "[11pt]{article}"):
+        work = root / cls
+        fixture(work)
+        tex, yu, mapping = (work / p for p in (ENTRY, DRAFT, MAP))
+        source = (r"\documentclass" + cls + r"""
+\usepackage{amsmath,amsthm}
+\begin{document}
+\section{Main}
+\paragraph[Short]{Bound} This is the first step.
+\begin{equation}
+    x = 13 % \notag
+\end{equation}
+\begin{align}
+    a &= b - 2\\
+    c &= d + 3\notag\\
+    y &= z + 4\tag{A}\\
+    m &= n - 5\label{eq:last}
+\end{align}
+\subparagraph*{Next} See \eqref{eq:last}.
+\end{document}
+""").replace("    ", "\t").replace("\n", "\r\n").encode()
+        tex.write_bytes(source)
+        request(work, "applied", action="sync")
+        original = yu.read_text(encoding="utf-8")
+        assert r'\paragraph_title(toc_title="Short")[Bound] This' in original
+        assert r"\subparagraph_title(numbered=false)[Next] See" in original
+        assert original.count(r"\numbered") == 2
+        assert r"""    $$
+        a & =b-2 \numbered
+    $$
+
+    $$
+        c & =d+3
+    $$
+
+    $$
+        y & =z+4 \tag("A")
+    $$
+
+    $$:eq_last
+        m & =n-5
+    $$""" in original
+        change(yu, "[Bound]", "[Estimate]")
+        change(yu, "[Next]", "[Finally]")
+        change(yu, "x=13", "x=17")
+        change(yu, "b-2", "b-9")
+        change(tex, r"\section{Main}", r"\section{Introduction}")
+        request(work, "applied", DRAFT, "sync")
+        expected = (source.replace(b"{Main}", b"{Introduction}")
+                    .replace(b"{Bound}", b"{Estimate}").replace(b"{Next}", b"{Finally}")
+                    .replace(b"x = 13", b"x = 17").replace(b"b - 2", b"b - 9"))
+        assert tex.read_bytes() == expected
+        change(tex, r"\begin{align}", "\\begin{equation}p=q\\end{equation}\r\n\\begin{align}")
+        request(work, "applied", DRAFT, "sync")
+        assert yu.read_bytes().count(rb"\numbered") == 3
+        assert json.loads(mapping.read_bytes())["draft"]["source"].encode() == yu.read_bytes()
+        request(work, "clean", DRAFT)
+
+
 def floating_captions(root):
     fixture(root)
     main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
@@ -905,6 +966,8 @@ def example_plot(root):
     request(root, "applied", action="sync")
     assert (entry.parent / "main.yu.bib").is_file() and not (entry.parent / "curves.bib").exists()
     assert r"\proof:" in draft.read_text() and "$. Equality holds" in draft.read_text()
+    assert 'label = "x", -2.4, 2.4,' in draft.read_text()
+    assert r"graph_on(frame, -2, 2, 100, \x -> exponential(" in draft.read_text()
     change(draft, "-2.0 * square(x)", "-3.0 * square(x)")
     change(draft, '"Narrow"', '"Narrower"')
     change(draft, 'label = "Height"', 'label = "Value"')
@@ -1826,6 +1889,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

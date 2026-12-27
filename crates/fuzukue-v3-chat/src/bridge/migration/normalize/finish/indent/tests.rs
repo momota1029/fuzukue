@@ -227,6 +227,13 @@ Outside."#;
     assert_eq!(apply(before), after);
     assert_eq!(apply(after), after);
 
+    let row = "    $$ c & =d+3 $$";
+    let aligned = "    $$\n        c & =d+3\n    $$";
+    assert_eq!(apply(row), aligned);
+    assert_eq!(apply(aligned), aligned);
+    let literal = r#"    $$ "a & b" $$"#;
+    assert_eq!(apply(literal), literal);
+
     let labelled = "$$:eq_pair\n    x &=1 \\ & =z\n$$";
     let expected = "$$:eq_pair\n    x &=1 \\\n    & =z\n$$";
     assert_eq!(apply(labelled), expected);

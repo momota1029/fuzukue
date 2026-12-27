@@ -46,11 +46,15 @@ fn rows(source: &str, start: usize, end: usize, changes: &mut Vec<Change>) {
     super::tables::format(body, start + 2, margin, changes);
     let bytes = body.as_bytes();
     let mut quoted = false;
+    let mut aligned = false;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'"' => quoted = !quoted,
             b'\\' if quoted => i += 1,
+            // Unnumbered rows within an alignment keep the same source
+            // margin as their numbered neighbours.
+            b'&' if !quoted => aligned = true,
             b'\\' if i > 0 && matches!(bytes[i - 1], b' ' | b'\t') => {
                 let mut right = i + 1;
                 while matches!(bytes.get(right), Some(b' ' | b'\t')) {
@@ -70,7 +74,7 @@ fn rows(source: &str, start: usize, end: usize, changes: &mut Vec<Change>) {
         }
         i += 1;
     }
-    if compact && changes.len() > level {
+    if compact && (aligned || changes.len() > level) {
         changes.push(Change {
             start: start + 2,
             end: start + 2 + body.len() - body.trim_start_matches(' ').len(),

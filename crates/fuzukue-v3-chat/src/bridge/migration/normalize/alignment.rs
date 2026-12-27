@@ -467,9 +467,8 @@ impl Document {
         }
         for line in lines {
             self.paragraph();
-            let hidden =
-                (kind.contains('*') || line.contains(r"\notag") || line.contains(r"\nonumber"))
-                    && super::numbering::tag(line).is_none();
+            let hidden = (kind.contains('*') || super::numbering::suppressed(line))
+                && super::numbering::tag(line).is_none();
             if hidden {
                 self.formula(r"\[", line, r"\]")?;
             } else {

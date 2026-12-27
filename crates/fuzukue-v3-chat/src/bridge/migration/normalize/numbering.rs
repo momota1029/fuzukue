@@ -10,6 +10,27 @@ struct Tag {
     parens: bool,
 }
 
+// Ignore comments, escaped control sequences and longer macro names.
+pub(super) fn suppressed(mut s: &str) -> bool {
+    if !s.contains(r"\notag") && !s.contains(r"\nonumber") {
+        return false;
+    }
+    while let Some(at) = s.find(['\\', '%']) {
+        s = &s[at..];
+        if let Some(tail) = super::opaque(s) {
+            s = tail;
+        } else if let Some((cmd, tail)) = super::command(s) {
+            if matches!(cmd, "notag" | "nonumber") {
+                return true;
+            }
+            s = tail;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 // AMS accepts a starred form with no surrounding parentheses. Keep
 // comments, control symbols and commands such as \tagform@ out of it.
 pub(super) fn tag(mut s: &str) -> Option<(&str, bool)> {
@@ -145,7 +166,7 @@ impl Numbers {
     ) -> BTreeMap<String, String> {
         let mut references = BTreeMap::new();
         let by_section = by_section(preamble);
-        // amsart and the Japanese writers own live counters. Moving a
+        // The article and Japanese writers own live counters. Moving a
         // group label onto its last row would also change an aligned
         // equation into an align with the number below the middle.
         let ams = strip_comments(preamble)
@@ -154,6 +175,7 @@ impl Numbers {
             .is_some_and(|(class, _)| class == "amsart");
         let numbered = !ams
             && layout.js.is_none()
+            && !layout.document_equations
             && (layout.custom_head || !self.tags.is_empty())
             && !by_section;
         if !numbered && self.links.is_empty() && self.tags.is_empty() {
@@ -273,6 +295,62 @@ impl Numbers {
     }
 }
 
+// The TeX reader sees placeholder atoms until the expansion pass. Only
+// then can it distinguish the rows of an aligned box from a single row
+// of a top-level align. A group owns one counter, even without a label.
+pub(super) fn anonymous_groups(source: &str, map: &Value, changes: &mut Vec<Change>) {
+    for f in map["math"]["formulas"].as_array().into_iter().flatten() {
+        if f["kind"] != "equation" || f["reason"].is_string() {
+            continue;
+        }
+        let (Some(a), Some(b)) = (f["yu_start"].as_u64(), f["yu_end"].as_u64()) else {
+            continue;
+        };
+        let a = a as usize;
+        let Some((open, rest)) = source.get(a..b as usize).and_then(|s| s.split_once('\n')) else {
+            continue;
+        };
+        let Some(body) = rest
+            .strip_suffix("$$")
+            .and_then(|s| s.trim_end().strip_suffix(r" \numbered"))
+        else {
+            continue;
+        };
+        if open == "$$:" && body.trim_start().starts_with("multline(") && body.ends_with(')') {
+            // multline is a whole display. Put the directive in the
+            // last argument so it remains inside the group.
+            let at = a + open.len() + 1 + body.len() - 1;
+            changes.push(Change {
+                start: at,
+                end: at + r") \numbered".len(),
+                insert: r" \numbered)".into(),
+            });
+        } else if open == "$$" && row_break(body) {
+            changes.push(Change {
+                start: a + 2,
+                end: a + 2,
+                insert: ":".into(),
+            });
+        }
+    }
+}
+
+fn row_break(body: &str) -> bool {
+    let mut quoted = false;
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' if quoted => {
+                chars.next();
+            }
+            '\\' if chars.peek().is_some_and(|c| c.is_whitespace()) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn display_tag(
     old: &str,
     start: usize,
@@ -296,10 +374,17 @@ fn display_tag(
             end: start + 3 + id.len(),
             insert: String::new(),
         });
-        suffix.push_str(&format!(r#" \label("{id}")"#));
+        if !id.is_empty() {
+            suffix.push_str(&format!(r#" \label("{id}")"#));
+        }
     }
     let stop = start + block.len() - 2;
     let pos = old[..stop].trim_end().len();
+    // A manual tag replaces the anonymous counter from the TeX reader.
+    // Do not leave a second directive or move a preceding macro's end.
+    let at = old[start..pos]
+        .strip_suffix(r" \numbered")
+        .map_or(pos, |before| start + before.len());
     let name = if custom.is_some_and(|tag| !tag.parens) {
         "tag_plain"
     } else {
@@ -307,7 +392,7 @@ fn display_tag(
     };
     suffix.push_str(&format!(r#" \{name}("{n}")"#));
     changes.push(Change {
-        start: pos,
+        start: at,
         end: pos,
         insert: suffix,
     });
