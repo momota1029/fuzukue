@@ -43,6 +43,7 @@ SMOKE = TABLES | FIGURES | FLOWS | {
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
     "counter-families", "list-numbering", "list-resume", "vertical-display", "lecture-cover",
     "longtable-c", "table-sections", "table-centers", "quotes", "quotes-columns", "lecture-references", "inline-operators", "math-alphabets", "text-spaces",
+    "tight-display", "tight-groups", "inline-groups",
 }
 # Edit only a disposable server document. Replacements have the same width
 # so the original drawing coordinates still make a useful comparison.

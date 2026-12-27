@@ -1220,6 +1220,15 @@ x=1
 """)
     yield Case("math-alphabets", MATH_ALPHABETS, preamble="\\usepackage{mathrsfs}\n")
     yield Case("text-spaces", "語の間隔。\n\n" + r"a\,b\:c\;d\enspace e\quad f\qquad g" + "\n")
+    # Natural width 472pt, measure 406.86pt. Even removing all the
+    # space on only one side of each plus cannot make this line fit.
+    tight = "前の行。\n\\[\n" + "+".join(["x"] * 27) + "\n\\]\n後の行。\n"
+    yield Case("tight-display", tight, "11pt")
+    # The only flexible gaps here are inside the parentheses.
+    inner = "括弧の内側。\n\\[\n" + "(x+x+x)" * 9 + "\n\\]\n次の行。\n"
+    yield Case("tight-groups", inner, "11pt")
+    yield Case("inline-groups", r"""各添字 $ (0 \le j \le J) $ と整数 $ (1 \le k \le K) $ に対して，あらかじめ対応する二つの数を選び，それらの差を順に調べる。
+""", "11pt")
     yield Case("inline-operators", INLINE_OPERATORS, "11pt", "jsbook")
     yield Case("vertical-display", VERTICAL_FLOW, "11pt,nomag*,a4paper",
                preamble=VERTICAL_PREAMBLE)
@@ -1638,6 +1647,8 @@ def compare(case, path):
                 "picture": {"f": 3, "x": 1, "y": 1},
                 "arrows": {"K": 10},
                 "display-pairs": {"X": 8},
+                "tight-display": {"x": 27, "+": 26},
+                "tight-groups": {"x": 27, "+": 18},
             }
             if case.name == "sloped":
                 checks[case.name] = {"P": 1, "Q": 1, "R": 1, "L": 1, "λ": 2}
