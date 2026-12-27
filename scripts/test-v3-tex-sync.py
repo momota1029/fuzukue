@@ -824,7 +824,7 @@ Introduction by Ada.
     draft = root / DRAFT
     change(draft, "exponential(-20.0", "exponential(-21.0")
     change(draft, "cos_rad(x - 0.5)", "cos_rad(x - 0.25)")
-    change(draft, '"first series"', '"early series"')
+    change(draft, '"first series"', '"earlier blue series"')
     change(entry, "Introduction by Ada.", "A longer introduction by Ada.")
     incoming = entry.read_bytes()
     status = request(root, "tracked", DRAFT, "status")
@@ -834,10 +834,10 @@ Introduction by Ada.
     assert plan["outgoing"]
     apply(root, "applied", plan, DRAFT, **opts)
     assert part.read_bytes() == source and entry.read_bytes() == incoming
-    assert b"A longer introduction" in draft.read_bytes() and b"early series" in draft.read_bytes()
+    assert b"A longer introduction" in draft.read_bytes() and b"earlier blue series" in draft.read_bytes()
     request(root, "applied", DRAFT, "sync")
     expected = source.replace(b"-20*", b"-21*", 1).replace(b"x-0.5", b"x-0.25")
-    expected = expected.replace(b"first series", b"early series")
+    expected = expected.replace(b"first series", b"earlier blue series")
     assert part.read_bytes() == expected and entry.read_bytes() == incoming
     request(root, "clean")
     # A point outside the declared frame would turn the plot into a review item.
@@ -845,6 +845,73 @@ Introduction by Ada.
     before = snapshot(root)
     request(root, "error", DRAFT, "sync")
     assert before == snapshot(root)
+
+
+def plot_coordinates(root):
+    entry, draft = root / ENTRY, root / DRAFT
+    entry.parent.mkdir(parents=True)
+    original = r"""\documentclass{amsart}
+\usepackage{pgfplots}
+\begin{document}
+First paragraph.
+
+\begin{tikzpicture}
+  \begin{axis}[width=10cm, height=6cm, domain=-2:2, ymin=0, ymax=2,
+    xlabel={$x$}, ylabel=Density, xtick={-1,0,1}, xticklabels={Left,Here,Right}]
+    \addplot[blue,thick] coordinates {(-1,0.2) (0,0.95) (1,+0.200)};
+    \addlegendentry{Line}
+    \addplot[only marks,mark=*,red] coordinates {
+      (-1.00,.5) (0,1.00) % duplicate (-1,0.5) in a comment
+      (-1, 0.5) (1,0.25)
+    };
+    \addlegendentry{Results}
+  \end{axis}
+\end{tikzpicture}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    entry.write_bytes(original)
+    request(root, "applied", action="sync")
+    assert "pt(-1, 0.5), pt(0, 1), pt(-1, 0.5),\n" in draft.read_text()
+    for old, new in [
+        ("First paragraph.", "New paragraph."),
+        ('label = "x"', 'label = "t"'),
+        ('label = "Density"', 'label = "Mean, density"'),
+        ("pt(0, 0.95)", "pt(0, 0.9)"),
+        ("pt(0, 1), pt(-1, 0.5)", "pt(0, 1), pt(-1, 0.625)"),
+        ("pt(1, 0.25)", "pt(1.25, 0.125)"),
+        ('"Results"', '"Measurements"'),
+    ]:
+        change(draft, old, new)
+    request(root, "applied", DRAFT, "sync")
+    expected = original.replace(b"First", b"New").replace(b"{$x$}", b"{$t$}")
+    expected = expected.replace(b"=Density", b"={Mean, density}").replace(b"0.95", b"0.9")
+    expected = expected.replace(b"(-1, 0.5) (1,0.25)", b"(-1, 0.625) (1.25,0.125)")
+    assert entry.read_bytes() == expected.replace(b"{Results}", b"{Measurements}")
+    request(root, "clean")
+    change(draft, "pt(1.25, 0.125)", "pt(2.5, 0.125)")
+    before = snapshot(root)
+    request(root, "error", DRAFT, "sync")
+    assert before == snapshot(root)
+
+
+def example_plot(root):
+    original = (Path(__file__).resolve().parents[1] / "examples/tex-sync-plot/main.tex").read_bytes()
+    entry, draft = root / ENTRY, root / DRAFT
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(original)
+    before = snapshot(root)
+    request(root, "preview", ENTRY, "preview")
+    assert before == snapshot(root)
+    request(root, "applied", action="sync")
+    assert (entry.parent / "main.yu.bib").is_file() and not (entry.parent / "curves.bib").exists()
+    assert r"\proof:" in draft.read_text() and "$. Equality holds" in draft.read_text()
+    change(draft, "-2.0 * square(x)", "-3.0 * square(x)")
+    change(draft, '"Narrow"', '"Narrower"')
+    change(draft, 'label = "Height"', 'label = "Value"')
+    request(root, "applied", DRAFT, "sync")
+    expected = original.replace(b"-2*x", b"-3*x").replace(b"{Narrow}", b"{Narrower}")
+    assert entry.read_bytes() == expected.replace(b"ylabel={Height}", b"ylabel={Value}")
+    request(root, "clean")
 
 
 def self_contained_bib(root):
@@ -1759,6 +1826,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, plot_changes, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

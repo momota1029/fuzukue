@@ -836,6 +836,7 @@ impl Layout {
                     || s.starts_with(r"\qrcode(")
                     || s.starts_with(r"\qr_row(")
                     || s.starts_with(r"\drawing(")
+                    || s.starts_with(r"\framed_plot(")
                     || s.starts_with(r"\image(")
             });
             if !placed
@@ -844,6 +845,7 @@ impl Layout {
                 && !content.contains(r"\place(")
                 && !content.contains(r"\image(")
                 && !content.contains(r"\drawing(")
+                && !content.contains(r"\framed_plot(")
             {
                 if self
                     .theme

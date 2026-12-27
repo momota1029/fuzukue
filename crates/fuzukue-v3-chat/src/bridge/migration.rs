@@ -2625,6 +2625,9 @@ See Figure~\ref{fig:curve}.
             &[
                 "use std::mark::plot::*",
                 "use std::stats::numeric::{exponential, square}",
+                r"\framed_plot(",
+                "numeric_axis(",
+                "line_key(pen1, \"curve\")",
                 r"graph(frame, 99, \x -> exponential(-3.0 * square(1.0 - cos_rad(x)) / 2.0))",
                 "ink(0, 0, 166)",
                 "p=0",

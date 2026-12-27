@@ -1,0 +1,49 @@
+\begin{filecontents*}{curves.bib}
+@misc{notes,
+  title = {Notes on changing the width of a curve},
+  note = {Worked example for this manuscript}
+}
+\end{filecontents*}
+\documentclass[11pt]{amsart}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\newtheorem{claim}{Claim}
+
+\title{Two curves with the same peak}
+\begin{document}
+\maketitle
+
+\section{Changing the width}
+For $a>0$, write $f_a(x)=\exp(-a x^2)$.
+Figure~\ref{fig:width} shows two choices of $a$ from \cite{notes}.
+
+\begin{claim}
+  Every curve in this family has maximum value $1$.
+\end{claim}
+\begin{proof}
+  Since $-a x^2 \le 0$, we have $f_a(x)\le 1$.
+  Equality holds precisely at $x=0$.
+\end{proof}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=.90\textwidth, height=6cm, domain=-2:2, samples=101,
+      ymin=0, ymax=1.1, xlabel={$x$}, ylabel={Height},
+      grid=major, grid style={gray!25},
+      legend style={at={(.02,.98)},anchor=north west,draw=none,fill=white}
+    ]
+      \addplot[blue,very thick] {exp(-2*x^2)};
+      \addlegendentry{Narrow}
+      \addplot[orange,very thick,dashed] {exp(-0.5*x^2)};
+      \addlegendentry{Wide}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{The peak stays fixed as the width changes.}
+  \label{fig:width}
+\end{figure}
+
+\bibliographystyle{plain}
+\bibliography{curves}
+\end{document}

@@ -1,8 +1,10 @@
 //! A conservative TikZ path reader. Only numbers and validated label
 //! characters cross into drawing code. Other pictures remain review items.
 mod axis;
+mod coordinates;
 mod expression;
 pub(super) use axis::chart;
+pub(in super::super) use coordinates::Coordinates;
 pub(in super::super) use expression::Curve;
 
 use super::{command, group, option, skip_option};

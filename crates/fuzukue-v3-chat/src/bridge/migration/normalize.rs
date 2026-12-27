@@ -39,7 +39,7 @@ mod numbering;
 mod paper;
 mod parameters;
 mod plot;
-pub(super) use plot::Curve;
+pub(super) use plot::{Coordinates, Curve};
 mod qr;
 mod scene;
 mod slide_columns;

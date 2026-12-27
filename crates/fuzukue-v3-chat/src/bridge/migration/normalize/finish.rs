@@ -157,6 +157,7 @@ impl Document {
             || self.layout.theme.is_some()
             || self.markers.iter().any(|s| {
                 s.starts_with(r"\drawing(")
+                    || s.starts_with(r"\framed_plot(")
                     || s.starts_with(r"\horizontal_rule(")
                     || (s.starts_with(r"\place(") || s.starts_with(r"\overlay("))
                         && s.contains(r"\drawing(")
@@ -164,18 +165,14 @@ impl Document {
         {
             changes.push(Change{start:0,end:0,insert:"use std::mark::drawing::*\nuse std::mark::diagram::{*, box_node, connect, vector}\n".into()});
         }
-        if self
-            .markers
-            .iter()
-            .any(|s| s.starts_with(r"\drawing(") && s.contains(" = plot_area("))
-        {
+        if self.markers.iter().any(|s| s.starts_with(r"\framed_plot(")) {
             let mut insert = String::from("use std::mark::plot::*\n");
             let math: Vec<_> = ["exponential", "square"]
                 .into_iter()
                 .filter(|f| {
                     self.markers
                         .iter()
-                        .any(|s| s.starts_with(r"\drawing(") && s.contains(&format!("{f}(")))
+                        .any(|s| s.starts_with(r"\framed_plot(") && s.contains(&format!("{f}(")))
                 })
                 .collect();
             if !math.is_empty() {

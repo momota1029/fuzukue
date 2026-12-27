@@ -10,6 +10,7 @@ struct Axis {
     width: i32,
     height: i32,
     pt: f64,
+    em: f64,
     min: Point,
     max: Point,
     samples: usize,
@@ -243,6 +244,7 @@ impl Axis {
             width,
             height,
             pt,
+            em,
             min: (xmin, ymin),
             max: (xmax, ymax),
             samples,
@@ -297,17 +299,9 @@ impl Axis {
             return None;
         }
         let (data, rest) = if let Some(rest) = rest.trim_start().strip_prefix("coordinates") {
-            let (mut raw, rest) = group(rest)?;
-            let mut points = vec![];
-            while !raw.trim().is_empty() {
-                let (p, t) = pair(raw)?;
-                if !self.accepts(p) || points.len() == 256 {
-                    return None;
-                }
-                points.push(p);
-                raw = t;
-            }
-            if points.len() < if marks { 1 } else { 2 } {
+            let (raw, rest) = group(rest)?;
+            let points = super::Coordinates::tex(raw)?.points;
+            if (!marks && points.len() < 2) || !points.iter().all(|&p| self.accepts(p)) {
                 return None;
             }
             (Data::Points(points), rest)
@@ -427,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn room_for_fullwidth_endpoint_labels_and_boundary_markers() {
+    fn layout_stays_in_the_library_when_endpoint_labels_are_fullwidth() {
         let js = Dimensions::article(360., 500., 10.);
         let a = Axis::parse(
             &js,
@@ -435,9 +429,16 @@ mod tests {
             r"domain=-1:1,ymin=0,ymax=1,xtick={-1,1},xticklabels={$-\pi$,$\pi$}",
         )
         .unwrap();
-        assert!(a.margins(40).unwrap().1 >= 500);
-        assert_eq!(a.margins(700).unwrap().1, 700);
-        let b = Axis::parse(&js, "", "domain=-1:1,ymin=0,ymax=1,xtick={0}").unwrap();
-        assert_eq!(b.margins(40).unwrap().1, 40);
+        let (point, _) = a
+            .line(
+                r"\addplot[only marks,mark=*,blue] coordinates {(1,1)};\addlegendentry{Point}",
+                "",
+                &js,
+            )
+            .unwrap();
+        let code = a.draw(&[point]).unwrap();
+        assert!(code.contains("plot_axis(-1, 1, [(-1.0, \"-π\"), (1.0, \"π\")])"));
+        assert!(code.contains("dot_key(ink(0, 0, 255), 199, \"Point\")"));
+        assert!(!code.contains("text_at"));
     }
 }
