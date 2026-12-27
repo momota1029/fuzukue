@@ -14,7 +14,10 @@ use std::collections::BTreeMap;
 
 // Portable across hosts. Bump when text can produce different natural
 // lines without any change to the manuscript or the converter's output.
-const LAYOUT_VERSION: u64 = 2;
+// Version 3 uses the AMS math designs, optical equation tags and display
+// skips, and updated jsclasses headings and floats. A version 2 guide can
+// still have a matching source revision after the layout digest changes.
+const LAYOUT_VERSION: u64 = 3;
 
 #[derive(Deserialize)]
 struct Layout {

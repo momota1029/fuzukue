@@ -138,13 +138,13 @@ def first_sync_reference(root):
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 2
+    assert saved["reference_pdf"]["layout_version"] >= 3
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    del old["reference_pdf"]["layout_version"]
+    old["reference_pdf"]["layout_version"] = 2
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -167,6 +167,16 @@ def first_sync_reference(root):
     assert json.loads(sidecar.read_bytes()) == saved
     request(root, "clean", source.name)
     (root / "topic.pdf").unlink()
+
+    # Maps from before explicit layout versions are also renewable. An
+    # update must keep both manuscripts and the selected PDF byte-identical.
+    del old["reference_pdf"]["layout_version"]
+    sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
+    unchanged = [p.read_bytes() for p in (source, draft, pdf)]
+    request(root, "applied", source.name, "sync")
+    assert json.loads(sidecar.read_bytes()) == saved
+    assert [p.read_bytes() for p in (source, draft, pdf)] == unchanged
+    request(root, "clean", source.name)
 
     # A map from chat can use pretty printing. A no-op must not change
     # the file, even after a new PDF has appeared under the same name.
