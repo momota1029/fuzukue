@@ -834,6 +834,42 @@ def ownership(root):
     request(relocated, "clean", draft.name)
 
 
+def skill_styles(root):
+    package = root / ".agents/skills/slides/assets/tex/notation.sty"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(br"\newcommand{\Meas}{\mathbb{R}^{+}}" + b"\n")
+    main, draft = root / "main.tex", root / "main.yu"
+    source = br"""\documentclass{amsart}
+\usepackage{.agents/skills/slides/assets/tex/notation}
+\begin{document}
+Here is $\Meas$ and $\Meas$.
+\end{document}
+"""
+    main.write_bytes(source)
+    request(root, "applied", main.name, "sync")
+    assert b"bb(R)" in draft.read_bytes()
+    request(root, "tracked", draft.name, "status")
+    change(package, "mathbb{R}^{+}", "mathbb{Q}^{+}")
+    status = request(root, "tracked", draft.name, "status")
+    assert set(status["changed"]) == {package.relative_to(root).as_posix()}
+    automatic = dict(paired_only=True, follow=status["version"])
+    plan = request(root, "ready", main.name, **automatic)
+    apply(root, "applied", plan, main.name, **automatic)
+    assert b"bb(Q)" in draft.read_bytes()
+    request(root, "clean", main.name)
+    assert main.read_bytes() == source
+    change(draft, "Here is", "Take")
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == source.replace(b"Here is", b"Take")
+    request(root, "clean", draft.name)
+    # A shared skill can be read by sync, never patched through a definition.
+    assert b"my Meas =" in draft.read_bytes()
+    change(draft, "bb(Q)", "cal(M)")
+    before = snapshot(root)
+    request(root, "error", draft.name, "sync")
+    assert snapshot(root) == before
+
+
 def auxiliary(root):
     folder = (root / ENTRY).parent
     folder.mkdir(parents=True)
@@ -1899,6 +1935,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -82,6 +82,7 @@ struct Line {
     before: &'static str,
     after: &'static str,
     gap: Option<String>,
+    space_after: Option<String>,
     cells: Vec<TableCell>,
 }
 
@@ -194,7 +195,17 @@ impl TableCell {
                 return None;
             }
             cell.marker = Some(format!(r#"\multicolumn({count}, "{align}")"#));
-            cell.text = body.to_owned();
+            // A declaration inside a spanning cell ends with its
+            // argument, even when this is the very last table row.
+            // Keep it below the cell marker just like a short stack.
+            if let Some((name, tail)) = command(body.trim_start())
+                .filter(|(name, tail)| font(name).is_some() && !tail.trim().is_empty())
+            {
+                cell.size = Some(doc.slide_spacing.em_for(name).round() as u8);
+                cell.text = tail.trim_start().to_owned();
+            } else {
+                cell.text = body.to_owned();
+            }
             return Some((count, cell));
         }
         if doc.slides && text.contains(r"\shortstack") {
@@ -806,10 +817,10 @@ impl Table {
                     layout::points(val)?
                 };
                 let prev = rows.last_mut()?;
-                if prev.gap.is_some() || !(0. ..=144.).contains(&bp) {
+                if prev.space_after.is_some() || !(0. ..=144.).contains(&bp) {
                     return None;
                 }
-                prev.gap = Some(jsclasses::decimal(bp * 25.4 / 72.));
+                prev.space_after = Some(jsclasses::decimal(bp * 25.4 / 72.));
                 s = tail;
             }
             let (mut before, s) = rule(s);
@@ -855,6 +866,7 @@ impl Table {
             rows.push(Line {
                 before,
                 gap,
+                space_after: None,
                 after: "none",
                 cells,
             });
@@ -902,6 +914,9 @@ impl Table {
             }
             if let Some(gap) = line.gap {
                 options.push(format!("gap={gap}"));
+            }
+            if let Some(space) = line.space_after {
+                options.push(format!("space_after={space}"));
             }
             let args = if options.is_empty() {
                 String::new()

@@ -5,6 +5,7 @@
 pub(super) mod cache;
 use super::super::book::Waiting;
 use super::{files, project_component, stamp, Batch, Project, Result, Value};
+use crate::bridge::skill_style_asset;
 use anyhow::{ensure, Context};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,11 +13,16 @@ use std::collections::{BTreeMap, BTreeSet};
 // The pair can move to a different directory or be opened with a different
 // editor workspace root. Rebase only the prefix shared with the old entry.
 fn relocated(old: &str, entry: &str, path: &str) -> Option<String> {
-    if ![old, entry, path]
+    if ![old, entry]
         .iter()
         .all(|s| s.split('/').all(project_component))
     {
         return None;
+    }
+    if !path.split('/').all(project_component) {
+        // A skill asset is relative to the original workspace root.
+        // Never transplant a hidden path to a different workspace prefix.
+        return (old == entry && skill_style_asset(path)).then(|| path.to_owned());
     }
     let mut a = old.split('/').collect::<Vec<_>>();
     let mut b = entry.split('/').collect::<Vec<_>>();
@@ -175,6 +181,42 @@ mod tests {
             ("main.tex", "main.tex", "../other.tex", None),
             ("main.tex", "main.tex", "/a/other.tex", None),
             ("main.tex", "wrong.tex", "a/other.tex", None),
+            (
+                "main.tex",
+                "main.tex",
+                ".agents/skills/talk/assets/tex/colors.def",
+                Some(".agents/skills/talk/assets/tex/colors.def"),
+            ),
+            (
+                "main.tex",
+                "paper/main.tex",
+                ".agents/skills/talk/assets/a.sty",
+                None,
+            ),
+            (
+                "main.tex",
+                "main.tex",
+                ".agents/skills/talk/secret.sty",
+                None,
+            ),
+            (
+                "main.tex",
+                "main.tex",
+                ".agents/skills/talk/assets/../secret.sty",
+                None,
+            ),
+            (
+                "main.tex",
+                "main.tex",
+                ".agents/skills/talk/assets/.secret.sty",
+                None,
+            ),
+            (
+                "main.tex",
+                "main.tex",
+                ".agents/skills/talk/assets/a.tex",
+                None,
+            ),
         ] {
             assert_eq!(relocated(old, new, key).as_deref(), result);
         }

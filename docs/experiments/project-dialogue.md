@@ -642,6 +642,8 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 冒頭の `second_version` で表示する側を選べる。
 
 原稿から指定された `.agents/skills/<名前>/assets/` のスタイルを参照できる。
+開発版では、同じ作業場を開き直したときも、ここに置いた `.sty`、`.cls`、`.def` の変更に同期が追従する。
+スキルのファイルは参照専用で、原稿の同期から定義を書き換えることはできない。
 図とコードは原稿内で指定した `literature/reference/` なども対象になる。
 作業場直下の `reference/`、別に設定した資料庫、シンボリックリンクはたどらない。
 変換中に TeX や引用したコードを実行することはない。読み取れなかった命令や不足ファイルは
@@ -899,6 +901,24 @@ talkstyle のフレーム外の `\talktag` は、暗色テーマで短い固定�
         \row(above = "mid")[1 & $ 1.2 $]
 
         \row(below = "bottom")[2 & $ 1.4 $]
+```
+
+表の `\row` と `\cells` には、行の深さを増やす `gap` と、いちばん深いセルの下に空きを追加する
+`space_after` がある。単位はどちらも mm。TeX の `\\[2mm]` は前者、`\addlinespace[2mm]` は後者に移る。
+列を結合した行では `\multicolumn` と本文を同じ `\cells` に置く。
+色付きの強調は `\colorbox((244,231,204))[最大値]` と書ける。色を共有する場合は、冒頭に
+`my warm_fill = (244, 231, 204)` を置き、本文では `\colorbox(strut=true, warm_fill)[最大値]` と書く。
+`strut=true` は `\strut` と同じく、文字の上下に標準の行の高さと深さを確保する。
+
+枠の内側で式をそろえる例。左辺が空の続きの行にも整列位置を残す。
+
+```yu
+$$
+    boxed(aligned(
+        a & = f(1.25, y);
+        & <= c
+    ))
+$$
 ```
 
 手書きの文献一覧は `\thebibliography` に `\bibitem` を置く。

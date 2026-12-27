@@ -741,9 +741,17 @@ impl Document {
             if s.starts_with(')') {
                 parens = parens.saturating_sub(1);
             }
-            if matches!(grid.last(), Some(&"gathered" | &"stack" | &"aligned"))
+            if matches!(grid.last(), Some(&"gathered" | &"aligned"))
                 || grid.is_empty() && context == MathContext::ArrayCell
             {
+                // Commas delimit neither rows nor cells in aligned and
+                // gathered. Hide the punctuation from the enclosing
+                // argument parser (e.g. \boxed) until the grid is restored.
+                if argument && braces == 0 && !grid.is_empty() && s.starts_with(',') {
+                    self.atom(", ");
+                    s = s[1..].trim_start();
+                    continue;
+                }
                 if let Some(rest) = s.strip_prefix(';') {
                     self.atom(r#" ";" "#);
                     s = rest;
@@ -843,10 +851,6 @@ impl Document {
                 continue;
             }
             if s.starts_with('&') {
-                if grid.last() == Some(&"stack") {
-                    s = s[1..].trim_start();
-                    continue;
-                }
                 self.atom(match grid.last() {
                     None if nested => " quad ",
                     Some(&"cases" | &"aligned") | None => " & ",
@@ -1776,11 +1780,8 @@ impl Document {
                         {
                             Some(alignment::nested_alignment(next).unwrap_or(""))
                         }
-                        "aligned"
-                            if cmd == "end"
-                                && matches!(grid.last(), Some(&"stack" | &"aligned")) =>
-                        {
-                            grid.last().copied()
+                        "aligned" if cmd == "end" && grid.last() == Some(&"aligned") => {
+                            Some("aligned")
                         }
                         "gathered"
                             if cmd == "begin"

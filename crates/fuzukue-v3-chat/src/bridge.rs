@@ -69,6 +69,23 @@ pub fn project_component(name: &str) -> bool {
         )
 }
 
+// A project-local skill can supply TeX dependencies, including the
+// secondary files loaded by a package. This is not a project directory
+// for ordinary reads, editing or discovery.
+fn skill_style_asset(rel: &str) -> bool {
+    rel.strip_prefix(".agents/skills/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(_, asset)| asset.starts_with("assets/"))
+        && matches!(
+            rel.rsplit_once('.').map(|p| p.1),
+            Some("sty" | "def" | "cls")
+        )
+        && rel
+            .split('/')
+            .skip(1)
+            .all(|part| project_component(part) && !part.eq_ignore_ascii_case("reference"))
+}
+
 fn allowed(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".yu.map.json") {
@@ -200,15 +217,7 @@ impl Project {
             "Project unavailable"
         );
         if !rel.is_empty() {
-            let skill_style = kind == InputKind::Style
-                && rel
-                    .strip_prefix(".agents/skills/")
-                    .and_then(|path| path.split_once('/'))
-                    .is_some_and(|(_, asset)| asset.starts_with("assets/"))
-                && matches!(
-                    rel.rsplit_once('.').map(|p| p.1),
-                    Some("sty" | "def" | "cls")
-                );
+            let skill_style = kind == InputKind::Style && skill_style_asset(rel);
             for (i, name) in rel.split('/').enumerate() {
                 // A paper can have a local literature/reference/ tree.
                 // Only explicit listing or figure inputs may read it.

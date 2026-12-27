@@ -2207,6 +2207,28 @@ The same holds for $y$.
     }
 
     #[test]
+    fn color_boxes_keep_the_named_fill_strut_and_inline_formula() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{xcolor}
+\definecolor{warm}{HTML}{F4E7CC}
+\begin{document}
+The \colorbox{warm}{\strut maximum} occurs at \colorbox{warm}{$x=1$}.
+Another \colorbox[RGB]{100,150,200}{case}.
+Use \colorbox{warm}{$\partial_t u$} and \textcolor[RGB]{0,0,255}{$a\parallel b$}.
+\end{document}",
+            &[
+                "my warm_fill = (244, 231, 204)",
+                r"\colorbox(strut=true, warm_fill)[maximum]",
+                r"\colorbox(warm_fill)[$ x=1 $]",
+                r"\colorbox((100,150,200))[case]",
+                r"\colorbox(warm_fill)[$ partial",
+                r"\textcolor(0,0,255)[$ a",
+            ],
+        )
+    }
+
+    #[test]
     fn inline_box_macro_keeps_its_size_and_following_theorem_paragraph() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{amsthm}
@@ -3408,6 +3430,28 @@ B & 2\\
     }
 
     #[test]
+    fn a_sized_final_cell_stays_inside_its_spanning_row() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{booktabs}
+\begin{document}
+\begin{frame}{Rows}
+\small
+\begin{tabular}{ll}
+Left & Right\\[2pt]
+\addlinespace[1mm]
+\multicolumn{2}{r}{\scriptsize Sum of $a+b$}
+\end{tabular}
+\end{frame}
+\end{document}",
+            &[
+                "space_after=1)[Left & Right]",
+                "\\multicolumn(2, \"right\")\n\n                \\scriptsize:\n                    Sum of $ a+b $",
+            ],
+        )
+    }
+
+    #[test]
     fn article_tables_keep_local_line_breaks_and_flexible_columns() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
@@ -3643,7 +3687,7 @@ See \eqref{eq:one}.
                 "multline(Delta (x,y) Big(bar),\n      x-y,\n      Big(bar) +z)",
                 "multline(x,\n      matrix(\n          a, b;\n          c, d\n      ))",
                 "gathered(\n        x,y;\n        y,z\n    )",
-                "stack(\n        x,y;\n        z,w\n    )",
+                "aligned(\n        & x,y;\n        & z,w\n    )",
                 "f(x,y)",
                 "Big(bar)",
             ],
@@ -3660,9 +3704,18 @@ See \eqref{eq:one}.
 \begin{frame}
 \[\boxed{\begin{aligned}&f\ncirc g\\ &\qquad\le x\end{aligned}}\]
 \[\boxed{\begin{aligned}a&=b\\ c&=d\end{aligned}}\]
+\[\boxed{\begin{aligned}a&=b\\ &\le c\end{aligned}}\]
+\[\boxed{\begin{aligned}&f(x,y),g(z)\\ &\le u\end{aligned}}\]
 \end{frame}
 \end{document}",
-            &["boxed(stack(", "negthin", "boxed(aligned(", "wide <="],
+            &[
+                "boxed(aligned(\n            & f",
+                "negthin",
+                "a & =b;",
+                "& <= c",
+                "f(x, y), g(z)",
+                "wide <=",
+            ],
         )
     }
 

@@ -214,6 +214,23 @@ fn display_edges(content: &str) -> Option<(bool, bool)> {
     last.map(|ends| (first, ends))
 }
 
+fn inline_color_body(body: &str) -> bool {
+    // Look at the entire control word. In particular, \partial and
+    // \parallel inside inline math do not start a new paragraph.
+    !body.trim().is_empty()
+        && !body.contains("$$")
+        && !body.contains("\n\n")
+        && !body.match_indices('\\').any(|(i, _)| {
+            matches!(
+                command(&body[i..]),
+                Some((
+                    "begin" | "par" | "parbox" | "paragraph" | "parskip" | "parindent" | "\\" | "[",
+                    _
+                ))
+            )
+        })
+}
+
 fn after_paragraph(before: &str) -> bool {
     let previous = before.trim_end_matches([' ', '\t', '\r', '\n']);
     previous.ends_with(r"\par")
@@ -4320,7 +4337,36 @@ impl Document {
                     let (ink, tail) =
                         theme::color_argument(&self.text[..self.preamble_end], t).unwrap();
                     next = tail;
-                    if cmd == "textcolor" {
+                    if cmd == "colorbox" {
+                        if let (Some([r, g, b]), Some((body, after))) = (ink, group(tail)) {
+                            let (flag, body) = match command(body.trim_start()) {
+                                Some(("strut", rest)) => ("strut=true, ", rest.trim_start()),
+                                _ => ("", body),
+                            };
+                            let (foreground, body) = match command(body.trim_start()) {
+                                Some(("color", rest)) => {
+                                    theme::color_argument(&self.text[..self.preamble_end], rest)
+                                        .unwrap_or((None, body))
+                                }
+                                _ => (None, body),
+                            };
+                            if inline_color_body(body)
+                                && !body.contains(r"\qrcode")
+                                && !body.contains(r"\includegraphics")
+                            {
+                                self.emit(format!(r"\colorbox({flag}({r},{g},{b}))["));
+                                if let Some([r, g, b]) = foreground {
+                                    self.emit(format!(r"\textcolor({r},{g},{b})["));
+                                }
+                                self.render(body, depth + 1)?;
+                                if foreground.is_some() {
+                                    self.emit("]");
+                                }
+                                self.emit("]");
+                                next = after;
+                            }
+                        }
+                    } else {
                         if let Some((body, after)) = group(tail) {
                             if let Some(rule) = body.trim().strip_prefix(r"\rule").and_then(|s| {
                                 let (width, t) = group(s)?;
@@ -4346,14 +4392,7 @@ impl Document {
                                 self.emit("\n\n}\n\n");
                                 self.paragraph();
                                 next = after;
-                            } else if !body.contains(r"\begin")
-                                && !body.contains(r"\par")
-                                && !body.contains(r"\\")
-                                && !body.contains(r"\[")
-                                && !body.contains("$$")
-                                && !body.contains("\n\n")
-                                && !body.trim().is_empty()
-                            {
+                            } else if inline_color_body(body) {
                                 if let Some([r, g, b]) = ink {
                                     // The argument is a local group. A size declaration
                                     // here must not split a frame inside an inline span.

@@ -74,28 +74,24 @@ pub(super) fn tagged_rows(body: &str) -> Option<&str> {
 }
 
 // Within a box, argument, delimiter or matrix, the row breaks belong
-// to the inner formula. A leading & on every row is one left column.
+// to the inner formula. Preserve a leading & even when some (or all)
+// of the left-hand cells are empty.
 pub(super) fn nested_alignment(s: &str) -> Option<&'static str> {
     let (body, _) = super::environments::parts(s, "aligned")?;
     let body = super::option(body)
         .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
         .map_or(body, |(_, rest)| rest);
-    let mut shape = None;
-    for row in rows(body)? {
+    let rows = rows(body)?;
+    for &row in &rows {
         let cells = columns(row)?;
-        let [left, right] = cells.as_slice() else {
+        let [_, right] = cells.as_slice() else {
             return None;
         };
         if right.is_empty() || super::numbering::tag(row).is_some() {
             return None;
         }
-        let kind = if left.is_empty() { "stack" } else { "aligned" };
-        if shape.is_some_and(|prev| prev != kind) {
-            return None;
-        }
-        shape = Some(kind);
     }
-    shape
+    (!rows.is_empty()).then_some("aligned")
 }
 
 pub(super) fn rows(s: &str) -> Option<Vec<&str>> {

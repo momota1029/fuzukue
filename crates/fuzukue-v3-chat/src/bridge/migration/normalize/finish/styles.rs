@@ -3,10 +3,7 @@
 use super::*;
 
 fn inline_color(text: &str) -> Option<theme::Color> {
-    let mut values = text
-        .strip_prefix(r"\textcolor(")?
-        .strip_suffix(")[")?
-        .split(',');
+    let mut values = text.split(',');
     let mut byte = || values.next()?.trim().parse::<u8>().ok();
     let rgb = [byte()?, byte()?, byte()?];
     values.next().is_none().then_some(rgb)
@@ -126,13 +123,27 @@ pub(super) fn blocks(theme: &theme::Theme, header: &str, edits: &mut [Change], e
 
 pub(super) fn palette(preamble: &str, header: &str, edits: &mut [Change], extra: &mut String) {
     let mut uses = BTreeMap::<_, Vec<usize>>::new();
+    let mut fills = BTreeMap::<_, Vec<(usize, bool)>>::new();
     for (i, edit) in edits.iter().enumerate() {
-        if let Some(rgb) = inline_color(&edit.insert) {
-            uses.entry(rgb).or_default().push(i);
+        if let Some(body) = edit.insert.strip_suffix(")[") {
+            if let Some(rgb) = body.strip_prefix(r"\textcolor(").and_then(inline_color) {
+                uses.entry(rgb).or_default().push(i);
+            } else if let Some(arg) = body.strip_prefix(r"\colorbox(") {
+                let strut = arg.strip_prefix("strut=true, ");
+                if let Some(rgb) = strut
+                    .unwrap_or(arg)
+                    .strip_prefix('(')
+                    .and_then(|v| v.strip_suffix(')'))
+                    .and_then(inline_color)
+                {
+                    fills.entry(rgb).or_default().push((i, strut.is_some()));
+                }
+            }
         }
     }
     uses.retain(|_, indices| indices.len() >= 3);
-    if uses.is_empty() {
+    fills.retain(|_, indices| indices.len() >= 2);
+    if uses.is_empty() && fills.is_empty() {
         return;
     }
     let defined = preamble.split(r"\definecolor{").skip(1).filter_map(|s| {
@@ -183,8 +194,19 @@ pub(super) fn palette(preamble: &str, header: &str, edits: &mut [Change], extra:
         .into_iter()
         .filter_map(|key| Some((key, theme::color(preamble, key)?)));
     for (key, rgb) in defined.chain(defaults) {
-        if uses.is_empty() {
+        if uses.is_empty() && fills.is_empty() {
             break;
+        }
+        if let Some(indices) = fills.remove(&rgb) {
+            let name = format!("{key}_fill");
+            if binding_available(header, extra, &name) {
+                let [r, g, b] = rgb;
+                extra.push_str(&format!("my {name} = ({r}, {g}, {b})\n"));
+                for (index, strut) in indices {
+                    let flag = if strut { "strut=true, " } else { "" };
+                    edits[index].insert = format!(r"\colorbox({flag}{name})[");
+                }
+            }
         }
         let Some(indices) = uses.remove(&rgb) else {
             continue;

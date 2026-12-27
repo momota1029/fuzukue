@@ -236,7 +236,7 @@ def test(case, converter, base):
             r"\table[22%,68%]", r"\row(gap=2.5)[Name & Value]", r"[32mm,X]",
             r'\row(above="top")[\strong[Entry] & Value]', r"\table(size=8)[l,c,r]",
             r'\multicolumn(2, "left")', r'\multicolumn(3, "right")',
-            r'\shortstack("right")', r'[20mm,X,r:30mm]', r'\cell()',
+            r'\shortstack("right")', r'[20mm,X,r:30mm]', r'\cell()', r'\cells(space_after=2)',
         )) or "│" in draft or r"\literal(" in draft:
             raise ValueError("table cells, widths or row styles were lost")
         check_tables(path / "main.pdf", path / "out/main.pdf")

@@ -200,6 +200,44 @@ def export(folder, api, source, label):
     return tex, pages(pdf), pages(compile_tex(folder / label, tex))
 
 
+def highlights(root, api, converter):
+    source = PREAMBLE.replace(r"\begin{document}", r"""
+\definecolor{warm}{HTML}{F4E7CC}
+\begin{document}""") + r"""
+\begin{frame}{Color boxes}
+Mark \colorbox{warm}{\strut Maximum} at \colorbox{warm}{$x=1$}.
+\begin{tabular}{lc}
+Left & \colorbox{warm}{Right}\\
+\addlinespace[2mm]
+After & End\\
+\end{tabular}
+\end{frame}
+\end{document}"""
+    folder, draft = import_tex(root, api, converter, "highlights", source)
+    check("highlights", draft.count(r"\colorbox(") == 3 and
+          "my warm_fill = (244, 231, 204)" in draft and
+          r"\colorbox(strut=true, warm_fill)[Maximum]" in draft and
+          "space_after=2" in draft, draft)
+    edited = draft.replace("244, 231, 204", "182, 224, 173").replace("Maximum", "Minimum")
+    tex, native, printed = export(folder, api, edited, "changed")
+    check("highlights", tex.count(r"\colorbox[RGB]{182,224,173}") == 3 and
+          r"\strut" in tex and r"\addlinespace[" in tex, tex)
+    for path in [folder / "changed.pdf", folder / "changed" / "main.pdf"]:
+        with pymupdf.open(path) as pdf:
+            check("highlights", len(pdf) == 1, len(pdf))
+            p = pdf[0]
+            marks = [d["rect"] for d in p.get_drawings() if d.get("fill") and
+                     tuple(round(c*255) for c in d["fill"]) == (182, 224, 173)]
+            check("highlights", len(marks) == 3, (path.name, marks))
+            for word in ("Minimum", "Right"):
+                hits = p.search_for(word)
+                check(word, len(hits) == 1 and any(m.contains((hits[0].tl + hits[0].br) / 2)
+                                                   for m in marks), (hits, marks))
+    for words, _ in (native, printed):
+        check("highlights", "Maximum" not in words[0] and "After" in words[0], words)
+    print("Beamer: one palette edit preserves three highlights, a strut and inter-row space")
+
+
 def cover_metrics(path):
     """First glyph origin and type size per line, excluding the footer."""
     with pymupdf.open(path) as doc:
@@ -364,6 +402,7 @@ def main():
         docs = root / "docs"
         docs.mkdir()
         with v3["server"](args.server.resolve(), docs, root / "state") as addr, v3["client"](addr) as api:
+            highlights(root, api, args.converter.resolve())
             cover(root, api, args.converter.resolve())
             explicit(root, api, args.converter.resolve())
             author_year(root, api, args.converter.resolve())
