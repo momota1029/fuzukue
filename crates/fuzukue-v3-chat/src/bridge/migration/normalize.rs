@@ -2010,6 +2010,21 @@ impl Document {
             if s.starts_with('{') {
                 if let Some((inside, tail)) = group(s) {
                     let mut part = inside.trim();
+                    // Footnotes and source lines can switch a local command
+                    // before declaring a colour and size. Keep the binding
+                    // local and parse the remaining declarations together.
+                    if self.slides && self.layout.styled_frame() {
+                        if let Some(("let", args)) = command(part) {
+                            self.scopes.push(BTreeMap::new());
+                            if let Some(rest) = self.reading_command("let", args, depth)? {
+                                self.render(&format!("{{{rest}}}"), depth + 1)?;
+                                self.restore_bindings();
+                                s = tail;
+                                continue;
+                            }
+                            self.restore_bindings();
+                        }
+                    }
                     let mut size = None;
                     let mut point_size = None;
                     let mut leading = None;
@@ -2219,7 +2234,7 @@ impl Document {
                     // A size and face declaration covers every line in the
                     // group. Emit one editable phrase per explicit line.
                     if let Some(n) = size.filter(|_| {
-                        js_size
+                        (js_size || self.slides && self.layout.styled_frame())
                             && !multi
                             && !custom_title
                             && !content.contains(r"\begin")
@@ -2234,8 +2249,14 @@ impl Document {
                                 if bold {
                                     self.emit(r"\strong[");
                                 }
+                                if let Some([r, g, b]) = color {
+                                    self.emit(format!("\\textcolor({r},{g},{b})["));
+                                }
                                 self.emit(format!("{}[", size_command(n)));
                                 self.render(line.trim(), depth + 1)?;
+                                if color.is_some() {
+                                    self.emit("]");
+                                }
                                 self.emit(if bold { "]]" } else { "]" });
                             }
                             let Some(rest) = more else {
@@ -4692,10 +4713,13 @@ impl Document {
                     next = group(group(t).unwrap().1).unwrap().1
                 }
                 "rule" if group(skip_option(t)).and_then(|p| group(p.1)).is_some() => {
+                    let shift = option(t).map(|(n, _)| n);
                     let (w, t) = group(skip_option(t)).unwrap();
                     let (h, tail) = group(t).unwrap();
                     next = tail;
-                    if let Some(rule) = self
+                    if let Some(rule) = self.slide_rule(w, h, shift) {
+                        self.emit(rule);
+                    } else if let Some(rule) = self
                         .layout
                         .horizontal_rule(w, h, [0; 3])
                         .filter(|_| !self.slides)
@@ -5065,7 +5089,13 @@ impl Document {
                             && (self.layout.js.is_some()
                                 || self.layout.ams.is_some()
                                 || self.stock_deck()
+                                || self.slides && self.layout.styled_frame()
                                 || self.talkstyle && self.layout.theme.is_some());
+                        let emphasis_ink = if italic && cmd == "emph" && self.slides {
+                            self.slide_emphasis_color()
+                        } else {
+                            None
+                        };
                         let sans = cmd == "textsf"
                             && (self.layout.js.is_some() || self.layout.ams.is_some())
                             && !body.contains("\n\n");
@@ -5090,9 +5120,15 @@ impl Document {
                             loop {
                                 let (line, more) = metadata_row(lines);
                                 if !line.is_empty() {
+                                    if let Some([r, g, b]) = emphasis_ink {
+                                        self.emit(format!("\\textcolor({r},{g},{b})["));
+                                    }
                                     self.emit(face);
                                     self.render(line, depth + 1)?;
                                     self.emit("]");
+                                    if emphasis_ink.is_some() {
+                                        self.emit("]");
+                                    }
                                 }
                                 let Some(rest) = more else { break };
                                 self.paragraph();
@@ -5243,7 +5279,7 @@ impl Document {
                     self.paragraph();
                 }
                 "smallskip" | "medskip" | "bigskip"
-                    if self.layout.flowing || self.slides && self.layout.screen.classic =>
+                    if self.slides && self.layout.styled_frame() =>
                 {
                     self.paragraph();
                     self.emit(format!(r"\{cmd}()"));

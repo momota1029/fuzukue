@@ -428,6 +428,38 @@ pub(super) fn point_scope(mut text: &str) -> (&str, &str) {
 }
 
 impl Document {
+    pub(super) fn slide_rule(&self, w: &str, h: &str, raise: Option<&str>) -> Option<String> {
+        if !self.slides || !self.layout.styled_frame() {
+            return None;
+        }
+        let mm = |text: &str| {
+            let text = text.trim();
+            let bp = if let Some(value) = text.strip_suffix("em") {
+                value.trim().parse::<f64>().ok()? * self.slide_spacing.em() * PT
+            } else {
+                points(text)?
+            };
+            Some(bp * 25.4 / 72.)
+        };
+        let (w, h) = (mm(w)?, mm(h)?);
+        let shift = raise.map_or(Some(0.), mm)?;
+        let page = self.layout.screen;
+        if !(0.001..=page.width * 25.4 / 72.).contains(&w)
+            || !(0.001..=page.height * 25.4 / 72.).contains(&h)
+            || shift.abs() > page.height * 25.4 / 72.
+            || !shift.is_finite()
+        {
+            return None;
+        }
+        let n = super::theme::native::number;
+        let lift = if shift == 0. {
+            String::new()
+        } else {
+            format!("raise = {}, ", n(shift))
+        };
+        Some(format!(r"\rule({lift}{}, {})", n(w), n(h)))
+    }
+
     pub(super) fn point_block(
         &mut self,
         size: f64,

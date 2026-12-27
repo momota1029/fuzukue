@@ -1,7 +1,7 @@
 //! Literal Beamer headline and footline boxes. Leave the spacing between
 //! section names to the text shaper, including after a label is edited.
 use super::super::{group, layout::points, paper::Screen};
-use super::{color, plain_tag, typography::template, Color};
+use super::{color, plain_literal, typography::template, Color};
 
 const PT: f64 = 72. / 72.27;
 const CM: f64 = 72. / 2.54;
@@ -17,8 +17,17 @@ pub(super) enum Foot {
     Text { prefix: String, baseline: f64 },
     Count { prefix: String, baseline: f64 },
 }
+pub(super) struct Divider {
+    pub(super) width: f64,
+    pub(super) weight: f64,
+    pub(super) gap: f64,
+    pub(super) color: Color,
+    pub(super) height: f64,
+}
 pub(in super::super) struct Furniture {
     pub(super) head: Option<Head>,
+    pub(super) stripe: Option<(f64, Color)>,
+    pub(super) divider: Option<Divider>,
     pub(super) foot: Option<Foot>,
     pub(super) ink: Color,
     pub(super) current: Color,
@@ -34,7 +43,71 @@ fn dim(s: &str, k: &str, ex: f64) -> Option<f64> {
 }
 fn literal(s: &str) -> Option<String> {
     let text = s.trim().replace(r"\'{e}", "é").replace(r"\quad", "　");
-    plain_tag(&text).then_some(text)
+    // A running title can be longer than a navigation tab. The type
+    // and layout checks still apply to the entire literal.
+    plain_literal(&text, 96).then_some(text)
+}
+
+fn stripe(source: &str) -> Option<(f64, Color)> {
+    let head = template(source, "headline")?.trim();
+    let head = if let Some(tail) = head.strip_prefix(r"\hbox") {
+        let (inner, rest) = group(tail)?;
+        if !rest.trim().is_empty() {
+            return None;
+        }
+        inner.trim()
+    } else {
+        head
+    };
+    let (ink, tail) = group(head.strip_prefix(r"\color")?)?;
+    let (width, tail) = group(tail.trim_start().strip_prefix(r"\rule")?)?;
+    let (weight, rest) = group(tail)?;
+    let weight = points(weight)?;
+    if !rest.trim().is_empty() || width.trim() != r"\paperwidth" || !(0.05..=12.).contains(&weight)
+    {
+        return None;
+    }
+    Some((weight, color(source, ink)?))
+}
+
+fn divider(source: &str, s: &str, page: Screen, ex: f64) -> Option<Divider> {
+    let (before, tail) = s.split_once(r"\rule")?;
+    let ink = color(source, group(before.rsplit_once(r"\color")?.1)?.0)?;
+    let (width, tail) = group(tail)?;
+    let (weight, rest) = group(tail)?;
+    let (left, right) = page.precise_margins();
+    let width = match width.trim() {
+        r"\textwidth" | r"\linewidth" => page.width - left - right,
+        w => {
+            page.width
+                - points(
+                    w.strip_prefix(r"\dimexpr\paperwidth-")?
+                        .strip_suffix(r"\relax")?,
+                )?
+        }
+    };
+    let height = dim(s, "ht=", ex)? + dim(s, "dp=", ex)?;
+    let weight = points(weight)?;
+    let rest = rest.trim_start().strip_prefix(r"\par")?.trim_start();
+    let gap = if let Some(tail) = rest.strip_prefix(r"\vspace") {
+        points(group(tail)?.0)?
+    } else {
+        0.
+    };
+    if !(1.0..page.width - left - 1.).contains(&width)
+        || !(0.05..=6.).contains(&weight)
+        || !(1.0..=50.).contains(&height)
+        || !(0.0..height).contains(&gap)
+    {
+        return None;
+    }
+    Some(Divider {
+        width,
+        weight,
+        gap,
+        color: ink,
+        height,
+    })
 }
 impl Furniture {
     pub(super) fn read(source: &str, screen: Screen, ipa: bool, accent: Color) -> Self {
@@ -128,6 +201,10 @@ impl Furniture {
         })();
         Self {
             head,
+            stripe: stripe(source),
+            divider: matches!(&foot, Some(Foot::Text { .. }))
+                .then(|| divider(source, s, screen, ex))
+                .flatten(),
             foot,
             ink,
             current: accent,

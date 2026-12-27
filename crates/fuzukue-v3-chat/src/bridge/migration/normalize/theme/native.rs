@@ -62,34 +62,42 @@ impl Options {
             self.add(key, ink(value));
         }
     }
-    fn call(&self, f: &str) -> String {
+    // Each call indents its own arguments, including continuation lines
+    // of nested calls. A parent never needs to know how deep they are.
+    fn call(&self, f: &str, outer: bool) -> String {
         if self.0.is_empty() {
             format!("{f} {{}}")
-        } else if self.0.iter().map(String::len).sum::<usize>() < 65 {
+        } else if !outer
+            && !self.0.iter().any(|s| s.contains('\n'))
+            && self.0.iter().map(String::len).sum::<usize>() < 65
+        {
             format!("{f}({})", self.0.join(", "))
         } else {
-            let mut result = format!("{f}(\n        ");
-            let mut len = 8;
-            for item in &self.0 {
-                if len > 8 {
-                    if len + item.len() > 88 {
-                        result.push_str(",\n        ");
-                        len = 8;
+            let mut result = format!("{f}(\n    ");
+            let mut len = 0;
+            let mut separate = outer;
+            for (i, item) in self.0.iter().enumerate() {
+                let nested = item.contains('\n');
+                if i != 0 {
+                    if separate || nested || len + item.len() > 80 {
+                        result.push_str(",\n    ");
+                        len = 0;
                     } else {
                         result.push_str(", ");
                         len += 2;
                     }
                 }
-                result.push_str(item);
+                separate = outer || nested;
+                result.push_str(&item.replace('\n', "\n    "));
                 len += item.len();
             }
-            result.push_str("\n    )");
+            result.push_str("\n)");
             result
         }
     }
     fn child(&mut self, name: &str, f: &str, args: Options) {
         if !args.0.is_empty() {
-            self.add(name, args.call(f));
+            self.add(name, args.call(f, false));
         }
     }
 }
@@ -109,7 +117,8 @@ impl Theme {
         let math = match s.alphabet {
             Alphabet::NewTx => "newtx",
             Alphabet::Sans if s.liberation => "sansmath",
-            Alphabet::Serif if s.liberation || s.ipa => "serifmath",
+            Alphabet::Serif if s.liberation || s.ipa || s.heros => "serifmath",
+            Alphabet::Math if s.heros => "serifmath",
             _ => "",
         };
         if !math.is_empty() {
@@ -142,6 +151,12 @@ impl Theme {
         }
         if let Some((size, gap, ink)) = s.section {
             args.diff("section", size, 0.);
+            if s.section_bold {
+                args.add("section_bold", true);
+            }
+            if s.section_link {
+                args.add("section_link", true);
+            }
             args.diff("gap", gap, 0.);
             args.color("muted", ink, [89, 100, 130]);
         }
@@ -184,6 +199,12 @@ impl Theme {
         let mut args = Options::default();
         if let Some(s) = &self.style {
             args.diff("space", s.top, 0.);
+            if self.rules.is_none() && s.bars.is_none() {
+                if let Some((weight, ink)) = s.furniture.stripe {
+                    args.diff("stripe", weight, 0.);
+                    args.color("stroke", ink, [0; 3]);
+                }
+            }
         }
         if let Some(rules) = &self.rules {
             if let Some(p) = &rules.progress {
@@ -240,6 +261,20 @@ impl Theme {
         args.diff("bottom", self.screen.height - baseline, 0.);
         args.diff("right", right, 0.);
         args.color("color", color, [82, 101, 116]);
+        if let Some(line) = self
+            .style
+            .as_ref()
+            .filter(|s| s.bars.is_none())
+            .and_then(|s| s.furniture.divider.as_ref())
+        {
+            let mut args_line = Options::default();
+            args_line.add("width", number(line.width));
+            args_line.diff("weight", line.weight, 72. / 72.27);
+            args_line.diff("gap", line.gap, 0.);
+            args_line.color("color", line.color, [0; 3]);
+            args.diff("height", line.height, 0.);
+            args.child("divider", "foot_rule", args_line);
+        }
         args.0.push(string(title));
         args
     }
@@ -302,7 +337,7 @@ pub(in super::super) fn writer(
         changes.push(Change {
             start: prefix.len() - line.len(),
             end: prefix.len() + GET.len(),
-            insert: format!("talk(\n    {}\n)", args.0.join(",\n    ")),
+            insert: args.call("talk", true),
         });
         return true;
     }
@@ -430,7 +465,7 @@ pub(in super::super) fn writer(
         }
     }
     args.0.push("manuscript::get()".into());
-    let insert = format!("beamer(\n    {}\n)", args.0.join(",\n    "));
+    let insert = args.call("beamer", true);
     changes.push(Change {
         start: 0,
         end: 0,

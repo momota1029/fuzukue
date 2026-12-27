@@ -256,6 +256,31 @@ impl Document {
         }
     }
 
+    // A local \let can switch back to the plain italic definition
+    // for bibliography titles. Inspect the binding at the use site.
+    pub(super) fn slide_emphasis_color(&self) -> Option<[u8; 3]> {
+        let (1, body) = self.macros.get("emph")? else {
+            return None;
+        };
+        let mut rest = group(body.trim())
+            .filter(|(_, rest)| rest.trim().is_empty())
+            .map_or(body.trim(), |(inner, _)| inner.trim());
+        let mut ink = None;
+        while let Some((cmd, t)) = command(rest) {
+            match cmd {
+                "itshape" | "slshape" | "em" => rest = t.trim_start(),
+                "color" => {
+                    let (color, t) =
+                        super::theme::color_argument(&self.text[..self.preamble_end], t)?;
+                    ink = color;
+                    rest = t.trim_start();
+                }
+                _ => return None,
+            }
+        }
+        (rest == "#1").then_some(ink).flatten()
+    }
+
     pub(super) fn reading_command<'s>(
         &mut self,
         cmd: &str,

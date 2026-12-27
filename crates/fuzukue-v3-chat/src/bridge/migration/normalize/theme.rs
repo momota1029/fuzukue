@@ -210,7 +210,10 @@ pub(super) struct Theme {
     tags: std::collections::BTreeMap<usize, String>,
 }
 pub(super) fn plain_tag(text: &str) -> bool {
-    text.chars().count() <= 34
+    plain_literal(text, 34)
+}
+fn plain_literal(text: &str, limit: usize) -> bool {
+    text.chars().count() <= limit
         && !text.contains(['\\', '"', '{', '}', '$'])
         && !text.chars().any(char::is_control)
 }

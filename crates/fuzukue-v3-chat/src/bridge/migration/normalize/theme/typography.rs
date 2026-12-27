@@ -29,6 +29,7 @@ pub(super) struct Style {
     pub(super) ipa: bool,
     pub(super) full_width: bool,
     pub(super) liberation: bool,
+    pub(super) heros: bool,
     pub(super) alphabet: Alphabet,
     pub(super) furniture: super::furniture::Furniture,
     pub(super) size: f64,
@@ -38,6 +39,8 @@ pub(super) struct Style {
     pub(super) inset: f64,
     pub(super) underline: Option<TitleRule>,
     pub(super) section: Option<(f64, f64, Color)>,
+    pub(super) section_bold: bool,
+    pub(super) section_link: bool,
     pub(super) subtitle: Option<Subtitle>,
     pub(super) boxed: bool,
     pub(super) title: Color,
@@ -276,10 +279,9 @@ impl Style {
             return None;
         }
         let ipa = source.contains("xeCJK") && source.contains("IPAexGothic");
-        if !ipa
-            && !source.contains("luatexja")
-            && !(source.contains("xeCJK") && source.contains(r"\setbeamercolor{background canvas}"))
-        {
+        // Theme::read has already resolved the canvas, including the
+        // background inherited from Beamer's normal text colour.
+        if !source.contains("luatexja") && !source.contains("xeCJK") {
             return None;
         }
         let title = template(source, "frametitle")?;
@@ -379,6 +381,12 @@ impl Style {
         }
         let gap = if section.is_some() { space(last) } else { 0. };
         let liberation = source.contains(r"\setsansfont{Liberation Sans}");
+        let heros = source
+            .rsplit_once(r"\setsansfont")
+            .and_then(|(_, t)| group(super::super::skip_option(t)))
+            .is_some_and(|(face, _)| {
+                matches!(face.trim(), "TeX Gyre Heros" | "texgyreheros-regular.otf")
+            });
         let furniture = super::furniture::Furniture::read(source, screen, ipa, accent);
         let parskip = super::super::slide_spacing::preamble(source, screen.size);
         let mut style = Self {
@@ -386,6 +394,7 @@ impl Style {
             ipa,
             full_width: !ipa && source.contains("xeCJK") && unscaled_sans(source),
             liberation,
+            heros,
             alphabet: alphabet(source),
             furniture,
             size,
@@ -395,6 +404,10 @@ impl Style {
             inset,
             underline,
             section,
+            section_bold: prefix
+                .split_once(r"\insertsection")
+                .is_some_and(|(line, _)| line.contains(r"\bfseries")),
+            section_link: prefix.contains(r"\insertsectionhead"),
             subtitle,
             boxed,
             title,
@@ -434,6 +447,12 @@ impl Style {
     pub(super) fn face(&self, bold: bool) -> &'static str {
         if self.ipa {
             "ipa"
+        } else if self.heros {
+            if bold {
+                "bold"
+            } else {
+                "heros"
+            }
         } else if self.liberation {
             if bold {
                 "ja-latin-bold"

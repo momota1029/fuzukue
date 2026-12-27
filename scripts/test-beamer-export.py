@@ -175,7 +175,69 @@ Visit \href{https://example.org}{Website}.
 """
 
 
+STRIPES = r"""\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{xeCJK}
+\setCJKsansfont[BoldFont=HaranoAjiGothic-Bold.otf]{HaranoAjiGothic-Medium.otf}
+\setsansfont{texgyreheros-regular.otf}[BoldFont=texgyreheros-bold.otf,ItalicFont=texgyreheros-italic.otf]
+\usefonttheme[onlymath]{serif}
+\definecolor{night}{HTML}{102635}
+\definecolor{bright}{HTML}{F1F6F9}
+\definecolor{muted}{HTML}{A9BDCA}
+\definecolor{teal}{HTML}{59C2B8}
+\definecolor{amber}{HTML}{E0A136}
+\definecolor{border}{HTML}{385363}
+\setbeamercolor{normal text}{fg=bright,bg=night}
+\setbeamercolor{frametitle}{fg=bright,bg=night}
+\setbeamercolor{structure}{fg=teal}
+\setbeamercolor{footline}{fg=muted,bg=night}
+\setbeamerfont{footline}{size=\tiny}
+\setbeamertemplate{navigation symbols}{}
+\setbeamersize{text margin left=8mm,text margin right=8mm}
+\setbeamertemplate{headline}{\hbox{\color{teal}\rule{\paperwidth}{1.4pt}}}
+\setbeamertemplate{frametitle}{%
+  \vspace*{1.5mm}\begin{beamercolorbox}[wd=\paperwidth,leftskip=8mm,rightskip=8mm]{frametitle}%
+  {\fontsize{7.5}{9}\selectfont\bfseries\color{teal}\insertsectionhead}\par\vspace{.8mm}%
+  {\fontsize{17}{20}\selectfont\bfseries\insertframetitle}\par\vspace{.5mm}%
+  {\fontsize{9}{11}\selectfont\color{muted}\insertframesubtitle}%
+  \end{beamercolorbox}\vspace{.8mm}%
+}
+\setbeamertemplate{footline}{%
+  \begin{beamercolorbox}[wd=\paperwidth,ht=3.8mm,dp=1.2mm,leftskip=8mm,rightskip=8mm]{footline}%
+  \color{border}\rule{\dimexpr\paperwidth-16mm\relax}{.3pt}\par\vspace{.5mm}%
+  \color{muted}Workshop notes on linear algebra and geometry\hfill\insertframenumber
+  \end{beamercolorbox}%
+}
+\newcommand{\plainemph}[1]{{\itshape #1}}
+\renewcommand{\emph}[1]{{\color{amber}\itshape #1}}
+\newcommand{\credit}[1]{\vfill{\let\emph\plainemph\color{muted}\fontsize{5.8}{7}\selectfont #1\par}}
+\begin{document}
+\begin{frame}[plain]
+  \vspace*{8mm}
+  {\color{teal}\small WORKSHOP\par}
+  \vspace{10mm}
+  {\fontsize{24}{30}\selectfont\bfseries 行列と\\幾何学\par}
+\end{frame}
+\section{実験 A 前半}
+\begin{frame}[t]{長さの比較}
+  \noindent{\color{teal}\rule{.075cm}{.42cm}}\hspace{.14cm}{\color{teal}\bfseries 結論\par}
+  \bigskip
+  数式と \emph{distance}
+  \[ a^2+b^2=c^2. \]
+  \credit{Source: \emph{Geometry}}
+\end{frame}
+\begin{frame}[t]{図形の比較}
+  ここも \emph{distance}
+\end{frame}
+\section{後半}
+\begin{frame}[t]{まとめ}
+  終わり
+\end{frame}
+\end{document}
+"""
+
+
 def fixtures():
+    yield "stripes", STRIPES, "実験 A 前半", "実験 B 前半", "xelatex"
     yield "links", LINKS, "Website", "Project", "pdflatex"
     yield "wrapped-links", themes["LIGHT"] + WRAPPED_LINKS, "資料と記録", "本文と記録", "xelatex"
     yield "codes", QR_TABLE, "Slides", "Talk", "pdflatex"
@@ -229,7 +291,9 @@ def bands(page):
         rect = shape["rect"]
         if shape["type"] == "s":
             half = shape["width"] / 2
-            rect = rect + (0, -half, 0, half)
+            # A tall rule can be a narrow vertical stroke in XeTeX
+            # and a thick horizontal one in the native PDF.
+            rect = rect + ((-half, 0, half, 0) if rect.width == 0 else (0, -half, 0, half))
         if rect.width < 1 or rect.height < .05:
             continue
         rgb = tuple(round(v * 255) for v in (shape["fill"] or shape["color"]))
@@ -267,7 +331,7 @@ def compare(name, native, compiled):
                     raise ValueError(f"{name} {i}: bar or panel {ink} {rect} -> {color} {area}")
             if name == "equations":
                 links = [[item.get("page") for item in pg.get_links()] for pg in (a, b)]
-                expected = [[1, 1, 0], [], [], [3, 1], [4, 3]][i-1]
+                expected = [0] + [[1, 1, 0], [], [], [3, 1], [4, 3]][i-1]
                 if links != [expected, expected]:
                     raise ValueError(f"equation links changed on page {i}: {links}")
                 for pg in (a, b):
@@ -310,6 +374,54 @@ def reference_pdf(source, native, engine):
     return folder / "main.pdf"
 
 
+def check_stripes(source, main, tex, native, exported):
+    # Appended text remains outside the colour/size and local macro scopes.
+    assert "divider = foot_rule(\n            width =" in main
+    assert "\n        ),\n        \"Workshop notes" in main
+    assert main.count(r"\fontsize(leading=30.0, 24.0)") == 2 and r"\bigskip()" in main
+    assert r"\rule(0.75, 4.2)" in main and r"\rule{0.75mm}{4.2mm}" in tex
+    assert main.count(r"\textit[distance]") == 2 and r"\textit[Geometry]" in main
+    assert r"\section{実験 B 前半}" in tex and "実験 A 前半" not in tex
+
+    def spans(page):
+        return [s for b in page.get_text("dict")["blocks"]
+                for line in b.get("lines", []) for s in line["spans"]]
+
+    def tall_rule(page):
+        [rect] = [box for color, box in bands(page)
+                  if color == (89, 194, 184) and box.height > 8 and box.width < 3]
+        return rect
+
+    def first(page, letter):
+        return next(c["origin"] for b in page.get_text("rawdict")["blocks"]
+                    for line in b.get("lines", []) for s in line["spans"]
+                    for c in s["chars"] if c["c"] == letter)
+
+    with (pymupdf.open(reference_pdf(source, native, "xelatex")) as original,
+          pymupdf.open(native) as draft, pymupdf.open(exported) as tex_pdf):
+        expected = tall_rule(original[1])
+        # Only the ink depth differs between the two 17pt headings.
+        shift = first(original[2], "こ")[1] - first(original[1], "結")[1]
+        assert .05 < shift < .09, shift
+        for doc in (original, draft, tex_pdf):
+            assert [[l.get("page") for l in page.get_links()] for page in doc] == [[], [1], [1], [3]]
+            bar = tall_rule(doc[1])
+            assert abs(bar.width-expected.width) < .02 and abs(bar.height-expected.height) < .02
+            assert abs(bar.x0-expected.x0) < .02 and abs(bar.y0-expected.y0) < .02, (doc.name, bar, expected)
+            for page, letters in [(1, "B前長結d"), (2, "B前図こd")]:
+                for letter in letters:
+                    a, b = first(original[page], letter), first(doc[page], letter)
+                    assert max(abs(x-y) for x,y in zip(a,b)) < .02, (doc.name, page, letter, a, b)
+            for s in ("行列と", "幾何学"):
+                assert any(s in a["text"] and abs(a["size"]-24*72/72.27) < .02
+                           and "Bold" in a["font"] for a in spans(doc[0]))
+            for i in (1, 2):
+                assert any("distance" in a["text"] and a["color"] == 0xe0a136 for a in spans(doc[i]))
+            assert any("Geometry" in a["text"] and a["color"] == 0xa9bdca for a in spans(doc[1]))
+            assert any("Workshop" in a["text"] for a in spans(doc[1]))
+            assert not any(a["color"] == 0 and a["text"].strip() for a in spans(doc[1]))
+
+
 def check_wrapped_links(source, native, exported):
     def links(page):
         return sorted([(link["uri"], link["from"]) for link in page.get_links() if "uri" in link],
@@ -343,7 +455,7 @@ def check_equations(source, native, exported):
                 assert len(original) == 3 and len(rows) == (3 if i == 2 else 0)
                 for target in pages[1:]:
                     assert "(2)は1ページ" in "".join(target.get_text().split())
-                    assert [link.get("page") for link in target.get_links()] == [0, 0]
+                    assert [link.get("page") for link in target.get_links()] == [0, 0, 0]
             elif not rows:
                 raise ValueError(f"missing original equation on page {i}")
             for target in pages[1:]:
@@ -400,8 +512,9 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
                 if source.count(marker) != output.count(marker):
                     raise ValueError(f"split {env} environment")
             assert r"\notag" in output
-            assert sorted(re.findall(r"\\label\{([^}]+)\}", output)) == sorted(
-                re.findall(r"\\label\{([^}]+)\}", source))
+            # The template links the section head to its first frame.
+            labels = re.findall(r"\\label\{([^}]+)\}", source) + ["yu-frame-section-1"]
+            assert sorted(re.findall(r"\\label\{([^}]+)\}", output)) == sorted(labels)
             if name == "equations":
                 assert r"\tag{A}" in output and r"\tag*{S1}" in output
                 for ref in (r"\eqref{e:first}", r"\eqref{mn}", r"\ref{xy}", r"\eqref{last}"):
@@ -453,6 +566,8 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
             check_equations(source, native, dest / "main.pdf")
         if name == "wrapped-links":
             check_wrapped_links(source, native, dest / "main.pdf")
+        if name == "stripes":
+            check_stripes(source.replace(old, new, 1), main, tex, native, dest / "main.pdf")
 
 
 def main():

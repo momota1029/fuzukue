@@ -18,7 +18,7 @@ permissions:
 env:
   APPS_REV: b6983ace09add316f3c07216e8cd5e7fec699c12
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: 40db850b3419c7749b1b12c0ab4ae3c9b87006ae
+  YULANG_REV: fbee73c4fed4edace9984aa1d413723ca12fafcd
   CARGO_INCREMENTAL: '0'
 
 jobs:
