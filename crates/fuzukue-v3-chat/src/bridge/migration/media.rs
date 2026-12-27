@@ -1,7 +1,7 @@
 //! Figure attachments for reviewed drafts and standalone exports. Resolve literal
 //! names from the current manuscript, never from the sidecar supplied by a caller.
 use super::{
-    book::Book,
+    book::{moved_topic, Book},
     ensure,
     syntax::{command, group, opaque, option},
     Project, Result,
@@ -196,14 +196,14 @@ fn page_number(options: &str) -> Option<usize> {
 
 const MAX_SEARCH: usize = 512;
 
-struct Search<'a> {
+pub(super) struct Search<'a> {
     root: &'a str,
     base: &'a str,
     dirs: Vec<String>,
 }
 
 impl<'a> Search<'a> {
-    fn new(project: &'a Project, entry: &'a str, tex: &str) -> Self {
+    pub(super) fn new(project: &'a Project, entry: &'a str, tex: &str) -> Self {
         let root = project
             .root
             .file_name()
@@ -220,7 +220,7 @@ impl<'a> Search<'a> {
     // Preserve TeX's explicit path and the existing entry-relative precedence.
     // A bare name never searches sibling projects. Normalize each graphicspath
     // directory together with the requested name, including moved projects.
-    fn choices(&self, raw: &str) -> Option<(usize, Vec<String>)> {
+    pub(super) fn choices(&self, raw: &str) -> Option<(usize, Vec<String>)> {
         let t = raw.strip_prefix(r"\includegraphics")?;
         let (options, t) = option(t).unwrap_or(("", t));
         let (name, "") = group(t)? else { return None };
@@ -235,6 +235,17 @@ impl<'a> Search<'a> {
             "png" | "jpeg" | "jpg" | "pdf" => &[""],
             _ => return None,
         };
+        // A paper-local reference tree is an explicit attachment. Do not
+        // turn this into a lookup in the workspace's reference library.
+        let literal = name.trim().trim_start_matches("./");
+        if literal.split('/').next()?.eq_ignore_ascii_case("reference") {
+            let file = format!("{}{literal}", self.base);
+            let local = *candidates(self.root, &file).first()?;
+            return Some((
+                page,
+                suffixes.iter().map(|ext| format!("{local}{ext}")).collect(),
+            ));
+        }
         let path = *candidates(self.root, name).first()?;
         let mut choices = Vec::new();
         for base in [self.base, ""] {
@@ -254,6 +265,22 @@ impl<'a> Search<'a> {
             }
             if base.is_empty() {
                 break;
+            }
+        }
+        // Respect both explicit TeX search locations before trying the
+        // paper's new home. This also applies to paths in \graphicspath.
+        for dir in &self.dirs {
+            let Some(moved) = moved_topic(self.base, &format!("{dir}{path}")) else {
+                continue;
+            };
+            if candidates(self.root, &moved).is_empty() {
+                continue;
+            }
+            for suffix in suffixes {
+                let candidate = format!("{moved}{suffix}");
+                if !choices.contains(&candidate) {
+                    choices.push(candidate);
+                }
             }
         }
         Some((page, choices))
@@ -327,7 +354,7 @@ impl Book {
             let Some((page, choices)) = search.choices(&raw) else {
                 continue;
             };
-            for input in choices {
+            for input in choices.iter().cloned() {
                 let kind = input.rsplit_once('.').unwrap().1.to_ascii_lowercase();
                 if missing.contains(&input) {
                     continue;
@@ -379,6 +406,13 @@ impl Book {
                 }
                 self.media.files.insert(output, bytes);
                 break;
+            }
+            if !self.media.names.contains_key(&raw) {
+                for name in choices {
+                    if missing.contains(&name) {
+                        self.waiting.absent(project, &name);
+                    }
+                }
             }
         }
         if !self.media.files.is_empty() {

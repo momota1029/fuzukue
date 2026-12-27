@@ -75,6 +75,46 @@ impl<'a> Counters<'a> {
 }
 
 impl Catalog {
+    // Standalone TeX may carry the external label in its own preamble.
+    // Only accept literal numbers and the three empty hyperlink fields.
+    // Neither an embedded command nor an auxiliary file is consulted.
+    pub(super) fn standalone<'a>(&mut self, tail: &'a str) -> Option<&'a str> {
+        let (key, tail) = group(tail)?;
+        let (fields, after) = group(tail)?;
+        let (number, tail) = group(fields)?;
+        let (page, rest) = group(tail)?;
+        let valid = |v: &str| {
+            v == "??"
+                || (!v.is_empty()
+                    && v.len() <= 180
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".:-+".contains(&b)))
+        };
+        if rest != "{}{}{}"
+            || !valid_key(key)
+            || key.is_empty()
+            || !valid(number)
+            || !valid(page)
+            || self.labels.len() >= 40000
+        {
+            return None;
+        }
+        if self.labels.contains_key(key) {
+            self.labels.insert(key.into(), None);
+            self.pages.remove(key);
+        } else {
+            self.record(
+                "",
+                key,
+                (number != "??").then(|| ("external", number.to_owned())),
+            );
+            if page != "??" {
+                self.pages.insert(key.into(), page.to_owned());
+            }
+        }
+        Some(after)
+    }
+
     fn record(&mut self, prefix: &str, key: &str, target: Option<(&str, String)>) {
         if valid_key(key) && !key.is_empty() && self.labels.len() < 40000 {
             self.labels
@@ -262,6 +302,20 @@ impl Catalog {
             s = t;
             budget = budget.saturating_sub(1);
             match cmd {
+                // Saving a class command does not execute it. In
+                // particular \let\original\appendix must not turn all
+                // chapter numbers into letters in a standalone section.
+                "let" => {
+                    if let Some((_, rest)) = command(t.trim_start()) {
+                        s = rest.trim_start();
+                        if let Some(rhs) = s.strip_prefix('=') {
+                            s = rhs.trim_start();
+                        }
+                        if let Some((_, after)) = command(s) {
+                            s = after;
+                        }
+                    }
+                }
                 "begingroup" if active => {
                     if scopes.len() >= 64
                         || counters.prefix.len()
@@ -402,7 +456,7 @@ impl Catalog {
                     s = rest;
                     current = stack.pop().and_then(|(_, label)| label);
                 }
-                "appendix" => {
+                "appendix" if active => {
                     counters.appendix = true;
                     counters.count.insert("section", 0);
                     counters.count.insert("chapter", 0);
@@ -572,7 +626,12 @@ impl Document {
             number
         };
         if valid_key(key) {
-            self.emit(format!("\\external_ref(\"{key}\",\"{value}\")"));
+            let command = if page {
+                "external_page"
+            } else {
+                "external_ref"
+            };
+            self.emit(format!("\\{command}(\"{key}\",\"{value}\")"));
         } else {
             self.text.push_str("??");
         }
@@ -583,6 +642,67 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_label_numbers_and_pages_keep_their_distinct_keys() {
+        let doc = Document::parse(
+            r"\documentclass{amsart}
+            \newlabel{P:thm}{{A.1}{15}{}{}{}}
+            \newlabel{P:eq}{{4}{??}{}{}{}}
+            \begin{document}
+            See \ref*{P:thm}, page \pageref*{P:thm}, equation \eqref{P:eq} on page \pageref{P:eq}.
+            \end{document}",
+            false,
+        )
+        .unwrap();
+        for call in [
+            r#"\external_ref("P:thm","A.1")"#,
+            r#"\external_page("P:thm","15")"#,
+            r#"\external_ref("P:eq","(4)")"#,
+            r#"\external_page("P:eq","??")"#,
+        ] {
+            assert!(
+                doc.markers.iter().any(|item| item == call),
+                "{:?}",
+                doc.markers
+            );
+        }
+        let mut cat = Catalog::default();
+        assert!(cat.standalone(r"{x}{{\input{file}}{9}{}{}{}}").is_none());
+        assert!(cat.is_empty());
+        cat.standalone(r"{x}{{3}{2}{}{}{}}").unwrap();
+        cat.standalone(r"{x}{{4}{9}{}{}{}}").unwrap();
+        assert!(cat.labels["x"].is_none() && !cat.pages.contains_key("x"));
+    }
+    #[test]
+    fn an_appendix_alias_is_not_an_appendix_boundary() {
+        let mut c = Catalog::default();
+        c.add(
+            "",
+            r"\documentclass{jsarticle}
+            \let\original\appendix
+            \renewcommand{\appendix}{\original\gdef\thesection{\Alph{section}}}
+            \newtheorem{lemma}{Lemma}[section]
+            \begin{document}
+            \section{Main}\label{main}
+            \let\old = \section
+            \let \saved = \appendix
+            \section{Methods}\label{method}
+            \begin{lemma}\label{l}Proof.\end{lemma}
+            \appendix\section{Data}\label{data}
+            \section{Proofs}\label{proofs}\end{document}",
+        );
+        for (k, n) in [
+            ("main", "1"),
+            ("method", "2"),
+            ("l", "2.1"),
+            ("data", "A"),
+            ("proofs", "B"),
+        ] {
+            assert_eq!(c.labels[k].as_ref().unwrap().1, n, "{k}");
+        }
+    }
+
     #[test]
     fn external_numbers_and_ambiguous_labels() {
         let mut c = Catalog::default();

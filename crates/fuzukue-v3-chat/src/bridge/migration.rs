@@ -315,6 +315,7 @@ impl Project {
                 || manifest["document_hooks"] == true
                 || manifest["missing_bibliographies"].is_array()
                 || manifest["missing_inputs"].is_array()
+                || manifest["awaiting_inputs"].is_array()
                 || manifest["inputs"].as_object().unwrap().len() > 1
                 || doc.text != book.tex;
             let origin = if changed { &outputs.snapshot } else { path };
@@ -349,11 +350,8 @@ impl Project {
             (!book.bib.is_empty()).then_some(outputs.bibliography.as_str()),
         )?;
         if changed {
-            doc.record_aliases(&mut manifest);
+            doc.record_manifest(&mut manifest);
             card_spans(&doc, &response["map"], &mut manifest)?;
-            manifest["notes"] = json!(doc.notes);
-            manifest["pending"] = json!(doc.pending);
-            manifest["tokens"] = json!(doc.markers);
             response["map"]["project"] = manifest;
         }
         let mut map = response["map"].take();
@@ -523,11 +521,8 @@ impl Project {
             if flatten {
                 manifest["flatten_highlights"] = json!(true);
             }
-            doc.record_aliases(&mut manifest);
+            doc.record_manifest(&mut manifest);
             card_spans(&doc, map, &mut manifest)?;
-            manifest["notes"] = json!(doc.notes);
-            manifest["pending"] = json!(doc.pending);
-            manifest["tokens"] = json!(doc.markers);
             ensure!(
                 *info == manifest && path == outputs.snapshot,
                 "原稿、文献または画像が更新されました。変換をやり直してください"
@@ -3040,6 +3035,29 @@ P(B)&=y\tag{\text{4'}}
 \end{document}",
             &[r"\align:", r#"\tag("2.1")"#, r#"\tag("4'")"#],
         )
+    }
+
+    #[test]
+    fn attachment_labels_record_literal_requests_without_implying_pdf_embedding() -> Result<()> {
+        let source = r"\documentclass{article}
+\newcommand{\entryfile}[1]{\csname file@#1\endcsname}
+\expandafter\def\csname file@alpha\endcsname{model.py}
+\begin{document}
+\textattachfile[mimetype=text/plain]{assets/\entryfile{alpha}}{Read code}.
+\attachfile[icon=Paperclip]{assets/data.zip}
+\textattachfile{assets/\unknown{key}}{Read supplement}.
+\end{document}";
+        let doc = normalize::Document::parse(source, false)?;
+        let mut map = serde_json::json!({});
+        doc.record_manifest(&mut map);
+        assert_eq!(
+            map["attachment_requests"],
+            serde_json::json!(["assets/data.zip", "assets/model.py"])
+        );
+        assert!(doc.notes.iter().any(|s| s.contains("パスが未確定")));
+        assert!(map.get("awaiting_inputs").is_none());
+        assert!(map.get("inputs").is_none());
+        verify_layout_fixture(source, &["Read code", "data.zip", "Read supplement"])
     }
 
     #[test]

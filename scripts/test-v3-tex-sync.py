@@ -186,6 +186,43 @@ def split_roundtrip(root):
     request(root, "clean")
 
 
+def editor_root(root):
+    part = "parts/intro.tex"
+    master = "editions/draft.tex"
+    old = "parts/old.tex"
+    for folder in ("parts", "editions"):
+        (root / folder).mkdir(parents=True)
+    intro = "% !TeX root = ../editions/draft.tex\nA short introduction.\n"
+    (root / part).write_text(intro, encoding="utf8")
+    (root / old).write_text(r"\documentclass{article}\begin{document}Old.\input{intro}\end{document}", encoding="utf8")
+    request(root, "applied", part, "sync")
+    draft = (root / part).with_suffix(".yu")
+    sidecar = draft.with_suffix(".yu.map.json")
+    info = json.loads(sidecar.read_bytes())["project"]
+    assert info["awaiting_inputs"] == [master] and old not in info["inputs"]
+    source = r"""\documentclass{article}
+\begin{document}
+\section{First}
+\input{../parts/intro}
+\end{document}"""
+    (root / master).write_text(source, encoding="utf8")
+    status = request(root, "tracked", part, "status")
+    assert status["changed"] == [master], status
+    automatic = dict(paired_only=True, follow=status["version"])
+    plan = request(root, "ready", part, **automatic)
+    apply(root, "applied", plan, part, **automatic)
+    info = json.loads(sidecar.read_bytes())["project"]
+    assert info["parent"] == master and old not in info["inputs"]
+    preview = request(root, "preview", part, "preview",
+                      buffers={part: intro.replace("short", "long")})
+    assert preview["entry"] == master and "long introduction" in preview["files"]["draft.yu"]
+    change(draft, "short introduction", "new introduction")
+    request(root, "applied", part, "sync")
+    assert (root / part).read_text(encoding="utf8") == intro.replace("short", "new")
+    assert (root / master).read_text(encoding="utf8") == source
+    request(root, "clean", part)
+
+
 def chapter_page_retry(root):
     # Let only the first parent lookup fail. Verifying a partial draft
     # must not attempt a second layout or invent a change to its inputs.
@@ -910,6 +947,108 @@ def relative_paths(root):
     assert snapshot(root) == before and outside.read_bytes() == b"Unrelated"
 
 
+def late_inputs(root):
+    # The author moved writing/results to papers/results before sending
+    # the data, local style and figure to the coauthor.
+    entry = "papers/results/main.tex"
+    draft, sidecar = entry[:-3] + "yu", entry[:-3] + "yu.map.json"
+    values = "papers/results/generated/values.inc"
+    image = "papers/results/generated/plot.png"
+    style = "papers/results/styles/notation.sty"
+    code = "papers/results/reference/demo.m"
+    source = br"""\documentclass[11pt]{amsart}
+\usepackage{graphicx}
+\usepackage{styles/notation}
+\input{writing/results/generated/values.inc}
+\begin{document}
+\section{Results}
+This paragraph stays editable.
+
+Release \BuildVersion, error \MaxError{} ppm.
+
+\begin{table}[ht]
+\centering
+\small\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrr}
+\hline
+model & time & max\\
+ & seconds & ppm\\
+\hline
+\GeneratedRows
+\hline
+\end{tabular}%
+}
+\end{table}
+\includegraphics{writing/results/generated/plot}
+\lstinputlisting[language=Matlab,firstline=2,lastline=2]{reference/demo.m}
+\end{document}
+"""
+    data = br"""\newcommand{\BuildVersion}{3.12.3}
+\newcommand{\MaxError}{2.50}
+\newcommand{\GeneratedRows}{%
+First $x$ & 1.2 & 0.50\\
+Second & 3.4 & 2.50\\
+}
+"""
+    png = base64.b64decode(runpy.run_path(str(Path(__file__).with_name("test-v3.py")))["PNG"])
+    (root / entry).parent.mkdir(parents=True)
+    (root / entry).write_bytes(source)
+    request(root, "applied", entry, "sync")
+    expected = {values, image, style, code}
+    before = request(root, "tracked", draft, "status")
+    assert not before["changed"] and not before["missing"]
+    assert expected <= set(before["inputs"])
+    assert expected <= set(request(root, "preview", entry, "preview")["inputs"])
+    request(root, "clean", entry)
+    saved = (root / sidecar).read_bytes()
+    previous = json.loads(saved)
+    assert expected <= set(previous["project"].pop("awaiting_inputs"))
+    # An older map has only missing_inputs and the literal figure request.
+    (root / sidecar).write_text(json.dumps(previous), encoding="utf8")
+    legacy = request(root, "tracked", draft, "status")
+    assert {values, image, code} <= set(legacy["inputs"]) and not legacy["changed"]
+    assert "reference/demo.m" not in legacy["inputs"]
+    (root / sidecar).write_bytes(saved)
+    change(root / draft, "stays editable", "has local edits")
+    for name, content in [(image, png), (values, data), (style, br"\newcommand{\XY}{Z}"),
+                          (code, b"omitted\nlocaldata = 42\nomitted\n")]:
+        path = root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(content)
+    status = request(root, "tracked", draft, "status")
+    assert status["local"] and not status["missing"]
+    assert set(status["changed"]) == expected
+    automatic = dict(paired_only=True, follow=status["version"])
+    plan = request(root, "ready", draft, **automatic)
+    change(root / values, "3.12.3", "3.12.4")
+    before = snapshot(root)
+    apply(root, "error", plan, draft, **automatic)
+    assert snapshot(root) == before
+    automatic["follow"] = request(root, "tracked", draft, "status")["version"]
+    plan = request(root, "ready", draft, **automatic)
+    assert plan["outgoing"] and not any(f["path"] in expected | {entry} for f in plan["files"])
+    apply(root, "applied", plan, draft, **automatic)
+    assert (root / entry).read_bytes() == source
+    text = (root / draft).read_text(encoding="utf8")
+    assert "This paragraph has local edits." in text
+    assert "Release 3.12.4, error 2.50 ppm." in text
+    assert r"\table(width=100, size=9)[l,r,r]:" in text
+    assert r"\row[ & seconds & ppm]" in text
+    assert "First $ x $ & 1.2 & 0.50" in text and "Second & 3.4 & 2.50" in text
+    assert "main-figure-1.png" in text and "GeneratedRows" not in text
+    assert "localdata" in text and "omitted" not in text
+    assert not json.loads((root / sidecar).read_bytes())["project"]["pending"]
+    after = request(root, "tracked", draft, "status")
+    assert after["local"] and not after["changed"] and not after["missing"]
+    request(root, "applied", draft, "sync")
+    assert (root / entry).read_bytes() == source.replace(b"stays editable", b"has local edits")
+    request(root, "clean", entry)
+    (root / values).unlink()
+    lost = request(root, "tracked", draft, "status")
+    assert lost["missing"] == [values]
+    request(root, "error", draft, paired_only=True, follow=lost["version"])
+
+
 def moved_figures(root):
     # Only the source and the files referenced by the project travel with
     # a coauthor. A formerly occupied filename may now be available.
@@ -1505,6 +1644,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

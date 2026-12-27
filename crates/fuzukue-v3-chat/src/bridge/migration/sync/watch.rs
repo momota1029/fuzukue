@@ -1,11 +1,13 @@
 //! Cheap subscription for editor file watchers. A notification only checks
-//! files already named by a valid migration. No Yulang or TeX is started.
+//! files already named by a migration, including awaited inputs. No
+//! Yulang or TeX is started.
 //! A later write always rebuilds the correspondence from the chosen entry.
 pub(super) mod cache;
+use super::super::book::Waiting;
 use super::{files, project_component, stamp, Batch, Project, Result, Value};
 use anyhow::{ensure, Context};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // The pair can move to a different directory or be opened with a different
 // editor workspace root. Rebase only the prefix shared with the old entry.
@@ -28,6 +30,28 @@ fn relocated(old: &str, entry: &str, path: &str) -> Option<String> {
     let input = path.split('/').collect::<Vec<_>>();
     b.extend_from_slice(input.strip_prefix(&a[..])?);
     Some(b.join("/"))
+}
+
+// A coauthor can add a new \input before its file. Preserve the existing
+// draft if this could actually be a lost or renamed chapter. Compare the
+// freshly imported dependencies, not just the files still present on disk.
+pub(super) fn keeps_sources(previous: &Value, incoming: &Value, entry: &str) -> bool {
+    let map = &previous["project"];
+    let Some(current) = incoming["project"]["inputs"].as_object() else {
+        return false;
+    };
+    let Some(old) = map["entry"].as_str() else {
+        // A plain one-file import has no project manifest.
+        return !map.is_object()
+            && previous["origin"]["path"].as_str() == Some(entry)
+            && current.contains_key(entry);
+    };
+    map["inputs"].as_object().is_some_and(|files| {
+        files.contains_key(old)
+            && files.keys().all(|key| {
+                relocated(old, entry, key).is_some_and(|path| current.contains_key(&path))
+            })
+    })
 }
 
 pub(super) fn status(
@@ -70,6 +94,29 @@ pub(super) fn status(
         known.contains_key(entry) && known.len() <= 4096,
         "入力の記録が不正です"
     );
+    // A missing dependency at import time is different from a previously
+    // used file being deleted. Notify only when the former appears, and
+    // include its revision in the follow ticket just like a regular input.
+    let mut awaited = BTreeSet::new();
+    for name in Waiting::from_map(project, old, map).paths {
+        if let Some(path) = relocated(old, entry, &name) {
+            if known.contains_key(&path) || batch.pins.contains_key(&path) {
+                continue;
+            }
+            match project.attachment(&path) {
+                Ok(p) if p.is_file() => {
+                    known.insert(path, String::new());
+                }
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    awaited.insert(path);
+                }
+                _ => (),
+            }
+        }
+    }
     let mut changed = Vec::new();
     let mut missing = Vec::new();
     let mut total = 0usize;
@@ -93,7 +140,11 @@ pub(super) fn status(
         .as_str()
         .or_else(|| previous["draft"]["revision"].as_str());
     let local = batch.pins[draft].as_deref() != saved;
-    let inputs = known.keys().chain(batch.pins.keys()).collect::<Vec<_>>();
+    let inputs = known
+        .keys()
+        .chain(batch.pins.keys())
+        .chain(&awaited)
+        .collect::<Vec<_>>();
     let version = stamp(serde_json::to_vec(&(&batch.pins, &revisions, &missing))?);
     Ok(json!({
         "status":"tracked", "entry":entry, "draft":draft, "inputs":inputs, "files":[],

@@ -250,6 +250,13 @@ impl Book {
                 return Some(path);
             }
         }
+        // Missing system packages are normal. Only a literal local
+        // directory indicates a style expected to arrive in the project.
+        if name.contains('/') {
+            for path in visited {
+                self.waiting.absent(project, &path);
+            }
+        }
         None
     }
 

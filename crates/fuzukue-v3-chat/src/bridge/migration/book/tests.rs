@@ -410,6 +410,134 @@ fn repeated_frame_spans_follow_the_active_branch_in_presentation_order() -> Resu
 }
 
 #[test]
+fn xr_expands_the_other_papers_inputs_without_adding_edit_targets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = root(&dir);
+    let root = dir.path();
+    fs::create_dir_all(root.join("other/parts"))?;
+    fs::create_dir_all(root.join("other/output"))?;
+    fs::write(
+        root.join("other/output/paper.aux"),
+        r"\newlabel{thm}{{44}{12}}",
+    )?;
+    fs::write(
+        root.join("other/defs.tex"),
+        r"\newtheorem{theorem}{Theorem}[section]",
+    )?;
+    fs::write(
+        root.join("other/parts/first.tex"),
+        r"\section{First}\label{first}\begin{theorem}\label{thm}Private text.\end{theorem}",
+    )?;
+    fs::write(
+        root.join("other/paper.tex"),
+        r"\documentclass{amsart}
+        \externaldocument[skip:]{unrelated}
+        \input{defs}
+        \begin{document}
+        \input{parts/first}
+        \include{parts/later}
+        \section{Last}\label{last}
+        \bibliography{unrelated}
+        \end{document}",
+    )?;
+    fs::write(
+        root.join("main.tex"),
+        r"\documentclass{amsart}
+        \externaldocument[P:]{other/output/paper.aux}
+        \begin{document}
+        See \ref{P:first}, \ref{P:thm} and \ref{P:last}.
+        \end{document}",
+    )?;
+    let read = || Book::read(&project, "main.tex");
+    let book = read()?;
+    let doc = book.document(false)?;
+    assert!(
+        doc.markers
+            .iter()
+            .any(|s| s == r#"\external_ref("P:thm","1.1")"#),
+        "{:?}",
+        doc.markers
+    );
+    assert!(doc.pending.iter().any(|s| s.contains("P:last")));
+    assert!(book.waiting.paths.contains("other/parts/later.tex"));
+    fs::write(root.join("other/parts/later.tex"), r"\section{Second}")?;
+    let book = read()?;
+    let doc = book.document(false)?;
+    assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+    assert!(doc
+        .markers
+        .iter()
+        .any(|s| s == r#"\external_ref("P:last","3")"#));
+    assert!(!book.tex.contains("Private text"));
+    assert!(book.leaves.iter().all(|l| l.path == "main.tex"));
+    assert!(book.files.contains_key("other/parts/later.tex"));
+    assert!(book.files.contains_key("other/defs.tex"));
+    assert!(book.files.keys().all(|key| key.ends_with(".tex")));
+    assert!(book.waiting.paths.is_empty(), "{:?}", book.waiting.paths);
+    fs::write(root.join("other/parts/later.tex"), r"\input{paper}")?;
+    assert!(read()?
+        .document(false)?
+        .pending
+        .iter()
+        .any(|s| s.contains("P:last")));
+    for parent in ["output", "out", "build", ".temp"] {
+        assert_eq!(super::xr::source(&format!("{parent}/paper")), "paper");
+    }
+    fs::write(
+        root.join("other/output/paper.tex"),
+        r"\documentclass{article}
+        \begin{document}\section{Short edition}\label{last}\end{document}",
+    )?;
+    let explicit = read()?;
+    assert!(explicit.files.contains_key("other/output/paper.tex"));
+    assert!(!explicit.files.contains_key("other/paper.tex"));
+    assert!(explicit
+        .document(false)?
+        .markers
+        .iter()
+        .any(|s| s == r#"\external_ref("P:last","1")"#));
+    Ok(())
+}
+
+#[test]
+fn relative_reference_is_paper_local_and_never_the_top_level_library() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let p = root(&dir);
+    for folder in ["reading/reference", "reference"] {
+        fs::create_dir_all(p.root.join(folder))?;
+    }
+    let source = r"\documentclass{article}\begin{document}
+        \lstinputlisting{reference/code.py}\includegraphics{reference/plot.png}
+        \end{document}";
+    for name in ["main.tex", "reading/main.tex"] {
+        fs::write(p.root.join(name), source)?;
+    }
+    fs::write(p.root.join("reference/code.py"), "reserved")?;
+    fs::write(p.root.join("reference/plot.png"), b"\x89PNG\r\n\x1a\nA")?;
+    let read = |name: &str| -> Result<Book> {
+        let mut b = Book::read(&p, name)?;
+        b.load_media(&p, name, false, &[])?;
+        Ok(b)
+    };
+    let root = read("main.tex")?;
+    assert!(
+        root.listings.is_empty() && root.media.files.is_empty() && root.waiting.paths.is_empty()
+    );
+    let book = read("reading/main.tex")?;
+    assert!(book.waiting.paths.contains("reading/reference/code.py"));
+    assert!(book.waiting.paths.contains("reading/reference/plot.png"));
+    fs::write(p.root.join("reading/reference/code.py"), "print(42)")?;
+    fs::write(
+        p.root.join("reading/reference/plot.png"),
+        b"\x89PNG\r\n\x1a\nB",
+    )?;
+    let book = read("reading/main.tex")?;
+    assert_eq!(book.listings["reference/code.py"], "print(42)");
+    assert!(book.media.files.contains_key("figure-1.png"));
+    Ok(())
+}
+
+#[test]
 fn archived_external_names_require_a_unique_sibling_and_all_referenced_labels() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let project = root(&dir);
@@ -548,6 +676,88 @@ fn a_missing_style_does_not_hide_unknown_or_malformed_picture_commands() -> Resu
     assert!(doc.markers.iter().any(|m| m.ends_with("[Last]")));
     assert!(doc.notes.iter().any(|m| m.contains("gdbeamer.sty")));
     Ok(())
+}
+
+#[test]
+fn editor_root_selects_a_verified_sibling_edition_for_import_and_preview() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = root(&dir);
+    fs::create_dir(project.root.join("editions"))?;
+    fs::create_dir(project.root.join("paper"))?;
+    let master = "editions/new draft.tex";
+    let child = "paper/intro.tex";
+    let text = concat!(
+        "\u{feff}% !TeX program = lualatex\n",
+        "  %!TEX   Root = \"../editions/new draft.tex\"\n",
+        "Intro $\\Sphere$."
+    );
+    let parent = r"\documentclass{article}
+\newcommand{\Sphere}{\mathbb{S}}
+\begin{document}New edition.\input{../paper/intro}\end{document}";
+    fs::write(project.root.join(master), parent)?;
+    fs::write(project.root.join(child), text)?;
+    fs::write(
+        project.root.join("paper/old.tex"),
+        r"\documentclass{article}\begin{document}Old edition.\input{intro}\end{document}",
+    )?;
+    let part = Book::read(&project, child)?;
+    assert_eq!(part.parent.as_deref(), Some(master));
+    assert!(part.tex.contains(r"\newcommand{\Sphere}"));
+    assert!(!part.tex.contains("New edition"));
+    assert!(!part.files.contains_key("paper/old.tex"));
+    let buffers = [(child.to_owned(), text.replace("Intro", "Edited"))].into();
+    let (name, preview) = Book::preview(&project, child.into(), &buffers)?;
+    assert_eq!(name, master);
+    assert!(preview.tex.contains("Edited"));
+    assert!(preview.tex.contains("New edition"));
+
+    // A master that has stopped including this file isn't a match.
+    fs::write(
+        project.root.join(master),
+        parent.replace(r"\input{../paper/intro}", ""),
+    )?;
+    let stale = Book::read(&project, child)?;
+    assert!(stale.parent.is_none());
+    assert!(stale
+        .styles
+        .warnings
+        .iter()
+        .any(|s| s.contains("!TeX root")));
+    fs::remove_file(project.root.join(master))?;
+    let missing = Book::read(&project, child)?;
+    assert!(missing.parent.is_none());
+    assert!(missing.waiting.paths.contains(master));
+    fs::write(project.root.join(child), "Intro\n% !TeX root = missing.tex")?;
+    assert_eq!(
+        Book::read(&project, child)?.parent.as_deref(),
+        Some("paper/old.tex")
+    );
+    Ok(())
+}
+
+#[test]
+fn editor_roots_stay_inside_the_project_and_cannot_choose_between_conflicting_hints() {
+    use super::paths::{root, Root};
+    let child = "text/intro.tex";
+    for invalid in [
+        "../..//elsewhere.tex",
+        "../../elsewhere.tex",
+        "/outside.tex",
+        "../reference/doc.tex",
+        r"C:\private\doc.tex",
+        "../build/generated.tex",
+        "./intro.tex",
+        "input.bib",
+        "a.tex\n% !TeX root = b.tex",
+    ] {
+        let source = format!("% !TeX root = {invalid}\nSection");
+        assert!(matches!(root(child, &source), Root::Invalid), "{invalid}");
+    }
+    assert!(matches!(root(child, "% !TeX root = ..\\main.tex"), Root::Named(s) if s == "main.tex"));
+    assert!(matches!(
+        root(child, "\\begin{verbatim}\n% !TeX root = main.tex"),
+        Root::Discover
+    ));
 }
 
 #[test]

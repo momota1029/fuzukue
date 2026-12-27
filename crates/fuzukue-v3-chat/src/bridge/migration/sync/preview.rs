@@ -88,6 +88,14 @@ pub(super) fn preview(request: Value) -> Result<Value> {
                 .into_iter()
                 .flat_map(|m| m.keys())
         })
+        .map(String::as_str)
+        .chain(
+            manifest["awaiting_inputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
         .collect();
     let assets = book.media.files.clone();
     let outputs = Outputs::new(&entry, "")?;

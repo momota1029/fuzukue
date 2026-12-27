@@ -327,6 +327,13 @@ impl Document {
                     }
                 }
             }
+            "attachfile" => {
+                if let Some((key, after)) = group(skip_option(t)) {
+                    let path = self.attachment_note(key);
+                    self.plain_or_literal(path.rsplit('/').next().unwrap_or(&path));
+                    return Ok(Some(after));
+                }
+            }
             "textattachfile" | "hypertarget" => {
                 if let Some(((key, _), (body, after))) =
                     group(skip_option(t)).and_then(|pair| Some((pair, group(pair.1)?)))
@@ -375,10 +382,19 @@ impl Document {
         Ok(None)
     }
 
-    fn attachment_note(&mut self, key: &str) {
-        let path = self.literal_value(key).unwrap_or_else(|| key.to_string());
-        let item = format!("添付ファイルは参照元に保持: {path}");
-        self.notes.insert(item);
+    fn attachment_note(&mut self, key: &str) -> String {
+        if let Some(path) = self.resource_path(key).filter(|p| !p.is_empty()) {
+            self.attachments.insert(path.clone());
+            self.notes.insert(format!(
+                "添付ファイルは表示名のみ変換。PDF には未埋め込み: {path}"
+            ));
+            path
+        } else {
+            self.notes.insert(format!(
+                "添付ファイルのパスが未確定。PDF には未埋め込み: {key}"
+            ));
+            key.to_owned()
+        }
     }
 
     // \renewcommand{\the<counter>}{<identifier>} followed by a
@@ -599,6 +615,7 @@ impl Document {
         }
         if args.len() == 1 && body == r"\mbox{#1}\allowbreak" {
             self.render(args[0], depth + 1)?;
+            self.emit(r"\allowbreak()");
             return Ok(true);
         }
         if self.layout.js.is_none() && !self.slides {

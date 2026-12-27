@@ -8,11 +8,13 @@ mod series;
 mod styles;
 #[cfg(test)]
 mod tests;
+mod waiting;
 mod xr;
 use super::super::project_component;
 use super::syntax::{command, group, opaque};
 use super::{ensure, json, stamp, Context, Project, Result, Value};
 use std::collections::BTreeMap;
+pub(super) use waiting::{moved_topic, Waiting};
 
 /// Original byte ranges in expansion order. A normalized snapshot is
 /// not an editable source and can never substitute for these ranges.
@@ -72,6 +74,35 @@ fn alternatives(t: &str) -> Option<(Inclusion<'_>, Inclusion<'_>, &str)> {
     (key(probe) == key(original.name)).then_some((original, single(no)?, t))
 }
 
+fn listing_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "py" | "jl"
+            | "txt"
+            | "r"
+            | "m"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "hpp"
+            | "rs"
+            | "lean"
+            | "java"
+            | "js"
+            | "ts"
+            | "scala"
+            | "f"
+            | "f90"
+            | "hs"
+            | "go"
+            | "rb"
+            | "sh"
+            | "sql"
+            | "lua"
+    )
+}
+
 fn input_extension(name: &str) -> &'static str {
     if name.trim().to_ascii_lowercase().ends_with(".inc") {
         ".inc"
@@ -111,6 +142,7 @@ pub(super) struct Book {
     shared_bib: bool,
     allow_missing: bool,
     missing_inputs: Vec<String>,
+    pub(super) waiting: Waiting,
     duplicate_keys: Vec<String>,
     external: super::normalize::Catalog,
     external_reads: usize,
@@ -285,6 +317,7 @@ impl Book {
             return Ok(part);
         }
         let mut book = Self::read_entry(project, path, allow_missing)?;
+        book.note_unavailable_root(project, path, &source);
         // Only an explicitly opened file may become a reference sheet.
         // Includes in a manuscript must keep their original semantics.
         book.examples = super::normalize::definitions_sheet(&book.tex);
@@ -311,6 +344,7 @@ impl Book {
             return Ok((book.parent.take().unwrap_or(path), book));
         }
         let mut book = Self::read_buffers(project, &path, true, buffers.clone())?;
+        book.note_unavailable_root(project, &path, &source);
         book.examples = super::normalize::definitions_sheet(&book.tex);
         Ok((path, book))
     }
@@ -326,7 +360,7 @@ impl Book {
             buffers,
             ..Self::default()
         };
-        book.include(project, path, false)?;
+        book.include(project, path, false, &[])?;
         book.split_switched_leaves();
         if book.tex.contains(r"\input") || book.tex.contains(r"\lstinputlisting") {
             book.load_snippets(project, path)?;
@@ -506,6 +540,9 @@ impl Book {
 
     pub fn manifest(&self, entry: &str) -> Value {
         let mut m = json!({"relocated":self.relocated,"entry":entry,"inputs":self.files,"bibliography":!self.bib.is_empty()});
+        if !self.waiting.paths.is_empty() {
+            m["awaiting_inputs"] = json!(self.waiting.paths);
+        }
         if self.amsrefs {
             m["amsrefs"] = json!(true);
         }
@@ -663,6 +700,7 @@ impl Book {
             if !local.to_ascii_lowercase().ends_with(ext) {
                 local.push_str(ext);
             }
+            self.waiting.absent(project, &local);
             return Ok(local);
         }
         let mut shared = name.to_owned();
@@ -670,6 +708,7 @@ impl Book {
             shared.push_str(ext);
         }
         if absolute {
+            self.waiting.absent(project, &shared);
             return Ok(shared);
         }
         let mut path = self.stack[0]
@@ -692,10 +731,8 @@ impl Book {
             // complete directory component, never a substring or a basename
             // alone. The destination still has to be a regular project file.
             if let Some((_, tail)) = shared.split_once('/') {
-                if let Some((topic, _)) = tail.split_once('/') {
-                    let mut dirs = base.split('/');
-                    if let Some(parent) = dirs.next().filter(|_| dirs.next() == Some(topic)) {
-                        let moved = format!("{parent}/{tail}");
+                if tail.contains('/') {
+                    if let Some(moved) = moved_topic(base, &shared) {
                         if project.resolve(&moved).is_ok() {
                             self.relocated.insert(path, moved.clone());
                             return Ok(moved);
@@ -752,9 +789,18 @@ impl Book {
                         if e.downcast_ref::<std::io::Error>()
                             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
                     {
-                        ()
+                        self.waiting.insert(&sibling);
                     }
                     Err(e) => return Err(e),
+                }
+            }
+        }
+        if missing {
+            self.waiting.insert(&path);
+            if path != shared {
+                self.waiting.absent(project, &shared);
+                if let Some(moved) = moved_topic(base, &shared) {
+                    self.waiting.absent(project, &moved);
                 }
             }
         }
@@ -777,18 +823,15 @@ impl Book {
         // Only look for the corresponding visible .tex source. Normal
         // project component checks and revision tracking still apply.
         let path = path.trim().trim_end_matches(".aux");
-        let source;
-        let path = if let Some((base, name)) = path.rsplit_once('/') {
-            if let Some((parent, ".temp" | "build" | "out")) = base.rsplit_once('/') {
-                source = format!("{parent}/{name}");
-                source.as_str()
-            } else {
-                path
-            }
+        let source = xr::source(path);
+        // "output" can also be a real source folder. Prefer that literal
+        // TeX file over the usual auxiliary-file convention when it exists.
+        let source = if source != path && xr::explicit(project, &self.stack[0], path) {
+            path.to_owned()
         } else {
-            path
+            source
         };
-        let Ok(file) = self.relative(project, path, ".tex") else {
+        let Ok(file) = self.relative(project, &source, ".tex") else {
             return Ok(());
         };
         let file = match project.resolve(&file) {
@@ -797,7 +840,8 @@ impl Book {
                 if e.downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
             {
-                let Some(found) = xr::submitted(project, &self.stack[0], path, prefix, referring)
+                let Some(found) =
+                    xr::submitted(project, &self.stack[0], &source, prefix, referring)
                 else {
                     return Ok(());
                 };
@@ -809,8 +853,7 @@ impl Book {
         if self.stack.contains(&file) {
             return Ok(());
         }
-        let text = self.file(project, &file, false)?;
-        self.external.add(prefix, &text);
+        self.external_labels(project, prefix, &file)?;
         Ok(())
     }
     /// Read only static source listings below the open project. Keep
@@ -828,42 +871,12 @@ impl Book {
         let Some((_, ext)) = name.rsplit_once('.') else {
             return Ok(());
         };
-        if !matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "py" | "jl"
-                | "txt"
-                | "r"
-                | "m"
-                | "c"
-                | "h"
-                | "cc"
-                | "cpp"
-                | "hpp"
-                | "rs"
-                | "lean"
-                | "java"
-                | "js"
-                | "ts"
-                | "scala"
-                | "f"
-                | "f90"
-                | "hs"
-                | "go"
-                | "rb"
-                | "sh"
-                | "sql"
-                | "lua"
-        ) {
+        if !listing_extension(&ext.to_ascii_lowercase()) {
             return Ok(());
         }
         let path = if name.split('/').any(|p| p.eq_ignore_ascii_case("reference")) {
             let name = name.trim_start_matches("./");
-            if !name.split('/').all(project_component)
-                || name
-                    .split('/')
-                    .next()
-                    .is_some_and(|p| p.eq_ignore_ascii_case("reference"))
-            {
+            if !name.split('/').all(project_component) {
                 return Ok(());
             }
             let local = self
@@ -871,9 +884,26 @@ impl Book {
                 .first()
                 .and_then(|p| p.rsplit_once('/'))
                 .map(|(dir, _)| format!("{dir}/{name}"));
-            local
-                .filter(|path| project.attachment(path).is_ok())
-                .unwrap_or_else(|| name.to_owned())
+            // "reference/code.m" relative to a paper may be an ordinary
+            // attachment. The project's separate reference library remains
+            // outside the search, even after copying or moving a pair.
+            let shared = !name
+                .split('/')
+                .next()
+                .unwrap()
+                .eq_ignore_ascii_case("reference");
+            let choices = [local.as_deref(), shared.then_some(name)];
+            let Some(path) = choices
+                .into_iter()
+                .flatten()
+                .find(|path| project.attachment(path).is_ok())
+            else {
+                for path in choices.into_iter().flatten() {
+                    self.waiting.absent(project, path);
+                }
+                return Ok(());
+            };
+            path.to_owned()
         } else if let Ok(path) = self.relative(project, name, "") {
             path
         } else {
@@ -925,7 +955,7 @@ impl Book {
                     continue;
                 }
                 ensure!(visited.len() <= 512, "入力ファイルの不足が多すぎます");
-                let path = self.relative(project, &name, ".tex")?;
+                let path = self.relative(project, &name, input_extension(&name))?;
                 if project.resolve(&path).is_err_and(|e| {
                     e.downcast_ref::<std::io::Error>()
                         .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -962,9 +992,15 @@ impl Book {
         }
     }
 
-    fn include(&mut self, project: &Project, path: &str, subfile: bool) -> Result<()> {
+    fn include(
+        &mut self,
+        project: &Project,
+        path: &str,
+        subfile: bool,
+        external_from: &[String],
+    ) -> Result<()> {
         ensure!(
-            self.stack.len() < 32 && !self.stack.iter().any(|p| p == path),
+            self.stack.len() < 32 && !self.stack.iter().chain(external_from).any(|p| p == path),
             "TeX の循環参照または深すぎる読み込み: {path}"
         );
         let source = self
@@ -999,6 +1035,17 @@ impl Book {
                 continue;
             }
             if let Some((cmd, tail)) = command(rest) {
+                if depth == 0 && !external_from.is_empty() {
+                    // Only the other manuscript's numbering matters. Never
+                    // chase another xr edge or merge its BibTeX catalogue.
+                    if matches!(cmd, "externaldocument" | "bibliography" | "addbibresource") {
+                        rest = tail;
+                        continue;
+                    }
+                    if cmd == "includeonly" {
+                        anyhow::bail!("外部原稿の一部だけが指定されています");
+                    }
+                }
                 if depth == 0 {
                     self.paths.observe(rest, cmd);
                 }
@@ -1141,7 +1188,7 @@ impl Book {
                                 }
                             } else {
                                 let first = self.leaves.len();
-                                self.include(project, &file, cmd == "subfile")?;
+                                self.include(project, &file, cmd == "subfile", external_from)?;
                                 // Both spellings above are slices of rest. Generated
                                 // hooks outside the verbatim part have no source site.
                                 let offset = site.command.as_ptr().addr() - rest.as_ptr().addr();

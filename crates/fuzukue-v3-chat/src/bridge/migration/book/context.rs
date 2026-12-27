@@ -2,7 +2,7 @@
 //! document whose literal include graph actually visits this path. For
 //! multiple editions, intersect declarations without choosing a parent.
 use super::super::normalize::Common;
-use super::{command, ensure, group, opaque, Book, Leaf, Project, Result};
+use super::{command, ensure, group, opaque, paths, Book, Leaf, Project, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -253,6 +253,7 @@ impl Book {
         if current.class || current.body.is_some() {
             return Ok(None);
         }
+        let hint = paths::root(path, source);
         let mut dir = path.rsplit_once('/').map_or("", |p| p.0);
         let mut scanned = 0;
         let mut bytes = 0;
@@ -261,8 +262,13 @@ impl Book {
             let mut selected: Option<(Self, usize, usize, String)> = None;
             let mut common = None;
             let mut same_body = true;
-            let Ok(entries) = project.entries(dir, false) else {
-                return Ok(None);
+            let entries = match &hint {
+                paths::Root::Named(master) => vec![(master.clone(), false)],
+                paths::Root::Invalid => return Ok(None),
+                paths::Root::Discover => match project.entries(dir, false) {
+                    Ok(entries) => entries,
+                    Err(_) => return Ok(None),
+                },
             };
             for (candidate, folder) in entries {
                 if folder || candidate == path || !candidate.to_ascii_lowercase().ends_with(".tex")
@@ -353,6 +359,7 @@ impl Book {
                         other.shared_parents.push(name);
                     }
                     other.shared_parents.push(candidate);
+                    other.waiting.extend(book.waiting);
                     for (file, version) in book.files {
                         if let Some(previous) = other.files.insert(file.clone(), version.clone()) {
                             ensure!(previous == version, "{file} が更新されました");
@@ -411,6 +418,7 @@ impl Book {
                 part.shared_parents = book.shared_parents;
                 part.shared_parents.sort();
                 part.alternatives = alternatives;
+                part.waiting.extend(book.waiting);
                 for (file, version) in book.files {
                     if let Some(previous) = part.files.insert(file.clone(), version.clone()) {
                         ensure!(previous == version, "{file} が更新されました");
@@ -427,6 +435,10 @@ impl Book {
                 );
                 return Ok(Some(part));
             }
+            // An explicit but stale root must not select a different edition.
+            if hint != paths::Root::Discover {
+                return Ok(None);
+            }
             if dir.is_empty() {
                 let empty = std::collections::BTreeMap::new();
                 let buffers = preview.unwrap_or(&empty);
@@ -438,5 +450,23 @@ impl Book {
             }
             dir = dir.rsplit_once('/').map_or("", |p| p.0);
         }
+    }
+
+    pub(super) fn note_unavailable_root(&mut self, project: &Project, path: &str, source: &str) {
+        let hint = paths::root(path, source);
+        if hint == paths::Root::Discover {
+            return;
+        }
+        let current = header(source);
+        if current.class || current.body.is_some() {
+            return;
+        }
+        if let paths::Root::Named(file) = hint {
+            self.waiting.absent(project, &file);
+        }
+        self.styles.warnings.insert(
+            "% !TeX root で指定した親原稿からこのファイルの読み込みを確認できないため、単独で変換"
+                .into(),
+        );
     }
 }

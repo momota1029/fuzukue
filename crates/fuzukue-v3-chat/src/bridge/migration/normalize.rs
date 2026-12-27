@@ -87,6 +87,9 @@ pub(super) struct Document {
     pub notes: BTreeSet<String>,
     pub pending: Vec<String>,
     pub(super) media_requests: BTreeSet<String>,
+    // Display-only provenance. These are not project inputs or paths
+    // to read, watch, execute, or include in the generated PDFs.
+    attachments: BTreeSet<String>,
     external: Catalog,
     missing_inputs: bool,
     pane: Option<f64>,
@@ -650,10 +653,28 @@ fn metadata_lines(s: &str) -> String {
 }
 
 impl Document {
-    pub(super) fn record_aliases(&self, manifest: &mut serde_json::Value) {
+    pub(super) fn record_manifest(&self, manifest: &mut serde_json::Value) {
+        if !self.attachments.is_empty() {
+            manifest["attachment_requests"] = serde_json::json!(self.attachments);
+        }
         if !self.crossrefs.aliases.is_empty() {
             manifest["label_aliases"] = serde_json::json!(&self.crossrefs.aliases);
         }
+        if manifest.get("awaiting_inputs").is_none()
+            && (self
+                .pending
+                .iter()
+                .any(|s| s.starts_with(r"\includegraphics"))
+                || manifest["missing_inputs"].is_array()
+                || manifest["missing_bibliographies"].is_array())
+        {
+            // An imported but unsupported figure is not an absent file.
+            // An explicit empty set turns off the legacy map inference.
+            manifest["awaiting_inputs"] = serde_json::json!([]);
+        }
+        manifest["notes"] = serde_json::json!(self.notes);
+        manifest["pending"] = serde_json::json!(self.pending);
+        manifest["tokens"] = serde_json::json!(self.markers);
     }
     #[cfg(test)]
     pub fn parse(source: &str, flatten_highlights: bool) -> Result<Self> {
@@ -763,6 +784,12 @@ impl Document {
                 continue;
             }
             if let Some((cmd, t)) = command(rest) {
+                if cmd == "newlabel" {
+                    if let Some(after) = doc.external.standalone(t) {
+                        rest = after;
+                        continue;
+                    }
+                }
                 if let Some(after) = doc
                     .register(cmd, t)
                     .or_else(|| doc.table.set(cmd, t))
@@ -5458,6 +5485,19 @@ impl Document {
 
     fn wrapper<'a>(&mut self, cmd: &str, tail: &'a str, depth: usize) -> Result<Option<&'a str>> {
         let (n, body) = self.macros[cmd].clone();
+        // Generated results are often written as bare control words before
+        // punctuation in English and with an empty delimiter in Japanese.
+        // Keep the spelling, including trailing zeroes and version segments.
+        if n == 0
+            && body.len() <= 128
+            && body.bytes().any(|c| c.is_ascii_digit())
+            && body
+                .bytes()
+                .all(|c| c.is_ascii_digit() || b".+-eE".contains(&c))
+        {
+            self.text.push_str(&body);
+            return Ok(Some(tail.strip_prefix("{}").unwrap_or(tail)));
+        }
         // A fixed bilingual annotation is still a call to the author's
         // selector. Keep its actual branch, including nested emphasis.
         if n == 0

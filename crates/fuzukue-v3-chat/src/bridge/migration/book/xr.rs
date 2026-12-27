@@ -2,9 +2,78 @@
 //! Never read a .aux or recurse through other workspaces. Accept only one
 //! sibling with a matching directory and entry stem and an independent
 //! inventory of all referenced labels.
-use super::{command, group, opaque, Project};
+use super::{command, ensure, group, opaque, Book, Project, Result};
 use crate::bridge::migration::normalize::Catalog;
 use std::collections::BTreeSet;
+
+pub(super) fn source(path: &str) -> String {
+    if let Some((base, name)) = path.rsplit_once('/') {
+        let (parent, dir) = base.rsplit_once('/').unwrap_or(("", base));
+        if matches!(dir, ".temp" | "build" | "out" | "output") && !name.is_empty() {
+            return if parent.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{parent}/{name}")
+            };
+        }
+    }
+    path.to_owned()
+}
+
+pub(super) fn explicit(project: &Project, entry: &str, path: &str) -> bool {
+    let mut dir = entry.rsplit_once('/').map_or("", |p| p.0);
+    let mut name = path.trim_start_matches("./");
+    while let Some(rest) = name.strip_prefix("../") {
+        if dir.is_empty() {
+            return false;
+        }
+        dir = dir.rsplit_once('/').map_or("", |p| p.0);
+        name = rest;
+    }
+    if !name.split('/').all(super::project_component) {
+        return false;
+    }
+    let suffix = if name.ends_with(".tex") { "" } else { ".tex" };
+    let file = format!("{name}{suffix}");
+    let exists = |s: &str| project.resolve(s).is_ok_and(|p| p.is_file());
+    (!dir.is_empty() && exists(&format!("{dir}/{file}"))) || exists(&file)
+}
+
+impl Book {
+    /// Expand the other paper in its own directory, with its own macros,
+    /// paths and counters. Only read revisions and watch hints cross back.
+    /// Its sections and styles must never become editable by this pair.
+    pub(super) fn external_labels(
+        &mut self,
+        project: &Project,
+        prefix: &str,
+        file: &str,
+    ) -> Result<()> {
+        let mut other = Self {
+            buffers: std::mem::take(&mut self.buffers),
+            reads: self.reads,
+            bytes: self.bytes,
+            ..Self::default()
+        };
+        let result = other.include(project, file, false, &self.stack);
+        self.buffers = other.buffers;
+        self.reads = other.reads;
+        self.bytes = other.bytes;
+        // A missing or cyclic chapter stops expansion at the last complete
+        // prefix. Never number a later label as if the gap were empty.
+        if !other.files.contains_key(file) || self.reads > 512 || self.bytes > 4 * 1024 * 1024 {
+            result?;
+        }
+        self.waiting.extend(other.waiting);
+        for (path, revision) in other.files {
+            if let Some(old) = self.files.insert(path.clone(), revision.clone()) {
+                ensure!(old == revision, "{path} が更新されました");
+            }
+        }
+        self.external.add(prefix, &other.tex);
+        Ok(())
+    }
+}
 
 fn folded(name: &str) -> Option<String> {
     if name.is_empty()

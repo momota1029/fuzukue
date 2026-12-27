@@ -445,19 +445,21 @@ fn synchronize<G>(
             "選んだ節が現在の親原稿にありません"
         );
     }
-    if base.is_some() {
-        for missing in incoming.map["project"]["missing_inputs"]
+    if base.is_some()
+        && incoming.map["project"]["missing_inputs"]
             .as_array()
             .into_iter()
             .flatten()
-        {
-            ensure!(
-                previous["project"]["missing_inputs"]
+            .any(|missing| {
+                !previous["project"]["missing_inputs"]
                     .as_array()
-                    .is_some_and(|old| old.contains(missing)),
-                "以前読めた分割ファイルがありません。原稿を削らずに同期を中断しました"
-            );
-        }
+                    .is_some_and(|old| old.contains(missing))
+            })
+    {
+        ensure!(
+            watch::keeps_sources(&previous, &incoming.map, &entry),
+            "以前読めた分割ファイルがありません。原稿を削らずに同期を中断しました"
+        );
     }
     let local = if base.is_some() {
         text(&batch, &names.draft)?
