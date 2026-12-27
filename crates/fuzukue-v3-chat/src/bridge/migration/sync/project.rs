@@ -83,7 +83,7 @@ impl Import {
         let draft = project.document_export_config(entry, String::new(), options)?;
         // A new pair and an upgrade of the converter on unchanged inputs
         // can use the same reference as /tex. Keep preview, normal edits,
-        // round trips and no-op syncs off the PDF measurement path.
+        // round trips and current no-op syncs off the PDF measurement path.
         let current = &draft.2;
         let same_inputs = if current["project"]["inputs"].is_object() {
             ["inputs", "media", "entry"]
@@ -111,6 +111,8 @@ impl Import {
                 || previous["origin"]["revision"] != current["origin"]["revision"]);
         let (folder, source, map) = if previous.is_null() || upgraded {
             project.automatic_reference(entry, draft, options)
+        } else if same_inputs {
+            project.renew_reference(entry, draft, options, previous)
         } else {
             draft
         };

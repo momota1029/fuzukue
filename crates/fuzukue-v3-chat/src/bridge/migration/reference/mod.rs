@@ -12,6 +12,10 @@ pub use read::serve_tex_pdf;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+// Portable across hosts. Bump when text can produce different natural
+// lines without any change to the manuscript or the converter's output.
+const LAYOUT_VERSION: u64 = 2;
+
 #[derive(Deserialize)]
 struct Layout {
     key: String,
@@ -459,18 +463,52 @@ impl Project {
     pub fn automatic_reference(
         &self,
         entry: &str,
+        draft: (String, String, Value),
+        options: TexExport<'_>,
+    ) -> (String, String, Value) {
+        self.fit_reference(entry, draft, options, None)
+    }
+
+    /// The layout digest is intentionally sensitive to changes such as
+    /// font advances. After an upgrade, measure an old guide once against
+    /// the exact PDF the author used. A new edition is a separate import.
+    pub(super) fn renew_reference(
+        &self,
+        entry: &str,
+        draft: (String, String, Value),
+        options: TexExport<'_>,
+        previous: &Value,
+    ) -> (String, String, Value) {
+        let old = &previous["reference_pdf"];
+        if old["status"] == "applied"
+            && old["layout_version"].as_u64().unwrap_or(1) < LAYOUT_VERSION
+            && previous["layout_guide"].is_string()
+        {
+            self.fit_reference(entry, draft, options, Some(old))
+        } else {
+            draft
+        }
+    }
+
+    fn fit_reference(
+        &self,
+        entry: &str,
         mut draft: (String, String, Value),
         options: TexExport<'_>,
+        previous: Option<&Value>,
     ) -> (String, String, Value) {
         let mut status = json!({"status":"missing"});
         let mut attempts = 0;
         let mut seen = std::collections::BTreeSet::new();
         for path in candidates(entry) {
+            if previous.is_some_and(|old| old["path"] != path) {
+                continue;
+            }
             let Ok(bytes) = self.reference_bytes(entry, &path) else {
                 continue;
             };
             let id = stamp(&bytes);
-            if !seen.insert(id.clone()) {
+            if previous.is_some_and(|old| old["revision"] != id) || !seen.insert(id.clone()) {
                 continue;
             }
             let mut report = json!({"path":path,"revision":id,"status":"unreadable"});
@@ -537,10 +575,15 @@ impl Project {
                         && converted.2["project"] == draft.2["project"],
                     "Source changed"
                 );
+                ensure!(
+                    previous.is_none() || converted.1 == draft.1,
+                    "Refreshing a layout cannot edit the manuscript"
+                );
                 files.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide);
                 let check = measure(&converted.1, &files)?;
                 ensure!(check["guided"] == true, "Stale coordinates");
                 report["status"] = json!("applied");
+                report["layout_version"] = json!(LAYOUT_VERSION);
                 report["layout"] = summary;
                 converted.2["reference_pdf"] = report.clone();
                 if converted.0.is_empty() {
@@ -567,7 +610,10 @@ impl Project {
                 break;
             }
         }
-        draft.2["reference_pdf"] = status;
+        // On a failed refresh the sync layer retains the existing map.
+        if previous.is_none() {
+            draft.2["reference_pdf"] = status;
+        }
         draft
     }
 }

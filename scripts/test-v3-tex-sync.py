@@ -138,6 +138,35 @@ def first_sync_reference(root):
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
+    assert saved["reference_pdf"]["layout_version"] >= 2
+
+    # An older engine can have a different line digest for exactly the
+    # same manuscript. Refresh only the guide in the shared map. Never
+    # silently select another PDF, even a byte-identical one nearer the TeX.
+    old = json.loads(sidecar.read_bytes())
+    del old["reference_pdf"]["layout_version"]
+    old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
+    sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
+    (root / "topic.pdf").write_bytes(result.stdout)
+    pdf.unlink()
+    before = snapshot(root)
+    request(root, "clean", source.name, "sync")
+    assert snapshot(root) == before
+    pdf.write_bytes(result.stdout + b"\n")
+    request(root, "clean", source.name, "sync")
+    pdf.write_bytes(result.stdout)
+    before = snapshot(root)
+    plan = request(root, "ready", draft.name)
+    assert [f["path"] for f in plan["files"]] == [sidecar.name]
+    assert snapshot(root) == before
+    pdf.write_bytes(result.stdout + b"\n")
+    apply(root, "error", plan, draft.name)
+    pdf.write_bytes(result.stdout)
+    assert snapshot(root) == before
+    apply(root, "applied", plan, draft.name)
+    assert json.loads(sidecar.read_bytes()) == saved
+    request(root, "clean", source.name)
+    (root / "topic.pdf").unlink()
 
     # A map from chat can use pretty printing. A no-op must not change
     # the file, even after a new PDF has appeared under the same name.
