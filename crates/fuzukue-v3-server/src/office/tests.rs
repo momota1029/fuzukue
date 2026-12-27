@@ -513,6 +513,7 @@ fn invalid_development_scope_cannot_become_an_unrestricted_direct_run() -> Resul
     let query = |message: &str| {
         server.ask(
             None,
+            None,
             PermissionMode::Auto,
             Some(CommandContext {
                 workspaces: aliases.clone(),

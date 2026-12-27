@@ -77,6 +77,12 @@ pub fn upload(
             && center.1.is_finite(),
         tr!("v3-image-position")
     );
+    let (name, dimensions) = import(remote, file, path)?;
+    Ok(command(&name, dimensions, sheet, center, source, at))
+}
+
+/// Use the name assigned by the owner, including any collision suffix.
+pub fn import(remote: &mut Remote, file: &str, path: PathBuf) -> Result<(String, (u32, u32))> {
     let picture = local_picture(&path)?;
     let Reply::Imported { name } = remote.call(Request::Import {
         file: file.to_owned(),
@@ -87,14 +93,7 @@ pub fn upload(
         bail!(tr!("v3-image-unconfirmed"))
     };
     ensure!(matches_image(&name, &picture.bytes), tr!("v3-image-name"));
-    Ok(command(
-        &name,
-        picture.dimensions,
-        sheet,
-        center,
-        source,
-        at,
-    ))
+    Ok((name, picture.dimensions))
 }
 
 // The v3 drop event already carries the center in paper points.

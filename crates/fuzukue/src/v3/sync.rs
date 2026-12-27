@@ -33,6 +33,7 @@ pub enum Operation {
         project: String,
     },
     Ask {
+        read_workers: Option<u8>,
         agents: Option<fuzukue_v3::AgentRun>,
         permission: Option<fuzukue_v3::PermissionMode>,
         commands: Option<fuzukue_v3::CommandContext>,
@@ -93,6 +94,7 @@ impl Operation {
                 project: project.clone(),
             },
             Self::Ask {
+                read_workers,
                 agents,
                 permission,
                 commands,
@@ -110,6 +112,7 @@ impl Operation {
                 selected,
                 attachments,
             } => Request::Ask {
+                read_workers: *read_workers,
                 agents: agents.clone(),
                 permission: *permission,
                 skills: skills.clone(),
@@ -209,6 +212,8 @@ impl Operation {
 enum Response {
     List(
         Option<tabs::Session>,
+        Option<u8>,
+        bool,
         bool,
         bool,
         Option<bool>,
@@ -252,6 +257,8 @@ fn exchange(
     }
     if list {
         if let Reply::Files {
+            max_workers,
+            supports_read_workers,
             agents,
             office,
             chat_permissions,
@@ -277,6 +284,8 @@ fn exchange(
             });
             return Ok(Response::List(
                 session,
+                max_workers,
+                supports_read_workers,
                 agents,
                 office,
                 chat_permissions,
@@ -515,6 +524,8 @@ impl Desk {
                         match result {
                             Response::List(
                                 session,
+                                max_workers,
+                                supports_read_workers,
                                 agents,
                                 office,
                                 chat_permissions,
@@ -539,6 +550,9 @@ impl Desk {
                                 this.journal = journal;
                                 this.tabs.app_skills = app_skills;
                                 this.tabs.agents = agents && !demo;
+                                this.tabs.max_workers =
+                                    max_workers.map(|n| n.min(fuzukue_v3::MAX_WORKERS));
+                                this.tabs.supports_read_workers = supports_read_workers;
                                 this.office.enabled =
                                     office && roots::key(&this.config.endpoint).is_some();
                                 this.tabs.chat_permissions = chat_permissions;

@@ -46,6 +46,7 @@ def catalog(stream):
             row = {
                 "model": "model-editor" if page else "model-general",
                 "displayName": "Editor" if page else "General",
+                "serviceTiers": [{"id": "priority", "name": "Fast"}] if page else [],
                 "supportedReasoningEfforts": [
                     {"reasoningEffort": "medium"},
                     {"reasoningEffort": "high"},
@@ -100,6 +101,10 @@ def mock(args, prompt, log):
         for arg in args:
             if arg.startswith("model_reasoning_effort="):
                 entry.append(json.loads(arg.split("=", 1)[1]))
+        tiers = [a for a in args if a.startswith("service_tier=")]
+        if tiers:
+            assert tiers == ['service_tier="fast"']
+            entry.append("fast")
         print(json.dumps(entry), file=stream)
     if phase == "select":
         if message == "判断できない場合":
@@ -188,7 +193,7 @@ def main():
         (folder / "documents").mkdir()
         log, fake = fixture(folder)
 
-        def ask(call, key, message, expected, app=None, *, select=True, efforts=False):
+        def ask(call, key, message, expected, app=None, *, select=True, effort="", fast=False):
             file = v3["FILE"] if app else DIALOGUE
             params = {}
             if app:
@@ -201,16 +206,19 @@ def main():
             call("ask", "accepted", file=file, id=key, message=message, **params)
             turn = v3["until_complete"](call, key, file, app_id=app or "")["chat"][-1]
             assert turn["demo"] is False
-            assert turn.get("effort", "") == ("high" if efforts else "")
+            assert turn.get("effort", "") == effort
+            assert turn.get("fast", False) is fast
             assert turn["phase"] == "done" and turn.get("model", "") == expected, turn
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             stages = ["plan"]
             if message == "章の推敲":
                 stages += ["worker", "worker", "synthesize"]
             expected_calls = [[message, s, expected] for s in stages]
-            if efforts:
-                for entry in expected_calls:
-                    entry.append("high")
+            for entry in expected_calls:
+                if effort:
+                    entry.append(effort)
+                if fast:
+                    entry.append("fast")
             if select:
                 # The selector precedes every answer and always stays cheap.
                 expected_calls.insert(0, [message, "select", PREFERENCES["default"], "low"])
@@ -265,9 +273,13 @@ def main():
                 "model-editor",
             ]
             assert all(o["efforts"] == ["medium", "high"] for o in listing["options"])
+            assert [o.get("supports_fast", False) for o in listing["options"]] == [False, True]
             new = dict(PREFERENCES, effort="medium")
             new["rules"] = [dict(row, effort="high") for row in PREFERENCES["rules"]]
+            new["rules"][1]["fast"] = True
             base = settings(address)["revision"]
+            settings(address, "error", op="set_model_preferences", base=base,
+                     models=dict(EMPTY, fast=True))
             settings(
                 address,
                 "error",
@@ -289,7 +301,11 @@ def main():
                 assert settings(address)["models"] == PREFERENCES
         with server(binary, folder, fake) as address, v3["client"](address) as call:
             assert settings(address, op="model_preferences") == selected
-            ask(call, "tuned", "章の推敲", "model-editor", "book", efforts=True)
+            ask(call, "tuned", "章の推敲", "model-editor", "book", effort="high", fast=True)
+            ask(call, "untuned", "章の推敲", "model-general", "reading", effort="medium")
+            selected = settings(address, op="set_model_preferences", base=selected["revision"],
+                                models=dict(default="model-editor", fast=True, rules=[]))
+            ask(call, "fast-default", "章の推敲", "model-editor", "book", select=False, fast=True)
             settings(
                 address,
                 op="set_model_preferences",

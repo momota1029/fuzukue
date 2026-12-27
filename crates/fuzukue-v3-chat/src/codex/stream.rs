@@ -84,8 +84,8 @@ pub(super) async fn connect(
                 .ok()?;
             isolate(&profile, &mut params)?;
         }
-        if !config.models.default.is_empty() {
-            params["model"] = json!(config.models.default);
+        if !config.models.default.id.is_empty() {
+            params["model"] = json!(config.models.default.id);
         }
         let expected_cwd = params["cwd"].clone();
         let opened = rpc.call(3, "thread/start", params).await.ok()?;

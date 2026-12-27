@@ -220,8 +220,10 @@ pub fn key(value: &impl Serialize) -> Result<String> {
 fn basic(models: &fuzukue_v3::Models) -> fuzukue_v3::Models {
     let mut basic = models.clone();
     basic.effort.clear();
+    basic.fast = false;
     for rule in &mut basic.rules {
         rule.effort.clear();
+        rule.fast = false;
     }
     basic
 }
@@ -276,7 +278,7 @@ impl Store {
         if legacy {
             ensure!(
                 previous == self.models && next == models,
-                "推論の強さを扱えるクライアントで変更してください"
+                "推論の強さと Fast を扱えるクライアントで変更してください"
             );
         }
         let extra = tuning(&self.home, &next)?;
@@ -317,14 +319,16 @@ impl Store {
                 };
                 (
                     format!("【{label}】{}", r.condition),
-                    r.model.clone(),
-                    r.effort.clone(),
+                    fuzukue_v3_chat::Model::new(r.model.clone(), r.effort.clone(), r.fast),
                 )
             })
             .collect();
-        config.with_preferences(
-            self.models.default.clone(),
-            self.models.effort.clone(),
+        config.with_model_policy(
+            fuzukue_v3_chat::Model::new(
+                self.models.default.clone(),
+                self.models.effort.clone(),
+                self.models.fast,
+            ),
             rules,
         )
     }

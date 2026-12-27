@@ -30,6 +30,7 @@ use gpui_kit::{
 };
 use inspector::Number;
 use place::Target;
+pub(super) use place::{Body, Edit};
 use std::{cell::Cell, ops::Range, rc::Rc};
 use transform::{Frame, Grip, Transform};
 use viewport::Viewport;
@@ -41,9 +42,10 @@ impl Desk {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if w.has_active_dialog(cx) || w.has_marked_text(cx) || !self.conflicts.is_empty() {
+        if w.has_active_dialog(cx) || w.has_marked_text(cx) || !self.can_insert(cx) {
             return;
         }
+        self.insert_open = false;
         let paper = self.paper.read(cx);
         let source = text(&self.source, cx);
         let (target, drawing) = if let Some(range) = range {
@@ -62,7 +64,7 @@ impl Desk {
             };
             (Target::Replace(range), drawing)
         } else {
-            let Some((at, em)) = paper.drawing_origin(self.page, cx) else {
+            let Some((at, em)) = self.figure_origin(&source, cx) else {
                 self.status = tr!("v3-draw-no-insertion").into();
                 return;
             };
@@ -78,9 +80,13 @@ impl Desk {
                 self.status = tr!("v3-draw-no-insertion").into();
                 return;
             };
-            let width = (self.sheet.0.min(2. * self.sheet.1) * 0.58 / em)
-                .floor()
-                .clamp(4., 20.) as i32;
+            let width = if self.pages == 0 {
+                20
+            } else {
+                (self.sheet.0.min(2. * self.sheet.1) * 0.58 / em)
+                    .floor()
+                    .clamp(4., 20.) as i32
+            };
             (
                 target,
                 Drawing {
@@ -295,11 +301,7 @@ impl Board {
             .owner
             .update(cx, |s, cx| {
                 if s.file != self.file
-                    || !s.foreground
-                    || s.dialogue()
-                    || s.special()
-                    || !s.conflicts.is_empty()
-                    || !s.source.read(cx).is_editable()
+                    || !s.can_insert(cx)
                     || s.source.read(cx).text() != self.source.as_str()
                 {
                     return false;
@@ -307,19 +309,7 @@ impl Board {
                 if self.source[edit.range.clone()] == edit.value {
                     return true;
                 }
-                // Restore an editable body position on the current sheet
-                // while its map is still valid, then carry it through the edit.
-                s.paper.update(cx, |p, cx| p.focus_paper(w, cx));
-                let at = if s.paper.read(cx).on_paper() {
-                    edit.cursor(s.source.read(cx).cursor())
-                } else {
-                    edit.drawing.end
-                };
-                s.source.update(cx, |editor, cx| {
-                    editor.replace_range_atomically(edit.range, &edit.value, w, cx);
-                    editor.set_selected_range(at..at, cx);
-                });
-                s.invalidate();
+                s.apply_figure(edit, w, cx);
                 cx.notify();
                 true
             })

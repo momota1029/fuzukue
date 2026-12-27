@@ -135,6 +135,19 @@ python3 -B scripts/test-v3-guide.py /path/to/fuzukue-v3-server
 `guide-language.png` では `/help yulang` のコード例をコピーします。
 サーバーの検査では、模擬の Codex と Claude を使って、ガイドだけの回答と、応対役や開発担当への参考情報の渡し分けを確認します。
 
+### ［本］の挿入と分担、条件別の Fast
+
+```sh
+V3_SHOT_BOOK=1 bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-book
+V3_SHOT_MODELS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-models
+```
+
+［本］で［＋ 挿入］を開き（`book-insert.png`）、段落の後ろに円を挿入します（`book-circle.png`）。
+保存後に取り消して元の本文と紙面に戻ることを確認し、同じメニューから作図画面を開きます。
+［確認］で調査の上限を選び（`book-workers.png`）、［本を生成］で模擬の 12 人全員の報告を照合します。
+`models-saved.png` では［本］の推敲で Fast と推論の強さ［高］を併用します。
+モデルを替えた後、両方の指定が解除されることも確認します。
+
 ### 応対役と Git 作業の分担
 
 ```sh
@@ -142,7 +155,7 @@ V3_SHOT_PACE=3 V3_SHOT_DEVELOPMENT=agents bash scripts/shot.sh --fuzukue-v3 /tmp
 ```
 
 模擬の Claude と Codex、一時 Git リポジトリを使います。歯車から共通設定を開いて保存し（`agents-defaults.png`）、
-別スレッドが作業中のまま個別に並列数を変更します。
+処理役にだけ Fast を設定し、別スレッドが作業中のまま個別に並列数を変更します。
 `agents-roles.png` で応対方針と担当候補、`agents-saved.png` で保存後の表示、
 `agents-merged.png` で担当別の報告、変更の統合とトークン数、`agents-restored.png` で共通設定に戻した状態を確認できます。
 `python3 -B scripts/test-v3-agents.py /path/to/fuzukue-v3-server` では単独回答、競合、中断、再接続も検査します。

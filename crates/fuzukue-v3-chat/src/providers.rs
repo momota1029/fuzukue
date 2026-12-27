@@ -195,7 +195,7 @@ impl Backend {
                 // Keep cancelled blocking requests within the HTTP concurrency cap
                 // until they finish. They have no access to the checkout.
                 static HTTP: tokio::sync::Semaphore =
-                    tokio::sync::Semaphore::const_new(super::WORKERS);
+                    tokio::sync::Semaphore::const_new(fuzukue_v3::MAX_WORKERS as usize);
                 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
                     ureq::Agent::config_builder()
                         .timeout_global(Some(TIMEOUT))

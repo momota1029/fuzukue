@@ -1,6 +1,6 @@
 //! Pinned dialogue models and parallel Git development. Only the server can
 //! promote a completed batch, after taking it out of the cancellation map.
-use super::{codex, isolated::Workspace, models, providers, Config, Event, Input, Output};
+use super::{codex, isolated::Workspace, models, providers, Config, Event, Input, Model, Output};
 use anyhow::{ensure, Context, Result};
 use fuzukue_v3::{AgentRun, PermissionMode};
 use serde::Deserialize;
@@ -25,19 +25,15 @@ type Events = mpsc::Sender<Event>;
 
 /// A stateless text-only request for the server's task router. No workspace,
 /// tools, user profile integrations, history or cross-topic memory.
-pub async fn route(
-    config: Config,
-    front: String,
-    effort: String,
-    prompt: String,
-) -> Result<(String, u64, u64)> {
+pub async fn route(config: Config, front: Model, prompt: String) -> Result<(String, u64, u64)> {
     ensure!(
         config.live && !prompt.trim().is_empty() && prompt.len() <= super::MAX_INPUT,
         "Invalid routing request"
     );
     let mut choice = AgentRun {
-        model: front,
-        effort: effort.clone(),
+        model: front.id,
+        effort: front.effort,
+        fast: front.fast,
         ..Default::default()
     };
     choice.validate()?;
@@ -47,7 +43,7 @@ pub async fn route(
         .await?;
     let config = config
         .isolated()
-        .with_preferences(choice.model, effort, vec![]);
+        .with_model(Model::new(choice.model, choice.effort, choice.fast));
     let (tx, mut rx) = mpsc::channel(16);
     let call = async move { respond(&config, &prompt, &tx).await };
     let usage = async {
@@ -159,7 +155,7 @@ pub async fn prepare(
             .sum::<usize>();
     config.router.resolve(&mut run, length as u64 + 512).await?;
     if !run.model.is_empty() {
-        config = config.with_preferences(run.model.clone(), run.effort.clone(), vec![]);
+        config = config.with_model(Model::new(run.model.clone(), run.effort.clone(), run.fast));
     }
     if !run.dedicated() {
         ensure!(
@@ -197,7 +193,6 @@ pub async fn prepare(
     });
     let front = !run.front.is_empty();
     let mut primary = config.models.default.clone();
-    let mut effort = config.models.effort.clone();
     // The autonomous investigator needs an actual processor before dispatch.
     // Ordinary front desks may answer without incurring a selector call.
     let prefer_candidate =
@@ -205,25 +200,26 @@ pub async fn prepare(
     let deferred = (front && !run.autonomous) || prefer_candidate && budget.is_some();
     if run.model.is_empty() {
         if !deferred {
-            (primary, effort) = select(&config, &input, &tx).await?;
+            primary = select(&config, &input, &tx).await?;
         } else {
-            primary.clear();
-            effort.clear();
+            primary = Model::default();
         }
     }
-    let default_effort = String::new();
-    let (speaker, strength) = if front {
-        (&run.front, &run.front_effort)
+    let speaker = if front {
+        Model::new(run.front.clone(), run.front_effort.clone(), run.front_fast)
     } else if let Some(model) = budget.filter(|_| prefer_candidate) {
-        (model, &default_effort)
+        Model::plain(model.clone())
     } else {
-        (&primary, &effort)
+        primary.clone()
     };
-    let _ = tx.send(Event::Model(speaker.clone())).await;
-    let _ = tx.send(Event::Effort(strength.clone())).await;
-    let desk = config
-        .clone()
-        .with_preferences(speaker.clone(), strength.clone(), vec![]);
+    let _ = tx.send(Event::Model(speaker.id.clone())).await;
+    let _ = tx
+        .send(Event::Tuning {
+            effort: speaker.effort.clone(),
+            fast: speaker.fast,
+        })
+        .await;
+    let desk = config.clone().with_model(speaker);
     let mut context = json!({"message":input.message, "history":input.history, "guidance":run.guidance, "plan_only":plan_only,"office":office(&config)});
     config.add_guide(&mut context);
     if !git && !front {
@@ -239,21 +235,21 @@ pub async fn prepare(
         let processor = budget
             .filter(|_| light)
             .or_else(|| {
-                ((run.reviewer.is_empty() || primary != run.reviewer)
-                    && providers::available(&primary, config.executable.is_some(), &config.router))
-                .then_some(&primary)
+                ((run.reviewer.is_empty() || primary.id != run.reviewer)
+                    && providers::available(
+                        &primary.id,
+                        config.executable.is_some(),
+                        &config.router,
+                    ))
+                .then_some(&primary.id)
             })
             .or(budget)
             .context("調査を担当できる処理役がありません")?;
-        let investigator = config.clone().with_preferences(
-            processor.clone(),
-            if processor == &primary {
-                effort.clone()
-            } else {
-                String::new()
-            },
-            vec![],
-        );
+        let investigator = config.clone().with_model(if processor == &primary.id {
+            primary.clone()
+        } else {
+            Model::plain(processor.clone())
+        });
         let (pending, findings) =
             autonomous::investigate(pending, &investigator, &input.message, &tx).await?;
         context["autonomous"] = json!(true);
@@ -284,7 +280,7 @@ pub async fn prepare(
     } else {
         // A text-only front may run on a host without Codex. Never give it
         // repository access implicitly when its preferred processor is absent.
-        let (indices, ids): (Vec<_>, Vec<_>) = std::iter::once(&primary)
+        let (indices, ids): (Vec<_>, Vec<_>) = std::iter::once(&primary.id)
             .chain(&run.candidates)
             .enumerate()
             .filter(|(_, m)| {
@@ -374,32 +370,32 @@ pub async fn prepare(
         }
     }
     if deferred && run.model.is_empty() && plan.tasks.iter().any(|t| t.choice == 0) {
-        (primary, effort) = select(&config, &input, &tx).await?;
+        primary = select(&config, &input, &tx).await?;
     }
     let jobs = plan
         .tasks
         .drain(..)
         .map(|a| {
-            let (model, strength) = if a.choice == 0 {
-                (primary.clone(), effort.clone())
+            let model = if a.choice == 0 {
+                primary.clone()
             } else {
-                (run.candidates[a.choice - 1].clone(), String::new())
+                Model::plain(run.candidates[a.choice - 1].clone())
             };
-            (config.clone().with_preferences(model, strength, vec![]), a)
+            (config.clone().with_model(model), a)
         })
         .collect::<Vec<_>>();
     ensure!(
         run.reviewer.is_empty()
             || jobs
                 .iter()
-                .all(|(cfg, _)| cfg.models.default != run.reviewer),
+                .all(|(cfg, _)| cfg.models.default.id != run.reviewer),
         "レビュー役には処理役と異なるモデルを指定してください"
     );
-    let repair = if !primary.is_empty()
-        && primary != run.reviewer
-        && providers::available(&primary, config.executable.is_some(), &config.router)
+    let repair = if !primary.id.is_empty()
+        && primary.id != run.reviewer
+        && providers::available(&primary.id, config.executable.is_some(), &config.router)
     {
-        config.clone().with_preferences(primary, effort, vec![])
+        config.clone().with_model(primary)
     } else {
         jobs[0].0.clone()
     };
@@ -461,7 +457,7 @@ async fn open_workspace(config: &Config, root: Option<(String, PathBuf)>) -> Res
     })
 }
 
-async fn select(config: &Config, input: &Input, tx: &Events) -> Result<(String, String)> {
+async fn select(config: &Config, input: &Input, tx: &Events) -> Result<Model> {
     config.models.validate()?;
     let path = config
         .executable
@@ -470,7 +466,7 @@ async fn select(config: &Config, input: &Input, tx: &Events) -> Result<(String, 
     let choice = models::select(config, path, input, tx).await;
     // The older server-wide Codex rules never grant another provider access.
     ensure!(
-        !AgentRun::external(&choice.0),
+        !AgentRun::external(&choice.id),
         "他の接続先は対話で明示的に選んでください"
     );
     Ok(choice)
@@ -518,12 +514,12 @@ async fn structured<T: serde::de::DeserializeOwned>(
     data: String,
     tx: &Events,
 ) -> Result<T> {
-    if AgentRun::external(&config.models.default) {
+    if AgentRun::external(&config.models.default.id) {
         let _slot = config.slots.acquire().await?;
         let s = providers::complete(
             &config,
-            &config.models.default,
-            &config.models.effort,
+            &config.models.default.id,
+            &config.models.default.effort,
             &format!("{}\n{data}", stage.instructions()),
             None,
             tx,
@@ -552,12 +548,12 @@ async fn structured<T: serde::de::DeserializeOwned>(
 }
 
 async fn respond(config: &Config, data: &str, tx: &Events) -> Result<String> {
-    if AgentRun::external(&config.models.default) {
+    if AgentRun::external(&config.models.default.id) {
         let _slot = config.slots.acquire().await?;
         return providers::complete(
             &config,
-            &config.models.default,
-            &config.models.effort,
+            &config.models.default.id,
+            &config.models.default.effort,
             &format!("{RESPOND}\n{data}"),
             None,
             tx,
@@ -603,8 +599,9 @@ async fn batch(
     let assignments = jobs
         .iter()
         .map(|(cfg, task)| fuzukue_v3::Worker {
-            model: label(&cfg.models.default).to_owned(),
-            effort: cfg.models.effort.clone(),
+            model: label(&cfg.models.default.id).to_owned(),
+            effort: cfg.models.default.effort.clone(),
+            fast: cfg.models.default.fast,
             task: task.task.clone(),
             paths: task.paths.clone(),
             ..Default::default()
@@ -657,7 +654,7 @@ async fn batch(
                 backup,
             )
             .await;
-            let name = label(&actual.models.default).to_owned();
+            let name = label(&actual.models.default.id).to_owned();
             if let Some(board) = &board {
                 board.update(index, if result.is_ok() { "done" } else { "failed" }, None)?;
             }
@@ -700,26 +697,21 @@ fn backup_for(config: &Config, run: &AgentRun) -> Option<Config> {
     if !config.supervised
         || !run.autonomous
         || !run.tools.is_empty()
-        || !AgentRun::external(&config.models.default)
+        || !AgentRun::external(&config.models.default.id)
     {
         return None;
     }
     let model = run.candidates.iter().chain([&run.model]).find(|m| {
         !m.is_empty()
-            && **m != config.models.default
+            && **m != config.models.default.id
             && **m != run.reviewer
             && providers::available(m, config.executable.is_some(), &config.router)
     })?;
-    let effort = if *model == run.model {
-        run.effort.clone()
+    Some(config.clone().with_model(if *model == run.model {
+        Model::new(model.clone(), run.effort.clone(), run.fast)
     } else {
-        String::new()
-    };
-    Some(
-        config
-            .clone()
-            .with_preferences(model.clone(), effort, vec![]),
-    )
+        Model::plain(model.clone())
+    }))
 }
 
 async fn worker(
@@ -734,7 +726,7 @@ async fn worker(
     // Allocate a checkout only when its model can run. The permit covers
     // the checkout, all read rounds and execution, including Codex.
     let _slot = if area.is_some() {
-        Some(config.slots.clone().acquire_owned().await?)
+        Some(config.worker_slots(index).clone().acquire_owned().await?)
     } else {
         None
     };
@@ -745,7 +737,7 @@ async fn worker(
         None
     };
     if let Some(board) = board {
-        let codex = !AgentRun::external(&config.models.default);
+        let codex = !AgentRun::external(&config.models.default.id);
         board.update(index, "running", root.as_deref().filter(|_| codex))?;
         let mut request: serde_json::Value = serde_json::from_str(&input.message)?;
         request["worker_id"] = json!(index);
@@ -773,7 +765,7 @@ async fn worker(
     let result = perform(config.clone(), input, root.clone(), tx, tracking, true).await;
     let result = match (result, retry) {
         (Err(e), Some((next, request))) if e.is::<providers::Unavailable>() && !tx.is_closed() => {
-            let model = &next.models.default;
+            let model = &next.models.default.id;
             if let Some(b) = board {
                 b.replace(
                     index,
@@ -789,7 +781,7 @@ async fn worker(
                 ),
             )
             .await;
-            tx.send(Event::Reassigned(index, model.clone()))
+            tx.send(Event::Reassigned(index, next.models.default.clone()))
                 .await
                 .context("作業が中断されました")?;
             *config = next;
@@ -816,7 +808,7 @@ async fn perform(
     // message or occupy slots belonging to another worker in the progress UI.
     let started = std::time::Instant::now();
     let mut stats = fuzukue_v3::Measurement {
-        model: label(&config.models.default).into(),
+        model: label(&config.models.default.id).into(),
         ..Default::default()
     };
     let measure = measure && root.is_some();
@@ -830,7 +822,7 @@ async fn perform(
             }
             return respond(&config, &input.message, &local).await;
         };
-        if AgentRun::external(&config.models.default) {
+        if AgentRun::external(&config.models.default.id) {
             let mut data = json!({"message":input.message, "history":input.history});
             config.add_guide(&mut data);
             let prompt = data.to_string();
@@ -841,8 +833,8 @@ async fn perform(
             };
             providers::complete(
                 &config,
-                &config.models.default,
-                &config.models.effort,
+                &config.models.default.id,
+                &config.models.default.effort,
                 &prompt,
                 Some(&root),
                 &local,

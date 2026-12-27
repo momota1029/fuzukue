@@ -32,6 +32,7 @@ assert "--json" in args and not any("mcp_servers" in a for a in args)
 prompt = sys.stdin.read()
 packet = json.loads(prompt.splitlines()[-1])
 model = opt("--model")
+assert ('service_tier="fast"' in args) == model.startswith("fast-")
 if opt("--sandbox") == "read-only":
     assert not code.exists() and "features.shell_tool=false" in args
     phase = packet["stage"]["phase"]
@@ -45,13 +46,15 @@ if opt("--sandbox") == "read-only":
         result = dict(approved=approved,findings="" if approved else "use 42")
     elif phase == "dispatch":
         assert "[decision]" in prompt
-        if json.loads(msg)["request"]["message"] == "scoped":
+        if json.loads(msg)["request"]["message"] == "speed":
+            result = dict(reply="", tasks=[dict(task="verify speed", choice=0)])
+        elif json.loads(msg)["request"]["message"] == "scoped":
             assert json.loads(msg)["request"]["office"]["bulletin"] == "docs"
             result = dict(reply="",tasks=[dict(task=t,choice=0,paths=["answer.py"]) for t in ["one","two"]])
         else:
             result = dict(reply="",tasks=[dict(task=t,choice=0) for t in ["A","B"]])
     else:
-        assert phase == "respond" and msg == "which"
+        assert phase == "respond" and (msg == "which" or json.loads(msg)["request"]["message"] == "speed")
         result = dict(reply="1")
     response = json.dumps(result)
 else:
@@ -223,9 +226,37 @@ async fn recovery_on_worker_error_conflict_and_late_live_edit() -> Result<()> {
 }
 
 #[tokio::test]
+async fn fast_is_scoped_to_the_selected_role() -> Result<()> {
+    let (_dir, _repo, config) = setup()?;
+    for (front, processor) in [(true, false), (false, true)] {
+        let (tx, mut rx) = mpsc::channel(64);
+        let run = AgentRun {
+            front: if front { "fast-desk" } else { "desk" }.into(),
+            front_fast: front,
+            model: if processor { "fast-worker" } else { "worker" }.into(),
+            fast: processor,
+            workers: 2,
+            ..Default::default()
+        };
+        let (output, _) = prepare(config.clone(), text("speed".into()), tx, Some(run)).await?;
+        assert_eq!(output.reply, "1");
+        let mut assigned = false;
+        while let Some(event) = rx.recv().await {
+            if let Event::Assign(tasks) = event {
+                assert_eq!(tasks.len(), 1);
+                assert_eq!(tasks[0].fast, processor);
+                assigned = true;
+            }
+        }
+        assert!(assigned);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn economy_and_stateless_route_preserve_usage() -> Result<()> {
     let (dir, _repo, config) = setup()?;
-    let result = route(config.clone(), "desk".into(), String::new(), "which".into()).await?;
+    let result = route(config.clone(), Model::plain("desk".into()), "which".into()).await?;
     assert_eq!(result, ("1".into(), 7, 3));
     let (tx, _rx) = mpsc::channel(64);
     let _ = prepare(
@@ -436,7 +467,10 @@ fn assistance_stays_within_the_approved_isolated_role() -> Result<()> {
     };
     assert!(backup_for(&config, &run).is_none());
     config.supervised = true;
-    assert_eq!(backup_for(&config, &run).unwrap().models.default, "spare");
+    assert_eq!(
+        backup_for(&config, &run).unwrap().models.default.id,
+        "spare"
+    );
     run.tools.push("tests".into());
     assert!(backup_for(&config, &run).is_none());
     run.tools.clear();

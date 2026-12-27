@@ -5,7 +5,7 @@ mod router;
 
 use super::*;
 use crate::appearance::rgb;
-use fuzukue_v3::{AgentRun, ModelOption};
+use fuzukue_v3::{AgentRun, ModelOption, DEFAULT_READ_WORKERS, MAX_WORKERS};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -67,6 +67,17 @@ pub(super) fn responder(run: &AgentRun) -> &str {
     } else {
         &run.front
     }
+}
+
+fn responder_name(run: Option<&AgentRun>) -> String {
+    let fast = run.is_some_and(|r| {
+        if r.front.is_empty() {
+            r.fast
+        } else {
+            r.front_fast
+        }
+    });
+    models::model_label(&short_name(run.map_or("", responder)), "", fast)
 }
 
 pub(super) fn turn_model(turn: &Turn) -> &str {
@@ -136,6 +147,88 @@ impl Desk {
         self.tabs.agents && self.tab_app().is_empty()
     }
 
+    fn max_workers(&self) -> u8 {
+        self.tabs.max_workers.unwrap_or(DEFAULT_READ_WORKERS)
+    }
+
+    pub(super) fn offers_read_workers(&self) -> bool {
+        self.tabs.agents
+            && self.tabs.supports_read_workers
+            && self.max_workers() > DEFAULT_READ_WORKERS
+            && !self.agent_choice().is_some_and(AgentRun::dedicated)
+    }
+
+    pub(super) fn read_worker_limit(&self) -> Option<u8> {
+        if !self.offers_read_workers()
+            || self.chat_permission() != Some(fuzukue_v3::PermissionMode::Confirm)
+        {
+            return None;
+        }
+        self.tabs
+            .read_workers
+            .get(&self.room_key())
+            .copied()
+            .filter(|&n| n <= self.max_workers())
+    }
+
+    pub(super) fn read_worker_menu(&self, id: &'static str, cx: &Cx) -> gpui_kit::AnyElement {
+        let button = Button::new(id)
+            .ghost()
+            .h(px(28.))
+            .tooltip(tr!("v3-read-workers-help"));
+        if self.chat_permission() != Some(fuzukue_v3::PermissionMode::Confirm) {
+            return button
+                .label(tr!("v3-read-workers-confirm"))
+                .disabled(true)
+                .into_any_element();
+        }
+        let owner = cx.weak_entity();
+        let room = self.room_key();
+        let max = self.max_workers();
+        let n = self.read_worker_limit().unwrap_or(DEFAULT_READ_WORKERS);
+        button
+            .label(format!("{}  ▾", tr!("v3-read-workers", count = n)))
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, _, _| {
+                menu = menu.label(tr!("v3-read-workers-title").to_owned());
+                for count in [DEFAULT_READ_WORKERS, 8, MAX_WORKERS] {
+                    if count > max {
+                        continue;
+                    }
+                    let owner = owner.clone();
+                    let room = room.clone();
+                    let title = if count == DEFAULT_READ_WORKERS {
+                        tr!("v3-read-workers-default", count = count)
+                    } else {
+                        tr!("v3-read-workers-max", count = count)
+                    };
+                    menu = menu.item(PopupMenuItem::new(title).checked(n == count).on_click(
+                        move |_, w, cx| {
+                            if !w.has_marked_text(cx) {
+                                let _ = owner.update(cx, |s, cx| {
+                                    if s.room_key() != room
+                                        || !s.offers_read_workers()
+                                        || s.chat_permission()
+                                            != Some(fuzukue_v3::PermissionMode::Confirm)
+                                        || count > s.max_workers()
+                                    {
+                                        return;
+                                    }
+                                    if count == DEFAULT_READ_WORKERS {
+                                        s.tabs.read_workers.remove(&room);
+                                    } else {
+                                        s.tabs.read_workers.insert(room.clone(), count);
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     pub(super) fn agent_choice(&self) -> Option<&AgentRun> {
         self.offers_agents()
             .then(|| self.tabs.agent_choice(&self.file))
@@ -170,7 +263,7 @@ impl Desk {
 
     pub(super) fn agent_defaults(&self, cx: &Cx) -> impl IntoElement {
         let current = self.tabs.agent_default.as_ref();
-        let name = short_name(current.map_or("", responder));
+        let name = responder_name(current);
         let caption = if self.local_agents() {
             tr!("v3-agent-default-local")
         } else {
@@ -197,6 +290,10 @@ impl Desk {
 
     pub(super) fn check_agents(&self, run: &AgentRun, attachments: bool) -> Result<()> {
         run.validate()?;
+        anyhow::ensure!(
+            run.workers <= self.max_workers(),
+            tr!("v3-agent-workers-upgrade")
+        );
         anyhow::ensure!(!run.dedicated() || !attachments, tr!("v3-agent-no-files"));
         if run.workers > 0 {
             anyhow::ensure!(
@@ -212,9 +309,9 @@ impl Desk {
     pub(super) fn agent_button(&self, cx: &Cx) -> impl IntoElement {
         let choice = self.agent_choice();
         let mut label = if let Some(run) = choice.filter(|a| !a.front.is_empty()) {
-            format!("{}  {}", tr!("v3-agent-front"), short_name(&run.front))
+            format!("{}  {}", tr!("v3-agent-front"), responder_name(Some(run)))
         } else {
-            short_name(choice.map_or("", |a| a.model.as_str()))
+            responder_name(choice)
         };
         let tooltip = match choice.filter(|run| !run.front.is_empty()) {
             Some(run) => format!(
@@ -340,10 +437,18 @@ struct ModelField {
     provider: Provider,
     model: Entity<InputState>,
     effort: String,
+    fast: bool,
 }
 
 impl ModelField {
-    fn new(role: Role, id: &str, effort: String, w: &mut Window, cx: &mut Context<Panel>) -> Self {
+    fn new(
+        role: Role,
+        id: &str,
+        effort: String,
+        fast: bool,
+        w: &mut Window,
+        cx: &mut Context<Panel>,
+    ) -> Self {
         let (provider, name) = Provider::split(id);
         let model = cx.new(|cx| {
             InputState::new(w, cx)
@@ -353,7 +458,7 @@ impl ModelField {
         });
         cx.subscribe(&model, move |panel, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                panel.field_mut(role).effort.clear();
+                panel.field_mut(role).reset_tuning();
                 panel.error.clear();
                 cx.notify();
             }
@@ -363,7 +468,13 @@ impl ModelField {
             provider,
             model,
             effort,
+            fast,
         }
+    }
+
+    fn reset_tuning(&mut self) {
+        self.effort.clear();
+        self.fast = false;
     }
 
     fn id(&self, cx: &Context<Panel>) -> Result<String> {
@@ -386,6 +497,7 @@ struct Panel {
     economy: bool,
     guidance: Entity<TextareaState>,
     workers: u8,
+    max_workers: u8,
     candidates: Entity<InputState>,
     catalog: Vec<ModelOption>,
     git_available: bool,
@@ -435,9 +547,30 @@ impl Panel {
         }
         .cloned()
         .unwrap_or_default();
-        let processor = ModelField::new(Role::Processor, &initial.model, initial.effort, w, cx);
-        let front = ModelField::new(Role::Front, &initial.front, initial.front_effort, w, cx);
-        let reviewer = ModelField::new(Role::Reviewer, &initial.reviewer, String::new(), w, cx);
+        let processor = ModelField::new(
+            Role::Processor,
+            &initial.model,
+            initial.effort,
+            initial.fast,
+            w,
+            cx,
+        );
+        let front = ModelField::new(
+            Role::Front,
+            &initial.front,
+            initial.front_effort,
+            initial.front_fast,
+            w,
+            cx,
+        );
+        let reviewer = ModelField::new(
+            Role::Reviewer,
+            &initial.reviewer,
+            String::new(),
+            false,
+            w,
+            cx,
+        );
         let guidance = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .placeholder(tr!("v3-agent-guidance-example"))
@@ -495,6 +628,7 @@ impl Panel {
             economy: initial.economy,
             guidance,
             workers: initial.workers,
+            max_workers: desk.max_workers(),
             candidates,
             catalog: vec![],
             git_available: desk.tabs.dialogue_commands && desk.tabs.chat_permissions == Some(true),
@@ -510,6 +644,7 @@ impl Panel {
             let mut run = AgentRun {
                 model: self.processor.id(cx)?,
                 effort: self.processor.effort.clone(),
+                fast: self.processor.fast,
                 workers: self.workers,
                 candidates: candidate_ids(&self.candidates.read(cx).value(), self.workers),
                 ..Default::default()
@@ -521,6 +656,7 @@ impl Panel {
                 );
                 run.front = self.front.id(cx)?;
                 run.front_effort.clone_from(&self.front.effort);
+                run.front_fast = self.front.fast;
                 run.guidance = self.guidance.read(cx).value().to_string();
             }
             if run.workers > 0 {
@@ -536,6 +672,10 @@ impl Panel {
                 run.economy = self.economy;
             }
             run.validate()?;
+            anyhow::ensure!(
+                run.workers <= self.max_workers,
+                tr!("v3-agent-workers-upgrade")
+            );
             Ok(run)
         };
         let run = if reset { Ok(None) } else { form().map(Some) };
@@ -586,7 +726,7 @@ impl Panel {
         let changed = field.provider != next;
         if changed {
             field.provider = next;
-            field.effort.clear();
+            field.reset_tuning();
         }
         field.model.update(cx, |e, cx| {
             if changed {
@@ -688,7 +828,7 @@ impl Panel {
                 let field = self.field_mut(role);
                 if field.provider != provider || field.model.read(cx).value().as_str() != id {
                     field.provider = provider;
-                    field.effort.clear();
+                    field.reset_tuning();
                     field
                         .model
                         .update(cx, |e, cx| e.set_value(id.to_owned(), w, cx));
@@ -814,7 +954,7 @@ impl Panel {
                                 if effort {
                                     field.effort.clone_from(&value);
                                 } else if field.model.read(cx).value().as_str() != value {
-                                    field.effort.clear();
+                                    field.reset_tuning();
                                     field
                                         .model
                                         .update(cx, |e, cx| e.set_value(value.clone(), w, cx));
@@ -911,6 +1051,34 @@ impl Panel {
                     .when(field.provider != Provider::OpenRouter, |row| {
                         row.child(self.menu(role, false, cx))
                     })
+                    .when(
+                        role != Role::Reviewer
+                            && field.provider == Provider::Codex
+                            && (field.fast
+                                || models::supports_fast(
+                                    &self.catalog,
+                                    &field.model.read(cx).value(),
+                                )),
+                        |row| {
+                            row.child(
+                                models::fast_button(format!("agent-{role:?}-fast"), field.fast)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        let field = s.field(role);
+                                        if !w.has_marked_text(cx)
+                                            && field.provider == Provider::Codex
+                                        {
+                                            let next = !field.fast
+                                                && models::supports_fast(
+                                                    &s.catalog,
+                                                    &field.model.read(cx).value(),
+                                                );
+                                            s.field_mut(role).fast = next;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        },
+                    )
                     .when(role != Role::Reviewer, |row| {
                         row.child(hint(tr!("v3-model-effort")))
                             .child(self.menu(role, true, cx))
@@ -1002,7 +1170,7 @@ impl Render for Panel {
         let guidance_len = self.guidance.read(cx).value().chars().count();
         let too_long = self.use_front && guidance_len > 1024;
         let mut workers = h_flex().gap_1().flex_wrap();
-        for n in 0..=4 {
+        for n in 0..=self.max_workers {
             let label = if n == 0 {
                 tr!("v3-agent-normal").to_owned()
             } else {
@@ -1011,6 +1179,7 @@ impl Render for Panel {
             workers = workers.child(
                 Button::new(format!("agent-workers-{n}"))
                     .label(label)
+                    .when(n > 0, |button| button.w(px(32.)).px_0())
                     .when(self.workers == n, |button| button.primary())
                     .disabled(!self.git_available && n > 0)
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -1104,9 +1273,8 @@ impl Render for Panel {
             )
             .when(self.git_available || self.workers > 0, |panel| {
                 panel.child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
+                    v_flex()
+                        .gap_1()
                         .child(div().font_semibold().child(tr!("v3-agent-workers")))
                         .child(workers),
                 )
@@ -1246,6 +1414,7 @@ mod tests {
                 model: model.into(),
                 label: String::new(),
                 efforts: vec![],
+                supports_fast: false,
             });
         assert_eq!(
             Panel::model_choices(&catalog, Provider::Codex, false),

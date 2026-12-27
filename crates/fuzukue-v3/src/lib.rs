@@ -90,6 +90,8 @@ pub struct Models {
     pub default: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
     pub rules: Vec<ModelRule>,
 }
 
@@ -101,6 +103,8 @@ pub struct ModelRule {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -108,6 +112,8 @@ pub struct ModelOption {
     pub model: String,
     pub label: String,
     pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_fast: bool,
 }
 
 fn valid_model(id: &str) -> bool {
@@ -119,6 +125,10 @@ fn valid_model(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-/:[]".contains(&b))
 }
 
+/// The existing read-only plan and the upper bound for explicit opt-ins.
+pub const DEFAULT_READ_WORKERS: u8 = 4;
+pub const MAX_WORKERS: u8 = 12;
+
 /// A turn-local selection. Only these explicit choices can grant another
 /// provider access to a dialogue or to the contents of its Git checkout.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -126,9 +136,13 @@ fn valid_model(id: &str) -> bool {
 pub struct AgentRun {
     pub front: String,
     pub front_effort: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub front_fast: bool,
     pub guidance: String,
     pub model: String,
     pub effort: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
     /// Zero keeps the ordinary dialogue. Nonzero opts in to Git integration.
     pub workers: u8,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -168,10 +182,10 @@ impl AgentRun {
             "Git の担当に許可するツールを確認してください"
         );
         ensure!(
-            self.workers <= 4
+            self.workers <= MAX_WORKERS
                 && self.candidates.len() <= 8
                 && (self.workers != 0 || self.candidates.is_empty()),
-            "Git の並列数は 1〜4、モデル候補は 8 件までです"
+            "Git の並列数は 1〜{MAX_WORKERS}、モデル候補は 8 件までです"
         );
         ensure!(
             self.guidance.chars().count() <= 1024
@@ -179,13 +193,14 @@ impl AgentRun {
                 && (!self.front.is_empty() || self.guidance.is_empty()),
             "応対方針は応対役を選び、1024 文字までで指定してください"
         );
-        for (model, effort) in [
-            (&self.model, &self.effort),
-            (&self.front, &self.front_effort),
+        for (model, effort, fast) in [
+            (&self.model, &self.effort, self.fast),
+            (&self.front, &self.front_effort, self.front_fast),
         ] {
             Models {
                 default: model.clone(),
                 effort: effort.clone(),
+                fast,
                 rules: vec![],
             }
             .validate()?;
@@ -253,6 +268,13 @@ impl Models {
         ensure!(
             self.default.is_empty() || valid_model(&self.default),
             "既定のモデル名を確認してください"
+        );
+        let valid_fast =
+            |model: &str, fast: bool| !fast || (!model.is_empty() && !AgentRun::external(model));
+        ensure!(
+            valid_fast(&self.default, self.fast)
+                && self.rules.iter().all(|r| valid_fast(&r.model, r.fast)),
+            "Fast は Codex のモデルを選んで指定してください"
         );
         fn valid_effort(model: &str, effort: &str) -> bool {
             effort.is_empty()
@@ -725,6 +747,9 @@ pub enum Request {
         attachments: Vec<Upload>,
     },
     Ask {
+        /// Read-only investigations in Confirm mode, independent of Git permissions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_workers: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agents: Option<AgentRun>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,6 +907,11 @@ pub enum Reply {
         file: String,
     },
     Files {
+        /// Older servers have no selectable read limit and accept up to four Git workers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_workers: Option<u8>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_read_workers: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         office: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1040,6 +1070,8 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_workers: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<Measurement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1087,6 +1119,8 @@ pub struct Turn {
     pub demo: Option<bool>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     pub id: String,
@@ -1157,6 +1191,8 @@ pub struct Worker {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
     pub task: String,

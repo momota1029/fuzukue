@@ -3,7 +3,7 @@
 use super::{configure_cli, Config};
 use crate::models::{valid_effort, valid_id};
 use anyhow::{ensure, Context, Result};
-use fuzukue_v3::office::CodexLimits;
+use fuzukue_v3::{office::CodexLimits, ModelOption};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::{
@@ -11,11 +11,10 @@ use tokio::{
     process::{ChildStdin, ChildStdout, Command},
 };
 
-type Entry = (String, String, Vec<String>);
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 impl Config {
-    pub async fn catalog(&self) -> Result<Vec<Entry>> {
+    pub async fn catalog(&self) -> Result<Vec<ModelOption>> {
         if self.executable.is_none() {
             return Ok(Vec::new());
         }
@@ -64,7 +63,7 @@ impl Config {
         Ok((slot, dir, rpc))
     }
 
-    async fn load_catalog(&self) -> Result<Vec<Entry>> {
+    async fn load_catalog(&self) -> Result<Vec<ModelOption>> {
         let (_slot, _dir, mut rpc) = self.metadata_rpc().await?;
         let mut items = vec![];
         let mut cursor = Value::Null;
@@ -140,7 +139,7 @@ fn limits(result: &Value) -> Result<CodexLimits> {
     })
 }
 
-fn append(items: &mut Vec<Entry>, page: &Value) -> Result<()> {
+fn append(items: &mut Vec<ModelOption>, page: &Value) -> Result<()> {
     for row in page["data"]
         .as_array()
         .context("Missing Codex model catalog")?
@@ -152,7 +151,7 @@ fn append(items: &mut Vec<Entry>, page: &Value) -> Result<()> {
         else {
             continue;
         };
-        if row["hidden"] == true || items.iter().any(|(key, _, _)| key == id) {
+        if row["hidden"] == true || items.iter().any(|item| item.model == id) {
             continue;
         }
         let label = row["displayName"]
@@ -180,7 +179,28 @@ fn append(items: &mut Vec<Entry>, page: &Value) -> Result<()> {
             }
         }
         ensure!(items.len() < 256, "Too many Codex models");
-        items.push((id.into(), label.into(), efforts));
+        // Codex calls Fast "priority" on the wire. Older CLIs only
+        // advertised additionalSpeedTiers, with string values.
+        let supports_fast = row["serviceTiers"].as_array().map_or_else(
+            || {
+                row["additionalSpeedTiers"].as_array().is_some_and(|tiers| {
+                    tiers
+                        .iter()
+                        .any(|tier| tier == "fast" || tier == "priority")
+                })
+            },
+            |tiers| {
+                tiers
+                    .iter()
+                    .any(|tier| tier["id"] == "priority" || tier["id"] == "fast")
+            },
+        );
+        items.push(ModelOption {
+            model: id.into(),
+            label: label.into(),
+            efforts,
+            supports_fast,
+        });
     }
     Ok(())
 }
@@ -271,6 +291,25 @@ impl Rpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_is_an_explicit_model_capability() -> Result<()> {
+        let mut options = vec![];
+        append(
+            &mut options,
+            &json!({"data":[
+                {"model":"current","serviceTiers":[{"id":"priority","name":"Fast"}]},
+                {"model":"old","additionalSpeedTiers":["fast"]},
+                {"model":"other","serviceTiers":[{"id":"ultra","name":"Ultrafast"}]},
+                {"model":"missing"}, {"model":"private","hidden":true,"additionalSpeedTiers":["fast"]}
+            ]}),
+        )?;
+        assert_eq!(
+            options.iter().map(|m| m.supports_fast).collect::<Vec<_>>(),
+            [true, true, false, false]
+        );
+        Ok(())
+    }
 
     #[test]
     fn tighter_window_owns_its_reset_and_no_credits_are_counted() -> Result<()> {

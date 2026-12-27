@@ -1137,6 +1137,7 @@ impl Desk {
             });
             let bridge = !dedicated && !self.legacy_development();
             let op = sync::Operation::Ask {
+                read_workers: self.read_worker_limit(),
                 agents,
                 permission,
                 commands,
@@ -1197,53 +1198,5 @@ impl Desk {
             }
             self.schedule(op, cx);
         }
-    }
-    fn drop_image(
-        &mut self,
-        path: PathBuf,
-        point: (f32, f32),
-        at: usize,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        if w.has_marked_text(cx) || !self.conflicts.is_empty() {
-            return;
-        }
-        let file = self.file.clone();
-        let sheet = self.sheet;
-        let source = text(&self.source, cx);
-        if !source.is_char_boundary(at) {
-            return;
-        }
-        let mut remote = self.config.endpoint.connection();
-        cx.spawn_in(w, async move |view, cx| {
-            let result = smol::unblock(move || {
-                let r = picture::upload(&mut remote, &file, path, sheet, point, &source, at);
-                (file, source, r)
-            })
-            .await;
-            let _ = view.update_in(cx, |this, w, cx| {
-                let (file, source, r) = result;
-                match r {
-                    Ok(code)
-                        if this.file == file
-                            && this.source.read(cx).text() == source.as_str()
-                            && !w.has_marked_text(cx)
-                            && this.conflicts.is_empty() =>
-                    {
-                        this.source.update(cx, |s, cx| {
-                            if this.foreground {
-                                s.focus(w, cx);
-                            }
-                            s.replace_range_atomically(at..at, &code, w, cx);
-                        });
-                    }
-                    Ok(_) => this.status = tr!("v3-image-only").into(),
-                    Err(e) => this.status = e.to_string(),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }

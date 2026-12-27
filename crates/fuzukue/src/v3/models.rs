@@ -46,6 +46,34 @@ pub(super) fn effort_label(effort: &str) -> String {
     .to_owned()
 }
 
+pub(super) fn supports_fast(catalog: &[ModelOption], id: &str) -> bool {
+    catalog.iter().any(|m| m.model == id && m.supports_fast)
+}
+
+pub(super) fn fast_button(id: String, enabled: bool) -> Button {
+    Button::new(id)
+        .label("Fast")
+        .toggled(enabled)
+        .tooltip(tr!("v3-model-fast-help"))
+        .accessibility_label(if enabled {
+            tr!("v3-model-fast-off")
+        } else {
+            tr!("v3-model-fast-on")
+        })
+        .when(enabled, |b| b.primary())
+}
+
+pub(super) fn model_label(model: &str, effort: &str, fast: bool) -> String {
+    let mut name = model.to_owned();
+    if !effort.is_empty() {
+        name.push_str(&format!(" · {}", effort_label(effort)));
+    }
+    if fast {
+        name.push_str(" · Fast");
+    }
+    name
+}
+
 fn presets() -> Vec<(String, String)> {
     [
         "v3-task-light",
@@ -74,6 +102,7 @@ struct Row {
     condition: Entity<InputState>,
     model: Entity<InputState>,
     effort: String,
+    fast: bool,
 }
 
 enum Status {
@@ -94,6 +123,7 @@ pub(super) struct Panel {
     default: Entity<InputState>,
     rows: Vec<Row>,
     default_effort: String,
+    default_fast: bool,
     pub(super) catalog: Vec<ModelOption>,
     legacy: bool,
     advanced: bool,
@@ -121,6 +151,7 @@ impl Panel {
             rows: vec![],
             catalog: vec![],
             default_effort: String::new(),
+            default_fast: false,
             legacy: false,
             advanced: false,
             querying: false,
@@ -145,16 +176,18 @@ impl Panel {
         });
         cx.subscribe(&input, |panel, input, event, cx| {
             if matches!(event, InputEvent::Change) {
-                // A reasoning level belongs to one model, including in the
+                // Effort and speed belong to one model, including in the
                 // advanced text editor and the catalog-unavailable fallback.
                 if input.entity_id() == panel.default.entity_id() {
                     panel.default_effort.clear();
+                    panel.default_fast = false;
                 } else if let Some(row) = panel
                     .rows
                     .iter_mut()
                     .find(|r| r.model.entity_id() == input.entity_id())
                 {
                     row.effort.clear();
+                    row.fast = false;
                 }
                 cx.notify()
             }
@@ -169,6 +202,7 @@ impl Panel {
             condition: Self::field(&rule.condition, tr!("v3-condition-example"), w, cx),
             model: Self::field(&rule.model, tr!("v3-model-name"), w, cx),
             effort: rule.effort.clone(),
+            fast: rule.fast,
         }
     }
 
@@ -176,6 +210,7 @@ impl Panel {
         Models {
             default: self.default.read(cx).value().to_string(),
             effort: self.default_effort.clone(),
+            fast: self.default_fast,
             rules: self
                 .rows
                 .iter()
@@ -184,6 +219,7 @@ impl Panel {
                     condition: r.condition.read(cx).value().to_string(),
                     model: r.model.read(cx).value().to_string(),
                     effort: r.effort.clone(),
+                    fast: r.fast,
                 })
                 .collect(),
         }
@@ -231,6 +267,7 @@ impl Panel {
                         if !save {
                             this.legacy = legacy;
                             this.default_effort.clone_from(&models.effort);
+                            this.default_fast = models.fast;
                             this.default =
                                 Self::field(&models.default, tr!("v3-cli-default"), w, cx);
                             this.rows = models.rules.iter().map(|r| Self::row(r, w, cx)).collect();
@@ -289,6 +326,7 @@ impl Panel {
                 condition: String::new(),
                 model: String::new(),
                 effort: String::new(),
+                fast: false,
             },
             w,
             cx,
@@ -428,8 +466,12 @@ impl Panel {
                                     {
                                         return;
                                     }
-                                    let (input, effort) = if panel.default.entity_id() == id {
-                                        (&panel.default, &mut panel.default_effort)
+                                    let (input, effort, fast) = if panel.default.entity_id() == id {
+                                        (
+                                            &panel.default,
+                                            &mut panel.default_effort,
+                                            &mut panel.default_fast,
+                                        )
                                     } else if let Some(r) =
                                         panel.rows.iter_mut().find(|r| r.model.entity_id() == id)
                                     {
@@ -440,7 +482,7 @@ impl Panel {
                                             }),
                                             _ => (),
                                         }
-                                        (&r.model, &mut r.effort)
+                                        (&r.model, &mut r.effort, &mut r.fast)
                                     } else {
                                         return;
                                     };
@@ -449,6 +491,7 @@ impl Panel {
                                     {
                                         input.update(cx, |e, cx| e.set_value(value.clone(), w, cx));
                                         effort.clear();
+                                        *fast = false;
                                     } else if field == Field::Effort {
                                         effort.clone_from(&value);
                                     }
@@ -467,9 +510,14 @@ impl Panel {
         disabled: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let (input, effort) = index
-            .map(|i| (&self.rows[i].model, &self.rows[i].effort))
-            .unwrap_or((&self.default, &self.default_effort));
+        let (input, effort, fast) = index
+            .map(|i| {
+                let row = &self.rows[i];
+                (&row.model, &row.effort, row.fast)
+            })
+            .unwrap_or((&self.default, &self.default_effort, self.default_fast));
+        let id = input.entity_id();
+        let available = supports_fast(&self.catalog, &input.read(cx).value());
         let manual = self.advanced || (self.catalog.is_empty() && !self.querying);
         let selector = if manual {
             Input::new(input)
@@ -489,6 +537,29 @@ impl Panel {
             .min_w_0()
             .gap_2()
             .child(div().min_w_0().flex_1().child(selector))
+            .when(!self.legacy && (available || fast), |row| {
+                row.child(
+                    fast_button(format!("models-fast-{index:?}"), fast)
+                        .disabled(disabled || self.revision.is_none())
+                        .on_click(cx.listener(move |panel, _, w, cx| {
+                            if panel.busy() || panel.revision.is_none() || w.has_marked_text(cx) {
+                                return;
+                            }
+                            let (input, fast) = if panel.default.entity_id() == id {
+                                (&panel.default, &mut panel.default_fast)
+                            } else if let Some(row) =
+                                panel.rows.iter_mut().find(|r| r.model.entity_id() == id)
+                            {
+                                (&row.model, &mut row.fast)
+                            } else {
+                                return;
+                            };
+                            *fast =
+                                !*fast && supports_fast(&panel.catalog, &input.read(cx).value());
+                            cx.notify();
+                        })),
+                )
+            })
             .when(!self.legacy, |f| {
                 f.child(div().w(px(102.)).flex_none().child(self.select(
                     Field::Effort,

@@ -8,6 +8,38 @@ fn discard_events() -> mpsc::Sender<Event> {
     tx
 }
 
+#[test]
+fn only_larger_teams_can_use_extra_slots_and_server_caps_override_them() -> Result<()> {
+    let config = Config::codex("codex".into());
+    assert_eq!(config.read_workers, DEFAULT_READ_WORKERS);
+    let extended = config.clone().with_read_workers(Some(MAX_WORKERS))?;
+    let isolated = config.clone().isolated();
+    let last = usize::from(MAX_WORKERS) - 1;
+    assert!(Arc::ptr_eq(config.worker_slots(WORKERS - 1), &config.slots));
+    assert!(Arc::ptr_eq(
+        extended.worker_slots(last),
+        isolated.worker_slots(last)
+    ));
+    let _regular = config.slots.try_acquire_many(WORKERS as u32)?;
+    assert!(extended.worker_slots(0).try_acquire().is_err());
+    let _extra = isolated
+        .worker_slots(last)
+        .try_acquire_many(u32::from(MAX_WORKERS - DEFAULT_READ_WORKERS))?;
+    assert!(extended.worker_slots(WORKERS).try_acquire().is_err());
+
+    let limited = extended.with_slots(2)?;
+    let git = limited.clone().isolated();
+    let _both = limited.slots.try_acquire_many(2)?;
+    assert!(git.worker_slots(last).try_acquire().is_err());
+    assert!(limited.worker_slots(last).try_acquire().is_err());
+    assert!(config
+        .clone()
+        .with_read_workers(Some(MAX_WORKERS + 1))
+        .is_err());
+    assert!(Config::external_only().with_read_workers(Some(8)).is_err());
+    Ok(())
+}
+
 fn input(message: &str) -> Input {
     Input {
         references: None,

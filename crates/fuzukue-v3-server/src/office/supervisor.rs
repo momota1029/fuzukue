@@ -221,6 +221,7 @@ impl Queue {
         if let (Some(model), Some(run)) = (&e.resume.selected, &mut request.agents) {
             if run.model != *model {
                 run.effort.clear();
+                run.fast = false;
             }
             run.model.clone_from(model);
             run.candidates.clear();

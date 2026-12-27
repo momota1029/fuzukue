@@ -155,7 +155,7 @@ impl Checks {
         task: &str,
         issue: serde_json::Value,
     ) -> Result<()> {
-        let model = super::label(&self.repair.models.default);
+        let model = super::label(&self.repair.models.default.id);
         progress(tx, &format!("{task}を {model} に依頼します")).await;
         let _slot = self.repair.slots.acquire().await?;
         let copy = area.git(|ws| ws.checkout()).await?;

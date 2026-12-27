@@ -147,16 +147,7 @@ impl Server {
             }
             Request::ModelCatalog => {
                 // No store lock while waiting for the host CLI.
-                let options = self
-                    .runtime
-                    .block_on(self.chat.catalog())?
-                    .into_iter()
-                    .map(|(model, label, efforts)| fuzukue_v3::ModelOption {
-                        model,
-                        label,
-                        efforts,
-                    })
-                    .collect();
+                let options = self.runtime.block_on(self.chat.catalog())?;
                 Ok(Reply::ModelCatalog { options })
             }
             Request::Library => self.folders().library(),
@@ -234,6 +225,7 @@ impl Server {
             }
             Request::WorkspaceQuery { key, query } => self.workspace_page(key, query),
             Request::Ask {
+                read_workers,
                 agents,
                 permission,
                 commands,
@@ -335,6 +327,7 @@ impl Server {
                     self.workspace_access(desktop, relay, mode, &file, &project)?
                 };
                 self.ask(
+                    read_workers,
                     agents,
                     mode,
                     commands,
@@ -460,6 +453,8 @@ impl Server {
                             }
                         }
                         Ok(Reply::Files {
+                            max_workers: (!self.demo).then_some(fuzukue_v3::MAX_WORKERS),
+                            supports_read_workers: self.chat.supports_read_workers(),
                             office: self.desktop.is_some(),
                             agents: !self.demo,
                             dialogue_commands: true,

@@ -547,13 +547,13 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
                 }),
         )
         .when(!model.is_empty(), |row| {
-            row.child(div().truncate().min_w_0().text_color(rgb(MUTED)).child(
-                if turn.effort.is_empty() {
-                    model.to_owned()
-                } else {
-                    format!("{} · {}", model, super::models::effort_label(&turn.effort))
-                },
-            ))
+            row.child(
+                div()
+                    .truncate()
+                    .min_w_0()
+                    .text_color(rgb(MUTED))
+                    .child(super::models::model_label(model, &turn.effort, turn.fast)),
+            )
         })
         .when_some(agents::processors(turn), |row, models| {
             row.child(
@@ -616,15 +616,7 @@ pub(super) fn task(id: String, worker: &Worker, phase: Phase) -> Div {
         .gap(px(3.))
         .line_height(px(20.))
         .when(!worker.model.is_empty(), |item| {
-            let model = if worker.effort.is_empty() {
-                worker.model.clone()
-            } else {
-                format!(
-                    "{} · {}",
-                    worker.model,
-                    crate::models::effort_label(&worker.effort)
-                )
-            };
+            let model = crate::models::model_label(&worker.model, &worker.effort, worker.fast);
             item.child(
                 div()
                     .text_size(px(12.))

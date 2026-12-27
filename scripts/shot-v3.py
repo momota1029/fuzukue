@@ -1957,6 +1957,67 @@ def open_manuscript(name, peer=False):
     shot("opened")
 
 
+def exercise_book(api, directory):
+    def book_state():
+        return api("sync", "snapshot", file=PAPER, app_id="book")
+
+    def open_insert():
+        click(724, 63)
+        wait(lambda: bytes.fromhex("e2f1eb") * 10 in paper_pixels("220x36+475+93"),
+             "book insertion menu")
+
+    path = directory / "papers" / PAPER
+    before = path.read_text()
+    notes = ["中学生が紙の厚さから月までの距離を見積もれるようにする。",
+             "折り目を数える\n月までの距離", "1", "", "", ""]
+    api("state", "saved", file=PAPER, app_id="book", base=book_state()["known"]["app"], state=notes)
+    wait(heading_ready, "initial paper", timeout=45)
+    click(129, 842)  # Book
+    time.sleep(.9 * PACE)
+    open_manuscript(PAPER)
+    wait(heading_ready, "book manuscript", timeout=45)
+    click(515, 446)  # First paragraph
+    band = "500x200+377+466"
+    original = paper_pixels(band)
+    open_insert()
+    shot("book-insert")
+    click(373, 111)  # Circle
+    wait(lambda: r"\drawing(" in path.read_text(), "save a figure in the book")
+    saved = path.read_text()
+    assert saved.count("use std::mark::drawing::*") == 1
+    assert r"\place(" not in saved and r"\overlay(" not in saved
+    assert saved.index("厚さを") < saved.index("draw(circle(") < saved.index("##:trial")
+    # The centre was blank. The new circle has dark strokes at the top and bottom.
+    wait(lambda: min(paper_pixels("16x8+630+461")) < 170 and min(paper_pixels("16x8+630+514")) < 170,
+         "typeset the inserted circle", timeout=45)
+    shot("book-circle")
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == before and paper_pixels(band) == original,
+         "undo both the drawing and its import", timeout=45)
+    open_insert()
+    click(470, 111)  # Open the drawing board from the same menu.
+    wait(lambda: bytes.fromhex("d48220") * 6 in paper_pixels("65x54+400+200"), "drawing board")
+    shot("book-drawing")
+    key("Escape")
+    wait(heading_ready, "return to the book")
+    key("Control_L", "l", delay=.6)
+    request_review(directory)
+    click(1180, 795)  # Worker limit next to Generate book
+    shot("book-workers")
+    click(1180, 760)  # Up to 12 readers
+    click(1097, 795)
+    wait(lambda: book_state()["chat"], "book generation request")
+    turn_id = book_state()["chat"][-1]["id"]
+    state = helpers["until_complete"](api, turn_id, PAPER, "book")
+    turn = state["chat"][-1]
+    assert turn["phase"] == "done" and turn["read_workers"] == 12, turn
+    assert len(turn["tasks"]) == 12 and all(task.get("report") for task in turn["tasks"]), turn
+    assert state["source"] == before and state["app"] == notes
+    click(1078, 842)  # TODO shows the individual reports next to the combined answer.
+    shot("book-reports", delay=1.2)
+    print("book: insert, typeset and undo a circle, open the drawing board and dispatch 12 readers")
+
+
 def exercise_app_tabs(api, directory):
     def current(app):
         return api("sync", "snapshot", file=PAPER, app_id=app)
@@ -4756,6 +4817,7 @@ def exercise_models(addr, settings):
     click(411, rule_y + 177)  # Revision
     click(814, rule_y)
     click(644, rule_y + 63)  # Editor
+    click(803, rule_y)  # Fast, independent of the reasoning level
     click(925, rule_y)
     shot("models-effort")
     click(899, rule_y + 92)  # High
@@ -4769,6 +4831,7 @@ def exercise_models(addr, settings):
                 "condition": "推敲",
                 "model": "model-editor",
                 "effort": "high",
+                "fast": True,
             }
         ],
     }
@@ -4777,15 +4840,15 @@ def exercise_models(addr, settings):
         "model selection",
     )
     shot("models-saved")
-    click(810, rule_y)
-    click(655, rule_y + 36)  # Changing the model resets its effort.
+    click(740, rule_y)
+    click(655, rule_y + 36)  # Changing the model resets effort and Fast.
     click(979, 830)
     rule = expected["rules"][0]
     rule.update(model="model-general")
-    del rule["effort"]
+    del rule["effort"], rule["fast"]
     wait(
         lambda: settings(addr, op="model_preferences")["models"] == expected,
-        "reset reasoning level",
+        "reset reasoning level and Fast",
     )
     print("v3 model menus: task, model, effort and changing model passed")
 
@@ -4915,6 +4978,7 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     login = os.environ.get("V3_SHOT_LOGIN")
     model_test = os.environ.get("V3_SHOT_MODELS") == "1"
+    book = os.environ.get("V3_SHOT_BOOK") == "1"
     dock = os.environ.get("V3_SHOT_DOCK") == "1"
     mixed = os.environ.get("V3_SHOT_MIXED") == "1"
     multiple = (
@@ -5071,10 +5135,10 @@ with tempfile.TemporaryDirectory() as tmp:
         primary = helpers["server"](os.environ["V3SERVER"], root, d / "home", desktop=keys, agents=True)
     elif development == "restricted":
         primary = helpers["server"](os.environ["V3SERVER"], root, d / "home")
-    elif development == "agents":
+    elif development == "agents" or book:
         dev = runpy.run_path(str(ROOT / "scripts/test-v3-agents.py"))
         os.environ["FUZUKUE_SERVER_CLAUDE"] = str(d / "claude")
-        keys = {}
+        keys = None if book else {}
         primary = helpers["server"](
             os.environ["V3SERVER"], root, d / "home", desktop=keys, codex=dev["fixture"](d, root)
         )
@@ -5215,7 +5279,7 @@ with tempfile.TemporaryDirectory() as tmp:
         cli = mock_github(d) if starters or login else {}
         paper_test = os.environ.get("V3_SHOT_PAPER_EDIT")
         drawing = os.environ.get("V3_SHOT_DRAWING")
-        if locate or paper_test or pages or drawing or blog:
+        if locate or paper_test or pages or drawing or blog or book:
             # Terminating the client can skip the language server's tempdir
             # destructor. Keep its manuscript copies inside this fixture.
             cli["TMPDIR"] = str(d)
@@ -5620,7 +5684,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 shot("agents-settings", delay=1.2)
                 click(537, 244)
                 time.sleep(1.8 * PACE)
-                click(730, 472)
+                click(821, 403)  # Fast for the Codex processor
+                click(544, 502)  # Three Git workers
                 shot("agents-defaults", delay=1.2)
                 move(901, 655)
                 for _ in range(6):
@@ -5637,6 +5702,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 shot("agents-tools", delay=1.2)
                 click(929, 796)
                 wait(lambda: json.loads(common.read_text())["workers"] == 3, "save default roles")
+                assert json.loads(common.read_text())["fast"] is True
                 assert not choices.exists()
                 click(1010, 65)
                 click(26, 842)
@@ -5647,7 +5713,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 wait(lambda: (d / "started-別の実装を検証中").exists(), "background thread")
                 click(745, 776)
                 time.sleep(1.8 * PACE)
-                click(696, 472)
+                click(508, 502)  # Two Git workers
                 shot("agents-roles", delay=1.5)
                 click(929, 796)
                 shot("agents-saved", delay=1.2)
@@ -5663,6 +5729,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     return chat and chat[-1]["phase"] == "done"
                 wait(merged, "front desk and Git integration", timeout=30)
                 assert (root / "example/README.md").read_text() == "The answer is 42."
+                tasks = api("sync", "snapshot", file=":dialogue")["chat"][-1]["tasks"]
+                assert [task.get("fast", False) for task in tasks] == [True, False], tasks
                 shot("agents-merged", delay=1.6)
                 api("cancel_turn", "accepted", file=other_room, id="wait", app_id="")
                 helpers["until_complete"](api, "wait", other_room)
@@ -6045,6 +6113,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_locator(root / PAPER, d / "local")
             elif pages:
                 exercise_continuous(root / PAPER)
+            elif book:
+                exercise_book(api, d)
             elif drawing:
                 exercise_drawing(root / PAPER, dark_edit)
             elif blog == "body":

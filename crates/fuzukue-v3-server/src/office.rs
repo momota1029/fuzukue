@@ -187,6 +187,7 @@ fn progress(job: &mut Job, turn: &Turn) {
             report: task.report.as_deref().map(brief),
             model: brief(&task.model),
             effort: brief(&task.effort),
+            fast: task.fast,
             failed: task.failed,
             started: task.started,
         })
@@ -1028,6 +1029,7 @@ impl Server {
                     apps: None,
                 });
                 self.ask(
+                    None,
                     request.agents,
                     request.permission,
                     commands,

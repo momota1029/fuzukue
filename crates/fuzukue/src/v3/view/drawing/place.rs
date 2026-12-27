@@ -1,15 +1,12 @@
 //! Plan a single editor transaction. Only a new slide graphic needs a
 //! floating panel. In an article the drawing flows as an ordinary block.
-use super::super::insert::drawing_prefix;
+use super::super::insert::{import_prefix, DRAWING};
 use super::geometry::*;
 use crate::indent;
 use std::ops::Range;
 
 pub(super) enum Target {
-    Body {
-        at: usize,
-        indent: String,
-    },
+    Body(Body),
     Slide {
         at: usize,
         sheet: (f32, f32),
@@ -18,7 +15,13 @@ pub(super) enum Target {
     Replace(Range<usize>),
 }
 
-pub(super) struct Edit {
+/// One insertion after a paragraph, shared by the board, shapes and images.
+pub(in crate::view) struct Body {
+    at: usize,
+    indent: String,
+}
+
+pub(in crate::view) struct Edit {
     pub range: Range<usize>,
     pub value: String,
     pub drawing: Range<usize>,
@@ -26,6 +29,15 @@ pub(super) struct Edit {
 }
 
 impl Edit {
+    pub fn panel(at: usize, value: String) -> Self {
+        Self {
+            range: at..at,
+            drawing: at..at + value.len(),
+            value,
+            import: 0,
+        }
+    }
+
     // The replacement can span the header and every paragraph up to the
     // insertion point, but only the import shifts a caret in that prefix.
     pub fn cursor(&self, head: usize) -> usize {
@@ -43,8 +55,8 @@ impl Edit {
     }
 }
 
-impl Target {
-    pub fn document(source: &str, cursor: usize) -> Option<Self> {
+impl Body {
+    pub fn new(source: &str, cursor: usize) -> Option<Self> {
         if !source.is_char_boundary(cursor) {
             return None;
         }
@@ -97,10 +109,43 @@ impl Target {
             last = start + line.len();
             start += raw.len();
         }
-        body.then(|| Self::Body {
+        if !body || super::super::article::inside_code_fence(source, cursor, last) {
+            return None;
+        }
+        Some(Self {
             at: last,
             indent: pad.to_owned(),
         })
+    }
+
+    pub fn edit(&self, source: &str, code: &str, library: &str) -> Edit {
+        let nl = if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let (start, mut value) = import_prefix(source, self.at, nl, library);
+        let import = value.len() - (self.at - start);
+        let blank = format!("{nl}{nl}");
+        value.push_str(&blank);
+        value.push_str(&self.indent);
+        let from = start + value.len();
+        value.push_str(code);
+        if !source[self.at..].starts_with(&blank) {
+            value.push_str(nl);
+        }
+        Edit {
+            range: start..self.at,
+            value,
+            drawing: from..from + code.len(),
+            import,
+        }
+    }
+}
+
+impl Target {
+    pub fn document(source: &str, cursor: usize) -> Option<Self> {
+        Body::new(source, cursor).map(Self::Body)
     }
 
     // The board edits the command itself. The surrounding document owns
@@ -131,20 +176,13 @@ impl Target {
                     .replace('\n', &format!("{nl}{pad}"))
             })
         };
-        let (at, spacing) = match self {
-            Self::Body { at, indent } => (
-                *at,
-                indent::Spacing {
-                    indent,
-                    before: format!("{nl}{nl}{indent}"),
-                    after: if source[*at..].starts_with(&format!("{nl}{nl}")) {
-                        String::new()
-                    } else {
-                        nl.to_owned()
-                    },
-                },
-            ),
-            Self::Slide { at, .. } => (*at, indent::panel(source, *at, nl)),
+        let (at, sheet, em) = match self {
+            Self::Body(body) => {
+                let code = custom(&body.indent)
+                    .unwrap_or_else(|| drawing.code(&format!("{nl}{}", body.indent)));
+                return body.edit(source, &code, DRAWING);
+            }
+            Self::Slide { at, sheet, em } => (*at, *sheet, *em),
             Self::Replace(range) => {
                 let pad = indent::line_prefix(source, range.start);
                 let code = custom(pad).unwrap_or_else(|| {
@@ -158,31 +196,28 @@ impl Target {
                 };
             }
         };
+        let spacing = indent::panel(source, at, nl);
         let code = custom(spacing.indent)
             .unwrap_or_else(|| drawing.code(&format!("{nl}{}", spacing.indent)));
-        let (start, mut value) = drawing_prefix(source, at, nl);
+        let (start, mut value) = import_prefix(source, at, nl, DRAWING);
         let import = value.len() - (at - start);
         value.push_str(&spacing.before);
-        if let Self::Slide { sheet, em, .. } = *self {
-            let layout = if fuzukue_v3::layout::uses_frames(source) {
-                "overlay"
-            } else {
-                "place"
-            };
-            let length = |n: i32| ((n as f32 / 1000. + 1.) * em).ceil() as u32;
-            let width = length(drawing.size.0);
-            let height = length(drawing.size.1);
-            let x = (sheet.0 as u32).saturating_sub(width) / 2;
-            let y = (sheet.1 as u32).saturating_sub(height) / 2;
-            value.push_str(&format!(
-                r"\{layout}(x={x}, y={y}, width={width}, height={height}, wrap=false){{"
-            ));
-        }
+        let layout = if fuzukue_v3::layout::uses_frames(source) {
+            "overlay"
+        } else {
+            "place"
+        };
+        let length = |n: i32| ((n as f32 / 1000. + 1.) * em).ceil() as u32;
+        let width = length(drawing.size.0);
+        let height = length(drawing.size.1);
+        let x = (sheet.0 as u32).saturating_sub(width) / 2;
+        let y = (sheet.1 as u32).saturating_sub(height) / 2;
+        value.push_str(&format!(
+            r"\{layout}(x={x}, y={y}, width={width}, height={height}, wrap=false){{"
+        ));
         let from = start + value.len();
         value.push_str(&code);
-        if matches!(self, Self::Slide { .. }) {
-            value.push('}');
-        }
+        value.push('}');
         value.push_str(&spacing.after);
         Edit {
             range: start..at,
@@ -270,6 +305,17 @@ mod tests {
             assert!(text.contains("\n\t\\pause()\n\t\\small:\n\t\t続き"));
             assert_eq!(Drawing::parse(&text[edit.drawing]).as_ref(), Some(&drawing));
         }
+    }
+
+    #[test]
+    fn never_insert_a_figure_in_a_literal_example() {
+        let src = "\u{feff}use std::mark::*\r\n...\r\n```txt\r\n例\r\n\r\n続き\r\n```\r\n\r\n本文";
+        assert!(Body::new(src, src.find('例').unwrap()).is_none());
+        assert!(Body::new(src, src.find('続').unwrap()).is_none());
+        assert_eq!(
+            Body::new(src, src.find('本').unwrap()).unwrap().at,
+            src.len()
+        );
     }
 
     #[test]

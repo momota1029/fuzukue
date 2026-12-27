@@ -19,6 +19,7 @@
 | 8 ページにわたる一つの字下げブロック内で、改ページや見出しを含む選択・置換・取り消し | `V3_SHOT_PAGES=indent` |
 | キー・番号指定・前後のボタンでスライドを移動し、各ページで入力と取り消し | `V3_SHOT_PAGES=slides` |
 | ページ番号のクリック、Ctrl+G、全角のページ番号と移動先への入力 | `V3_SHOT_PAGES=jump` |
+| ［本］の挿入メニュー、円の挿入と取り消し、作図、12 人での分担 | `V3_SHOT_BOOK=1` |
 | 円の例、真円の複製と微調整、曲線、多角形、手描き、Yulang のベジェ曲線と作図の取り消し | `V3_SHOT_DRAWING=paths` |
 | 通過曲線の開閉、途中の点の追加・削除・移動、張りと塗り、原稿への挿入・再編集・取り消し | `V3_SHOT_DRAWING=through` |
 | 通過点の全角座標入力、微調整、複数選択、整列、分割、延長、曲率表示、拡大と表示位置の移動 | `V3_SHOT_DRAWING=knots` |
@@ -54,7 +55,7 @@
 | 執筆用カードの編集・検証状態の差分・対話からの保存 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards` |
 | 対話で文献の利用条件の変更と利用先を確認 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=literature` |
 | カードから原稿を作り、執筆画面で編集・取り消し・再読込 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=cards-yu` |
-| 設定画面のモデル名、使い分けの条件、推論の強さ | `V3_SHOT_MODELS=1` |
+| 設定画面のモデル名、使い分けの条件、Fast と推論の強さ | `V3_SHOT_MODELS=1` |
 | フォルダ内の TeX をまとめて移行 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch` |
 | 同名の TeX をそれぞれのフォルダに自動保存 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=auto-batch` |
 | 対話で分割原稿の移行を依頼し、`output/` の PDF 照合、進捗・保存・差分の反映を確認 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=chat` |

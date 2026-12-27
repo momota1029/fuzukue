@@ -22,6 +22,24 @@ fn bytes(node: &SyntaxNode) -> Range<usize> {
     range.start().into()..range.end().into()
 }
 
+// A blank line can occur inside a literal example. Use the grammar for
+// quoting, indentation and incomplete fences instead of counting markers.
+pub(in crate::view) fn inside_code_fence(original: &str, cursor: usize, insertion: usize) -> bool {
+    if !original.contains("```") {
+        return false;
+    }
+    let source = original.trim_start_matches('\u{feff}');
+    let offset = original.len() - source.len();
+    parse(source).descendants().any(|node| {
+        if node.kind() != K::YmCodeFence {
+            return false;
+        }
+        let span = bytes(&node);
+        let range = span.start + offset..span.end + offset;
+        range.contains(&cursor) || range.contains(&insertion)
+    })
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Header {
     pub start: Option<usize>,

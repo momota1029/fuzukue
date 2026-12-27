@@ -139,6 +139,9 @@ impl Desk {
                     worker.model.clone()
                 }));
             }
+            if worker.fast {
+                row = row.child(hint("Fast"));
+            }
             if !worker.effort.is_empty() {
                 row = row.child(hint(models::effort_label(&worker.effort)));
             }

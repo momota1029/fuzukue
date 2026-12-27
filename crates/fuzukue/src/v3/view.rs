@@ -1277,23 +1277,26 @@ impl Desk {
                     && self.sheet.0 <= self.sheet.1,
                 |d| {
                     let request = tr!("v3-make-book");
-                    d.child(h_flex().p_2().child(btn(
-                        "generate",
-                        request,
-                        true,
-                        cx,
-                        move |s, w, cx| {
-                            if w.has_marked_text(cx) {
-                                return;
-                            }
-                            if s.prompt.read(cx).text() == "" {
-                                s.prompt.update(cx, |e, cx| e.set_value(request, w, cx));
-                                s.ask(w, cx)
-                            } else {
-                                s.chatting = true;
-                            }
-                        },
-                    )))
+                    d.child(
+                        h_flex()
+                            .p_2()
+                            .gap_1()
+                            .flex_wrap()
+                            .child(btn("generate", request, true, cx, move |s, w, cx| {
+                                if w.has_marked_text(cx) {
+                                    return;
+                                }
+                                if s.prompt.read(cx).text() == "" {
+                                    s.prompt.update(cx, |e, cx| e.set_value(request, w, cx));
+                                    s.ask(w, cx)
+                                } else {
+                                    s.chatting = true;
+                                }
+                            }))
+                            .when(self.offers_read_workers(), |d| {
+                                d.child(self.read_worker_menu("book-read-workers", cx))
+                            }),
+                    )
                 },
             )
             .when(!self.special() && self.research(), |d| {
@@ -2249,8 +2252,11 @@ impl Desk {
                 if let Some(article) = &self.article {
                     return self.article_tools(article, d, cx);
                 }
+                let slides = self.paper.read(cx).slides();
+                let insert = self.can_insert(cx) && (self.pages > 0 || self.panes.code());
+                let d = d.when(insert && !slides, |bar| bar.child(self.insert_button(cx)));
                 d.when(
-                    self.tab_app() == "studio" && !self.tex.paired && !self.paper.read(cx).slides(),
+                    self.tab_app() == "studio" && !self.tex.paired && !slides,
                     |bar| {
                         bar.child(symbol(
                             "write-body",
@@ -2274,14 +2280,11 @@ impl Desk {
                         ))
                     },
                 )
-                .when(
-                    self.panes.paper() && self.pages > 0 && !self.paper.read(cx).slides(),
-                    |d| {
-                        d.child(btn("drawing", tr!("v3-draw"), false, cx, |s, w, cx| {
-                            s.open_drawing(None, w, cx)
-                        }))
-                    },
-                )
+                .when(self.panes.paper() && insert && !slides, |d| {
+                    d.child(btn("drawing", tr!("v3-draw"), false, cx, |s, w, cx| {
+                        s.open_drawing(None, w, cx)
+                    }))
+                })
                 .when(self.panes.paper() && self.pages > 1, |d| {
                     d.child(btn("prev", "‹", false, cx, |s, w, cx| {
                         s.visit_page(s.page.saturating_sub(1), w, cx)
@@ -2291,15 +2294,7 @@ impl Desk {
                         s.visit_page((s.page + 1).min(s.pages - 1), w, cx)
                     }))
                 })
-                .when(self.paper.read(cx).slides(), |d| {
-                    d.child(btn(
-                        "insert",
-                        tr!("v3-insert"),
-                        self.insert_open,
-                        cx,
-                        |s, _, _| s.insert_open = !s.insert_open,
-                    ))
-                })
+                .when(insert && slides, |bar| bar.child(self.insert_button(cx)))
                 .when(self.tex.paired, |d| d.child(self.tex.button(cx)))
                 .child(symbol(
                     "save-manuscript",
@@ -2494,6 +2489,9 @@ impl Desk {
                         })
                         .child(div().flex_1())
                         .when(self.offers_agents(), |d| d.child(self.agent_button(cx)))
+                        .when(self.offers_read_workers() && target.is_none(), |d| {
+                            d.child(self.read_worker_menu("chat-read-workers", cx))
+                        })
                         .when(text_only, |d| d.child(label(tr!("v3-agent-text"))))
                         .when(self.tabs.initialized, |d| d.child(self.permission_menu(cx)))
                         .child(
@@ -3001,13 +2999,9 @@ impl Render for Desk {
                 self.article.is_none() && self.panes.code() && !self.dialogue() && !self.special(),
                 |d| d.children(self.language_bar(cx)),
             )
-            .when(
-                self.insert_open
-                    && !self.dialogue()
-                    && !self.special()
-                    && self.paper.read(cx).slides(),
-                |d| d.child(self.insert_bar(cx)),
-            )
+            .when(self.insert_open && self.can_insert(cx), |d| {
+                d.child(self.insert_bar(cx))
+            })
             .when(!self.status.is_empty(), |d| {
                 d.child(
                     h_flex()

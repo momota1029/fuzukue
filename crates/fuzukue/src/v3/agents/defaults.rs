@@ -22,7 +22,7 @@ impl Desk {
         for kind in [Provider::Codex, Provider::Claude, Provider::OpenRouter] {
             let selected = kind == provider;
             let name = if selected {
-                short_name(model)
+                responder_name(current)
             } else {
                 kind.name().to_owned()
             };

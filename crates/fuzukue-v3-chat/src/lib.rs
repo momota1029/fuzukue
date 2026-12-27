@@ -1,5 +1,6 @@
 //! One chat turn. Development requires server-selected writable roots. The caller owns history, pending proposals and their approval.
 use anyhow::{ensure, Context, Result};
+use fuzukue_v3::{DEFAULT_READ_WORKERS, MAX_WORKERS};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
@@ -21,6 +22,7 @@ pub use agents::{prepare, route, PendingMerge};
 mod isolated;
 pub use isolated::{integrate_topic, topic_head};
 mod models;
+pub use models::Model;
 mod providers;
 pub mod router;
 pub use providers::claude_path;
@@ -42,7 +44,7 @@ pub struct References {
     pub kind: String,
 }
 
-const WORKERS: usize = 4;
+const WORKERS: usize = DEFAULT_READ_WORKERS as usize;
 const MAX_INPUT: usize = 384 * 1024;
 
 /// Clones share the process budget across concurrent conversations.
@@ -78,6 +80,8 @@ pub struct Config {
     executable: Option<PathBuf>,
     cli_options: Arc<OnceCell<codex::CliOptions>>,
     slots: Arc<Semaphore>,
+    extra_slots: Option<Arc<Semaphore>>,
+    read_workers: u8,
     selector_limit: Duration,
 }
 
@@ -146,6 +150,7 @@ impl Config {
             peers: self.peers,
             guide: self.guide,
             slots: self.slots,
+            extra_slots: self.extra_slots,
             cli_options: self.cli_options,
             models: self.models,
             executable: self.executable,
@@ -167,6 +172,7 @@ impl Config {
         }) {
             run.model = model.clone();
             run.effort.clear();
+            run.fast = false;
             run.candidates.clear();
         }
     }
@@ -178,6 +184,33 @@ impl Config {
             "FUZUKUE_AGENT_SLOTS must be 1..16"
         );
         self.slots = Arc::new(Semaphore::new(slots));
+        self.extra_slots = None;
+        Ok(self)
+    }
+
+    // Share the original pool across ordinary turns. Only explicitly enlarged
+    // teams can reach the extra pool. A configured server cap replaces both.
+    fn worker_slots(&self, index: usize) -> &Arc<Semaphore> {
+        if index >= WORKERS {
+            if let Some(extra) = &self.extra_slots {
+                return extra;
+            }
+        }
+        &self.slots
+    }
+
+    pub fn supports_read_workers(&self) -> bool {
+        self.executable.is_some()
+    }
+
+    pub fn with_read_workers(mut self, limit: Option<u8>) -> Result<Self> {
+        if let Some(n) = limit {
+            ensure!(
+                self.supports_read_workers() && (2..=MAX_WORKERS).contains(&n),
+                "調査の分担には Codex と 2〜{MAX_WORKERS} 人の上限が必要です"
+            );
+            self.read_workers = n;
+        }
         Ok(self)
     }
 
@@ -215,17 +248,27 @@ impl Config {
     }
 
     pub fn with_preferences(
-        mut self,
+        self,
         default: String,
         effort: String,
         rules: Vec<(String, String, String)>,
     ) -> Self {
-        self.models = Arc::new(models::Models {
-            default,
-            effort,
-            rules,
-        });
+        self.with_model_policy(
+            Model::new(default, effort, false),
+            rules
+                .into_iter()
+                .map(|(when, id, effort)| (when, Model::new(id, effort, false)))
+                .collect(),
+        )
+    }
+
+    pub fn with_model_policy(mut self, default: Model, rules: Vec<(String, Model)>) -> Self {
+        self.models = Arc::new(models::Models { default, rules });
         self
+    }
+
+    fn with_model(self, model: Model) -> Self {
+        self.with_model_policy(model, vec![])
     }
 
     pub fn with_development(mut self, roots: Vec<(String, PathBuf)>) -> Self {
@@ -312,6 +355,8 @@ impl Config {
             executable: None,
             cli_options: Arc::default(),
             slots: Arc::new(Semaphore::new(WORKERS)),
+            extra_slots: Some(Arc::new(Semaphore::new(MAX_WORKERS as usize - WORKERS))),
+            read_workers: DEFAULT_READ_WORKERS,
             selector_limit: Duration::from_secs(15),
         }
     }
@@ -349,7 +394,7 @@ pub struct Input {
 pub enum Event {
     Charge(u64),
     Measured(fuzukue_v3::Measurement),
-    Reassigned(usize, String),
+    Reassigned(usize, Model),
     Usage {
         input: u64,
         output: u64,
@@ -361,7 +406,10 @@ pub enum Event {
     Supplement(Delivery),
     /// One model for the whole turn. Empty means the CLI default.
     Model(String),
-    Effort(String),
+    Tuning {
+        effort: String,
+        fast: bool,
+    },
     /// Empty for a direct answer. All worker indices are zero-based.
     Plan(Vec<String>),
     Assign(Vec<fuzukue_v3::Worker>),
@@ -535,12 +583,17 @@ async fn execute(
         .as_deref()
         .filter(|_| config.models.configured())
     {
-        let (name, effort) = models::select(&config, path, &input, &tx).await;
-        let _ = tx.send(Event::Model(name.clone())).await;
-        if !effort.is_empty() {
-            let _ = tx.send(Event::Effort(effort.clone())).await;
+        let model = models::select(&config, path, &input, &tx).await;
+        let _ = tx.send(Event::Model(model.id.clone())).await;
+        if !model.effort.is_empty() || model.fast {
+            let _ = tx
+                .send(Event::Tuning {
+                    effort: model.effort.clone(),
+                    fast: model.fast,
+                })
+                .await;
         }
-        config = config.with_preferences(name, effort, vec![]);
+        config = config.with_model(model);
     }
     if !config.development.is_empty() {
         let path = config
@@ -613,11 +666,16 @@ async fn execute(
         });
     }
     let plan = match config.executable.as_ref() {
-        Some(path) => codex::invoke(&config, path, &input, codex::Stage::Plan, Some(&tx)).await?,
+        Some(path) => {
+            let stage = codex::Stage::Plan {
+                maximum: config.read_workers,
+            };
+            codex::invoke(&config, path, &input, stage, Some(&tx)).await?
+        }
         None => demo::plan(&input, config.journal),
     };
     ensure!(
-        plan.tasks.len() <= WORKERS
+        plan.tasks.len() <= usize::from(config.read_workers)
             && plan
                 .tasks
                 .iter()
@@ -648,7 +706,10 @@ async fn execute(
     for (index, task) in plan.tasks.iter().cloned().enumerate() {
         let config = config.clone();
         let input = Arc::clone(&input);
-        let _ = tx.send(Event::Started(index)).await;
+        let tx = tx.clone();
+        if config.executable.is_none() {
+            let _ = tx.send(Event::Started(index)).await;
+        }
         workers.spawn(async move {
             let report: Report = match config.executable.as_ref() {
                 Some(path) => {
@@ -657,7 +718,7 @@ async fn execute(
                         path,
                         &input,
                         codex::Stage::Worker { index, task: &task },
-                        None,
+                        Some(&tx),
                     )
                     .await?
                 }

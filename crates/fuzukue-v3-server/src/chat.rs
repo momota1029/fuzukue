@@ -156,6 +156,7 @@ impl Server {
     #[allow(clippy::too_many_arguments)]
     pub fn ask(
         &self,
+        read_workers: Option<u8>,
         agents: Option<fuzukue_v3::AgentRun>,
         permission: fuzukue_v3::PermissionMode,
         commands: Option<fuzukue_v3::CommandContext>,
@@ -176,6 +177,14 @@ impl Server {
         skills: fuzukue_v3::skills::Skills,
         launch: Option<super::office::Launch<'_>>,
     ) -> Result<Reply> {
+        ensure!(
+            read_workers.is_none()
+                || (permission == fuzukue_v3::PermissionMode::Confirm
+                    && development.is_none()
+                    && !agents.as_ref().is_some_and(|a| a.dedicated())),
+            "調査の分担は Codex の［確認］でのみ指定できます"
+        );
+        let chat = self.chat.clone().with_read_workers(read_workers)?;
         ensure!(
             !id.is_empty()
                 && id.len() <= 128
@@ -463,6 +472,7 @@ impl Server {
             ensure!(
                 !queued
                     && t.attachments == names
+                    && t.read_workers == read_workers
                     && t.agents == agents
                     && t.permission.is_none_or(|p| p == permission)
                     && t.skill_bases == skill_bases
@@ -520,6 +530,7 @@ impl Server {
                 .chain(&workspaces)
                 .map(|(alias, _)| alias.clone())
                 .collect(),
+            read_workers,
             agents: agents.clone(),
             permission: Some(permission),
             cancellable: true,
@@ -549,7 +560,7 @@ impl Server {
             .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());
         let steering = chat::Steering::default();
         let config = store
-            .configured(self.chat.clone(), app_id)
+            .configured(chat, app_id)
             .for_chat(&file)
             .with_supervision(supervised, live, handover)
             .with_recovery(store.home.join("agent-recovery"))
@@ -777,8 +788,9 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         Event::Measured(m) => t.measurements.push(m),
         Event::Reassigned(i, model) => {
             let worker = t.tasks.get_mut(i).context("unknown worker")?;
-            worker.model = model;
-            worker.effort.clear();
+            worker.model = model.id;
+            worker.effort = model.effort;
+            worker.fast = model.fast;
         }
         Event::Usage { input, output } => {
             t.input_tokens = t.input_tokens.saturating_add(input);
@@ -816,7 +828,10 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
             t.progress.push(update);
         }
         Event::Model(model) => t.model = model,
-        Event::Effort(effort) => t.effort = effort,
+        Event::Tuning { effort, fast } => {
+            t.effort = effort;
+            t.fast = fast;
+        }
         Event::Assign(workers) => {
             store.drafts.remove(&(file.into(), app.into(), id.into()));
             t.tasks = workers;

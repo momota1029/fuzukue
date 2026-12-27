@@ -76,8 +76,7 @@ impl Server {
                     Duration::from_secs(38),
                     fuzukue_v3_chat::route(
                         self.chat.clone(),
-                        team.front,
-                        team.front_effort,
+                        fuzukue_v3_chat::Model::new(team.front, team.front_effort, team.front_fast),
                         prompt,
                     ),
                 )

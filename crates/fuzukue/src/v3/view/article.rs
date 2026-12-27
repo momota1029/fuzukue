@@ -10,7 +10,12 @@ mod insert;
 mod syntax;
 #[cfg(test)]
 mod tests;
+pub(super) use syntax::inside_code_fence;
 use syntax::Header;
+
+pub(super) fn is_article(source: &str) -> bool {
+    Header::detect(source).is_some()
+}
 
 pub(crate) struct Article {
     body: Input,

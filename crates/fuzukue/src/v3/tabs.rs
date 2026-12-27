@@ -136,6 +136,10 @@ pub(super) struct Tabs {
     pub thread_archive: bool,
     pub chat_permissions: Option<bool>,
     pub agents: bool,
+    pub max_workers: Option<u8>,
+    pub supports_read_workers: bool,
+    /// Window-local opt-ins, keyed by manuscript and app or dialogue ID.
+    pub read_workers: HashMap<String, u8>,
     pub agent_default: Option<fuzukue_v3::AgentRun>,
     pub agent_choices: HashMap<String, fuzukue_v3::AgentRun>,
     pub dialogue_commands: bool,

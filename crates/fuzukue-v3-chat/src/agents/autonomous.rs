@@ -194,7 +194,7 @@ impl Team {
             .enumerate()
             .map(|(id, (cfg, job))| {
                 json!({
-                    "id":id,"model":label(&cfg.models.default),"task":job.task,"paths":job.paths
+                    "id":id,"model":label(&cfg.models.default.id),"task":job.task,"paths":job.paths
                 })
             })
             .collect();
@@ -207,7 +207,7 @@ impl Team {
     }
 
     pub(super) fn replace(&mut self, index: usize, cfg: Config) {
-        self.tasks[index]["model"] = json!(label(&cfg.models.default));
+        self.tasks[index]["model"] = json!(label(&cfg.models.default.id));
         self.members[index] = cfg;
     }
 

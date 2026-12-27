@@ -4,11 +4,30 @@ use anyhow::{ensure, Result};
 use serde::Deserialize;
 use std::path::Path;
 
+/// A model and its own settings travel together through routing and delegation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Model {
+    pub id: String,
+    pub effort: String,
+    pub fast: bool,
+}
+
+impl Model {
+    pub fn new(id: String, effort: String, fast: bool) -> Self {
+        Self { id, effort, fast }
+    }
+    pub(super) fn plain(id: String) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Models {
-    pub default: String,
-    pub effort: String,
-    pub rules: Vec<(String, String, String)>,
+    pub default: Model,
+    pub rules: Vec<(String, Model)>,
 }
 
 pub(super) fn valid_effort(s: &str) -> bool {
@@ -29,26 +48,30 @@ pub(super) fn valid_id(name: &str) -> bool {
 
 impl Models {
     pub fn configured(&self) -> bool {
-        !self.default.is_empty() || !self.rules.is_empty()
+        !self.default.id.is_empty() || !self.rules.is_empty()
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            (self.default.is_empty() || valid_id(&self.default))
-                && self.rules.iter().all(|(_, name, _)| valid_id(name)),
-            "Invalid configured model ID"
-        );
-        ensure!(
-            (self.effort.is_empty() || (!self.default.is_empty() && valid_effort(&self.effort)))
-                && self
-                    .rules
-                    .iter()
-                    .all(|(_, _, effort)| effort.is_empty() || valid_effort(effort)),
-            "Invalid reasoning effort"
-        );
+        for (index, model) in std::iter::once(&self.default)
+            .chain(self.rules.iter().map(|(_, model)| model))
+            .enumerate()
+        {
+            ensure!(
+                (index == 0 && model.id.is_empty()) || valid_id(&model.id),
+                "Invalid configured model ID"
+            );
+            ensure!(
+                model.effort.is_empty() || (!model.id.is_empty() && valid_effort(&model.effort)),
+                "Invalid reasoning effort"
+            );
+            ensure!(
+                !model.fast || (!model.id.is_empty() && !fuzukue_v3::AgentRun::external(&model.id)),
+                "Fast requires a Codex model"
+            );
+        }
         ensure!(
             self.rules.len() <= 32
-                && self.rules.iter().all(|(condition, _, _)| {
+                && self.rules.iter().all(|(condition, _)| {
                     !condition.trim().is_empty() && condition.chars().count() <= 512
                 }),
             "Invalid model selection conditions"
@@ -70,15 +93,11 @@ pub(super) async fn select(
     path: &Path,
     input: &Input,
     tx: &super::mpsc::Sender<super::Event>,
-) -> (String, String) {
+) -> Model {
     let models = &config.models;
     if !models.rules.is_empty() {
         let stage = codex::Stage::Select {
-            conditions: models
-                .rules
-                .iter()
-                .map(|(when, _, _)| when.as_str())
-                .collect(),
+            conditions: models.rules.iter().map(|(when, _)| when.as_str()).collect(),
         };
         // Fall back to the default model if this optional selection stalls.
         let selection = tokio::time::timeout(
@@ -87,14 +106,14 @@ pub(super) async fn select(
         )
         .await;
         if let Ok(Ok(choice)) = selection {
-            if let Some((_, model, effort)) = choice
+            if let Some((_, model)) = choice
                 .choice
                 .checked_sub(1)
                 .and_then(|i| models.rules.get(i))
             {
-                return (model.clone(), effort.clone());
+                return model.clone();
             }
         }
     }
-    (models.default.clone(), models.effort.clone())
+    models.default.clone()
 }

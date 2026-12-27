@@ -31,6 +31,18 @@ if args[1:] == ["exec", "--help"]:
     print("--no-subagents")
     sys.exit()
 if args[1] == "app-server":
+    for line in sys.stdin:
+        req = json.loads(line)
+        if req["method"] == "initialized":
+            continue
+        if req["method"] == "initialize":
+            result = {}
+        elif req["method"] == "model/list":
+            result = dict(data=[dict(model="gpt-5.4", additionalSpeedTiers=["fast"],
+                                     supportedReasoningEfforts=[dict(reasoningEffort="high")])])
+        else:
+            sys.exit()
+        print(json.dumps(dict(id=req["id"], result=result)), flush=True)
     sys.exit()
 assert "OPENROUTER_API_KEY" not in os.environ
 d = Path(__file__).parent
@@ -71,13 +83,37 @@ if Path(__file__).name == "claude":
 if "read-only" in args:
     packet = json.loads(prompt.splitlines()[-1])
     phase = packet["stage"]["phase"]
-    if phase == "dispatch":
+    if packet["input"].get("app") == "book":
+        stage = packet["stage"]
+        msg = packet["input"]["message"]
+        if phase == "plan":
+            limit = stage["maximum"]
+            assert 2 <= limit <= 12
+            emit(reply="", tasks=[f"第{i + 1}章" for i in range(limit + (msg == "過剰調査"))])
+        elif phase == "worker":
+            if msg == "並列調査":
+                # All twelve workers have to be alive at once for any to finish.
+                (d / f"parallel-check-{stage['index']}").touch()
+                deadline = time.monotonic() + 8
+                while len(list(d.glob("parallel-check-*"))) < 12:
+                    assert time.monotonic() < deadline
+                    time.sleep(.025)
+            emit(report=stage["task"] + "を確認")
+        else:
+            assert phase == "synthesize"
+            assert stage["reports"] == [t + "を確認" for t in stage["tasks"]]
+            emit(reply="全章の説明と用語を確認しました。", edits=[])
+    elif phase == "dispatch":
         payload = json.loads(packet["input"]["message"])
         msg = payload["request"]["message"]
         if msg == "不正な選択":
             emit(reply="", tasks=[dict(task="bad",choice=12)])
         elif msg == "競合":
             emit(reply="", tasks=[dict(task="A", choice=0),dict(task="B", choice=0)])
+        elif msg == "分割開発":
+            assert payload["maximum"] == 12
+            emit(reply="", tasks=[dict(task=f"part-{i}", choice=0, paths=[f"part-{i}"])
+                                  for i in range(12)])
         else:
             emit(reply="応対役の回答", tasks=[])
     elif phase == "respond":
@@ -85,6 +121,7 @@ if "read-only" in args:
         emit(reply="計算の結果は 42")
     else:
         assert model == "override" and 'model_reasoning_effort="high"' in args
+        assert 'service_tier="fast"' in args
         emit(reply="Codex", tasks=[])
     sys.exit()
 assert "workspace-write" in args and "--no-subagents" in args
@@ -96,7 +133,10 @@ packet = json.loads(prompt.splitlines()[-1])
 msg = packet["message"]
 name = json.loads(msg)["assignment"] if msg.startswith("{") else msg
 assert Path("answer.py").read_text() == "answer = 41\n"
-Path("answer.py").write_text("answer = 42\n" if name != "B" else "answer = 43\n")
+if name.startswith("part-"):
+    Path(name).write_text(name)
+else:
+    Path("answer.py").write_text("answer = 42\n" if name != "B" else "answer = 43\n")
 (d / ("started-" + name)).touch()
 if name in ("A", "B"):
     for _ in range(200):
@@ -122,6 +162,28 @@ def bind(api, keys, file=ROOM):
                 desktop=dict(key=key, peers=[]))
 
 
+def check_book(api):
+    features = api("list", "files")
+    assert features["max_workers"] == 12 and features["supports_read_workers"]
+    api("create", "saved", source="...\n\n本文\n")
+    state = api("sync", "snapshot", app_id="book")
+    params = dict(app="-- skill: book\n", scope=dict(app_id="book", known=state["known"], selected=[]))
+    for bad in (dict(read_workers=1), dict(read_workers=13),
+                dict(read_workers=8, permission="accept_edits")):
+        api("ask", "error", id="bad", message="bad", **params, **bad)
+    for message, expected in [("通常", 4), ("並列調査", 12), ("過剰調査", 8)]:
+        options = dict(read_workers=expected) if expected > 4 else {}
+        api("ask", "accepted", message=message, id=message, **params, **options)
+        turn = v3["until_complete"](api, message, app_id="book")["chat"][-1]
+        assert turn.get("read_workers") == options.get("read_workers")
+        if message == "過剰調査":
+            assert turn["phase"] == "failed" and not turn["tasks"], turn
+        else:
+            assert turn["phase"] == "done" and len(turn["tasks"]) == expected, turn
+            assert all(task["started"] and task["report"] for task in turn["tasks"])
+    api("ask", "error", message="並列調査", id="並列調査", read_workers=8, **params)
+
+
 def test(server):
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -142,7 +204,9 @@ def test(server):
             assert sp.check_output([server, "--check-codex"]).strip() == b"missing"
             with (v3["server"](server, root, d / "external", desktop=keys, agents=True) as addr,
                   v3["client"](addr) as api):
-                assert api("list", "files")["agents"]
+                features = api("list", "files")
+                assert features["agents"] and features["max_workers"] == 12
+                assert not features.get("supports_read_workers")
                 api("ask", "accepted", file=ROOM, message="質問", id="external",
                     agents=dict(model="claude:sonnet"))
                 turn = v3["until_complete"](api, "external", ROOM)["chat"][-1]
@@ -155,6 +219,11 @@ def test(server):
                 assert (repo / "README.md").read_text() == "The answer is 42."
                 (repo / "README.md").unlink()
             keys.clear()
+        with patch.dict(os.environ):
+            os.environ.pop("FUZUKUE_AGENT_SLOTS", None)
+            with (v3["server"](server, root, state, codex=fake) as addr,
+                  v3["client"](addr) as api):
+                check_book(api)
         with (patch.dict(os.environ, FUZUKUE_SERVER_CLAUDE=str(d / "claude"),
                          OPENROUTER_API_KEY="fixture-only", FUZUKUE_AGENT_SLOTS="2"),
               v3["server"](server, root, state, desktop=keys, codex=fake) as addr,
@@ -170,7 +239,9 @@ def test(server):
             simple = dict(model="worker", workers=1)
             front = dict(front="claude:sonnet", front_effort="medium", model="worker",
                          guidance="やさしく、必要な作業まで進める")
-            for invalid in [dict(workers=5), dict(model="claude:--bad"), dict(front_effort="high"),
+            for invalid in [dict(workers=13), dict(model="claude:--bad"), dict(front_effort="high"),
+                            dict(fast=True), dict(front="claude:sonnet", front_fast=True),
+                            dict(model="openrouter:provider/model", fast=True),
                             dict(candidates=["x"]), dict(guidance="bad"), dict(front="openrouter:other")]:
                 api("ask", "error", message="bad", id="bad", agents=invalid, **auth)
             api("ask", "error", message="bad", id="bad", file=ROOM, agents=simple)
@@ -181,9 +252,17 @@ def test(server):
             api("ask", "error", file=ROOM, message="相談", id="相談", agents=dict(model="other"))
             reply = ask("見直して", front)
             assert "計算と説明" in reply["reply"] and reply["tasks"][0]["model"] == "worker", reply
-            assert ask("指定", dict(model="override", effort="high"))["reply"] == "Codex"
+            turn = ask("指定", dict(model="override", effort="high", fast=True))
+            assert turn["reply"] == "Codex" and turn["fast"] is True, turn
             assert ask("質問", dict(model="claude:sonnet"))["reply"] == "Claude からの回答"
             assert ask("応対", dict(front="codex-front"))["reply"] == "応対役の回答"
+            # The explicit two-slot server must queue and integrate all twelve.
+            turn = ask("分割開発", dict(model="worker", workers=12), **auth)
+            assert turn["phase"] == "done" and len(turn["tasks"]) == 12, turn
+            for i in range(12):
+                path = repo / f"part-{i}"
+                assert path.read_text() == path.name
+                path.unlink()
             for msg, hint in [("不正な選択", "候補"), ("競合", "競合")]:
                 turn = ask(msg, dict(model="worker", workers=2), **auth)
                 assert turn["phase"] == "failed" and hint in turn["reply"], turn
