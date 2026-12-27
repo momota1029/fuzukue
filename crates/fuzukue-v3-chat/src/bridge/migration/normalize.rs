@@ -261,6 +261,16 @@ fn size_groups_distinguish_displays_from_inline_or_quoted_math() {
     }
 }
 
+fn text_ligature(s: &str) -> Option<(char, usize)> {
+    match s.as_bytes() {
+        [b'-', b'-', b'-', ..] => Some(('—', 3)),
+        [b'-', b'-', ..] => Some(('–', 2)),
+        [b'`', b'`', ..] => Some(('“', 2)),
+        [b'\'', b'\'', ..] => Some(('”', 2)),
+        _ => None,
+    }
+}
+
 // Treat only whole control words as locator text. Keep unknown
 // commands and math delimiters for the regular citation reader.
 fn citation_locator(mut s: &str) -> String {
@@ -2439,14 +2449,7 @@ impl Document {
                         continue;
                     }
                 }
-                let ligature = match s.as_bytes() {
-                    [b'-', b'-', b'-', ..] => Some(('—', 3)),
-                    [b'-', b'-', ..] => Some(('–', 2)),
-                    [b'`', b'`', ..] => Some(('“', 2)),
-                    [b'\'', b'\'', ..] => Some(('”', 2)),
-                    _ => None,
-                };
-                if let Some((mark, skip)) = ligature {
+                if let Some((mark, skip)) = text_ligature(s) {
                     self.text.push(mark);
                     s = &s[skip..];
                     continue;
@@ -3340,12 +3343,12 @@ impl Document {
                             self.paragraph();
                             let body = if let Some((title, rest)) = option(body) {
                                 let title = title.trim();
-                                if jsclasses::literal(title).is_some()
-                                    && !title.ends_with(['.', '!', '?'])
+                                if let Some(plain) = jsclasses::heading(title)
+                                    .filter(|_| !title.ends_with(['.', '!', '?']))
                                 {
                                     self.emit(format!(
                                         "\\proof(title=\"{}\"){{",
-                                        verbatim::quoted(title, false)
+                                        verbatim::quoted(&plain, false)
                                     ));
                                 } else {
                                     self.emit(r"\proof{\proof_heading[");

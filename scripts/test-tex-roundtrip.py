@@ -30,7 +30,7 @@ FLOWS = JS["TABLE_LITERALS"] | {
     "grid-after-heading",
     "standard-flow", "double-flow", "double11-flow", "nomag-flow",
     "standard-sections", "double-sections", "standard-summary", "report-inline-title",
-    "opening-alignment", "grouped-displays", "justified-inline", "inline-pass",
+    "opening-alignment", "grouped-displays", "justified-inline", "inline-pass", "inline-norm", "inline-hyphenation",
     "manual-refs-jsbook", "manual-refs-jsreport",
     "link-colors-section", "link-colors-all", "link-colors-page", "link-colors-none",
     "manual-refs-jsarticle", "manual-refs-left",
@@ -39,7 +39,7 @@ SMOKE = TABLES | FIGURES | FLOWS | {
     "book-explicit-toc", "book-page-titles", "book-header-a4", "book-header-iso", "book-header-jis", "book-header-oneside",
     "runin-fonts", "runin-break", "custom-tags", "label-aliases", "math-styles", "math-accents", "fence-scripts",
     "page-points", "matter", "jsreport", "book-parts-toc",
-    "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
+    "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks", "theorem-title-spaces",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
     "counter-families", "list-numbering", "list-resume", "vertical-display", "lecture-cover",
     "longtable-c", "table-sections", "table-centers", "quotes", "quotes-columns", "lecture-references", "inline-operators", "math-alphabets", "text-spaces", "roman-quotes",
@@ -98,6 +98,8 @@ def export_case(api, file, name, directory, documents):
         "text-spaces": [r"a\,b\:c\;d\enspace e\quad f\qquad g"],
         "roman-quotes": ["``one word,''", "``two words.''", "Page 2--5.", "A---B.",
                          r"\textquoteleft{}single\textquoteright{}"],
+        "theorem-title-spaces": [r"{Auxiliary Lemma}", r"\begin{lemma}[A bound for Sets~I--III]",
+                                 r"\begin{proof}[Proof of Lemma~I]"],
         "math-alphabets": [r"\mathcal{X}", r"\mathscr{X}", r"\mathfrak{X}",
                            r"\mathscr{A}_{i}", r"\mathfrak{X}_{\mathcal{G}_{X, M}}"],
         "vertical-display": [r"\hrule width "],
@@ -372,6 +374,10 @@ def compile_and_check(name, directory, tex, env):
                 JS["check_link_colors"](x, z)
             if name == "roman-quotes":
                 JS["check_roman_marks"](x, z, .01)
+            if name == "inline-norm":
+                JS["check_norm_break"](x, z, .01)
+            if name == "inline-hyphenation":
+                JS["check_word_break"](x, z)
             if name in JS["TABLE_LITERALS"]:
                 JS["check_table_literals"](x, z)
         targets = links(migrated)

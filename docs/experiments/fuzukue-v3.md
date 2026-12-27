@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
 2026-12-27 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/672a0f88212705fc5522dfe90a35966d31c10fa9) の `yumark-app desk-v3` と
+開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/f3809aacafb11f0081f12b0ee6f2aea87261c7c5) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -1041,11 +1041,16 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
   同じフォルダを複数のサーバーや外部エディタから同時に書く運用は検査対象外。
 - スライドへの PNG・JPEG のドロップは原稿と同じ場所に別名で保存し、`wrap=false` の
   `\place` を挿入する。取り消しは配置だけを消す。画像は1件 4 MiB、各辺8192ピクセル以内。
-  PDF を書き出すと、原稿と同じフォルダーにある PNG・JPEG のうち、全ページで使用中のものだけを読み込む。
+  PDF を書き出すと、原稿と同じフォルダーにある PNG・JPEG・単ページ PDF のうち、全ページで使用中のものだけを読み込む。
+  PDF 図は 1 点 8 MiB まで。画面には軽量な PNG を使い、書き出し時には元のページを使う。
   画像は合計 32 MiB まで。1 点あたり 16,777,216 画素、合計 33,554,432 画素が上限。
   画像がない場合や壊れている場合は、同じ名前で戻してからもう一度書き出す。
   Beamer の TeX には画像ファイル名が残る。別の場所で組版するときは画像も一緒に移す。
-  v3 の PDF・TeX 書き出し上限は各 20 MiB。
+  書き出す PDF は 64 MiB、TeX は 20 MiB まで。20 MiB を超える PDF の書き出しと
+  公開フォルダーへの保存には、サーバーと端末の両方がバイナリ転送に対応している必要がある。
+  通常の通信は従来どおり 32 MiB 以内の JSON フレームを使う。大きな PDF は
+  `export_pdf` 応答または `write_pdf` 要求の `bytes` でバイト数を予告し、その直後に PDF 本体を送る。
+  受信が途切れた場合は接続を破棄し、保存を自動で再試行しない。
 
 ## Linux のデモと回帰検査
 

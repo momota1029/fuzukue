@@ -14,8 +14,6 @@ use std::{
     time::Duration,
 };
 
-// Leave room for base64 and the JSON envelope in one 32 MiB wire frame.
-const MAX_EXPORT: usize = 20 * 1024 * 1024;
 const MAX_LINE: u64 = 32 * 1024 * 1024;
 // Page baselines can outlive a compositor when two readers split after an edit.
 // A patch from a different process in this server must never match such a page.
@@ -97,8 +95,8 @@ fn read_reply(reader: &mut impl BufRead, pdf: bool) -> Result<(Value, Vec<u8>)> 
     if pdf && reply.get("error").is_none() {
         let count = reply["bytes"].as_u64().context("missing PDF size")?;
         ensure!(
-            (1..=MAX_EXPORT as u64).contains(&count),
-            "PDF のサイズが範囲外です（上限 20 MiB）"
+            (1..=crate::PDF_BYTES as u64).contains(&count),
+            "PDF のサイズが範囲外です（上限 64 MiB）"
         );
         payload.resize(count as usize, 0);
         reader.read_exact(&mut payload)?;
@@ -572,7 +570,7 @@ impl Composer {
             bail!("missing LaTeX source")
         };
         ensure!(
-            (1..=MAX_EXPORT).contains(&text.len()),
+            (1..=crate::INLINE_FILE_BYTES).contains(&text.len()),
             "TeX のサイズが範囲外です（上限 20 MiB）"
         );
         Ok(text.into_bytes())
@@ -777,11 +775,11 @@ mod tests {
 
     #[test]
     fn reject_oversized_truncated_or_invalid_pdf() {
-        let line = format!("{{\"bytes\":{}}}\n", MAX_EXPORT + 1);
+        let line = format!("{{\"bytes\":{}}}\n", crate::PDF_BYTES + 1);
         assert!(read_reply(&mut line.as_bytes(), true)
             .unwrap_err()
             .to_string()
-            .contains("20 MiB"));
+            .contains("64 MiB"));
         assert!(read_reply(&mut &b"{\"bytes\":99}\n%PDF-"[..], true).is_err());
         assert!(read_reply(&mut &b"{\"bytes\":5}\nwrong"[..], true).is_err());
     }

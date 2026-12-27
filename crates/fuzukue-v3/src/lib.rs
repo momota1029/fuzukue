@@ -21,6 +21,11 @@ use std::collections::BTreeMap;
 pub const MANUSCRIPT_BYTES: usize = 4 * 1024 * 1024;
 /// The pretty JSON includes the draft and individual source correspondences.
 pub const SOURCE_MAP_BYTES: usize = 16 * 1024 * 1024;
+/// Leave room for base64 and the JSON envelope in one 32 MiB frame.
+pub const INLINE_FILE_BYTES: usize = 20 * 1024 * 1024;
+/// An exported PDF may include 32 MiB of original plots plus fonts and text.
+/// Such a PDF travels as a bounded binary payload outside the JSON frame.
+pub const PDF_BYTES: usize = 64 * 1024 * 1024;
 
 /// The default folder retains leaf-only keys, including all earlier histories.
 pub const PRIMARY: &str = "原稿";
@@ -568,6 +573,12 @@ pub enum Request {
         base: Option<String>,
         bytes: String,
     },
+    /// The JSON count precedes the raw PDF bytes on this connection.
+    WritePdf {
+        path: String,
+        base: Option<String>,
+        bytes: wire::Pdf,
+    },
     MemorySpace,
     MemoryIds,
     MemoryExport {
@@ -969,6 +980,9 @@ pub enum Reply {
     ViewExpired,
     Export {
         bytes: String,
+    },
+    ExportPdf {
+        bytes: wire::Pdf,
     },
     Imported {
         name: String,

@@ -1134,6 +1134,16 @@ x=1
 """, "11pt,a4paper,openany", "jsbook", preamble=r"""\usepackage[margin=24mm]{geometry}
 \usepackage{amsmath,amsthm}
 """)
+    yield Case("theorem-title-spaces", r"""定理名と副題。
+\begin{lemma}[A bound for Sets~I--III]
+単語間に空白がある。
+\end{lemma}
+\begin{proof}[Proof of Lemma~I]
+成立する。
+\end{proof}
+""", preamble=r"""\usepackage{amsthm}
+\newtheorem{lemma}{Auxiliary Lemma}
+""")
     yield Case("named-theorems", r"""前の段落。
 \begin{lemma}共通の番号を使う。\end{lemma}
 \begin{proof}短い証明。\end{proof}
@@ -1329,6 +1339,23 @@ x=1
                    preamble="\\usepackage[margin=24mm]{geometry}\n\\usepackage{booktabs,longtable}\n")
     yield Case("opening-alignment", OPENING_ALIGNMENT)
     yield Case("grouped-displays", GROUPED_DISPLAYS)
+    # TeX has no feasible first pass and hyphenates "functions".
+    yield Case("inline-hyphenation", r"""英語と数式。
+
+The uniform bound for $x=y$ follows from the elementary inequality for continuous
+functions. The same argument works on the boundary.
+
+続き。
+""", "11pt", preamble=r"\usepackage{amsmath,amssymb}"+"\n")
+    # The first pass takes the binary penalty after the minus inside
+    # the norm. Its final subscript stays with the closing double bar.
+    yield Case("inline-norm", r"""式の改行。
+
+The two estimates give the first inequality for the distance between measures
+$d_n=\frac12\|\sigma_{a,i,n}-\rho_{a,i}\|_1 \leq e_n$ for every index.
+
+続き。
+""", "11pt", preamble=r"\usepackage{amsmath,amssymb}"+"\n")
     # A tight first pass can require a break after '=', even though the
     # relation penalty is higher than the cost of a much looser line.
     yield Case("inline-pass", r"""いま与えられた数列のすべての項を二倍して得られる数列について最初の六項の和$S(6)=a_1+a_2+a_3+a_4+a_5+a_6$を考える．ここで各項はすべて正の整数であるとする．
@@ -1470,6 +1497,41 @@ def symbol_origins(page, value="=", min_size=9):
                         yield ch["origin"]
 
 
+def check_word_break(a, b):
+    x, y = next(symbol_origins(a, "-"))
+    # The PDF can paint the extra hyphen without assigning any bytes
+    # from the editable source to it. Check the ink in the TeX cell.
+    box = pymupdf.Rect(x + .6, y - 4., x + 3.4, y - 1.)
+    for page in (a, b):
+        ink = page.get_pixmap(clip=box, matrix=pymupdf.Matrix(6, 6),
+                              colorspace=pymupdf.csGRAY)
+        if min(ink.samples, default=255) > 80:
+            raise ValueError("missing discretionary hyphen in functions")
+    for char in ("=", "t"):
+        ref, new = (min(symbol_origins(page, char)) for page in (a, b))
+        if max(abs(u-v) for u, v in zip(ref, new, strict=True)) > .03:
+            raise ValueError(f"line with word break moved at {char}: {ref} → {new}")
+
+
+def check_norm_break(a, b, tolerance=.02):
+    # The minus must stay on the first line. The right bar and its
+    # subscript follow on the next line, before the inequality.
+    def points(page):
+        equal, = symbol_origins(page, "=")
+        minus, = symbol_origins(page, "−")
+        leq, = symbol_origins(page, "≤")
+        sub, = (pt for pt in symbol_origins(page, "1", min_size=0)
+                if leq[1] < pt[1] < leq[1] + 4 and pt[0] < leq[0])
+        return equal, minus, sub, leq
+
+    expected, actual = points(a), points(b)
+    if abs(expected[0][1] - expected[1][1]) > .01 or expected[3][1] - expected[1][1] < 10:
+        raise ValueError(f"fixture did not split the norm: {expected}")
+    if any(abs(x-y) > tolerance for p, q in zip(expected, actual, strict=True)
+           for x, y in zip(p, q, strict=True)):
+        raise ValueError(f"norm, subscript or inequality moved: {expected} → {actual}")
+
+
 def ink_rules(page, *, proof=False):
     """Dvipdfmx strokes and Yumark's filled rules have the same ink bounds."""
     for item in page.get_drawings():
@@ -1599,6 +1661,10 @@ def compare(case, path):
                     for x, y in zip(before, after)
                 ):
                     raise ValueError(f"reference boundaries differ: {src} → {dst}")
+            if case.name == "inline-hyphenation":
+                check_word_break(a, b)
+            if case.name == "inline-norm":
+                check_norm_break(a, b)
             if case.name == "inline-pass":
                 src, dst = (list(symbol_origins(page)) for page in (a, b))
                 if len(src) != 1 or len(dst) != 1 or any(

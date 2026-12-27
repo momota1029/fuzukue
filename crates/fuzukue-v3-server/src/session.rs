@@ -271,7 +271,7 @@ pub async fn listen(
                 )?;
                 let mut connection = Connection::new(listener.accept(stream)?, activity.clone());
                 // A TCP-only readiness probe never arms automatic shutdown.
-                let first = wire::read(&mut connection.pipe)?;
+                let first = wire::read_request(&mut connection.pipe)?;
                 let result = server.serve(connection, first);
                 activity.disconnected();
                 result

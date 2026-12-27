@@ -1,7 +1,9 @@
 //! A persistent connection carries one ordered stream of bounded frames.
 //! The sender never retries a mutation on an ambiguous disconnect.
+mod pdf;
 use crate::{Reply, Request};
 use anyhow::{bail, ensure, Result};
+pub use pdf::{read_request, write_reply, Pdf};
 use rustls::{
     client::ClientConnection,
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
@@ -55,7 +57,8 @@ pub fn next_request(io: &mut Pipe) -> Result<Request> {
         }
     }
     io.read_exact(&mut length[1..])?;
-    read_frame(io, length)
+    let header = read_frame(io, length)?;
+    pdf::request_body(io, header)
 }
 
 fn read_frame<T: DeserializeOwned>(io: &mut Pipe, length: [u8; 4]) -> Result<T> {
@@ -299,10 +302,7 @@ impl Remote {
                     | Request::MemoryIds
                     | Request::MemoryExport { .. }
             );
-        let operation = |p: &mut Pipe| -> Result<Reply> {
-            write(p, req)?;
-            read(p)
-        };
+        let operation = |p: &mut Pipe| pdf::exchange(p, req);
         let mut p = match self.pipe.take() {
             Some(p) => p,
             None => self.endpoint.connect_for(self.timeout)?,

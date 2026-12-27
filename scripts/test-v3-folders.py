@@ -76,9 +76,11 @@ def client(address):
         sock.makefile("rb") as f,
     ):
 
-        def call(op, expected, **kwargs):
+        def call(op, expected, *, payload=None, **kwargs):
             data = json.dumps({"op": op, **kwargs}).encode()
             sock.sendall(len(data).to_bytes(4, "big") + data)
+            if payload is not None:
+                sock.sendall(payload)
             length = int.from_bytes(f.read(4), "big")
             assert 0 < length <= 32 << 20, (op, length)
             reply = json.loads(f.read(length))
@@ -148,6 +150,20 @@ def check_paths(call, work):
     ):
         call("write_file", "error", path="教材/" + leaf, bytes=encoded(data))
         assert not (work / "lessons" / leaf).exists()
+
+    # A large PDF outlives the transfer connection. The same destination
+    # token still protects an existing file and the next JSON frame.
+    path = "教材/book.pdf"
+    raw = b"%PDF-1.4\n" + bytes(20 << 20) + b"\n%%EOF\n"
+    token = hashlib.sha256(raw).hexdigest()
+    saved = call("write_pdf", "saved", path=path, base=None, bytes=len(raw), payload=raw)
+    assert saved["revision"] == token
+    assert call("check_destination", "destination", path=path)["current"] == token
+    call("write_pdf", "conflict", path=path, base="stale", bytes=6, payload=b"%PDF-1")
+    assert (work / "lessons/book.pdf").read_bytes() == raw
+    call("read_material", "error", path=path)
+    call("write_file", "saved", path=path, base=token, bytes=encoded(b"%PDF-2"))
+    assert (work / "lessons/book.pdf").read_bytes() == b"%PDF-2"
 
 
 def check_document(a, b, directory, prefix, marker):

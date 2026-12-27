@@ -388,9 +388,15 @@ impl Server {
                         store.export_images(&file, names)
                     })
                 })?;
-                Ok(Reply::Export {
-                    bytes: STANDARD.encode(bytes),
-                })
+                if format == "pdf" && bytes.len() > fuzukue_v3::INLINE_FILE_BYTES {
+                    Ok(Reply::ExportPdf {
+                        bytes: wire::Pdf::new(bytes)?,
+                    })
+                } else {
+                    Ok(Reply::Export {
+                        bytes: STANDARD.encode(bytes),
+                    })
+                }
             }
             Request::Place {
                 file,
@@ -455,6 +461,9 @@ impl Server {
                     }
                     Request::SetModels { base, models } => s.set_models(&base, models, true),
                     Request::WriteFile { path, base, bytes } => s.folders.write(&path, base, bytes),
+                    Request::WritePdf { path, base, bytes } => {
+                        s.folders.write_pdf(&path, base, bytes)
+                    }
                     Request::List => {
                         let (drafts, draft_apps) = s.drafts()?;
                         let mut threads = s.threads();
@@ -755,7 +764,7 @@ impl Server {
                     message: format!("{e:#}"),
                 }
             });
-            wire::write(&mut connection.pipe, &reply)?;
+            wire::write_reply(&mut connection.pipe, &reply)?;
             if let Some(calls) = relay {
                 return workspaces::relay(&mut connection.pipe, calls);
             }

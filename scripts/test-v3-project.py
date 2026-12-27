@@ -1093,6 +1093,61 @@ After. See \ref{fig:one}.
     print("Article figures, proportions, repeated images, missing PDF and TeX export passed")
 
 
+def plot_sheet():
+    """A single page with a real RGB stream above the 4 MiB preview limit."""
+    draw = b"q 90 0 0 90 0 0 cm /Plot Do Q"
+    pixels = b"\x33\x88\xee" * (1200 * 1200)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 90 90] "
+        b"/Resources << /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /XObject /Subtype /Image /Width 1200 /Height 1200 "
+        b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n" % len(pixels)
+        + pixels + b"\nendstream",
+        b"<< /Length %d >>\nstream\n" % len(draw) + draw + b"\nendstream",
+    ]
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data.extend(b"%d 0 obj\n" % i + body + b"\nendobj\n")
+    table = len(data)
+    data.extend(b"xref\n0 6\n0000000000 65535 f \n")
+    for offset in offsets:
+        data.extend(b"%010d 00000 n \n" % offset)
+    data.extend(b"trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n%d\n%%%%EOF\n" % table)
+    return data
+
+
+def check_large_plot(api, root):
+    # Do not convert a heavy vector page to its low-resolution screen preview.
+    (root / "figures/large-plot.pdf").write_bytes(plot_sheet())
+    entry = root / "sub/largeplots.tex"
+    entry.write_text(r"""\documentclass{ltjsarticle}
+\usepackage{graphicx}
+\begin{document}Plot
+\includegraphics[width=.4\linewidth]{figures/large-plot.pdf}
+\includegraphics[width=.3\linewidth]{figures/large-plot.pdf}
+\end{document}""", encoding="utf8")
+    api("ask", "accepted", id="largeplots", message="/tex sub/largeplots.tex",
+        permission="accept_edits", file=THREAD, project=PROJECT)
+    turn = v3["until_complete"](api, "largeplots", THREAD)["chat"][-1]
+    assert turn["phase"] == "done", turn["reply"]
+    file = PROJECT + "/sub/largeplots.yu"
+    name = "largeplots-figure-1.pdf"
+    source = entry.with_suffix(".yu").read_text(encoding="utf8")
+    assert source.count(name) == 2 and not (entry.parent / "largeplots-figure-2.pdf").exists(), source
+    assert 4 << 20 < (entry.parent / name).stat().st_size <= 8 << 20
+    preview = base64.b64decode(api("image", "image", file=file, name=name)["bytes"])
+    assert preview.startswith(b"\x89PNG\r\n\x1a\n") and len(preview) <= 4 << 20
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    assert b"/Image" in pdf and b"/Form" in pdf
+    assert v3["export"](api, file, known, "tex").count(name) == 2
+    print("Large PDF page, shared copy, raster preview and vector export passed")
+
+
 def check_pdf_figures(api, root):
     slides = root / "drawing-pages.tex"
     slides.write_text(r"""\documentclass{ltjsarticle}
@@ -1417,6 +1472,7 @@ def test_tex(server):
             check_claims(api, path.parent)
             check_author_resources(api, path.parent)
             check_pdf_figures(api, path.parent)
+            check_large_plot(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
 

@@ -2,8 +2,9 @@ mod drafts;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{
-    is_dialogue, stamp, yumark_images::MAX_YUMARK_IMAGE_BYTES as MAX_IMAGE, Files, Known, Phase,
-    Reply, Snapshot, Thread, Turn, DIALOGUE,
+    is_dialogue, stamp,
+    yumark_images::{figure_byte_limit, MAX_YUMARK_IMAGE_BYTES as MAX_IMAGE},
+    Files, Known, Phase, Reply, Snapshot, Thread, Turn, DIALOGUE,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -699,7 +700,8 @@ impl Store {
             };
             if figures.contains(name.as_str()) && figure(&name) {
                 if e.file_type().is_ok_and(|kind| kind.is_file())
-                    && e.metadata().is_ok_and(|m| m.len() <= MAX_IMAGE as u64)
+                    && e.metadata()
+                        .is_ok_and(|m| m.len() <= figure_byte_limit(&name) as u64)
                 {
                     if fuzukue_v3::yumark_images::pdf_figure(&name) {
                         if let Ok(data) = fs::read(e.path()) {
@@ -1044,7 +1046,7 @@ impl Store {
         self.source(file)?;
         ensure!(figure(name), "不正な画像名");
         let path = self.folders.manuscript(file)?.with_file_name(name);
-        regular(&path, MAX_IMAGE)?;
+        regular(&path, figure_byte_limit(name))?;
         let data = fs::read(path)?;
         let preview = if fuzukue_v3::yumark_images::pdf_figure(name) {
             fuzukue_v3_chat::pdf_preview(&data)?
@@ -1067,7 +1069,7 @@ impl Store {
                 "PDF に使う画像名が不正です"
             );
             let path = manuscript.with_file_name(name);
-            let limit = MAX_IMAGE.min(remaining);
+            let limit = figure_byte_limit(name).min(remaining);
             regular(&path, limit)
                 .with_context(|| format!("PDF に使う画像を読み込めません: {name}"))?;
             let mut data = Vec::new();

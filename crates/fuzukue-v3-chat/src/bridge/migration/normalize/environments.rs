@@ -540,7 +540,7 @@ fn counted_head<'a>(open: &'a str, body: &'a str) -> Option<Head<'a>> {
     let (key, body) = group(body.trim_start().strip_prefix(r"\label")?)?;
     Some((
         name,
-        jsclasses::literal(title)?,
+        jsclasses::heading(title)?,
         suffix,
         pre,
         post,
@@ -582,7 +582,7 @@ fn step(body: &str) -> Option<Step<'_>> {
     }
     let gap = after.trim() == r"\quad" || tail.trim() == r"\quad";
     let (title, suffix) = text.split_once(&format!("\\the{counter}"))?;
-    let title = jsclasses::literal(title.trim())?;
+    let title = jsclasses::heading(title.trim())?;
     if title.is_empty() || !title.chars().all(|c| c.is_alphanumeric() || c == ' ') {
         return None;
     }

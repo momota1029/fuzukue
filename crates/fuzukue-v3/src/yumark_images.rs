@@ -1,5 +1,8 @@
 //! Limits and file checks for images placed on the paper surface.
 pub const MAX_YUMARK_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// A single vector page can contain several compressed plots and their fonts.
+/// The preview remains a separate raster image with the smaller limit.
+pub const MAX_PDF_FIGURE_BYTES: usize = 8 * 1024 * 1024;
 /// A transient layout hint, never a file created next to the manuscript.
 pub const MEDIA_INPUT: &str = ".yumark-media";
 
@@ -75,9 +78,17 @@ pub fn valid_figure(name: &str) -> bool {
     valid_name(name) || pdf_figure(name)
 }
 
+pub fn figure_byte_limit(name: &str) -> usize {
+    if pdf_figure(name) {
+        MAX_PDF_FIGURE_BYTES
+    } else {
+        MAX_YUMARK_IMAGE_BYTES
+    }
+}
+
 pub fn matches_figure(name: &str, bytes: &[u8]) -> bool {
     if pdf_figure(name) {
-        bytes.len() <= MAX_YUMARK_IMAGE_BYTES && bytes.starts_with(b"%PDF-")
+        bytes.len() <= MAX_PDF_FIGURE_BYTES && bytes.starts_with(b"%PDF-")
     } else {
         matches_image(name, bytes)
     }
@@ -109,6 +120,26 @@ pub fn matches_image(name: &str, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_embedded_plots_do_not_increase_the_raster_or_preview_limit() {
+        let mut bytes = vec![0; MAX_PDF_FIGURE_BYTES + 1];
+        bytes[..5].copy_from_slice(b"%PDF-");
+        assert_eq!(figure_byte_limit("plot.PDF"), MAX_PDF_FIGURE_BYTES);
+        assert!(matches_figure("plot.PDF", &bytes[..MAX_PDF_FIGURE_BYTES]));
+        assert!(!matches_figure("plot.pdf", &bytes));
+        assert!(!matches_figure(
+            "../plot.pdf",
+            &bytes[..MAX_PDF_FIGURE_BYTES]
+        ));
+        assert_eq!(figure_byte_limit("plot.png"), MAX_YUMARK_IMAGE_BYTES);
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert!(!matches_figure(
+            "plot.png",
+            &bytes[..MAX_YUMARK_IMAGE_BYTES + 1]
+        ));
+        assert!(!matches_figure("plot.pdf", &bytes[..MAX_PDF_FIGURE_BYTES]));
+    }
+
     #[test]
     fn placed_images_and_article_figures_share_the_same_header_measurements() {
         let mut bytes = std::io::Cursor::new(Vec::new());

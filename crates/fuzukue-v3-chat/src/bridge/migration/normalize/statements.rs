@@ -143,7 +143,7 @@ impl Statements {
         {
             return;
         }
-        let Some(title) = jsclasses::literal(title) else {
+        let Some(title) = jsclasses::heading(title) else {
             return;
         };
         let family = if star {
@@ -575,10 +575,11 @@ impl Document {
             .proof
             .get_or_insert_with(|| (name.to_owned(), js.proof_bold))
             .0;
-        let rich = jsclasses::literal(&heading).is_none() || heading.ends_with(['.', '!', '?']);
+        let plain = jsclasses::heading(&heading).filter(|_| !heading.ends_with(['.', '!', '?']));
+        let rich = plain.is_none();
         let mut opts = vec![];
-        if !rich && &heading != default {
-            opts.push(format!("title=\"{}\"", verbatim::quoted(&heading, false)));
+        if let Some(title) = plain.filter(|s| s != default) {
+            opts.push(format!("title=\"{}\"", verbatim::quoted(&title, false)));
         }
         if manual {
             opts.push("mark=false".into());
@@ -739,7 +740,7 @@ impl Document {
             .blocks
             .insert(self.text.len(), self.statements.declarations[kind].clone());
         let simple =
-            jsclasses::literal(title).filter(|_| !self.layout.js.as_ref().is_some_and(|j| j.xe));
+            jsclasses::heading(title).filter(|_| !self.layout.js.as_ref().is_some_and(|j| j.xe));
         self.statements
             .named
             .insert(self.text.len(), (kind.to_owned(), simple.clone()));

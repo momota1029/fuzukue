@@ -167,7 +167,7 @@ impl Document {
         for (key, value) in listing_options(options) {
             if matches!(
                 key,
-                "language" | "frame" | "numbers" | "firstnumber" | "backgroundcolor"
+                "language" | "frame" | "numbers" | "firstnumber" | "backgroundcolor" | "tabsize"
             ) {
                 defaults.remove(key);
                 if value.len() <= 80 {
@@ -238,6 +238,13 @@ impl Document {
         }
         if let Some(n) = num {
             block.push_str(&format!(" first={n}"));
+        }
+        // The code remains verbatim. Carry the stop only for excerpts
+        // that need it, leaving ordinary fences free of unused settings.
+        if let Some(stop) = integer("tabsize").filter(|&n| n <= 32 && n != 8) {
+            if selected.clone().any(|line| line.contains('\t')) {
+                let _ = write!(block, " tabsize={stop}");
+            }
         }
         block.push('\n');
         for (n, line) in selected.enumerate() {

@@ -55,18 +55,29 @@ impl Choice {
                 let endpoint = servers.endpoint(server)?;
                 let limit = if path.to_ascii_lowercase().ends_with(".yu") {
                     1
+                } else if path.to_ascii_lowercase().ends_with(".pdf") {
+                    fuzukue_v3::PDF_BYTES >> 20
                 } else {
-                    20
+                    fuzukue_v3::INLINE_FILE_BYTES >> 20
                 };
                 ensure!(
                     bytes.len() <= limit * 1024 * 1024,
                     tr!("v3-server-limit", limit = limit)
                 );
-                let result = endpoint.connection().call(Request::WriteFile {
-                    path,
-                    base,
-                    bytes: STANDARD.encode(bytes),
-                })?;
+                let request = if bytes.len() > fuzukue_v3::INLINE_FILE_BYTES {
+                    Request::WritePdf {
+                        path,
+                        base,
+                        bytes: fuzukue_v3::wire::Pdf::new(bytes.to_vec())?,
+                    }
+                } else {
+                    Request::WriteFile {
+                        path,
+                        base,
+                        bytes: STANDARD.encode(bytes),
+                    }
+                };
+                let result = endpoint.connection().call(request)?;
                 match result {
                     Reply::Saved { .. } => {}
                     Reply::Conflict => {

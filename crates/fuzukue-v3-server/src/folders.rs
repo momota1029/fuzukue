@@ -14,7 +14,7 @@ use std::{
 mod copy;
 pub(super) use copy::FolderCopy;
 
-const LIMIT: usize = 20 * 1024 * 1024;
+const LIMIT: usize = fuzukue_v3::INLINE_FILE_BYTES;
 
 #[derive(Clone)]
 pub struct Folders {
@@ -365,7 +365,14 @@ impl Folders {
         if !file.try_exists()? {
             return Ok((file, None));
         }
-        regular(&file, LIMIT)?;
+        regular(
+            &file,
+            if extension.eq_ignore_ascii_case("pdf") {
+                fuzukue_v3::PDF_BYTES
+            } else {
+                LIMIT
+            },
+        )?;
         ensure!(
             !file.metadata()?.permissions().readonly(),
             "読み取り専用のファイルです"
@@ -422,6 +429,23 @@ impl Folders {
     pub fn write(&self, path: &str, base: Option<String>, body: String) -> Result<Reply> {
         let data = STANDARD.decode(body)?;
         ensure!(data.len() <= LIMIT, "保存上限は20 MiBです");
+        self.save_file(path, base, data)
+    }
+
+    pub fn write_pdf(
+        &self,
+        path: &str,
+        base: Option<String>,
+        body: fuzukue_v3::wire::Pdf,
+    ) -> Result<Reply> {
+        ensure!(
+            path.to_ascii_lowercase().ends_with(".pdf"),
+            "PDF の保存先が不正です"
+        );
+        self.save_file(path, base, body.into_bytes())
+    }
+
+    fn save_file(&self, path: &str, base: Option<String>, data: Vec<u8>) -> Result<Reply> {
         let (file, previous) = self.target(path)?;
         if previous != base {
             return Ok(Reply::Conflict);

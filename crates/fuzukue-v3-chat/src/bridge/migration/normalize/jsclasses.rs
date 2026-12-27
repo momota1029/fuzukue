@@ -302,10 +302,8 @@ fn gap(u: &Units, s: &str, name: &str) -> f64 {
         .unwrap_or(0.)
 }
 
-// The settings are single, whitespace-delimited fields in a Yumark string.
-// Leave visible Japanese words editable. Exclude escapes, quotes, control
-// characters and percent-encoded text supplied by the input.
-pub(super) fn literal(value: &str) -> Option<String> {
+// Exclude escapes, quotes, control characters and percent-encoded text.
+fn plain(value: &str) -> Option<&str> {
     let value = value.trim();
     if value.is_empty()
         || value.len() > 512
@@ -314,7 +312,36 @@ pub(super) fn literal(value: &str) -> Option<String> {
     {
         return None;
     }
-    Some(value.replace(' ', "\u{a0}"))
+    Some(value)
+}
+
+// Page settings are whitespace-delimited fields in one Yumark string.
+pub(super) fn literal(value: &str) -> Option<String> {
+    Some(plain(value)?.replace(' ', "\u{a0}"))
+}
+
+// A theorem caption, note or proof title has its own quoted argument.
+// Ordinary word spaces can break there. Only TeX's tilde binds a pair.
+pub(super) fn heading(value: &str) -> Option<String> {
+    let mut s = plain(value)?;
+    let mut title = String::with_capacity(s.len());
+    while let Some(c) = s.chars().next() {
+        if s.starts_with("https://") || s.starts_with("http://") || s.starts_with("www.") {
+            let end = s.find(char::is_whitespace).unwrap_or(s.len());
+            title.push_str(&s[..end]);
+            s = &s[end..];
+        } else if let Some((mark, n)) = super::text_ligature(s) {
+            title.push(mark);
+            s = &s[n..];
+        } else if c == ' ' {
+            title.push(' ');
+            s = s.trim_start_matches(' ');
+        } else {
+            title.push(if c == '~' { '\u{a0}' } else { c });
+            s = &s[c.len_utf8()..];
+        }
+    }
+    Some(title)
 }
 
 /// Resolve literal, previously declared counters even inside a running
@@ -1401,10 +1428,10 @@ impl Japanese {
             .and_then(|s| s.trim().strip_prefix(r"\textbf"))
             .and_then(group)
             .filter(|(_, tail)| tail.trim().is_empty())
-            .and_then(|(name, _)| literal(name));
+            .and_then(|(name, _)| heading(name));
         let proof_bold = bold_name.is_some();
         let proof_name = bold_name
-            .or_else(|| proof.and_then(literal))
+            .or_else(|| proof.and_then(heading))
             .or_else(|| s.contains("amsthm").then(|| "Proof".into()));
         let secnumdepth = setting(s, r"\setcounter", "secnumdepth")
             .and_then(|v| v.trim().parse().ok())

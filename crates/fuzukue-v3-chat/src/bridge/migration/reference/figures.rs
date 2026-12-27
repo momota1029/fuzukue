@@ -48,7 +48,7 @@ pub fn preview(bytes: &[u8]) -> Result<Vec<u8>> {
 pub(in super::super) fn page(bytes: &[u8], number: usize) -> Result<Vec<u8>> {
     let pdf = worker(bytes, Some(&format!("page-{number}")))?;
     ensure!(
-        pdf.len() <= fuzukue_v3::yumark_images::MAX_YUMARK_IMAGE_BYTES && pdf.starts_with(b"%PDF-"),
+        pdf.len() <= fuzukue_v3::yumark_images::MAX_PDF_FIGURE_BYTES && pdf.starts_with(b"%PDF-"),
         "Invalid PDF figure"
     );
     Ok(pdf)

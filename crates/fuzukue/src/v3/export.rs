@@ -69,10 +69,11 @@ impl Desk {
                     format: format.into(),
                 };
                 let data = smol::unblock(move || -> Result<Vec<u8>> {
-                    let Reply::Export { bytes } = remote.call(request)? else {
-                        bail!(tr!("v3-export-error"))
-                    };
-                    Ok(STANDARD.decode(bytes)?)
+                    match remote.call(request)? {
+                        Reply::Export { bytes } => Ok(STANDARD.decode(bytes)?),
+                        Reply::ExportPdf { bytes } if format == "pdf" => Ok(bytes.into_bytes()),
+                        _ => bail!(tr!("v3-export-error")),
+                    }
                 })
                 .await?;
                 let current = desk.update_in(cx, |s, w, cx| {

@@ -1373,10 +1373,32 @@ See Theorem~\ref{thm:first}.
 \end{document}",
             &[
                 "my thm = newtheorem",
-                "\\thm(ref=\"thm_first\", title=\"A\u{a0}bound\"):\n    First paragraph",
+                "\\thm(ref=\"thm_first\", title=\"A bound\"):\n    First paragraph",
                 r"\number_ref:thm_first;",
                 r"$$ x in\Meas; $$",
                 "Second paragraph.",
+            ],
+        )
+    }
+
+    #[test]
+    fn theorem_titles_keep_words_editable_and_only_explicit_ties_unbreakable() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{amsthm}
+\newtheorem{lemma}{Auxiliary Lemma}
+\begin{document}
+\begin{lemma}[A  bound for Sets~I--III]
+An estimate.
+\end{lemma}
+\begin{proof}[Proof of Lemma~I]
+Clear.
+\end{proof}
+\end{document}",
+            &[
+                r#"my lemma = newtheorem("Auxiliary Lemma""#,
+                "\\lemma(title=\"A bound for Sets\u{a0}I–III\"):",
+                "\\proof(title=\"Proof of Lemma\u{a0}I\"):",
             ],
         )
     }
@@ -3607,6 +3629,27 @@ P(B)&=y\tag{\text{4'}}
         assert!(map.get("awaiting_inputs").is_none());
         assert!(map.get("inputs").is_none());
         verify_layout_fixture(source, &["Read code", "data.zip", "Read supplement"])
+    }
+
+    #[test]
+    fn listing_tab_stops_keep_the_original_source_and_respect_local_overrides() -> Result<()> {
+        let source = concat!(
+            "\\documentclass{ltjsarticle}\n\\usepackage{listings}\n",
+            "\\lstset{language=C,tabsize=4}\n\\begin{document}\n",
+            "\\begin{lstlisting}\n\tif (ok)\n\t\tf();\n\\end{lstlisting}\n",
+            "\\begin{lstlisting}[tabsize=2]\na\tb\n\\end{lstlisting}\n",
+            "\\begin{lstlisting}\nno_tabs();\n\\end{lstlisting}\n",
+            "\\begin{verbatim}\nx\ty\n\\end{verbatim}\n\\end{document}",
+        );
+        verify_layout_fixture(
+            source,
+            &[
+                "```listing C tabsize=4\n\tif (ok)\n\t\tf();",
+                "```listing C tabsize=2\na\tb",
+                "```listing C\nno_tabs();",
+                "```listing text\nx\ty",
+            ],
+        )
     }
 
     #[test]
