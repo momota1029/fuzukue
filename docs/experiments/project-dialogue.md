@@ -1076,6 +1076,26 @@ jsclasses と amsthm を併用する場合、定理・証明の前後の空き�
 節見出しの行送りを本文の行送りとクラスの基準値から計算し、改ページでは紙面下部に残る空きと
 見出し・リスト・数式前後の伸縮を考慮する。
 
+開発版の和文クラスでは、同じ `\newtheoremstyle` を使う複数の定理から
+書式の定義を一つ生成する。次の例では章ごとに定理と補題の番号をまとめて数える。
+見出しを変更する場合も、書式と番号の範囲はそのまま残せる。
+
+```yu
+my jp_style = theorem_style(above=0.8, below=0.5, "jp")
+my theorem = jp_style("定理", "theorem", "chapter")
+my lemma = jp_style("補題", "theorem", "chapter")
+my proof = bold_proof "証明"
+```
+
+`above`、`below`、`gap` は定理の前後と見出しの直後の空き（em 単位）。
+`gap` の既定値は 0.5、`mark` は「．」。`italic=true` で本文を斜体にする。
+TeX からは字下げなし、見出しが太字、本文が立体か斜体、見出しの独自組み立てが空で、
+長さが 0 から 12 em の定数（小数第 3 位まで）の書式を扱う。
+句読点は「．」「。」「：」と半角のピリオド・コロン、または空を指定できる。
+それ以外の書式は標準書式に置き換え、対応表に確認事項を記録する。
+`\renewcommand{\proofname}{\textbf{証明}}` は `bold_proof` に対応する。
+再出力では証明の既定の見出しを一度だけ宣言し、別証の見出しはその証明だけに付ける。
+
 jsbook・jsreport の最初の章より前にある節は 0.1 から数える。標準の式番号は章単位で更新し、
 `\numberwithin{equation}{section}` または `\counterwithin{equation}{section}` があれば節単位に切り替える。
 `\appendix` 以後は jsarticle では節を、jsbook では章を A から数え直す。
@@ -1083,6 +1103,8 @@ jsbook・jsreport の最初の章より前にある節は 0.1 から数える。
 jsbook の `\frontmatter` と `\mainmatter` ではページ番号をそれぞれ小文字のローマ数字と
 算用数字の 1 から振り直す。`\backmatter` では本文の番号を続ける。前付けと後付けの
 章題では章番号を付けない。`\pageref` の表示はこの番号に従い、リンクは白紙を含めた実ページを指す。
+両面の jsbook は左右が同じ余白であっても本文を奇数ページから開始する。
+片面を選ぶ場合は `jsbook(twoside=false, manuscript::get())` とする。
 
 開発版では `\part` をローマ数字の部として扱う。jsbook と jsreport は独立した部扉を、
 jsarticle は本文中の部見出しを作る。部から部へ進んでも章番号は続く。

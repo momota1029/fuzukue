@@ -32,6 +32,7 @@ pub(super) struct Japanese {
     pub abstract_name: String,
     pub paragraph_mark: String,
     pub proof_name: Option<String>,
+    pub proof_bold: bool,
     pub dimensions: Dimensions,
     pub leading: f64,
     pub body: f64,
@@ -1354,9 +1355,16 @@ impl Japanese {
         let paragraph_mark = setting(s, r"\renewcommand", r"\jsParagraphMark")
             .unwrap_or(if xe { "" } else { "■" })
             .to_owned();
-        let proof_name = setting(s, r"\renewcommand", r"\proofname")
-            .or_else(|| definition(s, r"\proofname"))
-            .and_then(literal)
+        let proof =
+            setting(s, r"\renewcommand", r"\proofname").or_else(|| definition(s, r"\proofname"));
+        let bold_name = proof
+            .and_then(|s| s.trim().strip_prefix(r"\textbf"))
+            .and_then(group)
+            .filter(|(_, tail)| tail.trim().is_empty())
+            .and_then(|(name, _)| literal(name));
+        let proof_bold = bold_name.is_some();
+        let proof_name = bold_name
+            .or_else(|| proof.and_then(literal))
             .or_else(|| s.contains("amsthm").then(|| "Proof".into()));
         let secnumdepth = setting(s, r"\setcounter", "secnumdepth")
             .and_then(|v| v.trim().parse().ok())
@@ -1372,6 +1380,7 @@ impl Japanese {
             abstract_name,
             paragraph_mark,
             proof_name,
+            proof_bold,
             dimensions: Dimensions {
                 measure,
                 depth,

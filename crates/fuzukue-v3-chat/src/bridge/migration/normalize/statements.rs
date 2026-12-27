@@ -4,18 +4,21 @@
 use super::{finish::Change, group, jsclasses, option, verbatim, BTreeMap, Document, Result};
 use serde_json::Value;
 
+pub(super) mod design;
+
 #[derive(Default)]
 pub(super) struct Statements {
     declarations: BTreeMap<String, (String, String)>,
     saved_controls: BTreeMap<String, String>,
-    current_style: Option<&'static str>,
-    styles: BTreeMap<String, &'static str>,
+    current_style: Option<String>,
+    styles: BTreeMap<String, String>,
+    designs: BTreeMap<String, design::Design>,
     blocks: BTreeMap<usize, (String, String)>,
     variants: BTreeMap<usize, &'static str>,
     named: BTreeMap<usize, (String, Option<String>)>,
     continued: super::BTreeSet<usize>,
     steps: BTreeMap<usize, StepHeading>,
-    proof: Option<String>,
+    proof: Option<(String, bool)>,
 }
 
 pub(super) struct StepHeading {
@@ -102,12 +105,26 @@ impl Statements {
             .collect();
     }
 
-    pub(super) fn style(&mut self, value: &str) {
-        self.current_style = match value.trim() {
-            "definition" => Some("definition"),
-            "remark" => Some("remark"),
-            _ => None,
+    pub(super) fn new_style(&mut self, fields: [&str; 9]) -> bool {
+        let Some(style) = design::Design::read(fields) else {
+            return false;
         };
+        self.designs.insert(fields[0].to_owned(), style);
+        true
+    }
+
+    pub(super) fn use_builtin_styles(&mut self) -> bool {
+        let before = self.styles.len();
+        self.styles
+            .retain(|_, name| !self.designs.contains_key(name));
+        self.styles.len() != before
+    }
+
+    pub(super) fn style(&mut self, value: &str) {
+        let name = value.trim();
+        self.current_style = (matches!(name, "definition" | "remark")
+            || self.designs.contains_key(name))
+        .then(|| name.to_owned());
     }
 
     pub(super) fn declare(
@@ -146,7 +163,7 @@ impl Statements {
             format!("{prefix}-{kind}")
         };
         // A shared counter does not imply a shared theorem style.
-        if let Some(style) = self.current_style {
+        if let Some(style) = self.current_style.clone() {
             self.styles.insert(kind.to_owned(), style);
         } else {
             self.styles.remove(kind);
@@ -221,16 +238,16 @@ impl Statements {
         helper: &mut String,
         styled_theorems: bool,
     ) {
-        if let Some(caption) = &self.proof {
-            helper.push_str(&format!(
-                "my proof = newproof \"{}\"\n",
-                verbatim::quoted(caption, false)
-            ));
+        if let Some((caption, bold)) = &self.proof {
+            let name = verbatim::quoted(caption, false);
+            let proof = if *bold { "bold_proof" } else { "newproof" };
+            helper.push_str(&format!("my proof = {proof} \"{name}\"\n"));
         }
         if self.blocks.is_empty() {
             return;
         }
         let mut declared = BTreeMap::new();
+        let mut style_names = BTreeMap::new();
         for item in map["items"].as_array().into_iter().flatten() {
             if item["kind"] != "theorem" {
                 continue;
@@ -362,16 +379,20 @@ impl Statements {
                         ));
                         return cmd;
                     }
-                    let constructor = if step.is_some() {
-                        "newstep"
+                    let style = self.styles.get(kind).filter(|_| styled_theorems);
+                    let (constructor, style) = if step.is_some() {
+                        ("newstep".to_owned(), String::new())
+                    } else if let Some(design) = style.and_then(|name| self.designs.get(name)) {
+                        (
+                            design.constructor(&mut style_names, old, helper),
+                            String::new(),
+                        )
                     } else {
-                        "newtheorem"
+                        (
+                            "newtheorem".to_owned(),
+                            style.map_or_else(String::new, |s| format!("style=\"{s}\", ")),
+                        )
                     };
-                    let style = self
-                        .styles
-                        .get(kind)
-                        .filter(|_| styled_theorems && step.is_none())
-                        .map_or_else(String::new, |s| format!("style=\"{s}\", "));
                     helper.push_str(&format!(
                         "my {cmd} = {constructor}({style}\"{}\", \"{series}\", \"{within}\")\n",
                         verbatim::quoted(name, false)
@@ -541,7 +562,11 @@ impl Document {
             .is_some_and(|s| s.trim_end_matches([' ', '\t', '\r']).ends_with('\n'))
             || body.trim_end().ends_with(r"\par");
         let body = body.trim();
-        let default = self.statements.proof.get_or_insert_with(|| name.to_owned());
+        let default = &self
+            .statements
+            .proof
+            .get_or_insert_with(|| (name.to_owned(), js.proof_bold))
+            .0;
         let rich = jsclasses::literal(&heading).is_none() || heading.ends_with(['.', '!', '?']);
         let mut opts = vec![];
         if !rich && &heading != default {

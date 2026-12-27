@@ -90,6 +90,7 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
                     )?
                     .1
                 }
+                "newtheoremstyle" => super::statements::design::fields(args)?.1,
                 "newtheorem" => {
                     let (name, t) = group(args)?;
                     let (caption, t) = group(skip_option(t))?;

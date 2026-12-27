@@ -489,6 +489,7 @@ pub(super) fn style_declaration(s: &str) -> Option<&str> {
     let (cmd, t) = command(s)?;
     let unstar = t.strip_prefix('*').unwrap_or(t);
     Some(match cmd {
+        "newtheoremstyle" => statements::design::fields(t)?.1,
         "newtheorem" => skip_option(group(skip_option(group(unstar)?.1))?.1),
         "setlist" => group(skip_option(unstar))?.1,
         "DeclareMathOperator" => group(arg(unstar)?.1)?.1,
@@ -850,6 +851,15 @@ impl Document {
                         continue;
                     }
                 }
+                if cmd == "newtheoremstyle" {
+                    if let Some((fields, next)) = statements::design::fields(t) {
+                        if !doc.statements.new_style(fields) {
+                            doc.notes.insert("独自の定理書式を標準書式に置換。見出し・本文の書体と前後の空きを原本と照合".into());
+                        }
+                        rest = next;
+                        continue;
+                    }
+                }
                 if cmd == "theoremstyle" {
                     if let Some((style, next)) = group(t) {
                         doc.statements.style(style);
@@ -1027,6 +1037,11 @@ impl Document {
             }
         }
         doc.layout = layout::Layout::parse(preamble, body, doc.slides);
+        if doc.layout.js.is_none() && doc.statements.use_builtin_styles() {
+            doc.notes.insert(
+                "独自の定理書式を標準書式に置換。見出し・本文の書体と前後の空きを原本と照合".into(),
+            );
+        }
         if doc.layout.ams.is_some() || doc.captions.live {
             doc.crossrefs.english_names();
         }

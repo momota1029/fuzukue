@@ -26,6 +26,7 @@ impl Document {
 #[derive(Default)]
 pub(in super::super) struct Common {
     declarations: BTreeMap<String, String>,
+    theorem_styles: BTreeMap<String, String>,
     order: Vec<String>,
     switches: BTreeMap<String, Option<bool>>,
     class: Option<String>,
@@ -52,6 +53,7 @@ impl Common {
     pub fn read(mut source: &str) -> Self {
         let mut common = Self::default();
         let mut setters = BTreeMap::new();
+        let mut theorem_style = "plain";
         while let Some(at) = source.find(['\\', '{', '%']) {
             source = &source[at..];
             if let Some(tail) = opaque(source) {
@@ -139,7 +141,21 @@ impl Common {
                     continue;
                 }
             }
+            if cmd == "theoremstyle" {
+                if let Some((value, after)) = group(t) {
+                    theorem_style = value.trim();
+                    source = after;
+                    continue;
+                }
+            }
             if let Some((name, after)) = setting(source, cmd, t, setters.get(cmd).copied()) {
+                // The same declaration can follow different style switches
+                // in two drivers. Preserve the counter even if the faces differ.
+                if cmd == "newtheorem" && theorem_style != "plain" {
+                    common
+                        .theorem_styles
+                        .insert(name.clone(), theorem_style.into());
+                }
                 common.keep(&name, &source[..source.len() - after.len()], false);
                 source = after;
                 continue;
@@ -168,6 +184,8 @@ impl Common {
         }
         self.declarations
             .retain(|k, v| other.declarations.get(k) == Some(v));
+        self.theorem_styles
+            .retain(|k, v| other.theorem_styles.get(k) == Some(v));
         self.switches.retain(|k, v| {
             let Some(value) = other.switches.get(k) else {
                 return false;
@@ -190,10 +208,21 @@ impl Common {
                 out.push_str(&format!("\\newif\\if{name}\\{name}{active}\n"));
             }
         }
+        let mut active = "plain";
         for name in self.order {
             let Some(text) = self.declarations.remove(&name) else {
                 continue;
             };
+            if name.starts_with("newtheorem:") {
+                let style = self
+                    .theorem_styles
+                    .get(&name)
+                    .map_or("plain", String::as_str);
+                if style != active {
+                    out.push_str(&format!("\\theoremstyle{{{style}}}\n"));
+                    active = style;
+                }
+            }
             if let Some(d) = declaration(&text) {
                 let short = d.body.split_whitespace().collect::<String>();
                 if d.count == 2
@@ -235,7 +264,9 @@ fn setting<'a>(
         "colorlet" | "definecolor" => format!("color:{}", group(t)?.0),
         "newtcolorbox" | "renewtcolorbox" => format!("tcolorbox:{}", group(t)?.0),
         "setbeamercolor" | "setbeamerfont" | "setbeamertemplate" | "setlength" | "newtheorem"
-        | "newenvironment" | "numberwithin" | "counterwithin" => format!("{cmd}:{}", group(t)?.0),
+        | "newtheoremstyle" | "newenvironment" | "numberwithin" | "counterwithin" => {
+            format!("{cmd}:{}", group(t)?.0)
+        }
         "DeclareMathOperator" => arg(t)?.0.strip_prefix('\\')?.to_owned(),
         "def" | "gdef" => command(t.trim_start())?.0.to_owned(),
         _ => {
@@ -248,4 +279,21 @@ fn setting<'a>(
         }
     };
     Some((key, style_declaration(s)?))
+}
+
+#[test]
+fn common_theorems_retain_agreed_styles_and_independent_counters() {
+    let text = r"\newtheoremstyle{jp}{.6em}{.6em}{\normalfont}{}{\bfseries}{．}{.5em}{}
+        \theoremstyle{jp}\newtheorem{thm}{定理}
+        \theoremstyle{remark}\newtheorem{lemma}[thm]{補題}
+        \theoremstyle{jp}\newtheorem{ex}[thm]{例}";
+    let mut common = Common::read(text);
+    common.intersect(&text.replace("{remark}", "{definition}"));
+    let s = common.source().0;
+    assert!(s.contains(r"\newtheoremstyle{jp}"), "{s}");
+    assert_eq!(s.matches(r"\theoremstyle{jp}").count(), 2, "{s}");
+    assert!(
+        s.contains("\\theoremstyle{plain}\n\\newtheorem{lemma}[thm]{補題}"),
+        "{s}"
+    );
 }

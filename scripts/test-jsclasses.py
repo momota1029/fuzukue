@@ -825,6 +825,10 @@ $x$の値。
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
     yield Case("matter-openany", short, "openany", "jsbook")
+    yield Case("matter-symmetric", short, "11pt,openany", "jsbook",
+               preamble="\\usepackage[margin=24mm]{geometry}\n")
+    yield Case("matter-symmetric-oneside", short, "11pt,oneside,openany", "jsbook",
+               preamble="\\usepackage[margin=24mm]{geometry}\n")
     yield Case("matter-oneside", short, "oneside", "jsbook")
     yield Case("book-open-left", r"""\chapter{最初}
 余白を比べる。
@@ -844,6 +848,49 @@ $x$の値。
 \end{enumerate}
 以上である。
 """, preamble=r"\usepackage{enumitem}"+"\n")
+    yield Case("proof-end", r"""\begin{proof}この性質から次の式が従う。
+\[a=b\]
+を得る．$\theta\downarrow0$ より，直前に得られた評価を使い (12.34) を得る．結論は (12.34) と同一の式になっている．
+\end{proof}
+次の段落。
+\begin{proof}この性質から次の式が従う。
+\[a=b\]
+を得る．$\theta\downarrow0$ より，直前に得られた評価を使い (12.34) を得る．結論は (12.34) と同一の式になっているとわかる．
+\end{proof}
+最後の段落。
+""", "11pt,a4paper,openany", "jsbook", preamble=r"""\usepackage[margin=24mm]{geometry}
+\usepackage{amsmath,amsthm}
+""")
+    yield Case("named-theorems", r"""前の段落。
+\begin{lemma}共通の番号を使う。\end{lemma}
+\begin{proof}短い証明。\end{proof}
+\begin{theorem}[有界性]次の主張。\end{theorem}
+\begin{lemma}もう一つの補題。\end{lemma}
+\begin{proof}[別証]別の証明。\end{proof}
+最後の段落。
+""", preamble=r"""\usepackage{amsthm}
+\newtheoremstyle{ofga}{0.8em}{0.5em}{\normalfont}{}{\bfseries}{．}{0.5em}{}
+\theoremstyle{ofga}
+\newtheorem{lemma}{補題}
+\newtheorem{theorem}[lemma]{定理}
+\renewcommand{\proofname}{\textbf{証明}}
+""")
+    yield Case("named-theorems-again", r"""前の段落。
+\begin{lemma}[仮定 $x$]この文字から主張が始まる。\end{lemma}
+\begin{example}和文と数式を含める。\end{example}
+\begin{lemma}[安定性]次の条件を課す。\end{lemma}
+別の段落。
+\section{補足}
+\begin{example}最後の例。\end{example}
+次の段落。
+""", "11pt,a4paper", preamble=r"""\usepackage{amsthm}
+\newtheoremstyle{jpplain}{.6em}{.6em}{\normalfont}{}{\bfseries}{．}{.5em}{}
+\newtheoremstyle{extra}{1.2em}{.4em}{\itshape}{}{\bfseries}{:}{1em}{}
+\theoremstyle{jpplain}
+\newtheorem{lemma}{補題}
+\theoremstyle{extra}
+\newtheorem{example}[lemma]{例}
+""")
     yield Case("counter-families", r"""\begin{lemma}一つ目。\end{lemma}
 \section{初節}
 \begin{lemma}二つ目。\end{lemma}
@@ -1117,11 +1164,12 @@ def compare(case, path):
                     targets = sorted(link.get("page", -1) for link in b.get_links())
                     if targets != [0, i - 1]:
                         raise ValueError(f"page {i} link destinations {targets}")
-            proof = case.name.startswith("proof-flow-")
+            proof = case.name == "proof-end" or case.name.startswith("proof-flow-")
             if proof or case.name.startswith("grid"):
                 # Four ink rectangles per proof mark. Each grid has four
                 # horizontal rules and vertical rules for each of three rows.
-                expected = (4 * [3, 1, 1, 4][i - 1] if proof else
+                expected = (8 if case.name == "proof-end" else
+                            4 * [3, 1, 1, 4][i - 1] if proof else
                             4 + 3 * (7 if case.name == "grid-resized" else 4))
                 src = list(ink_rules(a, proof=proof))
                 dst = list(ink_rules(b, proof=proof))

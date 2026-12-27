@@ -2130,6 +2130,37 @@ P\qquad\begin{array}{@{}c@{\quad\Longrightarrow\quad}c@{}}
     }
 
     #[test]
+    fn named_theorem_style_is_reused_for_distinct_declarations_and_proof_names() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsbook}
+\usepackage{amsthm}
+\newtheoremstyle{ofga}{0.8em}{0.5em}{\normalfont}
+  {}{\bfseries}{．}{0.5em}{}
+\theoremstyle{ofga}
+\newtheorem{theorem}{定理}[chapter]
+\newtheorem{lemma}[theorem]{補題}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{注意}
+\renewcommand{\proofname}{\textbf{証明}}
+\begin{document}
+\chapter{準備}
+\begin{theorem}One.\end{theorem}
+\begin{proof}[別証]Short.\end{proof}
+\begin{lemma}Two.\end{lemma}
+\begin{proof}Long.\end{proof}
+\begin{remark}Three.\end{remark}
+\end{document}",
+            &[
+                r#"my ofga_style = theorem_style(above=0.8, below=0.5, "ofga")"#,
+                r#"ofga_style("定理", "theorem", "chapter")"#,
+                r#"ofga_style("補題", "theorem", "chapter")"#,
+                r#"newtheorem(style="remark", "注意", "theorem", "chapter")"#,
+                r#"my proof = bold_proof "証明""#,
+                r#"\proof(title="別証")"#,
+            ],
+        )
+    }
+    #[test]
     fn japanese_theorems_share_only_the_counter_not_the_face() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{jsarticle}

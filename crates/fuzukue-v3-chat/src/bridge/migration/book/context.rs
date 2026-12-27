@@ -385,6 +385,7 @@ impl Book {
                     let prior = &book.tex[start..end];
                     let extra = if [
                         r"\newcommand",
+                        r"\newtheorem",
                         r"\renewcommand",
                         r"\providecommand",
                         r"\Declare",
