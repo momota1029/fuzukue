@@ -6,11 +6,13 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-**[Windows x64 版をダウンロード（Fuzukue-Setup.exe）](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.22/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.22/SHA256SUMS)
+**[Windows x64 版をダウンロード（Fuzukue-Setup.exe）](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.23/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.23/SHA256SUMS)
 
 ファイルを開いて［インストール］を押すと、スタートメニューに追加されます。管理者権限や追加のダウンロードは不要です。ターミナルで使う場合だけ PATH への追加を選べます。インストーラーは未署名のため、Windows の警告が出ることがあります。
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.22)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.23)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
+
+［対話］の［＋］から[使い方・操作と開発メニュー](docs/experiments/fuzukue-v3.md#対話から使い方を調べて開発を始める)を開けます。「Yulang の使い方」と入力すると、コピーして試せる関数とテストの例が表示されます。
 
 Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度手動で更新してください。以降は起動時に公開版を確認し、終了後に適用します。［設定］→［記憶］で[自動更新の停止や開発版への切り替え](docs/experiments/fuzukue-v3.md#自動更新)ができます。
 
