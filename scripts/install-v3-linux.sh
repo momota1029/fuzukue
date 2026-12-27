@@ -71,6 +71,7 @@ tex_files=(
 italic_files=(fonts/lmroman{7,8,9,10,12}-italic.otf)
 mono_files=(fonts/lmmono{8,9,10,12}-regular.otf)
 oblique_files=(fonts/lmsans{8,9,10,12,17}-oblique.otf)
+termes_files=(fonts/texgyretermes-{regular,italic}.otf)
 includes_any_font() {
     local dir=$1 file
     shift
@@ -105,6 +106,10 @@ if includes_any_font "$data" "${oblique_files[@]}"; then
     includes_any_font "$data" "${mono_files[@]}" || fail 'TeX 用の等幅書体がありません。'
     files+=("${oblique_files[@]}")
 fi
+if includes_any_font "$data" "${termes_files[@]}"; then
+    exists "$data/fonts/TeXGyre-LICENSE.txt" || fail 'TeX Gyre のライセンスがありません。'
+    files+=("${termes_files[@]}")
+fi
 if exists "$data/skills"; then files+=("${skill_files[@]}"); fi
 for file in "${files[@]}"; do
     [[ -f "$data/$file" && ! -L "$data/$file" && -s "$data/$file" ]] ||
@@ -138,6 +143,10 @@ managed() {
     if includes_any_font "$dir" "${oblique_files[@]}"; then
         includes_any_font "$dir" "${mono_files[@]}" || return 1
         files+=("${oblique_files[@]}")
+    fi
+    if includes_any_font "$dir" "${termes_files[@]}"; then
+        exists "$dir/fonts/TeXGyre-LICENSE.txt" || return 1
+        files+=("${termes_files[@]}")
     fi
     if exists "$dir/skills"; then files+=("${skill_files[@]}"); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&

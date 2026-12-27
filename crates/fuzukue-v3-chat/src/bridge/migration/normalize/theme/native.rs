@@ -116,6 +116,7 @@ impl Theme {
         }
         let math = match s.alphabet {
             Alphabet::NewTx => "newtx",
+            Alphabet::Termes if s.heros => "termes",
             Alphabet::Sans if s.liberation => "sansmath",
             Alphabet::Serif if s.liberation || s.ipa || s.heros => "serifmath",
             Alphabet::Math if s.heros => "serifmath",

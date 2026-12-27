@@ -2508,6 +2508,22 @@ First.
     }
 
     #[test]
+    fn ams_math_styles_stay_editable_in_groups_and_alignment_cells() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{amsmath}
+\begin{document}
+Consider $\displaystyle \sum_{i=1}^n {\textstyle \frac{1}{i}}$.
+\begin{align*}
+  a &= {\scriptstyle b} + c \\
+  d &= \scriptscriptstyle e
+\end{align*}
+\end{document}",
+            &["display(", "inline(", "script(", "scriptscript("],
+        )
+    }
+
+    #[test]
     fn japanese_mathematics_uses_unpaired_fences_and_real_scripts() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{mathtools}

@@ -859,7 +859,11 @@ def check_slides(api, root):
         (draft,) = current["suggestions"]
         assert draft["project"] == PROJECT and draft["map"]["draft"]["path"] == "talk.yu"
         assert [p["kind"] for p in current["progress"]] == ["tex_read", "tex_converting", "tex_ready"]
-        assert current["progress"][-1]["reference"] == "applied"
+        reference = draft["map"]["reference_pdf"]
+        ready = current["progress"][-1]
+        assert ready["reference"] == reference["status"] == "applied", (name, ready, reference)
+        assert reference["path"] == "output/talk.pdf", (name, reference)
+        assert ready["reference_pages"] == reference["pages"] == 3, (name, ready, reference)
         assert not (root / "talk.yu").exists()
         if name == "direct":
             assert "数式 2 件" in current["reply"] and "配置を補正" in current["reply"]

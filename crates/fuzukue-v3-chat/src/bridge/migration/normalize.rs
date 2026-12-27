@@ -1345,7 +1345,11 @@ impl Document {
         if self.slides && self.layout.measured_frame() {
             // Both an explicit vertical skip and the optional length of
             // a line break contribute to the next measured row.
-            if let Some(d) = layout::points(value).filter(|n| n.abs() <= 64.) {
+            // Full-slide title and closing pages often start a line more
+            // than 64bp below the heading. Bound the gap by the paper.
+            if let Some(d) =
+                layout::points(value).filter(|n| (-64. ..=self.layout.screen.height).contains(n))
+            {
                 self.paragraph();
                 let unit = |suffix: &str| {
                     value
@@ -2404,7 +2408,7 @@ impl Document {
                         self.emit("\n\n}");
                         self.paragraph();
                     }
-                    if end_paragraph && (self.centered || point_size.is_some()) {
+                    if end_paragraph && (self.slides || self.centered || point_size.is_some()) {
                         self.paragraph();
                     }
                     s = tail;
@@ -2449,8 +2453,16 @@ impl Document {
                 // Keep the line boundaries for the paragraph parser.
                 // Verbatim regions have already been read.
                 if self.slides && c == '\n' {
-                    self.text.push('\n');
                     s = s[1..].trim_start_matches([' ', '\t']);
+                    // xeCJK's default false CJKspace swallows a soft
+                    // endline between two CJK characters. Empty lines
+                    // and explicit spacing commands remain meaningful.
+                    if !(self.text.ends_with(jsclasses::japanese)
+                        && self.layout.theme.as_ref().is_some_and(|t| t.join_cjk)
+                        && theme::starts_japanese(s))
+                    {
+                        self.text.push('\n');
+                    }
                     continue;
                 }
                 if c == '\n' && self.layout.js.is_some() && self.text.ends_with(jsclasses::japanese)

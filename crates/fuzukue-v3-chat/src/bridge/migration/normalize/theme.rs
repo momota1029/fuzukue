@@ -5,6 +5,30 @@ pub(super) mod furniture;
 pub(super) mod native;
 mod typography;
 use super::{group, paper::Screen};
+// xeCJK also sees the first glyph through a change of weight or ink.
+// Do not swallow a space before Latin text, a formula or a blank line.
+pub(super) fn starts_japanese(mut s: &str) -> bool {
+    for _ in 0..16 {
+        if let Some(body) = s.strip_prefix('{') {
+            s = body;
+            continue;
+        }
+        let Some((name, tail)) = super::command(s) else {
+            return s.starts_with(super::jsclasses::japanese);
+        };
+        let rest = tail.trim_start_matches([' ', '\t']);
+        s = match name {
+            "textbf" | "textit" | "textsf" | "textrm" | "textnormal" | "emph" | "textup"
+            | "underline" | "mbox" | "bfseries" | "itshape" | "normalfont" => rest,
+            "textcolor" | "color" => match group(rest) {
+                Some((_, t)) => t.trim_start_matches([' ', '\t']),
+                None => return false,
+            },
+            _ => return false,
+        };
+    }
+    false
+}
 
 pub(super) type Color = [u8; 3];
 
@@ -189,16 +213,24 @@ fn talk_color(name: &str) -> Option<Color> {
         _ => return None,
     })
 }
+struct BlockColors {
+    upper: Color,
+    lower: Color,
+    rounded: bool,
+    normal: bool,
+    bold: bool,
+}
 pub(super) struct Theme {
     screen: Screen,
     pub fg: Color,
     style: Option<typography::Style>,
+    pub(super) join_cjk: bool,
     bg: Color,
     accent: Color,
     labels: [Color; 2],
     footer: Option<String>,
     block_inks: [Color; 3],
-    rounded: [Option<(Color, Color)>; 3],
+    block_colors: [Option<BlockColors>; 3],
     pub(super) talk: bool,
     pub(super) flow: bool,
     pub(super) appendix: Option<usize>,
@@ -323,6 +355,7 @@ impl Theme {
                 setting("enumerate item", "fg").unwrap_or(item),
             ],
             style,
+            join_cjk: source.contains("xeCJK") && !source.contains("CJKspace"),
             appendix: None,
             restart: source.contains("appendixnumberbeamer"),
             override_total: source
@@ -337,16 +370,32 @@ impl Theme {
             bg,
             accent,
             footer,
-            rounded: ["", " alerted", " example"].map(|suffix| {
-                if !source.contains(r"\setbeamertemplate{blocks}[rounded]") {
-                    return None;
-                }
-                let top = setting(&format!("block title{suffix}"), "bg")
+            block_colors: ["", " alerted", " example"].map(|suffix| {
+                let rounded = source.contains(r"\setbeamertemplate{blocks}[rounded]");
+                let upper = setting(&format!("block title{suffix}"), "bg")
                     .or_else(|| setting("block title", "bg"))?;
-                let bottom = setting(&format!("block body{suffix}"), "bg")
+                let lower = setting(&format!("block body{suffix}"), "bg")
                     .or_else(|| setting("block body", "bg"))
-                    .unwrap_or(bg);
-                Some((top, bottom))
+                    .or_else(|| rounded.then_some(bg))?;
+                let title_font = |suffix: &str| {
+                    let (_, t) =
+                        source.rsplit_once(&format!(r"\setbeamerfont{{block title{suffix}}}"))?;
+                    group(t).map(|(font, _)| font)
+                };
+                let font = title_font(suffix).or_else(|| title_font("")).unwrap_or("");
+                let has = |key: &str, value: &str| {
+                    font.split(',').any(|s| {
+                        s.split_once('=')
+                            .is_some_and(|(k, v)| k.trim() == key && v.trim() == value)
+                    })
+                };
+                Some(BlockColors {
+                    upper,
+                    lower,
+                    rounded,
+                    normal: has("size", r"\normalsize"),
+                    bold: has("series", r"\bfseries"),
+                })
             }),
             block_inks: [
                 setting("block title", "fg").unwrap_or(accent),
@@ -369,11 +418,18 @@ impl Theme {
     }
     pub(super) fn block_style(&self, kind: &str) -> String {
         let idx = Self::block_index(kind);
-        let [r, g, b] = self.block_inks[idx];
-        if let Some(([a, c, d], [x, y, z])) = self.rounded[idx] {
-            format!("rounded_block(ink({r}, {g}, {b}), ink({a}, {c}, {d}), ink({x}, {y}, {z}))")
+        let label = native::ink(self.block_inks[idx]);
+        if let Some(colors) = &self.block_colors[idx] {
+            let top = native::ink(colors.upper);
+            let fill = native::ink(colors.lower);
+            if colors.rounded {
+                return format!("rounded_block({label}, {top}, {fill})");
+            }
+            let size = if colors.normal { "normal = true, " } else { "" };
+            let weight = if colors.bold { "bold = true, " } else { "" };
+            format!("color_block({size}{weight}{label}, {top}, {fill})")
         } else {
-            format!("plain_block(ink({r}, {g}, {b}))")
+            format!("plain_block({label})")
         }
     }
     pub(super) fn ipa(&self) -> bool {

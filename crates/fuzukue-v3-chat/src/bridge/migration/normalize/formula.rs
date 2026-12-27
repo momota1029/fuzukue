@@ -883,30 +883,28 @@ impl Document {
                 self.text.push('|');
                 continue;
             }
-            if self.layout.js.is_some() {
-                if nested_norm && cmd == "|" {
-                    self.atom(" bar.v.double ");
-                    continue;
+            if self.layout.js.is_some() && nested_norm && cmd == "|" {
+                self.atom(" bar.v.double ");
+                continue;
+            }
+            // A style declaration affects the rest of its group or cell,
+            // including the size of operators and placement of limits.
+            let style = match cmd {
+                "displaystyle" => Some("display"),
+                "textstyle" => Some("inline"),
+                "scriptstyle" => Some("script"),
+                "scriptscriptstyle" => Some("scriptscript"),
+                _ => None,
+            };
+            if let Some(name) = style {
+                let (part, rest) = styled_part(t);
+                if !part.trim().is_empty() {
+                    self.atom(&format!(" {name}("));
+                    self.formula_body(part, depth + 1, MathContext::Argument)?;
+                    self.atom(") ");
                 }
-                if matches!(
-                    cmd,
-                    "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle"
-                ) {
-                    let (part, rest) = styled_part(t);
-                    if !part.trim().is_empty() {
-                        let name = match cmd {
-                            "displaystyle" => "display",
-                            "textstyle" => "inline",
-                            "scriptstyle" => "script",
-                            _ => "scriptscript",
-                        };
-                        self.atom(&format!(" {name}("));
-                        self.formula_body(part, depth + 1, MathContext::Argument)?;
-                        self.atom(") ");
-                    }
-                    s = rest;
-                    continue;
-                }
+                s = rest;
+                continue;
             }
             if matches!(
                 cmd,
@@ -2013,8 +2011,7 @@ impl Document {
                     self.atom(" wide ");
                 }
                 "big" | "Big" | "bigg" | "Bigg" | "bigm" | "Bigm" | "biggm" | "Biggm"
-                | "displaystyle" | "textstyle" | "scriptstyle" | "limits" | "nolimits"
-                | "notag" | "nonumber" => {
+                | "limits" | "nolimits" | "notag" | "nonumber" => {
                     self.text.push(' ');
                 }
                 "middle" if t.starts_with('|') => {

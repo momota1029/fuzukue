@@ -178,6 +178,7 @@ Visit \href{https://example.org}{Website}.
 STRIPES = r"""\documentclass[aspectratio=169,10pt]{beamer}
 \usepackage{xeCJK}
 \setCJKsansfont[BoldFont=HaranoAjiGothic-Bold.otf]{HaranoAjiGothic-Medium.otf}
+\setmainfont[BoldFont=texgyretermes-bold.otf,ItalicFont=texgyretermes-italic.otf,BoldItalicFont=texgyretermes-bolditalic.otf]{texgyretermes-regular.otf}
 \setsansfont{texgyreheros-regular.otf}[BoldFont=texgyreheros-bold.otf,ItalicFont=texgyreheros-italic.otf]
 \usefonttheme[onlymath]{serif}
 \definecolor{night}{HTML}{102635}
@@ -186,6 +187,11 @@ STRIPES = r"""\documentclass[aspectratio=169,10pt]{beamer}
 \definecolor{teal}{HTML}{59C2B8}
 \definecolor{amber}{HTML}{E0A136}
 \definecolor{border}{HTML}{385363}
+\definecolor{panel}{HTML}{14303D}
+\setbeamercolor{block title}{fg=teal,bg=panel}
+\setbeamercolor{block body}{fg=bright,bg=panel}
+\setbeamerfont{block title}{size=\normalsize,series=\bfseries}
+\setbeamertemplate{blocks}[default]
 \setbeamercolor{normal text}{fg=bright,bg=night}
 \setbeamercolor{frametitle}{fg=bright,bg=night}
 \setbeamercolor{structure}{fg=teal}
@@ -227,6 +233,16 @@ STRIPES = r"""\documentclass[aspectratio=169,10pt]{beamer}
 \end{frame}
 \begin{frame}[t]{図形の比較}
   ここも \emph{distance}
+  \begin{block}{距離と積分}
+    \[ \sum_i x_i=y. \]
+  \end{block}
+  結論は $\displaystyle\int_0^1 f(t)\,dt$ から従う．
+  \begin{block}{定理}
+    最初の行から
+    一続きの和文を書き，
+    \textbf{和文}を続ける
+  \end{block}
+  次の段落。
 \end{frame}
 \section{後半}
 \begin{frame}[t]{まとめ}
@@ -239,6 +255,10 @@ STRIPES = r"""\documentclass[aspectratio=169,10pt]{beamer}
   最後の語
 
   終わり
+\end{frame}
+\begin{frame}[t]{下端の余白}
+  \vspace*{63mm}
+  最後の一行を原寸で組む
 \end{frame}
 \end{document}
 """
@@ -329,7 +349,15 @@ def compare(name, native, compiled):
                 count += 1
                 worst = max(worst, delta)
             themes["check_markers"](a, b, False)
-            for (ink, rect), (color, area) in zip(bands(a), bands(b), strict=True):
+            def layers(page):
+                drawings = list(bands(page))
+                if name == "stripes":
+                    # The footer divider and the body's boxes never
+                    # overlap. The two writers emit them in opposite order.
+                    drawings.sort(key=lambda item: item[1].y0)
+                return drawings
+
+            for (ink, rect), (color, area) in zip(layers(a), layers(b), strict=True):
                 # The fraction's horizontal origin also includes TeX's
                 # script and italic corrections, unlike a frame rule.
                 fraction = i == 10 and name in {"light", "round"} and 80 < rect.y0 < 170
@@ -389,9 +417,15 @@ def check_stripes(source, main, tex, native, exported):
     assert main.count(r"\fontsize(leading=30.0, 24.0)") == 2 and r"\bigskip()" in main
     assert r"分けず \after_line(6.0)同じ行" in main
     assert r"段落 \after_line(3.0)最後" in main
+    assert r"\block[定理]:" in main
+    assert r"最初の行から一続きの和文を書き，\strong[和文]を続ける" in main
+    assert "color_block(normal = true, bold = true" in main
+    assert "display(integral" in main and r"\displaystyle" in tex
     assert r"\rule(0.75, 4.2)" in main and r"\rule{0.75mm}{4.2mm}" in tex
     assert main.count(r"\textit[distance]") == 2 and r"\textit[Geometry]" in main
     assert r"\section{実験 B 前半}" in tex and "実験 A 前半" not in tex
+    assert 'math = "termes"' in main and "texgyretermes-italic.otf" in tex
+    assert r"\usepackage{lmodern}" not in tex
 
     def spans(page):
         return [s for b in page.get_text("dict")["blocks"]
@@ -407,6 +441,16 @@ def check_stripes(source, main, tex, native, exported):
                     for line in b.get("lines", []) for s in line["spans"]
                     for c in s["chars"] if c["c"] == letter)
 
+    def variables(page):
+        return [(c["c"], *c["origin"]) for b in page.get_text("rawdict")["blocks"]
+                for line in b.get("lines", []) for s in line["spans"]
+                if s["font"] == "TeXGyreTermes-Italic"
+                for c in s["chars"] if c["c"].strip()]
+
+    def panels(page):
+        return sorted((rect for color, rect in bands(page) if color == (20, 48, 61)),
+                      key=lambda r: r.y0)
+
     with (pymupdf.open(reference_pdf(source, native, "xelatex")) as original,
           pymupdf.open(native) as draft, pymupdf.open(exported) as tex_pdf):
         expected = tall_rule(original[1])
@@ -414,16 +458,32 @@ def check_stripes(source, main, tex, native, exported):
         shift = first(original[2], "こ")[1] - first(original[1], "結")[1]
         assert .05 < shift < .09, shift
         for doc in (original, draft, tex_pdf):
-            assert [[l.get("page") for l in page.get_links()] for page in doc] == [[], [1], [1], [3]]
+            assert [[l.get("page") for l in page.get_links()] for page in doc] == [[], [1], [1], [3], [3]]
+            # The last frame exceeds Beamer's text height but its ink
+            # still clears the rule. A smaller fallback would move it up.
+            assert abs(first(doc[4], "最")[1] - first(original[4], "最")[1]) < .02
+            assert any("最後" in s["text"] and abs(s["size"]-10*72/72.27) < .02
+                       for s in spans(doc[4]))
             bar = tall_rule(doc[1])
             assert abs(bar.width-expected.width) < .02 and abs(bar.height-expected.height) < .02
             assert abs(bar.x0-expected.x0) < .02 and abs(bar.y0-expected.y0) < .02, (doc.name, bar, expected)
             # The first skip stays inside a line of prose. The second
             # is on its paragraph's last line and moves the next one.
-            for page, letters in [(1, "B前長結d"), (2, "B前図こd"), (3, "行同折返位独最終")]:
+            for page, letters in [(1, "B前長結d"), (2, "B前図こd距結定最次"), (3, "行同折返位独最終")]:
                 for letter in letters:
                     a, b = first(original[page], letter), first(doc[page], letter)
                     assert max(abs(x-y) for x,y in zip(a,b)) < .02, (doc.name, page, letter, a, b)
+            glyphs = variables(doc[1])
+            assert [c for c, x, y in glyphs] == list("abc"), (doc.name, glyphs)
+            for (_, x, y), (_, u, v) in zip(variables(original[1]), glyphs, strict=True):
+                assert max(abs(x-u), abs(y-v)) < .02, (doc.name, x, y, u, v)
+            assert len(panels(doc[2])) == 4
+            for a, b in zip(panels(original[2]), panels(doc[2]), strict=True):
+                assert max(abs(x-y) for x,y in zip(a,b)) < .02, (doc.name, a, b)
+            for title in ("距離と積分", "定理"):
+                assert any(title in s["text"] and s["color"] == 0x59c2b8
+                           and "Bold" in s["font"] and abs(s["size"]-10*72/72.27) < .02
+                           for s in spans(doc[2])), (doc.name, title)
             for s in ("行列と", "幾何学"):
                 assert any(s in a["text"] and abs(a["size"]-24*72/72.27) < .02
                            and "Bold" in a["font"] for a in spans(doc[0]))

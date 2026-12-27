@@ -56,6 +56,7 @@ pub(super) enum Alphabet {
     NewTx,
     Sans,
     Serif,
+    Termes,
 }
 
 // Beamer normally takes Latin variables from its sans face. In particular
@@ -64,6 +65,8 @@ fn alphabet(mut source: &str) -> Alphabet {
     use super::super::{command, opaque, option};
     let mut serif = false;
     let mut main = false;
+    let mut termes = false;
+    let mut lmodern = false;
     let mut professional = false;
     let mut newtx = false;
     while let Some(i) = source.find(['\\', '%']) {
@@ -84,6 +87,9 @@ fn alphabet(mut source: &str) -> Alphabet {
             }
             "setmainfont" => {
                 main = true;
+                termes = group(super::super::skip_option(tail)).is_some_and(|(name, _)| {
+                    matches!(name.trim(), "TeX Gyre Termes" | "texgyretermes-regular.otf")
+                });
                 continue;
             }
             "begin" if group(tail).is_some_and(|(s, _)| s == "document") => break,
@@ -99,6 +105,7 @@ fn alphabet(mut source: &str) -> Alphabet {
                 ("documentclass", "beamer") => serif = has("mathserif") || has("serif"),
                 ("usefonttheme", "serif") => serif = !has("stillsansserifmath"),
                 ("usefonttheme", "professionalfonts") => professional = true,
+                ("usepackage" | "RequirePackage", "lmodern") => lmodern = true,
                 ("usepackage" | "RequirePackage", "newtxmath") if opts.trim().is_empty() => {
                     newtx = true
                 }
@@ -119,6 +126,7 @@ fn alphabet(mut source: &str) -> Alphabet {
     match (serif, main) {
         (false, _) => Alphabet::Sans,
         (true, false) => Alphabet::Serif,
+        (true, true) if termes && !lmodern => Alphabet::Termes,
         (true, true) => Alphabet::Math,
     }
 }
@@ -144,6 +152,11 @@ fn slide_math_follows_beamers_font_replacement() {
         Math
     );
     assert_eq!(alphabet(r"\usefonttheme{serif}\setmainfont{Another}"), Math);
+    let tt = r"\usefonttheme[onlymath]{serif}\setmainfont[Ligatures=TeX]{TeX Gyre Termes}";
+    assert_eq!(alphabet(tt), Termes);
+    assert_eq!(alphabet(&format!(r"{tt}\usepackage{{lmodern}}")), Math);
+    assert_eq!(alphabet(&format!("{tt}{pro}")), Math);
+    assert_eq!(alphabet(&format!(r"{tt}\setmainfont{{Another}}")), Math);
     assert_eq!(alphabet(r"\begin{document}\verb|\setmathfont|"), Sans);
 }
 
