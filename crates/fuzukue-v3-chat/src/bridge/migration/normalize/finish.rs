@@ -244,7 +244,11 @@ impl Document {
             .style(old, &reply["map"], &self.markers, &mut changes, &mut helper);
         // Select the formatter on the bibliography call. The bibliography
         // and field citations still share a single, editable database.
-        let bibliography = if self.layout.js.as_ref().map_or_else(
+        let named;
+        let bibliography = if let Some(style) = self.bib_style {
+            named = format!(r#"\bibtex("{style}", "#);
+            named.as_str()
+        } else if self.layout.js.as_ref().map_or_else(
             || self.layout.ams.is_some() || !old.chars().any(jsclasses::japanese),
             |js| js.english,
         ) {

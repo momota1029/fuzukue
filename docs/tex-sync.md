@@ -335,6 +335,12 @@ AMS の TeX を書き出すときは、数式の前後が一続きの段落な�
 同期した `papers/talk.yu` は隣の `talk.yu.bib` を読みます。
 文献を更新するには `refs.bib` を保存して親原稿を同期します。
 
+`\bibliographystyle{abbrv}` を指定した原稿では、文献一覧が `\bibtex("abbrv", references)`
+になります。`plain`、`abbrv`、`amsplain`、`jplain`、`unsrt` の番号付き文献を対象に、
+引用した項目と `\nocite` で指定した項目を並べます。`\nocite{*}` は全件を含めます。
+Yumark がスタイル名に応じて著者名や並べ方を決めるため、独自の `.bst` は実行しません。
+著者名の分解や特殊な表記によっては BibTeX の出力と異なる場合があります。
+
 ```bibtex
 @article{example,
   title = {Worked example in $l_p$},

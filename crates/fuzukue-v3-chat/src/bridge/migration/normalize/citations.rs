@@ -66,6 +66,21 @@ pub(super) fn read<'a>(command: &'a str, text: &'a str) -> Option<(Call<'a>, &'a
 }
 
 impl Document {
+    pub(super) fn bibliography_style<'a>(&mut self, cmd: &str, text: &'a str) -> Option<&'a str> {
+        if cmd != "bibliographystyle" {
+            return None;
+        }
+        let (name, tail) = group(text)?;
+        let name = name.trim();
+        self.bib_style = ["abbrv", "plain", "jplain", "amsplain", "unsrt"]
+            .into_iter()
+            .find(|style| *style == name);
+        if self.bib_style.is_none() {
+            self.notes.insert(format!("文献スタイルを確認: {name}"));
+        }
+        Some(tail)
+    }
+
     pub(super) fn citation(&mut self, call: Call<'_>, depth: usize) -> Result<()> {
         let Call {
             command,

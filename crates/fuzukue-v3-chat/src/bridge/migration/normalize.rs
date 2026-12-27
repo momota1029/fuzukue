@@ -97,6 +97,7 @@ pub(super) struct Document {
     qr: qr::Codes,
     bib_keys: BTreeMap<String, Option<String>>,
     bib_fields: BTreeSet<String>,
+    bib_style: Option<&'static str>,
     macros: BTreeMap<String, (usize, String)>,
     defaults: BTreeMap<String, String>,
     named_values: BTreeMap<String, String>,
@@ -791,7 +792,8 @@ impl Document {
                     }
                 }
                 if let Some(after) = doc
-                    .register(cmd, t)
+                    .bibliography_style(cmd, t)
+                    .or_else(|| doc.register(cmd, t))
                     .or_else(|| doc.table.set(cmd, t))
                     .or_else(|| doc.picture.set(cmd, t))
                     .or_else(|| doc.set_property(cmd, t))
@@ -2463,6 +2465,7 @@ impl Document {
             }
             if let Some(after) = self
                 .external_list(cmd, t, false)
+                .or_else(|| self.bibliography_style(cmd, t))
                 .or_else(|| self.clever(cmd, t))
                 .or_else(|| self.picture.set(cmd, t))
             {
@@ -4164,8 +4167,7 @@ impl Document {
                     next = after;
                 }
                 "color" | "vspace" | "hspace" | "addvspace" | "thispagestyle" | "pagestyle"
-                | "bibliographystyle" | "bibliography" | "addbibresource" | "refstepcounter"
-                | "phantom" | "index"
+                | "bibliography" | "addbibresource" | "refstepcounter" | "phantom" | "index"
                     if group(t.trim_start_matches('*')).is_some() =>
                 {
                     next = group(t.trim_start_matches('*')).unwrap().1;

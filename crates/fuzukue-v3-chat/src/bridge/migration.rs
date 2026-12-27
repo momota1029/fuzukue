@@ -3512,6 +3512,61 @@ See \pageref{a}.
     }
 
     #[test]
+    fn numeric_bibliography_style_survives_migration_and_standalone_export() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "bibliography style".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        std::fs::write(
+            project.root.join("works.bib"),
+            concat!(
+                "@article{z,author={Zed, Ann},title={On {XYZ} Groups},journal={J},year={2024}}\n",
+                "@misc{c,author={Unused, John},title={Unused}}\n",
+                "@book{a,author={Brown, Ted},title={A Book},year={2020},publisher={Press}}\n"
+            ),
+        )?;
+        for (style, preamble) in [("abbrv", false), ("amsplain", true), ("unsrt", false)] {
+            let command = format!("\\bibliographystyle{{{style}}}");
+            let (head, tail) = if preamble {
+                (command.as_str(), "")
+            } else {
+                ("", command.as_str())
+            };
+            let source = format!("\\documentclass{{amsart}}\n{head}\n\\begin{{document}}\nSee \\cite{{z}}.\\nocite{{a}}\n{tail}\n\\bibliography{{works}}\n\\end{{document}}");
+            std::fs::write(project.root.join("main.tex"), source)?;
+            let (folder, source, map) = project.document_draft("main.tex")?;
+            let files = project.verify_migration(&folder, &source, &map)?;
+            assert!(
+                source.contains(&format!(r#"\bibtex("{style}", references)"#)),
+                "{source}"
+            );
+            let mut composer = fuzukue_v3::layout::Composer::default();
+            let tex = String::from_utf8(composer.export("main.yu", &source, &files, "tex")?)?;
+            assert_eq!(tex.matches(r"\bibitem").count(), 2, "{tex}");
+            let a = tex.find(r"\bibitem{a}").unwrap();
+            let z = tex.find(r"\bibitem{z}").unwrap();
+            assert_eq!(a < z, style != "unsrt", "{tex}");
+            assert!(
+                tex.contains("On XYZ groups") && !tex.contains("Unused"),
+                "{tex}"
+            );
+            assert_eq!(tex.contains("Ann Zed"), style != "abbrv", "{tex}");
+            assert!(composer
+                .export("main.yu", &source, &files, "pdf")?
+                .starts_with(b"%PDF-"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn biblatex_fields_and_two_notes_retain_the_live_database() -> Result<()> {
         if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
             || std::env::var_os("YUMARK_FONTS").is_none()
