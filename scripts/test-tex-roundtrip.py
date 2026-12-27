@@ -25,6 +25,7 @@ TABLES = {"grid", "grid-array", "grid-resized"}
 MATRICES = {"commutative", "commutative-wide"}
 FIGURES = MATRICES | {"picture", "xe-graph", "sloped", "stealth"}
 FLOWS = {
+    "running-11", "running-12", "running-default",
     "standard-flow", "double-flow", "double11-flow", "nomag-flow",
     "standard-sections", "double-sections", "standard-summary", "report-inline-title",
     "opening-alignment", "grouped-displays", "justified-inline",
@@ -75,6 +76,15 @@ def export_case(api, file, name, directory):
                                r"\begin{equation}", r"\begin{equation*}"],
         "double-breaks": [r"\newpage", r"\clearpage"],
     }.get(name, [])
+    if name.startswith("running-"):
+        required.extend([r"\usepackage{fancyhdr}", r"\fancyhead[L]", r"\fancyhead[R]"])
+        if name != "running-default":
+            required.extend([r",papersize]", r"\setlength{\headheight}{14pt}"])
+        if name == "running-12":
+            required.extend([r"\setlength{\headsep}{15pt}", r"\setlength{\footskip}{24pt}",
+                             r"\renewcommand{\headrulewidth}{0.6pt}"])
+        if "{geometry}" in tex:
+            raise ValueError("a running head reset the class text grid")
     if name in {"standard-sections", "double-sections", "standard-summary"}:
         required.extend([r"\paragraph{段落の見出し}", r"\subparagraph{追記の見出し}",
                          r"\paragraph*{別の見出し}"])
@@ -252,6 +262,9 @@ def compile_and_check(name, directory, tex, env):
         if name.startswith("longtable-"):
             delta = max(check_marks(p, q) for p, q in zip(original, exported, strict=True))
             flow = check_flow(original, exported, EDITS.get(name))
+        elif name.startswith("running-"):
+            delta = max(JS["head_rule"](p, q) for p, q in zip(original, exported, strict=True))
+            flow = check_flow(original, exported)
         else:
             delta = check_marks(original[0], exported[0]) if name in TABLES | MATRICES else ""
             flow = check_flow(original, exported) if name in FLOWS else ""

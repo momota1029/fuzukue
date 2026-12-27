@@ -8,6 +8,7 @@ pub(super) struct Binding {
     definition: Option<(usize, String)>,
     default: Option<String>,
     alias: Option<String>,
+    theorem: Option<String>,
     inline: bool,
     constant: Option<String>,
 }
@@ -71,6 +72,7 @@ impl Document {
                     definition: self.macros.get(name).cloned(),
                     default: self.defaults.get(name).cloned(),
                     alias: self.aliases.get(name).cloned(),
+                    theorem: self.theorem_switches.get(name).cloned(),
                     inline: self.inline_definitions.contains(name),
                     constant: self.named_values.get(name).cloned(),
                 },
@@ -87,6 +89,10 @@ impl Document {
             self.macros.remove(&name);
             self.defaults.remove(&name);
             self.aliases.remove(&name);
+            self.theorem_switches.remove(&name);
+            if let Some(value) = binding.theorem {
+                self.theorem_switches.insert(name.clone(), value);
+            }
             if let Some(value) = binding.definition {
                 self.macros.insert(name.clone(), value);
             }

@@ -109,6 +109,7 @@ pub(super) struct Document {
     outline: Vec<String>,
     evaluations: BTreeSet<String>,
     theorems: BTreeMap<String, String>,
+    theorem_switches: BTreeMap<String, String>,
     aliases: BTreeMap<String, String>,
     metadata: BTreeMap<String, String>,
     credits: credits::Credits,
@@ -817,6 +818,8 @@ impl Document {
                                 && name.chars().all(|c| c.is_ascii_alphabetic())
                             {
                                 doc.aliases.insert(name.into(), target.into());
+                            } else {
+                                doc.statements.save_control(name, target);
                             }
                             rest = after;
                             continue;
@@ -5609,6 +5612,13 @@ impl Document {
 
     fn wrapper<'a>(&mut self, cmd: &str, tail: &'a str, depth: usize) -> Result<Option<&'a str>> {
         let (n, body) = self.macros[cmd].clone();
+        if n == 0
+            && (self.layout.js.is_some() || self.captions.live)
+            && body.trim_start().starts_with(r"\let")
+            && self.switch_statement(&body)
+        {
+            return Ok(Some(tail.trim_start_matches([' ', '\t'])));
+        }
         // Generated results are often written as bare control words before
         // punctuation in English and with an empty delimiter in Japanese.
         // Keep the spelling, including trailing zeroes and version segments.

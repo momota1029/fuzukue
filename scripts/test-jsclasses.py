@@ -717,6 +717,18 @@ FORMULAS = r"""\shortrow{加法}{x+y=2}{第一}
 
 def cases(extended):
     short = TITLE + "\\section{章節}\n記述の位置。\n"
+    running = r"""\usepackage{fancyhdr}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small 見出し}\fancyhead[R]{\small 右端}
+\fancyfoot[C]{\thepage}
+\setlength{\headheight}{14pt}
+"""
+    yield Case("running-11", "本文の先頭。\\newpage\n次の頁。\n", "11pt", preamble=running)
+    yield Case("running-12", "本文の先頭。\n", "12pt,b5paper",
+               preamble=running + "\\setlength{\\headsep}{15pt}\n\\setlength{\\footskip}{24pt}\n"
+               "\\renewcommand{\\headrulewidth}{0.6pt}\n")
+    yield Case("running-default", "既定の見出し位置。\n",
+               preamble=running.split(r"\setlength")[0])
     for label, option in (("10pt", "10pt"), ("11pt", "11pt"), ("12pt", "12pt"),
                           ("columns", "twocolumn"), ("titlepage", "titlepage")):
         yield Case("undated-" + label + "-both", short, option)
@@ -984,6 +996,19 @@ def ink_rules(page, *, proof=False):
         yield x0, y0, x1, y1
 
 
+def head_rule(a, b):
+    def bounds(page):
+        rules = [xy for xy in ink_rules(page) if xy[2] - xy[0] > page.rect.width / 2]
+        if len(rules) != 1:
+            raise ValueError(f"expected one running head rule, got {rules}")
+        return rules[0]
+    left, right = bounds(a), bounds(b)
+    error = max(abs(x - y) for x, y in zip(left, right))
+    if error > 0.03 or abs((left[3] - left[1]) - (right[3] - right[1])) > 0.002:
+        raise ValueError(f"header rule ink {left} → {right}")
+    return error
+
+
 def compare(case, path):
     with pymupdf.open(path / "main.pdf") as tex, pymupdf.open(path / "out/main.pdf") as yu:
         if len(tex) != len(yu):
@@ -997,6 +1022,8 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name.startswith("running-"):
+                head_rule(a, b)
             if case.name.startswith("longtable-"):
                 # longtable emits two coincident strokes around breakpoints.
                 # Require the same painted edges, including both page ends.

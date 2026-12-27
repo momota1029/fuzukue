@@ -2055,6 +2055,45 @@ P\qquad\begin{array}{@{}c@{\quad\Longrightarrow\quad}c@{}}
     }
 
     #[test]
+    fn paired_theorem_switches_copy_and_restore_the_declared_style() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsthm}
+\newtheorem{proposition}{命題}[section]
+\theoremstyle{definition}
+\newtheorem{example}[proposition]{例}
+\let\savedprop\proposition
+\let\savedend = \endproposition
+\newcommand{\asexample}{\let\proposition=\example\let\endproposition\endexample}
+\newcommand{\restoreprop}{\let\proposition\savedprop\let\endproposition\savedend}
+\begin{document}
+\section{準備}
+\asexample
+\begin{proposition}\label{ex:one}First.\end{proposition}
+\restoreprop
+\begin{proposition}\label{prop:two}Second.\end{proposition}
+\begingroup\asexample
+\begin{proposition}\label{ex:three}Third.\end{proposition}
+\endgroup
+\begin{proposition}\label{prop:four}Fourth.\end{proposition}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let (_, body) = doc.text.split_once(r"\begin{document}").unwrap();
+        assert!(
+            !body.contains(r"\asexample") && !body.contains(r"\restoreprop"),
+            "{body}"
+        );
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\example(ref="ex_one"):"#,
+                r#"\proposition(ref="prop_two"):"#,
+                r#"\example(ref="ex_three"):"#,
+                r#"\proposition(ref="prop_four"):"#,
+            ],
+        )
+    }
+
+    #[test]
     fn japanese_theorems_share_only_the_counter_not_the_face() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{jsarticle}

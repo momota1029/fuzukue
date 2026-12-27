@@ -983,6 +983,14 @@ impl Japanese {
             top += (new_head - head_height) + (new_sep - sep);
             sep = new_sep;
             foot = set_length(after, r"\footskip", &units).unwrap_or(foot);
+        } else if !bx && !xe {
+            // jsclasses sets the line grid before these preamble commands.
+            // They move the body relative to the header without calculating
+            // a new text height or loading geometry.
+            let new_sep = set(r"\headsep", sep);
+            top += set(r"\headheight", 2. * em) - 2. * em + (new_sep - sep);
+            sep = new_sep;
+            foot = set(r"\footskip", foot);
         }
         measure = set_length(s, r"\textwidth", &units).unwrap_or(measure);
         depth = set_length(s, r"\textheight", &units).unwrap_or(depth);
@@ -1184,8 +1192,12 @@ impl Japanese {
         } else if book_layout {
             6. * ratio * MM + em - topskip
         } else {
-            foot - topskip
+            default_foot - topskip
         };
+        if geom.is_empty() && !bx && !xe {
+            let head = set(r"\headheight", 2. * em);
+            param(&mut args, "headheight", head / pt, 2. * em / pt);
+        }
         param(&mut args, "headsep", sep / pt, default_sep / pt);
         param(&mut args, "footskip", foot / pt, default_foot / pt);
         if columns {
@@ -1474,6 +1486,26 @@ fn header_length_after_geometry_moves_the_body_but_preserves_its_height() {
         shifted.contains("top=25.70") && shifted.contains("bottom=24.29"),
         "{shifted}"
     );
+}
+
+#[test]
+fn class_header_overrides_do_not_request_geometry() {
+    let doc = Japanese::read(
+        r"\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{fancyhdr}
+\pagestyle{fancy}\fancyhf{}\fancyhead[L]{\small 実験}
+\setlength{\headheight}{14pt}
+\setlength{\footskip}{28pt}",
+        "本文",
+    )
+    .unwrap();
+    let writer = doc.writer(&serde_json::Value::Null);
+    assert!(writer.contains("headheight=14"), "{writer}");
+    assert!(writer.contains("footskip=28"), "{writer}");
+    assert!(writer.contains("left_head=\"実験\""), "{writer}");
+    for key in ["margin=", "top=", "headsep="] {
+        assert!(!writer.contains(key), "{writer}");
+    }
 }
 
 #[test]

@@ -389,6 +389,26 @@ preview.25 では、段落の先頭に付ける見出しも編集できます。
 先に式を挿入すると番号が後ろにずれます。番号を固定したい箇所は `\tag("A")` で指定できます。
 ラベルの付いた式や、複数行で一つの番号を共有する `aligned` は、それぞれの単位を保ちます。
 
+### 命題を一時的に例として組む
+
+複数のカードをまとめて組版する文書では、同じ形式のカードを違う見出しで使うことがあります。
+preview.25 では、次のような引数のない切り替えを、宣言済みの定理環境として読み取ります。
+
+```tex
+\newtheorem{proposition}{命題}[section]
+\theoremstyle{definition}
+\newtheorem{example}[proposition]{例}
+\let\savedprop\proposition
+\let\savedend\endproposition
+\newcommand{\asexample}{\let\proposition\example\let\endproposition\endexample}
+\newcommand{\restoreprop}{\let\proposition\savedprop\let\endproposition\savedend}
+```
+
+本文の `\asexample` から `\restoreprop` までの命題は、Yumark では `\example` として開きます。
+復元後は `\proposition` に戻ります。独立した TeX に書き出す場合も、例と命題が
+同じカウンターを共有します。切り替えの対象は開始と終了を同じ環境に対応付ける
+2 個の `\let` だけを含む定義です。
+
 ### 旧版で取り込んだ PDF の位置を合わせ直す
 
 preview.25 では、AMS 数式の寸法や日本語の見出しが変わったため、preview.24 以前に
@@ -537,6 +557,11 @@ TeX に収めた作例です。コピーした `main.tex` を同期し、隣に�
 対数軸、未対応の描画指定、枠外にはみ出す線などは確認が必要な図として残ります。
 
 ## 文字と表の組み方
+
+preview.25 では、和文の `jsarticle` などで `\setlength{\headheight}{14pt}` とした場合、
+Yumark の指定は `headheight=14` になります。柱と本文の間隔は `headsep`、
+フッターまでの距離は `footskip` で、単位は TeX ポイントです。柱だけを指定した場合、
+再出力する TeX でもクラスの行数や余白を保ちます。
 
 AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズに従います。
 たとえば 11pt の原稿の `\small[Example]` は 10pt で、TeX に書き出すと

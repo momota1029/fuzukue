@@ -7,6 +7,7 @@ use serde_json::Value;
 #[derive(Default)]
 pub(super) struct Statements {
     declarations: BTreeMap<String, (String, String)>,
+    saved_controls: BTreeMap<String, String>,
     current_style: Option<&'static str>,
     styles: BTreeMap<String, &'static str>,
     blocks: BTreeMap<usize, (String, String)>,
@@ -195,6 +196,17 @@ impl Statements {
     }
     pub(super) fn has(&self, kind: &str) -> bool {
         self.declarations.contains_key(kind)
+    }
+
+    // A preamble can save both halves of an environment under unrelated
+    // control names. A later \let copies the saved meanings, not the names.
+    pub(super) fn save_control(&mut self, name: &str, target: &str) {
+        if !self.has(name) && !name.strip_prefix("end").is_some_and(|s| self.has(s)) {
+            self.saved_controls.remove(name);
+            if self.has(target) || target.strip_prefix("end").is_some_and(|s| self.has(s)) {
+                self.saved_controls.insert(name.into(), target.into());
+            }
+        }
     }
 
     pub(super) fn rewrites(&self, at: usize) -> bool {
@@ -575,6 +587,58 @@ impl Document {
         Ok(())
     }
 
+    // Card writers temporarily typeset a proposition as an example.
+    // Accept only a complete pair of literal assignments, with declared
+    // environments at both ends. Leave all other macro bodies untouched.
+    pub(super) fn switch_statement(&mut self, body: &str) -> bool {
+        fn assignment(s: &str) -> Option<(&str, &str, &str)> {
+            let ("let", tail) = super::command(s.trim_start())? else {
+                return None;
+            };
+            let (name, tail) = super::command(tail.trim_start())?;
+            let tail = tail.trim_start();
+            let (value, tail) =
+                super::command(tail.strip_prefix('=').unwrap_or(tail).trim_start())?;
+            Some((name, value, tail))
+        }
+        let Some((name, begin, rest)) = assignment(body) else {
+            return false;
+        };
+        let Some((end_name, end, rest)) = assignment(rest) else {
+            return false;
+        };
+        if !rest.trim().is_empty()
+            || !self.statements.has(name)
+            || end_name.strip_prefix("end") != Some(name)
+        {
+            return false;
+        }
+        let saved = &self.statements.saved_controls;
+        let target = saved.get(begin).map_or(begin, String::as_str);
+        let closing = saved.get(end).map_or(end, String::as_str);
+        if !self.statements.has(target)
+            || closing.strip_prefix("end") != Some(target)
+            || saved.contains_key(begin) != saved.contains_key(end)
+        {
+            return false;
+        }
+        let target = if saved.contains_key(begin) {
+            target.to_owned()
+        } else {
+            self.theorem_switches
+                .get(target)
+                .cloned()
+                .unwrap_or_else(|| target.to_owned())
+        };
+        self.record_binding(name);
+        if name == target {
+            self.theorem_switches.remove(name);
+        } else {
+            self.theorem_switches.insert(name.to_owned(), target);
+        }
+        true
+    }
+
     pub(super) fn statement<'a>(
         &mut self,
         kind: &str,
@@ -635,6 +699,9 @@ impl Document {
         let body = self.crossrefs.after_aliases(key, body);
         self.paragraph();
         let start = self.text.len();
+        // Match the original \end first. The copied meaning supplies
+        // the visible title, counter family and theorem style together.
+        let kind = self.theorem_switches.get(kind).map_or(kind, String::as_str);
         self.statements
             .blocks
             .insert(self.text.len(), self.statements.declarations[kind].clone());
@@ -683,6 +750,24 @@ impl Document {
             self.paragraph();
         }
         Ok(Some(after))
+    }
+}
+
+#[test]
+fn theorem_switches_reject_unpaired_or_visible_assignments() {
+    let mut doc = Document::default();
+    doc.statements
+        .declare("proposition", "Proposition", None, None, false);
+    doc.statements
+        .declare("example", "Example", None, None, false);
+    for invalid in [
+        r"\let\proposition\example",
+        r"\let\proposition\example\let\endproposition\endproposition",
+        r"\let\proposition\example\let\endproposition\endexample Visible",
+        r"\let\proposition\undefined\let\endproposition\endundefined",
+    ] {
+        assert!(!doc.switch_statement(invalid));
+        assert!(doc.theorem_switches.is_empty());
     }
 }
 
