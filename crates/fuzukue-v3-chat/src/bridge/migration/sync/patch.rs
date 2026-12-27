@@ -537,6 +537,43 @@ fn repeat_heading_edits(
     }
 }
 
+// The standalone printer supplies an extra plain-text copy of a heading
+// formula for hyperref. Only the visible argument belongs in a patch.
+// Drop the wrapper before tokenizing so an edit spanning two formulas
+// cannot copy a fragment of a generated PDF string into the original.
+fn printed_body(input: &str) -> std::borrow::Cow<'_, str> {
+    use super::super::syntax::group;
+    const NAME: &str = r"\texorpdfstring";
+    let mut out = String::new();
+    let mut start = 0;
+    for (at, _) in input.match_indices(NAME) {
+        if at < start {
+            continue;
+        }
+        let tail = &input[at + NAME.len()..];
+        if !tail.starts_with("{$ ") && !tail.starts_with(r"{\ensuremath{") {
+            continue;
+        }
+        let tail = &tail[..tail.floor_char_boundary(16384)];
+        let Some((body, rest)) = group(tail) else {
+            continue;
+        };
+        let Some((_, next)) = group(rest) else {
+            continue;
+        };
+        if body.ends_with(" $") || body.starts_with(r"\ensuremath{") {
+            out.push_str(&input[start..at]);
+            out.push_str(body);
+            start = at + NAME.len() + tail.len() - next.len();
+        }
+    }
+    if start == 0 {
+        return input.into();
+    }
+    out.push_str(&input[start..]);
+    out.into()
+}
+
 pub(super) fn transfer(
     before: &str,
     after: &str,
@@ -565,8 +602,10 @@ pub(super) fn transfer(
     }
     let document = before;
     let mut header = None;
+    let printed;
     let (before, after) = if tex {
-        (before, after)
+        printed = (printed_body(before), printed_body(after));
+        (printed.0.as_ref(), printed.1.as_ref())
     } else {
         let (head, a) = before
             .split_once("\n...\n")
@@ -808,6 +847,18 @@ fn repeated_heading_edits_stay_within_the_same_literal_pair() -> Result<()> {
 #[test]
 fn edits_next_to_pdf_strings_stay_outside_both_arguments() -> Result<()> {
     for (source, before, after, expected) in [
+        (
+            r"\section{A map $f$ and $x_i$}",
+            r"\section{A map \texorpdfstring{$ f $}{f} and \texorpdfstring{$ x_{i} $}{x\_i}}",
+            r"\section{A map \texorpdfstring{$ g $}{g} and \texorpdfstring{$ x_{i} $}{x\_i}}",
+            r"\section{A map $g$ and $x_i$}",
+        ),
+        (
+            r"\section{A map \texorpdfstring{$f$}{custom name}}",
+            r"\section{A map \texorpdfstring{$ f $}{f}}",
+            r"\section{A map \texorpdfstring{$ g $}{g}}",
+            r"\section{A map \texorpdfstring{$g$}{custom name}}",
+        ),
         (
             r"\section{The \texorpdfstring{$N=1$}{N=1} case}",
             "The $N=1$ case",
