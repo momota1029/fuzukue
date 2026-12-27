@@ -7,6 +7,7 @@ mod commands;
 pub(super) mod definitions;
 mod formula;
 mod nodes;
+mod plots;
 mod repeated;
 use anyhow::{bail, ensure, Context, Result};
 use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
@@ -582,6 +583,33 @@ pub(super) fn transfer(
     tex: bool,
     map: &serde_json::Value,
 ) -> Result<Vec<Patch>> {
+    let mut patches = match (!tex)
+        .then(|| plots::project(before, after, files, leaves))
+        .flatten()
+    {
+        Some((remaining, mut changes)) => {
+            if before != remaining {
+                changes.extend(text_edits(before, &remaining, files, leaves, false, map)?);
+            }
+            changes
+        }
+        None => text_edits(before, after, files, leaves, tex, map)?,
+    };
+    patches.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));
+    patches.dedup();
+    ensure!(patches.windows(2).all(|v| v[0].path!=v[1].path || (v[0].end<=v[1].start && v[0].start!=v[1].start)),
+        "同じ原本範囲に異なる変更が重なっています");
+    Ok(patches)
+}
+
+fn text_edits(
+    before: &str,
+    after: &str,
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+    tex: bool,
+    map: &serde_json::Value,
+) -> Result<Vec<Patch>> {
     // Both the inline projection and the structured TeX fallback can
     // supply the edit. The latter can supply *both* copies; dedup below.
     let listed = if tex {
@@ -671,10 +699,6 @@ pub(super) fn transfer(
     if listed {
         repeat_heading_edits(&mut patches, files, leaves, &reverse.raw);
     }
-    patches.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));
-    patches.dedup();
-    ensure!(patches.windows(2).all(|v| v[0].path!=v[1].path || (v[0].end<=v[1].start && v[0].start!=v[1].start)),
-        "同じ原本範囲に異なる変更が重なっています");
     Ok(patches)
 }
 

@@ -3,6 +3,7 @@
 mod axis;
 mod expression;
 pub(super) use axis::chart;
+pub(in super::super) use expression::Curve;
 
 use super::{command, group, option, skip_option};
 use std::fmt::Write;

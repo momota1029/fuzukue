@@ -1,6 +1,7 @@
 //! A total, bounded subset of PGF math. Only emit expressions we can also
 //! sample here to check that the entire path fits in the requested frame.
 use super::scalar;
+use std::ops::Range;
 
 pub(super) enum Expr {
     X,
@@ -11,12 +12,18 @@ pub(super) enum Expr {
 
 impl Expr {
     pub fn parse(input: &str) -> Option<Self> {
+        Self::read(input, None)
+    }
+
+    fn read(input: &str, literals: Option<&mut Vec<Range<usize>>>) -> Option<Self> {
         if input.len() > 512 {
             return None;
         }
         let mut parser = Parser {
             rest: input,
             remaining: 64,
+            length: input.len(),
+            literals,
         };
         let expr = parser.expression(0, 0)?;
         parser.rest.trim().is_empty().then_some(expr)
@@ -85,9 +92,60 @@ impl Expr {
     }
 }
 
-struct Parser<'a> {
+// Original numeric leaves, in the same order as in render(). Exponents
+// lowered to square() are operators, so they have no editable number here.
+pub(in super::super::super) struct Curve {
+    pub code: String,
+    literals: Vec<Range<usize>>,
+}
+
+impl Curve {
+    pub fn read(raw: &str) -> Option<Self> {
+        let mut literals = vec![];
+        let code = Expr::read(raw, Some(&mut literals))?.render();
+        Some(Self { code, literals })
+    }
+
+    pub fn edits(&self, raw: &str, mut target: &str) -> Option<Vec<(Range<usize>, String)>> {
+        let mut changes = vec![];
+        let mut printed = self.code.as_str();
+        for range in &self.literals {
+            let input = &raw[range.clone()];
+            let old = if input == "pi" {
+                std::f64::consts::PI
+            } else {
+                scalar(input)?
+            };
+            let original = format!("{old:?}");
+            let (prefix, tail) = printed.split_once(&original)?;
+            target = target.strip_prefix(prefix)?;
+            printed = tail;
+            if let Some(rest) = target.strip_prefix(&original) {
+                if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+                    target = rest;
+                    continue;
+                }
+            }
+            if input == "pi" {
+                return None;
+            }
+            let n = target
+                .bytes()
+                .take_while(|b| b.is_ascii_digit() || *b == b'.')
+                .count();
+            let number = scalar(&target[..n])?;
+            changes.push((range.clone(), number.to_string()));
+            target = &target[n..];
+        }
+        (target == printed && !changes.is_empty()).then_some(changes)
+    }
+}
+
+struct Parser<'a, 'b> {
     rest: &'a str,
     remaining: u8,
+    length: usize,
+    literals: Option<&'b mut Vec<Range<usize>>>,
 }
 
 fn precedence(op: char) -> u8 {
@@ -99,7 +157,14 @@ fn precedence(op: char) -> u8 {
     }
 }
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
+    fn record(&mut self, n: usize) {
+        if let Some(literals) = &mut self.literals {
+            let start = self.length - self.rest.len();
+            literals.push(start..start + n);
+        }
+    }
+
     fn expression(&mut self, minimum: u8, depth: u8) -> Option<Expr> {
         if depth >= 20 {
             return None;
@@ -118,6 +183,9 @@ impl Parser<'_> {
                 .take_while(u8::is_ascii_alphabetic)
                 .count();
             let (word, rest) = self.rest.split_at(n);
+            if word == "pi" {
+                self.record(n);
+            }
             self.rest = rest.trim_start();
             match word {
                 "x" => Expr::X,
@@ -149,6 +217,7 @@ impl Parser<'_> {
                 .take_while(|b| b.is_ascii_digit() || *b == b'.')
                 .count();
             let (num, rest) = self.rest.split_at(n);
+            self.record(n);
             self.rest = rest;
             Expr::Value(scalar(num)?)
         };

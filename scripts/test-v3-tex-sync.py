@@ -794,6 +794,59 @@ Here is $\spaceA$ and \cite{key}.
     assert snapshot(root) == before
 
 
+def plot_changes(root):
+    entry, part = root / ENTRY, root / PART
+    part.parent.mkdir(parents=True)
+    entry.write_bytes(br"""\documentclass{amsart}
+\usepackage{pgfplots}
+\begin{document}
+Introduction by Ada.
+
+\input{sections/proof}
+\end{document}
+""")
+    source = r"""% Changes to a curve must not flatten the figure.
+\begin{figure}[htbp]
+\begin{tikzpicture}
+\begin{axis}[width=.85\textwidth,height=6cm,domain=-2:2,samples=50,
+  ymin=0,ymax=2,xtick={-2,0,2},grid=major]
+  \addplot[blue,thick] {exp(-20*(1-cos(deg(x-0.5)))^2/4)};
+  \addlegendentry{first series}
+  \addplot[red,dashed] {exp(-20*(1-cos(deg(x)))^2/4)};
+  \addlegendentry{other series}
+\end{axis}
+\end{tikzpicture}
+\caption{Curves.}
+\end{figure}
+""".replace("\n", "\r\n").encode()
+    part.write_bytes(source)
+    request(root, "applied", action="sync")
+    draft = root / DRAFT
+    change(draft, "exponential(-20.0", "exponential(-21.0")
+    change(draft, "cos_rad(x - 0.5)", "cos_rad(x - 0.25)")
+    change(draft, '"first series"', '"early series"')
+    change(entry, "Introduction by Ada.", "A longer introduction by Ada.")
+    incoming = entry.read_bytes()
+    status = request(root, "tracked", DRAFT, "status")
+    assert status["local"] and status["changed"] == [ENTRY]
+    opts = dict(paired_only=True, follow=status["version"])
+    plan = request(root, "ready", DRAFT, **opts)
+    assert plan["outgoing"]
+    apply(root, "applied", plan, DRAFT, **opts)
+    assert part.read_bytes() == source and entry.read_bytes() == incoming
+    assert b"A longer introduction" in draft.read_bytes() and b"early series" in draft.read_bytes()
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(b"-20*", b"-21*", 1).replace(b"x-0.5", b"x-0.25")
+    expected = expected.replace(b"first series", b"early series")
+    assert part.read_bytes() == expected and entry.read_bytes() == incoming
+    request(root, "clean")
+    # A point outside the declared frame would turn the plot into a review item.
+    change(draft, "exponential(-21.0", "exponential(21.0")
+    before = snapshot(root)
+    request(root, "error", DRAFT, "sync")
+    assert before == snapshot(root)
+
+
 def self_contained_bib(root):
     entry = root / ENTRY
     entry.parent.mkdir(parents=True)
@@ -1706,6 +1759,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, self_contained_bib, plot_changes, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
