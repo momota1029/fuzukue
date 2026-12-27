@@ -1,7 +1,7 @@
 mod labels;
 use crate::{Files, PreviewSite, View};
 use anyhow::{bail, ensure, Context, Result};
-pub use labels::tex_labels;
+pub use labels::{tex_labels, tex_names, TexNames};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -471,7 +471,7 @@ impl Composer {
         format: &str,
         resolve: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>>,
     ) -> Result<Vec<u8>> {
-        self.export_document(file, source, inputs, format, &[], resolve)
+        self.export_document(file, source, inputs, format, &TexNames::default(), resolve)
     }
 
     /// Restore the author's original keys on this TeX export only. Names
@@ -483,7 +483,25 @@ impl Composer {
         inputs: &Files,
         labels: &[(String, String)],
     ) -> Result<Vec<u8>> {
-        self.export_document(file, source, inputs, "tex", labels, |_| {
+        self.export_tex_with_names(
+            file,
+            source,
+            inputs,
+            &TexNames {
+                labels: labels.to_vec(),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn export_tex_with_names(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        names: &TexNames,
+    ) -> Result<Vec<u8>> {
+        self.export_document(file, source, inputs, "tex", names, |_| {
             bail!("TeX export does not request image buffers")
         })
     }
@@ -494,7 +512,7 @@ impl Composer {
         source: &str,
         inputs: &Files,
         format: &str,
-        labels: &[(String, String)],
+        names: &TexNames,
         resolve: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>>,
     ) -> Result<Vec<u8>> {
         let op = match format {
@@ -504,8 +522,11 @@ impl Composer {
         };
         let mut s = self.prepare(file, source, inputs, Operation::Export)?;
         let mut request = json!({"op":op,"revision":s.revision});
-        if !labels.is_empty() {
-            request["labels"] = serde_json::to_value(labels)?;
+        if !names.labels.is_empty() {
+            request["labels"] = serde_json::to_value(&names.labels)?;
+            if !names.aliases.is_empty() {
+                request["label_aliases"] = serde_json::to_value(&names.aliases)?;
+            }
         }
         let (mut reply, mut bytes) = s.host.exchange(
             request,

@@ -7,6 +7,28 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Defaults {
     settings: BTreeMap<(String, usize), String>,
+    previous: BTreeMap<usize, Continuation>,
+    series: BTreeMap<String, Continuation>,
+}
+
+#[derive(Clone, Default)]
+struct Continuation {
+    next: u32,
+    // Only explicit options are replayed by resume*. The current defaults
+    // are applied again at the depth of the new list.
+    options: BTreeMap<String, String>,
+}
+
+struct Resolved<'a> {
+    settings: BTreeMap<&'a str, &'a str>,
+    start: Option<u32>,
+    series: Option<Series>,
+    history: Continuation,
+}
+
+enum Series {
+    Declare(String),
+    Resume(String),
 }
 
 impl Defaults {
@@ -50,12 +72,7 @@ impl Defaults {
         Some(rest)
     }
 
-    fn resolve<'a>(
-        &'a self,
-        kind: &str,
-        level: usize,
-        args: &'a str,
-    ) -> Option<BTreeMap<&'a str, &'a str>> {
+    fn resolve<'a>(&'a self, kind: &str, level: usize, args: &'a str) -> Option<Resolved<'a>> {
         let mut resolved = BTreeMap::new();
         for (name, depth) in [("", 0), ("", level), (kind, 0), (kind, level)] {
             if let Some(values) = self.settings.get(&(name.to_owned(), depth)) {
@@ -65,15 +82,97 @@ impl Defaults {
                 }
             }
         }
-        let mut seen = BTreeSet::new();
+        let mut explicit = BTreeMap::new();
         for arg in args.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let (k, v) = arg.split_once('=').unwrap_or((arg, ""));
-            if !seen.insert(k.trim()) {
+            if explicit.insert(k.trim(), v.trim()).is_some() {
                 return None;
             }
-            resolved.insert(k.trim(), v.trim());
         }
-        Some(resolved)
+        let mut result = Resolved {
+            settings: resolved,
+            start: None,
+            series: None,
+            history: Continuation::default(),
+        };
+        if kind == "enumerate" {
+            let declare = explicit.remove("series");
+            let plain = explicit.remove("resume");
+            let starred = explicit.remove("resume*");
+            if [declare, plain, starred].into_iter().flatten().count() > 1 {
+                return None;
+            }
+            if let Some(name) = declare.or(plain).or(starred) {
+                if !name.is_empty() {
+                    if name.len() > 64
+                        || !name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+                    {
+                        return None;
+                    }
+                    result.series = Some(if declare.is_some() {
+                        Series::Declare(name.to_owned())
+                    } else {
+                        Series::Resume(name.to_owned())
+                    });
+                } else if declare.is_some() {
+                    return None;
+                }
+            }
+            let prior = match plain.or(starred) {
+                None => None,
+                Some("") => self.previous.get(&level),
+                Some(name) => Some(self.series.get(name)?),
+            };
+            if let Some(prior) = prior {
+                result.start = Some(prior.next);
+                result.settings.remove("start");
+                if starred.is_some() {
+                    result
+                        .settings
+                        .extend(prior.options.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+                }
+            }
+            // Overrides on a starred continuation affect this list alone.
+            result.history.options = if let Some(prior) = prior.filter(|_| starred == Some("")) {
+                prior.options.clone()
+            } else {
+                explicit
+                    .iter()
+                    .filter(|(k, _)| **k != "start")
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            };
+        }
+        result.settings.extend(explicit);
+        Some(result)
+    }
+
+    // Sequence::read can be speculative inside a theorem. Advance a
+    // counter only after the actual list and its children were emitted.
+    fn finish(
+        &mut self,
+        level: usize,
+        ordered: bool,
+        series: Option<Series>,
+        history: Continuation,
+    ) {
+        self.previous.retain(|depth, _| *depth <= level);
+        if ordered {
+            match series {
+                Some(Series::Declare(name)) => {
+                    self.series.insert(name, history.clone());
+                }
+                Some(Series::Resume(name)) => {
+                    if let Some(saved) = self.series.get_mut(&name) {
+                        saved.next = history.next;
+                    }
+                }
+                None => (),
+            }
+            self.previous.insert(level, history);
+        }
     }
 }
 
@@ -84,6 +183,8 @@ pub(super) struct Sequence<'a> {
     ordered: bool,
     options: Vec<String>,
     start: u32,
+    series: Option<Series>,
+    history: Continuation,
     values: Vec<&'a str>,
 }
 
@@ -176,9 +277,14 @@ impl<'a> Sequence<'a> {
         let (body, rest) = environments::parts(tail, kind)?;
         let ordered = kind == "enumerate";
         let mut options = vec![];
-        let mut start = 1;
         let mut bound = 100_000;
-        let settings = doc.list_defaults.resolve(kind, doc.list_depth + 1, args)?;
+        let Resolved {
+            settings,
+            start: resumed,
+            series,
+            mut history,
+        } = doc.list_defaults.resolve(kind, doc.list_depth + 1, args)?;
+        let mut start = resumed.unwrap_or(1);
         for (key, value) in settings {
             match key {
                 "" => {}
@@ -194,7 +300,6 @@ impl<'a> Sequence<'a> {
                 "label" if value == r"\textbullet" => {}
                 "start" if ordered => {
                     start = value.parse::<u32>().ok()?;
-                    options.push(format!("start={start}"));
                 }
                 "nosep" => options.push("compact=true".into()),
                 "noitemsep" => options.push("spacing=0".into()),
@@ -205,6 +310,9 @@ impl<'a> Sequence<'a> {
                 "parsep" | "partopsep" if matches!(value, "0pt" | "0em" | "0") => (),
                 _ => return None,
             }
+        }
+        if start != 1 {
+            options.push(format!("start={start}"));
         }
         let mut seen = std::collections::BTreeSet::new();
         if options
@@ -264,11 +372,15 @@ impl<'a> Sequence<'a> {
         {
             return None;
         }
+        // \item[custom] does not step the enumerate counter.
+        history.next = start + explicit.iter().filter(|v| v.is_none()).count() as u32;
         Some((
             Self {
                 ordered,
                 options,
                 start,
+                series,
+                history,
                 values,
             },
             rest,
@@ -307,6 +419,8 @@ impl<'a> Sequence<'a> {
         doc.list_boundaries.insert(doc.markers.len());
         doc.emit("}");
         doc.paragraph();
+        doc.list_defaults
+            .finish(doc.list_depth + 1, self.ordered, self.series, self.history);
         Ok(())
     }
 }
@@ -363,6 +477,65 @@ fn enumitem_scopes_merge_and_labelled_items_stay_together() {
     doc.list_depth = 1;
     let (list, _) = Sequence::read(&doc, "enumerate", r"\item Text\end{enumerate}").unwrap();
     assert!(list.options.contains(&r#"label="(i)""#.to_string()));
+}
+
+#[test]
+fn enumitem_resume_only_advances_after_writing_the_outer_list() {
+    let mut doc = Document::default();
+    doc.list_defaults
+        .declare("[enumerate]{leftmargin=2em,topsep=.4em}")
+        .unwrap();
+    let first = r"[label=(\alph*),start=2]\item One
+\begin{enumerate}\item Inner\item Inner\end{enumerate}
+\item Two\end{enumerate}";
+    let resume = r"[resume]\item Again\end{enumerate}";
+    let (list, _) = Sequence::read(&doc, "enumerate", first).unwrap();
+    assert_eq!(
+        Sequence::read(&doc, "enumerate", resume).unwrap().0.start,
+        1
+    );
+    list.write(&mut doc, 0).unwrap();
+    let (list, _) = Sequence::read(&doc, "enumerate", resume).unwrap();
+    assert_eq!(list.start, 4);
+    assert!(list.options.contains(&"around=0.4".to_owned()));
+    assert!(!list.options.iter().any(|v| v.starts_with("label=")));
+    let starred = r"[resume*,leftmargin=3em]\item Again\end{enumerate}";
+    let (list, _) = Sequence::read(&doc, "enumerate", starred).unwrap();
+    assert!(list.options.contains(&r#"label="(a)""#.to_owned()));
+    assert!(list.options.contains(&"margin=3".to_owned()));
+    assert_eq!(list.start, 4);
+    list.write(&mut doc, 0).unwrap();
+    let (list, _) =
+        Sequence::read(&doc, "enumerate", r"[resume*]\item Next\end{enumerate}").unwrap();
+    assert_eq!(list.start, 5);
+    assert!(list.options.contains(&"margin=2".to_owned()));
+}
+
+#[test]
+fn enumitem_named_resume_keeps_the_initial_series_style() {
+    let mut doc = Document::default();
+    for input in [
+        r"[series=cases,label=(\roman*),start=3]\item A\item B\end{enumerate}",
+        r"\item Unrelated\end{enumerate}",
+        r"[resume=cases,label=(\alph*)]\item C\end{enumerate}",
+    ] {
+        let (list, _) = Sequence::read(&doc, "enumerate", input).unwrap();
+        list.write(&mut doc, 0).unwrap();
+    }
+    let (list, _) =
+        Sequence::read(&doc, "enumerate", r"[resume*=cases]\item D\end{enumerate}").unwrap();
+    assert_eq!(list.start, 6);
+    assert!(list.options.contains(&r#"label="(i)""#.to_owned()));
+    for bad in [
+        r"[series=]\item Bad\end{enumerate}",
+        r"[series=a,resume*]\item Bad\end{enumerate}",
+        r"[resume,resume*]\item Bad\end{enumerate}",
+        r"[resume*=absent]\item Bad\end{enumerate}",
+        r"[series=\input{x}]\item Bad\end{enumerate}",
+        r"[resume*=cases,start=4000]\item Bad\end{enumerate}",
+    ] {
+        assert!(Sequence::read(&doc, "enumerate", bad).is_none(), "{bad}");
+    }
 }
 
 pub(super) struct Items<'a> {

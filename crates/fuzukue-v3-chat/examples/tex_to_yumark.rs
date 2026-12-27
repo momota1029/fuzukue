@@ -46,13 +46,13 @@ fn export(
     files: &fuzukue_v3::Files,
     attachments: &std::collections::BTreeMap<String, Vec<u8>>,
     pdf: bool,
-    labels: Option<&[(String, String)]>,
+    names: Option<&fuzukue_v3::layout::TexNames>,
 ) -> Result<Exports> {
     let render = |composer: Composer| {
         let mut composer = composer.for_batch();
         let mut outputs = Exports::default();
-        if let Some(labels) = labels {
-            outputs.tex = Some(composer.export_tex("main.yu", source, files, labels)?);
+        if let Some(names) = names {
+            outputs.tex = Some(composer.export_tex_with_names("main.yu", source, files, names)?);
         }
         if pdf {
             outputs.pdf =
@@ -263,10 +263,10 @@ fn main() -> Result<()> {
         if let Some(guide) = map["layout_guide"].as_str() {
             layout.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide.into());
         }
-        let labels = tex.then(|| {
-            fuzukue_v3::layout::tex_labels(&sidecar, "main.yu", &fuzukue_v3::stamp(&source))
+        let names = tex.then(|| {
+            fuzukue_v3::layout::tex_names(&sidecar, "main.yu", &fuzukue_v3::stamp(&source))
         });
-        export(&source, &layout, &attachments, pdf, labels.as_deref())?
+        export(&source, &layout, &attachments, pdf, names.as_ref())?
     } else {
         Exports::default()
     };

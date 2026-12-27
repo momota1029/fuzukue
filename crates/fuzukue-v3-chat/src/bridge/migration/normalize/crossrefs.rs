@@ -10,7 +10,7 @@ pub(super) struct CrossRefs {
     labels: BTreeMap<String, String>,
     pub(super) aliases: BTreeMap<String, String>,
     urls: BTreeSet<String>,
-    page_anchors: BTreeSet<String>,
+    pub(super) page_anchors: BTreeSet<String>,
     fixed: BTreeSet<String>,
     // Markers can precede their destination. If a target remains absent,
     // drop only the delimiters, leaving its editable label in place.
@@ -69,6 +69,7 @@ pub(super) fn adjacent_label(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_start();
     s.strip_prefix(r"\label")
         .or_else(|| s.strip_prefix(r"\csname ltx@label\endcsname"))
+        .or_else(|| s.strip_prefix(r"\alsoLabel"))
         .and_then(group)
 }
 

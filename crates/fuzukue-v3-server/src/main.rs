@@ -373,8 +373,8 @@ impl Server {
                 );
                 let bytes = reader.export(&self.previews, &file, &base, &inputs, |composer| {
                     if let Some(map) = map {
-                        let labels = fuzukue_v3::layout::tex_labels(&map, &file, &base);
-                        return composer.export_tex(&file, &source, &files, &labels);
+                        let names = fuzukue_v3::layout::tex_names(&map, &file, &base);
+                        return composer.export_tex_with_names(&file, &source, &files, &names);
                     }
                     composer.export_with_images(&file, &source, &files, &format, |names| {
                         // The request for images comes after compilation. Verify

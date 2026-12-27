@@ -8,6 +8,7 @@ same environment as test-jsclasses.py --extended, plus the v3 server.
 import argparse
 from collections import Counter
 import csv
+import json
 import os
 from pathlib import Path
 import re
@@ -32,10 +33,10 @@ FLOWS = {
     "opening-alignment", "grouped-displays", "justified-inline",
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
-    "custom-tags", "math-styles", "page-points", "matter", "jsreport",
+    "custom-tags", "label-aliases", "math-styles", "page-points", "matter", "jsreport",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
-    "counter-families", "list-numbering", "vertical-display", "longtable-c",
+    "counter-families", "list-numbering", "list-resume", "vertical-display", "longtable-c",
 }
 # Edit only a disposable server document. Replacements have the same width
 # so the original drawing coordinates still make a useful comparison.
@@ -43,9 +44,12 @@ EDITS = {"grid": ("札幌", "神戸"), "picture": ("座標と曲線", "図形と
          "longtable-c": ("列名", "項目")}
 
 
-def export_case(api, file, name, directory):
+def export_case(api, file, name, directory, documents):
     source = (directory / "out/main.yu").read_text(encoding="utf-8")
     api("create", "saved", file=file, source=source)
+    sidecar = json.loads((directory / "out/main.yu.map.json").read_bytes())
+    sidecar["draft"]["path"] = file
+    (documents / (file + ".map.json")).write_text(json.dumps(sidecar), encoding="utf-8")
     snapshot = api("sync", "snapshot", file=file)
     if source != snapshot["source"]:
         raise ValueError("server did not load the migrated source")
@@ -64,13 +68,17 @@ def export_case(api, file, name, directory):
     required = {
         "custom-tags": [r"\tag*{特例A}", r"\tag{通常B}"],
         "math-styles": [r"\scriptstyle", r"\scriptscriptstyle"],
-        "picture": [r"\begin{figure}", r"\caption{図形と曲線}\label{fig_curve}",
+        "label-aliases": [r"\label{sec:one}\label{sec:also}", r"\label{eq:a}\alsoLabel{eq:other}",
+                          r"\tag{LD}\label{eq:x}\alsoLabel{eq/part=2}"],
+        "picture": [r"\begin{figure}", r"\caption{図形と曲線}\label{fig:curve}",
                     r"\end{figure}", "controls"],
         "matter": [r"\frontmatter", r"\mainmatter", r"\backmatter", r"\chapter{基本}"],
         "appendix-jsbook": [r"\appendix", r"\chapter{証明}"],
         "counter-families": [r"\newtheorem*", "[section]"],
         "list-numbering": [r"label=\textup{(\alph*)}", "start=3",
                            r"label=\textup{\arabic*)}", "start=7"],
+        "list-resume": [r"label=\textup{(\alph*)},start=4", "start=4,leftmargin=2em",
+                        "topsep=0.4em,itemsep=0.2em"],
         "vertical-display": [r"\hrule width "],
         "book-open-left": [r",openleft]{jsbook}"],
         "display-size-large": [r"\large", r"\normalsize", r"\newpage",
@@ -208,6 +216,8 @@ def check_text(name, migrated, exported):
     labels = ()
     if name == "list-numbering":
         labels = ("(c)最初の項目", "(d)次の項目", "7)最初の数字", "8)次の数字")
+    elif name == "list-resume":
+        labels = ("3.最後の仮定", "4.追加の条件", "(c)補足の前半", "1.独立の項目", "(d)補足の後半")
     elif name.startswith("proof-flow-") and "後半の文章" in expected:
         labels = ("1.前半の文章", "2.後半の文章")
     if labels:
@@ -219,6 +229,12 @@ def check_text(name, migrated, exported):
             for text in labels:
                 if sum(text in line for line in joined) != 1:
                     raise ValueError(f"incorrect list label or start: {text}")
+
+
+def label_numbers(folder):
+    aux = (folder / "main.aux").read_text(encoding="utf-8", errors="replace")
+    return {k: (n, page) for k, n, page in re.findall(
+        r"^\\newlabel\{([^}]+)\}\{\{(.*?)\}\{([^}]+)\}", aux, re.M)}
 
 
 def compile_and_check(name, directory, tex, env):
@@ -245,6 +261,9 @@ def compile_and_check(name, directory, tex, env):
     for warning in ("Missing character", "undefined references", "multiply defined", "Overfull "):
         if warning in log:
             raise ValueError(f"{engine}: {warning.strip()}")
+    expected, actual = label_numbers(directory), label_numbers(folder)
+    if expected != actual:
+        raise ValueError(f"label numbers and pages changed: {expected} vs. {actual}")
     with (
         pymupdf.open(directory / "main.pdf") as original,
         pymupdf.open(directory / "out/main.pdf") as migrated,
@@ -257,7 +276,10 @@ def compile_and_check(name, directory, tex, env):
             # reader's float32 subtraction gives 0.0200195 for 595.28-595.26.
             source_delta = max(abs(a - b) for a, b in zip(x.rect, z.rect))
             output_delta = max(abs(a - b) for a, b in zip(y.rect, z.rect))
-            if round(source_delta, 3) > 0.02 or output_delta > 0.0051:
+            # With magnified jsbook geometry dvipdfmx can report 595.26
+            # for A4. An exact reproduction of the source MediaBox is
+            # valid even when the native PDF uses the unrounded mm size.
+            if round(source_delta, 3) > 0.02 or (source_delta != 0 and output_delta > 0.0051):
                 raise ValueError(f"page {x.number + 1} sizes {x.rect} → {y.rect} → {z.rect}")
             check_text(name, y, z)
         targets = links(migrated)
@@ -307,7 +329,7 @@ def main():
                    openin_any="p", openout_any="p")
         documents = root / "documents"
         documents.mkdir()
-        positions, results = [], []
+        positions, results, failures = [], [], []
         for i, name in enumerate(sorted(chosen)):
             case = cases[name]
             try:
@@ -322,10 +344,14 @@ def main():
                     V3["server"](args.server.resolve(), documents, root / "state") as address,
                     V3["client"](address) as api,
                 ):
-                    tex = export_case(api, f"paper{i}.yu", name, directory)
+                    tex = export_case(api, f"paper{i}.yu", name, directory, documents)
                 results.append(compile_and_check(name, directory, tex, env))
             except Exception as exc:
-                raise RuntimeError(f"{name}: {exc}") from exc
+                if not args.all:
+                    raise RuntimeError(f"{name}: {exc}") from exc
+                failures.append(name)
+                print(f"{name} failed: {exc}", flush=True)
+                continue
             print(f"{name} passed", flush=True)
         with (folder / "positions.csv").open("x", encoding="utf-8", newline="") as file:
             report = csv.writer(file)
@@ -338,6 +364,8 @@ def main():
             report.writerows(results)
         print(f"{len(results)} passed, {sum(row[1] for row in results)} pages, "
               f"{sum(row[2] for row in results)} links")
+        if failures:
+            raise SystemExit(f"{len(failures)} failed: {', '.join(failures)}")
 
 
 if __name__ == "__main__":

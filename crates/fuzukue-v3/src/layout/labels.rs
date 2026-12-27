@@ -2,6 +2,31 @@
 //! coordinates that are invalidated by the first edit to the manuscript.
 use crate::{leaf, stamp, SOURCE_MAP_BYTES};
 use serde::{de::SeqAccess, de::Visitor, Deserialize, Deserializer};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub struct TexNames {
+    pub labels: Vec<(String, String)>,
+    pub aliases: Vec<(String, String)>,
+}
+
+#[derive(Deserialize, Default)]
+struct Project {
+    #[serde(default)]
+    label_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    label_points: Vec<String>,
+}
+
+fn safe(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 200
+        && !key.starts_with("yu:")
+        && key != "-"
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":-._/=".contains(&b))
+}
 
 #[derive(Deserialize)]
 struct Map {
@@ -9,6 +34,8 @@ struct Map {
     version: u32,
     hash: String,
     draft: Draft,
+    #[serde(default)]
+    project: Project,
     #[serde(deserialize_with = "read_items")]
     items: Vec<(String, String)>,
 }
@@ -55,13 +82,7 @@ fn read_items<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<(String, String
                             && target
                                 .bytes()
                                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && !label.is_empty()
-                            && label.len() <= 128
-                            && !label.starts_with("yu:")
-                            && label != "-"
-                            && label
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b":-._/=".contains(&b))
+                            && safe(&label)
                         {
                             pairs.push((target, label));
                         }
@@ -77,12 +98,12 @@ fn read_items<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<(String, String
 /// Read a versioned sibling map. Before an edit the current revision is
 /// sufficient. Afterwards the saved migration baseline must be intact.
 /// The renderer checks the live label set and rejects ambiguous pairs.
-pub fn tex_labels(map: &[u8], file: &str, revision: &str) -> Vec<(String, String)> {
+pub fn tex_names(map: &[u8], file: &str, revision: &str) -> TexNames {
     if map.len() > SOURCE_MAP_BYTES {
-        return Vec::new();
+        return TexNames::default();
     }
     let Ok(map) = serde_json::from_slice::<Map>(map) else {
-        return Vec::new();
+        return TexNames::default();
     };
     let draft = map.draft;
     if map.format != "yumark-tex-map"
@@ -93,13 +114,30 @@ pub fn tex_labels(map: &[u8], file: &str, revision: &str) -> Vec<(String, String
         || draft.revision.len() != 64
         || !draft.revision.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Vec::new();
+        return TexNames::default();
     }
     match draft.source {
-        Some(source) if stamp(&source) == draft.revision => map.items,
-        None if draft.revision == revision => map.items,
-        _ => Vec::new(),
+        Some(source) if stamp(&source) == draft.revision => {}
+        None if draft.revision == revision => {}
+        _ => return TexNames::default(),
     }
+    let mut labels = map.items;
+    // std::mark::print::anchor and algorithm put these handles in a
+    // private namespace. Only restore points declared in this map.
+    for point in map.project.label_points.into_iter().filter(|p| safe(p)) {
+        labels.push((format!("point-{point}"), point));
+    }
+    let aliases = map
+        .project
+        .label_aliases
+        .into_iter()
+        .filter(|(alias, primary)| safe(alias) && safe(primary))
+        .collect();
+    TexNames { labels, aliases }
+}
+
+pub fn tex_labels(map: &[u8], file: &str, revision: &str) -> Vec<(String, String)> {
+    tex_names(map, file, revision).labels
 }
 
 #[cfg(test)]
@@ -142,6 +180,21 @@ mod tests {
         m["draft"].as_object_mut().unwrap().remove("source");
         assert!(read(&m, "edited").is_empty());
         assert_eq!(read(&m, "original"), expected);
+    }
+
+    #[test]
+    fn keeps_only_explicit_safe_point_names_and_aliases() {
+        let mut m = map();
+        m["project"] = json!({
+            "label_points":["ch/one:p=5","bad!"],
+            "label_aliases": {"sec:also":"ch:01", "broken]":"ch:01", "bad":"a%"}
+        });
+        let names = tex_names(m.to_string().as_bytes(), "論文.yu", &stamp("edited"));
+        assert_eq!(names.labels.len(), 3);
+        assert!(names
+            .labels
+            .contains(&("point-ch/one:p=5".into(), "ch/one:p=5".into())));
+        assert_eq!(names.aliases, [("sec:also".into(), "ch:01".into())]);
     }
 
     #[test]

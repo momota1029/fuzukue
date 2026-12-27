@@ -685,6 +685,9 @@ impl Document {
         if !self.crossrefs.aliases.is_empty() {
             manifest["label_aliases"] = serde_json::json!(&self.crossrefs.aliases);
         }
+        if !self.crossrefs.page_anchors.is_empty() {
+            manifest["label_points"] = serde_json::json!(&self.crossrefs.page_anchors);
+        }
         if manifest.get("awaiting_inputs").is_none()
             && (self
                 .pending
@@ -3071,11 +3074,13 @@ impl Document {
                     {
                         if let Some((list, after)) = lists::Sequence::read(self, kind, tail) {
                             list.write(self, depth)?;
+                            self.after_list_block(after);
                             s = after;
                             continue;
                         }
                         if let Some((items, after)) = lists::Items::read(self, kind, tail) {
                             items.write(self, depth, 0)?;
+                            self.after_list_block(after);
                             s = after;
                             continue;
                         }

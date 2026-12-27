@@ -2241,6 +2241,29 @@ See \ref{sec:main}.
         Ok(())
     }
     #[test]
+    fn enumitem_resume_in_a_statement_carries_its_counter_past_an_inner_list() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{enumitem}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\begin{theorem}
+Assume the following.
+\begin{enumerate}
+\item First.
+\item Second.
+\begin{enumerate}\item Left.\item Right.\end{enumerate}
+\item Third.
+\end{enumerate}
+Then the next assertion holds.
+\begin{enumerate}[resume]
+\item Fourth.
+\end{enumerate}
+\end{theorem}
+\end{document}";
+        verify_layout_fixture(input, &["3. Third.", r"\enumerate(start=4):", "4. Fourth."])
+    }
+
+    #[test]
     fn ams_list_keeps_its_counter_and_style_across_display_math() -> Result<()> {
         let input = r"\documentclass{amsart}
 \usepackage{enumitem}

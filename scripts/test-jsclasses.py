@@ -809,6 +809,21 @@ $x$の値。
 """)
     yield Case("xspcode", "和(文)の[括弧]の内側。和+欧,文.文:文;文 \\%文。和A文。\n")
     yield Case("custom-tags", CUSTOM_TAGS, preamble="\\usepackage{amsmath,hyperref}\n")
+    yield Case("label-aliases", r"""\section{基本}\label{sec:one}\label{sec:also}
+参照は第\ref{sec:also}節の式\eqref{eq:other}と式\eqref{eq/part=2}。
+\begin{equation}\label{eq:a}\csname ltx@label\endcsname{eq:other}
+x=1
+\end{equation}
+   \begin{equation*}\tag{LD}\label{eq:x}\alsoLabel{eq/part=2}
+    y=2
+   \end{equation*}
+\begin{equation}\label{eq:last}z=3\end{equation}
+最後は式\eqref{eq:last}。
+""", preamble=r"""\usepackage{amsmath,hyperref}
+\makeatletter
+\newcommand*{\alsoLabel}[1]{\ifmeasuring@\else\AddToHookNext{label}{\ltx@label{#1}}\fi}
+\makeatother
+""")
     yield Case("empty-arg", EMPTY_ARG, preamble=r"\newcommand{\Family}[1]{\mathcal F_{#1}}"+"\n")
     yield Case("page-points", PAGE_POINTS, preamble=r"\usepackage{hyperref}"+"\n")
     for cls, level, lower in [("jsarticle", "section", "subsection"), ("jsbook", "chapter", "section")]:
@@ -848,6 +863,27 @@ $x$の値。
 \end{enumerate}
 以上である。
 """, preamble=r"\usepackage{enumitem}"+"\n")
+    yield Case("list-resume", r"""仮定を並べる。
+\begin{enumerate}
+\item 最初の仮定。
+\item 次の仮定。
+\item 最後の仮定。
+\end{enumerate}
+さらに次の項目が従う。
+\begin{enumerate}[resume]
+\item 追加の条件。
+\end{enumerate}
+\begin{enumerate}[series=parts,label=(\alph*),start=3]
+\item 補足の前半。
+\end{enumerate}
+別の番号を挟む。
+\begin{enumerate}\item 独立の項目。\end{enumerate}
+\begin{enumerate}[resume*=parts]
+\item 補足の後半。
+\end{enumerate}
+""", preamble=r"""\usepackage{enumitem}
+\setlist[enumerate]{leftmargin=2em,topsep=0.4em,itemsep=0.2em}
+""")
     yield Case("proof-end", r"""\begin{proof}この性質から次の式が従う。
 \[a=b\]
 を得る．$\theta\downarrow0$ より，直前に得られた評価を使い (12.34) を得る．結論は (12.34) と同一の式になっている．
@@ -1349,7 +1385,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":
