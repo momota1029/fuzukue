@@ -337,6 +337,7 @@ def exported_card(api, project, deck, *expected):
     for part in expected:
         assert part in tex, part
     print("Reopened and exported the saved manuscript to PDF and TeX")
+    return tex
 
 
 def manuscript(server):
@@ -494,9 +495,14 @@ def manuscript(server):
             api("save_migration", "saved", source=text, map=mapped, folder="", **save)
             assert (other / "structure.yu").read_text() == text
             assert r"\align" in text
-            exported_card(api, PROJECT, extra, r"\begin{align}", r"\bigl[", r"\bigr]",
-                          r"\appendix", r"\tag{A.1}", r"\eqref{", r"\textit{Step 2.}",
-                          r"\pageref{point-app:point}", r"\label{point-app:point}")
+            tex = exported_card(api, PROJECT, extra, r"\begin{align}", r"\bigl[", r"\bigr]",
+                                r"\appendix", r"\tag{A.1}", r"\eqref{", r"\textit{Step 2.}")
+            if tex is not None:
+                # The sibling map restores the author's key. A page anchor
+                # has one destination and two callers in different cards.
+                assert tex.count(r"\label{app:point}") == 1
+                assert tex.count(r"\pageref{app:point}") == 2
+                assert "point-app:point" not in tex
             assert (other / PROSE).read_text() == note
             assert all(p.read_bytes() == data for p, data in before.items())
             print("Card manuscript via MCP and chat, progress, stale inputs, save, edit, restart and new edition passed")
