@@ -1811,6 +1811,30 @@ Done.
         request(root, "clean", "main.tex")
 
 
+def link_colors(root):
+    root.mkdir()
+    main, draft = root / "main.tex", root / "main.yu"
+    tex = r"""\documentclass[uplatex]{jsarticle}
+\usepackage[dvipdfmx,colorlinks,allcolors=blue]{hyperref} % shared palette
+\begin{document}
+\section{最初の節}\label{sec:first}
+第\ref{sec:first}節の補足。
+
+詳しくは\href{https://example.org}{資料}を参照。
+\end{document}
+"""
+    main.write_bytes(tex.encode())
+    request(root, "applied", main.name, "sync")
+    assert r'\link_colors(link="#0000ff")' in draft.read_text(encoding="utf-8")
+    change(main, "allcolors=blue", "allcolors=red")
+    change(draft, "節の補足", "節の追記")
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == tex.replace("=blue", "=red").replace("節の補足", "節の追記").encode()
+    after = draft.read_text(encoding="utf-8")
+    assert r'\link_colors(link="#ff0000")' in after and "節の追記" in after
+    request(root, "clean", draft.name)
+
+
 def book_parts(root):
     root.mkdir()
     main, draft = root / "main.tex", root / "main.yu"
@@ -2035,6 +2059,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

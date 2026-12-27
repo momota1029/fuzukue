@@ -852,6 +852,20 @@ x=1
         "\\usepackage{amsmath,hyperref}\n\\numberwithin{equation}{section}\n"))
     yield Case("book-parts", PARTS, "11pt,openany", "jsbook",
                preamble="\\usepackage[margin=24mm]{geometry}\n")
+    # A part fits at the foot of the contents page, but the chapter
+    # that follows does not. Keep the two entries together.
+    many = "".join(r"\section{資料の整理}" + "\n節の本文。\n" for _ in range(32))
+    contents = r"""\frontmatter
+\tableofcontents
+\mainmatter
+\chapter{準備}
+""" + many + r"""\part{応用}
+\chapter{対応表}
+\section{後編}
+章の本文。
+"""
+    yield Case("book-parts-toc", contents, "11pt,a4paper,openany", "jsbook",
+               preamble="\\usepackage[margin=24mm]{geometry}\n")
     yield Case("book-parts-right", PARTS, "10pt,openright", "jsbook")
     yield Case("book-parts-report", PARTS.replace(r"\frontmatter", "").replace(r"\mainmatter", ""),
                "11pt,openany", "jsreport", preamble="\\usepackage[margin=24mm]{geometry}\n")
@@ -876,6 +890,25 @@ x=1
     ragged = ragged.replace("第三の文献。", "On the structure of families of spaces with a prescribed "
                             "boundary and the stability of weak solutions. Quarterly Journal, 2026.")
     yield Case("manual-refs-left", ragged, "11pt,openany", "jsbook")
+    color_setup = r"""\usepackage{xcolor}
+\definecolor{WebInk}{HTML}{2364AA}
+\usepackage[colorlinks,allcolors=blue!35!black]{hyperref}
+\hypersetup{urlcolor=WebInk,citecolor={green!40!black}}
+\usepackage{pxjahyper}
+"""
+    links = r"""\tableofcontents
+\chapter{基本事項}\label{ch:key}
+\section{参照先}
+第\ref{ch:key}章の\pageref{ch:key}頁、文献\cite{guide}を参照する。
+
+\href{https://example.org/guide}{参照元}と\url{https://example.org/item}を開く。
+\begin{thebibliography}{1}
+\bibitem{guide} 参考資料。
+\end{thebibliography}
+"""
+    for scope in ("section", "all", "page", "none"):
+        setup = color_setup + ("" if scope == "section" else "\\hypersetup{linktoc=" + scope + "}\n")
+        yield Case("link-colors-" + scope, links, "11pt,openany", "jsbook", preamble=setup)
     yield Case("matter", MATTER, cls="jsbook")
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
@@ -1225,6 +1258,24 @@ def head_rule(a, b):
 TABLE_LITERALS = {"table-literals", "table-series", "table-nomag", "table-boundaries", "table-depth"}
 
 
+def check_link_colors(a, b):
+    def colored(page):
+        fields = {}
+        for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
+            for line in block.get("lines", ()):
+                for span in line["spans"]:
+                    if span["color"]:
+                        key = f'{span["color"]:06x}'
+                        fields[key] = fields.get(key, "") + "".join(span["text"].split())
+        return fields
+
+    left, right = colored(a), colored(b)
+    if left != right:
+        raise ValueError(f"page {a.number + 1} link colors {left} → {right}")
+    if b.number == 0 and any(link["from"].width > 160 for link in b.get_links()):
+        raise ValueError("the contents link includes the dot leaders")
+
+
 def check_table_literals(a, b):
     def codes(page):
         for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
@@ -1262,6 +1313,8 @@ def compare(case, path):
                     abs(x-y) > 0.05 for x, y in zip(src[0], dst[0])
                 ):
                     raise ValueError(f"break after inline relation lost: {src} → {dst}")
+            if case.name.startswith("link-colors-"):
+                check_link_colors(a, b)
             if case.name in TABLE_LITERALS:
                 check_table_literals(a, b)
             if case.name.startswith("manual-refs-"):
@@ -1543,7 +1596,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

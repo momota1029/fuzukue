@@ -32,11 +32,12 @@ FLOWS = JS["TABLE_LITERALS"] | {
     "standard-sections", "double-sections", "standard-summary", "report-inline-title",
     "opening-alignment", "grouped-displays", "justified-inline", "inline-pass",
     "manual-refs-jsbook", "manual-refs-jsreport",
+    "link-colors-section", "link-colors-all", "link-colors-page", "link-colors-none",
     "manual-refs-jsarticle", "manual-refs-left",
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
     "custom-tags", "label-aliases", "math-styles", "math-accents", "fence-scripts",
-    "page-points", "matter", "jsreport",
+    "page-points", "matter", "jsreport", "book-parts-toc",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
     "counter-families", "list-numbering", "list-resume", "vertical-display", "longtable-c", "table-sections",
@@ -95,6 +96,9 @@ def export_case(api, file, name, directory, documents):
         "double-breaks": [r"\newpage", r"\clearpage"],
         "limits-inline": [r"\setlength{\emergencystretch}{1.5em}", r"\{x \mid \inf_", r"\left\{"],
     }.get(name, [])
+    if name.startswith("link-colors-"):
+        required.extend([r"\definecolor{DocumentLink}{HTML}{000059}", "citecolor=CitationLink",
+                         "urlcolor=WebsiteLink", r"\cite{guide}", r"\url{https://example.org/item}"])
     if name == "limits-inline" and (tex.count(r"\left\{") != 1 or tex.count(r"\right\}") != 1):
         raise ValueError("only the explicitly sized set should be unbreakable")
     if name == "grid-after-heading" and r"\emergencystretch" in tex:
@@ -190,6 +194,9 @@ def links(doc):
     result = []
     for page in doc:
         for entry in page.get_links():
+            if entry["kind"] == pymupdf.LINK_URI and entry.get("uri", "").startswith(("http://", "https://")):
+                result.append((page.number, -1, entry["uri"]))
+                continue
             target = entry.get("page", -1)
             if target not in range(len(doc)):
                 raise ValueError(f"unresolved link on page {page.number + 1}")
@@ -291,9 +298,13 @@ def compile_and_check(name, directory, tex, env):
             if round(source_delta, 3) > 0.02 or (source_delta != 0 and output_delta > 0.0051):
                 raise ValueError(f"page {x.number + 1} sizes {x.rect} → {y.rect} → {z.rect}")
             check_text(name, y, z)
+            if name.startswith("link-colors-"):
+                JS["check_link_colors"](x, z)
             if name in JS["TABLE_LITERALS"]:
                 JS["check_table_literals"](x, z)
         targets = links(migrated)
+        if name.startswith("link-colors-") and links(original) != targets:
+            raise ValueError(f"original link destinations {links(original)} → {targets}")
         if links(exported) != targets:
             raise ValueError(f"link destinations {targets} → {links(exported)}")
         if name in EDITS:

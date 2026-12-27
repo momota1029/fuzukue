@@ -133,7 +133,7 @@ fn stock(option: &str) -> Option<(f64, f64)> {
     Some((w * MM, h * MM))
 }
 
-fn geom_options(s: &str) -> impl Iterator<Item = &str> {
+pub(super) fn key_values(s: &str) -> impl Iterator<Item = &str> {
     let mut level = 0usize;
     s.split(move |c| match c {
         '{' => {
@@ -376,7 +376,7 @@ fn text(mut s: &str) -> Option<String> {
 
 // A setting inside an unused macro or a local group does not apply to
 // the whole manuscript. Keep the order of top-level declarations.
-fn preamble_commands(mut s: &str) -> impl Iterator<Item = (&str, &str)> {
+pub(super) fn preamble_commands(mut s: &str) -> impl Iterator<Item = (&str, &str)> {
     std::iter::from_fn(move || loop {
         s = &s[s.find(['\\', '{'])?..];
         if let Some((_, tail)) = group(s) {
@@ -866,9 +866,9 @@ impl Japanese {
                 if !group(rest).is_some_and(|x| x.0.split(',').any(|v| v.trim() == "geometry")) {
                     continue;
                 }
-                geom.extend(geom_options(args));
+                geom.extend(key_values(args));
             } else if let Some((args, _)) = tail.strip_prefix(r"\geometry").and_then(group) {
-                geom.extend(geom_options(args));
+                geom.extend(key_values(args));
             } else {
                 continue;
             }

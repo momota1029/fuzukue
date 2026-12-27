@@ -87,7 +87,18 @@ Article & Slides
 """
 
 
+LINKS = r"""\documentclass{beamer}
+\hypersetup{colorlinks=true,allcolors=red,urlcolor=blue}
+\begin{document}
+\begin{frame}{References}
+Visit \href{https://example.org}{Website}.
+\end{frame}
+\end{document}
+"""
+
+
 def fixtures():
+    yield "links", LINKS, "Website", "Project", "pdflatex"
     yield "codes", QR_TABLE, "Slides", "Talk", "pdflatex"
     yield "tables", stock["TABLES"], "Cloud", "Cloudy", "pdflatex"
     for case in stock["cases"]():
@@ -243,7 +254,17 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
             stock["check_tables"](native, dest / "main.pdf")
         if name == "codes":
             compare_codes(native, dest / "main.pdf")
-        result = stock["compare"](native, dest / "main.pdf", min_pages=1 if name == "codes" else 3)
+        if name == "links":
+            assert r"\hypersetup{colorlinks=true," in tex
+            for path in (native, dest / "main.pdf"):
+                with pymupdf.open(path) as document:
+                    page = document[0]
+                    urls = [a["uri"] for a in page.get_links() if "uri" in a]
+                    assert "https://example.org" in urls, (path.name, urls)
+                    spans = [s for b in page.get_text("dict")["blocks"] for ln in b.get("lines", [])
+                             for s in ln["spans"] if new in s["text"]]
+                    assert spans and all(s["color"] == 0x0000ff for s in spans), (path.name, spans)
+        result = stock["compare"](native, dest / "main.pdf", min_pages=1 if name in ("codes", "links") else 3)
         print(f"{name}: {result['glyphs']} glyphs, max horizontal change {result['dx']:.3f}pt")
     else:
         compare(name, native, dest / "main.pdf")

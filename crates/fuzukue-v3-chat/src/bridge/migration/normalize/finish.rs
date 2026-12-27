@@ -761,6 +761,16 @@ impl Document {
             }
         }
         let header = old.split_once("\n...\n").map_or(old, |p| p.0);
+        if let Some(colors) = &self.layout.link_colors {
+            if header.len() < old.len() {
+                let at = header.len() + "\n...\n".len();
+                changes.push(Change {
+                    start: at,
+                    end: at,
+                    insert: format!("\n{colors}\n"),
+                });
+            }
+        }
         if self.slides {
             styles::block_sizes(old, &mut changes);
         }

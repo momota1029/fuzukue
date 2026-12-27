@@ -939,6 +939,13 @@ TeX に戻すと `thebibliography` 環境に `\raggedright` と `\bibitem` が�
 著者だけの引用は `\cited_author("key")`、年だけの引用は `\cited_year("key")`、括弧内の複数引用は `\parenthetical[\bibref("a"), \bibref("b")]` を使う。
 項目に名前を付ける `\description` の間隔は、元の単位に応じて `itemsep`（ex）または `itemsep_mm`（mm）で指定する。
 
+プリアンブルで `hyperref` の `colorlinks` が有効なとき、静的に決まるリンク色を文書全体の指定として取り込む。
+たとえば `\link_colors(link="#000059", cite="#006600", url="#2364aa", toc="all")` は
+内部参照、引用、ウェブリンクの色を分け、目次の見出しとページ番号を両方ともリンクにする。
+引用やウェブリンクの色を省くと `link` の色になる。`toc` は `section`（見出し、既定）、`page`（ページ番号）、
+`all`（両方）、`none`（どちらもリンクにしない）から選ぶ。Beamer の再出力ではクラスが読み込む
+`hyperref` に `\hypersetup` で指定する。色名や計算式を解釈できない場合は文書の既定の色を使う。
+
 表の `&` の両側には半角空白を置く。`l`、`c`、`r` は内容に応じた幅で左、中央、右に寄せる。
 `X` は残りの幅、`r:30mm` は右寄せの固定幅、`gap=2.5` は行の下の空きの指定（mm）。
 複数行をまとめるときは `\cells{…}` 内でセルを `\cell()` から始める。

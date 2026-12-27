@@ -17,6 +17,7 @@ pub(super) struct Layout {
     grid: Option<ArticleGrid>,
     pub(super) ams: Option<String>,
     pub(super) document_equations: bool,
+    pub(super) link_colors: Option<String>,
     article: Option<Dimensions>,
     pub(super) js: Option<super::jsclasses::Japanese>,
     headers: Option<String>,
@@ -553,6 +554,7 @@ impl Layout {
             && !super::numbering::by_section(preamble);
         Self {
             ams,
+            link_colors: super::hyperref::colors(preamble),
             document_equations,
             article,
             js,

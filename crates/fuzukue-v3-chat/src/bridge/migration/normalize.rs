@@ -30,6 +30,7 @@ mod floats;
 mod formula;
 mod frame_rules;
 mod hooks;
+mod hyperref;
 pub(super) use hooks::document_hooks;
 mod jsclasses;
 mod layout;
