@@ -1411,9 +1411,10 @@ impl Document {
             self.emit(format!("\\{name}{{"));
             self.render(body.trim(), depth + 1)?;
             self.emit("}");
-        } else if body.contains(r"\\") || body.contains(r"\vspace") {
+        } else if field.contains('(') || body.contains(r"\\") || body.contains(r"\vspace") {
             // A grouped, multi-line author or title may emit whole
-            // paragraphs. The single-line colon form cannot contain them.
+            // paragraphs. The single-line colon form cannot contain them
+            // or a command with its own keyword arguments.
             self.emit(format!("\\{field}{{\n\n"));
             self.render(body.trim(), depth + 1)?;
             self.paragraph();
@@ -1537,11 +1538,14 @@ impl Document {
                         && !line.trim().is_empty();
                     let mut wrap = subtitle;
                     let mut content = line.to_owned();
+                    let mut subtitle_field = None;
                     if js && !line.trim().is_empty() {
                         let (size, lead) = front_size(line, base, &self.switches);
                         let lead = if field == "author" { 12 } else { lead };
                         let role = if subtitle {
                             "subtitle"
+                        } else if field == "date" {
+                            "date"
                         } else if first {
                             style
                         } else {
@@ -1551,14 +1555,32 @@ impl Document {
                         if split {
                             content = author_separators(line);
                         }
-                        if subtitle && (size, lead) == (12, 17) {
+                        let large = if subtitle {
+                            let line = line.trim();
+                            let inner = group(line).filter(|(_, rest)| rest.is_empty());
+                            let text = inner.map_or(line, |(v, _)| v.trim());
+                            command(text)
+                                .filter(|(cmd, rest)| *cmd == "large" && !rest.trim().is_empty())
+                                .map(|(_, rest)| (inner.is_some(), rest.trim_start()))
+                        } else {
+                            None
+                        };
+                        if let Some((grouped, text)) = large {
+                            subtitle_field = Some(if grouped {
+                                "subtitle(grouped=true)"
+                            } else {
+                                "subtitle"
+                            });
+                            content = text.to_owned();
+                            wrap = false;
+                        } else if subtitle && (size, lead) == (12, 17) {
                             self.paragraph();
                             self.emit("\\subtitle{\n\n");
                         } else if subtitle
                             || size != if field == "title" { 17 } else { 12 }
                             || split
                             || lead != base
-                            || !first
+                            || !first && field != "date"
                         {
                             let extra = if split { " and" } else { "" };
                             self.paragraph();
@@ -1572,14 +1594,15 @@ impl Document {
                         self.paragraph();
                         self.emit("\\subtitle{\n\n");
                     }
-                    let style = if !first {
-                        "author"
-                    } else if self.layout.js.is_some() && matches!(field, "date" | "institute") {
+                    let style = if self.layout.js.is_some() && matches!(field, "date" | "institute")
+                    {
                         field
+                    } else if !first {
+                        "author"
                     } else {
                         style
                     };
-                    self.front(style, &content, depth)?;
+                    self.front(subtitle_field.unwrap_or(style), &content, depth)?;
                     if wrap {
                         self.emit("}");
                         self.paragraph();
@@ -3996,7 +4019,7 @@ impl Document {
                 }
                 "part"
                     if self.layout.js.is_some()
-                        && (!t.starts_with('*') || self.layout.custom_head || self.slides)
+                        && (self.layout.custom_head || self.slides)
                         && group(skip_option(t.trim_start_matches('*'))).is_some() =>
                 {
                     let (name, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
@@ -4024,6 +4047,15 @@ impl Document {
                     if !self.slides && (cmd != "part" || self.layout.js.is_some()) =>
                 {
                     let rank = match cmd {
+                        "part"
+                            if self
+                                .layout
+                                .js
+                                .as_ref()
+                                .is_some_and(|js| js.class != jsclasses::Class::Article) =>
+                        {
+                            -1
+                        }
                         "part" | "chapter" => 0,
                         "section" => 1,
                         "subsection" => 2,
@@ -4096,7 +4128,7 @@ impl Document {
                             || name.contains("//");
                         // Let the document index allocate the unique label,
                         // then attach the title as an ordinary inline phrase.
-                        if (star || rich)
+                        if (cmd == "part" || star || rich)
                             && !self.layout.custom_head
                             && (role || (level == cmd && following_heading.is_none()))
                         {

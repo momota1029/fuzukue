@@ -1747,6 +1747,42 @@ Done.
         request(root, "clean", "main.tex")
 
 
+def book_parts(root):
+    root.mkdir()
+    main, draft = root / "main.tex", root / "main.yu"
+    tex = r"""% Book title
+\documentclass[uplatex,openany]{jsbook}
+\title{幾何学の基礎\\[0.5em]\large 曲率と空間}
+\author{}
+\date{研究会の原稿\\2026年12月}
+\begin{document}
+\frontmatter
+\maketitle
+\tableofcontents
+\mainmatter
+\part{測度と変換}\label{part:a}% First part
+\chapter{基礎}\label{ch:base}
+最初の章。
+\part{距離と曲率}\label{part:b}
+\chapter{応用}
+第\ref{part:a}部と第\ref{part:b}部の比較。
+\end{document}
+"""
+    main.write_bytes(tex.encode())
+    request(root, "applied", main.name, "sync")
+    assert draft.read_bytes().count(br"\part_title(numbered=true, ref=") == 2
+    for old, new in [("測度と変換", "測度と変形"), ("曲率と空間", "曲率と測度"),
+                     ("研究会の原稿", "公開講座"), ("2026年12月", "2027年1月")]:
+        change(draft, old, new)
+        tex = tex.replace(old, new)
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == tex.encode()
+    change(main, "距離と曲率", "距離と体積")
+    request(root, "applied", main.name, "sync")
+    assert "距離と体積" in draft.read_text(encoding="utf-8")
+    request(root, "clean", draft.name)
+
+
 def listed_heading(root):
     # One editable title supplies two arguments. Running heads, comments
     # and occurrences of the same words in the body remain independent.
@@ -1935,6 +1971,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

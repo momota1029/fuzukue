@@ -1280,6 +1280,42 @@ After both paths
     }
 
     #[test]
+    fn book_parts_keep_their_labels_and_date_lines() -> Result<()> {
+        verify_layout_pages(
+            r"\documentclass[uplatex,dvipdfmx,a4paper,11pt,openany]{jsbook}
+\usepackage[margin=24mm]{geometry}
+\usepackage{amsmath,amsthm,amssymb}
+\usepackage[dvipdfmx,hidelinks]{hyperref}
+\usepackage{pxjahyper}
+\title{幾何学の基礎\\[0.5em]\large 曲率と空間}
+\author{}
+\date{研究会の原稿\\2026年12月}
+\begin{document}
+\frontmatter
+\maketitle
+\tableofcontents
+\mainmatter
+\part{測度と変換}\label{part:a}
+\chapter{基礎}\label{ch:base}
+\section{準備}
+第\ref{part:a}部と第\ref{part:b}部の比較。
+\part{距離と曲率}\label{part:b}
+\chapter{応用}\label{ch:app}
+第\ref{ch:base}章と第\ref{ch:app}章より従う。
+\end{document}",
+            &[
+                r"\frontmatter()",
+                r"\subtitle: 曲率と空間",
+                "\\date: 研究会の原稿\n\n\\date: 2026年12月",
+                r#"\part_title(numbered=true, ref="sec_part_a")[測度と変換]"#,
+                r#"\part_title(numbered=true, ref="sec_part_b")[距離と曲率]"#,
+                r"\number_ref:sec_part_a;",
+            ],
+            6,
+        )
+    }
+
+    #[test]
     fn indented_theorem_keeps_its_declaration_label_and_formula_sites() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
@@ -2618,7 +2654,7 @@ After the list.
                 "jsarticle(\n    size=11,\n    margin=20,\n    magnify=false,\n    fixed=true,",
                 r#"equations="document""#,
                 "$$:eq_x",
-                r"\subtitle:",
+                "\\subtitle(grouped=true):\n    定義と例",
                 r#"\section_title(numbered=true, ref="sec_k")[空間 $"#,
                 r"\number_ref:sec_k",
                 r"\paren_ref:eq_x",
@@ -3011,7 +3047,7 @@ Body.
             &[
                 r"\strong[First line]",
                 r"\strong[Second line]",
-                r"\large[Subtitle]",
+                "\\subtitle: Subtitle\n\n\\author: A",
             ],
         )
     }

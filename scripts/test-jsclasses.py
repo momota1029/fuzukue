@@ -635,6 +635,19 @@ CUSTOM_TAGS = r"""\section{式番号}
 \[3+3=6\tag {通常B}\label{eq:a}\]
 \begin{equation}4+4=8\end{equation}
 """
+PARTS = r"""\frontmatter
+\maketitle
+\tableofcontents
+\mainmatter
+\part{測度と変換}\label{part:a}
+\chapter{基礎}\label{ch:first}
+\section{準備}
+最初の本文。
+\part{距離と曲率}\label{part:b}
+\chapter{応用}\label{ch:second}
+次の章の本文。
+"""
+
 MATTER = r"""\frontmatter
 \chapter{序文}\label{pref}
 序文の一頁。
@@ -803,6 +816,11 @@ $x$の値。
                    cls=cls, preamble=APPENDIX_PREAMBLE.replace("LEVEL", level))
     yield Case("appendix-equations", APPENDIX_EQUATIONS, preamble=(
         "\\usepackage{amsmath,hyperref}\n\\numberwithin{equation}{section}\n"))
+    yield Case("book-parts", PARTS, "11pt,openany", "jsbook",
+               preamble="\\usepackage[margin=24mm]{geometry}\n")
+    yield Case("book-parts-right", PARTS, "10pt,openright", "jsbook")
+    yield Case("book-parts-report", PARTS.replace(r"\frontmatter", "").replace(r"\mainmatter", ""),
+               "11pt,openany", "jsreport", preamble="\\usepackage[margin=24mm]{geometry}\n")
     yield Case("matter", MATTER, cls="jsbook")
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
@@ -953,6 +971,9 @@ def source(case):
         text = text.replace("春の研究会", "")
         if case.name.endswith("-both"):
             text = text.replace("山田太郎", "")
+    if case.name.startswith("book-parts"):
+        text = text.replace("山田太郎", "").replace("解析と確率論", r"解析と確率論\\[0.5em]\large 曲率と空間")
+        text = text.replace("春の研究会", r"春の研究会\\四月")
     if case.name.endswith("-empty-author"):
         text = text.replace("山田太郎", "").replace("解析と確率論", r"解析と確率論\\[2pt]{\large 副題について}")
         text = text.replace(r"\section{", r"\section*{")
@@ -1280,7 +1301,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "longtable-", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

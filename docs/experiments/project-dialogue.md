@@ -1084,6 +1084,32 @@ jsbook の `\frontmatter` と `\mainmatter` ではページ番号をそれぞれ
 算用数字の 1 から振り直す。`\backmatter` では本文の番号を続ける。前付けと後付けの
 章題では章番号を付けない。`\pageref` の表示はこの番号に従い、リンクは白紙を含めた実ページを指す。
 
+開発版では `\part` をローマ数字の部として扱う。jsbook と jsreport は独立した部扉を、
+jsarticle は本文中の部見出しを作る。部から部へ進んでも章番号は続く。
+`\part*` に相当する番号なしの見出しは `\part_title[補遺]` と書く。
+表紙より前に `\frontmatter()` を置くと、TeX でも `\maketitle` より先に実行する。
+複数行の日付はまとめて一つの `\date` に戻し、著者欄は空のままにできる。
+
+```yu
+\frontmatter()
+
+\title: 幾何学の基礎
+
+\subtitle: 曲率と空間
+
+\date: 研究集会
+
+\date: 四月
+
+\contents(depth=1)()
+
+\mainmatter()
+
+\part_title(numbered=true, ref="first")[準備]
+
+\chapter_title(numbered=true)[距離空間]
+```
+
 jsclasses の原稿では、罫線付きの表、`\arraystretch`、`\resizebox` で拡大縮小した表のセルも編集できる。
 `tikzcd` の行列と矢印のラベル、座標を定義した TikZ 図の対応する線分上の `sloped` ラベルは
 数式として残す。斜めのラベルは紙面で選んで編集でき、確定すると線分の角度で組み直す。
