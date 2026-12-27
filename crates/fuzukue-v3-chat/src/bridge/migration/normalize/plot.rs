@@ -1,5 +1,9 @@
 //! A conservative TikZ path reader. Only numbers and validated label
 //! characters cross into drawing code. Other pictures remain review items.
+mod axis;
+mod expression;
+pub(super) use axis::chart;
+
 use super::{command, group, option, skip_option};
 use std::fmt::Write;
 

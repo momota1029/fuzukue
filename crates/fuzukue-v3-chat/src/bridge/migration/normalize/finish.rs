@@ -164,6 +164,32 @@ impl Document {
         {
             changes.push(Change{start:0,end:0,insert:"use std::mark::drawing::*\nuse std::mark::diagram::{*, box_node, connect, vector}\n".into()});
         }
+        if self
+            .markers
+            .iter()
+            .any(|s| s.starts_with(r"\drawing(") && s.contains(" = plot_area("))
+        {
+            let mut insert = String::from("use std::mark::plot::*\n");
+            let math: Vec<_> = ["exponential", "square"]
+                .into_iter()
+                .filter(|f| {
+                    self.markers
+                        .iter()
+                        .any(|s| s.starts_with(r"\drawing(") && s.contains(&format!("{f}(")))
+                })
+                .collect();
+            if !math.is_empty() {
+                insert.push_str(&format!(
+                    "use std::stats::numeric::{{{}}}\n",
+                    math.join(", ")
+                ));
+            }
+            changes.push(Change {
+                start: 0,
+                end: 0,
+                insert,
+            });
+        }
         if !self.slides
             && self.layout.js.is_none()
             && self

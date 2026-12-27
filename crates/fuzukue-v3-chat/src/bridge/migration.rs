@@ -2597,6 +2597,65 @@ After the list.
     }
 
     #[test]
+    fn pgfplots_keeps_functions_instead_of_sampled_coordinates() -> Result<()> {
+        let source = r"\documentclass[11pt]{amsart}
+\usepackage{pgfplots}
+\begin{document}
+\begin{figure}
+\begin{tikzpicture}
+\begin{axis}[width=.9\textwidth,height=55mm,domain=-2:2,samples=100,
+  ymin=-.1,ymax=1.1,xlabel={$\theta$},ylabel={Intensity},
+  xtick={-1,0,1},xticklabels={$-1$,$p=0$,$1$},grid=major,grid style={gray!18},
+  legend style={at={(.02,.98)},anchor=north west,draw=none,fill=white}]
+\addplot[very thick,blue!65!black] {exp(-3*(1-cos(deg(x)))^2/2)};
+\addlegendentry{curve}
+\addplot[orange,dashed] {0.2};
+\addplot[only marks,mark=*,mark size=2pt,teal] coordinates {(0,1)};
+\end{axis}
+\end{tikzpicture}
+\caption{Measured curve.}\label{fig:curve}
+\end{figure}
+See Figure~\ref{fig:curve}.
+\end{document}";
+        let doc = normalize::Document::parse(source, false)?;
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        assert!(doc.markers.iter().any(|s| s.contains("graph(frame, 99,")));
+        verify_layout_fixture(
+            source,
+            &[
+                "use std::mark::plot::*",
+                "use std::stats::numeric::{exponential, square}",
+                r"graph(frame, 99, \x -> exponential(-3.0 * square(1.0 - cos_rad(x)) / 2.0))",
+                "ink(0, 0, 166)",
+                "p=0",
+                "θ",
+                "scatter(radius=",
+                "dash=300",
+                "Measured curve.",
+            ],
+        )?;
+        for (before, after) in [
+            ("samples=100", "samples=9999999"),
+            ("0.2};", "1/x};"),
+            ("ymax=1.1", "ymax=0.8"),
+            ("grid=major", "axis x line=middle"),
+            ("xlabel=", "xlabel=missing,unknown="),
+            ("p=0", r"\custom{x}"),
+            (r"\end{axis}", r"\addplot table {data.csv};\end{axis}"),
+            ("1-cos", "1-somefunction"),
+        ] {
+            let bad = source.replace(before, after);
+            let doc = normalize::Document::parse(&bad, false)?;
+            assert!(
+                doc.pending.iter().any(|raw| raw.contains(r"\begin{axis}")),
+                "{after}"
+            );
+            assert!(!doc.markers.iter().any(|s| s.contains("plot_area(")));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn literal_tikz_paths_are_readable_and_keep_postfix_labels() -> Result<()> {
         let s = r"\documentclass{amsart}
 \begin{document}

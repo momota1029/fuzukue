@@ -152,6 +152,16 @@ impl Document {
     pub(super) fn diagram(&mut self, text: &str, depth: usize) -> Result<bool> {
         if let Some(js) = self.layout.dimensions() {
             let source = &self.text[..self.preamble_end];
+            if let Some(code) = plot::chart(js, source, text) {
+                self.paragraph();
+                self.emit(code);
+                self.paragraph();
+                self.notes.insert(
+                    "pgfplots の式と座標を編集可能なグラフに変換。目盛り・凡例とラベル位置は近似"
+                        .into(),
+                );
+                return Ok(true);
+            }
             let (units, scale) = if text.contains("true") || source.contains("true") {
                 (js, 1.)
             } else {

@@ -158,6 +158,17 @@ fn runs(mut s: &str, shift: i8, depth: u8, out: &mut Vec<Run>) -> Option<()> {
     }
     Some(())
 }
+// Axis tick labels must fit in one unshifted text_at command.
+pub(in super::super) fn plain_label(s: &str) -> Option<String> {
+    let mut parts = vec![];
+    runs(s.trim(), 0, 0, &mut parts)?;
+    let [part] = parts.as_slice() else {
+        return None;
+    };
+    (part.shift == 0 && !part.text.contains(['≼', '≽']) && width(&part.text) <= 18.)
+        .then(|| part.text.clone())
+}
+
 // Expand a single layer of simple, one-argument label definitions.
 // The result still has to pass the restricted run parser.
 fn expand_label(mut s: &str, preamble: &str) -> Option<String> {

@@ -6,6 +6,7 @@ mod calc;
 mod cd;
 pub(super) mod coordinates;
 mod labels;
+pub(super) use labels::plain_label;
 mod loops;
 pub(super) mod nodes;
 mod overlay;
