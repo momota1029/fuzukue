@@ -284,6 +284,7 @@ pub(super) async fn invoke<T: DeserializeOwned>(
         };
         let mut data = json!({"input":{"message":input.message,"history":input.history,"app":app},
             "stage":stage,"reference_memory":reference});
+        config.add_guide(&mut data);
         if config.bridge.has_project() {
             data["project_access"] = config.bridge.access(propose);
         }
@@ -811,16 +812,15 @@ pub(super) async fn develop(
     } else {
         prompt.extend_from_slice(b"The fuzukue MCP provides workspace_list and workspace_read for attached files and notes.json.\n");
     }
-    serde_json::to_writer(
-        &mut prompt,
-        &json!({
-            "workspaces": config.development,
-            "skill": input.references.as_ref().map(|r| &r.skill),
-            "history": input.history,
-            "attachments": *config.attached,
-            "message": input.message,
-        }),
-    )?;
+    let mut data = json!({
+        "workspaces": config.development,
+        "skill": input.references.as_ref().map(|r| &r.skill),
+        "history": input.history,
+        "attachments": *config.attached,
+        "message": input.message,
+    });
+    config.add_guide(&mut data);
+    serde_json::to_writer(&mut prompt, &data)?;
     // Use the exact workspace-write flags above for private checkouts.
     // These workers have no steering session or shared draft.
     if options.remote && !isolated {

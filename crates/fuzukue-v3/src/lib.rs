@@ -1,5 +1,6 @@
 //! An endpoint can publish several named folders. State tokens are scoped to a document.
 pub mod cards;
+pub mod guide;
 pub mod layout;
 pub mod math;
 pub mod memory;

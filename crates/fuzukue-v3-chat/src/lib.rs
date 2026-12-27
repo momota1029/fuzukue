@@ -73,6 +73,7 @@ pub struct Config {
     attached: Arc<Vec<String>>,
     journal: bool,
     memory: Arc<str>,
+    guide: Option<Arc<str>>,
     models: Arc<models::Models>,
     executable: Option<PathBuf>,
     cli_options: Arc<OnceCell<codex::CliOptions>>,
@@ -143,6 +144,7 @@ impl Config {
             topic: self.topic,
             team_context: self.team_context,
             peers: self.peers,
+            guide: self.guide,
             slots: self.slots,
             cli_options: self.cli_options,
             models: self.models,
@@ -249,6 +251,34 @@ impl Config {
         self.memory = memory.into();
         self
     }
+
+    // Choose built-in reference text once from the current request. Never
+    // interpret history, attachments or a worker's assignment as a help command.
+    fn prepare_input(&mut self, input: &Input) -> Result<Option<Output>> {
+        validate(input)?;
+        if self.attached.is_empty()
+            && input
+                .references
+                .as_ref()
+                .is_none_or(|r| r.materials.is_empty())
+        {
+            let demo = !self.live && input.references.is_none() && input.documents.is_empty();
+            if let Some(reply) = fuzukue_v3::guide::answer(&input.message, demo) {
+                return Ok(Some(agents::answer(reply.to_owned())));
+            }
+        }
+        if self.live {
+            self.guide = fuzukue_v3::guide::reference(&input.message).map(Arc::from);
+        }
+        Ok(None)
+    }
+
+    fn add_guide(&self, packet: &mut serde_json::Value) {
+        if let Some(guide) = &self.guide {
+            packet["fuzukue_guide"] = serde_json::json!(guide.as_ref());
+        }
+    }
+
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
@@ -277,6 +307,7 @@ impl Config {
             attached: Default::default(),
             journal: false,
             memory: Arc::from(""),
+            guide: None,
             models: Default::default(),
             executable: None,
             cli_options: Arc::default(),
@@ -392,9 +423,15 @@ struct Edit {
 
 /// Drain the channel concurrently or drop its receiver. Closing the progress
 /// stream does not cancel the turn. Dropping the future cancels all workers.
-pub async fn run(config: Config, input: Input, tx: mpsc::Sender<Event>) -> Result<Output> {
-    validate(&input)?;
+pub async fn run(mut config: Config, input: Input, tx: mpsc::Sender<Event>) -> Result<Output> {
     config.models.validate()?;
+    if let Some(answer) = config.prepare_input(&input)? {
+        return Ok(answer);
+    }
+    run_prepared(config, input, tx).await
+}
+
+async fn run_prepared(config: Config, input: Input, tx: mpsc::Sender<Event>) -> Result<Output> {
     let actions = Arc::new(std::sync::Mutex::new(Vec::new()));
     let saves = Arc::new(std::sync::Mutex::new(Vec::new()));
     let config = Config {

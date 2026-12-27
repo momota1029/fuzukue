@@ -104,7 +104,7 @@ impl PendingMerge {
     }
 }
 
-fn answer(reply: String) -> Output {
+pub(super) fn answer(reply: String) -> Output {
     Output {
         reply,
         saves: vec![],
@@ -134,8 +134,24 @@ pub async fn prepare(
         config.live || run == AgentRun::default(),
         "デモではモデルを指定できません"
     );
+    if run.dedicated() {
+        ensure!(
+            input.references.is_none() && input.documents.is_empty() && config.attached.is_empty(),
+            "独立した対話のみで利用できます"
+        );
+    }
+    let git = run.workers > 0;
+    ensure!(
+        !git || (config.permission.commands() && config.roots.len() == 1),
+        "Git の作業先を一つ指定してください"
+    );
+    // Answer before provider resolution or the creation of any worker checkout.
+    if let Some(output) = config.prepare_input(&input)? {
+        return Ok((output, None));
+    }
     config.tools.clone_from(&run.tools);
     let length = input.message.len()
+        + config.guide.as_deref().map_or(0, str::len)
         + input
             .history
             .iter()
@@ -150,18 +166,9 @@ pub async fn prepare(
             !config.live || config.executable.is_some(),
             "Codex が見つかりません。対話で Claude または OpenRouter を選択してください"
         );
-        return Ok((super::run(config, input, tx).await?, None));
+        config.models.validate()?;
+        return Ok((super::run_prepared(config, input, tx).await?, None));
     }
-    super::validate(&input)?;
-    ensure!(
-        input.references.is_none() && input.documents.is_empty() && config.attached.is_empty(),
-        "独立した対話のみで利用できます"
-    );
-    let git = run.workers > 0;
-    ensure!(
-        !git || (config.permission.commands() && config.roots.len() == 1),
-        "Git の作業先を一つ指定してください"
-    );
     let mut root = config.roots.pop();
     let plan_only = config.permission == PermissionMode::Plan;
     // Never inherit cross-thread memory, inbox, MCP callbacks, writable
@@ -218,6 +225,7 @@ pub async fn prepare(
         .clone()
         .with_preferences(speaker.clone(), strength.clone(), vec![]);
     let mut context = json!({"message":input.message, "history":input.history, "guidance":run.guidance, "plan_only":plan_only,"office":office(&config)});
+    config.add_guide(&mut context);
     if !git && !front {
         let reply = respond(&desk, &context.to_string(), &tx).await?;
         return Ok((answer(reply), None));
@@ -815,10 +823,17 @@ async fn perform(
     let (local, mut rx) = mpsc::channel(16);
     let run = async move {
         let Some(root) = root else {
+            if config.guide.is_some() {
+                let mut data = json!({"message":input.message});
+                config.add_guide(&mut data);
+                return respond(&config, &data.to_string(), &local).await;
+            }
             return respond(&config, &input.message, &local).await;
         };
         if AgentRun::external(&config.models.default) {
-            let prompt = json!({"message":input.message, "history":input.history}).to_string();
+            let mut data = json!({"message":input.message, "history":input.history});
+            config.add_guide(&mut data);
+            let prompt = data.to_string();
             let latest = || {
                 tracking
                     .map(|(b, _)| b.snapshot())

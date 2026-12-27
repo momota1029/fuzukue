@@ -362,6 +362,7 @@ struct Desk {
     attachments: HashMap<(String, usize), Entity<materials::Materials>>,
     last_app: usize,
     inbox: String,
+    guide: fuzukue_v3::guide::Topic,
     insert_open: bool,
     reading_more: bool,
     research_more: bool,
@@ -585,6 +586,7 @@ impl Desk {
             attachments: Default::default(),
             last_app: active,
             inbox: "todo".into(),
+            guide: Default::default(),
             insert_open: false,
             reading_more: false,
             research_more: false,
@@ -1041,11 +1043,14 @@ impl Desk {
             cx.notify();
             return;
         }
+        let message = self.prompt.read(cx).text().to_string();
+        if self.open_from_prompt(&message, w, cx) {
+            return;
+        }
         if self.supplement_target().is_some() || self.supplement_sending() {
             self.send_supplement(w, cx);
             return;
         }
-        let message = self.prompt.read(cx).text().to_string();
         if !self.online || self.known.source.is_empty() || self.pending.is_some() || self.sending {
             self.status = tr!("v3-waiting").into();
             cx.notify();

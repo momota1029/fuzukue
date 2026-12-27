@@ -1421,3 +1421,26 @@ v3-hub-delete = Delete schedule
 v3-hub-check-path = Enter a workspace-relative path such as src/main.rs and the number of runs.
 v3-hub-check-after = Select the task to wait for. You need a separate reservation in addition to the template.
 v3-hub-check-input = Check the time or interval and the number of runs.
+
+# Chat help and development
+v3-guide = Help and controls
+v3-guide-controls = Controls
+v3-guide-yu-dev = Yulang development
+v3-guide-read = On-device guide
+v3-guide-open = Open a screen
+v3-guide-prompts = Draft a request
+v3-guide-prompt-hint = Add to the prompt. Check the text, work folder and permissions before sending.
+v3-guide-investigate = Explore project
+v3-guide-review = Review changes
+v3-guide-typecheck = Check types and tests
+v3-guide-implement = Add a feature
+v3-guide-compiler = Fix the compiler
+v3-guide-investigate-request = Read the README and development instructions in the work folder. Describe the structure, entry points and ways to verify the project. Leave the files unchanged.
+v3-guide-review-request = Review the current Git diff in the work folder. Report behavior changes, possible bugs and missing tests with file locations. Leave the files unchanged.
+v3-guide-typecheck-request = Check for the Yulang CLI and project instructions in the work folder. Type-check the relevant .yu files and run the existing tests. Report results and failure locations. Do not install anything or edit code.
+v3-guide-implement-request = Implement [feature] in Yulang using the existing project conventions. Add tests, run type checks and tests, and summarize results and changes.
+v3-guide-compiler-request = Read AGENTS.md and the relevant specification in the Yulang repository. Reproduce [issue] with a minimal example, find the cause, add a regression test and a fix, then report the test results.
+v3-guide-unavailable = This screen is unavailable on this connection. Your prompt is unchanged.
+v3-guide-command = See Help and controls for screens you can open. Try /open settings.
+v3-guide-no-workspace = No work folder selected.
+v3-guide-available = Chat permission · { $mode }

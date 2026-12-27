@@ -19,7 +19,7 @@ use url::Url;
 
 const BLOCK: &str = "v3-diagram";
 
-pub(super) fn message(id: String, text: impl Into<gpui_kit::SharedString>, user: bool) -> TextView {
+pub(crate) fn message(id: String, text: impl Into<gpui_kit::SharedString>, user: bool) -> TextView {
     style(TextView::markdown(id.clone(), text), id, user)
 }
 

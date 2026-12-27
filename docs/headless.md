@@ -123,6 +123,18 @@ V3_SHOT_DEVELOPMENT=local scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-dialogue
 補足ボタンを押したまま作業が終わっても、ボタンを離したときに新規の依頼が始まらないことも検査します。
 `V3_SHOT_DEVELOPMENT=attachments` は、さらに画像だけを貼り付け、送信前後の inbox と会話を照合します。
 
+### 対話のガイドと開発メニュー
+
+```sh
+V3_SHOT_PACE=2 V3_SHOT_DEVELOPMENT=guide bash scripts/shot.sh --fuzukue-v3 /tmp/fuzukue-guide
+python3 -B scripts/test-v3-guide.py /path/to/fuzukue-v3-server
+```
+
+［＋］の［開発］（`guide-menu.png`）、画面を開くボタン（`guide-controls.png`）、Yulang 開発の依頼例（`guide-draft.png`）を確認します。
+依頼例の追加では書きかけの文を残し、画面移動では依頼を送らず、権限も変更しないことを検査します。
+`guide-language.png` では `/help yulang` のコード例をコピーします。
+サーバーの検査では、模擬の Codex と Claude を使って、ガイドだけの回答と、応対役や開発担当への参考情報の渡し分けを確認します。
+
 ### 応対役と Git 作業の分担
 
 ```sh
