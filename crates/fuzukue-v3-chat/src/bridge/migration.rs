@@ -1173,6 +1173,44 @@ After both paths
         )
     }
     #[test]
+    fn boadilla_respects_each_columns_measure_and_the_physical_tikz_size() -> Result<()> {
+        verify_layout_pages(
+            r"\documentclass[aspectratio=169,11pt]{beamer}
+\usetheme{Boadilla}
+\setbeamertemplate{footline}[frame number]
+\begin{document}
+\begin{frame}{Diagrams}
+\begin{columns}[t]
+  \column{.4\textwidth} Left
+  \column{.4\textwidth} Right
+\end{columns}
+\begin{columns}[t,onlytextwidth]
+  \column{.5\textwidth} Text
+  \column{.5\textwidth} Measure
+\end{columns}
+\end{frame}
+\begin{frame}{Independent picture}
+\centering
+\begin{tikzpicture}
+  \draw (0,0) rectangle (8,5);
+\end{tikzpicture}
+\end{frame}
+\end{document}",
+            &[
+                r#"\columns(align = "t")"#,
+                r#"\columns(align = "t", text_only = true)"#,
+                r"\column(0.4)",
+                r"\column(0.5)",
+                r"\centering()",
+                // 8 by 5 cm in hundredths of a TeX point, including
+                // the 0.4 pt stroke and a 0.01 pt clearance on each edge.
+                r"\drawing(22804,14268,",
+                r"pen(width=40,ink(0,0,0))",
+            ],
+            2,
+        )
+    }
+    #[test]
     fn beamer_reveal_steps_are_shared_and_reset_per_frame() -> Result<()> {
         let doc = normalize::Document::parse(
             r"\documentclass{beamer}

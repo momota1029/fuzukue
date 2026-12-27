@@ -138,6 +138,56 @@ Done.
 """
 
 
+MIXED_COLUMNS = PREAMBLE.replace(r"\begin{document}", r"""\usepackage{tikz}
+\begin{document}""") + r"""\begin{frame}{Overview}
+Before both pictures.
+\begin{columns}[c]
+  \begin{column}{0.46\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \draw[thick] (0,0) circle (1);
+      \fill (-.2,.2) circle (.04);
+      \node at (0,-1.4) {Uniform};
+    \end{tikzpicture}
+  \end{column}
+  \begin{column}{0.46\textwidth}
+    \centering
+    \begin{tikzpicture}
+      \draw[thick] (0,0) circle (1);
+      \fill (.25,.2) circle (.04);
+      \node at (0,-1.4) {Cluster};
+    \end{tikzpicture}
+  \end{column}
+\end{columns}
+After both pictures.
+\end{frame}
+\begin{frame}{Outside margins}
+\begin{columns}[t]
+  \column{.4\textwidth}
+  Left entry
+  \column{.4\textwidth}
+  Right entry
+\end{columns}
+\end{frame}
+\begin{frame}{Between margins}
+\begin{columns}[t,onlytextwidth]
+  \column{.4\textwidth}
+  Left entry
+  \column{.4\textwidth}
+  Right entry
+\end{columns}
+\end{frame}
+\begin{frame}{Physical dimensions}
+  \centering
+  \begin{tikzpicture}
+    \draw (0,0) rectangle (8,5);
+    \node at (4,2.5) {Extent};
+  \end{tikzpicture}
+\end{frame}
+\end{document}
+"""
+
+
 def compile_tex(folder, tex):
     folder.mkdir()
     (folder / "main.tex").write_text(tex, encoding="utf-8")
@@ -392,6 +442,44 @@ def automatic(root, api, converter):
     print("Beamer: editing one long paragraph repaginates both outputs without missing or repeated words")
 
 
+def columns(root, api, converter):
+    name = "columns"
+    folder, main = import_tex(root, api, converter, name, MIXED_COLUMNS)
+    check(name, main.count(r"\column(") == 6 and main.count(r"\drawing(") == 3, "lost columns or drawings")
+    edited = main.replace("Left entry", "Left choice").replace("Uniform", "Regular")
+    original = MIXED_COLUMNS.replace("Left entry", "Left choice").replace("Uniform", "Regular")
+    tex, _, _ = export(folder, api, edited, "edited")
+    check(name, tex.count(r"\begin{columns}") == 3 and tex.count(r"\begin{column}") == 6
+          and tex.count("onlytextwidth") == 1, "lost paper or text measure")
+    check(name, tex.count("Left choice") == 2 and "Regular" in tex, "lost edit")
+
+    def positions(path):
+        anchors = {}
+        with pymupdf.open(path) as doc:
+            check(name, len(doc) == 4, path)
+            for i, page in enumerate(doc):
+                for x, y, _, _, word, *_ in page.get_text("words"):
+                    if word in ("Left", "Right", "Regular", "Cluster", "Extent"):
+                        anchors[i, word] = (x, y)
+                paths = sorted(tuple(p["rect"]) for p in page.get_drawings()
+                               if p["color"] == (0., 0., 0.) and p["rect"].height > 40)
+                check(name, len(paths) == [2, 0, 0, 1][i], (path, i, paths))
+                for j, box in enumerate(paths):
+                    anchors[i, j] = box
+        check(name, len(anchors) == 10, anchors)
+        return anchors
+
+    expected = positions(compile_tex(folder / "input", original))
+    for pdf in (folder / "edited.pdf", folder / "edited/main.pdf"):
+        actual = positions(pdf)
+        for key, a in actual.items():
+            dx, dy, *rest = (abs(x - y) for x, y in zip(a, expected[key]))
+            check(name, dx < 0.5 and dy < (0.5 if key[0] in (1, 2) else 2.5)
+                  and (not rest or rest[0] < 0.5 and rest[1] < 2.5),
+                  (pdf, key, a, expected[key]))
+    print("mixed-width columns and physical TikZ figures OK")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("converter", type=Path)
@@ -407,6 +495,7 @@ def main():
             explicit(root, api, args.converter.resolve())
             author_year(root, api, args.converter.resolve())
             automatic(root, api, args.converter.resolve())
+            columns(root, api, args.converter.resolve())
 
 
 if __name__ == "__main__":

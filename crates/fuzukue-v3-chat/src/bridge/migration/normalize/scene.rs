@@ -961,6 +961,7 @@ pub(super) fn node_size(text: &str) -> Option<&str> {
 pub(super) struct FramePictures {
     pub height: f64,
     pub below_columns: bool,
+    pub count: u32,
 }
 
 // Two columns share one strip of the frame. Count their text, not the
@@ -1022,6 +1023,7 @@ pub(super) fn frame_pictures(mut s: &str) -> Option<FramePictures> {
     Some(FramePictures {
         height: (available / f64::from(count)).max(3650.0),
         below_columns,
+        count,
     })
 }
 pub(super) fn drawing(
@@ -1164,7 +1166,9 @@ pub(super) fn drawing(
             _ => return None,
         }
     }
-    if !scopes.is_empty() || scene.items.len() < 2 && scene.background().is_none() {
+    // A single rule, rectangle or label is a complete picture. emit()
+    // still rejects a path that collapses to an invisible mark.
+    if !scopes.is_empty() || scene.items.is_empty() {
         return None;
     }
     if let Some(sheet) = screen {

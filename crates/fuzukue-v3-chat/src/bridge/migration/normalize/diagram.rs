@@ -185,14 +185,27 @@ impl Document {
                 .insert("TikZ の座標図をベクトル化。円弧は折れ線で近似".into());
             return Ok(true);
         }
-        let fg = self.layout.theme.as_ref().map_or([23, 50, 77], |t| t.fg);
         let screen = self.layout.screen;
+        let fg = self
+            .layout
+            .theme
+            .as_ref()
+            .map_or(if screen.classic { [0; 3] } else { [23, 50, 77] }, |t| t.fg);
         let area = self.picture_width.map(|width| (width, 14500.)).or_else(|| {
-            let frame = self.frame_pictures.filter(|p| p.below_columns)?;
-            // A diagram after the columns uses the full text measure.
-            // Keep physical centimetres and the class's node sizes.
+            let frame = self.frame_pictures?;
             let (left, right) = screen.precise_margins();
-            Some((screen.width - left - right, frame.height))
+            let height = if frame.below_columns {
+                frame.height
+            } else if screen.classic && !text.contains("overlay") {
+                // A free-standing picture has the entire text measure.
+                // Reserve room for the title, footer and frame skips, then
+                // share the remaining height between stacked pictures.
+                ((screen.height - 6. * screen.em()) * 7227. / 72. / f64::from(frame.count))
+                    .max(3650.)
+            } else {
+                return None;
+            };
+            Some((screen.width - left - right, height))
         });
         if let Some(drawing) = scene::drawing(
             text,

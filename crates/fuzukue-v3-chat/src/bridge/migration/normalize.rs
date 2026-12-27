@@ -5336,7 +5336,9 @@ impl Document {
                     if self.picture_width.is_some()
                         || (self.slides
                             && self.layout.measured_frame()
-                            && t.trim_start().starts_with(r"\includegraphics")) =>
+                            && (t.trim_start().starts_with(r"\includegraphics")
+                                || self.layout.screen.classic
+                                    && t.trim_start().starts_with(r"\begin{tikzpicture}"))) =>
                 {
                     self.table.centered = cmd == "centering";
                     self.paragraph();

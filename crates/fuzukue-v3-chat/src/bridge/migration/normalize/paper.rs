@@ -122,9 +122,6 @@ fn japanese_face(preamble: &str) -> Option<&'static str> {
 
 impl Screen {
     pub(super) fn read(source: &str) -> Self {
-        Self::for_body(source, "")
-    }
-    pub(super) fn for_body(source: &str, body: &str) -> Self {
         let clean = strip_comments(source);
         let mut page = Self::default();
         let preamble = clean.split(r"\begin{document}").next().unwrap_or_default();
@@ -144,15 +141,12 @@ impl Screen {
             let (options, tail) = option(args).unwrap_or(("", args));
             if group(tail).is_some_and(|p| p.0 == "beamer") {
                 let mut ratio = "43";
-                // Boadilla's full-bleed and text-width columns have different
-                // outer margins. The stock geometry is suitable for the
-                // text-width form with the plain frame counter.
+                // A columns environment chooses its own width. Changing
+                // its outer margins must not change the surrounding deck.
                 let standard = clean.split(r"\usetheme").skip(1).all(|tail| {
                     match group(super::skip_option(tail)).map(|(name, _)| name.trim()) {
                         Some("default") => true,
-                        Some("Boadilla") => {
-                            page.numbered && super::slide_columns::text_width_only(body, options)
-                        }
+                        Some("Boadilla") => page.numbered,
                         _ => false,
                     }
                 });
