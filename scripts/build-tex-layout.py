@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "6abf17594bc5703cf5f268fe00c78d0c7ae75ef7"
+REVISION = "e6bbd938279d4baf14046e8bcc0793cd75eb0648"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",

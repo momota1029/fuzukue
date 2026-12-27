@@ -3550,22 +3550,19 @@ impl Document {
                                     // Let the article writer keep the original entry order
                                     // and class-owned bibliography on a TeX round trip.
                                     self.reference_list = true;
-                                    self.emit(if self.layout.js.is_some() {
-                                        if self.layout.custom_head
-                                            && self
-                                                .macros
-                                                .get("section")
-                                                .is_some_and(|(_, s)| s.contains(r"\sub"))
-                                        {
-                                            "\\reference_section(compact=true, \"参考文献\"){"
-                                        } else {
-                                            "\\reference_section(\"参考文献\"){"
-                                        }
-                                    } else if self.captions.live {
-                                        "\\reference_list(\"References\"){"
-                                    } else {
-                                        "\\reference_list(\"参考文献\"){"
-                                    });
+                                    let compact = self.layout.custom_head
+                                        && self
+                                            .macros
+                                            .get("section")
+                                            .is_some_and(|(_, s)| s.contains(r"\sub"));
+                                    let (start, entries) = manual::opening(
+                                        next,
+                                        self.layout.js.is_some(),
+                                        compact,
+                                        self.captions.live,
+                                    );
+                                    next = entries;
+                                    self.emit(start);
                                     self.paragraph();
                                 } else if self.manual.active() && self.layout.js.is_some() {
                                     let (title, key) = self
@@ -4571,9 +4568,13 @@ impl Document {
                 "grey" | "muted" if self.slides => {
                     self.notes.insert("淡色の文字を本文色で表示".into());
                 }
-                "texttt" if group(t).is_some_and(|p| verbatim::code(p.0).is_some()) => {
+                "texttt" if group(t).is_some() => {
                     let (body, tail) = group(t).unwrap();
-                    self.emit(verbatim::code(body).unwrap());
+                    if let Some(value) = verbatim::typewriter(body) {
+                        self.emit(value);
+                    } else {
+                        self.render(body, depth + 1)?;
+                    }
                     next = tail;
                 }
                 "textbackslash" => self.emit(r#"\chars("\\")"#),
@@ -4915,7 +4916,6 @@ impl Document {
                 | "shortstack"
                 | "textit"
                 | "textsf"
-                | "texttt"
                 | "textrm"
                 | "textnormal"
                 | "emph"

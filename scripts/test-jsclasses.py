@@ -855,6 +855,27 @@ x=1
     yield Case("book-parts-right", PARTS, "10pt,openright", "jsbook")
     yield Case("book-parts-report", PARTS.replace(r"\frontmatter", "").replace(r"\mainmatter", ""),
                "11pt,openany", "jsreport", preamble="\\usepackage[margin=24mm]{geometry}\n")
+    refs = r"""\begin{thebibliography}{99}
+\bibitem{a} 第一の文献、著者の名前と書名。書名の後ろに長い補足を追加し、次の行に続くところで折り返しの位置と字下げを調べる。
+\bibitem{b} 第二の文献。続きの行も本文の先頭に合わせる。
+\bibitem{c} 第三の文献。
+\bibitem{d} 第四の文献。
+\bibitem{e} 第五の文献。
+\bibitem{f} 第六の文献。
+\bibitem{g} 第七の文献。
+\bibitem{h} 第八の文献。
+\bibitem{i} 第九の文献。
+\bibitem{j} 第十の文献。二桁の文献番号を付ける。
+\end{thebibliography}
+"""
+    for cls in ("jsbook", "jsreport", "jsarticle"):
+        opening = r"\section{参照}" if cls == "jsarticle" else "\\tableofcontents\n\\chapter{参照}"
+        yield Case(f"manual-refs-{cls}", opening + "\n" + r"文献 \cite{a} と \cite{j} を参照する。" + "\n" + refs,
+                   "11pt,openany" if cls != "jsarticle" else "11pt", cls)
+    ragged = refs.replace("{99}", "{99}\n" + r"\raggedright")
+    ragged = ragged.replace("第三の文献。", "On the structure of families of spaces with a prescribed "
+                            "boundary and the stability of weak solutions. Quarterly Journal, 2026.")
+    yield Case("manual-refs-left", ragged, "11pt,openany", "jsbook")
     yield Case("matter", MATTER, cls="jsbook")
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
@@ -997,6 +1018,38 @@ x=1
                preamble=r"""\usepackage[margin=24mm]{geometry}
 \usepackage{booktabs,longtable}
 """)
+    codes = (TABLE_SECTIONS.replace("最初の対応", r"\texttt{notes/short-table.tex}")
+             .replace("続きの対応", r"\texttt{notes/second-table.tex}")
+             .replace("前提 &", r"\texttt{\small sec:setup} &")
+             .replace("最初の結果 &", r"\texttt{\small sec:long-result-id} &")
+             .replace("二番目の結果 &", r"\texttt{\small sec:second-id} &"))
+    yield Case("table-literals", codes, "11pt,a4paper,openany", "jsbook",
+               preamble=r"""\usepackage[margin=24mm]{geometry}
+\usepackage{booktabs,longtable}
+""")
+    # One cut in a long table, several at the end of a table, and a
+    # heading followed by a table whose header and first row cannot fit.
+    boundaries = (8, 9, 14, 1, 7, 6, 4, 8, 3, 2, 8, 6, 2, 5, 4, 2, 2, 1, 3, 7, 8)
+    for name, mode, counts in [
+        ("series", "", (42, 1, 7, 6, 4, 3)),
+        ("nomag", "nomag*,", (42, 1, 7, 6, 4, 3)),
+        ("boundaries", "", boundaries),
+        # Two headings have descenders. Using ink bounds instead of the
+        # typewriter font's TeX depths moves the last row to the next page.
+        ("depth", "", (6, 12, 14)),
+    ]:
+        series = "資料を分類する。\n" if name in ("series", "nomag") else ""
+        for table, count in enumerate(counts, start=1):
+            folder = "types" if name == "depth" and table > 1 else "notes"
+            series += rf"\subsection*{{\texttt{{{folder}/table-{table}.tex}}}}" + "\n"
+            series += r"""\begin{longtable}{@{}p{.5\linewidth}p{.14\linewidth}@{}}
+識別子 & 種類\\\midrule\endhead
+"""
+            for row in range(1, count + 1):
+                series += rf"\texttt{{\small tag:{table}-{row}}} & 補題\\" + "\n"
+            series += "\\end{longtable}\n"
+        yield Case("table-" + name, series + "本文に戻る。\n", f"11pt,a4paper,{mode}openany", "jsbook",
+                   preamble="\\usepackage[margin=24mm]{geometry}\n\\usepackage{booktabs,longtable}\n")
     yield Case("opening-alignment", OPENING_ALIGNMENT)
     yield Case("grouped-displays", GROUPED_DISPLAYS)
     # A tight first pass can require a break after '=', even though the
@@ -1169,6 +1222,25 @@ def head_rule(a, b):
     return error
 
 
+TABLE_LITERALS = {"table-literals", "table-series", "table-nomag", "table-boundaries", "table-depth"}
+
+
+def check_table_literals(a, b):
+    def codes(page):
+        for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
+            for line in block.get("lines", ()):
+                for span in line["spans"]:
+                    if "CMTT" in span["font"] or "LMMono" in span["font"]:
+                        yield span["text"].strip(), *span["origin"], span["size"]
+
+    source, target = list(codes(a)), list(codes(b))
+    if not source or [s[0] for s in source] != [t[0] for t in target]:
+        raise ValueError(f"page {a.number + 1} changed typewriter text")
+    for s, t in zip(source, target, strict=True):
+        if any(abs(x - y) > 0.05 for x, y in zip(s[1:], t[1:])):
+            raise ValueError(f"table literal moved: {s} → {t}")
+
+
 def compare(case, path):
     with pymupdf.open(path / "main.pdf") as tex, pymupdf.open(path / "out/main.pdf") as yu:
         if len(tex) != len(yu):
@@ -1190,6 +1262,21 @@ def compare(case, path):
                     abs(x-y) > 0.05 for x, y in zip(src[0], dst[0])
                 ):
                     raise ValueError(f"break after inline relation lost: {src} → {dst}")
+            if case.name in TABLE_LITERALS:
+                check_table_literals(a, b)
+            if case.name.startswith("manual-refs-"):
+                # Check the labels as well as both hanging lines. The
+                # narrower labels are right aligned to the two-digit one.
+                for symbol in ("[]Q" if case.name == "manual-refs-left" else "[]"):
+                    src, dst = (list(symbol_origins(page, symbol)) for page in (a, b))
+                    # Q is after a whole line break and 24 Latin glyphs.
+                    # No sentence space follows a bibliography period.
+                    tolerance = 0.2 if symbol == "Q" else 0.035
+                    if len(src) != len(dst) or any(
+                        abs(x-y) > tolerance for s, t in zip(src, dst, strict=True)
+                        for x, y in zip(s, t)
+                    ):
+                        raise ValueError(f"bibliography {symbol}: {src} → {dst}")
             if case.name == "math-accents":
                 # The macro and the literal derivative must have the same
                 # attachment points. In particular the lower index sits
@@ -1456,7 +1543,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

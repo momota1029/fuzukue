@@ -20,15 +20,55 @@ pub(super) fn quoted(line: &str, visible: bool) -> String {
     text
 }
 
-pub(super) fn code(text: &str) -> Option<String> {
-    if text.contains(['\r', '\n', '{', '}', '$', '~', '%']) {
-        return None;
+fn code(mut text: &str) -> Option<String> {
+    // Decode literal escapes only. Empty groups also occur between the
+    // two hyphens in exported TeX, to suppress ligatures.
+    let mut value = String::with_capacity(text.len());
+    while !text.is_empty() {
+        if let Some(rest) = text.strip_prefix("{}") {
+            text = rest;
+        } else if let Some((name, rest)) = command(text) {
+            text = rest;
+            match name {
+                "_" | "#" | "&" | "$" | "%" | "{" | "}" | " " => value.push_str(name),
+                _ => {
+                    text = super::jsclasses::after_control_word(rest);
+                    value.push(match name {
+                        "textbackslash" => '\\',
+                        "textasciicircum" => '^',
+                        "textasciitilde" => '~',
+                        "textbar" => '|',
+                        "textless" => '<',
+                        "textgreater" => '>',
+                        "allowbreak" => continue,
+                        _ => return None,
+                    });
+                }
+            }
+        } else {
+            let ch = text.chars().next()?;
+            if matches!(ch, '\r' | '\n' | '{' | '}' | '$' | '~' | '%' | '\\') {
+                return None;
+            }
+            value.push(ch);
+            text = &text[ch.len_utf8()..];
+        }
     }
-    let value = text
-        .replace(r"\_", "_")
-        .replace(r"\#", "#")
-        .replace(r"\&", "&");
-    (!value.contains('\\')).then(|| format!(r#"\code("{}")"#, quoted(&value, false)))
+    Some(format!(r#"\code("{}")"#, quoted(&value, false)))
+}
+
+// A size declaration inside \texttt still uses a typewriter face.
+// Keep both scopes explicit, and never interpret an arbitrary TeX
+// command in the rest of a literal as a formatting instruction.
+pub(super) fn typewriter(text: &str) -> Option<String> {
+    if let Some((name, tail)) = command(text) {
+        if let Some(size) = super::font(name) {
+            let tail = super::jsclasses::after_control_word(tail);
+            let value = code(tail.strip_prefix("{}").unwrap_or(tail))?;
+            return Some(format!("{}[{value}]", super::type_size(size)));
+        }
+    }
+    code(text)
 }
 
 impl Document {
@@ -262,6 +302,36 @@ impl Document {
             .insert(format!("コードの参照先・引用範囲を確認: {label}"));
         self.paragraph();
         Ok(())
+    }
+}
+
+#[test]
+fn sized_literal_labels_preserve_their_typewriter_face_and_scope() {
+    let mut doc = Document::default();
+    doc.render(
+        r"\texttt{\small sec:lemma\_01} regular \texttt{\footnotesize{}x--y}",
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        doc.markers,
+        [
+            r#"\small[\code("sec:lemma_01")]"#,
+            r#"\footnotesize[\code("x--y")]"#,
+        ]
+    );
+    assert!(typewriter(r"\small x+\foo").is_none());
+    assert!(typewriter(r"\smallcaps x").is_none());
+}
+
+#[test]
+fn literal_escapes_survive_a_second_import() {
+    assert_eq!(
+        typewriter(r"\small\{id\_1\}\% \#\&\$ \textasciitilde{}\textasciicircum{}\textbackslash{}-{}-file/\allowbreak{}path").as_deref(),
+        Some(r#"\small[\code("{id_1}\u{25} #&\u{24} ~^\\--file/path")]"#)
+    );
+    for input in [r"x\unknown{}", "c{d}", "$x$", "x~y", r"trailing\", "x%y"] {
+        assert!(typewriter(input).is_none(), "{input}");
     }
 }
 

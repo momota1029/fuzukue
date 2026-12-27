@@ -921,7 +921,19 @@ $$
 $$
 ```
 
-手書きの文献一覧は `\thebibliography` に `\bibitem` を置く。
+TeX で手書きした `thebibliography` は、和文クラスでは `\reference_section` に移す。
+たとえば、冒頭で `\raggedright` を指定した一覧は次のように編集できる。
+
+```yu
+\reference_section(align="left", "参考文献"):
+    \bibitem("a", "1")第一の文献。
+
+    \bibitem("b", "2")第二の文献。
+```
+
+数字のラベルは桁数に合わせて右に寄せ、折り返し行は本文の先頭にそろえる。
+`jsbook` と `jsreport` では参考文献を改ページして目次にも載せる。
+TeX に戻すと `thebibliography` 環境に `\raggedright` と `\bibitem` が入る。
 著者年方式の `natbib` でラベルが「著者(年)」の形なら、本文やフレーム題名の引用も同じキーで更新する。
 丸括弧は `style = "author-year"`、`\bibpunct{[}{]}{,}{a}{}{,}` を使う角括弧は `style = "author-year-square"` で表す。
 著者だけの引用は `\cited_author("key")`、年だけの引用は `\cited_year("key")`、括弧内の複数引用は `\parenthetical[\bibref("a"), \bibref("b")]` を使う。
@@ -938,6 +950,10 @@ QR コードは `\qrcode(mm=22, padding=14, "https://example.org/")` のよう�
 
 一段組の和文クラスで単純な `longtable` を使う場合、先頭の表題と表番号、左右・中央の配置を保ち、
 改ページのたびに `\endhead` までの見出し行を繰り返す。
+ページ末に見出し行と最初のデータ行が入らないときは、表の開始を次ページに送る。
+たとえば `\texttt{\small tag:a\_1}` は `\small[\code("tag:a_1")]` と書ける。
+同期で `tag:a_1` を `tag:a_2` に直すと、TeX 側では元の字下げや行末コメントを保ったまま
+`\texttt{\small tag:a\_2}` に更新する。
 初ページの `\endfirsthead` までの見出しが後続ページと同じなら、原稿中の一箇所を編集して全ページに反映できる。
 初ページだけ異なる見出し、ページごとの表の脚注、結合セルは同じ配置を再現できない場合がある。
 段落に分かれた表は、行と列の対応を元の PDF と照合する。

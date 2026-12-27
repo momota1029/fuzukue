@@ -5,6 +5,29 @@ use super::{command, group, opaque, option, skip_option, BTreeMap, Document, Res
 #[derive(Default, Clone)]
 pub(super) struct Items(BTreeMap<String, (usize, String)>);
 
+// Only a declaration at the start of the environment applies to
+// the complete list. A command inside a title or item is local.
+pub(super) fn opening(body: &str, js: bool, compact: bool, english: bool) -> (String, &str) {
+    let name = if js {
+        "reference_section"
+    } else {
+        "reference_list"
+    };
+    let title = if !js && english {
+        "References"
+    } else {
+        "参考文献"
+    };
+    let size = if js && compact { "compact=true, " } else { "" };
+    let (align, entries) = match command(body.trim_start()) {
+        Some(("raggedright", rest)) => ("align=\"left\", ", rest),
+        Some(("raggedleft", rest)) => ("align=\"right\", ", rest),
+        Some(("centering", rest)) => ("align=\"center\", ", rest),
+        _ => ("", body),
+    };
+    (format!(r#"\{name}({size}{align}"{title}"){{"#), entries)
+}
+
 impl Items {
     pub(super) fn read(body: &str) -> Self {
         let mut items = BTreeMap::new();

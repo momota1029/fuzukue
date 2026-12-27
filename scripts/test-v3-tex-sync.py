@@ -673,6 +673,42 @@ See \eqref{eq:pair}.
     request(root, "clean", DRAFT)
 
 
+def table_literals(root):
+    main, draft = root / ENTRY, root / DRAFT
+    main.parent.mkdir(parents=True)
+    original = br"""\documentclass[11pt]{jsbook}
+\usepackage{booktabs,longtable}
+\begin{document}
+\subsection*{\texttt{notes/results.tex}}
+\begin{longtable}{@{}p{.5\linewidth}p{.25\linewidth}@{}}
+  Key & Type\\\midrule\endhead
+  \texttt{\small tag:a\_1} & Statement\\ % keep the comment
+  \texttt{\small tag:b} & Lemma\\
+\end{longtable}
+\end{document}
+""".replace(b"\n", b"\r\n")
+    main.write_bytes(original)
+    apply(root, "applied", request(root, "ready"))
+    assert br'\small[\code("tag:a_1")]' in draft.read_bytes(), draft.read_text()
+    change(draft, "tag:a_1", "tag:a_2")
+    apply(root, "applied", request(root, "ready"))
+    expected = original.replace(br"tag:a\_1", br"tag:a\_2")
+    assert main.read_bytes() == expected, main.read_text()
+    request(root, "clean")
+    change(main, "tag:b", "tag:c")
+    apply(root, "applied", request(root, "ready"))
+    assert br'\small[\code("tag:c")]' in draft.read_bytes()
+    request(root, "clean")
+    changed = br"tag:c\_\{id\}\$\%\&"
+    main.write_bytes(main.read_bytes().replace(b"tag:c", changed))
+    apply(root, "applied", request(root, "ready"))
+    assert br'\code("tag:c_{id}\u{24}\u{25}&")' in draft.read_bytes(), draft.read_text()
+    change(draft, "tag:c_{id}", "tag:d_{id}")
+    apply(root, "applied", request(root, "ready"))
+    assert changed.replace(b"tag:c", b"tag:d") in main.read_bytes(), main.read_text()
+    request(root, "clean")
+
+
 def accent_commands(root):
     # Preserve the author's braces, control-word spacing, comment and
     # line endings. A dot before a group is still a product.
@@ -1999,6 +2035,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

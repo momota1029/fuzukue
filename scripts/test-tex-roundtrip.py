@@ -25,12 +25,14 @@ V3 = runpy.run_path(str(HERE / "test-v3.py"))
 TABLES = {"grid", "grid-array", "grid-resized", "grid-after-heading"}
 MATRICES = {"commutative", "commutative-wide"}
 FIGURES = MATRICES | {"picture", "xe-graph", "sloped", "stealth"}
-FLOWS = {
+FLOWS = JS["TABLE_LITERALS"] | {
     "running-11", "running-12", "running-default",
     "grid-after-heading",
     "standard-flow", "double-flow", "double11-flow", "nomag-flow",
     "standard-sections", "double-sections", "standard-summary", "report-inline-title",
     "opening-alignment", "grouped-displays", "justified-inline", "inline-pass",
+    "manual-refs-jsbook", "manual-refs-jsreport",
+    "manual-refs-jsarticle", "manual-refs-left",
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
     "custom-tags", "label-aliases", "math-styles", "math-accents", "fence-scripts",
@@ -68,6 +70,9 @@ def export_case(api, file, name, directory, documents):
         raise ValueError("unexpected file command in generated fixture")
     required = {
         "custom-tags": [r"\tag*{特例A}", r"\tag{通常B}"],
+        "table-literals": [r"\subsection*{\texttt{notes/short-table.tex}}", r"{\small \texttt{sec:long-result-id}}"],
+        "manual-refs-left": [r"\begin{thebibliography}{10}", r"\raggedright", r"\bibitem{j}"],
+        "manual-refs-jsbook": [r"\begin{thebibliography}{10}", r"\cite{a}", r"\cite{j}"],
         "math-styles": [r"\scriptstyle", r"\scriptscriptstyle"],
         "math-accents": [r"\partial_{b}^{j} h = \partial_{b}^{j} h",
                          r"\check{V}", r"\dot{p}", r"\ddot{x}", r"\dddot{y}", r"\ddddot{z}",
@@ -286,6 +291,8 @@ def compile_and_check(name, directory, tex, env):
             if round(source_delta, 3) > 0.02 or (source_delta != 0 and output_delta > 0.0051):
                 raise ValueError(f"page {x.number + 1} sizes {x.rect} → {y.rect} → {z.rect}")
             check_text(name, y, z)
+            if name in JS["TABLE_LITERALS"]:
+                JS["check_table_literals"](x, z)
         targets = links(migrated)
         if links(exported) != targets:
             raise ValueError(f"link destinations {targets} → {links(exported)}")
