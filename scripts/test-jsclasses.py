@@ -242,6 +242,79 @@ VERTICAL_PREAMBLE = r"""\usepackage[dvipdfm,margin=20mm]{geometry}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{2pt}
 """
+QUOTATIONS = r"""引用の前。
+\begin{quote}
+一つ目の引用。
+
+左をそろえた段落。
+\end{quote}
+\begin{quotation}
+次の引用。
+
+字下げする段落。
+\end{quotation}
+引用の後。
+"""
+LECTURE_COVER = r"""\begin{center}
+{\LARGE\bfseries\gtfamily\color{ink}距離と $\ell^1$ 積\par}
+\vspace{2mm}
+{\large 著者名\par}
+\vspace{1.5mm}
+{\small 草稿\quad 改訂版}
+\end{center}
+\begin{quote}\small
+\textbf{概要}\quad 距離の和を考える。
+
+係数を $a$ とおく。
+\end{quote}
+\section{初めに}\label{sec:first}
+本文に戻る。
+\clearpage
+\phantomsection\label{sec:index}
+\pdfbookmark[1]{記号と式}{nav-index}
+\markboth{記号と式・索引}{}
+{\Large\gtfamily\bfseries\color{ink}記号と式\par}
+\breakline
+最初の節は第\ref{sec:first}節。
+"""
+LECTURE_REFS = r"""文献\cite[系1，$p=1$]{a}と\cite{b}。
+\begingroup
+\small\setlength{\parskip}{1pt}
+\makeatletter
+\renewcommand{\section}{\@ifstar{\sub}{\sub}}
+\makeatother
+\renewcommand{\refname}{参考文献}
+\phantomsection\label{sec:bib}\pdfbookmark[1]{参考文献}{sources}
+\begin{thebibliography}{9}
+\setlength{\itemsep}{2pt}
+\bibitem{b}文献乙。
+\bibitem{a}文献甲。
+\end{thebibliography}
+\noindent 引用先の節番号は各原稿に従う。
+\endgroup
+"""
+MATH_ALPHABETS = r"""記号 $\mathcal{X}$ と $\mathscr{X}$ と $\mathfrak{X}$ を区別する。
+
+条件 $\mathscr{A}_{i}$ と $\mathscr{C}^j$ を満たす $\mathfrak{a}_i$ を取る。
+
+添字 $X_{\mathscr{A}}$ と $Y_{\mathfrak{X}}$ と $Z_{x_{\mathscr{C}}}$ の場合。
+
+集合 $\mathscr{X}\subset\mathscr{C}$ 上で $\mathfrak{X}_{\mathcal{G}_{X,M}}$ を考える。
+
+分数を用いず $X/M$ と $V/Y$ を記す。添字 $X_{V,Y}$ と $W_{X/M}$ を比較する。
+"""
+# A text-style sum is exactly one em tall. TeX drops its subscripts
+# relative to the operator box, affecting the lineskip above a display.
+INLINE_OPERATORS = r"""次の和 $\sum_{i,j} a_{ij}$ について
+\[
+  S = \sum_{i,j} a_{ij}
+\]
+とおく。次の積 $\prod_{i,j} b_{ij}$ について
+\[
+  T = \prod_{i,j} b_{ij}
+\]
+とおく。添字のある文字 $x_{i,j}$ に戻る。
+"""
 VERTICAL_FLOW = r"""\setlength{\abovedisplayskip}{7pt}
 \setlength{\belowdisplayskip}{7pt}
 \setlength{\abovedisplayshortskip}{5pt}
@@ -538,6 +611,31 @@ LONGTABLE = r"""表\ref{tab:length}は\pageref{tab:length}ページ。
 次の段落。
 """
 
+PAIRED_TABLES = r"""\section{用語と出典}
+\subsection*{記号の対応}
+\begin{indexentries}
+距離と半径 & 前半で用いた記号と出典の一覧\\
+半径の比較 & 体積の比と集中の関係\\
+\end{indexentries}
+
+\subsection*{補題の対応}
+\begin{indexentries}
+定義の復習 & 序章で導入した記号の説明\\
+測度の随伴 & 第二章の補題\\
+\end{indexentries}
+次の段落。
+"""
+INDEX_ENTRIES = r"""\usepackage{booktabs,array}
+\newenvironment{indexentries}
+{\begin{center}\footnotesize
+ \setlength{\tabcolsep}{3pt}
+ \setlength{\emergencystretch}{3em}
+ \sloppy
+ \renewcommand{\arraystretch}{1.18}
+ \begin{tabular}{@{}p{.25\textwidth}p{.45\textwidth}@{}}
+ \toprule 項目 & 初出と説明\\\midrule}
+{\bottomrule\end{tabular}\end{center}}
+"""
 TABLE_SECTIONS = r"""頁と見出しを対応させる。
 \subsection*{最初の対応}
 \begin{longtable}[c]{@{}p{.50\textwidth}p{.14\textwidth}@{}}
@@ -1111,8 +1209,22 @@ x=1
         yield Case(cls, BOOK, "11pt,nomag*", cls, tolerance=0.3)
         yield Case(cls + "-chapter", CHAPTER + HEADINGS, cls=cls)
         yield Case(cls + "-columns", CHAPTER + HEADINGS, "twocolumn", cls)
+    yield Case("quotes", QUOTATIONS)
+    yield Case("quotes-columns", QUOTATIONS, "twocolumn")
+    yield Case("lecture-references", LECTURE_REFS, "11pt,nomag*,a4paper",
+               preamble=VERTICAL_PREAMBLE + r"\usepackage[hidelinks]{hyperref}" + "\n")
+    yield Case("lecture-cover", LECTURE_COVER, "10pt,a4paper",
+               preamble=VERTICAL_PREAMBLE + r"""\usepackage{xcolor}
+\definecolor{ink}{RGB}{18,52,81}
+\usepackage[hidelinks]{hyperref}
+""")
+    yield Case("math-alphabets", MATH_ALPHABETS, preamble="\\usepackage{mathrsfs}\n")
+    yield Case("text-spaces", "語の間隔。\n\n" + r"a\,b\:c\;d\enspace e\quad f\qquad g" + "\n")
+    yield Case("inline-operators", INLINE_OPERATORS, "11pt", "jsbook")
     yield Case("vertical-display", VERTICAL_FLOW, "11pt,nomag*,a4paper",
                preamble=VERTICAL_PREAMBLE)
+    yield Case("table-centers", PAIRED_TABLES, "11pt,a4paper,openany", "jsbook",
+               preamble=INDEX_ENTRIES)
     yield Case("table-sections", TABLE_SECTIONS, "11pt,a4paper,openany", "jsbook",
                preamble=r"""\usepackage[margin=24mm]{geometry}
 \usepackage{booktabs,longtable}
@@ -1688,7 +1800,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end", "lecture-cover", "lecture-references") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

@@ -21,7 +21,10 @@ impl Format {
             if let Some(after) = opaque(s).filter(|_| s.starts_with('%')) {
                 s = after;
             } else if let Some(t) = s.strip_prefix(r"\setlength") {
-                s = self.set("setlength", t)?;
+                let Some(rest) = self.set("setlength", t) else {
+                    return Some(s);
+                };
+                s = rest;
             } else if let Some(decl) =
                 declaration(s).filter(|d| d.name == "arraystretch" && d.count == 0)
             {
@@ -76,6 +79,7 @@ pub(super) struct Table {
     rows: Vec<Line>,
     caption: Option<String>,
     in_center: bool,
+    notes: BTreeSet<&'static str>,
 }
 
 struct Line {
@@ -518,12 +522,23 @@ impl Table {
         let ambient = size;
         let mut s = text.trim_start();
         let mut format = doc.table.clone();
+        let mut notes = BTreeSet::new();
         let kind = if center {
             loop {
                 s = format.settings(s)?;
-                let Some((name, tail)) = command(s).filter(|(c, _)| font(c).is_some()) else {
+                let Some((name, tail)) = command(s) else {
                     break;
                 };
+                if !doc.macros.contains_key(name) {
+                    if let Some((after, note)) = parameters::line_setting(name, tail) {
+                        notes.insert(note);
+                        s = after;
+                        continue;
+                    }
+                }
+                if font(name).is_none() {
+                    break;
+                }
                 size = if doc.slides {
                     doc.slide_spacing.em_for(name).round() as u8
                 } else {
@@ -888,11 +903,13 @@ impl Table {
                 spec,
                 caption,
                 in_center: doc.slides && center,
+                notes,
             },
             tail,
         ))
     }
     pub(super) fn write(self, doc: &mut Document, depth: usize) -> Result<()> {
+        doc.notes.extend(self.notes.into_iter().map(str::to_owned));
         if let Some(row) = &self.caption {
             write_caption(doc, row, depth)?;
         }

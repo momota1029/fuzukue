@@ -28,6 +28,41 @@ pub(super) fn opening(body: &str, js: bool, compact: bool, english: bool) -> (St
     (format!(r#"\{name}({size}{align}"{title}"){{"#), entries)
 }
 
+// A PDF bookmark can name the bibliography itself. Its real heading
+// stays inside the list so that the importer assigns the usual label
+// and the page footer and the source map point to the same place.
+pub(super) fn labelled(body: &str, compact: bool) -> (String, &str) {
+    let mut options = Vec::new();
+    if compact {
+        options.push("compact=true".to_owned());
+    }
+    let mut entries = body;
+    let gap = || {
+        let ("setlength", rest) = command(body.trim_start())? else {
+            return None;
+        };
+        let (key, rest) = super::arg(rest)?;
+        let (amount, rest) = group(rest)?;
+        let pt = amount
+            .trim()
+            .strip_suffix("pt")?
+            .trim()
+            .parse::<f64>()
+            .ok()?;
+        (key.trim() == r"\itemsep" && (0.0..=72.).contains(&pt)).then_some((pt, rest))
+    };
+    if let Some((pt, rest)) = gap() {
+        options.push(format!("itemsep={}", super::theme::native::number(pt)));
+        entries = rest;
+    }
+    let args = if options.is_empty() {
+        String::new()
+    } else {
+        format!("({})", options.join(", "))
+    };
+    (format!("\\bibliography_section{args}{{"), entries)
+}
+
 impl Items {
     pub(super) fn read(body: &str) -> Self {
         let mut items = BTreeMap::new();

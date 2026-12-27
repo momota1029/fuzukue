@@ -405,6 +405,14 @@ impl Document {
         if self.body_face != prior {
             self.set_body_face(prior);
         }
+        // The scanner only sees the expansion up to the end of the
+        // closing list. Apply its paragraph continuation to the outer tail.
+        if ["center", "quote", "quotation"]
+            .iter()
+            .any(|kind| def.close.trim_end().ends_with(&format!(r"\end{{{kind}}}")))
+        {
+            self.after_list_block(tail);
+        }
         self.notes.insert(format!("環境定義を展開: {name}"));
         Ok(Some(tail))
     }

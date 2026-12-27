@@ -2731,6 +2731,46 @@ After the list.
     }
 
     #[test]
+    fn js_size_groups_bind_only_the_open_paragraph_and_local_table() -> Result<()> {
+        let before = r"\documentclass{jsarticle}
+\usepackage{array}
+\newenvironment{indexentries}
+{\begin{center}\footnotesize
+ \setlength{\tabcolsep}{3pt}
+ \setlength{\emergencystretch}{3em}
+ \Urlmuskip=0mu plus 1mu\sloppy
+ \begin{tabular}{lr}}
+{\end{tabular}\end{center}}
+\begin{document}
+冒頭の式 $p=1$。";
+        let group = r"\begingroup
+\small\setlength{\parskip}{1pt}
+小さい文字。\par
+\endgroup
+\begin{indexentries}
+表中 & 項目\\
+\end{indexentries}
+次の段落。
+\end{document}";
+        for (separator, open) in [("\n", true), ("\n\n", false), ("\\par\n", false)] {
+            let input = format!("{before}{separator}{group}");
+            let doc = normalize::Document::parse(&input, false)?;
+            assert_eq!(doc.markers.iter().any(|m| m == r"\end_size(9)"), open);
+            assert!(!doc.markers.iter().any(|m| m == r"\body_font(8)"));
+            assert!(doc.notes.iter().any(|n| n.contains("URL の改行")));
+        }
+        verify_layout_fixture(
+            &format!("{before}\n{group}"),
+            &[
+                r"\end_size(9)",
+                r"\body_font(parskip=0.996, 9)",
+                r"\table(size=8, padding=3",
+                "\\noindent()\n\n次の段落。",
+            ],
+        )
+    }
+
+    #[test]
     fn jsclasses_retain_rich_headings_and_one_linked_bibliography() -> Result<()> {
         let input = r"\documentclass[11pt,nomag*]{jsarticle}
 \usepackage[margin=20mm]{geometry}
@@ -2761,6 +2801,7 @@ After the list.
                 "$$:eq_x",
                 "\\subtitle(grouped=true):\n    定義と例",
                 r#"\section_title(numbered=true, ref="sec_k")[空間 $"#,
+                "\\bibliography_section:\n    #:sec_bib 参考文献",
                 r"\number_ref:sec_k",
                 r"\paren_ref:eq_x",
                 r#"\citation("second")"#,

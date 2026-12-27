@@ -437,19 +437,7 @@ impl Layout {
     }
 
     pub fn parse(preamble: &str, body: &str, slides: bool) -> Self {
-        let ink = preamble
-            .split_once(r"\definecolor{ink}{HTML}")
-            .and_then(|p| group(p.1))
-            .and_then(|(v, _)| {
-                if v.len() != 6 || !v.is_ascii() {
-                    return None;
-                }
-                Some([
-                    u8::from_str_radix(&v[..2], 16).ok()?,
-                    u8::from_str_radix(&v[2..4], 16).ok()?,
-                    u8::from_str_radix(&v[4..], 16).ok()?,
-                ])
-            });
+        let ink = super::theme::color(preamble, "ink");
         // The compositor works in whole points. Round margins down to
         // avoid narrowing a line by almost two points on a dense slide.
         let margins = preamble
@@ -494,13 +482,11 @@ impl Layout {
                 let height = after.trim_start().strip_prefix("height")?.trim_start();
                 let end = height.find("pt")?;
                 let pt = points(&height[..end + 2])?;
-                let name = before
+                let color = before
                     .rsplit_once(r"\color")
-                    .and_then(|(_, s)| group(s))
-                    .map(|p| p.0);
-                let color = name
-                    .and_then(|s| super::theme::color(preamble, s))
-                    .or(ink)?;
+                    .and_then(|(_, s)| super::theme::color_argument(preamble, s))
+                    .and_then(|(rgb, _)| rgb)
+                    .unwrap_or([0; 3]);
                 (custom_head && (0.05..=5.).contains(&pt))
                     .then_some((color, (1000. * pt).round() as usize))
             });

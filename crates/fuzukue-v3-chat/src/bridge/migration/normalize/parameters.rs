@@ -1,5 +1,35 @@
 use super::jsclasses;
 
+// Table declarations may occur between \begin{center} and \begin{tabular}.
+// Consume only validated assignments, with the same migration notes as in
+// ordinary paragraphs. The caller commits the notes when its probe succeeds.
+pub(super) fn line_setting<'a>(cmd: &str, t: &'a str) -> Option<(&'a str, &'static str)> {
+    let (key, rest) = match cmd {
+        "sloppy" | "fussy" => {
+            return Some((
+                jsclasses::after_control_word(t),
+                "行分割の許容幅は Yumark で再計算",
+            ))
+        }
+        "setlength" => {
+            let (key, t) = super::arg(t)?;
+            let key = key.trim().strip_prefix('\\')?;
+            let (value, rest) = super::group(t)?;
+            if !layout_assignment(key, value)?.is_empty() {
+                return None;
+            }
+            (key, rest)
+        }
+        _ => (cmd, layout_assignment(cmd, t)?),
+    };
+    let note = match key {
+        "emergencystretch" => "非常時の単語間隔は Yumark の改行時に再計算",
+        "Urlmuskip" => "URL の改行許容幅は Yumark で再計算",
+        _ => "組版警告の閾値は PDF 出力に影響しないため省略",
+    };
+    Some((rest, note))
+}
+
 // Recognize only complete constant assignments. A font-dependent expression,
 // control sequence or malformed glue stays in the source for review.
 pub(super) fn layout_assignment<'a>(cmd: &str, tail: &'a str) -> Option<&'a str> {

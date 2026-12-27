@@ -1322,8 +1322,22 @@ impl Document {
         let gap = face.1.map_or_else(String::new, |n| {
             format!("parskip={}, ", jsclasses::decimal(n as f64 / 1000.))
         });
+        let command = format!("\\body_font({gap}{size})");
+        // A size immediately followed by \setlength{\parskip}{...}
+        // is a single change to the next paragraph. Keep its map token.
+        if let Some((i, previous)) = self.markers.iter_mut().enumerate().next_back() {
+            if previous.starts_with(r"\body_font(")
+                && self
+                    .text
+                    .trim_end()
+                    .ends_with(&format!("\u{e000}{i}\u{e001}"))
+            {
+                *previous = command;
+                return;
+            }
+        }
         self.paragraph();
-        self.emit(format!("\\body_font({gap}{size})"));
+        self.emit(command);
         self.paragraph();
     }
     fn vertical_space(&mut self, value: &str) {
@@ -2552,14 +2566,8 @@ impl Document {
                 continue;
             }
             if !self.macros.contains_key(cmd) {
-                if let Some(after) = parameters::layout_assignment(cmd, t) {
-                    self.notes.insert(if cmd == "emergencystretch" {
-                        "非常時の単語間隔は Yumark の改行時に再計算".into()
-                    } else if cmd == "Urlmuskip" {
-                        "URL の改行許容幅は Yumark で再計算".into()
-                    } else {
-                        "組版警告の閾値は PDF 出力に影響しないため省略".into()
-                    });
+                if let Some((after, note)) = parameters::line_setting(cmd, t) {
+                    self.notes.insert(note.into());
                     s = after;
                     continue;
                 }
@@ -3399,7 +3407,7 @@ impl Document {
                                     n = size;
                                     body = inner;
                                 }
-                                self.emit(format!("\\quote({n}){{"));
+                                self.emit(format!("\\{kind}({n}){{"));
                             }
                             self.paragraph();
                             self.render_alignment(body, depth)?;
@@ -3601,11 +3609,22 @@ impl Document {
                                             .macros
                                             .get("section")
                                             .is_some_and(|(_, s)| s.contains(r"\sub"));
-                                    self.emit(if compact {
-                                        "\\division(\"sub-star\"){\n\n"
+                                    let plain = jsclasses::literal(&title).is_some()
+                                        && !title.contains(['[', ']', '*'])
+                                        && !title.contains("//");
+                                    if plain {
+                                        let (start, entries) = manual::labelled(next, compact);
+                                        self.reference_list = true;
+                                        next = entries;
+                                        self.emit(start);
+                                        self.paragraph();
                                     } else {
-                                        "\\division(\"section-star\"){\n\n"
-                                    });
+                                        self.emit(if compact {
+                                            "\\division(\"sub-star\"){\n\n"
+                                        } else {
+                                            "\\division(\"section-star\"){\n\n"
+                                        });
+                                    }
                                     self.heading(
                                         "section",
                                         &title,
@@ -3613,8 +3632,10 @@ impl Document {
                                         depth,
                                         false,
                                     )?;
-                                    self.emit("}");
-                                    self.paragraph();
+                                    if !plain {
+                                        self.emit("}");
+                                        self.paragraph();
+                                    }
                                 } else {
                                     self.text.push_str(if self.captions.live {
                                         "\\section*{References}\n"
@@ -5127,7 +5148,7 @@ impl Document {
                             } else if let Some((mark, rest)) =
                                 layout::repeated_bookmark(title, next).filter(|_| {
                                     self.layout.js.is_some()
-                                        && self.layout.has_line()
+                                        && (self.layout.custom_head || self.layout.has_line())
                                         && following_heading.is_some()
                                 })
                             {
@@ -5281,6 +5302,9 @@ impl Document {
                         self.listing_defaults.clone(),
                     ));
                     self.scopes.push(BTreeMap::new());
+                    // The newline after this control word is not a
+                    // second end-of-line when the group is on its own line.
+                    next = jsclasses::after_control_word(t);
                 }
                 "endgroup" => {
                     if let Some((table, face, listings)) = groups.pop() {
@@ -5288,6 +5312,21 @@ impl Document {
                         self.table = table;
                         self.listing_defaults = listings;
                         if self.body_face != face {
+                            // A text paragraph still open at \endgroup is
+                            // broken at the restored baseline skip, just
+                            // as for { ... } with a size declaration.
+                            let before = &input[..input.len() - s.len()];
+                            let size = |n| if n == 0 { 10 } else { n };
+                            if self.layout.js.is_some()
+                                && size(self.body_face.0) != size(face.0)
+                                && !after_paragraph(before)
+                                && !self.text.ends_with("\n\n")
+                                && !self.text.trim_end().is_empty()
+                            {
+                                let n = size(face.0);
+                                self.paragraph();
+                                self.emit(format!(r"\end_size({n})"));
+                            }
                             self.set_body_face(face);
                         }
                     }
@@ -5309,10 +5348,6 @@ impl Document {
                     next = jsclasses::after_control_word(t);
                 }
                 "centering" => self.table.centered = true,
-                "sloppy" | "fussy" if !self.macros.contains_key(cmd) => {
-                    self.notes.insert("行分割の許容幅は Yumark で再計算".into());
-                    next = jsclasses::after_control_word(t);
-                }
                 "bfseries" | "normalfont" | "gtfamily" | "sffamily" | "itshape" | "rmfamily"
                 | "noindent" | "selectfont" | "nobreak" | "raggedright" | "raggedleft"
                 | "protect" | "midrule" | "bottomrule" | "toprule" | "hline" | "phantomsection"
@@ -5577,7 +5612,22 @@ impl Document {
                         || t.trim_start().starts_with(r"\setlength")
                         || t.trim_start_matches([' ', '\t', '\r']).starts_with('\n')) =>
                 {
-                    self.set_body_face((font(cmd).unwrap(), self.body_face.1));
+                    let size = font(cmd).unwrap();
+                    if let Some(prior) = input[..input.len() - s.len()]
+                        .trim_end()
+                        .strip_suffix(r"\begingroup")
+                    {
+                        // If the group starts before \par, the previous
+                        // line adopts this size's leading and xkanjiskip.
+                        if !after_paragraph(prior)
+                            && !self.text[self.preamble_end..].trim().is_empty()
+                            && !self.text.trim_end_matches([' ', '\t']).ends_with("\n\n")
+                        {
+                            self.paragraph();
+                            self.emit(format!(r"\end_size({size})"));
+                        }
+                    }
+                    self.set_body_face((size, self.body_face.1));
                     next = jsclasses::after_control_word(t);
                 }
                 _ if font(cmd).is_some() => {

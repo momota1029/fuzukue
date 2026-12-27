@@ -41,7 +41,8 @@ SMOKE = TABLES | FIGURES | FLOWS | {
     "page-points", "matter", "jsreport", "book-parts-toc",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
-    "counter-families", "list-numbering", "list-resume", "vertical-display", "longtable-c", "table-sections",
+    "counter-families", "list-numbering", "list-resume", "vertical-display", "lecture-cover",
+    "longtable-c", "table-sections", "table-centers", "quotes", "quotes-columns", "lecture-references", "inline-operators", "math-alphabets", "text-spaces",
 }
 # Edit only a disposable server document. Replacements have the same width
 # so the original drawing coordinates still make a useful comparison.
@@ -93,7 +94,17 @@ def export_case(api, file, name, directory, documents):
         "runin-fonts": [r"\paragraph{Metric と距離}", r"\subparagraph{Measure と測度}",
                         r"\paragraph*{mm 空間と集中．}"],
         "runin-break": [r"\paragraph{距離と集中}"],
+        "text-spaces": [r"a\,b\:c\;d\enspace e\quad f\qquad g"],
+        "math-alphabets": [r"\mathcal{X}", r"\mathscr{X}", r"\mathfrak{X}",
+                           r"\mathscr{A}_{i}", r"\mathfrak{X}_{\mathcal{G}_{X, M}}"],
         "vertical-display": [r"\hrule width "],
+        "lecture-cover": [r"\begin{center}", r"{\LARGE\bfseries\gtfamily", r"\end{center}",
+                          "\\begin{quote}\n  \\small\n  ", r"\textbf{概要}\quad ", r"\end{quote}",
+                          r"\section{初めに}\label{sec:first}", r"\parthead*{記号と式}\label{sec:index}",
+                          r"\markboth{記号と式・索引}{}", r"\newcommand{\breakline}"],
+        "lecture-references": [r"\begin{thebibliography}", r"\end{thebibliography}",
+                               r"\label{sec:bib}", r"\setlength{\itemsep}{2pt}",
+                               r"\cite[系1，$ p = 1 $]{a}", r"\cite{b}", r"\bibitem{a}", r"\bibitem{b}"],
         "book-open-left": [r",openleft]{jsbook}"],
         "book-explicit-toc": [r"\phantomsection\addcontentsline{toc}{chapter}{参考文献}",
                               r"\addcontentsline{toc}{chapter}{序章}", r"\markboth{序章}{}"],
@@ -108,6 +119,16 @@ def export_case(api, file, name, directory, documents):
         raise ValueError("an independent contents line was lost or a paired entry was repeated")
     if name == "book-page-titles" and tex.count(r"\markboth{") != 2:
         raise ValueError("a running title was repeated")
+    if name in ("quotes", "quotes-columns"):
+        required.extend([r"\begin{quote}", r"\end{quote}", r"\begin{quotation}", r"\end{quotation}"])
+        for env in ("quote", "quotation"):
+            if tex.count(r"\begin{" + env + "}") != 1:
+                raise ValueError(f"one {env} must span both paragraphs")
+    if name == "lecture-cover":
+        if re.search(r"\\(?:titleformat|titlespacing|renewcommand)\*?\{\\section\}", tex):
+            raise ValueError("a lecture heading changed the class section format")
+        if not re.search(r"\\begin\{center\}\s*\{\\LARGE.*?著者名.*?改訂版.*?\\end\{center\}", tex, re.S):
+            raise ValueError("the lecture title escaped its center environment")
     if name in ("book-header-iso", "book-header-jis", "book-header-override"):
         geometry = {"book-header-iso": "margin=22mm", "book-header-jis": "b5j,margin=22mm",
                     "book-header-override": "a4paper,margin=22mm"}[name]
@@ -141,6 +162,16 @@ def export_case(api, file, name, directory, documents):
                          r"(?:\[[^\]]*\])?\s*\\item\s+前半の文章。\s*"
                          r"\\item\s+後半の文章。\s*\\end\{enumerate\}\s*\\end\{proof\}", tex):
             raise ValueError("proof lost a real list item")
+    if name == "table-centers":
+        pair = (r"\\begin\{center\}\s*\\footnotesize\s*"
+                r"(?:(?!\\end\{center\}).)*?\\begin\{tabular\}"
+                r".*?\\end\{tabular\}\s*\\end\{center\}")
+        if len(re.findall(pair, tex, re.S)) != 2 or r"\noindent 次の段落。" not in tex:
+            raise ValueError("centered tables must keep their local size and paragraph continuation")
+    if name == "lecture-references":
+        for size in (r"\small", r"\normalsize"):
+            if tex.count(size) != 1 or size + "\\par\n\\setlength{\\parskip}" not in tex:
+                raise ValueError("size at the paragraph boundary should be set exactly once")
     if name in FIGURES:
         required.append(r"\begin{tikzpicture}")
     if name in TABLES:
@@ -314,6 +345,12 @@ def compile_and_check(name, directory, tex, env):
             if round(source_delta, 3) > 0.02 or (source_delta != 0 and output_delta > 0.0051):
                 raise ValueError(f"page {x.number + 1} sizes {x.rect} → {y.rect} → {z.rect}")
             check_text(name, y, z)
+            if name in ("lecture-cover", "quotes", "quotes-columns", "lecture-references"):
+                original_letters = list(JS["glyphs"](x))
+                exported_letters = list(JS["glyphs"](z))
+                if any(a[0] != b[0] or max(abs(v - w) for v, w in zip(a[1:], b[1:])) > .02
+                       for a, b in zip(original_letters, exported_letters, strict=True)):
+                    raise ValueError("lecture title, quote or ordinary section moved")
             if name.startswith("book-header-"):
                 JS["check_book_headers"](x, z)
             if name == "runin-fonts":
