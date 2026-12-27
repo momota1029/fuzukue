@@ -359,6 +359,40 @@ fn dashes_in_every_document_class_leave_urls_and_code_unchanged() {
 }
 
 #[test]
+fn only_a_line_initial_number_or_dash_can_start_a_yumark_list() {
+    let mut d = Document::default();
+    d.render("Page 10. A - B\n  12. Item\n- Another\n", 0)
+        .unwrap();
+    assert!(d.text.starts_with("Page 10. A - B\n"));
+    assert_eq!(d.markers, [r#"\chars(".")"#, r#"\chars("-")"#]);
+}
+
+#[test]
+fn text_quotes_do_not_escape_as_markdown_or_change_literal_tokens() {
+    let mut d = Document::default();
+    d.render(
+        r"``Two words,'' \textquotedblleft{}more\textquotedblright{} \lq one\rq{} isn't two. ",
+        0,
+    )
+    .unwrap();
+    assert_eq!(d.text, "“Two words,” “more” ‘one’ isn't two. ");
+    d.render(
+        r"\verb|``foo''| \texttt{``foo''} \url{https://a.org/x''y} https://a.org/a''b",
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        d.markers,
+        [
+            r#"\code("``foo''")"#,
+            r#"\code("``foo''")"#,
+            r#"\url("https://a.org/x''y")"#,
+            r#"\chars("https://a.org/a''b")"#,
+        ]
+    );
+}
+
+#[test]
 fn identifiers_in_declared_url_commands_remain_breakable_code() {
     let mut d = Document::default();
     d.crossrefs

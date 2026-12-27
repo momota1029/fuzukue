@@ -257,6 +257,10 @@ fn literal(text: &str) -> String {
             }
             '–' => s.push_str("--"),
             '—' => s.push_str("---"),
+            '“' => s.push_str("``"),
+            '”' => s.push_str("''"),
+            '‘' => s.push_str(r"\textquoteleft{}"),
+            '’' => s.push_str(r"\textquoteright{}"),
             _ => s.push(c),
         }
     }
@@ -316,6 +320,12 @@ impl<'a> Correspondence<'a> {
         let input = part(self.target, &self.new, after.clone());
         ensure!(!input.contains('\0'), "無効な文字が含まれています");
         if !self.tex {
+            // Check the source of the edit. Only literal() may introduce
+            // TeX controls here, including explicit opening/closing quotes.
+            ensure!(
+                !input.contains('\\'),
+                "Yumark のコマンドには構造変換が必要です"
+            );
             // Never insert an unprinted Yumark math word (e.g. dot, cal,
             // subset) as LaTeX letters. Keep simple number corrections local.
             let in_math = prev(after.start).is_some_and(|t| t.math);
@@ -382,6 +392,15 @@ impl<'a> Correspondence<'a> {
                         // In AMS output the authors may follow \begin{document}
                         // even when the original declares them in the preamble.
                         true
+                    } else if !self.tex
+                        && neighbours
+                        && a.end() < b.offset
+                        && prev_space != next_space
+                    {
+                        // Keep the existing white space outside the new
+                        // punctuation. “word” starts at the right token,
+                        // its closing mark belongs to the left one.
+                        prev_space
                     } else if left.contains('\n') != right.contains('\n') {
                         right.contains('\n')
                     } else {
@@ -440,17 +459,6 @@ impl<'a> Correspondence<'a> {
         if src.contains("\r\n") {
             text = text.replace("\r\n", "\n").replace('\n', "\r\n");
         }
-        ensure!(
-            self.tex
-                || !text.contains('\\')
-                || text
-                    .replace(r"\%", "")
-                    .replace(r"\#", "")
-                    .replace(r"\&", "")
-                    .find('\\')
-                    .is_none(),
-            "Yumark のコマンドには構造変換が必要です"
-        );
         Ok(Patch {
             path: file.path.clone(),
             start,

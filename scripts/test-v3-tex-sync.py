@@ -709,6 +709,36 @@ def table_literals(root):
     request(root, "clean")
 
 
+def quotation_marks(root):
+    main, draft = root / ENTRY, root / DRAFT
+    main.parent.mkdir(parents=True)
+    original = br"""\documentclass{amsart}
+\begin{document}
+He said ``some words,'' on pages 2--5.  % retain spacing
+
+Check $f''(x)$ and \verb|``raw''|.
+
+A plain title remains.
+\end{document}
+""".replace(b"\n", b"\r\n")
+    main.write_bytes(original)
+    request(root, "applied", action="sync")
+    source = draft.read_text()
+    assert "He said “some words,” on pages 2–5." in source
+    assert r'''\code("``raw''")''' in source
+    change(main, "some words", "their words")
+    change(draft, "plain title", "“quoted title”")
+    request(root, "applied", action="sync")
+    expected = original.replace(b"some words", b"their words").replace(b"plain title", b"``quoted title''")
+    assert main.read_bytes() == expected
+    assert "“their words,”" in draft.read_text() and "“quoted title”" in draft.read_text()
+    request(root, "clean")
+    change(draft, "their words", "new words")
+    request(root, "applied", action="sync")
+    assert main.read_bytes() == expected.replace(b"their words", b"new words")
+    request(root, "clean")
+
+
 def accent_commands(root):
     # Preserve the author's braces, control-word spacing, comment and
     # line endings. A dot before a group is still a product.
@@ -2144,6 +2174,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, page_titles, typed_references, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, page_titles, typed_references, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

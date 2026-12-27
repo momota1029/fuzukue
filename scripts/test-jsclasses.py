@@ -1220,6 +1220,12 @@ x=1
 """)
     yield Case("math-alphabets", MATH_ALPHABETS, preamble="\\usepackage{mathrsfs}\n")
     yield Case("text-spaces", "語の間隔。\n\n" + r"a\,b\:c\;d\enspace e\quad f\qquad g" + "\n")
+    yield Case("roman-quotes", r"""約物の比較。
+
+\noindent He wrote ``one word,'' and ``two words.'' End. 終
+
+\noindent Page 2--5. A---B. The \textquoteleft{}single\textquoteright{} mark. 次
+""")
     # Natural width 472pt, measure 406.86pt. Even removing all the
     # space on only one side of each plus cannot make this line fit.
     tight = "前の行。\n\\[\n" + "+".join(["x"] * 27) + "\n\\]\n後の行。\n"
@@ -1496,6 +1502,21 @@ def head_rule(a, b):
 TABLE_LITERALS = {"table-literals", "table-series", "table-nomag", "table-boundaries", "table-depth"}
 
 
+def check_roman_marks(a, b, tolerance):
+    def marks(page):
+        return [(ch["c"], *ch["origin"], span["size"])
+                for block in page.get_text("rawdict")["blocks"]
+                for line in block.get("lines", [])
+                for span in line["spans"] for ch in span["chars"]
+                if ch["c"] in "“”‘’–—"]
+
+    original = marks(a)
+    assert "".join(p[0] for p in original) == "“”“”–—‘’", original
+    for before, after in zip(original, marks(b), strict=True):
+        if before[0] != after[0] or max(abs(x-y) for x, y in zip(before[1:], after[1:])) > tolerance:
+            raise ValueError(f"Roman punctuation moved: {before} -> {after}")
+
+
 def check_book_headers(a, b):
     def folio(page):
         number = str(page.number + 1)
@@ -1589,6 +1610,8 @@ def compare(case, path):
                 check_runin_fonts(b)
             if case.name.startswith("link-colors-"):
                 check_link_colors(a, b)
+            if case.name == "roman-quotes":
+                check_roman_marks(a, b, .12)
             if case.name in TABLE_LITERALS:
                 check_table_literals(a, b)
             if case.name.startswith("manual-refs-"):

@@ -42,7 +42,7 @@ SMOKE = TABLES | FIGURES | FLOWS | {
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
     "counter-families", "list-numbering", "list-resume", "vertical-display", "lecture-cover",
-    "longtable-c", "table-sections", "table-centers", "quotes", "quotes-columns", "lecture-references", "inline-operators", "math-alphabets", "text-spaces",
+    "longtable-c", "table-sections", "table-centers", "quotes", "quotes-columns", "lecture-references", "inline-operators", "math-alphabets", "text-spaces", "roman-quotes",
     "tight-display", "tight-groups", "inline-groups", "typed-refs", "typed-refs-linked", "typed-refs-many", "typed-refs-nosort",
 }
 # Edit only a disposable server document. Replacements have the same width
@@ -96,6 +96,8 @@ def export_case(api, file, name, directory, documents):
                         r"\paragraph*{mm 空間と集中．}"],
         "runin-break": [r"\paragraph{距離と集中}"],
         "text-spaces": [r"a\,b\:c\;d\enspace e\quad f\qquad g"],
+        "roman-quotes": ["``one word,''", "``two words.''", "Page 2--5.", "A---B.",
+                         r"\textquoteleft{}single\textquoteright{}"],
         "math-alphabets": [r"\mathcal{X}", r"\mathscr{X}", r"\mathfrak{X}",
                            r"\mathscr{A}_{i}", r"\mathfrak{X}_{\mathcal{G}_{X, M}}"],
         "vertical-display": [r"\hrule width "],
@@ -368,6 +370,8 @@ def compile_and_check(name, directory, tex, env):
                 JS["check_runin_fonts"](z)
             if name.startswith("link-colors-"):
                 JS["check_link_colors"](x, z)
+            if name == "roman-quotes":
+                JS["check_roman_marks"](x, z, .01)
             if name in JS["TABLE_LITERALS"]:
                 JS["check_table_literals"](x, z)
         targets = links(migrated)

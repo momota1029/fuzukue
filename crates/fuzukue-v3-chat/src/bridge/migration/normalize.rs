@@ -2433,19 +2433,21 @@ impl Document {
                         .find(|c: char| c.is_whitespace() || "\\{}$".contains(c))
                         .unwrap_or(s.len());
                     let url = &s[..end];
-                    if url.contains("--") {
+                    if url.contains("--") || url.contains("``") || url.contains("''") {
                         self.plain_or_literal(url);
                         s = &s[end..];
                         continue;
                     }
                 }
-                if s.starts_with("--") {
-                    let (dash, skip) = if s.starts_with("---") {
-                        ('—', 3)
-                    } else {
-                        ('–', 2)
-                    };
-                    self.text.push(dash);
+                let ligature = match s.as_bytes() {
+                    [b'-', b'-', b'-', ..] => Some(('—', 3)),
+                    [b'-', b'-', ..] => Some(('–', 2)),
+                    [b'`', b'`', ..] => Some(('“', 2)),
+                    [b'\'', b'\'', ..] => Some(('”', 2)),
+                    _ => None,
+                };
+                if let Some((mark, skip)) = ligature {
+                    self.text.push(mark);
                     s = &s[skip..];
                     continue;
                 }
@@ -2499,12 +2501,19 @@ impl Document {
                 // TeX has no Markdown list prefix. Keep an ordinary dot
                 // or hyphen from turning the entire following text run
                 // (including our generated markers) into a literal block.
-                let prefix = c == '.'
-                    && s.starts_with(". ")
-                    && self.text.ends_with(|v: char| v.is_ascii_digit())
-                    || c == '-'
-                        && s.starts_with("- ")
-                        && (self.text.is_empty() || self.text.ends_with(char::is_whitespace));
+                let at_line_start = |text: &str| {
+                    let left = text.trim_end_matches([' ', '\t']);
+                    left.is_empty() || left.ends_with(['\n', '\u{e001}'])
+                };
+                let prefix = match c {
+                    '.' if s.starts_with(". ")
+                        && self.text.ends_with(|v: char| v.is_ascii_digit()) =>
+                    {
+                        at_line_start(self.text.trim_end_matches(|v: char| v.is_ascii_digit()))
+                    }
+                    '-' if s.starts_with("- ") => at_line_start(&self.text),
+                    _ => false,
+                };
                 // A single slash is text. Preserve it through the TeX pass
                 // without constructing a comment in the Yumark source.
                 if c == '/' && !s.starts_with("//") && !s.starts_with("/*") {
@@ -4092,8 +4101,16 @@ impl Document {
                     });
                     next = &t[1..];
                 }
-                "textendash" | "textemdash" => {
-                    self.text.push(if cmd == "textendash" { '–' } else { '—' });
+                "textendash" | "textemdash" | "textquotedblleft" | "textquotedblright"
+                | "textquoteleft" | "textquoteright" | "lq" | "rq" => {
+                    self.text.push(match cmd {
+                        "textendash" => '–',
+                        "textemdash" => '—',
+                        "textquotedblleft" => '“',
+                        "textquotedblright" => '”',
+                        "textquoteleft" | "lq" => '‘',
+                        _ => '’',
+                    });
                     next = t
                         .strip_prefix("{}")
                         .unwrap_or_else(|| t.trim_start_matches([' ', '\t']));
