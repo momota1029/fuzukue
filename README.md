@@ -6,11 +6,11 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.24/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.24/SHA256SUMS)
+**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/SHA256SUMS)
 
 Open the file and select **Install**. The offline installer adds Fuzukue to your Start menu without administrator access. Adding the terminal command to your PATH is optional. Windows may warn you because the installer is unsigned.
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.24) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.25) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
 In **Chat**, open **+ → Help and controls** or **+ → Development**. Type `/help en yulang` for a function and a test you can copy, or `/open yulang` to draft a development task.
 

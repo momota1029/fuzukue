@@ -9,11 +9,16 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.24](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.24) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.25](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.25) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。開発の操作は［対話］にまとまっている。
 [チャットを選ぶ](#チャットを選ぶ)と、同じ保存先・モードのサーバーがあれば接続し、なければこの端末内で起動する。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見本の原稿を開き、紙面で本文を直して PDF に書き出すところから試せる。
 ［対話］の［プロジェクト］からフォルダを選ぶと、[TeX 一括移行](project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)で複数の原稿を下書きにできる。
+
+preview.25 では、[PGFPlots の式と凡例](../tex-sync.md#グラフの式と凡例を編集する)を Yumark から編集し、元の TeX に反映できる。
+[グラフの作例](../../examples/tex-sync-plot/README.md)で、曲線の幅を変えてから共著者が軸名を直す手順を試せる。
+AMS 数式、和文の柱と段落見出しを改善した。以前の対応表に残る [参照 PDF の位置情報](../tex-sync.md#旧版で取り込んだ-pdf-の位置を合わせ直す)も同期時に更新できる。
+この版には [Yulang preview.23](https://github.com/momota1029/yulang/commit/9ec96917da1aa9c11ae3281cb9060b1bc68a025f) を同梱した。
 
 preview.24 では、[Beamer の見出しや下線、枠の角、段組みの余白](../tex-sync.md#beamer-の見出しと余白を編集する)を調整できる。
 Mac で新しい作業コピーを作るときは、`.temp/` にある原稿と同名の参照 PDF も取り込み、生成時のままの文献一覧を作り直す。
@@ -56,7 +61,7 @@ preview.10 以降は、[節だけを移す場合と原本が足りない場合](
 [執筆用カードを作業コピーで編集する](project-dialogue.md#執筆用カードを作業コピーで編集する)を参照。
 
 導入スクリプトは版ごとに取得する。スクリプトは配布ファイルの SHA-256 を照合してから展開する。
-Windows インストーラーを含む配布物の照合値は [SHA256SUMS](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.24/SHA256SUMS) にある。
+Windows インストーラーを含む配布物の照合値は [SHA256SUMS](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/SHA256SUMS) にある。
 Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
 組織のポリシーなどで実行できない場合は、設定を変えずにソースからのビルドを検討する。
 
@@ -99,7 +104,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.24/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -112,7 +117,7 @@ curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-previe
 
 ### Windows から導入する
 
-1. [Windows x64 版 Fuzukue-Setup.exe](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.24/Fuzukue-Setup.exe) をダウンロードして開く。
+1. [Windows x64 版 Fuzukue-Setup.exe](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/Fuzukue-Setup.exe) をダウンロードして開く。
 2. ［インストール］を押す。既に導入済みのときは、同じ導入先を使う画面とサーバーを終了してから［更新］を押す。ターミナルでも使いたい場合だけ PATH への追加を選ぶ。
 3. 初回の起動時に［Windows］か［Windows + WSL］を選ぶ。次回からはスタートメニューの「Fuzukue v3」で起動できる。
 
@@ -125,7 +130,7 @@ curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-previe
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.24/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -1141,7 +1146,7 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `APPS_REV` に固定している。[TeX 移行用の組版エンジン](../../tools/tex-layout/README.md)を全環境で使う。ビルドには公開権限を渡さない。
-公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.24`。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.25`。
 `main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の6ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
@@ -1157,7 +1162,7 @@ Windows 用 ZIP、`preview-windows-setup` の `Fuzukue-Setup.exe`、通常の Ma
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py --cards --windows-setup input staged v3.0.0-preview.24
+python3 -B scripts/release/prepare-v3.py --cards --windows-setup input staged v3.0.0-preview.25
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 
