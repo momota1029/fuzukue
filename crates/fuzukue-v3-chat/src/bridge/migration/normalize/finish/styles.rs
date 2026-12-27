@@ -29,7 +29,10 @@ fn binding_available(header: &str, extra: &str, name: &str) -> bool {
 // while the body ends at the original environment boundary. Move the
 // size scope inside the title without moving text or map coordinates.
 pub(super) fn block_sizes(old: &str, edits: &mut Vec<Change>) {
-    let block = |s: &str| matches!(s, r"\block[" | r"\alertblock[" | r"\exampleblock[");
+    let block = |s: &str| {
+        matches!(s, r"\block[" | r"\alertblock[" | r"\exampleblock[")
+            || s.starts_with(r"\callout") && s.ends_with('[')
+    };
     if !edits.iter().any(|c| block(&c.insert)) {
         return;
     }
@@ -205,7 +208,12 @@ pub(super) fn palette(preamble: &str, header: &str, edits: &mut [Change], extra:
 
 // Only the writer's complete openings are eligible. Avoid changing the
 // user's examples or treating arbitrary content as a program fragment.
-pub(super) fn boxes(header: &str, edits: &mut [Change], extra: &mut String) {
+pub(super) fn boxes(
+    header: &str,
+    edits: &mut [Change],
+    extra: &mut String,
+    names: &BTreeMap<String, String>,
+) {
     let mut uses = BTreeMap::<String, Vec<usize>>::new();
     for (i, edit) in edits.iter().enumerate() {
         let Some(spec) = edit
@@ -225,11 +233,13 @@ pub(super) fn boxes(header: &str, edits: &mut [Change], extra: &mut String) {
     }
     let mut groups = uses
         .into_iter()
-        .filter(|(s, set)| set.len() > 1 || s.len() > 64)
+        .filter(|(s, set)| set.len() > 1 || s.len() > 64 || names.contains_key(&format!("({s})")))
         .collect::<Vec<_>>();
     groups.sort_by_key(|(_, set)| (std::cmp::Reverse(set.len()), set[0]));
     for (spec, set) in groups.into_iter().take(24) {
-        let root = if spec.contains("bar=true") {
+        let root = if let Some(name) = names.get(&format!("({spec})")) {
+            name.as_str()
+        } else if spec.contains("bar=true") {
             "side_note"
         } else {
             "note_box"

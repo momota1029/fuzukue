@@ -25,6 +25,7 @@ pub(super) struct Japanese {
     pub class: Class,
     pub english: bool,
     pub xe: bool,
+    design: u8,
     pub columns: bool,
     pub secnumdepth: i8,
     document_equations: bool,
@@ -646,6 +647,35 @@ impl Dimensions {
     }
 }
 impl Japanese {
+    // Standard size10/11/12.clo. \linespread takes effect on the next
+    // font selection. Keep a local switch inside its original group.
+    pub(super) fn spread<'a>(
+        &self,
+        cmd: &str,
+        tail: &'a str,
+    ) -> Option<(f64, f64, &'a str, &'a str)> {
+        if !self.xe {
+            return None;
+        }
+        let ("linespread", tail) = super::command(tail.trim_start())? else {
+            return None;
+        };
+        let (factor, tail) = group(tail)?;
+        let factor = number(factor).filter(|f| (0.65..=3.).contains(f))?;
+        let ("selectfont", tail) = super::command(tail.trim_start())? else {
+            return None;
+        };
+        let (size, pitch) = match (self.design, cmd) {
+            (10, "footnotesize") => (8., 9.5),
+            (10, "small") | (11, "footnotesize") => (9., 11.),
+            (10, "normalsize") | (11, "small") | (12, "footnotesize") => (10., 12.),
+            (11, "normalsize") | (12, "small") => (10.95, 13.6),
+            (12, "normalsize") => (12., 14.5),
+            _ => return None,
+        };
+        let (body, rest) = super::slide_spacing::point_scope(tail);
+        (!body.trim().is_empty()).then_some((size, pitch * factor, body.trim(), rest))
+    }
     pub fn read(preamble: &str, body: &str) -> Option<Self> {
         let clean = strip_comments(preamble);
         let s = clean.as_str();
@@ -1273,6 +1303,7 @@ impl Japanese {
             class,
             english: standard || flag("english"),
             xe,
+            design,
             columns,
             secnumdepth,
             document_equations: class == Class::Article && !section_equations,

@@ -15,6 +15,7 @@ pub(super) enum Foot {
     Section { baseline: f64 },
     End { right: f64, baseline: f64 },
     Text { prefix: String, baseline: f64 },
+    Count { prefix: String, baseline: f64 },
 }
 pub(in super::super) struct Furniture {
     pub(super) head: Option<Head>,
@@ -98,6 +99,20 @@ impl Furniture {
                     return Some(Foot::End {
                         right,
                         baseline: screen.height - gap - 0.12 * em * PT * 0.962216,
+                    });
+                }
+            }
+            // A colored text label on the left and a separately colored
+            // current/total counter on the right are both editable.
+            if let Some((left, right)) = s.split_once(r"\hfill") {
+                let right = right.split_whitespace().collect::<String>();
+                if right.contains(r"\insertframenumber/\inserttotalframenumber") {
+                    let (_, tail) = group(left.split_once(r"\textcolor")?.1)?;
+                    let prefix = literal(group(tail)?.0.trim().strip_prefix(r"\scriptsize")?)?;
+                    let script_ex = if screen.size == 11 { 8. } else { 7. } * PT * 0.52832;
+                    return Some(Foot::Count {
+                        prefix,
+                        baseline: screen.height - dim(s, "dp=", script_ex)?,
                     });
                 }
             }

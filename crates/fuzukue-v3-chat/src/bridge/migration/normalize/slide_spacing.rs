@@ -33,6 +33,21 @@ pub(super) fn design(base: u8, name: &str) -> Option<u8> {
 
 const PT: f64 = 72. / 72.27;
 
+// Recognize a single, explicitly ended title line. Do not consume
+// additional paragraphs, other commands, or the end of the frame.
+pub(super) fn overlay_line(s: &str) -> Option<(&str, &str)> {
+    let line = s.trim_start();
+    let ("hspace", t) = command(line)? else {
+        return None;
+    };
+    let (_, t) = group(t.trim_start_matches('*'))?;
+    let (_, t) = group(t.trim_start())?;
+    let ("par", end) = command(t.trim_start())? else {
+        return None;
+    };
+    Some((&line[..line.len() - t.len()], end))
+}
+
 fn length(value: &str, em: f64) -> Option<i32> {
     let text = value.split_whitespace().next()?;
     let bp = if let Some(s) = text.strip_suffix("em") {
@@ -121,6 +136,13 @@ impl Spacing {
     }
     pub(super) fn em(&self) -> f64 {
         self.em_for(self.active.font)
+    }
+    pub(super) fn font(&self) -> &'static str {
+        self.active.font
+    }
+    pub(super) fn horizontal(&self, value: &str) -> Option<(i32, i32)> {
+        let em = self.em();
+        Some((length(value, em)?, (1000. * em * PT).round() as i32))
     }
     pub(super) fn em_for(&self, name: &str) -> f64 {
         let base = self.normal as u8;

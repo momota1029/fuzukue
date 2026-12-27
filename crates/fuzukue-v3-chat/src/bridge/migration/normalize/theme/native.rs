@@ -129,6 +129,15 @@ impl Theme {
         args.diff("above", s.before, 0.);
         args.diff("below", s.below, 0.);
         args.color("color", s.title, [22, 54, 82]);
+        args.diff("inset", s.inset, 0.);
+        if let Some(line) = &s.underline {
+            let mut rule = Options::default();
+            rule.add("width", number(line.width));
+            rule.diff("weight", line.weight, 72. / 72.27);
+            rule.diff("before", line.before, 0.);
+            rule.color("color", line.ink, [22, 54, 82]);
+            args.child("underline", "title_rule", rule);
+        }
         if let Some((size, gap, ink)) = s.section {
             args.diff("section", size, 0.);
             args.diff("gap", gap, 0.);
@@ -209,6 +218,9 @@ impl Theme {
             }
             (Some((f, Foot::Text { prefix, baseline })), _) => {
                 ("text", *baseline, 0., f.ink, prefix.as_str())
+            }
+            (Some((f, Foot::Count { prefix, baseline })), _) => {
+                ("section", *baseline, 0., f.ink, prefix.as_str())
             }
             (None, Some(info)) => (
                 "drawing",

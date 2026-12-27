@@ -155,10 +155,12 @@ impl Document {
             || self.layout.rule.is_some()
             || self.layout.ink.is_some()
             || self.layout.theme.is_some()
-            || self
-                .markers
-                .iter()
-                .any(|s| s.starts_with(r"\drawing(") || s.starts_with(r"\horizontal_rule("))
+            || self.markers.iter().any(|s| {
+                s.starts_with(r"\drawing(")
+                    || s.starts_with(r"\horizontal_rule(")
+                    || (s.starts_with(r"\place(") || s.starts_with(r"\overlay("))
+                        && s.contains(r"\drawing(")
+            })
         {
             changes.push(Change{start:0,end:0,insert:"use std::mark::drawing::*\nuse std::mark::diagram::{*, box_node, connect, vector}\n".into()});
         }
@@ -653,7 +655,7 @@ impl Document {
             // solely of a generated list boundary has no font of its own.
             // Keeping a one-paragraph size wrapper here would close the list
             // before its first item and leave an empty paragraph at the end.
-            if native
+            if self.slides
                 && !in_literal
                 && !quoted
                 && !self.table_ends.contains(&id)
@@ -736,8 +738,10 @@ impl Document {
             }
         }
         let header = old.split_once("\n...\n").map_or(old, |p| p.0);
-        if native {
+        if self.slides {
             styles::block_sizes(old, &mut changes);
+        }
+        if native {
             theme::native::group_sizes(old, &mut changes);
         }
         if let Some(theme) = self.layout.theme.as_ref().filter(|t| t.precise()) {
@@ -758,7 +762,7 @@ impl Document {
             &mut changes,
             &mut helper,
         );
-        styles::boxes(header, &mut changes, &mut helper);
+        styles::boxes(header, &mut changes, &mut helper, &self.box_names);
         styles::badges(
             &self.text[..self.preamble_end],
             header,

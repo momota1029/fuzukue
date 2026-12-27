@@ -8,6 +8,7 @@ pub(super) mod coordinates;
 mod labels;
 mod loops;
 pub(super) mod nodes;
+mod overlay;
 pub(super) mod picture;
 mod sketch;
 use super::{command, group, option, skip_option, theme};
@@ -211,7 +212,10 @@ impl Scene<'_> {
             else {
                 return ink;
             };
-            let bg = theme::color(self.source, "tsbg").unwrap_or([255; 3]);
+            let bg = self
+                .background()
+                .or_else(|| theme::color(self.source, "tsbg"))
+                .unwrap_or([255; 3]);
             std::array::from_fn(|i| {
                 (f64::from(bg[i]) + (f64::from(ink[i]) - f64::from(bg[i])) * alpha.clamp(0., 1.))
                     .round() as u8
@@ -498,6 +502,28 @@ impl Scene<'_> {
             let (p, n) = self.point(from)?;
             (p, n, t.trim_start())
         };
+        if tail.starts_with("..") && fill.is_none() {
+            if let Some((curve, label, "")) = self.segment(a, tail) {
+                for p in curve.0 {
+                    self.bounds(p);
+                }
+                if let Some((keys, body)) = label {
+                    self.path_label(opts, keys, curve.at(0.5), body)?;
+                }
+                if cmd != "path" {
+                    let arrow = opts.contains("->")
+                        || opts.contains("-{Stealth")
+                        || opts.contains("-{Latex");
+                    self.add(
+                        Shape::Cubic(curve, arrow, opts.contains("<->")),
+                        stroke,
+                        None,
+                        opts,
+                    );
+                }
+                return Some(());
+            }
+        }
         if direct.is_some() || tail.starts_with("..") || tail.starts_with("--plot") {
             let (mut path, mut tail) = if tail.starts_with("..") {
                 self.curve(a, tail)?
@@ -559,8 +585,11 @@ impl Scene<'_> {
         } else if let Some(t) = tail.strip_prefix("rectangle") {
             let rel = t.trim_start().strip_prefix("++");
             let (xy, t) = pair(rel.unwrap_or(t))?;
-            let b = self.position(xy)?;
-            let b = offset(if rel.is_some() { a } else { self.origin }, b);
+            let b = if rel.is_some() {
+                offset(a, self.position(xy)?)
+            } else {
+                self.point(xy)?.0
+            };
             self.bounds(a);
             self.bounds(b);
             self.add(Shape::Rect(a, b), stroke, fill, opts);
@@ -1133,12 +1162,15 @@ pub(super) fn drawing(
             _ => return None,
         }
     }
-    if !scopes.is_empty() || scene.items.len() < 2 {
+    if !scopes.is_empty() || scene.items.len() < 2 && scene.background().is_none() {
         return None;
     }
     if let Some(sheet) = screen {
         let w = sheet.width.floor() as usize;
         let h = sheet.height.floor() as usize;
+        if let Some(code) = scene.backdrop(w, h) {
+            return Some(code);
+        }
         // Keep the centimetre coordinate system used by TikZ. The 2.1 bp
         // drawing safety inset is internal to the paper for overlays.
         let scale = 7200. / 2.54;

@@ -2711,6 +2711,184 @@ open/.style={box,thick,dashed},arrow/.style={-{Stealth[length=2mm]},thick}]
         Ok(())
     }
     #[test]
+    fn cover_spacing_stays_outside_inline_beamer_faces() -> Result<()> {
+        let tex = r"\documentclass[11pt,aspectratio=169]{beamer}
+\setbeamercolor{normal text}{fg=black,bg=white}
+\begin{document}
+\begin{frame}[t]
+\vspace{0.08cm}
+{\large\bfseries Opening}\par
+\vspace{0.24cm}
+{\fontsize{28}{36}\selectfont\bfseries First line\par Second line}\par
+\end{frame}
+\end{document}";
+        verify_layout_fixture(
+            tex,
+            &[
+                "\\title_gap(2):\n        \\strong[\\large[Opening]]",
+                r"\strong[First line]",
+                r"\strong[Second line]",
+            ],
+        )
+    }
+
+    #[test]
+    fn a_beamer_background_does_not_move_the_first_paragraph_or_hide_its_color() -> Result<()> {
+        let tex = r"\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{xeCJK,tikz,tcolorbox}
+\definecolor{navy}{HTML}{193552}
+\definecolor{paper}{HTML}{F6F8FB}
+\setbeamercolor{normal text}{fg=navy}
+\setbeamercolor{background canvas}{bg=paper}
+\setbeamerfont{frametitle}{size=\Large}
+\setbeamertemplate{frametitle}{\insertframetitle}
+\setbeamertemplate{footline}{\begin{beamercolorbox}[wd=\paperwidth,dp=1.7ex]{normal text}
+\textcolor{navy}{\scriptsize Notes}\hfill
+\textcolor{navy}{\scriptsize \insertframenumber / \inserttotalframenumber}\end{beamercolorbox}}
+\tcbset{base/.style={colback=blue},%
+ feature/.style={colback=paper,colframe=navy,boxrule=0pt}}
+\begin{document}
+\begin{frame}[plain]
+\begin{tikzpicture}[remember picture,overlay]
+\fill[navy] (current page.south west) rectangle (current page.north east);
+\fill[teal] ([xshift=-1cm,yshift=1cm]current page.north east) circle (2cm);
+\end{tikzpicture}
+\vspace*{1cm}
+\hspace*{5mm}{\color{white}\fontsize{17}{21}\selectfont Chapter
+01}\par
+\vspace*{2mm}
+{\color{white}\Large Text}
+\end{frame}
+\begin{frame}[t]{Review}
+\begin{tcolorbox}[feature]Step one.\end{tcolorbox}
+\begin{tikzpicture}
+\draw[->] (0,0) -- (3,0);
+\draw[->] (3,0) .. controls +(0,-1) and +(0,-1) .. node[below]{Repeat} (0,0);
+\end{tikzpicture}
+\end{frame}
+\end{document}";
+        let doc = normalize::Document::parse(tex, false)?;
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        verify_layout_pages(
+            tex,
+            &[
+                "my feature_box = callout(fill=(246,248,251)",
+                r"\feature_box[]:",
+                r"\overlay(x=0,y=0,",
+                r"fill(ink(25,53,82),rect(",
+                r"path(arc(",
+                r"\glue(",
+                r"\fontsize(17.0)[Chapter 01]",
+                r"\vspace(10.0)",
+                r"bezier(",
+                "Notes",
+            ],
+            2,
+        )
+    }
+
+    #[test]
+    fn a_local_linespread_uses_the_selected_class_size_and_ends_with_the_group() -> Result<()> {
+        let tex = r"\documentclass[11pt]{article}
+\usepackage[margin=25mm]{geometry}
+\linespread{1.18}
+\begin{document}
+Ordinary text.
+\begingroup
+\small
+\linespread{1.0}\selectfont
+Short line.
+\endgroup
+Ordinary again.
+\end{document}";
+        verify_layout_fixture(
+            tex,
+            &[
+                r"\fontsize(leading=12.0, 10.0):",
+                "    Short line.",
+                "\nOrdinary again.",
+            ],
+        )
+    }
+
+    #[test]
+    fn an_inset_slide_title_and_first_column_boxes_keep_their_own_glue() -> Result<()> {
+        let tex = r"\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{xeCJK,tcolorbox}
+\setbeamercolor{background canvas}{bg=white}
+\setbeamerfont{frametitle}{size=\Large}
+\setbeamertemplate{frametitle}{%
+\nointerlineskip\vspace*{4bp}\hspace*{18bp}\insertframetitle\par
+\vspace*{3bp}\hspace*{18bp}\textcolor{red}{\rule{250bp}{1pt}}\vspace*{2bp}}
+\tcbset{example/.style={colback=white,boxrule=1pt,arc=3bp}}
+\begin{document}
+\begin{frame}[t]{In the margin}
+Start
+\begin{tcolorbox}[example]Statement.\end{tcolorbox}
+\vspace{2mm}
+\begin{columns}[T,onlytextwidth]
+\column{.48\textwidth}\begin{tcolorbox}[example]Left.\end{tcolorbox}
+\column{.48\textwidth}\begin{tcolorbox}[example]Right.\end{tcolorbox}
+\end{columns}
+\end{frame}
+\end{document}";
+        verify_layout_fixture(
+            tex,
+            &[
+                "inset = 18.0",
+                "underline = title_rule(width = 250.0, before = 3.0, color = ink(255, 0, 0))",
+                "below = 2.0",
+                "radius=3.0",
+                "balanced=true",
+                r"\example_box[]:",
+                r"\vspace(2.0)",
+                r#"\columns(align = "T""#,
+            ],
+        )
+    }
+
+    #[test]
+    fn a_box_size_ends_before_the_next_beamer_box() -> Result<()> {
+        let tex = r"\documentclass[aspectratio=169,11pt]{beamer}
+\setbeamercolor{normal text}{fg=black,bg=white}
+\usepackage{tcolorbox}
+\begin{document}
+\begin{frame}[t]{Examples}
+\begin{tcolorbox}[title=One]\textbf{Heading}\par\small Alpha\end{tcolorbox}
+\begin{tcolorbox}[title=Two]Beta\par\large Gamma\end{tcolorbox}
+End
+\end{frame}
+\end{document}";
+        verify_layout_fixture(
+            tex,
+            &[
+                r"\callout[One]:",
+                "\\callout[Two]:\n        Beta",
+                "\n    End",
+            ],
+        )
+    }
+
+    #[test]
+    fn a_face_in_a_multiline_title_is_closed_at_each_explicit_break() -> Result<()> {
+        let tex = r"\documentclass{jsarticle}
+\title{\textbf{First line\\Second line}\\[5pt]\large Subtitle}
+\author{A}
+\begin{document}
+\maketitle
+Body.
+\end{document}";
+        verify_layout_fixture(
+            tex,
+            &[
+                r"\strong[First line]",
+                r"\strong[Second line]",
+                r"\large[Subtitle]",
+            ],
+        )
+    }
+
+    #[test]
     fn cover_keeps_face_across_paragraphs_and_trailing_space_local() -> Result<()> {
         let t = r"\documentclass{jsarticle}
 \begin{document}
@@ -2813,6 +2991,8 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
 \[ A \xRightarrow{\ \eta^1\ } B \xLeftarrow[\beta]{n} C \xLeftrightarrow{f} D \xleftrightarrow[j]{i} E \]
 \[ \mathcal S_\rhd \nsim b \nsimeq c \napprox d \not< e \not > f \nprec g \nsucc h \not \succeq i \]
 \[ a \not\parallel b \not\mid c \not\leq d \not\geq e \not\subseteq f \not\supseteq g \]
+\[ A \not\Longrightarrow B \not \Longleftarrow C \not\Longleftrightarrow D \]
+{\bf 13} (2026)
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
         assert!(!doc.text.contains(r"\csname"));
@@ -2826,6 +3006,10 @@ d_\text{距離}(X,Y)\not\cong S^\text{min}\not\preceq T_\textbf{max}
                 r#"d_("距離")"#,
                 "tilde.equiv.not",
                 "prec.curly.eq.not",
+                "arrow.r.double.not",
+                "arrow.l.double.not",
+                "arrow.l.r.double.not",
+                r"\strong[13]",
                 "cal(S)_gt.closed",
                 "lt.not",
                 "gt.not",

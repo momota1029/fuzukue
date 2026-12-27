@@ -168,19 +168,25 @@ impl Theme {
             && source.contains(r"\newcommand{\flowbox}")
             && source.contains(r"\newcommand{\flowarrow}");
         let palette = |k| if talk { color(source, k) } else { None };
-        let fg = setting("normal text", "fg").or_else(|| palette("tstext"))?;
-        let bg = setting("normal text", "bg").or_else(|| palette("tsbg"))?;
+        let canvas = setting("background canvas", "bg");
+        // A custom canvas need not redeclare Beamer's black normal text.
+        let fg = setting("normal text", "fg")
+            .or_else(|| palette("tstext"))
+            .or_else(|| {
+                (canvas.is_some() && source.contains(r"\setbeamertemplate{frametitle}"))
+                    .then_some([0; 3])
+            })?;
+        let bg = canvas
+            .or_else(|| setting("normal text", "bg"))
+            .or_else(|| palette("tsbg"))?;
         let rules = super::frame_rules::Rules::read(source).filter(|_| !talk);
-        if !flow
-            && rules.is_none()
-            && fg.iter().map(|&c| c as u16).sum::<u16>()
-                <= bg.iter().map(|&c| c as u16).sum::<u16>()
-        {
-            return None;
-        }
-        let accent = rules
-            .as_ref()
-            .and_then(|_| setting("frametitle", "fg"))
+        let custom = canvas.is_some()
+            && !flow
+            && !talk
+            && source.contains(r"\setbeamertemplate{frametitle}");
+        let accent = (custom || rules.is_some())
+            .then(|| setting("frametitle", "fg"))
+            .flatten()
             .or_else(|| setting("structure", "fg"))
             .or_else(|| palette("tsteal"))
             .unwrap_or(fg);
@@ -228,6 +234,19 @@ impl Theme {
             .or_else(|| setting("local structure", "fg"))
             .or_else(|| setting("structure", "fg"))
             .unwrap_or([51, 51, 179]);
+        let style = if talk || flow {
+            None
+        } else {
+            typography::Style::read(source, screen, fg, accent, rules.is_some())
+        };
+        if !flow
+            && rules.is_none()
+            && !(custom && style.is_some())
+            && fg.iter().map(|&c| c as u16).sum::<u16>()
+                <= bg.iter().map(|&c| c as u16).sum::<u16>()
+        {
+            return None;
+        }
         Some(Self {
             screen,
             talk,
@@ -236,11 +255,7 @@ impl Theme {
                 setting("itemize item", "fg").unwrap_or(item),
                 setting("enumerate item", "fg").unwrap_or(item),
             ],
-            style: if talk || flow {
-                None
-            } else {
-                typography::Style::read(source, screen, fg, accent, rules.is_some())
-            },
+            style,
             appendix: None,
             restart: source.contains("appendixnumberbeamer"),
             override_total: source

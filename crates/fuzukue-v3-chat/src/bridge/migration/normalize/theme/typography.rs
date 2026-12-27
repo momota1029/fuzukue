@@ -17,6 +17,13 @@ pub(super) struct Subtitle {
     pub(super) frames: BTreeSet<usize>,
 }
 
+pub(super) struct TitleRule {
+    pub(super) width: f64,
+    pub(super) weight: f64,
+    pub(super) before: f64,
+    pub(super) ink: Color,
+}
+
 pub(super) struct Style {
     pub(super) parskip: i32,
     pub(super) ipa: bool,
@@ -27,6 +34,8 @@ pub(super) struct Style {
     pub(super) lead: f64,
     pub(super) before: f64,
     pub(super) below: f64,
+    pub(super) inset: f64,
+    pub(super) underline: Option<TitleRule>,
     pub(super) section: Option<(f64, f64, Color)>,
     pub(super) subtitle: Option<Subtitle>,
     pub(super) boxed: bool,
@@ -150,6 +159,49 @@ fn space(part: &str) -> f64 {
         .sum::<f64>()
         .clamp(-64., 64.)
 }
+fn inset(part: &str) -> Option<f64> {
+    let rest = part.rsplit_once(r"\hspace")?.1;
+    points(group(rest.trim_start_matches('*'))?.0)
+}
+
+// A literal rule on the next line of the frame title has its own
+// baseline. Keep skips on the two sides of that line separate.
+fn title_rule(
+    source: &str,
+    body: &str,
+    indent: f64,
+    measure: f64,
+    foreground: Color,
+) -> Option<(TitleRule, f64)> {
+    let (line, args) = body.split_once(r"\rule")?;
+    if !line.contains(r"\par") || (inset(line).unwrap_or(0.) - indent).abs() > 0.01 {
+        return None;
+    }
+    let (w, args) = group(args)?;
+    let (h, tail) = group(args)?;
+    let width = match w.trim() {
+        r"\linewidth" | r"\textwidth" if indent == 0. => measure,
+        literal => points(literal)?,
+    };
+    let weight = points(h)?;
+    if !(0.1..=measure - indent + 0.01).contains(&width) || !(0.01..=12.).contains(&weight) {
+        return None;
+    }
+    let ink = line
+        .rsplit_once(r"\textcolor")
+        .and_then(|(_, v)| color(source, group(v)?.0))
+        .or_else(|| specified_color(source, line))
+        .unwrap_or(foreground);
+    Some((
+        TitleRule {
+            width,
+            weight,
+            before: space(line),
+            ink,
+        },
+        space(tail),
+    ))
+}
 fn dimensions(tail: &str) -> Option<(f64, f64)> {
     let value = |v: &str| {
         v.trim()
@@ -200,7 +252,10 @@ impl Style {
             return None;
         }
         let ipa = source.contains("xeCJK") && source.contains("IPAexGothic");
-        if !ipa && !source.contains("luatexja") {
+        if !ipa
+            && !source.contains("luatexja")
+            && !(source.contains("xeCJK") && source.contains(r"\setbeamercolor{background canvas}"))
+        {
             return None;
         }
         let title = template(source, "frametitle")?;
@@ -236,7 +291,25 @@ impl Style {
             })
             .unwrap_or(if rule { accent } else { fg });
         let before = space(prefix.split_once(r"\insertsection").map_or(prefix, |p| p.0));
-        let below = space(suffix);
+        let inset = inset(last)
+            .filter(|v| !boxed && !rule && section.is_none() && (0.0..measure - 10.).contains(v))
+            .unwrap_or(0.);
+        let (underline, below) = if !rule && !boxed && section.is_none() {
+            title_rule(source, suffix, inset, measure, title)
+                .map_or_else(|| (None, space(suffix)), |(line, gap)| (Some(line), gap))
+        } else {
+            (None, space(suffix))
+        };
+        // Without interline glue, the first CJK glyph's ascent sets
+        // the baseline rather than the class's full baseline skip.
+        let lead = if underline.is_some()
+            && prefix.contains(r"\nointerlineskip")
+            && source.contains("xeCJK")
+        {
+            size * 0.85
+        } else {
+            lead
+        };
         let subtitle = suffix
             .split_once(r"\insertframesubtitle")
             .filter(|_| boxed && !rule && !ipa)
@@ -294,6 +367,8 @@ impl Style {
             lead,
             before,
             below,
+            inset,
+            underline,
             section,
             subtitle,
             boxed,

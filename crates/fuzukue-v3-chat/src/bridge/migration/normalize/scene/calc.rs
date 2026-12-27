@@ -1,5 +1,6 @@
 //! Small, bounded numeric subset for literal coordinates and parametric paths.
 use super::{group, loops::fields, num, option, Point, Scene};
+type Segment<'a> = (super::Cubic, Option<(&'a str, &'a str)>, &'a str);
 
 struct Expression<'a> {
     rest: &'a str,
@@ -148,20 +149,51 @@ impl Scene<'_> {
         Some((path, t.trim_start()))
     }
 
+    // TikZ measures the first relative control from the start, the
+    // second from the end. A midway label belongs to the curved path.
+    pub(super) fn segment<'a>(&self, p: Point, s: &'a str) -> Option<Segment<'a>> {
+        let controls = s
+            .strip_prefix("..")?
+            .trim_start()
+            .strip_prefix("controls")?
+            .trim_start();
+        let (a, tail) = super::pair(controls.strip_prefix('+').unwrap_or(controls))?;
+        let second = tail.trim_start().strip_prefix("and")?.trim_start();
+        let (b, tail) = super::pair(second.strip_prefix('+').unwrap_or(second))?;
+        let tail = tail.trim_start().strip_prefix("..")?.trim_start();
+        let (label, tail) = if let Some(t) = tail.strip_prefix("node") {
+            let (keys, t) = option(t).unwrap_or(("", t));
+            let (body, t) = group(t)?;
+            (Some((keys, body)), t)
+        } else {
+            (None, tail)
+        };
+        let (c, tail) = super::pair(tail)?;
+        let c = self.point(c)?.0;
+        let control = |arg: &str, spec: &str, base| {
+            if spec.starts_with('+') {
+                Some(super::offset(base, self.position(arg)?))
+            } else {
+                Some(self.point(arg)?.0)
+            }
+        };
+        let curve = super::Cubic([p, control(a, controls, p)?, control(b, second, c)?, c]);
+        Some((curve, label, tail.trim_start()))
+    }
+
     pub(super) fn curve<'a>(&self, mut p: Point, mut t: &'a str) -> Option<(Vec<Point>, &'a str)> {
         let mut path = vec![p];
-        while let Some(tail) = t.strip_prefix("..") {
+        while t.starts_with("..") {
             if path.len() > 128 {
                 return None;
             }
-            let (a, tail) = super::pair(tail.trim_start().strip_prefix("controls")?)?;
-            let (b, tail) = super::pair(tail.trim_start().strip_prefix("and")?)?;
-            let (c, tail) = super::pair(tail.trim_start().strip_prefix("..")?)?;
-            let (a, b, c) = (self.point(a)?.0, self.point(b)?.0, self.point(c)?.0);
-            let curve = super::Cubic([p, a, b, c]);
+            let (curve, label, tail) = self.segment(p, t)?;
+            if label.is_some() {
+                return None;
+            }
             path.extend((1..=16).map(|i| curve.at(f64::from(i) / 16.)));
-            p = c;
-            t = tail.trim_start();
+            p = curve.0[3];
+            t = tail;
         }
         Some((path, t))
     }

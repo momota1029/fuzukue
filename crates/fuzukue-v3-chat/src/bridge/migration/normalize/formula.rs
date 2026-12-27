@@ -362,6 +362,9 @@ fn negated_relation(t: &str) -> Option<(&'static str, &str)> {
     let glyph = match name {
         "in" => r"\notin ",
         "to" | "rightarrow" | "longrightarrow" => r"\nrightarrow ",
+        "Rightarrow" | "Longrightarrow" | "implies" => r"\nRightarrow ",
+        "Leftarrow" | "Longleftarrow" | "impliedby" => r"\nLeftarrow ",
+        "Leftrightarrow" | "Longleftrightarrow" | "iff" => r"\nLeftrightarrow ",
         "equiv" => r"\nequiv ",
         "cong" => r"\ncong ",
         "sim" => r"\nsim ",

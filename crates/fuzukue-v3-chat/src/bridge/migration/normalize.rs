@@ -122,6 +122,8 @@ pub(super) struct Document {
     statements: statements::Statements,
     bib_heading: Option<(String, String)>,
     table: tables::Format,
+    box_styles: BTreeMap<String, String>,
+    box_names: BTreeMap<String, String>,
     body_face: (u8, Option<i32>),
     extensions: environments::Definitions,
     crossrefs: crossrefs::CrossRefs,
@@ -1065,6 +1067,7 @@ impl Document {
             doc.text.push_str(preamble);
         }
         doc.preamble_end = doc.text.len();
+        doc.box_styles = callout::styles(preamble);
         if let Some(expanded) = doc.expand_displays(body)? {
             doc.render(&expanded, 0)?;
         } else {
@@ -1911,7 +1914,9 @@ impl Document {
                             continue;
                         }
                         match cmd {
-                            "bfseries" | "gtfamily" if self.layout.js.is_some() || self.slides => {
+                            "bf" | "bfseries" | "gtfamily"
+                                if cmd == "bf" || self.layout.js.is_some() || self.slides =>
+                            {
                                 bold = true;
                                 part = t;
                             }
@@ -1976,6 +1981,19 @@ impl Document {
                     }
                     let end_paragraph = part.trim_end().ends_with(r"\par");
                     let content = part.trim_end_matches(r"\par").trim();
+                    // A soft wrap in a plain slide caption is interword
+                    // space, even when a size and color enclose the row.
+                    let joined;
+                    let content = if self.slides
+                        && content.contains('\n')
+                        && !content.contains(['\\', '$', '%', '{', '}'])
+                        && !content.lines().any(|line| line.trim().is_empty())
+                    {
+                        joined = content.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+                        &joined
+                    } else {
+                        content
+                    };
                     let size_command = |n| {
                         let Some(pt) = point_size else {
                             return type_size(n);
@@ -2131,6 +2149,33 @@ impl Document {
                         continue;
                     }
                     self.scopes.push(BTreeMap::new());
+                    let inline_size = size.filter(|_| {
+                        !block_size
+                            && !custom_title
+                            && !content.is_empty()
+                            && !content.contains('\n')
+                            && !content.contains(r"\\")
+                            && !content.contains(r"\[")
+                            && !content.contains(r"\begin")
+                    });
+                    // The skip is a block. Both the font size and any face
+                    // declarations must start and end inside that block.
+                    let strong_lines = (bold && self.slides && block_size)
+                        .then(|| title_lines(content))
+                        .flatten();
+                    let gap = if inline_size.is_some() || strong_lines.is_some() {
+                        self.layout
+                            .slide_gap
+                            .take()
+                            .filter(|_| self.frame_number == 1)
+                    } else {
+                        None
+                    };
+                    if let Some(gap) = gap {
+                        self.layout.cover = true;
+                        self.paragraph();
+                        self.emit(format!("\\title_gap({gap}){{\n\n"));
+                    }
                     let decorated = bold
                         && !block_size
                         && !custom_title
@@ -2165,39 +2210,26 @@ impl Document {
                         self.paragraph();
                         self.emit(format!("{}{{", size_command(n)));
                         self.paragraph();
-                        self.render(content, depth + 1)?;
+                        if let Some(lines) = strong_lines {
+                            for (space, line) in lines {
+                                if let Some(value) = space {
+                                    self.vertical_space(value);
+                                }
+                                self.emit(r"\strong[");
+                                self.render(line, depth + 1)?;
+                                self.emit("]");
+                                self.paragraph();
+                            }
+                        } else {
+                            self.render(content, depth + 1)?;
+                        }
                         self.paragraph();
                         self.emit("}");
                         self.paragraph();
-                    } else if let Some(n) = size.filter(|_| {
-                        !block_size
-                            && !content.is_empty()
-                            && !multi
-                            && !content.contains('\n')
-                            && !content.contains(r"\\")
-                            && !content.contains(r"\[")
-                            && !content.contains(r"\begin")
-                    }) {
-                        let gap = self.layout.slide_gap.take().filter(|_| {
-                            self.text
-                                .split_once(r"\begin{document}")
-                                .map_or(self.text.as_str(), |p| p.1)
-                                .matches(r"\end{frame}")
-                                .next()
-                                .is_none()
-                        });
-                        if let Some(gap) = gap {
-                            self.layout.cover = true;
-                            self.paragraph();
-                            self.emit(format!("\\title_gap({gap}){{\n\n"));
-                        }
+                    } else if let Some(n) = inline_size {
                         self.emit(format!("{}[", size_command(n)));
                         self.render(content, depth + 1)?;
                         self.emit("]");
-                        if gap.is_some() {
-                            self.emit("\n\n}");
-                            self.paragraph();
-                        }
                     } else if let Some(n) = size.filter(|_| block_size) {
                         let previous = self.body_face;
                         self.set_body_face((n, previous.1));
@@ -2239,6 +2271,10 @@ impl Document {
                     }
                     if decorated {
                         self.emit("]");
+                    }
+                    if gap.is_some() {
+                        self.emit("\n\n}");
+                        self.paragraph();
                     }
                     if end_paragraph && (self.centered || point_size.is_some()) {
                         self.paragraph();
@@ -2600,6 +2636,15 @@ impl Document {
                 s = tail;
                 continue;
             }
+            if matches!(cmd, "normalsize" | "small" | "footnotesize") {
+                if let Some((size, lead, body, rest)) =
+                    self.layout.js.as_ref().and_then(|js| js.spread(cmd, t))
+                {
+                    self.point_block(size, lead, body, depth)?;
+                    s = rest;
+                    continue;
+                }
+            }
             match cmd {
                 "topsep" | "addvspace" | "vspace" if !self.slides && standard_skip(t).is_some() => {
                     let (amount, rest) = standard_skip(t).unwrap();
@@ -2631,6 +2676,26 @@ impl Document {
                     if self.layout.screen.classic
                         || self.layout.theme.as_ref().is_some_and(|t| t.precise())
                     {
+                        // A TikZ overlay starts horizontal mode. In the
+                        // same paragraph TeX inserts \vspace via \vadjust
+                        // below the following line, not above it.
+                        if self
+                            .markers
+                            .last()
+                            .is_some_and(|m| m.starts_with(r"\overlay("))
+                            && !after_paragraph(&input[..input.len() - s.len()])
+                        {
+                            if let Some((line, rest)) = slide_spacing::overlay_line(tail) {
+                                if input[..input.len() - s.len()].ends_with(char::is_whitespace) {
+                                    self.emit(r"\thickspace()");
+                                }
+                                self.render(line, depth + 1)?;
+                                self.paragraph();
+                                self.vertical_space(v);
+                                s = rest;
+                                continue;
+                            }
+                        }
                         self.vertical_space(v);
                     } else if tail.trim_start().starts_with('{') {
                         self.layout.space(v);
@@ -4150,15 +4215,17 @@ impl Document {
                     next = jsclasses::after_control_word(t);
                 }
                 "hspace"
-                    if self.layout.js.is_some() && group(t.trim_start_matches('*')).is_some() =>
+                    if (self.layout.js.is_some()
+                        || self.slides && self.layout.measured_frame())
+                        && group(t.trim_start_matches('*')).is_some() =>
                 {
                     let (length, after) = group(t.trim_start_matches('*')).unwrap();
-                    let js = self.layout.js.as_ref().unwrap();
-                    if let Some((gap, em)) = js
-                        .space(length)
-                        .zip(js.space("1em"))
-                        .filter(|(v, em)| *v > 0 && *v < 16 * em)
-                    {
+                    let distance = if let Some(js) = self.layout.js.as_ref() {
+                        js.space(length).zip(js.space("1em"))
+                    } else {
+                        self.slide_spacing.horizontal(length)
+                    };
+                    if let Some((gap, em)) = distance.filter(|(v, em)| *v > 0 && *v < 16 * em) {
                         match (1000 * gap + em / 2) / em {
                             167 => self.emit(r"\thinspace()"),
                             222 => self.emit(r"\medspace()"),
@@ -4706,7 +4773,7 @@ impl Document {
                                 | "paragraph"
                                 | "subparagraph"
                         ) && !body.contains("\n\n")
-                            && !body.contains(r"\[")
+                            && !body.replace(r"\\", "").contains(r"\[")
                             && !body.contains(r"\pause")
                             && !body.contains(r"\only")
                             && !body.contains(r"\uncover");
@@ -4716,26 +4783,45 @@ impl Document {
                             && (self.layout.js.is_some()
                                 || self.layout.ams.is_some()
                                 || self.talkstyle && self.layout.theme.is_some());
-                        if italic {
-                            self.emit(if cmd == "emph" && self.layout.ams.is_some() {
-                                r"\emph["
-                            } else {
-                                r"\textit["
-                            });
-                        }
                         let sans = cmd == "textsf"
                             && (self.layout.js.is_some() || self.layout.ams.is_some())
                             && !body.contains("\n\n");
-                        if sans {
-                            self.emit(r"\sans_serif[");
-                        }
-                        if bold && !italic {
-                            self.emit(r"\strong[");
-                        }
+                        let face = if italic && cmd == "emph" && self.layout.ams.is_some() {
+                            Some(r"\emph[")
+                        } else if italic {
+                            Some(r"\textit[")
+                        } else if sans {
+                            Some(r"\sans_serif[")
+                        } else if bold {
+                            Some(r"\strong[")
+                        } else {
+                            None
+                        };
                         if matches!(cmd, "footnote" | "thanks") {
                             self.text.push('（');
                         }
-                        if matches!(cmd, "shortstack" | "thanks") {
+                        if let Some(face) = face {
+                            // A TeX face can cross an explicit line break.
+                            // A Yumark inline command ends with its paragraph.
+                            let mut lines = body;
+                            loop {
+                                let (line, more) = metadata_row(lines);
+                                if !line.is_empty() {
+                                    self.emit(face);
+                                    self.render(line, depth + 1)?;
+                                    self.emit("]");
+                                }
+                                let Some(rest) = more else { break };
+                                self.paragraph();
+                                let rest = rest.trim_start_matches('*');
+                                if let Some((length, after)) = option(rest) {
+                                    self.vertical_space(length);
+                                    lines = after;
+                                } else {
+                                    lines = rest;
+                                }
+                            }
+                        } else if matches!(cmd, "shortstack" | "thanks") {
                             self.render(&body.replace(r"\\", "　"), depth + 1)?;
                             if cmd == "shortstack" || body.contains(r"\\") {
                                 self.notes.insert(format!("{cmd} の改行を空きに変換"));
@@ -4745,9 +4831,6 @@ impl Document {
                         }
                         if matches!(cmd, "footnote" | "thanks") {
                             self.text.push('）');
-                        }
-                        if bold || sans || italic {
-                            self.emit("]");
                         }
                         next = tail;
                     }

@@ -207,7 +207,11 @@ impl Document {
             }),
         ) {
             self.paragraph();
-            self.emit(drawing);
+            if self.layout.measured_frame() && drawing.starts_with(r"\place(") {
+                self.emit(drawing.replacen(r"\place(", r"\overlay(", 1));
+            } else {
+                self.emit(drawing);
+            }
             self.paragraph();
             self.notes.insert("TikZ の座標・接続を作図命令に変換。図中の数式は文字と上下付き文字で近似。角丸・曲線・ラベル位置を確認".into());
             return Ok(true);
