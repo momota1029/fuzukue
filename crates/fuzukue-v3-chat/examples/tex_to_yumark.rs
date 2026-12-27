@@ -1,5 +1,5 @@
 //! Standalone converter. JSON to stdout by default. With --out create a
-//! fresh directory containing a verified draft, its inputs and optional PDF.
+//! fresh directory containing a verified draft, its inputs and optional PDF and TeX.
 #[path = "tex_to_yumark/reference.rs"]
 mod reference;
 use anyhow::{ensure, Context, Result};
@@ -35,25 +35,42 @@ fn alternate_fonts() -> Result<tempfile::TempDir> {
     Ok(dir)
 }
 
+#[derive(Default)]
+struct Exports {
+    pdf: Option<Vec<u8>>,
+    tex: Option<Vec<u8>>,
+}
+
 fn export(
     source: &str,
     files: &fuzukue_v3::Files,
     attachments: &std::collections::BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<u8>> {
+    pdf: bool,
+    labels: Option<&[(String, String)]>,
+) -> Result<Exports> {
     let render = |composer: Composer| {
-        composer
-            .for_batch()
-            .export_with_images("main.yu", source, files, "pdf", |names| {
-                names
-                    .iter()
-                    .map(|name| {
-                        let image = attachments
-                            .get(name)
-                            .with_context(|| format!("Missing slide image: {name}"))?;
-                        Ok((name.clone(), STANDARD.encode(image)))
-                    })
-                    .collect()
-            })
+        let mut composer = composer.for_batch();
+        let mut outputs = Exports::default();
+        if let Some(labels) = labels {
+            outputs.tex = Some(composer.export_tex("main.yu", source, files, labels)?);
+        }
+        if pdf {
+            outputs.pdf =
+                Some(
+                    composer.export_with_images("main.yu", source, files, "pdf", |names| {
+                        names
+                            .iter()
+                            .map(|name| {
+                                let image = attachments
+                                    .get(name)
+                                    .with_context(|| format!("Missing slide image: {name}"))?;
+                                Ok((name.clone(), STANDARD.encode(image)))
+                            })
+                            .collect()
+                    })?,
+                );
+        }
+        Ok::<_, anyhow::Error>(outputs)
     };
     let result = render(Composer::default());
     #[cfg(target_os = "linux")]
@@ -62,13 +79,11 @@ fn export(
         .is_err_and(|e| e.to_string().contains("MissingGlyph"))
     {
         if let Ok(dir) = alternate_fonts() {
-            if let Ok(pdf) = render(Composer::with_fonts(
+            if let Ok(outputs) = render(Composer::with_fonts(
                 dir.path().to_string_lossy().into_owned(),
             )) {
-                eprintln!(
-                    "既定フォントにない文字のため、このPDFでは IPA P明朝・IPA Pゴシックを使用"
-                );
-                return Ok(pdf);
+                eprintln!("既定フォントにない文字のため、組版に IPA P明朝・IPA Pゴシックを使用");
+                return Ok(outputs);
             }
         }
     }
@@ -89,6 +104,7 @@ fn main() -> Result<()> {
     let mut output = None;
     let mut images = false;
     let mut pdf = false;
+    let mut tex = false;
     let mut reference = None;
     let mut auto = true;
     let mut allow_missing = false;
@@ -103,6 +119,8 @@ fn main() -> Result<()> {
             ));
         } else if flag == "--pdf" && !pdf {
             pdf = true;
+        } else if flag == "--tex" && !tex {
+            tex = true;
         } else if flag == "--images" && !images {
             images = true;
         } else if flag == "--allow-missing" && !allow_missing {
@@ -114,11 +132,11 @@ fn main() -> Result<()> {
                 args.next().context("Expected a reference PDF path")?,
             ));
         } else {
-            anyhow::bail!("usage: tex_to_yumark ENTRY.tex|structure.yaml [--root PROJECT] [--out NEW_DIRECTORY [--pdf] [--images] [--allow-missing] [--reference ORIGINAL.pdf | --no-reference]]")
+            anyhow::bail!("usage: tex_to_yumark ENTRY.tex|structure.yaml [--root PROJECT] [--out NEW_DIRECTORY [--pdf] [--tex] [--images] [--allow-missing] [--reference ORIGINAL.pdf | --no-reference]]")
         }
     }
     ensure!(
-        output.is_some() || !(pdf || images || reference.is_some() || allow_missing),
+        output.is_some() || !(pdf || tex || images || reference.is_some() || allow_missing),
         "Expected --out NEW_DIRECTORY"
     );
     let parent = path
@@ -239,14 +257,18 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let native = math::lower(&source).text;
-    let pdf = if !pdf {
-        None
-    } else {
+    let sidecar = serde_json::to_vec_pretty(&map)?;
+    let outputs = if pdf || tex {
         let mut layout = files.clone();
         if let Some(guide) = map["layout_guide"].as_str() {
             layout.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide.into());
         }
-        Some(export(&source, &layout, &attachments)?)
+        let labels = tex.then(|| {
+            fuzukue_v3::layout::tex_labels(&sidecar, "main.yu", &fuzukue_v3::stamp(&source))
+        });
+        export(&source, &layout, &attachments, pdf, labels.as_deref())?
+    } else {
+        Exports::default()
     };
     if let Some(missing) = map["project"]["missing_inputs"].as_array() {
         for name in missing {
@@ -262,7 +284,7 @@ fn main() -> Result<()> {
         Ok(())
     };
     write("main.yu", source.as_bytes())?;
-    write("main.yu.map.json", &serde_json::to_vec_pretty(&map)?)?;
+    write("main.yu.map.json", &sidecar)?;
     write("native.yu", native.as_bytes())?;
     for (name, data) in attachments {
         write(&name, &data)?;
@@ -273,7 +295,10 @@ fn main() -> Result<()> {
     if let Some(stats) = report {
         write("layout.json", &serde_json::to_vec_pretty(&stats)?)?;
     }
-    if let Some(bytes) = pdf {
+    if let Some(bytes) = outputs.tex {
+        write("main.tex", &bytes)?;
+    }
+    if let Some(bytes) = outputs.pdf {
         write("main.pdf", &bytes)?;
     }
     Ok(())

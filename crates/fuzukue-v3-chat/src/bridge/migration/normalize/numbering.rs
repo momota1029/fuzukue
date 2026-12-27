@@ -185,7 +185,8 @@ impl Numbers {
         let mut section = 0;
         let mut theorem = 0;
         for item in map["items"].as_array().into_iter().flatten() {
-            let original = item["original"].as_str().unwrap_or_default().trim_start();
+            let raw = item["original"].as_str().unwrap_or_default();
+            let original = raw.trim_start();
             let label = item["label"].as_str();
             match item["kind"].as_str() {
                 Some("heading") if original.starts_with(r"\section{") => {
@@ -223,7 +224,10 @@ impl Numbers {
                     {
                         continue;
                     }
-                    let custom = self.tags.get(&(at as usize));
+                    // The block includes indentation, but record() anchors
+                    // the tag at the opening command, in UTF-8 bytes.
+                    let opening = at as usize + (raw.len() - original.len());
+                    let custom = self.tags.get(&opening);
                     let n = if let Some(tag) = custom {
                         tag.value.clone()
                     } else {
@@ -255,7 +259,10 @@ impl Numbers {
             .flat_map(|item| item["equations"].as_array().into_iter().flatten())
             .filter_map(|eq| Some((eq["target"].as_str()?, eq["label"].as_str())))
             .collect();
-        if !anchors.is_empty() {
+        if map["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["kind"] == "frame"))
+        {
             let mut n = 0usize;
             for f in map["math"]["formulas"].as_array().into_iter().flatten() {
                 if f["kind"] != "equation" || !f["reason"].is_null() {
@@ -272,12 +279,20 @@ impl Numbers {
                 let Some(block) = old.get(start..end as usize).filter(|s| s.ends_with("$$")) else {
                     continue;
                 };
-                let Some((id, _)) = block.strip_prefix("$$:").and_then(|s| s.split_once('\n'))
-                else {
-                    continue;
-                };
-                let Some(key) = anchors.get(id) else {
-                    continue;
+                // A numbered row with no \label has no map entry. Count
+                // it and apply any custom tag just as on a named row.
+                let key = match block.lines().next() {
+                    Some("$$" | "$$:")
+                        if block[..block.len() - 2].trim_end().ends_with(r" \numbered") =>
+                    {
+                        None
+                    }
+                    Some(header) => match header.strip_prefix("$$:").and_then(|id| anchors.get(id))
+                    {
+                        Some(key) => *key,
+                        None => continue,
+                    },
+                    None => continue,
                 };
                 let value = if let Some(tag) = self.tags.get(&(at as usize)) {
                     display_tag(old, start, block, Some(tag), &tag.value, changes);
@@ -287,7 +302,7 @@ impl Numbers {
                     n.to_string()
                 };
                 if let Some(key) = key {
-                    references.insert((*key).to_owned(), format!("({value})"));
+                    references.insert(key.to_owned(), format!("({value})"));
                 }
             }
         }

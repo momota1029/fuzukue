@@ -753,6 +753,25 @@ impl Store {
         let files = self.inputs(file, &source, base)?;
         Ok((source, files))
     }
+    /// Missing, unreadable and non-regular sidecars are optional. Read the
+    /// sibling of the validated entry only, never a path named by the map.
+    pub fn tex_map(&self, file: &str) -> Option<Vec<u8>> {
+        use fuzukue_v3::SOURCE_MAP_BYTES;
+        use std::io::Read;
+        let path = self
+            .folders
+            .manuscript(file)
+            .ok()?
+            .with_extension("yu.map.json");
+        regular(&path, SOURCE_MAP_BYTES).ok()?;
+        let mut data = Vec::new();
+        File::open(path)
+            .ok()?
+            .take(SOURCE_MAP_BYTES as u64 + 1)
+            .read_to_end(&mut data)
+            .ok()?;
+        (data.len() <= SOURCE_MAP_BYTES).then_some(data)
+    }
     fn path(&self, file: &str) -> PathBuf {
         self.home.join(format!("{}.json", stamp(file)))
     }

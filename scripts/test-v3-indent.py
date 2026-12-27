@@ -14,7 +14,7 @@ ARTICLE = (EXAMPLES / "article.yu").read_text(encoding="utf-8")
 SLIDES = (EXAMPLES / "slides.yu").read_text(encoding="utf-8")
 
 
-def check_article(call, export):
+def check_article(call, export, root):
     file = "論文.yu"
     state = call("sync", "snapshot", file=file)
     known = state["known"]
@@ -27,7 +27,23 @@ def check_article(call, export):
         assert hit and hit["page"] == 0, (marker, hit)
     tex = export(call, file, known, "tex")
     assert "奇数の平方は奇数" in tex and "以上で" in tex
+    assert r"\label{odd}" in tex and r"\ref{odd}" in tex
     export(call, file, known, "pdf")
+
+    # An export sees the latest sibling map, even from the same preview
+    # session. The keys do not change input tokens or page positions.
+    sidecar = root / (file + ".map.json")
+    mapping = {
+        "format": "yumark-tex-map", "version": 1, "hash": "sha256",
+        "draft": {"path": "papers/" + file, "source": ARTICLE, "revision": known["source"]},
+        "items": [{"kind": "theorem", "label": "thm:odd-1", "target": "odd"}],
+    }
+    sidecar.write_text(json.dumps(mapping), encoding="utf-8")
+    restored = tex.replace(r"\label{odd}", r"\label{thm:odd-1}").replace(r"\ref{odd}", r"\ref{thm:odd-1}")
+    assert export(call, file, known, "tex") == restored
+    assert call("sync", "snapshot", file=file)["known"]["inputs"] == known["inputs"]
+    mapped_pdf = export(call, file, known, "pdf")
+    assert mapped_pdf.startswith(b"%PDF-")
 
     # A missing inner body can end right at the outer dedent. The diagnostic
     # must address the original manuscript, and the same client can repair it.
@@ -58,7 +74,21 @@ def check_article(call, export):
         assert snapshot["source"] == equivalent
         view = call("view", "view", file=file, base=base, page=0)
         assert json.loads(view["frame"]["view"])["pages"] == marks
-        assert export(call, file, snapshot["known"], "tex") == tex
+        assert export(call, file, snapshot["known"], "tex") == restored
+
+    # Never follow a link to another map. Corruption or removal must not
+    # turn the next export into an error or leak the previous key.
+    current = snapshot["known"]
+    if sys.platform != "win32":
+        other = root.parent / "unrelated.json"
+        sidecar.rename(other)
+        sidecar.symlink_to(other)
+        assert export(call, file, current, "tex") == tex
+        sidecar.unlink()
+    sidecar.write_text("{", encoding="utf-8")
+    assert export(call, file, current, "tex") == tex
+    sidecar.unlink()
+    assert export(call, file, current, "tex") == tex
 
 
 def check_slides(call):
@@ -147,6 +177,6 @@ if __name__ == "__main__":
         (root / "発表.yu").write_bytes(SLIDES.encode())
         cmd = folders["launch"](Path(sys.argv[1]).resolve(strict=True), work, {})
         with folders["server"](cmd) as address, folders["client"](address) as call:
-            check_article(call, folders["V3"]["export"])
+            check_article(call, folders["V3"]["export"], root)
             check_slides(call)
     print("v3: indented theorem, proof, local document, repair, export and slide steps")

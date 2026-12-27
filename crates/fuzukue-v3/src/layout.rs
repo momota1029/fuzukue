@@ -1,5 +1,7 @@
+mod labels;
 use crate::{Files, PreviewSite, View};
 use anyhow::{bail, ensure, Context, Result};
+pub use labels::tex_labels;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -469,14 +471,44 @@ impl Composer {
         format: &str,
         resolve: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>>,
     ) -> Result<Vec<u8>> {
+        self.export_document(file, source, inputs, format, &[], resolve)
+    }
+
+    /// Restore the author's original keys on this TeX export only. Names
+    /// and source maps never become inputs to the live composition session.
+    pub fn export_tex(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        labels: &[(String, String)],
+    ) -> Result<Vec<u8>> {
+        self.export_document(file, source, inputs, "tex", labels, |_| {
+            bail!("TeX export does not request image buffers")
+        })
+    }
+
+    fn export_document(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        format: &str,
+        labels: &[(String, String)],
+        resolve: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>>,
+    ) -> Result<Vec<u8>> {
         let op = match format {
             "pdf" => "pdf",
             "tex" => "latex",
             _ => bail!("書き出せる形式は pdf と tex です"),
         };
         let mut s = self.prepare(file, source, inputs, Operation::Export)?;
+        let mut request = json!({"op":op,"revision":s.revision});
+        if !labels.is_empty() {
+            request["labels"] = serde_json::to_value(labels)?;
+        }
         let (mut reply, mut bytes) = s.host.exchange(
-            json!({"op":op,"revision":s.revision}),
+            request,
             if op == "pdf" {
                 Operation::Pdf
             } else {

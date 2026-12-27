@@ -1003,12 +1003,21 @@ my square arg = '$\arg;^2$
 変換先には未作成のディレクトリを指定する。編集用の `main.yu` は同じ版の Yulang でも
 `yulang main.yu -o paper.pdf` で組版できる。図があれば、そのファイルも同じ場所に置く。
 `native.yu` は一部の数式記号を展開した互換用のコピー。`--pdf` を付けると `main.pdf` も生成する。
+`--tex` は編集用の `main.yu` から `main.tex` を同じディレクトリに書き出す。
+`--pdf` と併用できる。変換器は外部の TeX エンジンを起動しない。
+
+Fuzukue の TeX 書き出しと `--tex` は、原稿と同じ場所にある `.yu.map.json` の
+対応を使い、見出し・定理・式・スライドのラベルと参照を元の綴りに戻す。
+例えば `sec_ch_01` を指す参照は、対応表に `ch:01` があれば `\ref{ch:01}` になる。
+本文の編集後も対応表に保存した基準版と現在の参照先を照合する。
+移行後に追加したラベルと衝突する場合や、対応が曖昧な場合は、その項目の Yumark 名を残す。
+対応表がない場合も書き出せる。コード例、文献キー、PDF の位置補正はこの復元の対象外である。
 
 ```sh
 cargo build --locked -p fuzukue-v3-chat --example tex_to_yumark
 target/debug/examples/tex_to_yumark papers/talk.tex --out talk-yumark --pdf
 target/debug/examples/tex_to_yumark papers/main.tex --root . --out fitted --reference papers/main.pdf --pdf
-target/debug/examples/tex_to_yumark papers/talk.tex --out talk-images --pdf --images
+target/debug/examples/tex_to_yumark papers/talk.tex --out talk-images --tex --pdf --images
 python3 -B scripts/compare-tex-pdf.py target/debug/examples/tex_to_yumark comparisons \
   --pages 1 2 3 9 --pair papers/talk.tex papers/talk.pdf --pair notes/main.tex notes/main.pdf
 ```

@@ -357,12 +357,25 @@ impl Server {
             } => {
                 // Store::layout checks the source token under the lock. Check the
                 // companion files from that same snapshot before starting the host.
-                let (source, files) = self.store.lock().unwrap().layout(&file, &base)?;
+                let (source, files, map) = {
+                    let store = self.store.lock().unwrap();
+                    let (source, files) = store.layout(&file, &base)?;
+                    let map = if format == "tex" {
+                        store.tex_map(&file)
+                    } else {
+                        None
+                    };
+                    (source, files, map)
+                };
                 ensure!(
                     store::key(&files)? == inputs,
                     "組版用ファイルが更新されました"
                 );
                 let bytes = reader.export(&self.previews, &file, &base, &inputs, |composer| {
+                    if let Some(map) = map {
+                        let labels = fuzukue_v3::layout::tex_labels(&map, &file, &base);
+                        return composer.export_tex(&file, &source, &files, &labels);
+                    }
                     composer.export_with_images(&file, &source, &files, &format, |names| {
                         // The request for images comes after compilation. Verify
                         // the manuscript and companion files again under the lock.

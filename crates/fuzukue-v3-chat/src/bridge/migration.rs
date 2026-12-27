@@ -1546,6 +1546,28 @@ Algorithm~\ref{alg:one} on p.~\pageref{alg:one}.
     }
 
     #[test]
+    fn slide_equations_keep_unnamed_counters_and_manual_tags() -> Result<()> {
+        let input = r"\documentclass{beamer}
+\begin{document}
+\begin{frame}{Calculation}
+\begin{equation}a=1\end{equation}
+\begin{equation}b=2\tag{B}\end{equation}
+\begin{equation}\label{eq:item}c=3\end{equation}
+See \eqref{eq:item}.
+\end{frame}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"a=1 \numbered",
+                r#"b=2 \tag("B")"#,
+                "$$:eq_item\n",
+                r"\paren_ref:eq_item;",
+            ],
+        )
+    }
+
+    #[test]
     fn slide_links_keep_distinct_frame_names_and_do_not_guess_later_stages() -> Result<()> {
         let input = r"\documentclass{beamer}
 \begin{document}
@@ -3885,6 +3907,31 @@ See \eqref{last}.
                 "$$:eq_last\n    r=s\n$$",
                 r"\paren_ref:eq_last;",
             ],
+        )
+    }
+
+    #[test]
+    fn indented_manual_tags_do_not_advance_the_equation_counter() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\begin{enumerate}
+ \item Local condition.
+   \[
+      a=1
+      \tag{LD}
+   \]
+ \item Second condition.
+    \begin{equation*}
+      b=2\tag*{Extra}
+    \end{equation*}
+\end{enumerate}
+\begin{equation}\label{eq:first}c=3\end{equation}
+See \eqref{eq:first}.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[r#"\tag("LD")"#, r#"\tag_plain("Extra")"#, "$$:eq_first"],
         )
     }
 

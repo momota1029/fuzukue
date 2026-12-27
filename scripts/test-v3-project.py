@@ -954,11 +954,11 @@ def check_frame_links(api, root):
     known = api("sync", "snapshot", file=file)["known"]
     pdf = v3["export"](api, file, known, "pdf")
     latex = v3["export"](api, file, known, "tex")
-    labels = re.findall(r"\\label\{(frm_one|frm_two)\}", latex)
-    assert len(labels) == len(set(labels)) == 2, labels
-    assert re.findall(r"\\ref\{(frm_one|frm_two)\}", latex) == labels[::-1]
+    labels = re.findall(r"\\label\{(one|two)\}", latex)
+    assert labels == ["one", "two"], labels
+    assert re.findall(r"\\ref\{(one|two)\}", latex) == labels[::-1]
     # One link around the page number, targeting the same frame as the number.
-    assert re.findall(r"\\hyperref\[(frm_one|frm_two)\]\{\\pageref\*\{\1\}\}", latex) == labels[::-1]
+    assert re.findall(r"\\hyperref\[(one|two)\]\{\\pageref\*\{\1\}\}", latex) == labels[::-1]
     assert entry.read_bytes() == original.encode()
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=pdf,
@@ -1078,11 +1078,12 @@ After. See \ref{fig:one}.
     assert b"/Image" in v3["export"](api, file, snap["known"], "pdf")
     tex = v3["export"](api, file, snap["known"], "tex")
     figure = tex.split(r"\begin{figure}[htbp]", 1)[1].split(r"\end{figure}", 1)[0]
-    assert r"\hyperref[sec_start]{Go to the figure}" in tex, tex
-    assert r"\subsection*{Illustration}\label{sec_start}" in tex and tex.count("Illustration") == 1
+    assert r"\hyperref[sec:start]{Go to the figure}" in tex, tex
+    assert r"\subsection*{Illustration}\label{sec:start}" in tex and tex.count("Illustration") == 1
     assert "\n  \\caption*{A note.}\n  \\caption{One}" in figure, figure
     assert figure.count(image) == 1 and r"\centering" in figure
-    assert r"\caption{One}\label{fig_one}" in figure and r"\captionof{figure}" not in tex
+    assert r"\caption{One}\label{fig:one}" in figure and r"\captionof{figure}" not in tex
+    assert r"\ref{fig:one}" in tex
     assert tex.count(image) == 2 and r"width=0.800000\linewidth" in tex
     assert (folder / image).read_bytes() == (folder / "fig/plot.png").read_bytes()
     print("Article figures, proportions, repeated images, missing PDF and TeX export passed")
@@ -1278,9 +1279,9 @@ def check_claims(api, root):
     # section 1. A conventional lemma should be editable in LaTeX.
     assert r"\newtheorem{lemma}{補題}" in tex.splitlines()
     assert r"\setcounter{lemma}" not in tex and r"\renewcommand{\section}" not in tex
-    for name in ("lem_first", "lem_next"):
+    for name in ("first", "next"):
         assert rf"\begin{{lemma}}\label{{{name}}}" in tex and rf"\ref{{{name}}}" in tex
-    assert tex.count(r"\end{lemma}") == 2 and r"\pageref{sec_proof}" in tex and r"\hfill" in tex
+    assert tex.count(r"\end{lemma}") == 2 and r"\pageref{proof}" in tex and r"\hfill" in tex
     assert r"\textbackslash{}go" not in tex
     # Quoted math atoms are literal. A string escape would print as source.
     assert source.count('"%"') == 2 and r'\u{25}' not in source, source
@@ -1320,13 +1321,13 @@ def check_unresolved_references(api, root):
     v3["export"](api, file, known, "pdf")
     latex = v3["export"](api, file, known, "tex")
     for ref in (r"\ref{thm:limit}", r"\eqref{eq:bound}", r"\pageref{thm:limit}",
-                r"\ref{sec_intro}", r"\pageref{sec_intro}"):
+                r"\ref{sec:intro}", r"\pageref{sec:intro}"):
         assert ref in latex, ref
     # jsclasses sets its own section font. Keep names as T1 characters
     # and let the class format the original structural commands.
     assert latex.startswith("% !TeX program = uplatex\n") and "]{jsarticle}" in latex
     assert r"\usepackage[T1]{fontenc}" in latex and r"\usepackage{lmodern}" in latex
-    assert r"\section{García と Łukasz}\label{sec_intro}" in latex
+    assert r"\section{García と Łukasz}\label{sec:intro}" in latex
     assert r"\renewcommand{\section}" not in latex
     # The generic article path uses only two Japanese fonts by default.
     article = root / "names.tex"

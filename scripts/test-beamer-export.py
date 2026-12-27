@@ -188,7 +188,8 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
     folder.mkdir()
     original = folder / "input.tex"
     original.write_text(source, encoding="utf-8")
-    subprocess.run([converter, original.name, "--no-reference", "--out", "draft"],
+    exports = ["--tex", "--pdf"] if name == "equations" else []
+    subprocess.run([converter, original.name, "--no-reference", "--out", "draft", *exports],
                    cwd=folder, check=True, timeout=150, stdout=subprocess.DEVNULL)
     draft = folder / "draft"
     main = (draft / "main.yu").read_text(encoding="utf-8")
@@ -198,6 +199,9 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
         raise ValueError(f"{name}: expected an editable import without PDF guidance")
     file = name + ".yu"
     revision = api("create", "saved", file=file, source=main)["revision"]
+    if name == "equations":
+        info["draft"]["path"] = file
+        (root / "docs" / (file + ".map.json")).write_text(json.dumps(info), encoding="utf-8")
     edited = main.replace(old, new, 1)
     if edited == main:
         raise ValueError(f"{name}: edit did not match")
@@ -208,6 +212,13 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
     native = folder / "edited.pdf"
     native.write_bytes(v3["export"](api, file, current["known"], "pdf"))
     tex = v3["export"](api, file, current["known"], "tex")
+    if name == "equations":
+        assert (draft / "main.pdf").read_bytes().startswith(b"%PDF-")
+        for output in ((draft / "main.tex").read_text(encoding="utf-8"), tex):
+            assert sorted(re.findall(r"\\label\{([^}]+)\}", output)) == sorted(
+                re.findall(r"\\label\{([^}]+)\}", source))
+            for ref in (r"\eqref{e:first}", r"\eqref{mn}", r"\ref{xy}", r"\eqref{last}"):
+                assert ref in output, ref
     if (new not in tex or r"\yuAt{" not in tex or not tex.startswith(f"% !TeX program = {engine}\n")
             or re.search(r"\\(?:input|include|read|write|catcode|openout|openin|immediate)\b", tex)):
         raise ValueError(f"{name}: unexpected export from synthetic slide")
