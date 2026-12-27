@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.21](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.21) を
+[Fuzukue v3.0.0-preview.22](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.22) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -13,9 +13,9 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.19](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.18) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.20](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.19) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.18/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.19/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
@@ -28,14 +28,15 @@ Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev 
 `TeXを一括移行.command` を開き、原稿と図、定義ファイル、`output` を含むフォルダーを選びます。
 `\begin{document}` がある原稿を探し、新しい作業コピーで対話の `/tex` を実行します。
 分割した章を個別に試すには `TeXを移行.command` でファイルを選びます。
-通常の対話と同じく、原稿の隣や `output/` などの参照 PDF を探します。隠しフォルダーから
-コピーするのは、選んだ原稿のすぐ隣にある `.temp/原稿名.pdf` だけです。
+通常の対話と同じく、原稿の隣や `output/` などの参照 PDF を探します。
+preview.24 以降では、選んだ原稿と同じ階層の `.temp/原稿名.pdf` もコピーします。ほかの隠しファイルは対象外です。
 
 最初の作業コピーは `~/Fuzukue TeX` に作ります。次の一括移行では名前に日時が付きます。
 結果は `documents/study`、PDF は `preview`、保存・再読み込み・PDF 書き出しの成否は
 `report.json` に入ります。`local-only.txt` は原稿の名前や本文を含むため、手元で確認します。
-再移行時は、以前の対応表から生成時と同じ内容だと確認できる `.yu.bib` を新しいコピーから除き、
-TeX の文献情報から作り直します。自分で変更した同名ファイルがある場合は、保存の前にその原稿の移行が止まります。
+
+preview.24 以降で再移行するときは、以前の対応表で `.yu.bib` が生成時のままか調べます。
+生成時と同じなら、新しいコピーで TeX の文献情報から作り直します。自分で変更した同名ファイルがある場合は、保存の前にその原稿の移行が止まります。
 
 ## 紙面を見るだけの場合
 
