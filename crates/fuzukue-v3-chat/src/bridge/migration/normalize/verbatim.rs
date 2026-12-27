@@ -82,7 +82,10 @@ impl Document {
             .strip_prefix("\r\n")
             .or_else(|| text.strip_prefix('\n'))
             .unwrap_or(text);
-        if name != "verbatim*" && !self.slides && self.listing(text, options, None) {
+        if name != "verbatim*"
+            && !self.slides
+            && self.listing(text, options, None, name == "lstlisting")
+        {
             return Some(());
         }
         self.paragraph();
@@ -115,8 +118,33 @@ fn listing_options(mut options: &str) -> std::collections::BTreeMap<&str, &str> 
     out
 }
 impl Document {
-    fn listing(&mut self, source: &str, options: &str, path: Option<&str>) -> bool {
-        let opts = listing_options(options);
+    pub(super) fn set_listing<'a>(&mut self, command: &str, text: &'a str) -> Option<&'a str> {
+        if command != "lstset" {
+            return None;
+        }
+        let (options, tail) = group(text)?;
+        let defaults = std::sync::Arc::make_mut(&mut self.listing_defaults);
+        for (key, value) in listing_options(options) {
+            if matches!(
+                key,
+                "language" | "frame" | "numbers" | "firstnumber" | "backgroundcolor"
+            ) {
+                defaults.remove(key);
+                if value.len() <= 80 {
+                    defaults.insert(key.to_owned(), value.to_owned());
+                }
+            }
+        }
+        Some(tail)
+    }
+
+    fn listing(&mut self, source: &str, options: &str, path: Option<&str>, styled: bool) -> bool {
+        let mut opts = listing_options(options);
+        if styled {
+            for (name, value) in self.listing_defaults.iter() {
+                opts.entry(name.as_str()).or_insert(value.as_str());
+            }
+        }
         let integer = |key: &str| {
             opts.get(key)?
                 .parse::<usize>()
@@ -156,6 +184,18 @@ impl Document {
             integer("firstnumber").or_else(|| opts.get("numbers").is_some().then_some(first))
         };
         let mut block = format!("```listing {language}");
+        if opts.get("frame") == Some(&"single") {
+            block.push_str(" frame=single");
+            if let Some(shade) = opts
+                .get("backgroundcolor")
+                .and_then(|s| s.strip_prefix(r"\color{black!"))
+                .and_then(|s| s.strip_suffix('}'))
+                .and_then(|s| s.parse::<u8>().ok())
+                .filter(|n| (1..=100).contains(n))
+            {
+                let _ = write!(block, " shade={shade}");
+            }
+        }
         if let Some(n) = num {
             block.push_str(&format!(" first={n}"));
         }
@@ -207,7 +247,7 @@ impl Document {
         let last = attrs.get("lastline").copied().unwrap_or("end");
         let label = format!("{path} ({first}–{last})");
         if let Some(data) = self.listings.remove(path) {
-            let copied = self.listing(&data, options, Some(path));
+            let copied = self.listing(&data, options, Some(path), true);
             self.listings.insert(path.to_owned(), data);
             if copied {
                 self.notes.insert(format!("コードの引用元: {label}"));

@@ -216,7 +216,7 @@ impl TableCell {
             cell.marker = Some(format!(r#"\shortstack("{align}")"#));
             cell.text = body.into();
         }
-        if bold && !cell.text.starts_with(r"\textbf{") {
+        if bold && !cell.text.is_empty() && !cell.text.starts_with(r"\textbf{") {
             cell.text = format!(r"\textbf{{{}}}", cell.text);
         }
         Some((1, cell))
@@ -279,11 +279,16 @@ fn expand_columns(doc: &Document, mut text: &str) -> Option<String> {
 
 fn expand_row<'s>(doc: &Document, token: &str, t: &'s str) -> Option<(String, &'s str)> {
     let (n, body) = doc.macros.get(token)?;
-    if *n == 0 && body.starts_with(r"\hline") {
-        return Some((r"\hline ".into(), t));
+    if *n > 9 || !body.contains('&') || !body.contains(r"\\") {
+        return (*n == 0 && body.starts_with(r"\hline")).then(|| (r"\hline ".into(), t));
     }
-    if *n == 0 || *n > 9 || !body.contains('&') || !body.contains(r"\\") {
-        return None;
+    // A data file can define a whole run of rows without parameters.
+    // Expand once before splitting on &, including a leading rule.
+    if *n == 0 {
+        return Some((
+            environments::substitute(body, &[])?,
+            t.strip_prefix("{}").unwrap_or(t),
+        ));
     }
     let mut args = vec![];
     let mut s = t;
@@ -446,13 +451,16 @@ impl Table {
     pub(super) fn sized<'s>(doc: &mut Document, s: &'s str, size: u8) -> Option<(Self, &'s str)> {
         let mut local = doc.table.clone();
         let s = local.settings(s)?;
-        let (kind, t) = group(s.strip_prefix(r"\begin")?)?;
-        if !matches!(kind, "tabular" | "tabularx") {
-            return None;
-        }
+        let (cmd, t) = command(s)?;
         let old = std::mem::replace(&mut doc.table, local);
         let previous = std::mem::replace(&mut doc.body_face.0, size);
-        let result = Self::read(doc, t, kind);
+        let result = match cmd {
+            "begin" => group(t)
+                .filter(|(kind, _)| matches!(*kind, "tabular" | "tabularx"))
+                .and_then(|(kind, rest)| Self::read(doc, rest, kind)),
+            "resizebox" => Self::resized(doc, t),
+            _ => None,
+        };
         doc.body_face.0 = previous;
         doc.table = old;
         result
@@ -565,7 +573,14 @@ impl Table {
                 (0.0..=72.).contains(&v).then(|| (v * 1000.).round() as i32)
             }
         };
-        let pad = length(format.padding.as_deref().unwrap_or("6pt"))?;
+        // amsart sets \tabcolsep to \labelsep (5pt). An explicit 6pt
+        // therefore needs to survive the move to a native AMS table.
+        let default_padding = if doc.layout.ams.is_some() {
+            "5pt"
+        } else {
+            "6pt"
+        };
+        let pad = length(format.padding.as_deref().unwrap_or(default_padding))?;
         let stroke = length(format.rule.as_deref().unwrap_or("0.4pt"))?;
         let stretch = format.stretch.unwrap_or(1000);
         let cols = expand_columns(doc, cols)?;
@@ -604,7 +619,7 @@ impl Table {
                     continue;
                 }
                 '|' if bars & (1 << names.len()) == 0 => bars |= 1 << names.len(),
-                'l' | 'r' | 'c' if target.is_none() => names.push(c.to_string()),
+                'l' | 'r' | 'c' if target.is_none() || !doc.slides => names.push(c.to_string()),
                 'X' if kind == "tabularx" => names.push(if doc.slides {
                     "X".into()
                 } else {
@@ -679,7 +694,20 @@ impl Table {
             } else {
                 0
             };
-        let scale = if let Some(target) = target {
+        let mut options = vec![];
+        let natural = names.iter().any(|c| matches!(c.as_str(), "l" | "r" | "c"));
+        let scale = if let Some(target) = target.filter(|_| natural) {
+            // l/c/r depend on the actual glyphs. Let the typesetter measure
+            // them again after edits instead of guessing a scale from padding.
+            let percent = (f64::from(target) / (10. * measure)).round();
+            if !(1.0..=100.).contains(&percent)
+                || (percent * 10. * measure).round() as i32 != target
+            {
+                return None;
+            }
+            options.push(format!("width={percent}"));
+            1_000_000
+        } else if let Some(target) = target {
             let factor = f64::from(target) / width as f64;
             if !(0.2..=4.).contains(&factor) {
                 return None;
@@ -698,7 +726,6 @@ impl Table {
             }
             1_000_000
         };
-        let mut options = vec![];
         if size != if doc.slides { ambient } else { 10 } {
             options.push(format!("size={size}"));
         }
@@ -719,7 +746,7 @@ impl Table {
                 pt
             })
         };
-        if pad != length("6pt")? {
+        if pad != length(default_padding)? {
             options.push(format!("padding={}", length_arg(pad)));
         }
         if start != pad {
@@ -798,16 +825,21 @@ impl Table {
             }
             let mut cells = Vec::new();
             let mut column = 0usize;
-            for raw in s.split("　│　") {
+            // Leading whitespace may have been stripped from the separator
+            // by a rule. Literal vertical bars were excluded before splitting.
+            for raw in s.split('│') {
                 let raw = raw.trim();
-                if column >= count || raw.is_empty() || raw.contains("\n\n") {
+                if column >= count || (doc.slides && raw.is_empty()) || raw.contains("\n\n") {
                     return None;
                 }
                 let (span, cell) = TableCell::parse(doc, raw, bold & (1 << column) != 0)?;
                 cells.push(cell);
                 column += span;
             }
-            if column != count {
+            if column != count
+                || (cells.iter().any(TableCell::explicit)
+                    && cells.iter().any(|c| c.text.is_empty()))
+            {
                 return None;
             }
             let gap = gap.and_then(|text| {

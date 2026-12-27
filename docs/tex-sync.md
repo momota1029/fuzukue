@@ -432,12 +432,40 @@ PDF プレビューでは、図表を本文の順に配置します。TeX での
 AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズに従います。
 たとえば 11pt の原稿の `\small[Example]` は 10pt で、TeX に書き出すと
 `{\small Example}` になります。本文中の `\verb` は `\code` に取り込み、等幅で組みます。
+長い式の断片や識別子を本文中でつなぐ `\allowbreak` は、空白を増やさずに
+改行を許す `\allowbreak()` になります。再出力時もこの位置に `\allowbreak` を残します。
+
+`lstlisting` と `\lstinputlisting` はコードをそのまま編集できるブロックに変換します。
+原稿全体の `\lstset` と個々のコードの指定を読み、後から指定した設定を優先します。
+次の例では 61 行目から行番号を付け、薄い灰色の背景と枠を使います。
+
+````yu
+```listing Python frame=single shade=3 first=61
+def weight(x):
+    return x * 2
+```
+````
+
+TeX の書き出しには `lstlisting` を使います。言語名や装飾の一部は引き継がれません。
+環境の終了命令を含むコードなどは別の表現で書き出します。
+
+`\attachfile` と `\textattachfile` はファイル名や表示用の文章を残します。
+パスを読み取れた場合は対応表の `project.attachment_requests` に記録します。
+記録されたパスには未取得のものも含まれます。Yumark の PDF と再出力した TeX には
+添付データが入らないため、受け渡しの際は元の ZIP などを別に添えてください。
 
 引用の直後が行末のコロンになるときは、`\bib_at("paper", "Introduction");:` のように、
 コマンドの終わりを `;` で示します。取り込み時はこの区切りを自動で付けます。
 
 通常の `tabular` は、現在のページの残りに入らず次のページに収まるとき、表全体を送ります。
 `longtable` と 1 ページを超える表は、同じ行のセルをまとめて行間で改ページします。
+
+`\small\resizebox{\textwidth}{!}{...}` の中にある表は、たとえば 10pt の AMS 原稿では
+`\table(width=100, size=9)[l,r,r]:` として取り込みます。幅は本文幅に対する百分率です。
+引数なしの定義でまとめて読み込んだ行も、セルごとに編集できます。
+列の左右の余白は片側 5pt（`amsart`）または 6pt（`article`）が基本です。
+既定の余白なら Yumark の表に数値は書きません。
+TeX に書き出すと、表の行と列を保ったまま `\resizebox` で幅を指定します。
 
 preview.21 では、Beamer のスライドで行と列の配置を取得できた表を
 `tabular` または `tabularx` にまとめて書き出します。

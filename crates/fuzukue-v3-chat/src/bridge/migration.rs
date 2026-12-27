@@ -3061,6 +3061,63 @@ P(B)&=y\tag{\text{4'}}
     }
 
     #[test]
+    fn listing_defaults_follow_tex_groups_and_leave_verbatim_alone() -> Result<()> {
+        let source = r"\documentclass{ltjsarticle}
+\usepackage{listings}
+\lstset{language=Python,numbers=left,frame=single,backgroundcolor=\color{black!3}}
+\begin{document}
+\begin{lstlisting}[firstnumber=61]
+def weight(x):
+    return x * 2
+\end{lstlisting}
+\begingroup
+\lstset{numbers=none,frame=none}
+\begin{lstlisting}[language=R]
+answer <- 42
+\end{lstlisting}
+\endgroup
+\begin{lstlisting}[numbers=none]
+print(1)
+\end{lstlisting}
+\begin{verbatim}
+literal
+\end{verbatim}
+\end{document}";
+        verify_layout_fixture(
+            source,
+            &[
+                "```listing Python frame=single shade=3 first=61\ndef weight(x):\n    return x * 2",
+                "```listing R\nanswer <- 42",
+                "```listing Python frame=single shade=3\nprint(1)",
+                "```listing text\nliteral",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_tables_keep_the_class_padding_unless_overridden() -> Result<()> {
+        let source = r"\documentclass[11pt]{amsart}
+\begin{document}
+\begin{tabular}{lr}
+A & 1\\
+\end{tabular}
+\begingroup
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{lr}
+B & 2\\
+\end{tabular}
+\endgroup
+\end{document}";
+        verify_layout_fixture(
+            source,
+            &[
+                r"\table(centered=false)[l,r]:",
+                r"\table(centered=false, padding=6)[l,r]:",
+            ],
+        )
+    }
+
+    #[test]
     fn article_tables_keep_local_line_breaks_and_flexible_columns() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
@@ -3106,7 +3163,8 @@ y \in \R \tag{B}
     #[test]
     fn nonbreaking_words_and_text_spaces_use_native_text_in_all_classes() -> Result<()> {
         for class in ["amsart", "jsarticle", "beamer"] {
-            let words = r"A~B and~$x$ C\space D E\ F a\,b\:c\;d\enspace e\quad f\qquad g";
+            let words =
+                r"A~B and~$x$ C\space D E\ F a\,b\:c\;d\enspace e\quad f\qquad g\allowbreak h";
             let body = if class == "beamer" {
                 format!(r"\begin{{frame}}{{T}}{words}\end{{frame}}")
             } else {
@@ -3121,7 +3179,7 @@ y \in \R \tag{B}
                 &input,
                 &[
                     "A\u{a0}B and\u{a0}$ x $ C D E F",
-                    r"a\thinspace()b\medspace()c\thickspace()d\enspace()e\quad()f\qquad()g",
+                    r"a\thinspace()b\medspace()c\thickspace()d\enspace()e\quad()f\qquad()g\allowbreak()h",
                 ],
             )?;
         }

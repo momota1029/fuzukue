@@ -141,6 +141,7 @@ pub(super) struct Document {
     pub(super) slides: bool,
     images: BTreeMap<String, String>,
     listings: BTreeMap<String, String>,
+    listing_defaults: std::sync::Arc<BTreeMap<String, String>>,
     snippets: BTreeMap<String, String>,
     pub(super) requested_inputs: BTreeSet<String>,
     pub(super) requested_listings: BTreeSet<String>,
@@ -793,6 +794,7 @@ impl Document {
                 }
                 if let Some(after) = doc
                     .bibliography_style(cmd, t)
+                    .or_else(|| doc.set_listing(cmd, t))
                     .or_else(|| doc.register(cmd, t))
                     .or_else(|| doc.table.set(cmd, t))
                     .or_else(|| doc.picture.set(cmd, t))
@@ -1755,6 +1757,7 @@ impl Document {
         let input = s;
         let outer_picture = self.picture;
         let outer_table = self.table.clone();
+        let outer_listings = self.listing_defaults.clone();
         let mut frame_table = None;
         let mut groups = Vec::new();
         let inherited_scopes = self.scopes.len();
@@ -2360,6 +2363,10 @@ impl Document {
                 self.define(&decl);
                 self.inline_definitions.insert(decl.name.into());
                 s = decl.tail;
+                continue;
+            }
+            if let Some(after) = self.set_listing(cmd, t) {
+                s = after;
                 continue;
             }
             if cmd == "lstinputlisting" {
@@ -3778,7 +3785,7 @@ impl Document {
                 }
                 "beamertemplatebookbibitems" | "beamertemplatearticlebibitems" if self.slides => (),
                 "newblock" => self.text.push(' '),
-                "em" | "allowbreak" | "colrule" => (),
+                "em" | "colrule" => (),
                 "qed"
                     if self.macros.get(cmd).is_some_and(|(arity, body)| {
                         *arity == 0 && body.trim().ends_with(r"\hbox{\qedsymbol}")
@@ -4916,13 +4923,18 @@ impl Document {
                 }
                 "begingroup" => {
                     ensure!(groups.len() < 256, "TeX のグループが深すぎます");
-                    groups.push((self.table.clone(), self.body_face));
+                    groups.push((
+                        self.table.clone(),
+                        self.body_face,
+                        self.listing_defaults.clone(),
+                    ));
                     self.scopes.push(BTreeMap::new());
                 }
                 "endgroup" => {
-                    if let Some((table, face)) = groups.pop() {
+                    if let Some((table, face, listings)) = groups.pop() {
                         self.restore_bindings();
                         self.table = table;
+                        self.listing_defaults = listings;
                         if self.body_face != face {
                             self.set_body_face(face);
                         }
@@ -4953,7 +4965,8 @@ impl Document {
                 | "noindent" | "selectfont" | "nobreak" | "raggedright" | "raggedleft"
                 | "protect" | "midrule" | "bottomrule" | "toprule" | "hline" | "phantomsection"
                 | "printbibliography" => {}
-                "quad" | "qquad" | "enspace" | "thinspace" | "medspace" | "thickspace" => {
+                "allowbreak" | "quad" | "qquad" | "enspace" | "thinspace" | "medspace"
+                | "thickspace" => {
                     self.emit(format!(r"\{cmd}()"));
                     next = jsclasses::after_control_word(t);
                 }
@@ -5353,6 +5366,7 @@ impl Document {
         }
         self.picture = outer_picture;
         self.table = outer_table;
+        self.listing_defaults = outer_listings;
         while self.scopes.len() > inherited_scopes {
             self.restore_bindings();
         }
