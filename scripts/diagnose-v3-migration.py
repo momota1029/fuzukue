@@ -26,7 +26,7 @@ THREAD = ":dialogue"
 MAX_WIRE = 32 << 20
 TYPES = set(("tex inc sty cls def bib bibtex png jpg jpeg py jl r m c h cc cpp hpp rs lean java "
              "js ts scala f f90 hs go rb sh sql lua").split())
-SKIP = {"target", "node_modules", "build", "dist", "out", "__pycache__"}
+SKIP = {"target", "node_modules", "build", "dist", "out", "__pycache__", "fuzukue-backups"}
 
 
 def allowed(name):
@@ -125,6 +125,26 @@ def input_pdfs(server, root, entry, work):
                     break
 
 
+def generated_bibliography(src):
+    # A repeat import re-creates this file next to the new draft. Never
+    # follow a name from a map or discard a locally edited bibliography.
+    side = src.with_suffix(".map.json")
+    try:
+        for path in (src, side):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 16 << 20:
+                return False
+        record = json.loads(side.read_bytes())
+        return (record["format"] == "yumark-tex-map"
+                and record["version"] == 1
+                and record["hash"] == "sha256"
+                and record["project"]["bibliography"] is True
+                and Path(record["draft"]["path"]).name == src.with_suffix("").name
+                and record["sync"]["generated"][src.name] == hashlib.sha256(src.read_bytes()).hexdigest())
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
 def copy_inputs(server, root, entries, work):
     # Only visible types consumed by the static importer. Leave old drafts,
     # history, app settings, VCS files and independent nested checkouts behind.
@@ -145,7 +165,10 @@ def copy_inputs(server, root, entries, work):
         with src.open("rb") as original, dst.open("xb") as out:
             shutil.copyfileobj(original, out)
 
+    outputs = {root / entry.with_suffix(".yu.bib") for entry in entries}
     for src in visible_files(root):
+        if src in outputs and generated_bibliography(src):
+            continue
         if src.suffix.lower()[1:] in TYPES:
             copy(src)
     require(all((work / p).is_file() for p in entries), "選択した原稿をコピーできません。原稿のあるフォルダを選択してください。")
@@ -198,6 +221,10 @@ def migrate(address, project, entry, number, row, local):
     target = path.with_suffix(".yu")
     row["stage"] = "save"
     if path.read_bytes() != data or not target.is_file():
+        bibliography = path.with_suffix(".yu.bib")
+        if not target.exists() and bibliography.is_file():
+            local.write("同名の文献ファイルを保護しました。手元の変更と元の文献を照合してください。\n"
+                        + bibliography.relative_to(project).as_posix() + "\n")
         raise ValueError(current["reply"])
     mapping = json.loads(Path(str(target) + ".map.json").read_bytes())
     text = target.read_text(encoding="utf-8")

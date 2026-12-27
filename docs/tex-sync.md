@@ -22,6 +22,19 @@ Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev 
 `extension.toml` のあるフォルダーを選びます。LaTeX 言語拡張と `yulang-lsp` の preview.15 以降も必要です。
 すでに PATH 上にある版が優先される場合は、`lsp.yulang.binary.path` に新版の実行ファイルを指定します。
 
+## Mac で元のフォルダーを変えずに試す
+
+[Mac のカード編集版](card-editor.md)の `Fuzukue Card Editor` フォルダーには、TeX 用の起動ファイルもあります。
+`TeXを一括移行.command` を開き、原稿と図、定義ファイル、`output` を含むフォルダーを選びます。
+`\begin{document}` がある原稿を探し、新しい作業コピーで対話の `/tex` を実行します。
+分割した章を個別に試すには `TeXを移行.command` でファイルを選びます。
+
+最初の作業コピーは `~/Fuzukue TeX` に作ります。次の一括移行では名前に日時が付きます。
+結果は `documents/study`、PDF は `preview`、保存・再読み込み・PDF 書き出しの成否は
+`report.json` に入ります。`local-only.txt` は原稿の名前や本文を含むため、手元で確認します。
+再移行時は、以前の対応表から生成時と同じ内容だと確認できる `.yu.bib` を新しいコピーから除き、
+TeX の文献情報から作り直します。自分で変更した同名ファイルがある場合は、保存の前にその原稿の移行が止まります。
+
 ## 紙面を見るだけの場合
 
 初めて試す場合は、[2 ページの見本](../examples/tex-sync/)のフォルダを手元にコピーします。

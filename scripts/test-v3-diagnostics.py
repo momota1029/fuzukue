@@ -197,10 +197,13 @@ $\myset$
     source = remote / "notes.tex"
     source.write_bytes(br"""\documentclass{article}
 \begin{document}
-An editable paragraph.
+An editable paragraph. See \cite{example}.
 \includegraphics{figures/private.pdf}
+\bibliography{refs}
 \end{document}
 """)
+    refs = remote / "refs.bib"
+    refs.write_bytes(b"@book{example, title={An Example}, author={Kelly, J.}, year={2017}}\n")
     isolated = base / "without-figures-copy"
     run(*runner[:runner.index("--new")], "--new", remote, "--discover", isolated)
     row, = json.loads((isolated / "report.json").read_text())["entries"]
@@ -209,8 +212,35 @@ An editable paragraph.
     project = json.loads(side.read_bytes())["project"]
     assert project["media_outputs"] == [] and "media" not in project
     assert "figures/private.pdf" in project["awaiting_inputs"]
-    assert list(remote.iterdir()) == [source]
-    print("Launcher, article, partial slides, absent figures, report, PDF and resume passed")
+    assert set(remote.iterdir()) == {source, refs}
+
+    # Start a new isolated copy from a folder that has already been
+    # migrated. Copying notes.yu.bib as input would block /tex on save.
+    once = side.parent
+    generated = once / "notes.yu.bib"
+    old = generated.read_bytes()
+    assert old and project["bibliography"]
+    (once / "other.yu.bib").write_bytes(b"Independent source")
+    (once / "Fuzukue-backups").mkdir()
+    (once / "Fuzukue-backups/old.tex").write_bytes(source.read_bytes())
+    before = {p: p.read_bytes() for p in once.rglob("*") if p.is_file()}
+    twice = base / "second-copy"
+    run(*runner[:runner.index("--new")], "--new", once, "--discover", twice)
+    row, = json.loads((twice / "report.json").read_text())["entries"]
+    assert row["saved"] and row["reopened"] and row["pdf"], row
+    inputs = twice / "documents/study"
+    assert (inputs / "notes.yu.bib").read_bytes() == old
+    assert (inputs / "other.yu.bib").read_bytes() == b"Independent source"
+    assert before == {p: p.read_bytes() for p in once.rglob("*") if p.is_file()}
+    # Retain a modified file even if its name looks like old output.
+    generated.write_bytes(b"Bibliography edited locally")
+    conflict = base / "edited"
+    run(*runner[:runner.index("--new")], "--new", once, "--discover", conflict, ok=False)
+    assert (conflict / "documents/study/notes.yu.bib").read_bytes() == generated.read_bytes()
+    assert not (conflict / "documents/study/notes.yu").exists()
+    assert "notes.yu.bib" in (conflict / "local-only.txt").read_text()
+    assert "notes.yu.bib" not in (conflict / "report.json").read_text()
+    print("Launcher, partial slides, absent figures, repeat migration, PDF and resume passed")
 
 
 if __name__ == "__main__":
