@@ -373,26 +373,71 @@ fn text(mut s: &str) -> Option<String> {
     literal(&out)
 }
 
-// The last preamble declaration wins. A page style inside an unused
-// macro or a local group does not change the document's running feet.
-fn empty_pages(mut s: &str) -> bool {
-    let mut empty = false;
-    while let Some(i) = s.find(['\\', '{']) {
-        s = &s[i..];
+// A setting inside an unused macro or a local group does not apply to
+// the whole manuscript. Keep the order of top-level declarations.
+fn preamble_commands(mut s: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || loop {
+        s = &s[s.find(['\\', '{'])?..];
         if let Some((_, tail)) = group(s) {
             s = tail;
-        } else if let Some((cmd, tail)) = super::command(s) {
-            if cmd == "pagestyle" {
-                if let Some((style, _)) = group(tail) {
-                    empty = style.trim() == "empty";
-                }
-            }
-            s = tail;
         } else {
-            break;
+            let (cmd, tail) = super::command(s)?;
+            s = tail;
+            return Some((cmd, tail));
         }
+    })
+}
+
+fn empty_pages(s: &str) -> bool {
+    preamble_commands(s)
+        .filter(|(cmd, _)| *cmd == "pagestyle")
+        .filter_map(|(_, tail)| group(tail))
+        .last()
+        .is_some_and(|(style, _)| style.trim() == "empty")
+}
+
+// TeX's last line-breaking pass may use this much extra space per line.
+// Keep the author's value in em, independently of baseline stretch.
+fn emergency_stretch(s: &str, units: &Units) -> Option<f64> {
+    let mut value = None;
+    for (cmd, tail) in preamble_commands(s) {
+        let raw = match cmd {
+            "setlength" | "addtolength" => {
+                let Some((name, rest)) = group(tail) else {
+                    continue;
+                };
+                if name.trim() != r"\emergencystretch" {
+                    continue;
+                }
+                group(rest).map(|(v, _)| v.trim())
+            }
+            "emergencystretch" => super::parameters::layout_assignment(cmd, tail).map(|after| {
+                tail[..tail.len() - after.len()]
+                    .trim()
+                    .trim_start_matches('=')
+                    .trim()
+            }),
+            _ => continue,
+        };
+        value = raw
+            .and_then(|v| {
+                units.length(
+                    &v.split_ascii_whitespace()
+                        .collect::<String>()
+                        .replace(',', "."),
+                )
+            })
+            .map(|v| v / units.em)
+            .and_then(|v| {
+                if cmd == "addtolength" {
+                    value.map(|old| old + v)
+                } else {
+                    Some(v)
+                }
+            })
+            .filter(|v| (0.0..=14400.).contains(v));
     }
-    empty
+    value
 }
 
 fn furniture(args: &mut Vec<String>, s: &str, custom: bool, units: &Units) {
@@ -1140,6 +1185,11 @@ impl Japanese {
             param(&mut args, "parindent", indent / pt, -1.);
         }
         param(&mut args, "stretch", stretch, 1.);
+        if !xe && !bx {
+            if let Some(extra) = emergency_stretch(s, &units) {
+                param(&mut args, "emergency_stretch", extra, -1.);
+            }
+        }
         if !close(ratio, 1.) && (mag != 1.) != (!lua && !bx && !xe) {
             args.push(format!("magnify={}", mag != 1.));
         }
@@ -1365,6 +1415,49 @@ fn display_flex(raw: &str, units: &Units) -> Option<(f64, f64)> {
         );
     }
     (grow.is_some() || shrink.is_some()).then_some((grow.unwrap_or(0.), shrink.unwrap_or(0.)))
+}
+
+#[test]
+fn last_explicit_emergency_stretch_is_independent_of_line_spacing() {
+    let class = r"\documentclass[uplatex,11pt]{jsarticle}";
+    let writer = |preamble: &str| {
+        Japanese::read(&format!("{class}\n{preamble}"), "")
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    for (preamble, value) in [
+        (r"\setlength{\emergencystretch}{1.5em}", "1.5"),
+        (
+            r"\emergencystretch=2em\setlength{\emergencystretch}{0pt}",
+            "0",
+        ),
+        (
+            r"\setlength{\emergencystretch}{5pt}\addtolength{\emergencystretch}{1em}",
+            "1.5",
+        ),
+        (
+            r"\emergencystretch = 1.25 em {\emergencystretch=3em}",
+            "1.25",
+        ),
+    ] {
+        let out = writer(preamble);
+        assert!(
+            out.contains(&format!("emergency_stretch={value},")),
+            "{preamble} -> {out}"
+        );
+    }
+    for preamble in [
+        "",
+        r"\newcommand{\wide}{\setlength{\emergencystretch}{3em}}",
+        r"\setlength{\emergencystretch}{\linewidth}",
+        r"\setlength{\emergencystretch}{-1em}",
+        r"\emergencystretch=2emu",
+    ] {
+        assert!(
+            !writer(preamble).contains("emergency_stretch"),
+            "{preamble}"
+        );
+    }
 }
 
 #[test]

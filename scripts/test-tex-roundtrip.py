@@ -76,7 +76,12 @@ def export_case(api, file, name, directory):
         "display-size-large": [r"\large", r"\normalsize", r"\newpage",
                                r"\begin{equation}", r"\begin{equation*}"],
         "double-breaks": [r"\newpage", r"\clearpage"],
+        "limits-inline": [r"\setlength{\emergencystretch}{1.5em}", r"\{x \mid \inf_", r"\left\{"],
     }.get(name, [])
+    if name == "limits-inline" and (tex.count(r"\left\{") != 1 or tex.count(r"\right\}") != 1):
+        raise ValueError("only the explicitly sized set should be unbreakable")
+    if name == "grid-after-heading" and r"\emergencystretch" in tex:
+        raise ValueError("a default jsarticle should retain the class line-breaking settings")
     if name.startswith("running-"):
         required.extend([r"\usepackage{fancyhdr}", r"\fancyhead[L]", r"\fancyhead[R]"])
         if name != "running-default":

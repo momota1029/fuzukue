@@ -581,6 +581,16 @@ Yumark の指定は `headheight=14` になります。柱と本文の間隔は `
 フッターまでの距離は `footskip` で、単位は TeX ポイントです。柱だけを指定した場合、
 再出力する TeX でもクラスの行数や余白を保ちます。
 
+preview.25 より後の開発版では、集合の中に下限や上限がある場合も、
+元の括弧が通常の大きさなら途中で改行できます。たとえば
+`\{x\mid\inf_i a_i<x\}` は `$ fixed(brace.l x mid limits("inf")_i a_i<x brace.r) $` になります。
+`\left\{` と `\right\}` で囲んだ式は `lr(...)` で伸縮させます。
+
+同じ開発版で `jsarticle` や `jsbook` を TeX に書き出すと、通常はクラス標準の改行設定を使います。
+プリアンブルの `\setlength{\emergencystretch}{1.5em}` は `emergency_stretch=1.5` として残ります。
+この値は TeX が通常の改行で収められなかった行に使う追加の伸び幅です。単位は em です。
+Yumark 本体の改行は独自に計算します。段落見出しの直後にある中央揃えの表は、再出力した TeX でも次の行から始まります。
+
 AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズに従います。
 たとえば 11pt の原稿の `\small[Example]` は 10pt で、TeX に書き出すと
 `{\small Example}` になります。本文中の `\verb` は `\code` に取り込み、等幅で組みます。

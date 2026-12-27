@@ -845,6 +845,10 @@ $x$の値。
     yield Case("grid", GRID)
     yield Case("grid-after-heading", "表の前の本文。\n\\paragraph{表の見出し}\n"
                + GRID + "表の後の本文。\n")
+    yield Case("limits-inline", r"""下限の集合は $\{x\mid\inf_{i\in I}a_i<x\}$。
+
+括弧を伸ばす場合は $\left\{x\mid\inf_{i\in I}a_i<x\right\}$。
+""", preamble="\\setlength{\\emergencystretch}{1.5em}\n")
     yield Case("grid-array", GRID, preamble=r"\usepackage{array}"+"\n")
     yield Case("grid-gaps", GRID.replace(
         r"行末\\", r"行末\\[2.5mm]").replace(
