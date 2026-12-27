@@ -48,6 +48,7 @@
 | <code>scripts/test-jsclasses.py --only sloped</code> の出力で斜めの式を直接編集し、作業コピーの保存と元ファイルの不変を確認 | <code>V3_SHOT_SLOPED=/path/to/sloped/out/main.yu</code> |
 | TeX の節と数式の対応表 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=math` |
 | 共著者の分割原稿を取り込む、競合の選択、通知のみ・オフ・再開 | `V3_SHOT_TEX_SYNC=1` |
+| PGFPlots の縦軸名を TeX から取り込み、関数の係数と凡例を Yumark から元の TeX に反映 | `V3_SHOT_TEX_SYNC=plot` |
 | ソースから紙面へ移動、保存と自動保存、手動のみ | `V3_SHOT_PAGES=locate`。サーバー組版を検査するときは `V3_SHOT_REMOTE_PREVIEW=1` を併用 |
 | 未対応の数式を含む原稿の自動保存と対話の権限切り替え | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=permissions` |
 | 分割原稿の対話からの自動保存、途中経過、保存後の編集 | `V3_SHOT_PROJECT=1 V3_SHOT_TEX=auto-chat` |

@@ -684,6 +684,17 @@ def tex_pair(root):
     draft = root / PAPER
     draft.unlink()
     entry = draft.with_suffix(".tex")
+
+    def convert():
+        sp.run([os.environ["V3SERVER"], "--tex-sync", "--root", str(root), str(entry)],
+               check=True, timeout=90, stdout=sp.DEVNULL)
+        assert draft.is_file()
+
+    if os.environ.get("V3_SHOT_TEX_SYNC") == "plot":
+        entry.write_bytes((ROOT / "examples/tex-sync-plot/main.tex").read_bytes())
+        convert()
+        assert r"\framed_plot(" in draft.read_text()
+        return
     entry.write_text(r"""\documentclass{amsart}
 \usepackage{amsmath,amssymb}
 \title{A note on metric spaces}
@@ -704,9 +715,44 @@ The proof follows from the triangle inequality.
 \]
 \end{proof}
 """)
-    sp.run([os.environ["V3SERVER"], "--tex-sync", "--root", str(root), str(entry)],
-           check=True, timeout=90, stdout=sp.DEVNULL)
-    assert draft.is_file()
+    convert()
+
+
+def exercise_plot_sync(root):
+    draft = root / PAPER
+    entry = draft.with_suffix(".tex")
+
+    def curve():
+        return paper_pixels("395x210+462+470").count(bytes.fromhex("0000ff"))
+
+    wait(lambda: curve() > 50, "first blue curve", timeout=45)
+    shot("plot-open")
+    # Simulate a coauthor changing a label in the original PGFPlots source.
+    incoming = entry.read_bytes().replace(b"ylabel={Height}", b"ylabel={Amplitude}")
+    entry.write_bytes(incoming)
+    wait(lambda: 'label = "Amplitude"' in draft.read_text(), "updated vertical axis", timeout=20)
+    time.sleep(1.5 * PACE)
+    shot("plot-follow")
+    before = curve()
+    click(912, 64)
+    time.sleep(.6 * PACE)
+    key("Control_L", "a")
+    code = draft.read_text().replace("-2.0 * square(x)", "-3.0 * square(x)").replace('"Narrow"', '"Narrower"')
+    paste(code)
+    wait(lambda: draft.read_text() == code, "save function and legend", timeout=20)
+    assert entry.read_bytes() == incoming
+    time.sleep(1.5 * PACE)
+    shot("plot-source")
+    click(766, 63)
+    expected = incoming.replace(b"exp(-2*x", b"exp(-3*x").replace(b"{Narrow}", b"{Narrower}")
+    wait(lambda: entry.read_bytes() == expected, "original two PGFPlots arguments", timeout=20)
+    time.sleep(.8 * PACE)
+    click(912, 64)
+    wait(lambda: (after := curve()) > 50 and after != before,
+         "updated curve in the preview", timeout=20)
+    shot("plot-sync")
+    assert not (root / "curves.bib").exists()
+    assert draft.read_text() == code
 
 
 def exercise_tex_sync(root, profile):
@@ -5019,8 +5065,8 @@ with tempfile.TemporaryDirectory() as tmp:
     diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
     pages = os.environ.get("V3_SHOT_PAGES") in ("1", "select", "indent", "jump", "slides")
     locate = os.environ.get("V3_SHOT_PAGES") == "locate"
-    tex_sync = os.environ.get("V3_SHOT_TEX_SYNC") == "1"
-    if tex_sync:
+    tex_sync = os.environ.get("V3_SHOT_TEX_SYNC")
+    if tex_sync in ("1", "plot"):
         tex_pair(root)
     if locate:
         (root / PAPER).write_text(locator_manuscript())
@@ -6107,7 +6153,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     for t in api("list", "files")["threads"]
                     if t["key"] == ":dialogue"
                 )["archived"]
-            elif tex_sync:
+            elif tex_sync == "plot":
+                exercise_plot_sync(root)
+            elif tex_sync == "1":
                 exercise_tex_sync(root, d / "local")
             elif locate:
                 exercise_locator(root / PAPER, d / "local")
