@@ -28,6 +28,8 @@ mod environments;
 mod finish;
 mod floats;
 mod formula;
+mod graphics;
+pub(super) use graphics::PdfPage;
 mod frame_rules;
 mod hooks;
 mod hyperref;
@@ -5512,64 +5514,7 @@ impl Document {
                     {
                         self.placed_images.insert(name.clone());
                         let options = option(t).map_or("", |p| p.0);
-                        let mut args = vec![];
-                        let mut unsupported = false;
-                        for field in options.split(',').map(str::trim) {
-                            if matches!(field, "" | "keepaspectratio" | "keepaspectratio=true") {
-                                continue;
-                            }
-                            if let Some((key, value)) = field.split_once('=') {
-                                let key = key.trim();
-                                let value =
-                                    value.trim().trim_start_matches('{').trim_end_matches('}');
-                                if key == "page" && name.ends_with(".pdf") {
-                                    // The exported sibling already holds the selected page.
-                                    continue;
-                                }
-                                if key == "width" {
-                                    let fraction = [r"\linewidth", r"\columnwidth", r"\textwidth"]
-                                        .iter()
-                                        .find_map(|suffix| value.strip_suffix(suffix))
-                                        .and_then(|n| {
-                                            if n.trim().is_empty() {
-                                                Some(1.)
-                                            } else {
-                                                n.trim().parse::<f64>().ok()
-                                            }
-                                        });
-                                    if let Some(n) = fraction.filter(|v| (0.0001..=1.).contains(v))
-                                    {
-                                        if n != 1. {
-                                            args.push(format!(
-                                                "width={}",
-                                                jsclasses::decimal(100. * n)
-                                            ));
-                                        }
-                                        continue;
-                                    }
-                                }
-                                if matches!(key, "width" | "height" | "totalheight") {
-                                    let points = self
-                                        .layout
-                                        .js
-                                        .as_ref()
-                                        .and_then(|js| js.front_space(value, 10))
-                                        .map(|v| v as f64 / 1000.)
-                                        .or_else(|| layout::points(value));
-                                    if let Some(n) = points.filter(|v| (0.1..=10000.).contains(v)) {
-                                        let arg = if key == "width" { "points" } else { "height" };
-                                        args.push(format!("{arg}={}", jsclasses::decimal(n)));
-                                        continue;
-                                    }
-                                }
-                            }
-                            unsupported = true;
-                        }
-                        if unsupported {
-                            self.notes
-                                .insert(format!("図の倍率、切り抜き、回転を確認: {name}"));
-                        }
-                        args.push(format!("\"{name}\""));
+                        let args = self.graphic_args(options, &name);
                         self.paragraph();
                         self.emit(format!(r"\graphic({})", args.join(", ")));
                         self.paragraph();

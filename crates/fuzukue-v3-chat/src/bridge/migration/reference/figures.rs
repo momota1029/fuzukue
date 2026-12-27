@@ -2,7 +2,7 @@
 //! the editable manuscript. Extraction, geometry and preview run in the
 //! private PDF process. Do not copy a source document's other pages, catalog,
 //! forms, or attachments to the new sibling file.
-use super::read::worker;
+use super::{super::normalize::PdfPage, read::worker};
 use anyhow::{bail, ensure, Context as _, Result};
 use hayro_interpret::{hayro_syntax::Pdf, InterpreterSettings};
 use hayro_write::{ChunkSettings, ExtractionQuery};
@@ -45,8 +45,9 @@ pub fn preview(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(png)
 }
 
-pub(in super::super) fn page(bytes: &[u8], number: usize) -> Result<Vec<u8>> {
-    let pdf = worker(bytes, Some(&format!("page-{number}")))?;
+pub(in super::super) fn page(bytes: &[u8], page: PdfPage) -> Result<Vec<u8>> {
+    let mode = format!("page-{}", serde_json::to_string(&page)?);
+    let pdf = worker(bytes, Some(&mode))?;
     ensure!(
         pdf.len() <= fuzukue_v3::yumark_images::MAX_PDF_FIGURE_BYTES && pdf.starts_with(b"%PDF-"),
         "Invalid PDF figure"
@@ -54,7 +55,16 @@ pub(in super::super) fn page(bytes: &[u8], number: usize) -> Result<Vec<u8>> {
     Ok(pdf)
 }
 
-fn extract(pdf: &Pdf, index: usize, width: f32, height: f32) -> Result<Vec<u8>> {
+fn extract(pdf: &Pdf, index: usize, width: f32, height: f32, trim: [i32; 4]) -> Result<Vec<u8>> {
+    // The page XObject already applies the original CropBox offset and
+    // rotation. graphicx offsets start at the displayed bottom left.
+    let [left, bottom, right, top] = trim.map(|v| v as f32 / 1000.);
+    let width = width - left - right;
+    let height = height - bottom - top;
+    ensure!(
+        (1.0..=8192.).contains(&width) && (1.0..=8192.).contains(&height),
+        "Invalid PDF crop"
+    );
     let mut next = Ref::new(1);
     let mut out = pdf_writer::Pdf::new();
     let catalog = next.bump();
@@ -83,6 +93,13 @@ fn extract(pdf: &Pdf, index: usize, width: f32, height: f32) -> Result<Vec<u8>> 
     page.resources().x_objects().pair(key, *figure);
     page.finish();
     let mut content = Content::new();
+    if trim != [0; 4] {
+        content
+            .rect(0., 0., width, height)
+            .clip_nonzero()
+            .end_path();
+        content.transform([1., 0., 0., 1., -left, -bottom]);
+    }
     content.x_object(key);
     out.stream(stream, &content.finish());
     out.extend(&objects.chunk);
@@ -90,10 +107,13 @@ fn extract(pdf: &Pdf, index: usize, width: f32, height: f32) -> Result<Vec<u8>> 
 }
 
 pub(super) fn serve(pdf: &Pdf, mode: &str, settings: &InterpreterSettings) -> Result<()> {
-    let index = if let Some(page) = mode.strip_prefix("page-") {
-        page.parse::<usize>()?
-            .checked_sub(1)
-            .context("Expected a positive page number")?
+    let selection = mode
+        .strip_prefix("page-")
+        .map(serde_json::from_str::<PdfPage>)
+        .transpose()?;
+    let index = if let Some(spec) = selection {
+        ensure!((1..=4096).contains(&spec.number), "Invalid page number");
+        spec.number - 1
     } else {
         ensure!(pdf.pages().len() == 1, "Expected a single PDF page");
         0
@@ -131,8 +151,23 @@ pub(super) fn serve(pdf: &Pdf, mode: &str, settings: &InterpreterSettings) -> Re
             );
             stdout.write_all(&pixmap.into_png()?)?;
         }
-        _ if mode.starts_with("page-") => stdout.write_all(&extract(pdf, index, w, h)?)?,
-        _ => bail!("Unknown PDF operation"),
+        _ => {
+            let Some(spec) = selection else {
+                bail!("Unknown PDF operation")
+            };
+            // A form extracted by hayro is already clipped to the CropBox.
+            // Leave an explicit larger MediaBox pending instead of silently
+            // losing content outside that box.
+            let media = page.media_box();
+            let crop = page.crop_box();
+            ensure!(
+                !spec.media_box
+                    || [media.x0, media.y0, media.x1, media.y1]
+                        == [crop.x0, crop.y0, crop.x1, crop.y1],
+                "Distinct PDF MediaBox"
+            );
+            stdout.write_all(&extract(pdf, index, w, h, spec.trim)?)?
+        }
     }
     Ok(())
 }

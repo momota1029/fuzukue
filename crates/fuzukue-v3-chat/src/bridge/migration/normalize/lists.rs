@@ -274,16 +274,32 @@ fn explicit_style(labels: &[Option<&str>]) -> Option<&'static str> {
 impl<'a> Sequence<'a> {
     pub fn read(doc: &Document, kind: &str, tail: &'a str) -> Option<(Self, &'a str)> {
         let (args, tail) = option(tail).unwrap_or(("", tail));
-        let (body, rest) = environments::parts(tail, kind)?;
+        let (mut body, rest) = environments::parts(tail, kind)?;
         let ordered = kind == "enumerate";
         let mut options = vec![];
         let mut bound = 100_000;
         let Resolved {
-            settings,
+            mut settings,
             start: resumed,
             series,
             mut history,
         } = doc.list_defaults.resolve(kind, doc.list_depth + 1, args)?;
+        // These assignments belong to the open list. Letting the ordinary
+        // paragraph parser see them splits every item into a new list and
+        // leaks its parskip into the prose that follows.
+        while let Some(("setlength", tail)) = command(body.trim_start()) {
+            let (name, tail) = group(tail)?;
+            let (value, tail) = group(tail)?;
+            let key = match name.trim() {
+                r"\itemsep" => "itemsep",
+                r"\parskip" | r"\parsep" => "parsep",
+                r"\topsep" => "topsep",
+                r"\partopsep" => "partopsep",
+                _ => return None,
+            };
+            settings.insert(key, value.trim());
+            body = tail;
+        }
         let mut start = resumed.unwrap_or(1);
         for (key, value) in settings {
             match key {
@@ -423,6 +439,27 @@ impl<'a> Sequence<'a> {
             .finish(doc.list_depth + 1, self.ordered, self.series, self.history);
         Ok(())
     }
+}
+
+#[test]
+fn local_lengths_keep_items_in_one_list_and_override_preamble_defaults() {
+    let mut doc = Document::default();
+    doc.list_defaults
+        .declare("[itemize]{itemsep=.5em}")
+        .unwrap();
+    let (block, after) = Sequence::read(
+        &doc,
+        "itemize",
+        r" \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+        \item One
+        \item Two\end{itemize}After.",
+    )
+    .unwrap();
+    assert_eq!(block.values, ["One", "Two"]);
+    assert_eq!(block.options, ["spacing=0"]);
+    assert_eq!(after, "After.");
+    let (normal, _) = Sequence::read(&doc, "itemize", r"\item Later\end{itemize}").unwrap();
+    assert_eq!(normal.options, ["spacing=0.5"]);
 }
 
 #[test]

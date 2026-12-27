@@ -3,6 +3,7 @@
 use super::{
     book::{moved_topic, Book},
     ensure,
+    normalize::PdfPage,
     syntax::{command, group, opaque, option},
     Project, Result,
 };
@@ -178,22 +179,6 @@ fn candidates<'a>(root: &str, raw: &'a str) -> Vec<&'a str> {
     names
 }
 
-fn page_number(options: &str) -> Option<usize> {
-    let mut page = 1;
-    for opt in options.split(',') {
-        let Some((key, value)) = opt.split_once('=') else {
-            continue;
-        };
-        if key.trim() == "page" {
-            page = value.trim().trim_matches(['{', '}']).parse().ok()?;
-            if !(1..=4096).contains(&page) {
-                return None;
-            }
-        }
-    }
-    Some(page)
-}
-
 const MAX_SEARCH: usize = 512;
 
 pub(super) struct Search<'a> {
@@ -220,11 +205,11 @@ impl<'a> Search<'a> {
     // Preserve TeX's explicit path and the existing entry-relative precedence.
     // A bare name never searches sibling projects. Normalize each graphicspath
     // directory together with the requested name, including moved projects.
-    pub(super) fn choices(&self, raw: &str) -> Option<(usize, Vec<String>)> {
+    pub(super) fn choices(&self, raw: &str) -> Option<(PdfPage, Vec<String>)> {
         let t = raw.strip_prefix(r"\includegraphics")?;
         let (options, t) = option(t).unwrap_or(("", t));
         let (name, "") = group(t)? else { return None };
-        let page = page_number(options)?;
+        let page = PdfPage::parse(options)?;
         let leaf = name.rsplit('/').next()?;
         let ext = leaf
             .rsplit_once('.')
@@ -345,7 +330,7 @@ impl Book {
             .then(|| project.resolve(entry.rsplit_once('/').map_or("", |p| p.0)))
             .transpose()?;
         let mut names = FigureNames::new(parent.as_deref(), &prefix, reusable);
-        let mut by_path = BTreeMap::<(String, usize), String>::new();
+        let mut by_path = BTreeMap::<(String, PdfPage), String>::new();
         let mut missing = std::collections::BTreeSet::new();
         'images: for raw in doc.pending.into_iter().chain(doc.media_requests) {
             if self.media.names.contains_key(&raw) {
@@ -381,7 +366,7 @@ impl Book {
                         continue 'images;
                     };
                     figure
-                } else if page == 1
+                } else if page.number == 1
                     && fuzukue_v3::yumark_images::matches_image(&format!("image.{kind}"), &data)
                 {
                     data

@@ -1093,17 +1093,17 @@ After. See \ref{fig:one}.
     print("Article figures, proportions, repeated images, missing PDF and TeX export passed")
 
 
-def plot_sheet():
-    """A single page with a real RGB stream above the 4 MiB preview limit."""
+def plot_sheet(size=1200):
+    """A single page with a real RGB stream exceeding 4 MiB by default."""
     draw = b"q 90 0 0 90 0 0 cm /Plot Do Q"
-    pixels = b"\x33\x88\xee" * (1200 * 1200)
+    pixels = b"\x33\x88\xee" * (size * size)
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 90 90] "
         b"/Resources << /XObject << /Plot 4 0 R >> >> /Contents 5 0 R >>",
-        b"<< /Type /XObject /Subtype /Image /Width 1200 /Height 1200 "
-        b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n" % len(pixels)
+        b"<< /Type /XObject /Subtype /Image /Width %d /Height %d "
+        b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n" % (size, size, len(pixels))
         + pixels + b"\nendstream",
         b"<< /Length %d >>\nstream\n" % len(draw) + draw + b"\nendstream",
     ]
@@ -1120,14 +1120,55 @@ def plot_sheet():
     return data
 
 
+def check_cropped_plot(api, root):
+    # Three views of the same page. Two equivalent crops share a vector file.
+    raw = plot_sheet(4)
+    (root / "figures/regions.pdf").write_bytes(raw)
+    entry = root / "sub/regions.tex"
+    entry.write_text(r"""\documentclass{ltjsarticle}
+\usepackage{graphicx}
+\newcommand{\PlotWidth}{.8}
+\renewcommand{\PlotWidth}{.72}
+\begin{document}
+\includegraphics[page=1,trim=5 10 15 20,clip,width=\PlotWidth\linewidth]{figures/regions.pdf}
+\includegraphics[width=.98\linewidth,clip=true,trim={5bp 10 15 20}]{figures/regions.pdf}
+\includegraphics[clip,pagebox=mediabox,trim=0 0 0 0]{figures/regions.pdf}
+\includegraphics[trim=55 10 55 10,clip]{figures/regions.pdf}
+\end{document}""", encoding="utf8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path="sub/regions.tex")
+    source, mapping = draft["source"], draft["map"]
+    names = ["regions-figure-1.pdf", "regions-figure-2.pdf"]
+    assert sorted(mapping["project"]["media_outputs"]) == names, mapping["project"]
+    assert len(mapping["project"]["pending"]) == 1 and "trim=55" in mapping["project"]["pending"][0]
+    assert source.count(names[0]) == 2 and source.count(names[1]) == 1, source
+    assert r'\graphic(width=72, "regions-figure-1.pdf")' in source, source
+    assert "図の倍率" not in json.dumps(mapping, ensure_ascii=False)
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=mapping)
+    assert (root / "figures/regions.pdf").read_bytes() == raw
+    file = PROJECT + "/sub/regions.yu"
+    snap = api("sync", "snapshot", file=file)
+    assert json.loads(snap["inputs"][".yumark-media"]) == {
+        names[0]: [70 * 16, 60 * 16], names[1]: [90 * 16, 90 * 16]
+    }
+    cropped = (entry.parent / names[0]).read_bytes()
+    assert b"1 0 0 1 -5 -10 cm" in cropped and b"/Form" in cropped
+    pdf = v3["export"](api, file, snap["known"], "pdf")
+    assert b"/Form" in pdf
+    tex = v3["export"](api, file, snap["known"], "tex")
+    assert tex.count(names[0]) == 2 and tex.count(names[1]) == 1
+    print("Cropped and full PDF views, preamble width and invalid crop passed")
+
+
 def check_large_plot(api, root):
     # Do not convert a heavy vector page to its low-resolution screen preview.
     (root / "figures/large-plot.pdf").write_bytes(plot_sheet())
     entry = root / "sub/largeplots.tex"
     entry.write_text(r"""\documentclass{ltjsarticle}
 \usepackage{graphicx}
-\begin{document}Plot
-\includegraphics[width=.4\linewidth]{figures/large-plot.pdf}
+\begin{document}Plot\par
+\noindent\includegraphics[width=.4\linewidth,height=.84\textheight,keepaspectratio]{figures/large-plot.pdf}
 \includegraphics[width=.3\linewidth]{figures/large-plot.pdf}
 \end{document}""", encoding="utf8")
     api("ask", "accepted", id="largeplots", message="/tex sub/largeplots.tex",
@@ -1138,13 +1179,16 @@ def check_large_plot(api, root):
     name = "largeplots-figure-1.pdf"
     source = entry.with_suffix(".yu").read_text(encoding="utf8")
     assert source.count(name) == 2 and not (entry.parent / "largeplots-figure-2.pdf").exists(), source
+    assert r'\graphic(width=40, height_percent=84, "largeplots-figure-1.pdf")' in source, source
     assert 4 << 20 < (entry.parent / name).stat().st_size <= 8 << 20
     preview = base64.b64decode(api("image", "image", file=file, name=name)["bytes"])
     assert preview.startswith(b"\x89PNG\r\n\x1a\n") and len(preview) <= 4 << 20
     known = api("sync", "snapshot", file=file)["known"]
     pdf = v3["export"](api, file, known, "pdf")
     assert b"/Image" in pdf and b"/Form" in pdf
-    assert v3["export"](api, file, known, "tex").count(name) == 2
+    tex = v3["export"](api, file, known, "tex")
+    assert tex.count(name) == 2 and r"height=0.84\textheight" in tex, tex
+    assert "Plot\n\n\\noindent\\includegraphics" in tex and tex.count(r"\noindent") == 1, tex
     print("Large PDF page, shared copy, raster preview and vector export passed")
 
 
@@ -1472,6 +1516,7 @@ def test_tex(server):
             check_claims(api, path.parent)
             check_author_resources(api, path.parent)
             check_pdf_figures(api, path.parent)
+            check_cropped_plot(api, path.parent)
             check_large_plot(api, path.parent)
     print("TeX section selection, proposal, revision checks and paired save passed")
 
