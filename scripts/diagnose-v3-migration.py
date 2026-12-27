@@ -99,14 +99,17 @@ def input_pdfs(server, root, entry, work):
     inputs = json.loads(data.stdout)
     if inputs["figures"] is None:
         print("  PDF 図の確認を完了できない原稿がありました。", flush=True)
-    # A reference can be stale or unreadable. Copy every visible candidate
-    # so /tex can still try the next one. A figure takes the first match.
+    # A reference can be stale or unreadable. Copy the same candidates as
+    # /tex. Only the selected entry's exact compiler output may be hidden.
+    compiler_pdf = entry.parent / ".temp" / entry.with_suffix(".pdf").name
     for choices in [[p] for p in inputs["references"]] + (inputs["figures"] or []):
         for name in choices:
             rel = Path(name)
-            if rel.is_absolute() or not all(allowed(p) and p.lower() != "reference"
-                                            and not any(c in p for c in "\n\r\t\\:")
-                                            for p in rel.parts):
+            compiler = rel == compiler_pdf and name in inputs["references"]
+            if rel.is_absolute() or not all(
+                    (allowed(p) or (compiler and p == ".temp"))
+                    and p.lower() != "reference" and not any(c in p for c in "\n\r\t\\:")
+                    for p in rel.parts):
                 continue
             if (work / rel).is_file():
                 break

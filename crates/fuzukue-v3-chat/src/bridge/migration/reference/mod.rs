@@ -394,13 +394,13 @@ fn candidates(entry: &str) -> Vec<String> {
 }
 
 impl Project {
-    /// The isolated importer uses the same candidates as /tex, excluding
-    /// hidden build directories. This performs no file-system operations.
+    /// The isolated importer uses the same candidates as /tex. The only
+    /// hidden path generated from a visible entry is its own .temp PDF.
     pub fn tex_reference_inputs(entry: &str) -> Vec<String> {
+        if entry.split('/').any(|part| part.starts_with('.')) {
+            return Vec::new();
+        }
         candidates(entry)
-            .into_iter()
-            .filter(|path| !path.split('/').any(|part| part.starts_with('.')))
-            .collect()
     }
 
     fn reference_bytes(&self, entry: &str, path: &str) -> Result<Vec<u8>> {
@@ -641,7 +641,15 @@ fn grouped_projects_prefer_the_published_edition() {
     assert_eq!(input[1], "output/writing/notes/notes.pdf");
     assert_eq!(input[2], "output/writing/notes/main.pdf");
     assert!(input.contains(&"output/notes.pdf".into()));
-    assert!(!input.iter().any(|path| path.contains(".temp")));
+    assert_eq!(
+        input
+            .iter()
+            .filter(|p| p.contains(".temp"))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["writing/notes/drafts/.temp/main.pdf"]
+    );
+    assert!(Project::tex_reference_inputs(".private/main.tex").is_empty());
     assert_eq!(
         input
             .iter()

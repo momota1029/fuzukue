@@ -180,6 +180,11 @@ $\myset$
     (published / "lecture-ja.pdf").write_bytes(b"stale reference")
     (published / "lecture-en.pdf").write_bytes(b"other edition")
     (published / "ja.pdf").symlink_to(published / "lecture-en.pdf")
+    cache = talk / ".temp"
+    cache.mkdir()
+    (cache / "ja.pdf").write_bytes(b"compiled edition")
+    (cache / "other.pdf").write_bytes(b"unrelated")
+    (cache / "ja.tex").write_text(ARTICLE)
     copy = base / "grouped-copy"
     run(*runner[:runner.index("--new")], "--new", grouped, "--discover", copy)
     row, = json.loads((copy / "report.json").read_text())["entries"]
@@ -188,7 +193,14 @@ $\myset$
     study = copy / "documents/study"
     assert "cal(N)" in (study / "slide/lecture/ja.yu").read_text()
     assert [p.name for p in (study / "output/slide/lecture").iterdir()] == ["lecture-ja.pdf"]
+    cached, = (study / "slide/lecture/.temp").iterdir()
+    assert cached.name == "ja.pdf" and cached.read_bytes() == b"compiled edition"
     assert not (talk / "ja.yu").exists()
+    cache.rename(grouped / ".other")
+    cache.symlink_to(grouped / ".other", target_is_directory=True)
+    isolated = base / "linked compiler output"
+    run(*runner[:runner.index("--new")], "--new", grouped, "--discover", isolated)
+    assert not (isolated / "documents/study/slide/lecture/.temp").exists()
 
     # The author's private PDF figures can all be absent on another machine.
     # Exercise the /tex save path, which derives the media mode from the map.
