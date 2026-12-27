@@ -99,6 +99,8 @@ impl Theme {
         let mut args = Options::default();
         if let Some(japanese) = page.japanese {
             args.add("japanese", string(japanese));
+        } else if s.full_width {
+            args.add("japanese", string("full"));
         }
         let family = s.face(false);
         if family != "ja" {

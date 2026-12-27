@@ -27,6 +27,7 @@ pub(super) struct TitleRule {
 pub(super) struct Style {
     pub(super) parskip: i32,
     pub(super) ipa: bool,
+    pub(super) full_width: bool,
     pub(super) liberation: bool,
     pub(super) alphabet: Alphabet,
     pub(super) furniture: super::furniture::Furniture,
@@ -235,6 +236,29 @@ fn specified_color(source: &str, text: &str) -> Option<Color> {
     color(source, group(text.rsplit_once(r"\color")?.1)?.0)
 }
 
+// xeCJK defaults to a full em. Keep the bundled IPA face and explicit
+// font scaling on their own paths. An arbitrary scale is not a full em.
+fn unscaled_sans(source: &str) -> bool {
+    let Some((_, rest)) = source.rsplit_once(r"\setCJKsansfont") else {
+        return false;
+    };
+    let (opts, tail) = super::super::option(rest.trim_start()).unwrap_or(("", rest));
+    let Some((name, tail)) = group(tail.trim_start()) else {
+        return false;
+    };
+    let trailing = super::super::option(tail.trim_start()).map_or("", |v| v.0);
+    !name.trim().is_empty() && !opts.contains("Scale") && !trailing.contains("Scale")
+}
+#[test]
+fn full_width_face_requires_a_literal_unscaled_sans_font() {
+    assert!(unscaled_sans(r"\setCJKsansfont{Example}"));
+    assert!(!unscaled_sans(r"\setCJKsansfont[Scale=0.96]{Example}"));
+    assert!(!unscaled_sans(
+        r"\setCJKsansfont{Example}[Scale=MatchLowercase]"
+    ));
+    assert!(!unscaled_sans(r"\setsansfont{Example}"));
+}
+
 impl Style {
     pub(super) fn read(
         source: &str,
@@ -360,6 +384,7 @@ impl Style {
         let mut style = Self {
             parskip,
             ipa,
+            full_width: !ipa && source.contains("xeCJK") && unscaled_sans(source),
             liberation,
             alphabet: alphabet(source),
             furniture,

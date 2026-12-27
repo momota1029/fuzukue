@@ -2815,6 +2815,7 @@ Ordinary again.
     fn an_inset_slide_title_and_first_column_boxes_keep_their_own_glue() -> Result<()> {
         let tex = r"\documentclass[aspectratio=169,11pt]{beamer}
 \usepackage{xeCJK,tcolorbox}
+\setCJKsansfont{Example}
 \setbeamercolor{background canvas}{bg=white}
 \setbeamerfont{frametitle}{size=\Large}
 \setbeamertemplate{frametitle}{%
@@ -2836,6 +2837,7 @@ Start
             tex,
             &[
                 "inset = 18.0",
+                r#"japanese = "full""#,
                 "underline = title_rule(width = 250.0, before = 3.0, color = ink(255, 0, 0))",
                 "below = 2.0",
                 "radius=3.0",
