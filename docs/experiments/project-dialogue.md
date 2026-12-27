@@ -901,6 +901,12 @@ talkstyle のフレーム外の `\talktag` は、暗色テーマで短い固定�
         \row(below = "bottom")[2 & $ 1.4 $]
 ```
 
+手書きの文献一覧は `\thebibliography` に `\bibitem` を置く。
+著者年方式の `natbib` でラベルが「著者(年)」の形なら、本文やフレーム題名の引用も同じキーで更新する。
+丸括弧は `style = "author-year"`、`\bibpunct{[}{]}{,}{a}{}{,}` を使う角括弧は `style = "author-year-square"` で表す。
+著者だけの引用は `\cited_author("key")`、年だけの引用は `\cited_year("key")`、括弧内の複数引用は `\parenthetical[\bibref("a"), \bibref("b")]` を使う。
+項目に名前を付ける `\description` の間隔は、元の単位に応じて `itemsep`（ex）または `itemsep_mm`（mm）で指定する。
+
 表の `&` の両側には半角空白を置く。`l`、`c`、`r` は内容に応じた幅で左、中央、右に寄せる。
 `X` は残りの幅、`r:30mm` は右寄せの固定幅、`gap=2.5` は行の下の空きの指定（mm）。
 複数行をまとめるときは `\cells{…}` 内でセルを `\cell()` から始める。

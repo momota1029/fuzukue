@@ -249,8 +249,7 @@ impl Spacing {
         }
         options.join(", ")
     }
-    fn native(&self, numbered: bool, separation: Option<f64>) -> String {
-        let kind = if numbered { "enumerate" } else { "itemize" };
+    fn native(&self, kind: &str, separation: Option<super::manual::Separation>) -> String {
         let mut args = Vec::new();
         if self.outer.len() == 1 {
             match self.active.font {
@@ -264,8 +263,12 @@ impl Spacing {
                 args.push(format!("spacing = list_spacing({opts})"));
             }
         }
-        if let Some(ex) = separation {
-            args.push(format!("itemsep = {}", super::theme::native::number(ex)));
+        if let Some(sep) = separation {
+            args.push(format!(
+                "{} = {}",
+                sep.name,
+                super::theme::native::number(sep.value)
+            ));
         }
         if args.is_empty() {
             format!(r"\{kind}{{")
@@ -290,7 +293,12 @@ impl Spacing {
 }
 
 impl Document {
-    pub(super) fn slide_list(&mut self, open: bool, separation: Option<f64>) {
+    pub(super) fn slide_list(
+        &mut self,
+        kind: &str,
+        open: bool,
+        separation: Option<super::manual::Separation>,
+    ) {
         if self.talkstyle && self.layout.theme.is_some() {
             if !open {
                 self.emit("}");
@@ -322,10 +330,7 @@ impl Document {
             self.text.push_str(&format!("\\{new} "));
         }
         if open {
-            self.emit(self.slide_spacing.native(
-                self.slide_lists.last().is_some_and(Option::is_some),
-                separation,
-            ));
+            self.emit(self.slide_spacing.native(kind, separation));
         } else {
             self.emit("}");
         }

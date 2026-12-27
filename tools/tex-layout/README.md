@@ -1,6 +1,6 @@
 # TeX 移行用の組版エンジン
 
-[固定した Yulang](https://github.com/momota1029/yulang/tree/b80673662632037b8dd753a826dceac73333a958) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
+[固定した Yulang](https://github.com/momota1029/yulang/tree/c119f7f0101aa8a15a949f2aa570435fa789a35a) のソースから、対話・執筆・単体変換で使う組版エンジンをビルドする。TeX と Yumark の変換、寸法表、図表の組版と LaTeX 出力は Yulang のリポジトリにある。配布ビルドとローカルの再現には [同じスクリプト](../../scripts/build-tex-layout.py) を使う。元の Yulang の作業コピーには書き込まない。元のコードには同リポジトリの MIT / Apache-2.0 ライセンスが適用される。
 
 ```sh
 python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /tmp/yulang-tex
@@ -37,6 +37,8 @@ Windows の `scripts/fuzukue-v3.ps1` では展開先を `-Yulang` に指定す�
 WSL へのコピーでは書体一式を照合する。旧版の配布物にこの四つの書体がない場合も起動できる。
 
 jsclasses で使う欧文斜体は Latin Modern Roman Italic の 7・8・9・10・12 ポイント用の書体をまとめて読み込む。
+Beamer の欧文斜体には Latin Modern Sans Oblique の 8・9・10・12・17 ポイント用を使う。
+この 5 書体がない旧版でも通常のサンセリフ体で表示できる。
 拡大率を適用する前の文字サイズで書体を選ぶ。旧版のフォント一式でも読み込めるように、
 追加書体の位置はファイルの有無と PostScript 名から決める。
 Computer Modern の文字幅、斜体補正量、単語間の空きと伸縮量は TeX Live の TFM から再生成できる。

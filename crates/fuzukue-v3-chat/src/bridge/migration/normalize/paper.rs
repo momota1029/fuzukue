@@ -14,6 +14,7 @@ pub(super) struct Screen {
     pub numbered: bool,
     pub appendix: Option<usize>,
     pub restart: bool,
+    pub author_year: Option<&'static str>,
     pub japanese: Option<&'static str>,
     pub(super) align: char,
     left: f64,
@@ -36,6 +37,7 @@ impl Default for Screen {
             numbered: false,
             appendix: None,
             restart: false,
+            author_year: None,
             japanese: None,
             align: 'c',
             left: CM,
@@ -137,6 +139,7 @@ impl Screen {
         page.title = super::theme::StockTitle::read(preamble);
         page.numbered = super::theme::choice(preamble, "footline") == Some("frame number");
         page.restart = preamble.contains("appendixnumberbeamer");
+        page.author_year = super::manual::author_year(preamble);
         if let Some((_, args)) = clean.split_once(r"\documentclass") {
             let (options, tail) = option(args).unwrap_or(("", args));
             if group(tail).is_some_and(|p| p.0 == "beamer") {

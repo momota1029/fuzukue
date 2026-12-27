@@ -365,8 +365,24 @@ class Preview(unittest.TestCase):
         self.install("WSL")
         mono = command.resolve().parent.parent
         self.assertNotEqual(mono, italic)
-        for name in BUILD["TEX_FONTS"]:
+        for name in BUILD["MONO_TEX_FONTS"]:
             self.assertEqual((mono / name).read_bytes(), name.encode())
+
+        first, *rest = BUILD["OBLIQUE"]
+        with zipfile.ZipFile(windows, "a") as bundle:
+            bundle.writestr("Fuzukue-v3/data/" + first, first.encode())
+        with self.assertRaisesRegex(ValueError, "Incomplete TeX"):
+            BUILD["package_linux"](windows, self.home / "partial-oblique.tar.gz")
+        with zipfile.ZipFile(windows, "a") as bundle:
+            for name in rest:
+                bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
+        self.out = self.out.parent / "with-oblique"
+        BUILD["prepare"](self.input, self.out, TAG)
+        self.install("WSL")
+        oblique = command.resolve().parent.parent
+        self.assertNotEqual(oblique, mono)
+        for name in BUILD["TEX_FONTS"]:
+            self.assertEqual((oblique / name).read_bytes(), name.encode())
 
         # The installer's digest must use the installed manifest even
         # when the next bundle no longer includes the optional fonts.

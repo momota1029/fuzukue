@@ -80,21 +80,66 @@ fn label(s: &str) -> String {
     s.replace("---", "—").replace("--", "–")
 }
 
-/// Capture the author's label sample and the local item separation,
-/// before the generic length reader discards them.
-pub(super) fn slide_list(tail: &str) -> (String, &str) {
-    let (sample, rest) = group(tail).unwrap_or(("", tail));
-    let sample = super::verbatim::quoted(&label(sample), false);
-    let (sep, rest) = separation(rest).map_or((String::new(), rest), |(n, t)| {
-        (
-            format!("itemsep = {}, ", super::theme::native::number(n)),
-            t,
-        )
-    });
-    (format!(r#"\thebibliography({sep}"{sample}"){{"#), rest)
+pub(super) fn author_year(preamble: &str) -> Option<&'static str> {
+    let packages = preamble
+        .split(r"\usepackage")
+        .skip(1)
+        .chain(preamble.split(r"\RequirePackage").skip(1));
+    let opts = packages
+        .filter_map(|s| {
+            let (options, after) = option(s).unwrap_or(("", s));
+            let names = group(after)?.0;
+            names
+                .split(',')
+                .any(|n| n.trim() == "natbib")
+                .then_some(options)
+        })
+        .next()?;
+    if let Some((_, rest)) = preamble.rsplit_once(r"\bibpunct") {
+        let ([open, close, sep, mode, join, years], _) = super::ams::groups(skip_option(rest))?;
+        return match [open, close, sep, mode, join, years] {
+            ["[", "]", ",", "a", "", ","] => Some("author-year-square"),
+            ["(", ")", ";", "a", ",", ","] => Some("author-year"),
+            _ => None,
+        };
+    }
+    if opts
+        .split(',')
+        .any(|s| matches!(s.trim(), "numbers" | "super" | "square" | "curly" | "angle"))
+    {
+        return None;
+    }
+    Some("author-year")
 }
 
-pub(super) fn separation(rest: &str) -> Option<(f64, &str)> {
+pub(super) struct Separation {
+    pub name: &'static str,
+    pub value: f64,
+}
+
+/// Capture the author's label sample and the local item separation,
+/// before the generic length reader discards them.
+pub(super) fn slide_list<'a>(tail: &'a str, style: Option<&'static str>) -> (String, &'a str) {
+    let (sample, rest) = group(tail).unwrap_or(("", tail));
+    let sample = super::verbatim::quoted(&label(sample), false);
+    let style = style
+        .map(|s| format!(r#"style = "{s}", "#))
+        .unwrap_or_default();
+    let (sep, rest) = separation(rest)
+        .filter(|(v, _)| v.name == "itemsep")
+        .map_or((String::new(), rest), |(n, t)| {
+            (
+                format!("itemsep = {}, ", super::theme::native::number(n.value)),
+                t,
+            )
+        });
+    (
+        format!(r#"\thebibliography({style}{sep}"{sample}"){{"#),
+        rest,
+    )
+}
+
+pub(super) fn separation(rest: &str) -> Option<(Separation, &str)> {
     let ("setlength", t) = command(rest.trim_start())? else {
         return None;
     };
@@ -103,16 +148,46 @@ pub(super) fn separation(rest: &str) -> Option<(f64, &str)> {
         return None;
     }
     let (length, after) = group(t)?;
-    let n = length
-        .trim()
-        .strip_suffix("ex")?
-        .trim()
-        .parse::<f64>()
-        .ok()?;
-    (0.0..=12.).contains(&n).then_some((n, after))
+    let (name, length) = if let Some(n) = length.trim().strip_suffix("mm") {
+        ("itemsep_mm", n)
+    } else {
+        ("itemsep", length.trim().strip_suffix("ex")?)
+    };
+    let value = length.trim().parse::<f64>().ok()?;
+    (0.0..=12.)
+        .contains(&value)
+        .then_some((Separation { name, value }, after))
 }
 
 impl Document {
+    pub(super) fn author_year_style(&self) -> Option<&'static str> {
+        let style = self.layout.screen.author_year?;
+        ((self.stock_deck() || self.layout.flowing)
+            && self.manual.active()
+            && self.manual.0.values().all(|(_, v)| {
+                v.split_once('(')
+                    .is_some_and(|(author, year)| !author.trim().is_empty() && year.ends_with(')'))
+            }))
+        .then_some(style)
+    }
+
+    pub(super) fn manual_author(&mut self, command: &str, key: &str) -> bool {
+        if self.author_year_style().is_none() {
+            return false;
+        }
+        let Some((i, _)) = self.manual.0.get(key.trim()) else {
+            return false;
+        };
+        let id = reference(key.trim(), *i);
+        let call = match command {
+            "citeauthor" => format!(r#"\cited_author("{id}")"#),
+            "citeyear" => format!(r#"\cited_year("{id}")"#),
+            "byline" => format!(r#"\cited_author(brackets = true, "{id}")"#),
+            _ => return false,
+        };
+        self.emit(call);
+        true
+    }
     pub(super) fn manual_work(&mut self, key: &str) -> bool {
         if let Some((i, name)) = self.manual.0.get(key) {
             let key = reference(key, *i);
@@ -191,6 +266,16 @@ impl Document {
         loc: Option<&str>,
         depth: usize,
     ) -> Result<bool> {
+        self.manual_group(keys, loc, depth, false)
+    }
+
+    pub(super) fn manual_group(
+        &mut self,
+        keys: &str,
+        loc: Option<&str>,
+        depth: usize,
+        parenthetical: bool,
+    ) -> Result<bool> {
         if !self.manual.active() && self.external.bibliography.active() {
             let Some(values) = keys
                 .split(',')
@@ -231,12 +316,16 @@ impl Document {
             return Ok(false);
         };
         if let [key] = ids.as_slice() {
-            if loc.is_none_or(str::is_empty) {
+            if !parenthetical && loc.is_none_or(str::is_empty) {
                 self.emit(format!(r#"\citation("{key}")"#));
                 return Ok(true);
             }
         }
-        self.emit(r"\citations[");
+        self.emit(if parenthetical {
+            r"\parenthetical["
+        } else {
+            r"\citations["
+        });
         for (j, i) in ids.iter().enumerate() {
             if j > 0 {
                 self.text.push_str(", ");

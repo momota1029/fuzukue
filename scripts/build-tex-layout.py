@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "b80673662632037b8dd753a826dceac73333a958"
+REVISION = "c119f7f0101aa8a15a949f2aa570435fa789a35a"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",
@@ -21,6 +21,7 @@ FAMILY = (
 )
 ITALIC = tuple(f"lmroman{n}-italic" for n in (7, 8, 9, 10, 12))
 MONO = tuple(f"lmmono{n}-regular" for n in (8, 9, 10, 12))
+OBLIQUE = tuple(f"lmsans{n}-oblique" for n in (8, 9, 10, 12, 17))
 
 
 def extract(repo, dest):
@@ -56,7 +57,7 @@ def copy_fonts(src, dest):
     for item in src.iterdir():
         if item.is_file() and (item.suffix in (".otf", ".ttf") or item.name.endswith(("LICENSE.txt", "-OFL.txt"))):
             shutil.copyfile(item, dest / item.name)
-    for stem in (*FAMILY, *ITALIC, *MONO):
+    for stem in (*FAMILY, *ITALIC, *MONO, *OBLIQUE):
         filename = stem + ".otf"
         path = dest / filename
         if path.is_file():
@@ -64,8 +65,8 @@ def copy_fonts(src, dest):
         lookup = shutil.which("kpsewhich")
         found = subprocess.run([lookup, filename], capture_output=True, text=True) if lookup else None
         if not found or found.returncode or not Path(found.stdout.strip()).is_file():
-            if stem in ITALIC or stem in MONO:
-                # Older local previews may lack either optional family.
+            if stem not in FAMILY:
+                # Older local previews can lack optional families.
                 continue
             raise SystemExit(f"Missing Latin Modern font {filename} in {src} and TeX Live")
         shutil.copyfile(found.stdout.strip(), path)

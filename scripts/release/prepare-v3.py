@@ -58,10 +58,12 @@ APP_SKILLS = tuple(f"skills/v3-{name}/SKILL.md" for name in ("manuscript", "writ
     "licenses/fuzukue-apps/NOTICE",
 )
 TEX_FONTS = tuple("fonts/" + n for n in (HERE / "tex-fonts.txt").read_text(encoding="utf-8").splitlines())
-# Older bundles predate either typewriter faces or both optional families.
+# Keep older complete font sets installable after adding new optical designs.
 ITALIC = tuple(f"fonts/lmroman{n}-italic.otf" for n in (7, 8, 9, 10, 12))
 MONO = tuple(f"fonts/lmmono{n}-regular.otf" for n in (8, 9, 10, 12))
-ITALIC_TEX_FONTS = tuple(name for name in TEX_FONTS if name not in MONO)
+OBLIQUE = tuple(f"fonts/lmsans{n}-oblique.otf" for n in (8, 9, 10, 12, 17))
+MONO_TEX_FONTS = tuple(name for name in TEX_FONTS if name not in OBLIQUE)
+ITALIC_TEX_FONTS = tuple(name for name in MONO_TEX_FONTS if name not in MONO)
 BASE_TEX_FONTS = tuple(name for name in ITALIC_TEX_FONTS if name not in ITALIC)
 ROMAN = (
     "fonts/lmroman10-regular.otf",
@@ -80,7 +82,7 @@ def resources(members, prefix):
     if extra and extra != ROMAN:
         raise ValueError(f"Incomplete Latin Modern family in {prefix}")
     tex = tuple(name for name in TEX_FONTS if prefix + name in members)
-    if tex and (extra != ROMAN or tex not in (BASE_TEX_FONTS, ITALIC_TEX_FONTS, TEX_FONTS)):
+    if tex and (extra != ROMAN or tex not in (BASE_TEX_FONTS, ITALIC_TEX_FONTS, MONO_TEX_FONTS, TEX_FONTS)):
         raise ValueError(f"Incomplete TeX layout fonts or licenses in {prefix}")
     skills = tuple(name for name in APP_SKILLS if prefix + name in members)
     if skills and skills != APP_SKILLS:

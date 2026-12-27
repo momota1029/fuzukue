@@ -45,6 +45,28 @@ Some text.
 \end{frame}
 \end{document}
 """
+AUTHOR_YEAR = PREAMBLE.replace(r"\begin{document}", r"""\usepackage[round]{natbib}
+\bibpunct{[}{]}{,}{a}{}{,}
+\newcommand{\bookcite}[1]{[\citeauthor{#1}]}
+\begin{document}""") + r"""\begin{frame}{Proof \bookcite{b}}
+First \cite{a}. Then \cite{a,b,c}.
+
+See \citep{a,b}. Other \citeyear{b} by \citeauthor{a}.
+\begin{description}\setlength{\itemsep}{0.3mm}
+  \item[{[Note]}] A \textit{short} note.
+  \item[Proof] One argument.
+\end{description}
+\end{frame}
+\begin{frame}[allowframebreaks]{References}
+\footnotesize
+\begin{thebibliography}{Test(2021a)}
+\bibitem[Test(2021a)]{a} T. Writer. Book A.
+\bibitem[Test(2021b)]{b} T. Writer. Book B.
+\bibitem[Test(2022)]{c} T. Writer. Book C.
+\end{thebibliography}
+\end{frame}
+\end{document}
+"""
 EXPLICIT = PREAMBLE + r"""\begin{frame}{Two columns}
 \begin{columns}[T,onlytextwidth]
   \begin{column}{0.47\textwidth}
@@ -261,6 +283,55 @@ def explicit(root, api, converter):
     print("Beamer: edited lists, columns, table, block, citations and four page labels verified")
 
 
+def reference_metrics(path):
+    with pymupdf.open(path) as doc:
+        found = []
+        for page, prefixes in zip(doc, [("[Note]", "short", "One"), ("T.",)]):
+            for block in page.get_text("dict")["blocks"]:
+                for line in block.get("lines", ()):
+                    for span in line["spans"]:
+                        if span["text"].startswith(prefixes):
+                            found.append((*span["origin"], span["size"]))
+        check(path, len(found) == 6, found)
+        return found
+
+
+def author_year(root, api, converter):
+    for style, left, right, sep in (("author-year-square", "[", "]", " "), ("author-year", "(", ")", ", ")):
+        src = AUTHOR_YEAR
+        if left == "(":
+            src = src.replace(r"\bibpunct{[}{]}{,}{a}{}{,}", "")
+        folder, main = import_tex(root, api, converter, style, src)
+        for value in (f'style = "{style}"', r'\cited_author(brackets = true, "b")',
+                      r'\cited_year("b")', r'\parenthetical[', r'\description(itemsep_mm = 0.3):',
+                      r'\item_label("[Note]")', r'\textit[short]'):
+            check(style, value in main, f"lost {value}\n{main[:1200]}")
+        edited = main.replace("Test(2021", "North(2025").replace("Test(2022", "North(2026")
+        tex, native, printed = export(folder, api, edited, "changed")
+        for value in (r"\usepackage[round]{natbib}", r"\cite{a,b,c}", r"\citep{a,b}", r"\citeauthor{b}",
+                      r"\citeyear{b}", r"\begin{description}", r"\item[{[Note]}]",
+                      r"\setlength{\itemsep}{0.3mm}", r"\textit{short}", r"\bibitem[North(2025b)]{b}"):
+            check(style, value in tex, f"lost {value}")
+        reference = compile_tex(folder / "reference", src.replace("Test(2021", "North(2025")
+                                .replace("Test(2022", "North(2026"))
+        for words, links in (pages(reference), native, printed):
+            check(style, len(words) == 2, words)
+            for value in ("Proof [North]", f"North {left}2025a,b, 2026{right}",
+                          f"{left}North{sep}2025a,b{right}", "Other 2025b by North", "[Note]"):
+                check(style, value in words[0], words[0])
+            check(style, "•" not in words[0] and "North" not in words[1], words)
+            check(style, links[0].count(1) >= 9 and words[1].count("Book") == 3, links)
+        expected = reference_metrics(reference)
+        for path in [folder / "changed.pdf", folder / "changed/main.pdf"]:
+            for a, b in zip(expected, reference_metrics(path)):
+                check(path, max(abs(x - y) for x, y in zip(a, b)) < 0.1, (a, b))
+        fonts = Path(os.environ["YUMARK_FONTS"])
+        if all((fonts / f"lmsans{n}-oblique.otf").is_file() for n in (8, 9, 10, 12, 17)):
+            with pymupdf.open(folder / "changed.pdf") as doc:
+                check(style, any("LMSans10-Oblique" in font[3] for font in doc[0].get_fonts()), "lost italics")
+    print("Beamer: edited author, year, grouped citations, live links and description labels verified")
+
+
 def automatic(root, api, converter):
     name = "measured"
     folder, main = import_tex(root, api, converter, name, AUTOMATIC)
@@ -295,6 +366,7 @@ def main():
         with v3["server"](args.server.resolve(), docs, root / "state") as addr, v3["client"](addr) as api:
             cover(root, api, args.converter.resolve())
             explicit(root, api, args.converter.resolve())
+            author_year(root, api, args.converter.resolve())
             automatic(root, api, args.converter.resolve())
 
 

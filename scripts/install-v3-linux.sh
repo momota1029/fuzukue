@@ -70,6 +70,7 @@ tex_files=(
 )
 italic_files=(fonts/lmroman{7,8,9,10,12}-italic.otf)
 mono_files=(fonts/lmmono{8,9,10,12}-regular.otf)
+oblique_files=(fonts/lmsans{8,9,10,12,17}-oblique.otf)
 includes_any_font() {
     local dir=$1 file
     shift
@@ -100,6 +101,10 @@ if includes_any_font "$data" "${mono_files[@]}"; then
     includes_any_font "$data" "${italic_files[@]}" || fail 'TeX 用の斜体がありません。'
     files+=("${mono_files[@]}")
 fi
+if includes_any_font "$data" "${oblique_files[@]}"; then
+    includes_any_font "$data" "${mono_files[@]}" || fail 'TeX 用の等幅書体がありません。'
+    files+=("${oblique_files[@]}")
+fi
 if exists "$data/skills"; then files+=("${skill_files[@]}"); fi
 for file in "${files[@]}"; do
     [[ -f "$data/$file" && ! -L "$data/$file" && -s "$data/$file" ]] ||
@@ -129,6 +134,10 @@ managed() {
     if includes_any_font "$dir" "${mono_files[@]}"; then
         includes_any_font "$dir" "${italic_files[@]}" || return 1
         files+=("${mono_files[@]}")
+    fi
+    if includes_any_font "$dir" "${oblique_files[@]}"; then
+        includes_any_font "$dir" "${mono_files[@]}" || return 1
+        files+=("${oblique_files[@]}")
     fi
     if exists "$dir/skills"; then files+=("${skill_files[@]}"); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&

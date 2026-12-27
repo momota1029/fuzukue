@@ -3374,9 +3374,13 @@ impl Document {
                             }
                             self.notes.insert(format!("配置を調整: {kind}"));
                         }
-                        "itemize" | "enumerate"
-                            if self.layout.styled_frame()
-                                || (self.talkstyle && self.layout.theme.is_some()) =>
+                        "itemize" | "enumerate" | "description"
+                            if (self.layout.styled_frame()
+                                || (self.talkstyle && self.layout.theme.is_some()))
+                                && (kind != "description"
+                                    || (!self.talkstyle
+                                        && (self.layout.screen.classic
+                                            || self.layout.flowing))) =>
                         {
                             self.paragraph();
                             if open {
@@ -3393,10 +3397,10 @@ impl Document {
                                         next = after;
                                     }
                                 }
-                                self.slide_list(true, separation);
+                                self.slide_list(kind, true, separation);
                             } else {
                                 self.slide_lists.pop();
-                                self.slide_list(false, None);
+                                self.slide_list(kind, false, None);
                             }
                         }
                         "itemize" | "enumerate" | "description" if !self.slides => {
@@ -3466,8 +3470,11 @@ impl Document {
                             self.paragraph();
                             if open {
                                 next = group(tail).map_or(tail, |(_, a)| a);
-                                if self.layout.flowing && self.manual.active() {
-                                    let (list, after) = manual::slide_list(tail);
+                                if (self.layout.flowing || self.stock_deck())
+                                    && self.manual.active()
+                                {
+                                    let (list, after) =
+                                        manual::slide_list(tail, self.author_year_style());
                                     self.reference_list = true;
                                     self.emit(list);
                                     self.paragraph();
@@ -3794,6 +3801,9 @@ impl Document {
                         self.reveal(step);
                         self.paragraph();
                         if let Some((label, rest)) = option(after) {
+                            let label = group(label)
+                                .filter(|(_, rest)| rest.trim().is_empty())
+                                .map_or(label, |p| p.0);
                             let label = label.trim();
                             if label.contains(['\\', '{', '}', '$', '\n']) {
                                 // Keep complex inline math with its list item.
@@ -3801,7 +3811,10 @@ impl Document {
                                 self.render(label, depth + 1)?;
                                 self.text.push('　');
                             } else {
-                                let value = verbatim::quoted(label, false);
+                                let value = verbatim::quoted(
+                                    &label.replace("---", "—").replace("--", "–"),
+                                    false,
+                                );
                                 self.emit(format!(r#"\item_label("{value}")"#));
                             }
                             s = rest.trim_start();
@@ -4873,6 +4886,7 @@ impl Document {
                         let italic = emphasis
                             && (self.layout.js.is_some()
                                 || self.layout.ams.is_some()
+                                || self.stock_deck()
                                 || self.talkstyle && self.layout.theme.is_some());
                         let sans = cmd == "textsf"
                             && (self.layout.js.is_some() || self.layout.ams.is_some())
@@ -5969,7 +5983,9 @@ impl Document {
         } else if n == 1 && (body == r"\cite{#1}" || body == r"[\citeauthor{#1}]") {
             // A citation macro must follow the same bibliography
             // resolution as a literal citation, even in frame titles.
-            self.render(&format!("\\cite{{{}}}", args[0]), depth + 1)?;
+            if body != r"[\citeauthor{#1}]" || !self.manual_author("byline", args[0]) {
+                self.render(&format!("\\cite{{{}}}", args[0]), depth + 1)?;
+            }
         } else if n == 1 && body.contains(r"\addvspace") && body.contains("#1") {
             self.paragraph();
             if let Some((id, tail)) = rest

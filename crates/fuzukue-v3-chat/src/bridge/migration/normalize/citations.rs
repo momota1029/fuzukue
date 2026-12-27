@@ -89,6 +89,19 @@ impl Document {
             after,
             field,
         } = call;
+        if before.is_none() && after.is_none() && self.manual_author(command, keys) {
+            return Ok(());
+        }
+        if before.is_none()
+            && self.author_year_style().is_some()
+            && matches!(
+                command,
+                "citep" | "parencite" | "cite" | "citet" | "textcite"
+            )
+            && self.manual_group(keys, after, depth, matches!(command, "citep" | "parencite"))?
+        {
+            return Ok(());
+        }
         let english = self.layout.js.as_ref().is_none_or(|js| js.english);
         let foot = matches!(command, "footcite" | "footfullcite");
         if foot {
