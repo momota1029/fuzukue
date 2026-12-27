@@ -240,6 +240,18 @@ GitHub Actions でビルドした Linux 版も検査できます。展開先の 
 （`update-peer-blocked.png`）。入力を片付けた後、両方の終了後に模擬インストーラーが一度だけ動くことも検査します。
 実際の GitHub アカウントやアプリの導入先には触れません。
 
+## PDF の比較用 HTML を撮影する
+
+[紙面の比較](tex-sync.md#指定したページだけを重ねて比べる)で作った HTML は Chromium の
+ヘッドレスモードで撮影します。GPUI や試験用サーバーを起動する必要はありません。
+一時プロファイルを使い、新しい PNG に最初の組を保存します。
+
+```sh
+bash scripts/shot.sh --tex-review review.html review.png
+```
+
+実行ファイル名が `chromium` と異なる場合は環境変数 `CHROMIUM` にパスを指定します。
+
 ## シナリオを追加する
 
 [shot-v3.py](../scripts/shot-v3.py) の既存の操作関数を使い、仮の原稿と資料を用意します。

@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>紙面の比較 · Fuzukue</title>
+<style>
+:root{font-family:system-ui,"Yu Gothic UI","Noto Sans CJK JP",sans-serif;color:#203831;background:#e6ece9;font-size:14px;--green:#086553}
+*{box-sizing:border-box}
+body{margin:0;display:grid;grid-template-rows:auto minmax(0,1fr);height:100vh;height:100dvh}
+header{background:#fff;box-shadow:0 1px 6px #172e2421;z-index:1;max-height:60vh;overflow:auto}
+.controls{max-width:1460px;margin:auto;padding:12px clamp(12px,3vw,44px)}
+.row,.cluster,label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row{gap:12px 24px}
+.identity{margin-inline-end:auto;display:flex;gap:14px;align-items:center}
+h1{font:650 19px/1.3 system-ui;margin:0}
+b{color:var(--green);letter-spacing:.03em}
+button,select{border:1px solid #c2d2ca;border-radius:7px;background:white;color:#254841;padding:6px 12px;min-height:34px;font:inherit;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button:enabled:hover{background:#eff8f4;border-color:var(--green)}
+button[aria-pressed=true],button[aria-pressed=true]:enabled:hover{background:var(--green);color:white}
+:focus-visible{outline:3px solid #d68327;outline-offset:2px}
+output{font-variant-numeric:tabular-nums}
+#hint{color:#435c54;line-height:1.6;flex:1 1 280px;margin:0}
+#adjust{flex:1 1 240px}
+#cut{flex:1;min-width:72px;accent-color:var(--green);cursor:ew-resize}
+#splitValue{width:3.5em;text-align:right}
+#status{border-top:1px solid #e6ece9;margin-top:10px;padding-top:10px;gap:8px 18px}
+#offset{font-weight:650;color:var(--green)}
+#offset:empty{display:none}
+#status.measuring #hint{flex-basis:170px;min-height:2lh}
+#offset span{display:inline-block;white-space:nowrap}
+.legend{display:flex;align-items:center;gap:6px;font-size:13px}
+.legend:before{content:"";height:10px;width:10px;border-radius:50%;background:var(--ink)}
+.left{--ink:#116bb8}.right{--ink:#c6520a}
+[hidden]{display:none!important}
+main{overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:18px;outline-offset:-4px}
+#sheet{isolation:isolate;position:relative;background:white;margin:auto;width:min(100%,850px);box-shadow:0 3px 14px #183c3833}
+#sheet>*{position:absolute;inset:0;pointer-events:none;user-select:none;display:block}
+#original,#result{right:auto;bottom:auto}
+#ink,svg{width:100%;height:100%}
+#edge{left:var(--cut);width:2px;box-shadow:0 0 0 1px #ffffffa8;background:#007b63;transform:translateX(-50%)}
+#sheet.split{cursor:col-resize;touch-action:pan-y}
+#sheet.measuring{cursor:crosshair;touch-action:pan-x pan-y}
+#edge:before{content:"◀  ▶";position:absolute;top:12px;left:-20px;text-align:center;border-radius:16px;width:42px;line-height:27px;background:#007b63;color:white;font-size:11px}
+#problem{padding:16px;color:#873819}
+@media(max-width:780px){
+ .identity{width:100%}.controls{padding:10px 12px}.row{gap:7px 14px}.cluster{gap:5px}
+ #status{margin-top:8px;padding-top:7px;gap:5px 13px}
+ button,select{padding:4px 9px}main{padding:10px}.legend{font-size:12px}#hint{font-size:13px}
+}
+</style>
+<header>
+<div class="controls">
+  <div class="row">
+    <div class="identity"><b>Fuzukue</b><h1>紙面の比較</h1></div>
+    <div class="cluster">
+      <button id="prev" aria-label="前の組">前へ</button>
+      <select id="which" aria-label="原文と出力のページ"></select>
+      <button id="next" aria-label="次の組">次へ</button>
+    </div>
+    <div class="cluster">
+      <button id="split" aria-pressed="false">境目を動かす</button>
+      <button id="mix" aria-pressed="true">2色で重ねる</button>
+      <button id="measure" aria-pressed="false">ずれを測る</button>
+    </div>
+    <label>倍率<select id="zoom">
+      <option value="0">自動</option><option value="100">幅に合わせる</option>
+      <option value="150">幅の1.5倍</option><option value="200">幅の2倍</option>
+      <option value="300">幅の3倍</option>
+    </select></label>
+  </div>
+  <div class="row" id="status">
+    <span class="legend left" id="left"></span><span class="legend right" id="right"></span>
+    <label id="adjust" hidden>境目<input id="cut" type="range" min="0" max="100" value="50"><output id="splitValue" for="cut">50%</output></label>
+    <p id="hint" aria-live="polite">ページを開いています。</p>
+    <output id="offset" aria-live="polite"></output>
+    <div id="tools" class="cluster" hidden>
+      <button id="align" aria-pressed="false" disabled>基準点を重ねる</button>
+      <button id="clear" disabled>測り直す</button>
+    </div>
+  </div>
+</div>
+</header>
+<main id="desk" tabindex="0" aria-label="比較する紙面">
+  <p id="problem" role="alert" hidden></p>
+  <div id="sheet" hidden>
+    <img id="result" alt="出力"><img id="original" alt="原文">
+    <canvas id="ink" aria-label="原文だけの部分が青、出力だけの部分が橙、重なりが黒"></canvas>
+    <div id="edge" hidden></div>
+    <svg id="marks" aria-hidden="true"></svg>
+  </div>
+</main>
+<noscript>この比較画面ではブラウザーの JavaScript を使用します。</noscript>
+<!-- selected pages -->
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const pairs = JSON.parse($("pairs").textContent);
+const sheet = $("sheet"), desk = $("desk"), picker = $("which");
+const original = $("original"), result = $("result"), ink = $("ink");
+let width, height, left, right, revision = 0, mode = "mix", points = [];
+const percent = n => n * 100 + "%";
+const label = (name, p) => name + " " + p.page + "頁　" +
+  Math.round(p.w * 25.4 / 72) + " × " + Math.round(p.h * 25.4 / 72) + " mm";
+
+// Blue and orange represent the excess darkness on each side. Black
+// represents their shared ink. Compare pixels on the same physical grid.
+function paint(dx = 0, dy = 0) {
+  const scale = Math.min(2, 3072 / Math.max(width, height));
+  ink.width = Math.ceil(width * scale);
+  ink.height = Math.ceil(height * scale);
+  const ctx = ink.getContext("2d", {willReadFrequently: true});
+  function pixels(image,x,y) {
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, ink.width, ink.height);
+    ctx.drawImage(image,x*scale,y*scale);
+    return ctx.getImageData(0, 0, ink.width, ink.height);
+  }
+  const a = pixels(original,0,0), b = pixels(result,dx,dy);
+  const gray = (v,i) => (54*v[i] + 183*v[i+1] + 19*v[i+2]) / 256;
+  for (let i=0; i<a.data.length; i+=4) {
+    const x = gray(a.data, i), y = gray(b.data, i), base = Math.min(x,y);
+    const blue = y - base, orange = x - base;
+    a.data[i]   = base + 0.07*blue + 0.77*orange;
+    a.data[i+1] = base + 0.42*blue + 0.32*orange;
+    a.data[i+2] = base + 0.72*blue + 0.04*orange;
+  }
+  ctx.putImageData(a, 0, 0);
+}
+
+function cut(value) {
+  const n = Math.round(Math.max(0, Math.min(value, 100)));
+  $("cut").value = n;
+  $("splitValue").value = n + "%";
+  $("edge").hidden = mode !== "split" || n === 0 || n === 100;
+  sheet.style.setProperty("--cut", n + "%");
+  original.style.clipPath = "inset(0 " + Math.max(0,100 - n*width/left.w) + "% 0 0)";
+  result.style.clipPath = "inset(0 0 0 " + Math.min(100,n*width/right.w) + "%)";
+}
+function choose(next) {
+  if ($("align").getAttribute("aria-pressed")==="true") {
+    $("align").setAttribute("aria-pressed",false);
+    if (!sheet.hidden) paint();
+  }
+  mode = next;
+  for (const key of ["mix","split","measure"]) $(key).setAttribute("aria-pressed",mode===key);
+  const split = mode === "split";
+  sheet.classList.toggle("split", split);
+  sheet.classList.toggle("measuring", mode === "measure");
+  original.hidden = result.hidden = $("adjust").hidden = !split;
+  ink.hidden = split;
+  $("status").classList.toggle("measuring", mode === "measure");
+  $("hint").textContent = split ? "同じ縮尺で左に原文、右に出力を表示します。" :
+    mode === "measure" ? "青い原文の基準点を選びます。" :
+    "用紙の左上をそろえています。青は原文、橙は出力、黒は重なった部分です。";
+  $("offset").replaceChildren();
+  $("tools").hidden = mode !== "measure";
+  $("align").disabled = true;
+  $("clear").disabled = true;
+  points = [];
+  $("marks").replaceChildren();
+  cut(Number($("cut").value));
+}
+function zoom() {
+  if (sheet.hidden) {
+    const value = Number($("zoom").value);
+    sheet.style.width = value ? value + "%" : "";
+    return;
+  }
+  const rect = sheet.getBoundingClientRect(), bounds = desk.getBoundingClientRect();
+  const x = (bounds.left + desk.clientWidth/2 - rect.left) / rect.width;
+  const y = (bounds.top + desk.clientHeight/2 - rect.top) / rect.height;
+  const value = Number($("zoom").value);
+  sheet.style.width = value ? value + "%" : "";
+  const now = sheet.getBoundingClientRect();
+  desk.scrollLeft += now.left + now.width*x - bounds.left - desk.clientWidth/2;
+  desk.scrollTop += now.top + now.height*y - bounds.top - desk.clientHeight/2;
+}
+async function show(n) {
+  if (n < 0 || n >= pairs.length) return;
+  const request = ++revision;
+  picker.selectedIndex = n;
+  $("prev").disabled = !n;
+  $("next").disabled = n + 1 === pairs.length;
+  [left,right] = pairs[n];
+  width = Math.max(left.w, right.w);
+  height = Math.max(left.h, right.h);
+  sheet.hidden = true;
+  $("problem").hidden = true;
+  $("left").textContent = label("原文",left);
+  $("right").textContent = label("出力",right);
+  sheet.style.aspectRatio = width+" / "+height;
+  $("marks").setAttribute("viewBox","0 0 "+width+" "+height);
+  try {
+    await Promise.all([[original,left],[result,right]].map(([image,p]) => {
+      image.style.width = percent(p.w/width);
+      image.style.height = percent(p.h/height);
+      image.src = "data:image/png;base64," + $("img"+p.id).textContent;
+      return image.decode();
+    }));
+    if (request !== revision) return;
+    choose(mode);
+    paint();
+    sheet.hidden = false;
+    desk.scrollLeft = desk.scrollTop = 0;
+  } catch {
+    if (request !== revision) return;
+    $("problem").textContent = "この組のページ画像を読み込めません。";
+    $("problem").hidden = false;
+  }
+}
+function mark(tag,attrs) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
+  $("marks").append(el);
+}
+function measure(event) {
+  if (mode !== "measure") return;
+  const r = sheet.getBoundingClientRect();
+  const x = width * (event.clientX-r.left)/r.width;
+  const y = height * (event.clientY-r.top)/r.height;
+  if (points.length === 2) choose(mode);
+  const page = points.length ? right : left;
+  if (x>page.w || y>page.h || x<0 || y<0) {
+    $("hint").textContent = points.length ? "出力の用紙内を選びます。" : "原文の用紙内を選びます。";
+    return;
+  }
+  points.push([x,y]);
+  const radius = 5*width/r.width;
+  const attrs = {fill:"none","stroke-width":radius/3};
+  mark("circle",{...attrs,cx:x,cy:y,r:radius,stroke:points.length===1?"#116bb8":"#c6520a"});
+  $("clear").disabled = false;
+  if (points.length === 1) {
+    $("hint").textContent = "橙の出力で対応する点を選びます。";
+    return;
+  }
+  const [x1,y1] = points[0];
+  mark("line",{...attrs,x1,y1,x2:x,y2:y,stroke:"#086553"});
+  function distance(label,n) {
+    const span = document.createElement("span");
+    span.textContent = label+(n>0?"+":"")+n.toFixed(2)+" pt（"+(n*25.4/72).toFixed(2)+" mm）";
+    return span;
+  }
+  $("offset").replaceChildren(distance("横 ",x-x1),"　",distance("縦 ",y-y1));
+  $("align").disabled = false;
+  explain(false);
+}
+function explain(aligned) {
+  $("hint").textContent = aligned ? "出力を平行移動して表示中。数値は移動前のずれです。" :
+    "右と下が正。1 pt は 1/72 インチです。";
+}
+$("align").onclick = () => {
+  if (points.length !== 2) return;
+  const align = $("align").getAttribute("aria-pressed")!=="true";
+  const [[a,b],[x,y]] = points;
+  $("align").setAttribute("aria-pressed",align);
+  if (align) paint(a-x,b-y);
+  else paint();
+  for (const child of $("marks").children) {
+    if (child!==$("marks").firstChild) child.toggleAttribute("hidden",align);
+  }
+  explain(align);
+};
+function drag(e) {
+  const r = sheet.getBoundingClientRect();
+  cut(100 * (e.clientX-r.left)/r.width);
+}
+sheet.onpointerdown = e => {
+  if (mode !== "split" || !e.isPrimary || e.button!==0) return;
+  sheet.setPointerCapture(e.pointerId);
+  drag(e);
+};
+sheet.onpointermove = e => {if (sheet.hasPointerCapture(e.pointerId)) drag(e)};
+sheet.onclick = measure;
+$("cut").oninput = e => cut(Number(e.target.value));
+$("zoom").onchange = zoom;
+for (const key of ["mix","split","measure"]) $(key).onclick = () => choose(key);
+$("clear").onclick = () => choose("measure");
+$("prev").onclick = () => show(picker.selectedIndex-1);
+$("next").onclick = () => show(picker.selectedIndex+1);
+picker.onchange = () => show(picker.selectedIndex);
+for (const [a,b] of pairs) picker.add(new Option("原文 "+a.page+"頁　／　出力 "+b.page+"頁"));
+show(0);
+</script>
+</html>
