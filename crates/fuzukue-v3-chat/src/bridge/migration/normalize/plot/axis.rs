@@ -6,8 +6,10 @@ use super::{expression::Expr, group, option, pair, scalar, Point};
 use theme::Color;
 
 struct Axis {
+    // Size of the plotting rectangle, excluding labels, in 1/1000 em.
     width: i32,
     height: i32,
+    pt: f64,
     min: Point,
     max: Point,
     samples: usize,
@@ -89,6 +91,7 @@ impl Ticks {
     fn new(
         min: f64,
         max: f64,
+        length_pt: f64,
         ticks: Option<&str>,
         labels: Option<&str>,
         label: Option<&str>,
@@ -102,12 +105,17 @@ impl Ticks {
                 .map(scalar)
                 .collect::<Option<_>>()?
         } else {
-            let goal = (max - min) / 6.;
+            // Linear pgfplots axes use the physical span (35pt per
+            // interval, at least three intervals), then snap to 1/2/5.
+            let goal = (max - min) / (length_pt / 35.).floor().max(3.);
             let unit = 10.0_f64.powf(goal.log10().floor());
-            let step = [1., 2., 2.5, 5., 10.]
-                .into_iter()
-                .map(|x| x * unit)
-                .find(|&x| x >= goal)?;
+            let step = unit
+                * match goal / unit {
+                    v if v < 1.5 => 1.,
+                    v if v < 3.5 => 2.,
+                    v if v < 7.5 => 5.,
+                    _ => 10.,
+                };
             let from = (min / step - 1e-9).ceil() as i64;
             let to = (max / step + 1e-9).floor() as i64;
             (from..=to)
@@ -154,20 +162,33 @@ impl Axis {
             if field.is_empty() {
                 continue;
             }
-            let (name, value) = field.split_once('=')?;
+            let (name, value) = field.split_once('=').unwrap_or((field, "true"));
             keys.insert(name.trim(), unwrap_group(value.trim())?);
         }
         let mut take = |key| keys.remove(key);
-        let em = js.em();
-        let width = match take("width") {
-            Some(s) => (f64::from(js.column_width(s)?) / em).round() as i32,
-            None => 25000,
+        // pgfplots.scaling.code.tex derives a missing dimension from
+        // 240:207 and reserves 45 TeX points on *each* axis. Native
+        // article drawings measure em in PDF points at the design size.
+        let em = js.em() * 72.27 / 72.;
+        let tex_pt = js.axis("1pt")?;
+        let pt = tex_pt / em;
+        let w = |s| Some(f64::from(js.column_width(s)?) / tex_pt);
+        let h = |s| Some(js.axis(s)? / tex_pt);
+        let (w, h) = match (take("width"), take("height")) {
+            (None, None) => (240., 207.),
+            (Some(x), None) => (w(x)?, w(x)? * 207. / 240.),
+            (None, Some(y)) => (h(y)? * 240. / 207., h(y)?),
+            (Some(x), Some(y)) => (w(x)?, h(y)?),
         };
-        let height = match take("height") {
-            Some(s) => (js.axis(s)? / em).round() as i32,
-            None => 15500,
+        let reserve = match take("scale only axis") {
+            Some("true") => 0.,
+            None | Some("false") => 45.,
+            _ => return None,
         };
-        if !(10000..=64000).contains(&width) || !(6000..=36000).contains(&height) {
+        let (w, h) = (w - reserve, h - reserve);
+        let width = (w * pt).round() as i32;
+        let height = (h * pt).round() as i32;
+        if !(5000..=64000).contains(&width) || !(3000..=36000).contains(&height) {
             return None;
         }
         let domain = take("domain");
@@ -202,6 +223,7 @@ impl Axis {
         let x = Ticks::new(
             xmin,
             xmax,
+            w,
             take("xtick"),
             take("xticklabels"),
             take("xlabel"),
@@ -209,6 +231,7 @@ impl Axis {
         let y = Ticks::new(
             ymin,
             ymax,
+            h,
             take("ytick"),
             take("yticklabels"),
             take("ylabel"),
@@ -219,6 +242,7 @@ impl Axis {
         Some(Self {
             width,
             height,
+            pt,
             min: (xmin, ymin),
             max: (xmax, ymax),
             samples,
@@ -238,24 +262,30 @@ impl Axis {
         let tail = input.strip_prefix(r"\addplot")?;
         let (style, rest) = option(tail).unwrap_or(("", tail));
         let mut color = [0; 3];
-        let mut width = 40;
+        let mut width = 0.4;
         let mut dash = None;
         let mut marks = false;
-        let mut radius = 170;
+        let mut radius = (self.pt * 2.).round() as i32;
         let mut has_mark = false;
         for field in fields(style, ',')? {
             match field {
-                "" | "solid" | "thin" => {}
-                "thick" => width = 80,
-                "very thick" => width = 120,
-                "semithick" => width = 60,
-                "dashed" => dash = Some((300, 300)),
-                "densely dashed" => dash = Some((300, 200)),
+                "" => {}
+                "solid" => dash = None,
+                "thin" => width = 0.4,
+                "very thin" => width = 0.2,
+                "thick" => width = 0.8,
+                "very thick" => width = 1.2,
+                "ultra thick" => width = 1.6,
+                "semithick" => width = 0.6,
+                "dashed" => dash = Some(3.),
+                "densely dashed" => dash = Some(2.),
+                "loosely dashed" => dash = Some(6.),
                 "only marks" => marks = true,
                 "mark=*" => has_mark = true,
                 "mark=none" => {}
                 _ if field.starts_with("mark size=") => {
-                    radius = (js.axis(field.strip_prefix("mark size=")?)? / js.em()).round() as i32;
+                    let length = js.axis(field.strip_prefix("mark size=")?)?;
+                    radius = (length / js.axis("1pt")? * self.pt).round() as i32;
                     if !(10..=700).contains(&radius) {
                         return None;
                     }
@@ -311,8 +341,13 @@ impl Axis {
         Some((
             Line {
                 color,
-                width,
-                dash,
+                width: (self.pt * width).round() as i32,
+                dash: dash.map(|gap| {
+                    (
+                        (self.pt * 3.).round() as i32,
+                        (self.pt * gap).round() as i32,
+                    )
+                }),
                 dots: marks.then_some(radius),
                 data,
                 label,
@@ -352,4 +387,57 @@ pub(in super::super) fn chart(js: &Dimensions, preamble: &str, text: &str) -> Op
         return None;
     }
     axis.draw(&curves)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_reserve_precedes_rounding_and_automatic_tick_selection() {
+        let js = Dimensions::article(612. - 60. * 72. / 25.4, 550., 11.);
+        let a = Axis::parse(
+            &js,
+            "",
+            r"width=.83\textwidth,height=5.1cm,domain=-3:3,ymin=.8,ymax=5.4",
+        )
+        .unwrap();
+        let bp = |n| f64::from(n) * 0.011;
+        assert!((bp(a.width) - 321.97).abs() < 0.02);
+        assert!((bp(a.height) - 99.73).abs() < 0.02);
+        assert_eq!(a.y.values, [2., 4.]);
+        let (line, tail) = a
+            .line(r"\addplot[very thick,densely dashed] {1};", "", &js)
+            .unwrap();
+        assert!(tail.is_empty());
+        assert_eq!(line.width, 109);
+        assert_eq!(line.dash, Some((272, 181)));
+        let defaults = Axis::parse(&js, "", "domain=0:1,ymin=0,ymax=1").unwrap();
+        let equivalent = Axis::parse(
+            &js,
+            "",
+            "width=195pt,height=162pt,scale only axis,domain=0:1,ymin=0,ymax=1",
+        )
+        .unwrap();
+        assert_eq!(
+            (defaults.width, defaults.height),
+            (equivalent.width, equivalent.height)
+        );
+        assert!(Axis::parse(&js, "", "width=38pt,domain=0:1,ymin=0,ymax=1").is_none());
+    }
+
+    #[test]
+    fn room_for_fullwidth_endpoint_labels_and_boundary_markers() {
+        let js = Dimensions::article(360., 500., 10.);
+        let a = Axis::parse(
+            &js,
+            "",
+            r"domain=-1:1,ymin=0,ymax=1,xtick={-1,1},xticklabels={$-\pi$,$\pi$}",
+        )
+        .unwrap();
+        assert!(a.margins(40).unwrap().1 >= 500);
+        assert_eq!(a.margins(700).unwrap().1, 700);
+        let b = Axis::parse(&js, "", "domain=-1:1,ymin=0,ymax=1,xtick={0}").unwrap();
+        assert_eq!(b.margins(40).unwrap().1, 40);
+    }
 }

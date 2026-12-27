@@ -44,23 +44,65 @@ impl Ticks {
             .join(", ")
     }
 }
+
+// The drawing shaper checks glyph advances against the canvas before
+// placing it. In a Japanese face even π is a full em. Reserve space
+// for the glyphs outside the frame without shrinking the plotted data.
+fn label_span(text: &str) -> i32 {
+    text.chars()
+        .map(|c| match c {
+            '0'..='9' => 560,
+            ' ' | '.' | ',' | ':' | '!' | 'i' | 'l' => 360,
+            'm' | 'w' | 'M' | 'W' => 1060,
+            'a'..='z' | '-' | '/' => 660,
+            _ => 1020,
+        })
+        .sum()
+}
+
 impl Axis {
-    pub(super) fn draw(&self, curves: &[Line]) -> Option<String> {
-        let mut code = format!("\\drawing({}, {}, {{\n", self.width, self.height);
-        let left = 650
-            + 490
-                * self
-                    .y
-                    .labels
-                    .iter()
-                    .map(|l| l.chars().count() as i32)
-                    .max()?;
-        let right = self.width - 450 - 230 * self.x.labels.last()?.chars().count() as i32;
-        let top = if self.y.label.is_some() { 1420 } else { 560 };
-        let bottom = self.height - if self.x.label.is_some() { 2440 } else { 1330 };
-        if right - left < 5000 || bottom - top < 3000 {
-            return None;
+    pub(super) fn margins(&self, radius: i32) -> Option<(i32, i32)> {
+        let mut left = 360
+            + if self.y.label.is_some() { 1650 } else { 0 }
+            + self.y.labels.iter().map(|l| label_span(l)).max()?;
+        let (x0, x1) = (self.min.0, self.max.0);
+        let mut outside = radius;
+        for (value, text) in self.x.values.iter().zip(&self.x.labels) {
+            let pos = ((value - x0) * f64::from(self.width) / (x1 - x0)).round() as i32;
+            let half = label_span(text) / 2;
+            left = left.max(half - pos);
+            outside = outside.max(half + pos - self.width);
         }
+        if let Some(label) = &self.x.label {
+            let extra = (label_span(label) - self.width + 1) / 2;
+            left = left.max(extra);
+            outside = outside.max(extra);
+        }
+        if let Some(label) = &self.y.label {
+            outside = outside.max(label_span(label) - self.width);
+        }
+        Some((left.max(radius), outside))
+    }
+
+    pub(super) fn draw(&self, curves: &[Line]) -> Option<String> {
+        // A dot may be centred on an endpoint. The plot rectangle and
+        // each series also need room for half their stroke outside it.
+        let radius = curves
+            .iter()
+            .map(|c| c.dots.unwrap_or((c.width + 1) / 2))
+            .max()?
+            .max((self.pt * 0.2).ceil() as i32);
+        let (left, outside) = self.margins(radius)?;
+        let right = left + self.width;
+        let width = right + outside;
+        let top = if self.y.label.is_some() {
+            1420
+        } else {
+            560.max(radius)
+        };
+        let bottom = top + self.height;
+        let height = bottom + if self.x.label.is_some() { 2950 } else { 1350 };
+        let mut code = format!("\\drawing({width}, {height}, {{\n");
         let frame = format!("pt({left}, {top}), pt({right}, {bottom})");
         let ((x0, y0), (x1, y1)) = (self.min, self.max);
         writeln!(
@@ -71,7 +113,8 @@ impl Axis {
         if let Some(c) = self.grid {
             writeln!(
                 code,
-                "    grid_lines(tool=pen(width=20, {}), frame, {:?}, {:?})",
+                "    grid_lines(tool=pen(width={:.0}, {}), frame, {:?}, {:?})",
+                self.pt * 0.2,
                 ink(c),
                 self.x.values,
                 self.y.values
@@ -80,19 +123,31 @@ impl Axis {
         }
         writeln!(
             code,
-            "    paint(pen(width=40, ink(0, 0, 0)), rect({frame}))"
+            "    paint(pen(width={:.0}, ink(0, 0, 0)), rect({frame}))",
+            self.pt * 0.4
+        )
+        .ok()?;
+        let tick = (self.pt * 72.27 * 0.15 / 2.54).round() as i32;
+        writeln!(
+            code,
+            "    my tick = pen(width={:.0}, ink(128, 128, 128))",
+            self.pt * 0.2
         )
         .ok()?;
         writeln!(code, "    for (x, text) in [{}]:", self.x.items()).ok()?;
         writeln!(code, "        my p = at_data(frame, x, frame.low.y)").ok()?;
-        writeln!(code, "        draw(line(p, offset(p, 0, -170)))").ok()?;
-        writeln!(code, "        text_at(size=850, offset(p, 0, 780), text)").ok()?;
+        writeln!(code, "        paint(tick, line(p, offset(p, 0, -{tick})))").ok()?;
+        writeln!(code, "        my q = at_data(frame, x, frame.high.y)").ok()?;
+        writeln!(code, "        paint(tick, line(q, offset(q, 0, {tick})))").ok()?;
+        writeln!(code, "        text_at(size=990, offset(p, 0, 735), text)").ok()?;
         writeln!(code, "    for (y, text) in [{}]:", self.y.items()).ok()?;
         writeln!(code, "        my p = at_data(frame, frame.low.x, y)").ok()?;
-        writeln!(code, "        draw(line(p, offset(p, 170, 0)))").ok()?;
+        writeln!(code, "        paint(tick, line(p, offset(p, {tick}, 0)))").ok()?;
+        writeln!(code, "        my q = at_data(frame, frame.high.x, y)").ok()?;
+        writeln!(code, "        paint(tick, line(q, offset(q, -{tick}, 0)))").ok()?;
         writeln!(
             code,
-            "        text_at(align=\"end\", size=850, offset(p, -330, 0), text)"
+            "        text_at(align=\"end\", size=990, offset(p, -330, 0), text)"
         )
         .ok()?;
         if let Some(label) = &self.x.label {
@@ -100,7 +155,7 @@ impl Axis {
                 code,
                 "    text_at(pt({}, {}), \"{label}\")",
                 (left + right) / 2,
-                self.height - 525
+                height - 525
             )
             .ok()?;
         }

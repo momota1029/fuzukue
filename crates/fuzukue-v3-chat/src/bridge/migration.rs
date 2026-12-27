@@ -2630,7 +2630,7 @@ See Figure~\ref{fig:curve}.
                 "p=0",
                 "θ",
                 "scatter(radius=",
-                "dash=300",
+                "dash=272",
                 "Measured curve.",
             ],
         )?;
