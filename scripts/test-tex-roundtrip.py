@@ -43,7 +43,7 @@ SMOKE = TABLES | FIGURES | FLOWS | {
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
     "counter-families", "list-numbering", "list-resume", "vertical-display", "lecture-cover",
     "longtable-c", "table-sections", "table-centers", "quotes", "quotes-columns", "lecture-references", "inline-operators", "math-alphabets", "text-spaces",
-    "tight-display", "tight-groups", "inline-groups",
+    "tight-display", "tight-groups", "inline-groups", "typed-refs", "typed-refs-linked", "typed-refs-many", "typed-refs-nosort",
 }
 # Edit only a disposable server document. Replacements have the same width
 # so the original drawing coordinates still make a useful comparison.
@@ -120,6 +120,16 @@ def export_case(api, file, name, directory, documents):
         raise ValueError("an independent contents line was lost or a paired entry was repeated")
     if name == "book-page-titles" and tex.count(r"\markboth{") != 2:
         raise ValueError("a running title was repeated")
+    if name.startswith("typed-refs"):
+        options = {"typed-refs-linked": "[nameinlink,noabbrev]", "typed-refs-nosort": "[nosort]"}.get(name, "")
+        if name.endswith(("-many", "-nosort")):
+            required.extend([r"\Cref{thm:main,lem:aux}", r"\Cref{thm:main,lem:aux,thm:last}",
+                             r"\Cref{thm:main,sec:first,eq:test,lem:aux}", r"\cref{thm:last,lem:aux,eq:test}",
+                             r"\Cref{eq:test,eq:second,eq:last}"])
+        required.extend([r"\usepackage" + options + "{cleveref}",
+                         r"\Crefname{theorem}{定理}{定理}", r"\Crefname{section}{節}{節}",
+                         r"\Crefname{equation}{式}{式}", r"\Cref{lem:aux}",
+                         r"\Cref{thm:main}", r"\Cref{sec:first}", r"\Cref{eq:test}", r"\eqref{eq:test}"])
     if name in ("quotes", "quotes-columns"):
         required.extend([r"\begin{quote}", r"\end{quote}", r"\begin{quotation}", r"\end{quotation}"])
         for env in ("quote", "quotation"):

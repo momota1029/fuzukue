@@ -6,6 +6,14 @@ use super::*;
 #[derive(Default)]
 pub(super) struct CrossRefs {
     names: BTreeMap<String, (String, String)>,
+    live_names: BTreeMap<String, (String, String)>,
+    active: bool,
+    groups: BTreeMap<usize, usize>,
+    name_in_link: bool,
+    capitalize: bool,
+    full_names: bool,
+    unsorted: bool,
+    uncompressed: bool,
     capital: BTreeMap<String, (String, String)>,
     labels: BTreeMap<String, String>,
     pub(super) aliases: BTreeMap<String, String>,
@@ -128,6 +136,89 @@ pub(super) fn contents_entry(tail: &str) -> Option<(String, &str)> {
 }
 
 impl CrossRefs {
+    pub(super) fn options(&mut self, preamble: &str) {
+        if !preamble.contains("cleveref") {
+            return;
+        }
+        let clean = strip_comments(preamble);
+        for (command, tail) in jsclasses::preamble_commands(&clean) {
+            let Some((options, rest)) = (match command {
+                "PassOptionsToPackage" => group(tail),
+                "usepackage" | "RequirePackage" => option(tail),
+                _ => None,
+            }) else {
+                continue;
+            };
+            if !group(rest).is_some_and(|(s, _)| s.split(',').any(|k| k.trim() == "cleveref")) {
+                continue;
+            }
+            for flag in options.split(',').map(str::trim) {
+                match flag {
+                    "nameinlink" => self.name_in_link = true,
+                    "capitalise" | "capitalize" => self.capitalize = true,
+                    "noabbrev" => self.full_names = true,
+                    "nosort" | "sort" | "compress" | "sort&compress" => {
+                        self.unsorted = matches!(flag, "nosort" | "compress");
+                        self.uncompressed = matches!(flag, "nosort" | "sort");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Wait for the ordinary label pass to resolve aliases, collisions
+    // and forward references. A missing key stays visible in the draft.
+    pub(super) fn group(&self, id: usize, cmd: &str, mut text: &str) -> Option<(String, usize)> {
+        let &count = self.groups.get(&id)?;
+        let initial = text.len();
+        let mut names = Vec::with_capacity(count);
+        for i in 0..count {
+            if i > 0 {
+                text = text.strip_prefix(',')?.trim_start();
+            }
+            let (name, tail) = text.strip_prefix(r"\ref:")?.split_once(';')?;
+            if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                return None;
+            }
+            names.push(name);
+            text = tail;
+        }
+        Some((
+            format!(r#"{cmd}("{}")"#, names.join(", ")),
+            initial - text.len(),
+        ))
+    }
+
+    pub(super) fn settings(&self) -> Vec<String> {
+        if !self.active {
+            return vec![];
+        }
+        let mut out = vec![];
+        let flags: Vec<_> = [
+            (self.name_in_link, "linked=true"),
+            (self.capitalize, "capitalize=true"),
+            (self.full_names, "full=true"),
+            (self.unsorted, "sort=false"),
+            (self.uncompressed, "compress=false"),
+        ]
+        .into_iter()
+        .filter_map(|(on, flag)| on.then_some(flag))
+        .collect();
+        if !flags.is_empty() {
+            out.push(format!("\\ref_style({})", flags.join(", ")));
+        }
+        for (kind, (one, many)) in &self.live_names {
+            let plural = if one == many {
+                String::new()
+            } else {
+                format!(r#", plural="{many}""#)
+            };
+            out.push(format!(r#"\ref_name("{kind}", "{one}"{plural})"#));
+        }
+        out
+    }
+
     pub(super) fn after_aliases<'s>(&self, key: &str, mut tail: &'s str) -> &'s str {
         while let Some((other, rest)) = adjacent_label(tail) {
             if self.aliases.get(other.trim()).map(String::as_str) != Some(key.trim()) {
@@ -667,6 +758,82 @@ impl Document {
         out
     }
 
+    // Local targets can keep their families live in Yumark and in
+    // the exported TeX. External labels and literal figure numbers still
+    // have to use the captured number from the contributing file.
+    fn live_clever(
+        &mut self,
+        cmd: &str,
+        key: &str,
+        extra: &mut BTreeMap<String, (String, String)>,
+    ) -> bool {
+        if self.slides
+            || self.layout.js.is_none() && self.layout.ams.is_none() && !self.captions.live
+            || self.crossrefs.page_anchors.contains(key)
+            || self.external_number(key, false).is_some()
+        {
+            return false;
+        }
+        let Some(kind) = self.crossrefs.labels.get(key) else {
+            return false;
+        };
+        let canonical = match kind.as_str() {
+            "section" | "subsection" | "subsubsection" => "section",
+            "chapter" | "equation" => kind.as_str(),
+            "figure" | "table" if self.captions.live => kind.as_str(),
+            _ => match self.statements.counter(kind) {
+                Some(counter) => counter,
+                None => return false,
+            },
+        };
+        let capital = cmd == "Cref";
+        let stored = |kind: &str| {
+            self.crossrefs
+                .capital
+                .get(kind)
+                .filter(|_| capital)
+                .or_else(|| self.crossrefs.names.get(kind))
+        };
+        if let Some((one, many)) = stored(canonical) {
+            let plain = |name: &str| {
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.'))
+            };
+            if !plain(canonical) || !plain(one) || !plain(many) {
+                return false;
+            }
+            let default = match canonical {
+                "section" => "Section",
+                "chapter" => "Chapter",
+                "equation" => "Equation",
+                "table" => "Table",
+                "figure" => "Figure",
+                title => title,
+            };
+            // The package supplies the ordinary English counter names.
+            // Keep custom terms in one declaration per live series.
+            if !(one.eq_ignore_ascii_case(default)
+                && (many == one && !one.is_ascii()
+                    || many.eq_ignore_ascii_case(&format!("{default}s"))))
+            {
+                let value = (one.clone(), many.clone());
+                if self
+                    .crossrefs
+                    .live_names
+                    .get(canonical)
+                    .or_else(|| extra.get(canonical))
+                    .is_some_and(|other| other != &value)
+                {
+                    return false;
+                }
+                extra.insert(canonical.to_owned(), value);
+            }
+        }
+        true
+    }
+
     pub(super) fn clever<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
         if !matches!(
             cmd,
@@ -691,6 +858,27 @@ impl Document {
                 .any(|k| k.is_empty() || k.contains(['\\', '{', '}', '%']))
         {
             return None;
+        }
+        let mut terms = BTreeMap::new();
+        if matches!(cmd, "Cref" | "cref")
+            && !t.starts_with('*')
+            && keys
+                .iter()
+                .all(|key| self.live_clever(cmd, key, &mut terms))
+        {
+            self.crossrefs.active = true;
+            self.crossrefs.live_names.extend(terms);
+            if keys.len() > 1 {
+                self.crossrefs.groups.insert(self.markers.len(), keys.len());
+            }
+            self.emit(if cmd == "Cref" { r"\Cref" } else { r"\cref" });
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    self.text.push_str(", ");
+                }
+                self.reference(key, false);
+            }
+            return Some(tail);
         }
         let english =
             self.layout.ams.is_some() || self.layout.js.as_ref().is_some_and(|js| js.english);

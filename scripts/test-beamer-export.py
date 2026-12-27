@@ -61,6 +61,84 @@ k=2\tag*{S1}\label{extra}
 """
 
 
+PAUSED_EQUATIONS = r"""\begin{frame}{式と参照}
+初めに式を置く。式\eqref{b}は\pageref{b}ページにある。
+\pause
+\begin{align}
+  p &= 1\label{a}\\
+  t &= 3\notag\\
+  u &= 4\label{b}
+\end{align}
+後の行。
+\end{frame}
+\begin{frame}{補足}
+前の式\eqref{b}は\pageref{b}ページ。
+\end{frame}
+\end{document}
+"""
+
+
+TALL_EQUATIONS = r"""\begin{frame}{二つの式}
+前の行。
+\begin{align}
+  p &= 1 \label{a}\\
+  t &= 3 \notag \\
+  u &= 4 \label{b}
+\end{align}
+後の行。
+\end{frame}
+\begin{frame}{分数}
+次の計算。
+\begin{align}
+  a&=\dfrac{x^2+xy}{x+y}\label{d}\\
+  b&=\dfrac{z^2+1}{z-1}\label{e}\\
+  c&=2\label{f}
+\end{align}
+結論。
+\end{frame}
+\begin{frame}{行の整列}
+前の行。
+\begin{gather}
+  s=x+1 \label{g} \\
+  t=y+2 \label{h}
+\end{gather}
+後の行。
+\end{frame}
+\end{document}
+
+"""
+
+
+WRAPPED_LINKS = r"""\begin{frame}{研究用資料}
+\small
+\begin{columns}[T,onlytextwidth]
+\column{0.48\textwidth}
+{\large\bfseries 使い方}\par\vspace{0.12cm}
+資料と記録を確認する。
+\column{0.30\textwidth}
+{\large\bfseries 配布先}\par\vspace{0.12cm}
+下のリンクから一式を取得できる。
+\par\vspace{0.12cm}
+{\footnotesize\url{https://example.org/notes/research--log}}
+\column{0.17\textwidth}
+次の節へ。
+\end{columns}
+\end{frame}
+\begin{frame}{関連資料}
+\small
+\begin{columns}[T,onlytextwidth]
+\column{0.48\textwidth}
+左側の説明はここにある。
+\column{0.30\textwidth}
+\href{https://example.org/article/23}{この報告の詳しい説明と準備のための研究資料を開く}
+\column{0.17\textwidth}
+次の節へ。
+\end{columns}
+\end{frame}
+\end{document}
+"""
+
+
 MATH_FACES = r"""\begin{frame}{記号}
 確率変数 $\bm{x}\times\mathcal{F}$ を置く。
 \[
@@ -99,6 +177,7 @@ Visit \href{https://example.org}{Website}.
 
 def fixtures():
     yield "links", LINKS, "Website", "Project", "pdflatex"
+    yield "wrapped-links", themes["LIGHT"] + WRAPPED_LINKS, "資料と記録", "本文と記録", "xelatex"
     yield "codes", QR_TABLE, "Slides", "Talk", "pdflatex"
     yield "tables", stock["TABLES"], "Cloud", "Cloudy", "pdflatex"
     for case in stock["cases"]():
@@ -107,10 +186,15 @@ def fixtures():
     for name, header in [("light", themes["LIGHT"]), ("round", themes["ROUNDED"])]:
         if name == "round":
             header = header.replace("aspectratio=169", "aspectratio=43")
-        yield name, themes["document"](header), "第一段落の本文", "改訂した本文", "xelatex"
-    yield "phases", themes["PHASES"], "桜", "梅", "xelatex"
-    yield "subtitle", themes["subtitle_document"](themes["BOXED"]), "気温と日照時間", "気圧と日照時間", "xelatex"
-    yield "equations", themes["DARK"] + EQUATIONS, "初めに式を置く", "最初に式を置く", "xelatex"
+        engine = "lualatex" if name == "round" else "xelatex"
+        yield name, themes["document"](header), "第一段落の本文", "改訂した本文", engine
+    yield "phases", themes["PHASES"], "桜", "梅", "lualatex"
+    yield "subtitle", themes["subtitle_document"](themes["BOXED"]), "気温と日照時間", "気圧と日照時間", "lualatex"
+    yield "equations", themes["DARK"] + EQUATIONS, "初めに式を置く", "最初に式を置く", "lualatex"
+    spaced = themes["DARK"].replace(
+        r"\begin{document}", r"\setlength{\jot}{6pt}" + "\n" + r"\begin{document}")
+    yield "tall-equations", spaced + TALL_EQUATIONS, "次の計算", "式の計算", "lualatex"
+    yield "paused-equations", spaced + PAUSED_EQUATIONS, "初めに式を置く", "最初に式を置く", "lualatex"
     for name, setup in [
             ("sans", ""),
             ("serif", r"\usefonttheme[onlymath]{serif}"),
@@ -194,12 +278,96 @@ def compare(name, native, compiled):
         print(f"{name}: {len(left)} pages, {count} Japanese glyphs, max change {worst:.3f}pt")
 
 
+def equation_positions(page):
+    labels, rows = [], []
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                text = "".join(c["c"] for c in span["chars"]).strip()
+                if re.fullmatch(r"\((?:[1-9]|A)\)|S1", text):
+                    labels.append((text, span["font"], span["color"], *span["origin"], span["size"]))
+                rows.extend(c["origin"] for c in span["chars"] if c["c"] == "=")
+    return sorted(labels, key=lambda s: s[4]), sorted(rows, key=lambda p: p[1])
+
+
+def after_page_number(page):
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                for c in span["chars"]:
+                    if c["c"] == "ペ":
+                        yield c["origin"]
+
+
+def reference_pdf(source, native, engine):
+    # Compile the fixed, trusted source separately from the export.
+    folder = native.parent / "reference"
+    folder.mkdir()
+    (folder / "main.tex").write_text(source, encoding="utf-8")
+    for _ in range(2):
+        subprocess.run([engine, "-no-shell-escape", "-halt-on-error", "-interaction=batchmode",
+                        "main.tex"], check=True, cwd=folder, stdout=subprocess.DEVNULL, timeout=120)
+    return folder / "main.pdf"
+
+
+def check_wrapped_links(source, native, exported):
+    def links(page):
+        return sorted([(link["uri"], link["from"]) for link in page.get_links() if "uri" in link],
+                      key=lambda item: item[1].y0)
+
+    with (pymupdf.open(reference_pdf(source, native, "xelatex")) as original,
+          pymupdf.open(native) as draft, pymupdf.open(exported) as tex):
+        for i, pages in enumerate(zip(original, draft, tex, strict=True), 1):
+            rows = links(pages[0])
+            assert len(rows) == 2 and rows[0][0] == rows[1][0]
+            for target in pages[1:]:
+                for (uri, a), (address, b) in zip(rows, links(target), strict=True):
+                    # Hyperref and the native renderer use different ink
+                    # padding. Both must cover the right column on each line.
+                    if (uri != address or abs(a.x0 - b.x0) > 1 or abs(a.x1 - b.x1) > 1.5 or
+                            abs(a.y0 + a.y1 - b.y0 - b.y1) > 4):
+                        raise ValueError(f"link moved on page {i}: {uri} {a} → {address} {b}")
+                if i == 1 and "research--log" not in "".join(target.get_text().split()):
+                    raise ValueError("lost the literal hyphens in the wrapped address")
+
+
+def check_equations(source, native, exported):
+    # With separate displays, even correct tags can drift to another line.
+    with (pymupdf.open(reference_pdf(source, native, "lualatex")) as original,
+          pymupdf.open(native) as draft, pymupdf.open(exported) as tex):
+        for i, pages in enumerate(zip(original, draft, tex, strict=True), 1):
+            labels, rows = equation_positions(pages[0])
+            if r"\pause" in source:
+                # Beamer records the first page of the frame in .aux even
+                # when the equation is revealed on the second overlay.
+                assert len(original) == 3 and len(rows) == (3 if i == 2 else 0)
+                for target in pages[1:]:
+                    assert "(2)は1ページ" in "".join(target.get_text().split())
+                    assert [link.get("page") for link in target.get_links()] == [0, 0]
+            elif not rows:
+                raise ValueError(f"missing original equation on page {i}")
+            for target in pages[1:]:
+                # Check the first glyph following the page number. Text
+                # extraction rectangles can have different font ascenders.
+                for a, b in zip(after_page_number(pages[0]), after_page_number(target), strict=True):
+                    if max(abs(x - y) for x, y in zip(a, b)) > .05:
+                        raise ValueError(f"page reference spacing changed on page {i}: {a} → {b}")
+                tags, equations = equation_positions(target)
+                for x, y in zip(labels, tags, strict=True):
+                    if x[:3] != y[:3] or max(abs(a-b) for a, b in zip(x[3:], y[3:])) > .05:
+                        raise ValueError(f"equation tag changed on page {i}: {x} → {y}")
+                for x, y in zip(rows, equations, strict=True):
+                    if max(abs(a - b) for a, b in zip(x, y)) > .05:
+                        raise ValueError(f"equation row moved on page {i}: {x} → {y}")
+
+
 def roundtrip(root, api, converter, name, source, old, new, engine):
     folder = root / name
     folder.mkdir()
     original = folder / "input.tex"
     original.write_text(source, encoding="utf-8")
-    exports = ["--tex", "--pdf"] if name == "equations" else []
+    grouped = name in {"equations", "tall-equations", "paused-equations"}
+    exports = ["--tex", "--pdf"] if grouped else []
     subprocess.run([converter, original.name, "--no-reference", "--out", "draft", *exports],
                    cwd=folder, check=True, timeout=150, stdout=subprocess.DEVNULL)
     draft = folder / "draft"
@@ -210,7 +378,7 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
         raise ValueError(f"{name}: expected an editable import without PDF guidance")
     file = name + ".yu"
     revision = api("create", "saved", file=file, source=main)["revision"]
-    if name == "equations":
+    if grouped:
         info["draft"]["path"] = file
         (root / "docs" / (file + ".map.json")).write_text(json.dumps(info), encoding="utf-8")
     edited = main.replace(old, new, 1)
@@ -223,23 +391,36 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
     native = folder / "edited.pdf"
     native.write_bytes(v3["export"](api, file, current["known"], "pdf"))
     tex = v3["export"](api, file, current["known"], "tex")
-    if name == "equations":
+    if grouped:
         assert (draft / "main.pdf").read_bytes().startswith(b"%PDF-")
+        assert main.count(r"\align:") == (1 if name == "paused-equations" else 3)
         for output in ((draft / "main.tex").read_text(encoding="utf-8"), tex):
+            for env in ("align", "align*", "gather"):
+                marker = r"\begin{" + env + "}"
+                if source.count(marker) != output.count(marker):
+                    raise ValueError(f"split {env} environment")
+            assert r"\notag" in output
             assert sorted(re.findall(r"\\label\{([^}]+)\}", output)) == sorted(
                 re.findall(r"\\label\{([^}]+)\}", source))
-            for ref in (r"\eqref{e:first}", r"\eqref{mn}", r"\ref{xy}", r"\eqref{last}"):
-                assert ref in output, ref
+            if name == "equations":
+                assert r"\tag{A}" in output and r"\tag*{S1}" in output
+                for ref in (r"\eqref{e:first}", r"\eqref{mn}", r"\ref{xy}", r"\eqref{last}"):
+                    assert ref in output, ref
+            else:
+                assert r"\setlength{\jot}{6pt}" in output
     if (new not in tex or r"\yuAt{" not in tex or not tex.startswith(f"% !TeX program = {engine}\n")
             or re.search(r"\\(?:input|include|read|write|catcode|openout|openin|immediate)\b", tex)):
         raise ValueError(f"{name}: unexpected export from synthetic slide")
     dest = folder / "output"
     dest.mkdir()
     (dest / "main.tex").write_text(tex, encoding="utf-8")
+    # LuaTeX opens the Unicode data files of luaotfload by absolute path.
+    # Only these in-tree synthetic slides are compiled here.
+    read_policy = "r" if engine == "lualatex" else "p"
     for _ in range(2):
         proc = subprocess.run([engine, "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
                                "main.tex"], cwd=dest, stdout=subprocess.PIPE, timeout=120,
-                              env={**os.environ, "openin_any": "p", "openout_any": "p"})
+                              env={**os.environ, "openin_any": read_policy, "openout_any": "p"})
         if proc.returncode:
             raise RuntimeError(proc.stdout[-1000:].decode(errors="replace"))
     log = (dest / "main.log").read_text(encoding="utf-8", errors="replace")
@@ -268,6 +449,10 @@ def roundtrip(root, api, converter, name, source, old, new, engine):
         print(f"{name}: {result['glyphs']} glyphs, max horizontal change {result['dx']:.3f}pt")
     else:
         compare(name, native, dest / "main.pdf")
+        if grouped:
+            check_equations(source, native, dest / "main.pdf")
+        if name == "wrapped-links":
+            check_wrapped_links(source, native, dest / "main.pdf")
 
 
 def main():

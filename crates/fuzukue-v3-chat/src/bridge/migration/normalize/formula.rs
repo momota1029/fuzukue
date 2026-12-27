@@ -529,7 +529,10 @@ impl Document {
             && (!l.contains('*')
                 || self.layout.js.is_some()
                 || !self.slides && body.matches(r"\label{").count() > 1
-                || self.slides && numbering::tag(body).is_some())
+                || self.slides
+                    && (l.contains("align")
+                        || l.contains("gather")
+                        || numbering::tag(body).is_some()))
             && !l.contains("multline")
             && self.alignment(l, body)?
         {

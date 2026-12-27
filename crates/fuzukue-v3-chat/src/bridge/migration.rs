@@ -3510,7 +3510,8 @@ See \hyperref[eq:a]{\textsf{(\ref*{eq:a})}}.
             &[
                 r#"my defn = newtheorem("定義", "defn", "document")"#,
                 r"\defn(",
-                r"\number_ref",
+                r"\Cref:thm_first;",
+                r"\paren_ref:eq_inner;",
                 "冒頭",
                 "末尾",
             ],

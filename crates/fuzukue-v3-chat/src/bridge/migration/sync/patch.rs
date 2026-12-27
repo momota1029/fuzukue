@@ -208,7 +208,7 @@ fn aligned(old: &[Token<'_>], raw: &[Token<'_>], tex: bool) -> Result<Vec<Option
         if brace > 0
             && matches!(
                 old[brace - 1].value,
-                r"\label" | r"\ref" | r"\eqref" | r"\pageref" | r"\autoref" | r"\cref"
+                r"\label" | r"\ref" | r"\eqref" | r"\pageref" | r"\autoref" | r"\cref" | r"\Cref"
             )
             && hits[brace].is_some()
             && hits[brace - 1].is_some()

@@ -460,10 +460,9 @@ impl Document {
             return Ok(false);
         }
         self.paragraph();
-        let lines_count = lines.len();
-        if !self.slides {
-            self.emit("\\align{\n\n");
-        }
+        // Keep one editable display per row inside a single alignment.
+        // This also preserves the column and row spacing on slides.
+        self.emit("\\align{\n\n");
         for line in lines {
             self.paragraph();
             let hidden = (kind.contains('*') || super::numbering::suppressed(line))
@@ -475,16 +474,7 @@ impl Document {
             }
             self.paragraph();
         }
-        if self.slides {
-            // Every numbered row needs its own editable display and target
-            // in a frame, even when only one row has an explicit label.
-            if lines_count > 1 {
-                self.notes
-                    .insert("スライドの番号付き数式を行ごとに分割。列の位置を確認".into());
-            }
-        } else {
-            self.emit("}\n\n");
-        }
+        self.emit("}\n\n");
         self.paragraph();
         Ok(true)
     }

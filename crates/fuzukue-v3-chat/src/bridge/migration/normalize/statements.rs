@@ -211,6 +211,14 @@ impl Statements {
             }
         }
     }
+    // A shared counter can serve several headings. cleveref writes its
+    // owner (not the visible environment) into each auxiliary label.
+    pub(super) fn counter(&self, kind: &str) -> Option<&str> {
+        let (_, family) = self.declarations.get(kind)?;
+        let (scope, counter) = family.split_once('-')?;
+        (scope != "texstar").then_some(counter)
+    }
+
     pub(super) fn has(&self, kind: &str) -> bool {
         self.declarations.contains_key(kind)
     }

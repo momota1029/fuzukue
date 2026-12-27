@@ -1224,6 +1224,57 @@ x=1
     # space on only one side of each plus cannot make this line fit.
     tight = "前の行。\n\\[\n" + "+".join(["x"] * 27) + "\n\\]\n後の行。\n"
     yield Case("tight-display", tight, "11pt")
+    # The lemma shares the theorem counter, including cleveref's family.
+    # The number stays live after editing; names never come from label IDs.
+    smart = r"""\usepackage{amsmath,amsthm}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+\newtheorem{theorem}{定理}[section]
+\newtheorem{lemma}[theorem]{補題}
+\crefname{theorem}{定理}{定理}
+\Crefname{theorem}{定理}{定理}
+\crefname{lemma}{補題}{補題}
+\Crefname{lemma}{補題}{補題}
+\crefname{section}{節}{節}
+\Crefname{section}{節}{節}
+\crefname{equation}{式}{式}
+\Crefname{equation}{式}{式}
+"""
+    body = r"""\section{主張}\label{sec:first}
+先に\Cref{lem:aux}と\Cref{thm:main}を使う。
+\begin{lemma}\label{lem:aux}
+補助的な結果。
+\end{lemma}
+\begin{theorem}\label{thm:main}
+主結果。
+\begin{equation}\label{eq:test}
+  x=1
+\end{equation}
+\end{theorem}
+\Cref{sec:first}と\Cref{eq:test}から従う。式\eqref{eq:test}も残す。
+"""
+    yield Case("typed-refs", body, "11pt", preamble=smart)
+    yield Case("typed-refs-linked", body, "11pt", preamble=smart.replace(
+        r"\usepackage{cleveref}", r"\usepackage[nameinlink,noabbrev]{cleveref}"))
+    many = body + r"""
+\begin{theorem}\label{thm:last}
+最後の定理。
+\end{theorem}
+\Cref{thm:main,lem:aux}。
+
+\Cref{thm:main,lem:aux,thm:last}。
+
+\Cref{thm:main,sec:first,eq:test,lem:aux}。
+
+\cref{thm:last,lem:aux,eq:test}。
+
+\begin{equation}\label{eq:second} y=2 \end{equation}
+\begin{equation}\label{eq:last} z=3 \end{equation}
+\Cref{eq:test,eq:second,eq:last}。
+"""
+    yield Case("typed-refs-many", many, "11pt", preamble=smart)
+    yield Case("typed-refs-nosort", many, "11pt", preamble=smart.replace(
+        r"\usepackage{cleveref}", r"\usepackage[nosort]{cleveref}"))
     # The only flexible gaps here are inside the parentheses.
     inner = "括弧の内側。\n\\[\n" + "(x+x+x)" * 9 + "\n\\]\n次の行。\n"
     yield Case("tight-groups", inner, "11pt")
@@ -1517,6 +1568,16 @@ def compare(case, path):
                 check_book_headers(a, b)
             if case.name.startswith("running-"):
                 head_rule(a, b)
+            if case.name.startswith("typed-refs"):
+                # A matching name and number can still link the wrong text.
+                def spans(page):
+                    return [(link["from"].x0, link["from"].x1) for link in page.get_links()]
+                src, dst = spans(a), spans(b)
+                if not src or len(src) != len(dst) or any(
+                    abs(x - y) > 0.03 for before, after in zip(src, dst)
+                    for x, y in zip(before, after)
+                ):
+                    raise ValueError(f"reference boundaries differ: {src} → {dst}")
             if case.name == "inline-pass":
                 src, dst = (list(symbol_origins(page)) for page in (a, b))
                 if len(src) != 1 or len(dst) != 1 or any(
@@ -1811,7 +1872,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end", "lecture-cover", "lecture-references") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end", "lecture-cover", "lecture-references") or case.name.startswith(("typed-refs", "matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

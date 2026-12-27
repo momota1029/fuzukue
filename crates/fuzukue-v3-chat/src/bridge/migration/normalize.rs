@@ -1050,6 +1050,7 @@ impl Document {
             doc.crossrefs.english_names();
         }
         if body.contains("cref") || body.contains("Cref") || body.contains(r"\label{") {
+            doc.crossrefs.options(preamble);
             doc.crossrefs.collect(
                 body,
                 (doc.layout.js.is_some() || doc.captions.live).then_some(&doc.statements),

@@ -1847,6 +1847,55 @@ def page_titles(root):
     request(root, "clean", draft.name)
 
 
+def typed_references(root):
+    root.mkdir()
+    main, draft = root / "main.tex", root / "main.yu"
+    tex = r"""\documentclass[uplatex]{jsarticle}
+\usepackage{amsmath,amsthm,hyperref,cleveref}
+\newtheorem{thm}{定理}
+\newtheorem{lem}[thm]{補題}
+\Crefname{thm}{定理}{定理}
+\Crefname{equation}{式}{式}
+\begin{document}
+参照先は  \Cref{lem:aux}。 % keep the author's spacing
+\begin{lem}\label{lem:aux}
+  質量を固定する。
+\end{lem}
+\begin{thm}\label{thm:main}
+  主結果。
+  \begin{equation}\label{eq:test}
+    x=1
+  \end{equation}
+\end{thm}
+別の参照は\Cref{eq:test}。
+組の参照は  \Cref{lem:aux, thm:main}。 % retain key spacing
+\end{document}
+"""
+    main.write_bytes(tex.encode())
+    request(root, "applied", main.name, "sync")
+    assert r"\Cref:lem_aux;" in draft.read_text(encoding="utf-8")
+    change(main, "主結果", "主結果の補足")
+    change(draft, r"\Cref:lem_aux;", r"\Cref:thm_main;")
+    request(root, "applied", draft.name, "sync")
+    merged = tex.replace("主結果", "主結果の補足").replace(r"\Cref{lem:aux}", r"\Cref{thm:main}")
+    assert main.read_bytes() == merged.encode(), main.read_text()
+    assert "主結果の補足" in draft.read_text(encoding="utf-8")
+    request(root, "clean", main.name)
+    change(main, r"\Cref{thm:main}", r"\Cref{eq:test}")
+    request(root, "applied", main.name, "sync")
+    assert draft.read_text(encoding="utf-8").count(r"\Cref:eq_test;") == 2
+    change(draft, r'\Cref("lem_aux, thm_main")', r'\Cref("lem_aux, eq_test")')
+    request(root, "applied", draft.name, "sync")
+    expected = merged.replace(r"\Cref{thm:main}", r"\Cref{eq:test}").replace(
+        r"\Cref{lem:aux, thm:main}", r"\Cref{lem:aux, eq:test}")
+    assert main.read_bytes() == expected.encode(), main.read_text()
+    request(root, "clean", main.name)
+    change(main, r"\Cref{lem:aux, eq:test}", r"\Cref{thm:main, lem:aux, eq:test}")
+    request(root, "applied", main.name, "sync")
+    assert r'\Cref("thm_main, lem_aux, eq_test")' in draft.read_text(encoding="utf-8")
+    request(root, "clean", draft.name)
+
+
 def link_colors(root):
     root.mkdir()
     main, draft = root / "main.tex", root / "main.yu"
@@ -2095,6 +2144,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, page_titles, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, page_titles, typed_references, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

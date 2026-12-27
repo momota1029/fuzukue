@@ -499,13 +499,28 @@ impl Document {
             }
             if matches!(
                 insert.as_str(),
-                r"\pageref" | r"\number_ref" | r"\paren_ref"
+                r"\pageref" | r"\number_ref" | r"\paren_ref" | r"\Cref" | r"\cref"
             ) {
                 // The normalized link is a plain \ref while its original
                 // display convention travels in the preceding marker. Keep
                 // the convention even if no live destination was found.
+                if let Some((insert, span)) = self
+                    .crossrefs
+                    .group(id, &insert, rest)
+                    .filter(|_| !in_literal)
+                {
+                    changes.push(Change {
+                        start: at,
+                        end: old.len() - rest.len() + span,
+                        insert,
+                    });
+                    continue;
+                }
                 const MISSING: &str = r#"\missing("ref","#;
-                if !in_literal && rest.starts_with(MISSING) && insert != r"\number_ref" {
+                if !in_literal
+                    && rest.starts_with(MISSING)
+                    && matches!(insert.as_str(), r"\pageref" | r"\paren_ref")
+                {
                     let kind = if insert == r"\paren_ref" {
                         "eqref"
                     } else {
@@ -761,15 +776,15 @@ impl Document {
             }
         }
         let header = old.split_once("\n...\n").map_or(old, |p| p.0);
-        if let Some(colors) = &self.layout.link_colors {
-            if header.len() < old.len() {
-                let at = header.len() + "\n...\n".len();
-                changes.push(Change {
-                    start: at,
-                    end: at,
-                    insert: format!("\n{colors}\n"),
-                });
-            }
+        let mut settings = self.crossrefs.settings();
+        settings.extend(self.layout.link_colors.iter().cloned());
+        if !settings.is_empty() && header.len() < old.len() {
+            let at = header.len() + "\n...\n".len();
+            changes.push(Change {
+                start: at,
+                end: at,
+                insert: format!("\n{}\n", settings.join("\n\n")),
+            });
         }
         if self.slides {
             styles::block_sizes(old, &mut changes);
