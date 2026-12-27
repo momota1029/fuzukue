@@ -17,6 +17,9 @@ ARTICLE = r"""\documentclass{ltjsarticle}
 \maketitle
 \T{EnglishOnly}{日本語}
 $\N \subset \R, \bs{x} \in \R^n$
+\textattachfile{defs.tex}{Definitions}
+\textattachfile{plots/plots/chart.pdf}{Chart}
+\textattachfile{SecretFolder/chart.pdf}{Source}
 \includegraphics{absent.png}
 \plot{chart}
 % \includegraphics{unrelated/main.pdf}
@@ -138,10 +141,15 @@ esac
     first, second = summary["entries"]
     assert first["sha256_prefix"] == hashlib.sha256(ARTICLE.encode()).hexdigest()[:12]
     assert first["unconverted"] == 0 and first["pending"] == 1, first
+    assert first["attachment_requests"] == 3 and first["attachment_inputs"] == 1, first
+    assert first["attachment_suggestions"] == 1 and "attachment_requests" not in second
+    assert not any(key in report for key in ("SecretFolder", "plots/", "defs.tex"))
     assert second["unconverted"] == 1 and second["literal"] >= 2, second
     assert "TextNotKnown" not in report
     private = (work / "local-only.txt").read_text()
     assert ".yu 行 " in private and r"\TextNotKnown" in private, private
+    assert "SecretFolder/chart.pdf" in private and "先頭の重複を除いた入力候補  plots/chart.pdf" in private
+    assert "取り込み済みの入力と同じパス  論文 1/defs.tex" in private
     assert all(r["saved"] and r["reopened"] and r["pdf"] for r in (first, second))
     saved = work / "documents/study/論文 1/main.yu"
     source = saved.read_text()

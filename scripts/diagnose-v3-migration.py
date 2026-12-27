@@ -196,6 +196,49 @@ def call(address, op, expected, file=THREAD, **fields):
     return answer
 
 
+def attachment_report(record, entry, row, local):
+    """Compare attachment labels with captured inputs without opening a path from a label."""
+    names = record.get("attachment_requests") or []
+    if not names:
+        return
+    inputs = set(record.get("inputs", ())) | set(record.get("media", ()))
+    direct = suggested = 0
+
+    def match(value):
+        paths = {value, (entry.parent / value).as_posix()}
+        hits = paths.intersection(inputs)
+        return next(iter(hits)) if len(hits) == 1 else None
+
+    local.write(f"  PDF に未埋め込みの添付指定 {len(names)} 件（同じパスは1件）\n")
+    for name in names:
+        local.write("    " + str(name)[:1024].replace("\t", " ") + "\n")
+        if not isinstance(name, str) or len(name) > 1024:
+            continue
+        path = name.removeprefix("./")
+        parts = path.split("/")
+        if len(parts) > 64 or any(not allowed(p) or not p or ":" in p or "\\" in p for p in parts):
+            continue
+        found = match(path)
+        if found:
+            direct += 1
+            local.write("      取り込み済みの入力と同じパス  " + found + "\n")
+            continue
+        # A macro prepending a base directory may be called with an already
+        # prefixed path. Preserve the actual expansion and suggest only a
+        # unique existing input. Never search by basename or rewrite TeX.
+        hits = set()
+        for n in range(1, (len(parts) + 1) // 2):
+            if parts[:n] == parts[n:2*n]:
+                candidate = match("/".join(parts[n:]))
+                if candidate:
+                    hits.add(candidate)
+        if len(hits) == 1:
+            suggested += 1
+            local.write("      先頭の重複を除いた入力候補  " + hits.pop() + "\n")
+    row.update(attachment_requests=len(names), attachment_inputs=direct,
+               attachment_suggestions=suggested)
+
+
 def migrate(address, project, entry, number, row, local):
     path = project / entry
     data = path.read_bytes()
@@ -260,6 +303,7 @@ def migrate(address, project, entry, number, row, local):
         local.write("  未解決の参照 " + str(key)[:200] + "\n")
     for item in (record.get("pending") or []) + (record.get("missing_inputs") or []):
         local.write(str(item)[:200] + "\n")
+    attachment_report(record, entry, row, local)
     row["stage"] = "reopen"
     file = PROJECT + "/" + entry.with_suffix(".yu").as_posix()
     snap = call(address, "sync", "snapshot", file=file, app_id="studio")
@@ -296,6 +340,10 @@ def diagnose(address, base, entries, report):
                 print("  PDF 書き出し済み。式の未変換", row["unconverted"], "原文のまま", row["literal"],
                       "未解決の参照", row["unresolved_references"], "図・入力の要確認",
                       row["pending"] + row["missing_inputs"], flush=True)
+                if row.get("attachment_requests"):
+                    print("  PDF に未埋め込みの添付指定", row["attachment_requests"],
+                          "うち入力と同じパス", row["attachment_inputs"],
+                          "先頭の重複を除いた候補", row["attachment_suggestions"], flush=True)
             local.flush()
             temp = base / ".report.tmp"
             temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
