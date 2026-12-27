@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.23](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.23) を
+[Fuzukue v3.0.0-preview.24](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.24) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -13,9 +13,9 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.20](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.19) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.21](https://github.com/momota1029/yulang/releases/tag/v0.2.0-preview.20) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.19/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yulang/tree/v0.2.0-preview.20/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
@@ -509,6 +509,18 @@ preview.21 では、Beamer のスライドで行と列の配置を取得でき�
 `\multicolumn` と `\shortstack` は列をまたぐセルとセル内の改行を表します。
 スライド上の位置は表全体に指定します。複数行の別行数式や独自の装飾を含むセルなど、
 表の構造と紙面上の対応を確定できない場合は、配置済みの行ごとに書き出すことがあります。
+
+## Beamer の見出しと余白を編集する
+
+preview.24 では、対応するテーマのスライドで、見出しの字下げを `title_style`、
+下線の長さや色を `title_rule` で調整できます。見出しの本文は `\frame[実験結果]` のように
+書きます。一行に収まる見出しは TeX にも `\frametitle{実験結果}` として書き出します。
+複数行や独自の配置を含む場合は、行ごとの位置を指定することがあります。
+
+色付きの枠は `callout` の `radius` で角を丸くできます。
+段組み全体を下げるには `\columns` の前に、片側の本文を下げるには該当する `\column` の中に
+`\vspace` を書きます。倍率指定がない xeCJK のゴシック体を取り込んだ場合は、
+`slide_font` の `japanese = "full"` が全角幅の基準になります。
 
 ## Beamer の図を編集する
 
