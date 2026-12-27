@@ -5281,9 +5281,29 @@ impl Document {
                 "smallskip" | "medskip" | "bigskip"
                     if self.slides && self.layout.styled_frame() =>
                 {
-                    self.paragraph();
-                    self.emit(format!(r"\{cmd}()"));
-                    self.paragraph();
+                    let before = &input[..input.len() - s.len()];
+                    let prior = before.trim_end().trim_end_matches('}').trim_end();
+                    if !prior.is_empty()
+                        && !prior.ends_with(r"\par")
+                        && !after_paragraph(before)
+                        && !self.text.trim_end().is_empty()
+                        && !after_paragraph(&self.text)
+                        && jsclasses::continues_text(t)
+                    {
+                        // LaTeX's named skips use \vspace. In horizontal
+                        // mode this is a \vadjust, not a paragraph break.
+                        let pt = match cmd {
+                            "smallskip" => 3,
+                            "medskip" => 6,
+                            _ => 12,
+                        };
+                        self.emit(format!(r"\after_line({pt}.0)"));
+                        next = jsclasses::after_control_word(t);
+                    } else {
+                        self.paragraph();
+                        self.emit(format!(r"\{cmd}()"));
+                        self.paragraph();
+                    }
                 }
                 "smallskip" | "medskip" | "bigskip"
                     if self.layout.js.is_some() && !self.layout.custom_head =>

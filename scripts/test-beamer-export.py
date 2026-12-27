@@ -230,6 +230,14 @@ STRIPES = r"""\documentclass[aspectratio=169,10pt]{beamer}
 \end{frame}
 \section{後半}
 \begin{frame}[t]{まとめ}
+  行内の空きを入れてもここで段落を分けず
+  \medskip
+  同じ行の続きとして次の語を書いて自然な折り返し位置を決める
+
+  独立した次の段落
+  \smallskip
+  最後の語
+
   終わり
 \end{frame}
 \end{document}
@@ -379,6 +387,8 @@ def check_stripes(source, main, tex, native, exported):
     assert "divider = foot_rule(\n            width =" in main
     assert "\n        ),\n        \"Workshop notes" in main
     assert main.count(r"\fontsize(leading=30.0, 24.0)") == 2 and r"\bigskip()" in main
+    assert r"分けず \after_line(6.0)同じ行" in main
+    assert r"段落 \after_line(3.0)最後" in main
     assert r"\rule(0.75, 4.2)" in main and r"\rule{0.75mm}{4.2mm}" in tex
     assert main.count(r"\textit[distance]") == 2 and r"\textit[Geometry]" in main
     assert r"\section{実験 B 前半}" in tex and "実験 A 前半" not in tex
@@ -408,7 +418,9 @@ def check_stripes(source, main, tex, native, exported):
             bar = tall_rule(doc[1])
             assert abs(bar.width-expected.width) < .02 and abs(bar.height-expected.height) < .02
             assert abs(bar.x0-expected.x0) < .02 and abs(bar.y0-expected.y0) < .02, (doc.name, bar, expected)
-            for page, letters in [(1, "B前長結d"), (2, "B前図こd")]:
+            # The first skip stays inside a line of prose. The second
+            # is on its paragraph's last line and moves the next one.
+            for page, letters in [(1, "B前長結d"), (2, "B前図こd"), (3, "行同折返位独最終")]:
                 for letter in letters:
                     a, b = first(original[page], letter), first(doc[page], letter)
                     assert max(abs(x-y) for x,y in zip(a,b)) < .02, (doc.name, page, letter, a, b)
