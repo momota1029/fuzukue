@@ -85,6 +85,9 @@ pub(super) fn group(s: &str) -> Option<(&str, &str)> {
 pub(super) fn option(s: &str) -> Option<(&str, &str)> {
     balanced(s, '[', ']')
 }
+pub(super) fn parentheses(s: &str) -> Option<(&str, &str)> {
+    balanced(s, '(', ')')
+}
 pub(super) fn arg(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_start();
     if s.starts_with('{') {

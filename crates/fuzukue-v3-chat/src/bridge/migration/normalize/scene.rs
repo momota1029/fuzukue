@@ -70,7 +70,8 @@ fn pair(s: &str) -> Option<(&str, &str)> {
     if let Some(t) = t.strip_prefix('$') {
         t.split_once("$)")
     } else {
-        t.split_once(')')
+        // Braced numeric components may contain function calls.
+        super::parentheses(s)
     }
 }
 fn polar(angle: &str) -> Option<(f64, f64)> {

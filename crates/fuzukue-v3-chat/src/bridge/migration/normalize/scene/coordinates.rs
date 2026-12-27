@@ -66,6 +66,14 @@ impl Plot<'_> {
         self.js.space(s).filter(|n| (0..=144_000).contains(n))
     }
     fn coord(&self, s: &str, i: usize) -> Option<f64> {
+        let s = s.trim();
+        if s.starts_with('{') {
+            let (expr, tail) = group(s)?;
+            if !tail.trim().is_empty() {
+                return None;
+            }
+            return Some(super::calc::eval(expr, None)? * self.graph.axes.units[i]);
+        }
         num(s)
             .map(|x| x * self.graph.axes.units[i])
             // Explicit dimensions bypass the x/y basis, but a scale on
@@ -307,7 +315,7 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
             "x" => axes.units[0] = js.axis(v)?,
             "y" => axes.units[1] = js.axis(v)?,
             "scale" => scale = num(v)?,
-            ">" if v == "Latex" => (),
+            ">" if matches!(v, "Latex" | "Stealth") => (),
             "font" => defaults = format!("font={v}"),
             name => {
                 let id = name.strip_suffix("/.style")?;
@@ -380,6 +388,53 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::super::super::{Document, Result};
+
+    #[test]
+    fn braced_coordinates_with_closed_strokes_keep_their_units_and_labels() -> Result<()> {
+        let src = r"\documentclass{jsarticle}
+          \begin{document}
+          \begin{tikzpicture}[scale=1.25,>=Stealth]
+            \draw[->] (-2,0) -- (2,0) node[right] {$b_i(x)$};
+            \draw[thick,red,dashed] ({sqrt(2)},0) -- (0,{sqrt(2)})
+              -- ({-sqrt(2)},0) -- (0,{-sqrt(2)}) -- cycle;
+            \fill[blue] ({sqrt(2)},0) circle (1.6pt);
+            \node[red,above right] at ({sqrt(2)},0) {頂点};
+          \end{tikzpicture}
+          \end{document}";
+        let doc = Document::parse(src, false)?;
+        let code = doc.markers.join("\n");
+        assert!(doc.pending.is_empty(), "{:?}", doc.pending);
+        assert!(
+            code.contains(r"\sketch(") && doc.text.contains("頂点"),
+            "{code}"
+        );
+        assert_eq!(code.matches(r#"pattern="dashed""#).count(), 4, "{code}");
+        assert!(code.contains("(0, -1.4142), (1.4142, 0)"), "{code}");
+        assert!(
+            code.contains(r"\ring(") && code.contains("1.4142, 0), 2)"),
+            "{code}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_components_or_ambiguous_closure_reject_the_whole_picture() {
+        let js = super::Dimensions::article(360., 550., 10.);
+        for path in [
+            "(0,0) -- ({sqrt(-1)},0)",
+            "(0,0) -- ({sqrt(3)}junk,0)",
+            "(0,0) -- ({sqrt(1/0)},0)",
+            "(0,0) -- ({sqrt(2},0)",
+            "(0,0) -- cycle",
+            "(0,0) -- (0,1) -- (1,1) -- cycle trailing",
+            "[shorten >=2pt] (0,0) -- (0,1) -- (1,1) -- cycle",
+        ] {
+            let pic = format!(
+                r"\begin{{tikzpicture}}\draw{path};\node at (0,0) {{A}};\end{{tikzpicture}}"
+            );
+            assert!(super::graph(&js, "", &pic).is_none(), "{path}");
+        }
+    }
 
     #[test]
     fn polar_paths_shorten_the_ink_but_keep_the_node_on_the_original_line() -> Result<()> {

@@ -88,7 +88,7 @@ impl Plot<'_> {
                 }
                 "<->" => b.tips = Some("both"),
                 "|<->|" => b.tips = Some("measure"),
-                "->" | "-{Latex}" => b.arrow = self.length("4.8pt")?,
+                "->" | "-{Latex}" | "-{Stealth}" => b.arrow = self.length("4.8pt")?,
                 _ if part.starts_with("-{Latex[") => {
                     let body = part.strip_prefix("-{Latex[length=")?.strip_suffix("]}")?;
                     b.arrow = self.length(body)?;
@@ -289,6 +289,7 @@ impl Plot<'_> {
         }
         let (loc, mut rest) = pair(s)?;
         let mut a = self.endpoint(loc)?;
+        let first = a;
         rest = rest.trim_start();
         if segment_only && !(rest.starts_with("--") || rest.starts_with("to")) {
             return None;
@@ -311,6 +312,17 @@ impl Plot<'_> {
             count += 1;
             if count > 96 {
                 return None;
+            }
+            if rest.strip_prefix("--").is_some_and(|s| s.trim() == "cycle") {
+                // A closing segment returns to the first point of this subpath.
+                // Keep the dash style on the return edge as well.
+                let (At(p), At(q)) = (a, first) else {
+                    return None;
+                };
+                if count < 3 || p == q || segment_only || b.arrow > 0 || b.brace.is_some() {
+                    return None;
+                }
+                return self.push(axes.shape(b.line("segment", true), &[p, q], b.pen));
             }
             let mut curve = None;
             let mut elbow = None;
