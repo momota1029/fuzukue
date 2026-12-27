@@ -74,9 +74,10 @@ def pair_existing(entry, original, output, pages):
         return [len(doc.pages), round(float(page.width), 2), round(float(page.height), 2),
                 sum(not c.isspace() for c in text)]
 
+    source = mapping["draft"]["source"]
     return [entry.name, *info(before, original), *info(after, result),
             len(formulas), sum(bool(f.get("reason")) for f in formulas),
-            mapping["draft"]["source"].count("\\tex_literal("),
+            source.count(r"\literal(") + source.count(r"\tex_literal("),
             len(mapping.get("project", {}).get("pending", []))]
 
 

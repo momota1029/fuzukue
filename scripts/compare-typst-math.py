@@ -78,7 +78,7 @@ def math_page(parent, converter, index, expr):
     run([converter, "source.tex", "--out", "yu", "--pdf"], work)
     source = (work / "yu/main.yu").read_text(encoding="utf-8")
     formula = re.search(r"\$\$(.*?)\$\$", source, re.DOTALL)
-    if not formula or "\\tex_literal(" in source:
+    if not formula or r"\literal(" in source or r"\tex_literal(" in source:
         raise ValueError(f"Yumark failed on {expr}")
     return [expr, typ, formula[1].strip()]
 
