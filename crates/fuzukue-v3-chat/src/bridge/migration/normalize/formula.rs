@@ -1159,7 +1159,20 @@ impl Document {
                 if *n == 0
                     && matches!(
                         short.as_str(),
-                        r"\widehat" | r"\widetilde" | r"\hat" | r"\tilde" | r"\bar"
+                        r"\widehat"
+                            | r"\widetilde"
+                            | r"\hat"
+                            | r"\tilde"
+                            | r"\bar"
+                            | r"\check"
+                            | r"\grave"
+                            | r"\acute"
+                            | r"\dot"
+                            | r"\ddot"
+                            | r"\dddot"
+                            | r"\ddddot"
+                            | r"\breve"
+                            | r"\mathring"
                     )
                 {
                     if let Some((v, tail)) = arg(t) {
@@ -1455,6 +1468,7 @@ impl Document {
                 | "ddddot"
                 | "Breve"
                 | "breve"
+                | "mathring"
                 | "Bar"
                 | "Vec"
                 | "overleftrightarrow"
@@ -1463,14 +1477,15 @@ impl Document {
                 {
                     let (v, tail) = arg(t).unwrap();
                     self.text.push_str(match cmd {
-                        "Check" | "check" => r"\overset{\vee}",
-                        "Acute" | "acute" => r"\overset{\prime}",
-                        "Grave" | "grave" => r"\overset{\text{`}}",
-                        "Dot" | "dot" => r"\overset{\cdot}",
-                        "Ddot" | "ddot" => r"\overset{\cdot\cdot}",
-                        "dddot" => r"\overset{\cdots}",
-                        "ddddot" => r"\overset{\cdot\cdot\cdot\cdot}",
-                        "Breve" | "breve" => r"\overset{\cup}",
+                        "Check" | "check" => r"\check",
+                        "Acute" | "acute" => r"\acute",
+                        "Grave" | "grave" => r"\grave",
+                        "Dot" | "dot" => r"\dot",
+                        "Ddot" | "ddot" => r"\ddot",
+                        "dddot" => r"\dddot",
+                        "ddddot" => r"\ddddot",
+                        "Breve" | "breve" => r"\breve",
+                        "mathring" => r"\mathring",
                         "Bar" => r"\bar",
                         "Vec" => r"\vec",
                         "overleftrightarrow" => r"\overset{\leftrightarrow}",
@@ -1990,7 +2005,6 @@ impl Document {
                     self.text.push('}');
                     s = tail;
                 }
-                "mathring" => self.text.push_str(r"\overset{\circ}"),
                 "qquad" if wrap && !nested => {
                     self.breakable_gaps.insert(self.markers.len());
                     self.atom(" wide ");

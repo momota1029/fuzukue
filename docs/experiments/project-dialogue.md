@@ -976,6 +976,9 @@ Yumark の数式内では、 `cal(F)`、`bb(R)`、`alpha`、`subset.eq`、`*`、
 | `\mathit{AB}` | `italic(AB)` |
 | `\mathbf{x}` | `bold(x)` |
 | `\boldsymbol{x}` | `bold(italic(x))` |
+| `\check V_{F_a}` | `check(V)_(F_a)` |
+| `\dot x+a\cdot(b+c)` | `dot(x)+a dot (b+c)` |
+| `\partial_b^j h` | `partial_b^j h` |
 | `x\xmapsto[i]{n} y` | `x xmapsto(n,i) y` |
 | `\mathcal S_\rhd` | `cal(S)_gt.closed` |
 | `d_\text{距離}` | `d_("距離")` |
@@ -984,6 +987,10 @@ Yumark の数式内では、 `cal(F)`、`bb(R)`、`alpha`、`subset.eq`、`*`、
 | `X\rightharpoonup Y` | `X harpoon.rt Y` |
 | `A\xRightarrow[g]{f}B` | `A underset(g,overset(f,arrow.r.double.long)) B` |
 | `a\star b\ast c` | `a star b * c` |
+
+数式のアクセントには `check`、`acute`、`grave`、`breve`、`ring`、`dot`、`ddot`、`dddot`、`ddddot` を使う。
+移行時は使った名前を `use std::mark::ams::math::{*, check, dot}` のように読み込む。
+`dot(x)` は上に点を付ける。積の点の直後に括弧が来るときは `a dot (b+c)` と空白を置く。
 
 和文クラスの長い矢印は TeX と同様に 2 文字分の部品を重ねて組む。
 注釈付きの矢印には上下の式を付ける。長い注釈に合わせた軸の伸長は未対応。

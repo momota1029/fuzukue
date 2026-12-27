@@ -673,6 +673,34 @@ See \eqref{eq:pair}.
     request(root, "clean", DRAFT)
 
 
+def accent_commands(root):
+    # Preserve the author's braces, control-word spacing, comment and
+    # line endings. A dot before a group is still a product.
+    main, draft = root / ENTRY, root / DRAFT
+    main.parent.mkdir(parents=True)
+    original = br"""\documentclass{amsart}
+\usepackage{amsmath,amssymb}
+\begin{document}
+Check $\dot x + a\cdot(b+c)$.  % keep the product
+Let $\mathcal{X}\subset\mathbb R$.
+\end{document}
+""".replace(b"\n", b"\r\n")
+    main.write_bytes(original)
+    apply(root, "applied", request(root, "ready"))
+    assert b"dot (b+c)" in draft.read_bytes()
+    change(draft, "dot(x)", "ddot(x)")
+    change(draft, "cal(X)", "bb(X)")
+    apply(root, "applied", request(root, "ready"))
+    expected = original.replace(br"\dot x", br"\ddot x").replace(br"\mathcal{X}", br"\mathbb{X}")
+    assert main.read_bytes() == expected
+    request(root, "clean")
+    change(main, r"\ddot x", r"\check x")
+    apply(root, "applied", request(root, "ready"))
+    current = draft.read_bytes()
+    assert b"check(x)" in current and b"dot (b+c)" in current and b"bb(X)" in current
+    request(root, "clean")
+
+
 def commands(root):
     fixture(root)
     main, part, draft = (root / p for p in (ENTRY, PART, DRAFT))
@@ -1971,6 +1999,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

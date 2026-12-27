@@ -2511,6 +2511,35 @@ Second
     }
 
     #[test]
+    fn math_accents_are_editable_operators_including_dot_next_to_a_product() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{amsmath,amssymb}
+\newcommand{\pb}{\partial_b}
+\newcommand{\caron}{\check}
+\begin{document}
+Consider $\caron V_{F_a}$, $\Check{X}$ and $\pb^j h$.
+\[
+ \dot p + \ddot{x} + \dddot y + \ddddot z + a \cdot (b+c).
+\]
+Compare $\acute x + \grave y +\breve{z}+\mathring{B}$.
+\end{document}",
+            &[
+                "check(V)",
+                "check(X)",
+                "dot(p)",
+                "ddot(x)",
+                "dddot(y)",
+                "ddddot(z)",
+                "acute(x)",
+                "grave(y)",
+                "breve(z)",
+                "ring(B)",
+            ],
+        )
+    }
+
+    #[test]
     fn author_notes_and_accents_keep_balanced_metadata_and_a_single_heading() -> Result<()> {
         let tex = r#"\documentclass{jsarticle}
 \title{Erd\H{o}s と \'Swiat}

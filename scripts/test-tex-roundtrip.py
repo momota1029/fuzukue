@@ -30,13 +30,14 @@ FLOWS = {
     "grid-after-heading",
     "standard-flow", "double-flow", "double11-flow", "nomag-flow",
     "standard-sections", "double-sections", "standard-summary", "report-inline-title",
-    "opening-alignment", "grouped-displays", "justified-inline",
+    "opening-alignment", "grouped-displays", "justified-inline", "inline-pass",
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
-    "custom-tags", "label-aliases", "math-styles", "page-points", "matter", "jsreport",
+    "custom-tags", "label-aliases", "math-styles", "math-accents", "fence-scripts",
+    "page-points", "matter", "jsreport",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
-    "counter-families", "list-numbering", "list-resume", "vertical-display", "longtable-c",
+    "counter-families", "list-numbering", "list-resume", "vertical-display", "longtable-c", "table-sections",
 }
 # Edit only a disposable server document. Replacements have the same width
 # so the original drawing coordinates still make a useful comparison.
@@ -68,6 +69,9 @@ def export_case(api, file, name, directory, documents):
     required = {
         "custom-tags": [r"\tag*{特例A}", r"\tag{通常B}"],
         "math-styles": [r"\scriptstyle", r"\scriptscriptstyle"],
+        "math-accents": [r"\partial_{b}^{j} h = \partial_{b}^{j} h",
+                         r"\check{V}", r"\dot{p}", r"\ddot{x}", r"\dddot{y}", r"\ddddot{z}",
+                         r"\breve{t}", r"\acute{a}", r"\grave{b}", r"\mathring{B}"],
         "label-aliases": [r"\label{sec:one}\label{sec:also}", r"\label{eq:a}\alsoLabel{eq:other}",
                           r"\tag{LD}\label{eq:x}\alsoLabel{eq/part=2}"],
         "picture": [r"\begin{figure}", r"\caption{図形と曲線}\label{fig:curve}",

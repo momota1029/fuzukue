@@ -538,6 +538,25 @@ LONGTABLE = r"""表\ref{tab:length}は\pageref{tab:length}ページ。
 次の段落。
 """
 
+TABLE_SECTIONS = r"""頁と見出しを対応させる。
+\subsection*{最初の対応}
+\begin{longtable}[c]{@{}p{.50\textwidth}p{.14\textwidth}@{}}
+識別子 & 種類\\
+\midrule
+\endhead
+前提 & 定義\\
+\end{longtable}
+\subsection*{続きの対応}
+\begin{longtable}[c]{@{}p{.50\textwidth}p{.14\textwidth}@{}}
+識別子 & 種類\\
+\midrule
+\endhead
+最初の結果 & 定理\\
+二番目の結果 & 補題\\
+\end{longtable}
+本文に戻る。
+"""
+
 GRID = r"""\begin{center}
 \begin{tabular}{|p{24mm}|p{62mm}|p{36mm}|}
 \hline
@@ -974,8 +993,16 @@ x=1
         yield Case(cls + "-columns", CHAPTER + HEADINGS, "twocolumn", cls)
     yield Case("vertical-display", VERTICAL_FLOW, "11pt,nomag*,a4paper",
                preamble=VERTICAL_PREAMBLE)
+    yield Case("table-sections", TABLE_SECTIONS, "11pt,a4paper,openany", "jsbook",
+               preamble=r"""\usepackage[margin=24mm]{geometry}
+\usepackage{booktabs,longtable}
+""")
     yield Case("opening-alignment", OPENING_ALIGNMENT)
     yield Case("grouped-displays", GROUPED_DISPLAYS)
+    # A tight first pass can require a break after '=', even though the
+    # relation penalty is higher than the cost of a much looser line.
+    yield Case("inline-pass", r"""いま与えられた数列のすべての項を二倍して得られる数列について最初の六項の和$S(6)=a_1+a_2+a_3+a_4+a_5+a_6$を考える．ここで各項はすべて正の整数であるとする．
+""", "11pt", preamble=r"\usepackage{amsmath,amssymb}"+"\n", tolerance=0.05)
     yield Case("justified-inline", JUSTIFIED_INLINE, "10pt,a4paper",
                preamble="\\usepackage[dvipdfm,margin=22mm]{geometry}\n")
     for size in ("footnotesize", "small", "large", "Large", "LARGE", "Huge"):
@@ -987,7 +1014,30 @@ x=1
                             + PROOF_PREAMBLE.replace("STRETCH", factor))
     yield Case("inline", INLINE, tolerance=0.03)
     yield Case("fences", FENCES)
+    yield Case("fence-scripts", r"""添字に合わせて普通の括弧を伸ばさない。
+\[
+ H_{k+1}^\lambda(x)=xH_k^\lambda(x)-(H_k^\lambda)'(x)
+\]
+ここで $\psi_k=H_k^\lambda/\lVert H_k^\lambda\rVert_{L^2}$ とする。
+前の分数は次の括弧の高さに影響しない。
+\[
+ \frac{1}{2}(H_k^\lambda)+\left[\left(\frac{x}{y}\right)\right]
+\]
+縦に積んだ分数の括弧は外側も伸ばす。
+""", preamble=r"\usepackage{amsmath}")
     yield Case("math-styles", STYLES, tolerance=0.2)
+    yield Case("math-accents", r"""添字を同じ文字につける。
+\[
+ \pb^j h = \partial_b^j h
+\]
+上の記号を比べる。
+\[
+ \check V_{F_a}+\dot p+\ddot x+\dddot y+\ddddot z+\breve t+\acute a+\grave b+\mathring{B}
+\]
+次の行にも注意する。
+""", preamble=r"""\usepackage{amsmath,amssymb}
+\newcommand{\pb}{\partial_b}
+""")
     yield Case("references", REFERENCES, tolerance=0.09)
     sizes = "tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge HUGE"
     yield Case("sizes", "".join(f"\\{n} {label}は大きさの確認。英字 ABC。\n\n"
@@ -1134,6 +1184,27 @@ def compare(case, path):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
             if case.name.startswith("running-"):
                 head_rule(a, b)
+            if case.name == "inline-pass":
+                src, dst = (list(symbol_origins(page)) for page in (a, b))
+                if len(src) != 1 or len(dst) != 1 or any(
+                    abs(x-y) > 0.05 for x, y in zip(src[0], dst[0])
+                ):
+                    raise ValueError(f"break after inline relation lost: {src} → {dst}")
+            if case.name == "math-accents":
+                # The macro and the literal derivative must have the same
+                # attachment points. In particular the lower index sits
+                # left of the upper one by the OML italic correction.
+                for symbol in ("∂", "j", "b", "h", "="):
+                    src, dst = (list(symbol_origins(p, symbol, 0)) for p in (a, b))
+                    if len(src) != len(dst) or not src or any(
+                        abs(x - y) > 0.025
+                        for first, second in zip(src[:2], dst[:2], strict=True)
+                        for x, y in zip(first, second)
+                    ):
+                        raise ValueError(f"script placement of {symbol}: {src} → {dst}")
+                marks = b.get_text()
+                if any(marks.count(s) != 1 for s in "\u030c\u0307\u0308\u20db\u20dc\u0306\u0301\u0300\u030a"):
+                    raise ValueError("missing or duplicated native accent")
             if case.name.startswith("longtable-"):
                 # longtable emits two coincident strokes around breakpoints.
                 # Require the same painted edges, including both page ends.
