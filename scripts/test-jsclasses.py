@@ -843,6 +843,8 @@ $x$の値。
     yield Case("commutative", COMMUTATIVE, preamble=r"\usepackage{tikz-cd}"+"\n")
     yield Case("commutative-wide", COMMUTATIVE.replace("B ", "X_1 + Y_2 + B "), preamble=r"\usepackage{tikz-cd}"+"\n")
     yield Case("grid", GRID)
+    yield Case("grid-after-heading", "表の前の本文。\n\\paragraph{表の見出し}\n"
+               + GRID + "表の後の本文。\n")
     yield Case("grid-array", GRID, preamble=r"\usepackage{array}"+"\n")
     yield Case("grid-gaps", GRID.replace(
         r"行末\\", r"行末\\[2.5mm]").replace(

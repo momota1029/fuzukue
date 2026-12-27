@@ -21,11 +21,12 @@ import pymupdf
 HERE = Path(__file__).resolve().parent
 JS = runpy.run_path(str(HERE / "test-jsclasses.py"))
 V3 = runpy.run_path(str(HERE / "test-v3.py"))
-TABLES = {"grid", "grid-array", "grid-resized"}
+TABLES = {"grid", "grid-array", "grid-resized", "grid-after-heading"}
 MATRICES = {"commutative", "commutative-wide"}
 FIGURES = MATRICES | {"picture", "xe-graph", "sloped", "stealth"}
 FLOWS = {
     "running-11", "running-12", "running-default",
+    "grid-after-heading",
     "standard-flow", "double-flow", "double11-flow", "nomag-flow",
     "standard-sections", "double-sections", "standard-summary", "report-inline-title",
     "opening-alignment", "grouped-displays", "justified-inline",
@@ -102,6 +103,8 @@ def export_case(api, file, name, directory):
         required.append(r"\begin{tikzpicture}")
     if name in TABLES:
         required.extend([r"\begin{tabular}", r"\hline"])
+    if name == "grid-after-heading":
+        required.extend([r"\paragraph{表の見出し}", r"\begin{center}", r"\end{center}"])
     if name.startswith("longtable-"):
         required.extend([r"\begin{longtable}[" + name[-1] + "]", r"\caption{測定値}",
                          r"\endfirsthead", r"\endhead", r"\end{longtable}"])
