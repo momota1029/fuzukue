@@ -829,7 +829,7 @@ impl Table {
             // by a rule. Literal vertical bars were excluded before splitting.
             for raw in s.split('│') {
                 let raw = raw.trim();
-                if column >= count || (doc.slides && raw.is_empty()) || raw.contains("\n\n") {
+                if column >= count || raw.contains("\n\n") {
                     return None;
                 }
                 let (span, cell) = TableCell::parse(doc, raw, bold & (1 << column) != 0)?;

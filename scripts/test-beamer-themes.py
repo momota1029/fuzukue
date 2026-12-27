@@ -37,7 +37,11 @@ LIGHT = r"""\documentclass[aspectratio=169,11pt]{beamer}
 \def\mainframetotal{\inserttotalframenumber}
 \setbeamertemplate{headline}{%
 \begin{tikzpicture}[baseline=0pt]\fill[track] (0,0) rectangle (\paperwidth,2pt);\fill[leaf] (0,0) rectangle ({\insertframenumber/\mainframetotal*\paperwidth},2pt);\end{tikzpicture}\par\vspace{-0.1ex}%
-\begin{beamercolorbox}[wd=\paperwidth,ht=2.6ex,dp=.8ex,leftskip=.9cm,rightskip=.9cm]{normal text}\scriptsize\insertsectionnavigationhorizontal{\textwidth}{}{}\end{beamercolorbox}}
+\begin{beamercolorbox}[wd=\paperwidth,ht=2.6ex,dp=.8ex,leftskip=.9cm,rightskip=.9cm]{normal text}%
+% Some Beamer versions keep the full sheet as \textwidth in a headline.
+% Include all three section names in the reference, inside both skips.
+\setlength{\textwidth}{\dimexpr\paperwidth-\leftskip-\rightskip\relax}%
+\scriptsize\insertsectionnavigationhorizontal{\textwidth}{}{}\end{beamercolorbox}}
 \setbeamertemplate{frametitle}{\vspace*{.18cm}\insertframetitle\par\vspace{.12cm}\textcolor{track}{\rule{\linewidth}{.7pt}}}
 \setbeamertemplate{footline}{\begin{beamercolorbox}[wd=\paperwidth,ht=3.2ex,dp=1.4ex,leftskip=.9cm,rightskip=.9cm]{normal text}\scriptsize\textcolor{faint}{\insertsectionhead\quad 月刊研究会}\hfill\textcolor{faint}{\insertframenumber/\inserttotalframenumber}\end{beamercolorbox}}
 \usepackage{tikz}
@@ -653,8 +657,8 @@ def test_classic_sizes(converter, root, options):
            + "\\begin{document}\n" + CLASSIC_FRAMES + CLASSIC_BLOCKS + "\\end{document}\n")
     text, draft = classic_draft(converter, root, tex)
     for command in (r"\block[定義]", r"\block[]", r"\exampleblock[例]", r"\alertblock[注意]",
-                    r"\fontsize(", r"\vfill()", r"\vskip(", r"\framesubtitle[", r"\itemize{",
-                    r"\itemize(spacing = small_list)", r"\small{", r"\large[", r"\quad()"):
+                    r"\fontsize(", r"\vfill()", r"\vskip(", r"\framesubtitle[", r"\itemize:",
+                    r"\itemize(spacing = small_list):", r"\small:", r"\large[", r"\quad()"):
         if command not in text:
             raise ValueError(f"standard slides lost {command}")
     for command in (r"\rounded_title(", r"\block_body()", r"\block_title()",

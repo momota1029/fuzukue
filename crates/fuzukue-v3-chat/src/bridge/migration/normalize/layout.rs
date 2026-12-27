@@ -36,6 +36,8 @@ pub(super) struct Layout {
     margins: Option<(usize, usize)>,
     pub(super) screen: super::paper::Screen,
     pub(super) frames: std::collections::BTreeMap<usize, super::paper::Frame>,
+    pub(super) frame_sections: std::collections::BTreeMap<usize, (String, String)>,
+    pub(super) flowing: bool,
 }
 
 pub(super) fn points(v: &str) -> Option<f64> {
@@ -382,10 +384,14 @@ fn headers(preamble: &str) -> Option<String> {
 }
 
 impl Layout {
+    pub(super) fn styled_frame(&self) -> bool {
+        self.flowing || self.screen.classic || self.theme.as_ref().is_some_and(|t| t.precise())
+    }
+
     /// The native Beamer layout measures the text and graphics of a frame
     /// together. Explicit picture panels keep their own coordinates.
     pub(super) fn measured_frame(&self) -> bool {
-        self.screen.classic || self.theme.as_ref().is_some_and(|t| t.precise() || t.flow)
+        self.styled_frame() || self.theme.as_ref().is_some_and(|t| t.flow)
     }
 
     pub(super) fn dimensions(&self) -> Option<&Dimensions> {
@@ -552,6 +558,7 @@ impl Layout {
             js,
             screen,
             frames: Default::default(),
+            flowing: false,
             rule,
             note_size,
             number_head: preamble
@@ -770,8 +777,15 @@ impl Layout {
         if !old.contains(r"\slide[") {
             return;
         }
-        let deck = (self.screen.classic || self.theme.is_some())
-            && super::theme::native::writer(self.screen, self.theme.as_ref(), old, changes);
+        let native = self.screen.classic || self.theme.is_some();
+        let deck = (native || self.frames.values().any(|f| f.fraction.is_some()))
+            && super::theme::native::writer(
+                self.screen,
+                self.theme.as_ref(),
+                markers.iter().any(|m| m == r"\titlepage{"),
+                old,
+                changes,
+            );
         let ruled = self.theme.as_ref().is_some_and(|t| t.rules.is_some());
         if !deck {
             if !self.screen.standard() || self.margins.is_some() {
@@ -809,8 +823,11 @@ impl Layout {
                 self.screen
                     .columns(content, start, self.margins.unwrap_or((28, 28)), changes);
             }
-            if deck && head.starts_with(r"\slide[") {
-                let align = self.frames.get(&(index + 1)).and_then(|spec| spec.align);
+            let spec = self.frames.get(&(index + 1)).copied().unwrap_or_default();
+            if deck
+                && (native || spec.fraction.is_some() || self.screen.appendix == Some(index))
+                && head.starts_with(r"\slide[")
+            {
                 changes.push(Change {
                     start: i as usize,
                     end: i as usize + r"\slide".len(),
@@ -818,10 +835,13 @@ impl Layout {
                         self.screen,
                         self.theme.as_ref(),
                         index + 1,
-                        align,
-                        self.frames.get(&(index + 1)).is_some_and(|spec| spec.plain),
+                        spec,
+                        self.frame_sections.get(&(index + 1)),
                     ),
                 });
+                if spec.fraction.is_some() {
+                    continue;
+                }
             }
             let spans = content
                 .split('\u{e000}')
@@ -1156,72 +1176,4 @@ fn plot_columns(
         }
     }
     Some(())
-}
-
-/// An allowframebreaks proof may contain many pages of displays. Keep
-/// groups, environments and individual equations together when estimating
-/// the space in an eight-point frame. The author can refine the breaks.
-pub(super) fn continuations(body: &str) -> Vec<&str> {
-    use super::{command, math, opaque};
-    let mut pages = Vec::new();
-    let mut start = body;
-    let mut s = body;
-    let mut weight = 0;
-    let mut budget = 0;
-    let mut segment = s;
-    let mut nested = 0usize;
-    while !s.is_empty() {
-        let mut boundary = false;
-        if let Some(t) = opaque(s) {
-            s = t;
-        } else if let Some((left, _, _, t)) = math(s) {
-            if left != "$" && left != r"\(" {
-                weight += 100;
-                boundary = true;
-            }
-            s = t;
-        } else if let Some((name, t)) = command(s) {
-            s = t;
-            if name == "begin" {
-                nested += 1;
-            }
-            if name == "end" {
-                nested = nested.saturating_sub(1);
-                s = group(t).map_or(t, |p| p.1);
-                boundary = true;
-            }
-            if name == "framebreak" && nested == 0 {
-                let end = start.len() - s.len() - r"\framebreak".len();
-                if !start[..end].trim().is_empty() {
-                    pages.push(&start[..end]);
-                }
-                start = s;
-                segment = s;
-                budget = 0;
-                weight = 0;
-                continue;
-            }
-        } else if let Some((_, t)) = s.starts_with('{').then(|| group(s)).flatten() {
-            s = t;
-        } else {
-            boundary = s.starts_with("\n\n");
-            s = &s[s.chars().next().unwrap().len_utf8()..];
-        }
-        if boundary && nested == 0 || s.is_empty() {
-            let part = &segment[..segment.len() - s.len()];
-            weight += part.trim().chars().count();
-            if budget > 0 && budget + weight > 520 && !part.trim().is_empty() {
-                pages.push(&start[..start.len() - segment.len()]);
-                start = segment;
-                budget = 0;
-            }
-            budget += weight;
-            segment = s;
-            weight = 0;
-        }
-    }
-    if !start.trim().is_empty() {
-        pages.push(start);
-    }
-    pages
 }

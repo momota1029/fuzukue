@@ -8,6 +8,12 @@ pub(super) struct Screen {
     pub height: f64,
     pub size: usize,
     pub classic: bool,
+    pub boadilla: bool,
+    pub jot: f64,
+    pub title: super::theme::StockTitle,
+    pub numbered: bool,
+    pub appendix: Option<usize>,
+    pub restart: bool,
     pub japanese: Option<&'static str>,
     pub(super) align: char,
     left: f64,
@@ -24,6 +30,12 @@ impl Default for Screen {
             height: 9.0 * CM,
             size: 11,
             classic: false,
+            boadilla: false,
+            jot: 3.0,
+            title: Default::default(),
+            numbered: false,
+            appendix: None,
+            restart: false,
             japanese: None,
             align: 'c',
             left: CM,
@@ -59,6 +71,22 @@ fn paper(ratio: &str) -> Option<(f64, f64)> {
 // Beamer's Latin sans family. A single specified face stays medium
 // when the surrounding Latin text changes to bold.
 fn japanese_face(preamble: &str) -> Option<&'static str> {
+    // pLaTeX/upLaTeX do not switch the Japanese family when Beamer
+    // selects sans-serif Latin. A bold run still selects Gothic.
+    if preamble.contains("dvipdfmx")
+        && ![
+            "luatexja",
+            "xeCJK",
+            r"\kanjifamilydefault",
+            r"\gtfamily",
+            r"\gtdefault",
+            "pxchfon",
+        ]
+        .iter()
+        .any(|s| preamble.contains(s))
+    {
+        return Some("ptex");
+    }
     if !preamble.contains("luatexja") || preamble.contains("luatexja-preset") {
         return None;
     }
@@ -97,7 +125,18 @@ impl Screen {
     pub(super) fn for_body(source: &str, body: &str) -> Self {
         let clean = strip_comments(source);
         let mut page = Self::default();
-        page.japanese = japanese_face(clean.split(r"\begin{document}").next().unwrap_or_default());
+        let preamble = clean.split(r"\begin{document}").next().unwrap_or_default();
+        page.japanese = japanese_face(preamble);
+        if let Some(pt) = super::jsclasses::setting(preamble, r"\setlength", r"\jot")
+            .and_then(points)
+            .map(|bp| bp * 72.27 / 72.)
+            .filter(|pt| (0.0..=72.0).contains(pt))
+        {
+            page.jot = pt;
+        }
+        page.title = super::theme::StockTitle::read(preamble);
+        page.numbered = super::theme::choice(preamble, "footline") == Some("frame number");
+        page.restart = preamble.contains("appendixnumberbeamer");
         if let Some((_, args)) = clean.split_once(r"\documentclass") {
             let (options, tail) = option(args).unwrap_or(("", args));
             if group(tail).is_some_and(|p| p.0 == "beamer") {
@@ -106,11 +145,10 @@ impl Screen {
                 // outer margins. The stock geometry is suitable for the
                 // text-width form with the plain frame counter.
                 let standard = clean.split(r"\usetheme").skip(1).all(|tail| {
-                    match group(tail).map(|(name, _)| name.trim()) {
+                    match group(super::skip_option(tail)).map(|(name, _)| name.trim()) {
                         Some("default") => true,
                         Some("Boadilla") => {
-                            clean.contains(r"\setbeamertemplate{footline}[frame number]")
-                                && super::slide_columns::text_width_only(body, options)
+                            page.numbered && super::slide_columns::text_width_only(body, options)
                         }
                         _ => false,
                     }
@@ -149,6 +187,13 @@ impl Screen {
         }
         for (at, _) in clean.match_indices('\\') {
             let tail = &clean[at..];
+            if let Some(args) = tail.strip_prefix(r"\usetheme") {
+                if let Some(("Boadilla", _)) = group(super::skip_option(args)) {
+                    page.boadilla = true;
+                    page.left = page.em();
+                    page.right = page.em();
+                }
+            }
             if let Some((opts, _)) = tail.strip_prefix(r"\setbeamersize").and_then(group) {
                 for (name, d) in opts.split(',').filter_map(|s| s.split_once('=')) {
                     if let Some(length) = points(d).filter(|n| (0.0..=100.).contains(n)) {
@@ -238,6 +283,17 @@ impl Screen {
 
     pub(super) fn precise_margins(&self) -> (f64, f64) {
         (self.left, self.right)
+    }
+    /// The infolines outer theme sets both margins to one class em.
+    pub(super) fn em(self) -> f64 {
+        (match self.size {
+            8 => 8.50012,
+            9 => 9.24994,
+            11 => 10.95,
+            12 => 11.74988,
+            other => other as f64,
+        }) * 72.
+            / 72.27
     }
     pub(super) fn margins(&self) -> (usize, usize) {
         (self.left as usize, self.right as usize)
@@ -346,6 +402,7 @@ impl Screen {
 pub(super) struct Frame {
     pub(super) plain: bool,
     pub(super) align: Option<char>,
+    pub(super) fraction: Option<f64>,
 }
 impl Frame {
     // Capture the last alignment before the importer strips frame options.
@@ -358,7 +415,26 @@ impl Frame {
                 .and_then(|word| word.chars().next())
         });
         let plain = option(tail).is_some_and(|(v, _)| v.split(',').any(|s| s.trim() == "plain"));
-        Self { align, plain }
+        let fraction = option(tail).and_then(|(args, _)| {
+            args.split(',').rev().find_map(|arg| {
+                let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
+                if key.trim() != "allowframebreaks" {
+                    return None;
+                }
+                let raw = group(value).map_or(value, |(v, _)| v).trim();
+                Some(
+                    raw.parse::<f64>()
+                        .ok()
+                        .filter(|v| (0.0001..=1.).contains(v))
+                        .unwrap_or(0.95),
+                )
+            })
+        });
+        Self {
+            align,
+            plain,
+            fraction,
+        }
     }
 }
 
@@ -368,6 +444,15 @@ mod tests {
 
     #[test]
     fn japanese_face_is_independent_of_latin_heading_weight() {
+        let ptex = r"\documentclass[11pt,dvipdfmx]{beamer}";
+        assert_eq!(Screen::read(ptex).japanese, Some("ptex"));
+        assert_eq!(
+            Screen::read(&format!(
+                r"{ptex}\renewcommand{{\kanjifamilydefault}}{{\gtdefault}}"
+            ))
+            .japanese,
+            None
+        );
         let base = r"\documentclass{beamer}
 \usepackage{luatexja-fontspec}
 \setsansjfont[BoldFont=HaranoAjiGothic-Bold]{HaranoAjiGothic-Regular}";

@@ -183,9 +183,21 @@ impl Document {
                     "cite" if group(skip_option(t)).is_some() => {
                         let (key, tail) = group(skip_option(t)).unwrap();
                         let loc = option(t).map_or("", |p| p.0).replace(r"\S", "§");
-                        label.push_str(&format!("[{key} {loc}]"));
+                        let names = if let Some(values) = self.manual.labels(key) {
+                            self.notes
+                                .insert("数式内の引用を文献ラベルの固定値で表示".into());
+                            values
+                        } else {
+                            self.notes.insert("数式内の引用を文献キーで表示".into());
+                            key.to_owned()
+                        };
+                        let suffix = if loc.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {loc}")
+                        };
+                        label.push_str(&format!("[{names}{suffix}]"));
                         body = tail;
-                        self.notes.insert("数式内の引用を文献キーで表示".into());
                         continue;
                     }
                     "myref" | "autoref" | "eqref" | "ref" | "pageref" | "cref" | "Cref"

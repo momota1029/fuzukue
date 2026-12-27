@@ -741,7 +741,7 @@ impl Document {
             if s.starts_with(')') {
                 parens = parens.saturating_sub(1);
             }
-            if matches!(grid.last(), Some(&"gathered" | &"stack"))
+            if matches!(grid.last(), Some(&"gathered" | &"stack" | &"aligned"))
                 || grid.is_empty() && context == MathContext::ArrayCell
             {
                 if let Some(rest) = s.strip_prefix(';') {
@@ -849,7 +849,7 @@ impl Document {
                 }
                 self.atom(match grid.last() {
                     None if nested => " quad ",
-                    Some(&"cases") | None => " & ",
+                    Some(&"cases" | &"aligned") | None => " & ",
                     Some(_) => ", ",
                 });
                 s = &s[1..];
@@ -1175,10 +1175,6 @@ impl Document {
                     self.math_text(&body.clone(), depth + 1)?;
                     continue;
                 }
-                if *n == 0 && short == r"\mathbin{\mkern-3mu\circ\mkern-3mu}" {
-                    self.text.push_str(r"\circ ");
-                    continue;
-                }
                 if *n == 1
                     && (short == r"\textbf{#1}"
                         || short.starts_with(r"\textcolor{") && short.ends_with("{#1}")
@@ -1408,8 +1404,13 @@ impl Document {
                     self.notes.insert("大文字ギリシャ文字の傾きを確認".into());
                 }
                 "kern" | "mkern" if ams::kern(t).is_some() => {
-                    s = ams::kern(t).unwrap();
-                    self.notes.insert("数式内の字間を確認".into());
+                    let (space, tail) = ams::math_kern(t).unwrap();
+                    s = tail;
+                    if let Some(space) = space {
+                        self.text.push_str(space);
+                    } else {
+                        self.notes.insert("数式内の字間を確認".into());
+                    }
                 }
                 "shoveleft" | "shoveright" if group(t).is_some() => {
                     self.notes.insert("multline の行揃えを確認".into());
@@ -1768,10 +1769,18 @@ impl Document {
                     }
                     let name = match env {
                         "aligned"
-                            if cmd == "begin" && nested && alignment::single_column(next)
-                                || cmd == "end" && grid.last() == Some(&"stack") =>
+                            if cmd == "begin"
+                                && (nested
+                                    || context != MathContext::Sequence
+                                    || !grid.is_empty()) =>
                         {
-                            Some("stack")
+                            Some(alignment::nested_alignment(next).unwrap_or(""))
+                        }
+                        "aligned"
+                            if cmd == "end"
+                                && matches!(grid.last(), Some(&"stack" | &"aligned")) =>
+                        {
+                            grid.last().copied()
                         }
                         "gathered"
                             if cmd == "begin"

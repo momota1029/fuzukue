@@ -247,6 +247,7 @@ impl Theme {
 pub(in super::super) fn writer(
     page: Screen,
     theme: Option<&Theme>,
+    cover: bool,
     old: &str,
     changes: &mut Vec<Change>,
 ) -> bool {
@@ -313,14 +314,33 @@ pub(in super::super) fn writer(
         .unwrap_or(4);
     let mut args = Options::default();
 
-    let (left, right) = page.precise_margins();
+    // A single automatic frame can coexist with the original plain
+    // slides. Retain their existing measure and panel coordinates.
+    let mut margins = page.precise_margins();
+    if !page.classic && theme.is_none() && page.standard() {
+        let mut options = line.split_whitespace().skip(2);
+        if let (Some(a), Some(b)) = (options.next(), options.next()) {
+            if let (Ok(left), Ok(right)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                margins = (left as f64, right as f64);
+            }
+        }
+    }
+    let (left, right) = margins;
+    let boadilla = theme.is_none() && page.classic && page.boadilla;
+    if boadilla {
+        args.add("theme", string("Boadilla"));
+    }
     for (name, bp, default) in [
         ("width", page.width, "160.0"),
         ("height", page.height, "90.0"),
         ("margin", left, "10.0"),
     ] {
         let dim = mm(bp);
-        if dim != default {
+        if if name == "margin" && boadilla {
+            (left - page.em()).abs() > 1e-7
+        } else {
+            dim != default
+        } {
             args.add(name, dim);
         }
     }
@@ -342,7 +362,8 @@ pub(in super::super) fn writer(
     if size != 11 {
         args.add("size", size);
     }
-    if foot != 4 {
+    args.diff("jot", page.jot, 3.0);
+    if foot != 4 && !(theme.is_none() && page.numbered && foot == 13) {
         args.add("foot", foot);
     }
     if page.align != 'c' {
@@ -366,7 +387,42 @@ pub(in super::super) fn writer(
         args.child("header", "navigation", t.navigation());
         args.child("footer", "footline", t.footer_options());
     } else {
-        args.add("classic", true);
+        if !boadilla {
+            args.add("classic", true);
+        }
+        if page.title.seagull {
+            args.add("colors", string("seagull"));
+        }
+        if page.title.bullet {
+            args.add("bullets", string("dot"));
+        }
+        let mut title = Options::default();
+        if page.title.bold {
+            title.add("bold", true);
+        }
+        if let Some(continuation) = page.title.continuation {
+            title.add("continuation", string(continuation));
+        }
+        if let Some(color) = page.title.color.or_else(|| {
+            (!title.0.is_empty()).then_some(if page.title.seagull {
+                [0; 3]
+            } else {
+                [51, 51, 179]
+            })
+        }) {
+            title.add("color", ink(color));
+        }
+        args.child("title", "title_style", title);
+        if page.numbered {
+            args.add(
+                "footer",
+                if page.restart {
+                    "frame_numbers(restart = true)"
+                } else {
+                    "frame_numbers {}"
+                },
+            );
+        }
         if let Some(japanese) = page.japanese {
             let mut fonts = Options::default();
             fonts.add("japanese", string(japanese));
@@ -378,7 +434,12 @@ pub(in super::super) fn writer(
     changes.push(Change {
         start: 0,
         end: 0,
-        insert: "use std::mark::beamer::theme::*\n".into(),
+        insert: if cover {
+            "use std::mark::beamer::theme::{*, deck_title as title, presenter as author}\n"
+        } else {
+            "use std::mark::beamer::theme::*\n"
+        }
+        .into(),
     });
     changes.push(Change {
         start: prefix.len() - line.len(),
@@ -391,10 +452,16 @@ pub(in super::super) fn frame_command(
     page: Screen,
     theme: Option<&Theme>,
     n: usize,
-    alignment: Option<char>,
-    plain: bool,
+    frame: super::super::paper::Frame,
+    section: Option<&(String, String)>,
 ) -> String {
     let mut args = Options::default();
+    if let Some((name, short)) = section {
+        args.add("section", string(name));
+        if !short.is_empty() && short != name {
+            args.add("short", string(short));
+        }
+    }
     if let Some(t) = theme {
         if let Some(s) = &t.style {
             if let Some(name) = s.sections.get(&n).or_else(|| {
@@ -439,11 +506,18 @@ pub(in super::super) fn frame_command(
             }
         }
     }
-    if plain || theme.is_some_and(|t| t.plain.contains(&n)) {
+    if theme.is_none() && page.appendix.is_some_and(|k| k + 1 == n) {
+        args.add("appendix", true);
+    }
+    if frame.plain || theme.is_some_and(|t| t.plain.contains(&n)) {
         args.add("plain", true);
     }
-    if let Some(key) = alignment.filter(|&key| key != page.align) {
+    if let Some(key) = frame.align.filter(|&key| key != page.align) {
         args.add("align", string(align(key)));
+    }
+    if let Some(fraction) = frame.fraction {
+        args.add("breaks", true);
+        args.diff("fraction", fraction, 0.95);
     }
     if args.0.is_empty() {
         r"\frame".into()
@@ -456,6 +530,8 @@ pub(in super::super) fn structural(cmd: &str) -> bool {
     matches!(
         cmd,
         "}" | r"\vfill()"
+            | r"\sectionpage()"
+            | r"\framebreak()"
             | r"\new_par()"
             | r"\centering()"
             | r"\raggedleft()"
@@ -468,6 +544,7 @@ pub(in super::super) fn structural(cmd: &str) -> bool {
     ) || [
         r"\itemize",
         r"\enumerate",
+        r"\thebibliography(",
         r"\list_spacing(",
         r"\slide_gap(",
         r"\vspace(",

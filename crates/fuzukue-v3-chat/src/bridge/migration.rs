@@ -3651,6 +3651,22 @@ See \eqref{eq:one}.
     }
 
     #[test]
+    fn boxed_alignments_keep_their_own_rows_and_columns() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{beamer}
+\usepackage{amsmath}
+\newcommand{\ncirc}{\mathbin{\mkern-3mu\circ\mkern-3mu}}
+\begin{document}
+\begin{frame}
+\[\boxed{\begin{aligned}&f\ncirc g\\ &\qquad\le x\end{aligned}}\]
+\[\boxed{\begin{aligned}a&=b\\ c&=d\end{aligned}}\]
+\end{frame}
+\end{document}",
+            &["boxed(stack(", "negthin", "boxed(aligned(", "wide <="],
+        )
+    }
+
+    #[test]
     fn inner_claim_does_not_flatten_the_enclosing_proof() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass[uplatex]{jsarticle}

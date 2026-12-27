@@ -8,6 +8,70 @@ use super::{group, paper::Screen};
 
 pub(super) type Color = [u8; 3];
 
+/// Standard outer-theme settings also apply to a document with no
+/// custom template. Respect the last assignment to each named element.
+fn declarations<'a>(
+    source: &'a str,
+    command: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    source.split(command).skip(1).filter_map(move |s| {
+        let (key, tail) = group(s.trim_start().trim_start_matches('*'))?;
+        (key.trim() == name).then_some(tail.trim_start())
+    })
+}
+pub(super) fn choice<'a>(source: &'a str, name: &'a str) -> Option<&'a str> {
+    declarations(source, r"\setbeamertemplate", name)
+        .last()
+        .and_then(super::option)
+        .map(|(value, _)| value.trim())
+}
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct StockTitle {
+    pub bold: bool,
+    pub seagull: bool,
+    pub bullet: bool,
+    pub color: Option<Color>,
+    pub continuation: Option<&'static str>,
+}
+impl StockTitle {
+    pub(super) fn read(source: &str) -> Self {
+        let setting = |command, name, key| {
+            declarations(source, command, name)
+                .filter_map(group)
+                .flat_map(|(args, _)| args.split(','))
+                .filter_map(|arg| arg.split_once('='))
+                .filter_map(|(k, v)| (k.trim() == key).then_some(v.trim()))
+                .last()
+        };
+        let bold = setting(r"\setbeamerfont", "frametitle", "series") == Some(r"\bfseries");
+        let ink = |name| setting(r"\setbeamercolor", name, "fg").and_then(|v| color(source, v));
+        let seagull = source
+            .split(r"\usecolortheme")
+            .skip(1)
+            .any(|t| group(super::skip_option(t)).is_some_and(|(s, _)| s.trim() == "seagull"));
+        let color = ink("frametitle").or_else(|| ink("structure"));
+        let bullet = declarations(source, r"\setbeamertemplate", "itemize item")
+            .last()
+            .and_then(group)
+            .is_some_and(|(v, _)| matches!(v.trim(), r"$\bullet$" | r"\textbullet" | "•"));
+        let continuation = declarations(source, r"\setbeamertemplate", "frametitle continuation")
+            .last()
+            .and_then(|s| match super::option(s) {
+                Some(("from second", _)) => Some("from second"),
+                None if group(s).is_some_and(|(v, _)| v.trim().is_empty()) => Some("none"),
+                _ => None,
+            });
+        Self {
+            bold,
+            seagull,
+            bullet,
+            color,
+            continuation,
+        }
+    }
+}
+
 pub(super) fn color(preamble: &str, name: &str) -> Option<Color> {
     let (name, weight) = name.trim().split_once('!').unwrap_or((name.trim(), "100"));
     if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || name.is_empty() {
@@ -48,7 +112,7 @@ pub(super) fn color(preamble: &str, name: &str) -> Option<Color> {
         _ => return None,
     };
     if other == "white" {
-        return Some(rgb.map(|c| (255 - (255 - c as u16) * weight / 100) as u8));
+        return Some(rgb.map(|c| (255 - ((255 - c as u16) * weight + 50) / 100) as u8));
     }
     let bg = color(preamble, other)?;
     Some(std::array::from_fn(|i| {
@@ -353,6 +417,7 @@ fn phases_are_declared_once_and_count_frames_after_edits() {
     assert!(native::writer(
         page,
         Some(&theme),
+        false,
         "write_presentation manuscript::get()",
         &mut changes
     ));
@@ -367,7 +432,7 @@ fn phases_are_declared_once_and_count_frames_after_edits() {
         (3, r#"\frame(section = "夏")"#),
     ] {
         assert_eq!(
-            native::frame_command(page, Some(&theme), n, None, false),
+            native::frame_command(page, Some(&theme), n, Default::default(), None),
             expected
         );
     }

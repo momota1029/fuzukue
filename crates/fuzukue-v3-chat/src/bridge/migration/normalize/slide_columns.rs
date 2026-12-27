@@ -8,9 +8,12 @@ pub(super) fn text_width_only(body: &str, options: &str) -> bool {
             .map(str::trim)
             .any(|key| matches!(key, "onlytextwidth" | "onlytextwidth=true"))
     };
-    let mut columns = body.split(r"\begin{columns}").skip(1).peekable();
-    columns.peek().is_some()
-        && (only(options) || columns.all(|args| option(args).is_some_and(|(opts, _)| only(opts))))
+    // A deck without columns also fits the ordinary text-width grid.
+    only(options)
+        || body
+            .split(r"\begin{columns}")
+            .skip(1)
+            .all(|args| option(args).is_some_and(|(opts, _)| only(opts)))
 }
 
 struct Column<'a> {

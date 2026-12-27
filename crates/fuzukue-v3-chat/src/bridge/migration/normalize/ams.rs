@@ -45,12 +45,30 @@ pub(super) fn groups<const N: usize>(mut s: &str) -> Option<([&str; N], &str)> {
 }
 
 pub(super) fn kern(t: &str) -> Option<&str> {
+    math_kern(t).map(|(_, tail)| tail)
+}
+
+pub(super) fn math_kern(t: &str) -> Option<(Option<&'static str>, &str)> {
     let t = t.trim_start();
     let n = t.trim_start_matches(|c: char| c.is_ascii_digit() || "+-.".contains(c));
-    t[..t.len() - n.len()].parse::<f32>().ok()?;
-    ["pt", "em", "ex", "mu", "mm", "cm"]
+    let width = t[..t.len() - n.len()].parse::<f64>().ok()?;
+    let n = n.trim_start();
+    if let Some(tail) = n.strip_prefix("mu") {
+        // AMS spacing is measured in eighteenth parts of the current math quad.
+        let space = match width {
+            -3.0 => Some(r"\!"),
+            0.0 => Some(""),
+            3.0 => Some(r"\,"),
+            4.0 => Some(r"\:"),
+            5.0 => Some(r"\;"),
+            _ => None,
+        };
+        return Some((space, tail));
+    }
+    ["pt", "em", "ex", "mm", "cm"]
         .iter()
         .find_map(|u| n.strip_prefix(u))
+        .map(|tail| (None, tail))
 }
 
 pub(super) fn side_arguments(s: &str) -> Option<([&str; 3], &str)> {

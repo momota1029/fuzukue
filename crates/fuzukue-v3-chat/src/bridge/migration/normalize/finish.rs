@@ -764,7 +764,7 @@ impl Document {
         if self.slides {
             styles::block_sizes(old, &mut changes);
         }
-        if native {
+        if native || self.layout.frames.values().any(|f| f.fraction.is_some()) {
             theme::native::group_sizes(old, &mut changes);
         }
         if let Some(theme) = self.layout.theme.as_ref().filter(|t| t.precise()) {

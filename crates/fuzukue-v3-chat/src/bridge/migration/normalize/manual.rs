@@ -49,6 +49,14 @@ impl Items {
         Self(items)
     }
 
+    pub(super) fn labels(&self, keys: &str) -> Option<String> {
+        let names = keys
+            .split(',')
+            .map(|s| self.0.get(s.trim()).map(|(_, v)| label(v)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(names.join(", "))
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.0.is_empty()
     }
@@ -68,15 +76,113 @@ fn reference(key: &str, n: usize) -> String {
     }
 }
 
+fn label(s: &str) -> String {
+    s.replace("---", "—").replace("--", "–")
+}
+
+/// Capture the author's label sample and the local item separation,
+/// before the generic length reader discards them.
+pub(super) fn slide_list(tail: &str) -> (String, &str) {
+    let (sample, rest) = group(tail).unwrap_or(("", tail));
+    let sample = super::verbatim::quoted(&label(sample), false);
+    let (sep, rest) = separation(rest).map_or((String::new(), rest), |(n, t)| {
+        (
+            format!("itemsep = {}, ", super::theme::native::number(n)),
+            t,
+        )
+    });
+    (format!(r#"\thebibliography({sep}"{sample}"){{"#), rest)
+}
+
+pub(super) fn separation(rest: &str) -> Option<(f64, &str)> {
+    let ("setlength", t) = command(rest.trim_start())? else {
+        return None;
+    };
+    let (key, t) = super::arg(t)?;
+    if key.trim() != r"\itemsep" {
+        return None;
+    }
+    let (length, after) = group(t)?;
+    let n = length
+        .trim()
+        .strip_suffix("ex")?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (0.0..=12.).contains(&n).then_some((n, after))
+}
+
 impl Document {
     pub(super) fn manual_work(&mut self, key: &str) -> bool {
         if let Some((i, name)) = self.manual.0.get(key) {
             let key = reference(key, *i);
+            let name = label(name);
             self.emit(format!(r#"\bibitem("{key}", "{name}")"#));
             true
         } else {
             false
         }
+    }
+
+    // A citation at the end of a formula is editable prose. Leave
+    // the key live so a later edit of \bibitem also updates the slide.
+    pub(super) fn cited_display(&mut self, body: &str, depth: usize) -> Result<bool> {
+        if !self.manual.active() || !body.contains(r"\cite") {
+            return Ok(false);
+        }
+        let Some((formula, note)) = body.rsplit_once(r"\text") else {
+            return Ok(false);
+        };
+        let Some((note, suffix)) = group(note) else {
+            return Ok(false);
+        };
+        let suffix = suffix.trim();
+        if !matches!(suffix, "" | "." | "," | "。" | "、" | "．" | "，") {
+            return Ok(false);
+        }
+        let Some(("cite", args)) = command(note.trim()) else {
+            return Ok(false);
+        };
+        let Some((keys, rest)) = group(skip_option(args)) else {
+            return Ok(false);
+        };
+        if !rest.trim().is_empty()
+            || !keys
+                .split(',')
+                .all(|s| self.manual.0.contains_key(s.trim()))
+        {
+            return Ok(false);
+        }
+        let mut formula = formula.trim();
+        let mut gap = "";
+        for space in [r"\qquad", r"\quad"] {
+            if let Some(expr) = formula.strip_suffix(space) {
+                gap = space;
+                formula = expr.trim_end();
+                break;
+            }
+        }
+        if formula.is_empty()
+            || formula.contains(['&', '$'])
+            || formula.contains(r"\begin")
+            || formula.contains(r"\tag")
+            || formula.contains(r"\label")
+            || formula.contains(r"\\")
+            || formula.matches('{').count() != formula.matches('}').count()
+        {
+            return Ok(false);
+        }
+        self.paragraph();
+        self.emit(r"\displayline[");
+        self.formula("$", formula, "$")?;
+        if !gap.is_empty() {
+            self.emit(format!("{gap}()"));
+        }
+        self.manual_cite(keys, option(args).map(|p| p.0), depth)?;
+        self.text.push_str(suffix);
+        self.emit("]");
+        self.paragraph();
+        Ok(true)
     }
 
     pub(super) fn manual_cite(

@@ -872,29 +872,33 @@ talkstyle のフレーム外の `\talktag` は、暗色テーマで短い固定�
 標準テーマの出力は `std::mark::beamer::theme` を読み込み、`beamer(classic = true, manuscript::get())` で全スライドを組む。
 テーマを選ぶ原稿では、余白、文字色、ヘッダー、フッターの設定をこの呼び出しで共有する。
 本文ではフレームの題名、項目、式、表を個別に編集できる。
+標準の表紙・節扉を用いる Boadilla 原稿なら、略題と正式な題名を分けて保持する。
+自動改ページを許可したフレームは一つのまま編集できる。
+段落や式を追加すると組版時に続きのページを作り、TeX にも `[allowframebreaks]` を戻す。
+明示的な `\framebreak` の位置を保つには `\framebreak()` を置く。
 
 ```yu
-\frame[試行ごとの平均]{
+\frame[]:
+    \titlepage:
+        \title(short = "平均")[標本平均の観測]
 
-\itemize{
+        \author[山田 花子]
 
-\item() 観測値を $x_i$ とする。
+\frame(section = "観測結果", short = "結果")[]:
+    \sectionpage()
 
-\item() 平均を $overline(x)$ で表す。
+\frame(breaks = true)[試行ごとの平均]:
+    \itemize:
+        \item() 観測値を $ x_i $ とする。
 
-}
+        \item() 平均を $ overline(x) $ で表す。
 
-\table[30%,60%]{
+    \table[30%,60%]:
+        \row(above = "top")[回 & 平均]
 
-\row(above="top")[回 & 平均]
+        \row(above = "mid")[1 & $ 1.2 $]
 
-\row(above="mid")[1 & $1.2$]
-
-\row(below="bottom")[2 & $1.4$]
-
-}
-
-}
+        \row(below = "bottom")[2 & $ 1.4 $]
 ```
 
 表の `&` の両側には半角空白を置く。`l`、`c`、`r` は内容に応じた幅で左、中央、右に寄せる。
@@ -1093,9 +1097,11 @@ Python の PyMuPDF、IPAexGothic、原ノ味ゴシック、Liberation Sans と�
     python3 -B scripts/test-beamer-layout.py target/debug/examples/tex_to_yumark
     python3 -B scripts/test-beamer-themes.py target/debug/examples/tex_to_yumark
     python3 -B scripts/test-beamer-export.py target/debug/examples/tex_to_yumark target/debug/fuzukue-v3-server
+    python3 -B scripts/test-beamer-frames.py target/debug/examples/tex_to_yumark target/debug/fuzukue-v3-server
 
-最後の検査では固定原稿を元 PDF なしで変換し、サーバー経由で編集・保存・再読込する。
+最後の二つの検査では固定原稿を元 PDF なしで変換し、サーバー経由で編集・保存・再読込する。
 編集後の PDF と、同じ版から出力した TeX を 2 回組版した PDF の文字位置や罫線、参照先を比べる。
+表紙と節扉は同じ編集を元の Beamer 原稿にも適用し、各行の先頭座標と文字サイズを照合する。
 
 Python の PyMuPDF がある環境では、PDF から紙面上の寸法を取り出せる。出力には未作成の CSV を指定する。
 

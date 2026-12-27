@@ -10,6 +10,7 @@ mod callout;
 mod changes;
 mod citations;
 mod commands;
+mod cover;
 mod credits;
 pub(super) use credits::author_line;
 mod crossrefs;
@@ -908,6 +909,11 @@ impl Document {
                         if amsart && cmd == "author" {
                             doc.credits.author(v);
                         } else {
+                            // The deck kind is determined from the body after this pass.
+                            if let Some((short, _)) = option(t) {
+                                doc.metadata
+                                    .insert(format!("short-{cmd}"), short.trim().into());
+                            }
                             doc.metadata.insert(cmd.into(), v.trim().to_string());
                         }
                         rest = tail;
@@ -1427,6 +1433,9 @@ impl Document {
     }
     fn make_title(&mut self, depth: usize) -> Result<()> {
         self.title = true;
+        if self.stock_deck() && self.inside_frame() {
+            return self.cover(depth);
+        }
         if self.layout.ams.is_some() {
             if let Some(authors) = self.credits.authors() {
                 self.metadata.insert("author".into(), authors);
@@ -1840,6 +1849,8 @@ impl Document {
                 }
                 let track_paragraph = !matches!(l, "$" | r"\(" | r"\begin{math}")
                     && (self.layout.js.as_ref().is_some_and(|js| !js.xe)
+                        || self.layout.flowing
+                        || self.slides && self.layout.screen.classic
                         || self.slides
                             && self
                                 .layout
@@ -1882,12 +1893,22 @@ impl Document {
                     } else {
                         self.js_qed_line();
                     }
-                } else {
+                } else if !(self.slides
+                    && self.layout.styled_frame()
+                    && matches!(
+                        l,
+                        r"\[" | "$$" | r"\begin{equation*}" | r"\begin{displaymath}"
+                    )
+                    && self.cited_display(inner, depth)?)
+                {
                     self.formula(l, inner, r)?;
                 }
                 if (track_paragraph
                     || (self.layout.ams.is_some() && !matches!(l, "$" | r"\(" | r"\begin{math}")))
                     && jsclasses::new_paragraph(t)
+                    && !(self.slides
+                        && command(t.trim_start())
+                            .is_some_and(|(s, _)| matches!(s, "smallskip" | "medskip" | "bigskip")))
                 {
                     self.display_paragraph();
                 }
@@ -1968,10 +1989,7 @@ impl Document {
                             _ if font(cmd).is_some() => {
                                 point_size = None;
                                 leading = None;
-                                size = if self.slides
-                                    && (self.layout.screen.classic
-                                        || self.layout.theme.as_ref().is_some_and(|t| t.precise()))
-                                {
+                                size = if self.slides && self.layout.styled_frame() {
                                     let normal = self.layout.screen.size as u8;
                                     slide_spacing::design(normal, cmd).or_else(|| font(cmd))
                                 } else {
@@ -2321,6 +2339,14 @@ impl Document {
                     s = &s[skip..];
                     continue;
                 }
+                // TeX consumes indentation at the start of each input line.
+                // Keep the line boundaries for the paragraph parser.
+                // Verbatim regions have already been read.
+                if self.slides && c == '\n' {
+                    self.text.push('\n');
+                    s = s[1..].trim_start_matches([' ', '\t']);
+                    continue;
+                }
                 if c == '\n' && self.layout.js.is_some() && self.text.ends_with(jsclasses::japanese)
                 {
                     let rest = jsclasses::after_control_word(s);
@@ -2619,6 +2645,22 @@ impl Document {
             if let Some(theme) = &mut self.layout.theme {
                 theme.observe(self.frame_number, cmd, t);
             }
+            if self.stock_deck() && cmd == "section" && !self.inside_frame() {
+                if let Some(rest) = self.section_label(t) {
+                    if self.layout.sections {
+                        self.paragraph();
+                        self.start_frame();
+                        self.text.push_str(r"\begin{frame}{}");
+                        self.paragraph();
+                        self.emit(r"\sectionpage()");
+                        self.paragraph();
+                        self.text.push_str(r"\end{frame}");
+                        self.paragraph();
+                    }
+                    s = rest;
+                    continue;
+                }
+            }
             if self.layout.ams.is_some() && !self.title {
                 if matches!(cmd, "title" | "author") {
                     self.credits.running(cmd, t);
@@ -2677,9 +2719,7 @@ impl Document {
                 }
                 "vspace" if self.slides && group(t.trim_start_matches('*')).is_some() => {
                     let (v, tail) = group(t.trim_start_matches('*')).unwrap();
-                    if self.layout.screen.classic
-                        || self.layout.theme.as_ref().is_some_and(|t| t.precise())
-                    {
+                    if self.layout.styled_frame() {
                         // A TikZ overlay starts horizontal mode. In the
                         // same paragraph TeX inserts \vspace via \vadjust
                         // below the following line, not above it.
@@ -2715,11 +2755,7 @@ impl Document {
                     self.emit(r"\vfill()");
                     self.paragraph();
                 }
-                "vfill"
-                    if self.slides
-                        && (self.layout.screen.classic
-                            || self.layout.theme.as_ref().is_some_and(|t| t.precise())) =>
-                {
+                "vfill" if self.slides && self.layout.styled_frame() => {
                     self.paragraph();
                     self.emit(r"\vfill()");
                     self.paragraph();
@@ -2780,6 +2816,12 @@ impl Document {
                 }
                 "title" | "subtitle" | "author" | "date" | "institute" => {
                     if let Some((value, tail)) = group(skip_option(t)) {
+                        if self.slides {
+                            if let Some((short, _)) = option(t) {
+                                self.metadata
+                                    .insert(format!("short-{cmd}"), short.trim().into());
+                            }
+                        }
                         if matches!(cmd, "author" | "institute") && self.metadata.contains_key(cmd)
                         {
                             let field = self.metadata.get_mut(cmd).unwrap();
@@ -2796,6 +2838,7 @@ impl Document {
                 "frame" if self.slides && group(skip_option(t)).is_some() => {
                     let (body, tail) = group(skip_option(t)).unwrap();
                     self.start_frame();
+                    self.record_frame(t);
                     self.text.push_str("\n\\begin{frame}");
                     self.frame_label(t);
                     if !body.trim_start().starts_with(r"\frametitle") {
@@ -2804,6 +2847,7 @@ impl Document {
                     }
                     self.text.push('\n');
                     self.render(body, depth + 1)?;
+                    self.layout.flowing = false;
                     self.text.push_str("\n\\end{frame}\n");
                     next = tail;
                 }
@@ -2894,8 +2938,11 @@ impl Document {
                     if kind == "frame" {
                         if open {
                             frame_table = Some(self.table.clone());
-                        } else if let Some(previous) = frame_table.take() {
-                            self.table = previous;
+                        } else {
+                            self.layout.flowing = false;
+                            if let Some(previous) = frame_table.take() {
+                                self.table = previous;
+                            }
                         }
                     }
                     if open && kind == "columns" && self.layout.measured_frame() {
@@ -3085,47 +3132,8 @@ impl Document {
                                 .split_once(r"\end{frame}")
                                 .and_then(|(body, _)| scene::frame_pictures(body));
                             let (_, tail) = overlay(tail);
-                            if let Some((opts, rest)) = option(tail) {
-                                if opts
-                                    .split(',')
-                                    .any(|v| v.trim().starts_with("allowframebreaks"))
-                                {
-                                    if let Some((title, body)) = group(rest) {
-                                        if let Some((content, after)) =
-                                            body.split_once(r"\end{frame}")
-                                        {
-                                            let pages = layout::continuations(content);
-                                            if pages.len() > 1 {
-                                                self.notes.insert("allowframebreaks の長いフレームを段落と別行数式の境界で分割".into());
-                                                for (index, page) in pages.iter().enumerate() {
-                                                    self.start_frame();
-                                                    self.text.push_str(r"\begin{frame}{");
-                                                    self.render_title(title, depth + 1)?;
-                                                    if index > 0 {
-                                                        self.text
-                                                            .push_str(&format!("　{}", index + 1));
-                                                    }
-                                                    self.text.push('}');
-                                                    self.place_running_title(depth)?;
-                                                    self.text.push_str("\n\\footnotesize ");
-                                                    self.render(page, depth + 1)?;
-                                                    self.text.push_str("\n\\end{frame}\n\n");
-                                                }
-                                                s = after;
-                                                continue;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             self.start_frame();
-                            if self.layout.screen.classic
-                                || self.layout.theme.as_ref().is_some_and(|t| t.precise())
-                            {
-                                self.layout
-                                    .frames
-                                    .insert(self.frame_number, paper::Frame::read(tail));
-                            }
+                            self.record_frame(tail);
                             if option(tail)
                                 .is_some_and(|(v, _)| v.split(',').any(|s| s.trim() == "plain"))
                             {
@@ -3367,19 +3375,28 @@ impl Document {
                             self.notes.insert(format!("配置を調整: {kind}"));
                         }
                         "itemize" | "enumerate"
-                            if self.layout.screen.classic
-                                || self.layout.theme.as_ref().is_some_and(|t| t.precise())
+                            if self.layout.styled_frame()
                                 || (self.talkstyle && self.layout.theme.is_some()) =>
                         {
                             self.paragraph();
                             if open {
                                 self.slide_lists
                                     .push((kind == "enumerate").then(SlideCounter::default));
-                                self.slide_list(true);
                                 next = skip_option(tail);
+                                let mut separation = None;
+                                if self.slide_lists.len() == 1
+                                    && !self.talkstyle
+                                    && (self.layout.screen.classic || self.layout.flowing)
+                                {
+                                    if let Some((ex, after)) = manual::separation(next) {
+                                        separation = Some(ex);
+                                        next = after;
+                                    }
+                                }
+                                self.slide_list(true, separation);
                             } else {
                                 self.slide_lists.pop();
-                                self.slide_list(false);
+                                self.slide_list(false, None);
                             }
                         }
                         "itemize" | "enumerate" | "description" if !self.slides => {
@@ -3449,7 +3466,13 @@ impl Document {
                             self.paragraph();
                             if open {
                                 next = group(tail).map_or(tail, |(_, a)| a);
-                                if self.slides {
+                                if self.layout.flowing && self.manual.active() {
+                                    let (list, after) = manual::slide_list(tail);
+                                    self.reference_list = true;
+                                    self.emit(list);
+                                    self.paragraph();
+                                    next = after;
+                                } else if self.slides {
                                     // The frame owns its title, including
                                     // localized or continued bibliographies.
                                     if !self.manual.active() {
@@ -3715,10 +3738,7 @@ impl Document {
                             }
                             self.notes.insert("fact の見出しと採番を確認".into());
                         }
-                        "block" | "alertblock" | "exampleblock"
-                            if self.layout.screen.classic
-                                || self.layout.theme.as_ref().is_some_and(|t| t.precise()) =>
-                        {
+                        "block" | "alertblock" | "exampleblock" if self.layout.styled_frame() => {
                             self.paragraph();
                             if open {
                                 self.emit(format!("\\{kind}["));
@@ -3773,7 +3793,20 @@ impl Document {
                     if !self.slide_lists.is_empty() {
                         self.reveal(step);
                         self.paragraph();
-                        if option(after).is_none() {
+                        if let Some((label, rest)) = option(after) {
+                            let label = label.trim();
+                            if label.contains(['\\', '{', '}', '$', '\n']) {
+                                // Keep complex inline math with its list item.
+                                self.emit(r#"\item_label("")"#);
+                                self.render(label, depth + 1)?;
+                                self.text.push('　');
+                            } else {
+                                let value = verbatim::quoted(label, false);
+                                self.emit(format!(r#"\item_label("{value}")"#));
+                            }
+                            s = rest.trim_start();
+                            continue;
+                        } else {
                             let (n, restart) =
                                 if let Some(Some(counter)) = self.slide_lists.last_mut() {
                                     counter.last = counter.last.saturating_add(1);
@@ -3805,6 +3838,18 @@ impl Document {
                     } else {
                         next = after.trim_start();
                     }
+                }
+                "framebreak" if self.slides && self.inside_frame() => {
+                    self.layout
+                        .frames
+                        .entry(self.frame_number)
+                        .or_default()
+                        .fraction
+                        .get_or_insert(0.95);
+                    self.paragraph();
+                    self.emit(r"\framebreak()");
+                    self.paragraph();
+                    next = skip_option(t);
                 }
                 "pause" if self.slides => {
                     self.pause();
@@ -4183,7 +4228,12 @@ impl Document {
                 {
                     let (counter, tail) = group(t).unwrap();
                     let (value, tail) = group(tail).context("Missing list counter")?;
-                    let level = counter.len() - "enumi".len();
+                    let level = match counter {
+                        "enumi" => 0,
+                        "enumii" => 1,
+                        "enumiii" => 2,
+                        _ => 3,
+                    };
                     let slot = self
                         .slide_lists
                         .iter_mut()
@@ -4720,7 +4770,21 @@ impl Document {
                     self.emit("]");
                     next = tail;
                 }
+                "centerline"
+                    if self.slides
+                        && (self.layout.screen.classic || self.layout.flowing)
+                        && group(t).is_some() =>
+                {
+                    let (body, tail) = group(t).unwrap();
+                    self.paragraph();
+                    self.emit(r"\centerline[");
+                    self.render(body, depth + 1)?;
+                    self.emit("]");
+                    self.paragraph();
+                    next = tail;
+                }
                 "textsc"
+                | "centerline"
                 | "uline"
                 | "uuline"
                 | "uwave"
@@ -4745,7 +4809,6 @@ impl Document {
                 | "textup"
                 | "textbf"
                 | "shortstack"
-                | "centerline"
                 | "textit"
                 | "textsf"
                 | "texttt"
@@ -4981,9 +5044,17 @@ impl Document {
                     next = jsclasses::after_control_word(t);
                 }
                 "appendix" if self.slides => {
+                    self.layout.screen.appendix.get_or_insert(self.frame_number);
                     if let Some(theme) = self.layout.theme.as_mut() {
                         theme.appendix.get_or_insert(self.frame_number);
                     }
+                    self.paragraph();
+                }
+                "smallskip" | "medskip" | "bigskip"
+                    if self.layout.flowing || self.slides && self.layout.screen.classic =>
+                {
+                    self.paragraph();
+                    self.emit(format!(r"\{cmd}()"));
                     self.paragraph();
                 }
                 "smallskip" | "medskip" | "bigskip"
@@ -5244,7 +5315,12 @@ impl Document {
                     });
                     next = jsclasses::after_control_word(t);
                 }
-                "hfill" if self.talkstyle || self.layout.js.is_some() => {
+                "hfill"
+                    if self.talkstyle
+                        || self.layout.js.is_some()
+                        || self.layout.flowing
+                        || self.slides && self.layout.screen.classic =>
+                {
                     self.emit(r"\hfill()");
                     next = jsclasses::after_control_word(t);
                 }
@@ -5508,7 +5584,15 @@ impl Document {
     fn inside_frame(&self) -> bool {
         self.text.rfind(r"\begin{frame}") > self.text.rfind(r"\end{frame}")
     }
+    fn record_frame(&mut self, tail: &str) {
+        let frame = paper::Frame::read(tail);
+        self.layout.flowing = frame.fraction.is_some();
+        if self.layout.measured_frame() {
+            self.layout.frames.insert(self.frame_number, frame);
+        }
+    }
     fn start_frame(&mut self) {
+        self.layout.flowing = false;
         let skip = self.layout.theme.as_ref().map_or(0, theme::Theme::parskip);
         self.slide_spacing = slide_spacing::Spacing::new(self.layout.screen.size, skip);
         self.frame_number += 1;

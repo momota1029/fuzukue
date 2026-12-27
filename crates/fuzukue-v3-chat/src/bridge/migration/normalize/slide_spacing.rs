@@ -249,21 +249,28 @@ impl Spacing {
         }
         options.join(", ")
     }
-    fn native(&self, numbered: bool) -> String {
+    fn native(&self, numbered: bool, separation: Option<f64>) -> String {
         let kind = if numbered { "enumerate" } else { "itemize" };
+        let mut args = Vec::new();
         if self.outer.len() == 1 {
-            let spacing = match self.active.font {
-                "small" => "(spacing = small_list)",
-                "footnotesize" => "(spacing = footnote_list)",
-                _ => "",
-            };
-            return format!(r"\{kind}{spacing}{{");
+            match self.active.font {
+                "small" => args.push("spacing = small_list".into()),
+                "footnotesize" => args.push("spacing = footnote_list".into()),
+                _ => (),
+            }
+        } else {
+            let opts = self.options();
+            if !opts.is_empty() {
+                args.push(format!("spacing = list_spacing({opts})"));
+            }
         }
-        let opts = self.options();
-        if opts.is_empty() {
+        if let Some(ex) = separation {
+            args.push(format!("itemsep = {}", super::theme::native::number(ex)));
+        }
+        if args.is_empty() {
             format!(r"\{kind}{{")
         } else {
-            format!(r"\{kind}(spacing = list_spacing({opts})){{")
+            format!(r"\{kind}({}){{", args.join(", "))
         }
     }
     fn apply(&self) -> String {
@@ -283,7 +290,7 @@ impl Spacing {
 }
 
 impl Document {
-    pub(super) fn slide_list(&mut self, open: bool) {
+    pub(super) fn slide_list(&mut self, open: bool, separation: Option<f64>) {
         if self.talkstyle && self.layout.theme.is_some() {
             if !open {
                 self.emit("}");
@@ -295,7 +302,7 @@ impl Document {
             self.paragraph();
             return;
         }
-        if !self.layout.screen.classic && !self.layout.theme.as_ref().is_some_and(|t| t.precise()) {
+        if !self.layout.styled_frame() {
             return;
         }
         let depth = self.slide_spacing.outer.len();
@@ -315,10 +322,10 @@ impl Document {
             self.text.push_str(&format!("\\{new} "));
         }
         if open {
-            self.emit(
-                self.slide_spacing
-                    .native(self.slide_lists.last().is_some_and(Option::is_some)),
-            );
+            self.emit(self.slide_spacing.native(
+                self.slide_lists.last().is_some_and(Option::is_some),
+                separation,
+            ));
         } else {
             self.emit("}");
         }

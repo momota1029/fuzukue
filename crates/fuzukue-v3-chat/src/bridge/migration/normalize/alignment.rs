@@ -73,26 +73,29 @@ pub(super) fn tagged_rows(body: &str) -> Option<&str> {
         .then_some(inner)
 }
 
-// A leading & on every row is one left-aligned column. Preserve that
-// column inside delimiters without lifting its breaks into the outer align.
-pub(super) fn single_column(s: &str) -> bool {
-    let Some((body, _)) = super::environments::parts(s, "aligned") else {
-        return false;
-    };
+// Within a box, argument, delimiter or matrix, the row breaks belong
+// to the inner formula. A leading & on every row is one left column.
+pub(super) fn nested_alignment(s: &str) -> Option<&'static str> {
+    let (body, _) = super::environments::parts(s, "aligned")?;
     let body = super::option(body)
         .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
         .map_or(body, |(_, rest)| rest);
-    !body.contains(r"\begin{aligned}")
-        && rows(body).is_some_and(|lines| {
-            lines.len() > 1
-                && lines.iter().all(|line| {
-                    line.strip_prefix('&').is_some_and(|rest| {
-                        !rest.trim().is_empty()
-                            && !rest.contains('&')
-                            && super::numbering::tag(rest).is_none()
-                    })
-                })
-        })
+    let mut shape = None;
+    for row in rows(body)? {
+        let cells = columns(row)?;
+        let [left, right] = cells.as_slice() else {
+            return None;
+        };
+        if right.is_empty() || super::numbering::tag(row).is_some() {
+            return None;
+        }
+        let kind = if left.is_empty() { "stack" } else { "aligned" };
+        if shape.is_some_and(|prev| prev != kind) {
+            return None;
+        }
+        shape = Some(kind);
+    }
+    shape
 }
 
 pub(super) fn rows(s: &str) -> Option<Vec<&str>> {
