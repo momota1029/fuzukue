@@ -976,7 +976,16 @@ def check_slide_images(api, root):
     (folder / "fig").mkdir()
     image = folder / "fig/plot.png"
     original = base64.b64decode(v3["PNG"])
+    partial = api("preview_migration", "migration_draft", file=THREAD,
+                  project=PROJECT, path="sub/plots.tex")
+    assert partial["map"]["project"]["media_outputs"] == []
+    assert "sub/fig/plot.png" in partial["map"]["project"]["awaiting_inputs"]
     image.write_bytes(original)
+    # A newly arrived picture invalidates the old proposal. Do not save
+    # a stale draft or create an image behind the user's back.
+    api("save_migration", "error", file=THREAD, workspace=PROJECT, folder="",
+        source=partial["source"], map=partial["map"])
+    assert not list(folder.glob("plots.yu*")) and not list(folder.glob("plots-figure-*"))
     dest = folder / "plots-figure-1.png"
     target = entry.with_suffix(".yu")
     api("ask", "accepted", id="images", message="/tex sub/plots.tex", file=THREAD, project=PROJECT)

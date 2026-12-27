@@ -189,7 +189,28 @@ $\myset$
     assert "cal(N)" in (study / "slide/lecture/ja.yu").read_text()
     assert [p.name for p in (study / "output/slide/lecture").iterdir()] == ["lecture-ja.pdf"]
     assert not (talk / "ja.yu").exists()
-    print("Launcher, article, partial slides, isolated definitions, report, PDF and resume passed")
+
+    # The author's private PDF figures can all be absent on another machine.
+    # Exercise the /tex save path, which derives the media mode from the map.
+    remote = base / "without figures"
+    remote.mkdir()
+    source = remote / "notes.tex"
+    source.write_bytes(br"""\documentclass{article}
+\begin{document}
+An editable paragraph.
+\includegraphics{figures/private.pdf}
+\end{document}
+""")
+    isolated = base / "without-figures-copy"
+    run(*runner[:runner.index("--new")], "--new", remote, "--discover", isolated)
+    row, = json.loads((isolated / "report.json").read_text())["entries"]
+    assert row["saved"] and row["reopened"] and row["pdf"] and row["pending"] == 1, row
+    side = isolated / "documents/study/notes.yu.map.json"
+    project = json.loads(side.read_bytes())["project"]
+    assert project["media_outputs"] == [] and "media" not in project
+    assert "figures/private.pdf" in project["awaiting_inputs"]
+    assert list(remote.iterdir()) == [source]
+    print("Launcher, article, partial slides, absent figures, report, PDF and resume passed")
 
 
 if __name__ == "__main__":
