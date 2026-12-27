@@ -333,6 +333,27 @@ pub(super) fn running_mark(
     text(&out)
 }
 
+// A printed running title is independent of the chapter and its TOC.
+// An empty argument deliberately clears one side of the spread.
+pub(super) fn page_titles(even: Option<&str>, odd: &str) -> Option<String> {
+    fn title(value: &str) -> Option<String> {
+        if value.trim().is_empty() {
+            return Some(String::new());
+        }
+        Some(text(value)?.replace('\u{a0}', " "))
+    }
+    let right = title(odd)?;
+    let Some(even) = even else {
+        return Some(format!(r#"\odd_title("{right}")"#));
+    };
+    let left = title(even)?;
+    Some(if left == right {
+        format!(r#"\page_titles(both="{left}")"#)
+    } else {
+        format!(r#"\page_titles(even="{left}", odd="{right}")"#)
+    })
+}
+
 fn text(mut s: &str) -> Option<String> {
     while let Some((cmd, tail)) = super::command(s.trim_start()) {
         s = match cmd {
@@ -1105,25 +1126,44 @@ impl Japanese {
             name.to_owned()
         };
         let mut args = Vec::new();
-        let stock = if xe { "letter" } else { "a4" };
+        let default_stock = if xe { "letter" } else { "a4" };
         let landscape = flag("landscape") || geom.contains(&"landscape");
         let (short, long) = if landscape {
             (height, width)
         } else {
             (width, height)
         };
-        let paper_kind = ["a4", "a5", "a6", "a3", "b4", "b5", "b6", "letter", "legal"]
-            .into_iter()
-            .find_map(|name| {
-                let (w, h) = paper(&format!("{name}paper"))?;
-                [1., mag]
-                    .into_iter()
-                    .find(|m| close(short, w * m) && close(long, h * m))
-                    .map(|m| (name, m))
-            });
+        let paper_kind = [
+            "a4", "a5", "a6", "a3", "b4", "b5", "b6", "letter", "legal", "iso-b4", "iso-b5",
+            "iso-b6",
+        ]
+        .into_iter()
+        .find_map(|name| {
+            let (w, h) = if let Some(iso) = name.strip_prefix("iso-") {
+                stock(&format!("{iso}paper"))?
+            } else {
+                paper(&format!("{name}paper"))?
+            };
+            [1., mag]
+                .into_iter()
+                .find(|m| close(short, w * m) && close(long, h * m))
+                .map(|m| (name, m))
+        });
         if let Some((name, factor)) = paper_kind {
-            if name != stock {
+            if name != default_stock {
                 args.push(format!(r#"stock="{name}""#));
+            }
+            // jsbook computes \fullwidth before geometry reads the
+            // paper options. Only emit a separate class stock when needed.
+            if book_layout && !geom.is_empty() {
+                let class = options()
+                    .filter(|opt| paper(opt).is_some())
+                    .filter_map(|opt| opt.strip_suffix("paper"))
+                    .next_back()
+                    .unwrap_or(default_stock);
+                if class != name.strip_prefix("iso-").unwrap_or(name) {
+                    args.push(format!(r#"class_stock="{class}""#));
+                }
             }
             param(&mut args, "sheetscale", factor, 1.);
         } else {

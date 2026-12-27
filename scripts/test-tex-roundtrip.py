@@ -36,7 +36,8 @@ FLOWS = JS["TABLE_LITERALS"] | {
     "manual-refs-jsarticle", "manual-refs-left",
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
-    "custom-tags", "label-aliases", "math-styles", "math-accents", "fence-scripts",
+    "book-explicit-toc", "book-page-titles", "book-header-a4", "book-header-iso", "book-header-jis", "book-header-oneside",
+    "runin-fonts", "runin-break", "custom-tags", "label-aliases", "math-styles", "math-accents", "fence-scripts",
     "page-points", "matter", "jsreport", "book-parts-toc",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
@@ -89,13 +90,28 @@ def export_case(api, file, name, directory, documents):
                            r"label=\textup{\arabic*)}", "start=7"],
         "list-resume": [r"label=\textup{(\alph*)},start=4", "start=4,leftmargin=2em",
                         "topsep=0.4em,itemsep=0.2em"],
+        "runin-fonts": [r"\paragraph{Metric と距離}", r"\subparagraph{Measure と測度}",
+                        r"\paragraph*{mm 空間と集中．}"],
+        "runin-break": [r"\paragraph{距離と集中}"],
         "vertical-display": [r"\hrule width "],
         "book-open-left": [r",openleft]{jsbook}"],
+        "book-explicit-toc": [r"\phantomsection\addcontentsline{toc}{chapter}{参考文献}",
+                              r"\addcontentsline{toc}{chapter}{序章}", r"\markboth{序章}{}"],
+        "book-page-titles": [r"\chapter*{序章}", r"\markboth{序章}{序章}",
+                             r"\markboth{左の柱}{右の柱}", r"\markright{改めた柱}"],
         "display-size-large": [r"\large", r"\normalsize", r"\newpage",
                                r"\begin{equation}", r"\begin{equation*}"],
         "double-breaks": [r"\newpage", r"\clearpage"],
         "limits-inline": [r"\setlength{\emergencystretch}{1.5em}", r"\{x \mid \inf_", r"\left\{"],
     }.get(name, [])
+    if name == "book-explicit-toc" and tex.count(r"\addcontentsline") != 2:
+        raise ValueError("an independent contents line was lost or a paired entry was repeated")
+    if name == "book-page-titles" and tex.count(r"\markboth{") != 2:
+        raise ValueError("a running title was repeated")
+    if name in ("book-header-iso", "book-header-jis", "book-header-override"):
+        geometry = {"book-header-iso": "margin=22mm", "book-header-jis": "b5j,margin=22mm",
+                    "book-header-override": "a4paper,margin=22mm"}[name]
+        required.extend(["b5paper", rf"\usepackage[{geometry}]{{geometry}}"])
     if name.startswith("link-colors-"):
         required.extend([r"\definecolor{DocumentLink}{HTML}{000059}", "citecolor=CitationLink",
                          "urlcolor=WebsiteLink", r"\cite{guide}", r"\url{https://example.org/item}"])
@@ -298,6 +314,10 @@ def compile_and_check(name, directory, tex, env):
             if round(source_delta, 3) > 0.02 or (source_delta != 0 and output_delta > 0.0051):
                 raise ValueError(f"page {x.number + 1} sizes {x.rect} → {y.rect} → {z.rect}")
             check_text(name, y, z)
+            if name.startswith("book-header-"):
+                JS["check_book_headers"](x, z)
+            if name == "runin-fonts":
+                JS["check_runin_fonts"](z)
             if name.startswith("link-colors-"):
                 JS["check_link_colors"](x, z)
             if name in JS["TABLE_LITERALS"]:

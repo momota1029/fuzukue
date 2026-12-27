@@ -96,6 +96,37 @@ pub(super) fn contents_option(
     Some(format!(r#"toc_title="{}""#, verbatim::quoted(short, false)))
 }
 
+// A separate phantom section gives this line its own destination. Entries
+// paired with a visible heading have already been consumed with the heading.
+pub(super) fn contents_entry(tail: &str) -> Option<(String, &str)> {
+    let ("addcontentsline", args) = command(tail.trim_start())? else {
+        return None;
+    };
+    let ("toc", args) = group(args)? else {
+        return None;
+    };
+    let (level @ ("chapter" | "part" | "section" | "subsection" | "subsubsection"), args) =
+        group(args)?
+    else {
+        return None;
+    };
+    let (title, rest) = group(args)?;
+    let title = title.trim();
+    if title.is_empty()
+        || title.contains(['\\', '$', '%', '#', '~', '^', '&', '_', '{', '}'])
+        || title.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some((
+        format!(
+            r#"\contents_entry("{level}", "{}")"#,
+            verbatim::quoted(title, false)
+        ),
+        rest,
+    ))
+}
+
 impl CrossRefs {
     pub(super) fn after_aliases<'s>(&self, key: &str, mut tail: &'s str) -> &'s str {
         while let Some((other, rest)) = adjacent_label(tail) {

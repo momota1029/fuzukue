@@ -1153,6 +1153,16 @@ jsbook の `\frontmatter` と `\mainmatter` ではページ番号をそれぞれ
 章題では章番号を付けない。`\pageref` の表示はこの番号に従い、リンクは白紙を含めた実ページを指す。
 両面の jsbook は左右が同じ余白であっても本文を奇数ページから開始する。
 片面を選ぶ場合は `jsbook(twoside=false, manuscript::get())` とする。
+柱の幅は jsbook が用紙と級数から決めた値を使う。`geometry` で本文の余白を変えた場合も
+ノド側を本文の端にそろえる。B 判では `stock="b5"` が JIS B5、`stock="iso-b5"` が ISO B5。
+文書クラスと実際の用紙が違う場合だけ `class_stock` を併記する。
+
+両側の柱を同じ文言にするには `\page_titles(both="序章")`、別々にするには
+`\page_titles(even="章の柱", odd="節の柱")` と書く。`\odd_title("新しい柱")` で奇数ページの柱だけを更新する。
+これらの文字列は本文の見出し、目次の表題と独立している。数式を含む柱の取り込みには対応していない。
+見出しを伴わない `\phantomsection\addcontentsline{toc}{chapter}{参考文献}` は
+`\contents_entry("chapter", "参考文献")` という独立した行になる。
+直後に文献一覧があるとクラスが自動で載せる行と合わせて2行になる。手動分が不要ならこの行を取り除く。
 
 開発版では `\part` をローマ数字の部として扱う。jsbook と jsreport は独立した部扉を、
 jsarticle は本文中の部見出しを作る。部から部へ進んでも章番号は続く。

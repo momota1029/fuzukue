@@ -755,6 +755,21 @@ def cases(extended):
 \fancyfoot[C]{\thepage}
 \setlength{\headheight}{14pt}
 """
+    runin = r"""\paragraph{Metric と距離}本文の最初の行。
+
+\subparagraph{Measure と測度}続きの本文。
+
+\paragraph*{mm 空間と集中．} mm 空間を考える。
+
+\paragraph{Local}本文の始まり。
+"""
+    yield Case("runin-fonts", runin, "11pt", "jsbook")
+    # Only the first line of this run-in paragraph would fit on page 1.
+    # Shrinking the display skips to squeeze that line in changes both pages.
+    body = ("先に式を置く。\n" + r"\[ x=1 \]" + "\n\n" + "本文の行。\n\n" * 34
+            + r"\paragraph{距離と集中}補足の説明をここから始める。"
+            + "同じ段落を続けて次の行まで書く。" * 8 + "\n\n締めくくり。\n")
+    yield Case("runin-break", body, "11pt", "jsbook")
     yield Case("running-11", "本文の先頭。\\newpage\n次の頁。\n", "11pt", preamble=running)
     yield Case("running-12", "本文の先頭。\n", "12pt,b5paper",
                preamble=running + "\\setlength{\\headsep}{15pt}\n\\setlength{\\footskip}{24pt}\n"
@@ -909,6 +924,57 @@ x=1
     for scope in ("section", "all", "page", "none"):
         setup = color_setup + ("" if scope == "section" else "\\hypersetup{linktoc=" + scope + "}\n")
         yield Case("link-colors-" + scope, links, "11pt,openany", "jsbook", preamble=setup)
+    running_book = r"""\chapter{本論}
+\section{最初の節}
+本文の始まり。
+\newpage
+二枚目の本文。
+\newpage
+三枚目の本文。
+"""
+    for label, options, margin in [
+            ("a4", "11pt,a4paper", "margin=24mm"),
+            ("nomag", "11pt,nomag", "margin=24mm"),
+            ("override", "11pt,b5paper", "a4paper,margin=22mm"),
+            ("oneside", "11pt,oneside", "margin=24mm"),
+            ("iso", "11pt,b5paper", "margin=22mm"),
+            ("jis", "11pt,b5paper", "b5j,margin=22mm")]:
+        yield Case("book-header-" + label, running_book, options + ",openany", "jsbook",
+                   preamble="\\usepackage[" + margin + "]{geometry}\n")
+    marks = r"""\chapter*{序章}
+\phantomsection\addcontentsline{toc}{chapter}{序章}\markboth{序章}{序章}\label{pre}
+\section*{見出し}
+本文をここから始める。
+\newpage
+偶数ページの本文。
+\newpage
+奇数ページの本文。
+\newpage
+\markboth{左の柱}{右の柱}
+ここから柱を変える。
+\newpage
+片側の柱。
+\newpage
+\markright{改めた柱}
+奇数ページだけ変更する。
+\newpage
+最後の頁。
+"""
+    yield Case("book-page-titles", marks, "11pt,openany", "jsbook",
+               preamble="\\usepackage[hidelinks]{hyperref}\n")
+    entry = r"""\tableofcontents
+\chapter*{序章}\label{pre}
+\phantomsection\addcontentsline{toc}{chapter}{序章}
+\markboth{序章}{}
+本文の先頭。
+\clearpage
+\phantomsection\addcontentsline{toc}{chapter}{参考文献}
+\begin{thebibliography}{1}
+\bibitem{a} 著者。書名。
+\end{thebibliography}
+"""
+    yield Case("book-explicit-toc", entry, "openany", "jsbook",
+               preamble="\\usepackage[hidelinks]{hyperref}\n")
     yield Case("matter", MATTER, cls="jsbook")
     short = MATTER.replace("\\newpage\n続きの頁。\n", "")
     yield Case("matter-odd", short, cls="jsbook")
@@ -1258,6 +1324,27 @@ def head_rule(a, b):
 TABLE_LITERALS = {"table-literals", "table-series", "table-nomag", "table-boundaries", "table-depth"}
 
 
+def check_book_headers(a, b):
+    def folio(page):
+        number = str(page.number + 1)
+        return next(s["origin"] for block in page.get_text("dict")["blocks"]
+                    for line in block.get("lines", []) for s in line["spans"]
+                    if s["text"].strip() == number and ("CMBX" in s["font"] or "Bold" in s["font"]))
+    left, right = folio(a), folio(b)
+    if max(abs(x - y) for x, y in zip(left, right)) > 0.03:
+        raise ValueError(f"folio {left} → {right}")
+    if a.number:
+        head_rule(a, b)
+
+
+def check_runin_fonts(page):
+    spans = [s for b in page.get_text("dict")["blocks"] for ln in b.get("lines", []) for s in ln["spans"]]
+    for text, fonts in [("と距離", ("Gothic",)), ("Measure", ("CMSS", "Sans")),
+                        ("本文の最初", ("Mincho", "Ryumin"))]:
+        if not any(text in s["text"] and any(f in s["font"] for f in fonts) for s in spans):
+            raise ValueError(f"unexpected run-in heading font for {text}")
+
+
 def check_link_colors(a, b):
     def colored(page):
         fields = {}
@@ -1305,6 +1392,8 @@ def compare(case, path):
                 raise ValueError(f"page {i} Japanese text differs ({len(left)} → {len(right)})")
             for x, y in zip(left, right):
                 errors.append(tuple(abs(u-v) for u, v in zip(x[1:], y[1:])))
+            if case.name.startswith("book-header-"):
+                check_book_headers(a, b)
             if case.name.startswith("running-"):
                 head_rule(a, b)
             if case.name == "inline-pass":
@@ -1313,6 +1402,9 @@ def compare(case, path):
                     abs(x-y) > 0.05 for x, y in zip(src[0], dst[0])
                 ):
                     raise ValueError(f"break after inline relation lost: {src} → {dst}")
+            if case.name == "runin-fonts":
+                check_runin_fonts(a)
+                check_runin_fonts(b)
             if case.name.startswith("link-colors-"):
                 check_link_colors(a, b)
             if case.name in TABLE_LITERALS:
@@ -1596,7 +1688,7 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end") or case.name.startswith(("matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

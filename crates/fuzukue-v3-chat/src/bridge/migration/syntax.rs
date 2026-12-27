@@ -110,6 +110,8 @@ pub(super) fn arg(s: &str) -> Option<(&str, &str)> {
 pub(super) struct HeadingMetadata<'s> {
     pub label: Option<(&'s str, &'s str)>,
     pub contents: Option<(&'s str, &'s str)>,
+    pub contents_tail: Option<&'s str>,
+    pub titles: Option<(Option<&'s str>, &'s str)>,
 }
 
 impl<'s> HeadingMetadata<'s> {
@@ -127,13 +129,23 @@ impl<'s> HeadingMetadata<'s> {
                 label.1
             }
             "phantomsection" => t,
-            "markboth" => group(group(t)?.1)?.1,
-            "markright" => group(t)?.1,
+            "markboth" | "markright" => {
+                let (even, rest) = if cmd == "markboth" {
+                    let (left, rest) = group(t)?;
+                    (Some(left), rest)
+                } else {
+                    (self.titles.and_then(|m| m.0), t)
+                };
+                let (odd, rest) = group(rest)?;
+                self.titles = Some((even, odd));
+                rest
+            }
             "addcontentsline" if self.contents.is_none() => {
                 let ("toc", t) = group(t)? else { return None };
                 let (level, t) = group(t)?;
                 let (title, t) = group(t)?;
                 self.contents = Some((level, title));
+                self.contents_tail = Some(t);
                 t
             }
             _ => return None,

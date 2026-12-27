@@ -1811,6 +1811,42 @@ Done.
         request(root, "clean", "main.tex")
 
 
+def page_titles(root):
+    root.mkdir()
+    source, draft = root / "main.tex", root / "main.yu"
+    text = r"""\documentclass{jsbook}
+\usepackage{hyperref}
+\begin{document}
+\chapter*{序章}\phantomsection
+\addcontentsline{toc}{chapter}{序章}\markboth{序章}{序章}\label{ch:a}
+本文中の序章。
+\chapter*{続編}\label{ch:b}
+\markboth{左の柱}{右の柱}
+続きの本文。
+\markright{奇数頁の柱}
+末尾。
+\end{document}
+"""
+    source.write_bytes(text.encode())
+    request(root, "applied", source.name, "sync")
+    yu = draft.read_text(encoding="utf-8")
+    assert r'\page_titles(both="序章")' in yu and r'\odd_title("奇数頁の柱")' in yu
+    change(draft, '[序章]', '[序論]')
+    request(root, "applied", draft.name, "sync")
+    text = text.replace(r"\chapter*{序章}", r"\chapter*{序論}").replace("{chapter}{序章}", "{chapter}{序論}")
+    assert source.read_bytes() == text.encode(), source.read_bytes()
+    change(draft, 'both="序章"', 'both="序文"')
+    change(draft, "左の柱", "偶数頁")
+    change(draft, "奇数頁の柱", "末尾の柱")
+    request(root, "applied", draft.name, "sync")
+    text = text.replace("{序章}{序章}", "{序文}{序文}").replace("左の柱", "偶数頁").replace("奇数頁の柱", "末尾の柱")
+    assert source.read_bytes() == text.encode(), source.read_bytes()
+    change(source, "右の柱", "奇数頁")
+    request(root, "applied", source.name, "sync")
+    assert 'odd="奇数頁"' in draft.read_text(encoding="utf-8")
+    request(root, "clean", draft.name)
+
+
 def link_colors(root):
     root.mkdir()
     main, draft = root / "main.tex", root / "main.yu"
@@ -2059,6 +2095,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, page_titles, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

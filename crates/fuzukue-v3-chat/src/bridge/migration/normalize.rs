@@ -1374,6 +1374,17 @@ impl Document {
             r"\large["
         });
     }
+    fn page_titles(&mut self, even: Option<&str>, odd: &str) {
+        if let Some(mark) = jsclasses::page_titles(even, odd) {
+            self.paragraph();
+            self.emit(mark);
+            self.paragraph();
+        } else {
+            self.notes
+                .insert("数式や命令を含む柱は文書クラスの既定に合わせて再設定".into());
+        }
+    }
+
     // A leading size in a frame heading belongs to its argument. Sending it
     // as a standalone frame command would change the following paragraphs.
     fn render_title(&mut self, title: &str, depth: usize) -> Result<()> {
@@ -2694,6 +2705,21 @@ impl Document {
                 (cmd, t, None)
             };
             let mut next = t;
+            if cmd == "phantomsection"
+                && self
+                    .layout
+                    .js
+                    .as_ref()
+                    .is_some_and(|js| js.class == jsclasses::Class::Book)
+            {
+                if let Some((entry, tail)) = crossrefs::contents_entry(t) {
+                    self.paragraph();
+                    self.emit(entry);
+                    self.paragraph();
+                    s = tail;
+                    continue;
+                }
+            }
             if cmd == "tikz" && self.slides {
                 if let Some((markup, tail)) = talk::badge(t, &self.text[..self.preamble_end]) {
                     self.emit(markup);
@@ -4206,6 +4232,27 @@ impl Document {
                             }
                         }
                         next = label.map_or(tail, |p| p.1);
+                        if self
+                            .layout
+                            .js
+                            .as_ref()
+                            .is_some_and(|js| js.class == jsclasses::Class::Book)
+                        {
+                            if let Some(rest) = meta
+                                .contents_tail
+                                .filter(|rest| listing.is_some() && rest.len() < next.len())
+                            {
+                                next = rest;
+                            }
+                            // Only replay marks consumed along with this
+                            // label or entry. Later marks remain in the body.
+                            if meta.titles.is_some() && next.len() < tail.len() {
+                                let consumed = &tail[..tail.len() - next.len()];
+                                if let Some((even, odd)) = heading_metadata(consumed).titles {
+                                    self.page_titles(even, odd);
+                                }
+                            }
+                        }
                         // The first line of an explanation can carry the
                         // label of its heading. Preserve the boundary when
                         // the label consumes the intervening comments.
@@ -4327,6 +4374,23 @@ impl Document {
                     } else {
                         self.notes.insert(format!("番号の設定を確認: {counter}"));
                     }
+                    next = tail;
+                }
+                "markboth" | "markright"
+                    if self
+                        .layout
+                        .js
+                        .as_ref()
+                        .is_some_and(|js| js.class == jsclasses::Class::Book) =>
+                {
+                    let (even, rest) = if cmd == "markboth" {
+                        let (arg, rest) = group(t).context("Missing even page title")?;
+                        (Some(arg), rest)
+                    } else {
+                        (None, t)
+                    };
+                    let (odd, tail) = group(rest).context("Missing odd page title")?;
+                    self.page_titles(even, odd);
                     next = tail;
                 }
                 "setbeamercolor" | "setbeamerfont" | "setlength" | "addtolength" | "setcounter"
