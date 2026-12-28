@@ -145,9 +145,7 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     if let Some(n) = indent.filter(|v| (0.0..=120.).contains(v) && v.round() != 12.) {
         fields.push(format!("indent={}", n.round() as u32));
     }
-    if let Some(setting) = super::super::parameters::broken_penalty(s) {
-        fields.push(setting);
-    }
+    super::super::parameters::page_penalties(s, 10_000, fields);
     if ragged {
         fields.push("ragged_bottom=true".to_owned());
     }
@@ -223,6 +221,20 @@ mod tests {
             writer(r"\PassOptionsToPackage{lighttt}{lmodern}\usepackage{microtype}"),
             "amsart(microtype=true, manuscript::get())"
         );
+    }
+
+    #[test]
+    fn paragraph_edges_have_distinct_ams_defaults() {
+        let src = r"\clubpenalty=10000\widowpenalty=10000\displaywidowpenalty=50";
+        assert_eq!(writer(src), "amsart(manuscript::get())");
+        assert_eq!(
+            writer(&format!(r"{src}\clubpenalty=0\widowpenalty 150\displaywidowpenalty=-10")),
+            "amsart(club_penalty=0, widow_penalty=150, display_widow_penalty=-10, manuscript::get())"
+        );
+        for reset in [r"\numexpr 3+4\relax", "75.5", "1x", "10001", "-10000"] {
+            let out = writer(&format!(r"\clubpenalty=10\clubpenalty={reset}"));
+            assert!(!out.contains("club_penalty"), "{out}");
+        }
     }
 
     #[test]

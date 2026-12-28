@@ -1319,9 +1319,7 @@ impl Japanese {
         }
         param(&mut args, "stretch", stretch, 1.);
         if !xe && !bx {
-            if let Some(setting) = super::parameters::broken_penalty(s) {
-                args.push(setting);
-            }
+            super::parameters::page_penalties(s, 150, &mut args);
             if let Some(extra) = emergency_stretch(s, &units) {
                 param(&mut args, "emergency_stretch", extra, -1.);
             }
@@ -1579,6 +1577,24 @@ fn global_hyphen_page_penalty_keeps_the_author_value() {
         );
         assert!(out.contains("broken_penalty=250,"), "{out}");
         assert!(!out.contains("hyphen_pages"));
+        let out = writer(
+            r"
+            \clubpenalty=10000\widowpenalty=10000 % same line
+            \displaywidowpenalty=0
+            \newcommand{\local}{\widowpenalty=0}
+            \begingroup\clubpenalty=-2\endgroup
+            \iffalse\displaywidowpenalty=50\fi",
+        );
+        assert!(
+            out.split_whitespace()
+                .collect::<String>()
+                .contains("club_penalty=10000,widow_penalty=10000,display_widow_penalty=0,"),
+            "{out}"
+        );
+        assert_eq!(
+            writer(r"\clubpenalty 150\widowpenalty=150\displaywidowpenalty=50"),
+            writer("")
+        );
         assert!(writer(r"\brokenpenalty -25").contains("broken_penalty=-25,"));
         assert!(writer(r"\brokenpenalty=0").contains("hyphen_pages=true,"));
         for reset in ["10000", "250pt", r"\count0"] {

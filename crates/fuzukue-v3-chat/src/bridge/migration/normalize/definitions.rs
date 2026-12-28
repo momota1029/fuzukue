@@ -120,9 +120,13 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
                 }
                 "raggedbottom" | "flushbottom" | "makeatletter" | "makeatother"
                 | "allowdisplaybreaks" => skip_option(args),
-                "brokenpenalty" | "parindent" | "normalparindent" | "emergencystretch" => {
-                    super::parameters::layout_assignment(cmd, args)?
-                }
+                "brokenpenalty"
+                | "clubpenalty"
+                | "widowpenalty"
+                | "displaywidowpenalty"
+                | "parindent"
+                | "normalparindent"
+                | "emergencystretch" => super::parameters::layout_assignment(cmd, args)?,
                 "linespread" | "aliascntresetthe" => group(args)?.1,
                 "crefname" | "Crefname" => group(group(group(args)?.1)?.1)?.1,
                 "creflabelformat" | "setlength" | "numberwithin" | "setbeamercolor"

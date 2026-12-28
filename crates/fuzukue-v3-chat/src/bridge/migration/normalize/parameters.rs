@@ -1,22 +1,37 @@
 use super::jsclasses;
 
-/// A value between zero and the prohibition threshold still matters
-/// when competing breaks have similar costs. Keep the last global value.
-pub(super) fn broken_penalty(s: &str) -> Option<String> {
-    let (_, tail) = jsclasses::preamble_commands(s)
-        .filter(|(name, _)| *name == "brokenpenalty")
-        .last()?;
-    let after = layout_assignment("brokenpenalty", tail)?;
-    let value = tail[..tail.len() - after.len()]
+fn penalty(name: &str, tail: &str) -> Option<i32> {
+    let after = layout_assignment(name, tail)?;
+    tail[..tail.len() - after.len()]
         .trim()
         .trim_start_matches('=')
         .trim()
         .parse::<i32>()
-        .ok()?;
-    match value {
-        0 => Some("hyphen_pages=true".to_owned()),
-        -9999..=9999 => Some(format!("broken_penalty={value}")),
-        _ => None,
+        .ok()
+        .filter(|n| (-9_999..=10_000).contains(n))
+}
+
+/// Keep only the last global assignment for each register, even if a
+/// later expression prevents us from determining the final value.
+pub(super) fn page_penalties(s: &str, edge_default: i32, fields: &mut Vec<String>) {
+    let regs = [
+        ("brokenpenalty", "broken_penalty", 10_000),
+        ("clubpenalty", "club_penalty", edge_default),
+        ("widowpenalty", "widow_penalty", edge_default),
+        ("displaywidowpenalty", "display_widow_penalty", 50),
+    ];
+    let mut values = [None; 4];
+    for (name, tail) in jsclasses::preamble_commands(s) {
+        if let Some(i) = regs.iter().position(|&(cmd, _, _)| cmd == name) {
+            values[i] = penalty(name, tail);
+        }
+    }
+    for ((_, key, default), value) in regs.into_iter().zip(values) {
+        match value {
+            Some(0) if key == "broken_penalty" => fields.push("hyphen_pages=true".into()),
+            Some(n) if n != default => fields.push(format!("{key}={n}")),
+            _ => {}
+        }
     }
 }
 
@@ -70,7 +85,12 @@ pub(super) fn layout_assignment<'a>(cmd: &str, tail: &'a str) -> Option<&'a str>
     let t = tail.trim_start();
     let mut t = t.strip_prefix('=').unwrap_or(t).trim_start();
     match cmd {
-        "hbadness" | "vbadness" | "brokenpenalty" => t = number(t, false)?,
+        "hbadness"
+        | "vbadness"
+        | "brokenpenalty"
+        | "clubpenalty"
+        | "widowpenalty"
+        | "displaywidowpenalty" => t = number(t, false)?,
         "emergencystretch" | "parindent" | "normalparindent" => {
             let unit = number(t, true)?.trim_start();
             t = ["em", "ex", "pt", "pc", "mm", "cm", "bp", "in", "zw"]

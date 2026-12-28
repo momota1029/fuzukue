@@ -10,6 +10,9 @@ enum Key {
     Leading,
     Indent,
     Hyphen,
+    Club,
+    Widow,
+    DisplayWidow,
     Bottom,
     Stretch,
     LatinModern,
@@ -17,16 +20,26 @@ enum Key {
 }
 
 impl Key {
-    fn default(self) -> &'static str {
+    fn default(self, ams: bool) -> &'static str {
         match self {
             Self::Leading => "1",
             Self::Indent => "12pt",
             Self::Hyphen => "10000",
+            Self::Club | Self::Widow if ams => "10000",
+            Self::Club | Self::Widow => "150",
+            Self::DisplayWidow => "50",
             Self::Bottom => r"\flushbottom",
             Self::Stretch => "0em",
             Self::LatinModern => "",
             Self::Optical => r"\usepackage[activate=false]{microtype}",
         }
+    }
+
+    fn penalty(self) -> bool {
+        matches!(
+            self,
+            Self::Hyphen | Self::Club | Self::Widow | Self::DisplayWidow
+        )
     }
 
     fn declaration(self, value: &str, newline: &str) -> String {
@@ -36,6 +49,9 @@ impl Key {
                 r"\setlength{{\normalparindent}}{{{value}}}{newline}\setlength{{\parindent}}{{\normalparindent}}"
             ),
             Self::Hyphen => format!(r"\brokenpenalty={value}"),
+            Self::Club => format!(r"\clubpenalty={value}"),
+            Self::Widow => format!(r"\widowpenalty={value}"),
+            Self::DisplayWidow => format!(r"\displaywidowpenalty={value}"),
             Self::Bottom | Self::Optical | Self::LatinModern => value.into(),
             Self::Stretch => format!(r"\setlength{{\emergencystretch}}{{{value}}}"),
         }
@@ -50,7 +66,16 @@ fn literal(line: &str) -> Option<(Key, &str)> {
         "usepackage" if line == r"\usepackage{lmodern}" => return Some((Key::LatinModern, line)),
         "usepackage" if optics(line).is_some() => return Some((Key::Optical, line)),
         "raggedbottom" | "flushbottom" if rest.is_empty() => return Some((Key::Bottom, line)),
-        "brokenpenalty" => (Key::Hyphen, rest.trim_start_matches([' ', '=']), ""),
+        "brokenpenalty" | "clubpenalty" | "widowpenalty" | "displaywidowpenalty" => {
+            let key = match cmd {
+                "clubpenalty" => Key::Club,
+                "widowpenalty" => Key::Widow,
+                "displaywidowpenalty" => Key::DisplayWidow,
+                _ => Key::Hyphen,
+            };
+            let rest = rest.trim_start();
+            (key, rest.strip_prefix('=').unwrap_or(rest), "")
+        }
         "linespread" => (
             Key::Leading,
             group(rest).filter(|(_, t)| t.is_empty())?.0,
@@ -72,7 +97,7 @@ fn literal(line: &str) -> Option<(Key, &str)> {
     };
     let value = value.trim();
     let number = value.strip_suffix(suffix)?;
-    if key == Key::Hyphen {
+    if key.penalty() {
         return number.parse::<i32>().ok().map(|_| (key, value));
     }
     if number.is_empty()
@@ -218,7 +243,7 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
     };
     while let Some(line) = lines.next() {
         if let Some((key, value)) =
-            literal(line).filter(|(k, _)| ams || matches!(k, Key::Hyphen | Key::Stretch))
+            literal(line).filter(|(k, _)| ams || k.penalty() || *k == Key::Stretch)
         {
             if fields.insert(key, value).is_some() {
                 return None;
@@ -240,14 +265,47 @@ struct Place {
     command: Range<usize>,
 }
 
+// Accept a row of adjacent integer assignments only when the whole
+// line is understood. Keep the author's spacing, comment and line ending.
+fn penalty_line(line: &str, base: usize) -> Option<Vec<(Key, Place)>> {
+    let mut remaining = line;
+    let mut result = vec![];
+    while let Some(tail) = remaining.strip_prefix('\\') {
+        let size = tail.find('\\').unwrap_or(tail.len()) + 1;
+        let item = remaining[..size].trim_end();
+        let (key, value) = literal(item).filter(|(k, _)| k.penalty())?;
+        let start = base + line.len() - remaining.len();
+        let at = start + item.len() - value.len();
+        result.push((
+            key,
+            Place {
+                value: at..at + value.len(),
+                command: start..start + item.len(),
+            },
+        ));
+        remaining = &remaining[size..];
+    }
+    (!result.is_empty() && remaining.is_empty()).then_some(result)
+}
+
 fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
     let mut found = BTreeMap::new();
     for (s, cmd, _) in document_commands(input) {
         let at = s.as_ptr().addr() - input.as_ptr().addr();
         match cmd {
             "begin" => return Some((at, found)),
-            "linespread" | "parindent" | "normalparindent" | "emergencystretch" | "setlength"
-            | "renewcommand" | "brokenpenalty" | "raggedbottom" | "flushbottom" => {
+            "linespread"
+            | "parindent"
+            | "normalparindent"
+            | "emergencystretch"
+            | "setlength"
+            | "renewcommand"
+            | "brokenpenalty"
+            | "clubpenalty"
+            | "widowpenalty"
+            | "displaywidowpenalty"
+            | "raggedbottom"
+            | "flushbottom" => {
                 // Bound the line scan on generated single-line preambles.
                 let start = input.ceil_char_boundary(at.saturating_sub(512));
                 let prefix = input[start..at].rsplit('\n').next()?;
@@ -256,7 +314,12 @@ fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
                         .split(['\n', '%'])
                         .next()?
                         .trim_end();
-                    if let Some((key, value)) = literal(line).filter(|_| line.len() < 512) {
+                    if line.len() >= 512 {
+                        continue;
+                    }
+                    if let Some(entries) = penalty_line(line, at) {
+                        found.extend(entries);
+                    } else if let Some((key, value)) = literal(line) {
                         let start = value.as_ptr().addr() - input.as_ptr().addr();
                         found.insert(
                             key,
@@ -293,6 +356,9 @@ pub(super) fn project(
         return None;
     }
     let input = files.get(entry)?;
+    let ams = fixed
+        .iter()
+        .any(|s| s.starts_with(r"\documentclass") && s.ends_with("{amsart}"));
     let (at, places) = locations(input)?;
     let newline = if input.contains("\r\n") { "\r\n" } else { "\n" };
     let mut edits = vec![];
@@ -301,6 +367,9 @@ pub(super) fn project(
         Key::Leading,
         Key::Indent,
         Key::Hyphen,
+        Key::Club,
+        Key::Widow,
+        Key::DisplayWidow,
         Key::Bottom,
         Key::Stretch,
         Key::LatinModern,
@@ -309,7 +378,7 @@ pub(super) fn project(
         if a.get(&key) == b.get(&key) {
             continue;
         }
-        let value = b.get(&key).copied().unwrap_or_else(|| key.default());
+        let value = b.get(&key).copied().unwrap_or_else(|| key.default(ams));
         if key == Key::LatinModern && value.is_empty() {
             let range = remove_lmodern(input)?;
             edits.push(Patch {
@@ -334,11 +403,7 @@ pub(super) fn project(
         } else if let Some(place) = places.get(&key) {
             // jsarticle distinguishes the class default from an explicit
             // zero. Leave the comment and line terminator with the author.
-            let reset = key == Key::Stretch
-                && !b.contains_key(&key)
-                && fixed
-                    .iter()
-                    .any(|s| s.starts_with(r"\documentclass") && !s.ends_with("{amsart}"));
+            let reset = key == Key::Stretch && !b.contains_key(&key) && !ams;
             let range = if reset { &place.command } else { &place.value };
             edits.push(Patch {
                 path: entry.into(),
@@ -402,6 +467,21 @@ mod tests {
         }
         assert_eq!(modified, print(old, "new"));
         Some((out, modified))
+    }
+
+    #[test]
+    fn changing_adjacent_integer_settings_leaves_the_other_bytes_in_place() {
+        let doc = "\\documentclass{amsart}\r\n\\clubpenalty=0\r\n  \\clubpenalty = +45  \\widowpenalty=-10\\displaywidowpenalty 90 % notes\r\n\\begin{document}";
+        let old = "\\clubpenalty=45\n\\widowpenalty=-10\n\\displaywidowpenalty=90\n";
+        let new = "\\clubpenalty=45\n\\widowpenalty=300\n";
+        let edited = apply(doc, old, new).unwrap().0;
+        assert_eq!(edited, doc.replace("-10", "300").replace(" 90", " 50"));
+        assert_eq!(
+            apply(&edited, new, "").unwrap().0,
+            edited.replace("+45", "10000").replace("300", "10000")
+        );
+        assert!(penalty_line(r"\clubpenalty==250", 0).is_none());
+        assert!(penalty_line(r"\clubpenalty=10\widowpenalty=\numexpr3+4\relax", 0).is_none());
     }
 
     #[test]
