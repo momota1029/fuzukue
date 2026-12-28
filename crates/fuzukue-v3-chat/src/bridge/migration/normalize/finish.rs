@@ -700,7 +700,7 @@ impl Document {
             // A trailing ':' would otherwise open a new indented argument.
             if !quoted
                 && !in_literal
-                && rest.starts_with(':')
+                && rest.trim_start_matches([' ', '\t']).starts_with(':')
                 && (matches!(insert.as_str(), "]" | "}")
                     || insert.starts_with('\\') && insert.ends_with([')', ']', '}']))
             {

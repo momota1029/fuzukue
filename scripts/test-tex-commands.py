@@ -7,7 +7,6 @@ inventory. Never run TeX or copy inventoried declarations or manuscript text.
 import argparse
 import json
 from pathlib import Path
-import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -122,8 +121,12 @@ $\rank(\bs{X}) \leq k$. $\mathbf{X}\in\R,\boldsymbol{x}\in\R,\boldsymbol{\varthe
         word = "Second" if lang == "true" else "First"
         assert body.lstrip().startswith(word) and r"\else" not in body, body
         assert all(s in body for s in (expected, "bb(R)", "bold(X)", "bold(italic(X))", "bold(italic(x)) in", "bold(theta.alt)")), body
-        assert re.search(r"Figure 1: First plot|\\figcaption.*First plot", body), body
-        assert re.search(r"Table 1: Small sample|\\tablecaption.*Small sample", body), body
+        assert r'''\figure_block(centered=false):
+    \figcaption(ref="fig_graph"):
+        First plot''' in body, body
+        assert r'''\table_block(centered=false):
+    \tablecaption(ref="tab_tiny"):
+        Small sample''' in body, body
 
 
 def check_grouped_commands(tool, yulang):
@@ -273,7 +276,10 @@ def check_named_styles(tool, yulang):
     for part in ("my small = size 10", "my scriptsize = size 8", "my red = textcolor(255, 0, 0)",
                  "my LinkTone_text = textcolor(51, 102, 153)"):
         assert part in head, (part, draft)
-    assert r"\small{" in body and r"\scriptsize[脚注。]" in body, draft
+    assert r"""\frame[短い命令]:
+    \small:
+        \navy[見出し]""" in body, draft
+    assert "\n        " + r"\scriptsize[脚注。]" in body, draft
     assert body.count(r"\red[") == body.count(r"\LinkTone_text[") == 3, draft
     assert r"\fit(" not in body and r"\textcolor(" not in body, draft
     assert len(math) == 2 and not any(x.get("reason") for x in math), draft

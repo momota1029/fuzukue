@@ -3949,6 +3949,46 @@ Normal again.
         )
     }
     #[test]
+    fn trimmed_footnotes_and_spaced_punctuation_keep_the_next_sentence() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{article}
+\begin{document}
+Texte\footnote{% lead
+Note 35\% complète.% end
+} puis \texttt{pause} :
+
+Suite du texte.
+\end{document}",
+            &[
+                r"\footnote[",
+                "complète.]",
+                r#"\code("pause"); :"#,
+                "Suite du texte.",
+            ],
+        )
+    }
+
+    #[test]
+    fn gather_rows_keep_split_and_align_breaks_inside_their_own_cells() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+\begin{gather*}
+\begin{split}f(x)&=x+1\\&=1+x\end{split}\\[4pt]
+\begin{align}a&=1,\\b&=2\end{align}
+\end{gather*}
+\end{document}",
+            &[
+                "gather(aligned(",
+                "f(x) & =x+1;",
+                "& =1+x",
+                "a & =1,",
+                "b & =2",
+            ],
+        )
+    }
+
+    #[test]
     fn multline_and_gather_preserve_rows_without_inventing_alignment_points() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

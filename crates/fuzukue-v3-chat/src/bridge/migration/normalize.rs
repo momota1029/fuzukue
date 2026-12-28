@@ -1961,7 +1961,11 @@ impl Document {
                         || end.ends_with("$$")
                     {
                         self.text.push('\n');
-                    } else {
+                    } else if !t.is_empty() || s.ends_with('\n') {
+                        // Trimming an argument (e.g. a footnote) can leave
+                        // a final comment without its newline. Passing it
+                        // on would also comment out the generated closing
+                        // delimiter, and possibly the following paragraph.
                         self.text.push_str(&s[..s.len() - t.len()]);
                     }
                 } else {

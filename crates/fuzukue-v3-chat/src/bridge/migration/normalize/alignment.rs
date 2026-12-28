@@ -76,8 +76,8 @@ pub(super) fn tagged_rows(body: &str) -> Option<&str> {
 // Within a box, argument, delimiter or matrix, the row breaks belong
 // to the inner formula. Preserve a leading & even when some (or all)
 // of the left-hand cells are empty.
-pub(super) fn nested_alignment(s: &str) -> Option<&'static str> {
-    let (body, _) = super::environments::parts(s, "aligned")?;
+pub(super) fn nested_alignment(s: &str, env: &str) -> Option<&'static str> {
+    let (body, _) = super::environments::parts(s, env)?;
     let body = super::option(body)
         .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
         .map_or(body, |(_, rest)| rest);

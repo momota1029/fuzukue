@@ -1794,15 +1794,17 @@ impl Document {
                         }
                     }
                     let name = match env {
-                        "aligned"
+                        "aligned" | "split" | "align" | "align*"
                             if cmd == "begin"
                                 && (nested
                                     || context != MathContext::Sequence
                                     || !grid.is_empty()) =>
                         {
-                            Some(alignment::nested_alignment(next).unwrap_or(""))
+                            Some(alignment::nested_alignment(next, env).unwrap_or(""))
                         }
-                        "aligned" if cmd == "end" && grid.last() == Some(&"aligned") => {
+                        "aligned" | "split" | "align" | "align*"
+                            if cmd == "end" && grid.last() == Some(&"aligned") =>
+                        {
                             Some("aligned")
                         }
                         "gathered"
