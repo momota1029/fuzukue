@@ -47,6 +47,26 @@ impl Token<'_> {
     }
 }
 
+// TeX consumes two individual unbraced tokens in \frac12 and \binom nk.
+// Keep their source ranges separate while still treating a normal page
+// number, year, or grouped numerator as a single editable token.
+fn compact_argument(before: &[Token<'_>], leaf: usize) -> bool {
+    let command = |token: &Token<'_>| {
+        token.leaf == leaf
+            && matches!(
+                token.value,
+                r"\frac" | r"\dfrac" | r"\tfrac" | r"\binom" | r"\tbinom" | r"\dbinom"
+            )
+    };
+    match before {
+        [.., op] if command(op) => true,
+        [.., op, arg] if command(op) && arg.leaf == leaf => {
+            arg.value.len() == 1 && arg.value.as_bytes()[0].is_ascii_alphanumeric()
+        }
+        _ => false,
+    }
+}
+
 // The key and toc flag precede the printed title in Yumark. Matching them
 // to a trailing TeX \label or \addcontentsline would jump past the title.
 // Keep the whole prefix as a token: a change in it still needs a structured
@@ -130,6 +150,8 @@ fn lex<'a>(
             } else if let Some(sym) = tail.chars().next() {
                 tail = &tail[sym.len_utf8()..];
             }
+        } else if tex && c.is_ascii_alphanumeric() && compact_argument(out, leaf) {
+            // The single character has already been consumed.
         } else if c.is_ascii_alphabetic() {
             tail = tail.trim_start_matches(|v: char| v.is_ascii_alphabetic());
         } else if c.is_ascii_digit() {
@@ -356,6 +378,14 @@ impl<'a> Correspondence<'a> {
             let a = self.raw[first];
             let b = self.raw[last];
             ensure!(a.leaf == b.leaf, "変更が複数の原本にまたがっています");
+            if first == last
+                && a.value.len() == 1
+                && a.value.as_bytes()[0].is_ascii_alphanumeric()
+                && compact_argument(&self.raw[..first], a.leaf)
+                && text.chars().nth(1).is_some()
+            {
+                text = format!("{{{text}}}");
+            }
             let file = &self.files[&self.leaves[a.leaf].path];
             for pair in self.raw[first..=last].windows(2) {
                 let gap = &file[pair[0].end()..pair[1].offset];
@@ -982,6 +1012,61 @@ fn edits_next_to_pdf_strings_stay_outside_both_arguments() -> Result<()> {
         }
         assert_eq!(target, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn fractional_locator_edits_preserve_original_delimiters_and_group_multiple_digits() -> Result<()> {
+    let text = r"See \cite[Section~3\(\frac12\).20, pp.~143--144]{sample}.";
+    let printed = r"See \cite[Section~3$ \frac{1}{2} $.20, pp.~143--144]{sample}.";
+    let files = BTreeMap::from([("paper.tex".into(), text.into())]);
+    let leaves = [Leaf {
+        path: "paper.tex".into(),
+        start: 0,
+        end: text.len(),
+    }];
+    for (num, den, raw) in [
+        ("1", "3", r"\frac13"),
+        ("4", "5", r"\frac45"),
+        ("1", "17", r"\frac1{17}"),
+        ("21", "2", r"\frac{21}2"),
+    ] {
+        let after = printed.replace(r"\frac{1}{2}", &format!(r"\frac{{{num}}}{{{den}}}"));
+        let mut actual = text.to_owned();
+        for patch in transfer(
+            printed,
+            &after,
+            &files,
+            &leaves,
+            true,
+            &serde_json::Value::Null,
+        )?
+        .into_iter()
+        .rev()
+        {
+            actual.replace_range(patch.start..patch.end, &patch.text);
+        }
+        assert_eq!(actual, text.replace(r"\frac12", raw));
+    }
+    let tokens = tokens(r"\binom nk 2026 \frac{123}{456} \fraction 12", true)?;
+    assert_eq!(
+        tokens.iter().map(|t| t.value).collect::<Vec<_>>(),
+        [
+            r"\binom",
+            "n",
+            "k",
+            "2026",
+            r"\frac",
+            "{",
+            "123",
+            "}",
+            "{",
+            "456",
+            "}",
+            r"\fraction",
+            "12"
+        ]
+    );
     Ok(())
 }
 
