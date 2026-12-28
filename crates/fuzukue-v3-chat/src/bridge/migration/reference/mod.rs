@@ -21,8 +21,10 @@ use std::collections::BTreeMap;
 // layout. Version 7 includes optical line breaks in AMS articles.
 // Version 8 accounts for JS display arrays, AMS title glue, short
 // display skips and the extension font selected by lmodern.
+// Version 9 accounts for paragraph break penalties, AMS run-in
+// headings, bibliography labels and inline math spacing.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 8;
+const LAYOUT_VERSION: u64 = 9;
 
 #[derive(Deserialize)]
 struct Layout {
