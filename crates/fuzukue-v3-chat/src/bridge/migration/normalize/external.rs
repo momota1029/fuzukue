@@ -572,7 +572,7 @@ impl Document {
                 format!("{name} ")
             };
             if math {
-                let number = self.math_reference(key);
+                let number = self.math_reference(key, false);
                 self.text
                     .push_str(&format!("\\text{{{sep}{name}{number}}}"));
             } else {

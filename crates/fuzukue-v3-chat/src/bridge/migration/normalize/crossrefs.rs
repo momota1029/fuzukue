@@ -405,7 +405,7 @@ impl CrossRefs {
         }
     }
 
-    fn name(&self, what: &str, cap: bool, many: bool) -> Option<&str> {
+    pub(super) fn name(&self, what: &str, cap: bool, many: bool) -> Option<&str> {
         let pair = self
             .capital
             .get(what)
@@ -780,28 +780,41 @@ impl Document {
     }
 
     pub(super) fn math_link(&mut self, cmd: &str, key: &str) -> String {
-        if !matches!(cmd, "cref" | "Cref") {
-            return self.math_reference(key);
+        if !matches!(cmd, "cref" | "Cref" | "autoref") {
+            return self.math_reference(key, matches!(cmd, "eqref" | "myref"));
         }
         let mut out = String::new();
         for (n, k) in key.split(',').map(str::trim).enumerate() {
             if n > 0 {
                 out.push_str(", ");
             }
-            if let Some(kind) = self.crossrefs.labels.get(k) {
-                if let Some(name) = self
-                    .crossrefs
-                    .name(kind, cmd == "Cref", false)
+            let mut parens = false;
+            let mut named = false;
+            let primary = self.crossrefs.aliases.get(k).map_or(k, String::as_str);
+            if let Some(kind) = self.crossrefs.labels.get(primary) {
+                parens = kind == "equation" && cmd != "autoref";
+                let auto = (cmd == "autoref")
+                    .then(|| self.macros.get(&format!("{kind}autorefname")))
+                    .flatten()
+                    .filter(|(n, _)| *n == 0)
+                    .map(|(_, name)| name.trim());
+                if let Some(name) = auto
+                    .or_else(|| self.crossrefs.name(kind, cmd != "cref", false))
                     .or_else(|| self.theorems.get(kind).map(String::as_str))
                     .filter(|s| s.chars().all(|c| c.is_alphanumeric() || c == ' '))
                 {
+                    named = true;
                     out.push_str(name);
                     if name.is_ascii() {
                         out.push(' ');
                     }
                 }
             }
-            out.push_str(&self.math_reference(k));
+            let marker = self.markers.len();
+            out.push_str(&self.math_reference(k, parens));
+            if !named && self.numbering.links.contains_key(&marker) {
+                self.numbering.infer_name.insert(marker, cmd != "cref");
+            }
         }
         out
     }

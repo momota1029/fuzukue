@@ -423,6 +423,9 @@ impl Document {
                 }
             }
         }
+        let live = self
+            .numbering
+            .math_links(old, &reply["map"], self, &mut changes);
         let mut seen = vec![false; self.markers.len()];
         let mut literals = old
             .match_indices("\\literal(\"")
@@ -489,8 +492,23 @@ impl Document {
                 });
                 continue;
             }
-            if self.numbering.links.contains(&id) {
-                let value = numbers.get(&insert).cloned().unwrap_or(insert);
+            if let Some(&form) = self.numbering.links.get(&id) {
+                if live.contains(&at) {
+                    continue;
+                }
+                let value = if let Some(value) = numbers.get(&insert) {
+                    if form == numbering::MathLink::EqRef {
+                        value.clone()
+                    } else {
+                        value
+                            .strip_prefix('(')
+                            .and_then(|n| n.strip_suffix(')'))
+                            .unwrap_or(value)
+                            .to_owned()
+                    }
+                } else {
+                    insert
+                };
                 changes.push(Change {
                     start: at,
                     end: old.len() - rest.len(),

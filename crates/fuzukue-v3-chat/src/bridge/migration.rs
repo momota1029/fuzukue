@@ -350,6 +350,10 @@ impl Project {
             (!book.bib.is_empty()).then_some(outputs.bibliography.as_str()),
         )?;
         if changed {
+            doc.note_math_links(
+                response["source"].as_str().context("Empty draft")?,
+                &response["map"],
+            );
             doc.record_manifest(&mut manifest);
             card_spans(&doc, &response["map"], &mut manifest)?;
             response["map"]["project"] = manifest;
@@ -518,6 +522,7 @@ impl Project {
             // assigned heading and frame names are available. The host checks the
             // source ranges and map against the normalized TeX below.
             doc.resolve_links(map);
+            doc.note_math_links(source, map);
             if flatten {
                 manifest["flatten_highlights"] = json!(true);
             }
@@ -4177,10 +4182,50 @@ See $\eqref{eq:later}$.
                 r#"\tag("UI")"#,
                 r#"\tag_plain("Q")"#,
                 r"z=3 \numbered",
-                "(UI)",
+                r#"See $ \eqnum("eq_later") $."#,
             ],
         )
     }
+    #[test]
+    fn missing_and_repeated_math_targets_round_trip_through_the_manifest() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none() {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "ambiguous".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        let path = project.root.join("main.tex");
+        let input = r"\documentclass{amsart}
+\begin{document}
+\[a\overset{\eqref{eq:twice}}{=}b\underset{\ref{missing}}{=}c\]
+\begin{equation}\label{eq:twice}a=1\end{equation}
+\begin{equation}\label{eq:twice}a=2\end{equation}
+\end{document}";
+        std::fs::write(&path, input)?;
+        let (folder, source, map) = project.document_draft("main.tex")?;
+        for key in ["eq:twice", "missing"] {
+            assert!(source.contains(&format!("\"{key}\"")), "{source}");
+            let note = format!("数式内の参照先を確認: {key}");
+            assert!(map["project"]["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == &note));
+        }
+        assert!(!source.contains(r"\eqnum("));
+        project.verify_migration(&folder, &source, &map)?;
+        let mut forged = map.clone();
+        forged["project"]["notes"] = serde_json::json!([]);
+        assert!(project.verify_migration(&folder, &source, &forged).is_err());
+        std::fs::write(path, input.replace("a=2", "a=3"))?;
+        assert!(project.verify_migration(&folder, &source, &map).is_err());
+        Ok(())
+    }
+
     #[test]
     fn talkstyle_columns_stay_in_separate_placed_panels() -> Result<()> {
         let input = r"\documentclass[aspectratio=169]{beamer}
@@ -4484,8 +4529,7 @@ c &=& d
             "cal(F)",
             "subset.eq bb(R)^*",
             "\\align:\n    $$:eq_A\n        A & = mat(\n            1, 2;\n            3, 4\n        )",
-            r"a & = & b \numbered",
-            r"c & = & d \numbered",
+            "$$::\n    a & = & b \\\n    c & = & d\n$$",
             "cases(",
             r#"limits("arg min")"#,
             r#"limits("arg max")"#,

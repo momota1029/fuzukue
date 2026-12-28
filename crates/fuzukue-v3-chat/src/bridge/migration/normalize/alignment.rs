@@ -1,7 +1,7 @@
 //! Keep the importer's label map for every row, then join the translated
 //! ranges in a single editable Yumark alignment. Never split nested arrays,
 //! grouped arguments or escaped control symbols on their own line breaks.
-use super::{ams, command, group, strip_comments, Document, Result};
+use super::{ams, command, environments, group, numbering, strip_comments, Document, Result};
 
 pub(super) fn display_group(source: &str) -> &str {
     let Some((inner, after)) = group(source.trim()) else {
@@ -451,6 +451,73 @@ impl<'a> Array<'a> {
 }
 
 impl Document {
+    // A native $$:: display owns a single outer counter. Normalize the
+    // rows separately to retain the same macros, aliases and annotations
+    // as an ordinary equation. Group only fully numbered rows.
+    pub(super) fn subequations(&mut self, body: &str) -> Result<bool> {
+        let clean = strip_comments(body);
+        let mut rest = clean.trim();
+        let mut parent = None;
+        if let Some((key, tail)) = rest.strip_prefix(r"\label").and_then(group) {
+            parent = Some(key);
+            rest = self.crossrefs.after_aliases(key, tail).trim_start();
+        }
+        let mut lines = Vec::new();
+        while !rest.is_empty() {
+            let Some((env, tail)) = rest.strip_prefix(r"\begin").and_then(group) else {
+                return Ok(false);
+            };
+            let Some((inner, after)) = environments::parts(tail, env) else {
+                return Ok(false);
+            };
+            let inner = inner.trim();
+            match env {
+                "equation" => lines.push(inner),
+                "align" | "alignat" | "gather" | "eqnarray" => {
+                    let body = if env == "alignat" {
+                        let Some((_, tail)) =
+                            group(inner).filter(|(n, _)| n.parse::<usize>().is_ok())
+                        else {
+                            return Ok(false);
+                        };
+                        tail
+                    } else {
+                        inner
+                    };
+                    let Some(rows) = rows(body).filter(|r| !r.is_empty()) else {
+                        return Ok(false);
+                    };
+                    lines.extend(rows);
+                }
+                _ => return Ok(false),
+            }
+            rest = after.trim_start();
+        }
+        if lines.is_empty()
+            || clean.len() + 32 * lines.len() > 4096
+            || lines.iter().any(|s| {
+                s.is_empty()
+                    || s.matches(r"\label{").count() > 1
+                    || numbering::suppressed(s)
+                    || numbering::tag(s).is_some()
+            })
+        {
+            return Ok(false);
+        }
+        self.paragraph();
+        self.text.push_str(r"\begin{subequations}");
+        if let Some(key) = parent {
+            self.text.push_str(&format!(r"\label{{{key}}}"));
+        }
+        for row in lines {
+            self.text.push('\n');
+            self.formula(r"\begin{equation}", row, r"\end{equation}")?;
+        }
+        self.text.push_str("\n\\end{subequations}");
+        self.paragraph();
+        Ok(true)
+    }
+
     pub(super) fn alignment(&mut self, kind: &str, body: &str) -> Result<bool> {
         let clean = strip_comments(body);
         let Some(lines) = rows(&clean).filter(|v| !v.is_empty()) else {

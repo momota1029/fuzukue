@@ -3329,6 +3329,15 @@ impl Document {
                             self.paragraph();
                             self.notes.insert("REVTeX の段抜き・表の罫線を確認".into());
                         }
+                        "subequations"
+                            if open
+                                && !self.slides
+                                && let Some((body, after)) =
+                                    environments::parts(tail, "subequations")
+                                && self.subequations(body)? =>
+                        {
+                            next = after;
+                        }
                         "subequations" => {
                             self.paragraph();
                             self.notes

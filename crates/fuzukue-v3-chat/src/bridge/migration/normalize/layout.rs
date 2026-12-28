@@ -749,9 +749,11 @@ impl Layout {
         let [r, g, b] = self.ink.unwrap_or([22, 54, 82]);
         self.lecture(markers, changes, helper);
         let continuous = self.document_equations
-            && map["math"]["formulas"]
-                .as_array()
-                .is_some_and(|formulas| formulas.iter().any(|f| f["kind"] == "equation"));
+            && map["math"]["formulas"].as_array().is_some_and(|formulas| {
+                formulas
+                    .iter()
+                    .any(|f| matches!(f["kind"].as_str(), Some("equation" | "subequations")))
+            });
         if self.grid.is_some() || continuous {
             let (cols, leading, lines) = self
                 .grid

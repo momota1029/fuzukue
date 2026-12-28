@@ -951,6 +951,43 @@ $x$の値。
 """)
     yield Case("xspcode", "和(文)の[括弧]の内側。和+欧,文.文:文;文 \\%文。和A文。\n")
     yield Case("custom-tags", CUSTOM_TAGS, preamble="\\usepackage{amsmath,hyperref}\n")
+    yield Case("formula-branches", r"""\section{連立方程式}
+二つの式を比べる。
+\[ a\overset{\eqref{eq:b}}{=}b \]
+\begin{subequations}\label{eq:pair}
+\begin{align}
+  a &= 1\label{eq:a}\\
+  b &= 2\label{eq:b}
+\end{align}
+\end{subequations}
+\begin{equation}\label{eq:next}c=3\end{equation}
+\[
+  A\xrightarrow{\text{\ref*{eq:a}, \eqref{eq:pair}}}B
+\]
+""", preamble="\\usepackage{amsmath,hyperref}\n")
+    yield Case("formula-tags", r"""\section{式番号}
+先の式と後の式を比べる。
+\begin{equation*}x=0\tag*{特例A}\label{eq:s}\end{equation*}
+\[
+  X\xleftarrow[\ref{eq:s}]{\eqref{eq:a}}Y
+\]
+\begin{equation*}y=1\tag{通常B}\label{eq:a}\end{equation*}
+\[x\underset{\eqref{eq:a}}{+}y=1\]
+""", preamble="\\usepackage{amsmath,hyperref}\n")
+    yield Case("formula-links", r"""\section{準備}\label{sec:intro}
+番号の例。
+\begin{equation}\label{eq:first}a=1\end{equation}
+\[
+  a\overset{\eqref{eq:later}}{=}b
+\]
+\newpage
+番号の続き。
+\setcounter{equation}{9}
+\begin{equation}\label{eq:later}b=1\end{equation}
+\[
+  A\xrightarrow{\text{\ref{sec:intro}, \eqref{eq:first}}}B
+\]
+""", preamble="\\usepackage{amsmath,hyperref}\n")
     yield Case("label-aliases", r"""\section{基本}\label{sec:one}\label{sec:also}
 参照は第\ref{sec:also}節の式\eqref{eq:other}と式\eqref{eq/part=2}。
 \begin{equation}\label{eq:a}\csname ltx@label\endcsname{eq:other}
@@ -2402,7 +2439,7 @@ def test(case, folder, cli, env):
             page.draw_rect(page.rect, color=None, fill=(0, 0, 0))
             graphic.save(path / "block.pdf")
         images.append("--images")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end", "lecture-cover", "lecture-references") or case.name.startswith(("typed-refs", "matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "outline-", "steps-")) else 1):
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end", "lecture-cover", "lecture-references") or case.name.startswith(("formula-", "typed-refs", "matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "outline-", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":

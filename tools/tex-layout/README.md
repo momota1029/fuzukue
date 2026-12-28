@@ -12,7 +12,7 @@ python3 -B scripts/build-tex-layout.py --source-only --yulang ../yulang --out /t
 末尾に図がある場合は図の閉じ括弧の後になる。波括弧でスライド全体を囲んだときは、その閉じ括弧の前になる。
 実行時に生成されたスライドなどで位置を一意に定められない場合は挿入位置を返さない。
 手元でも配布版と同じ動作を試すには、展開先で `yumark_canvas` をビルドする。
-Windows の `scripts/fuzukue-v3.ps1` では展開先を `-Yuami` に指定する。
+Windows の `scripts/fuzukue-v3.ps1` では展開先を `-Yulang` に指定する。
 `python3 -B scripts/test-v3-indent.py /path/to/fuzukue-v3-server` で、
 本文・資料の組版、編集位置、診断からの復帰、PDF と TeX の出力を検査できる。
 

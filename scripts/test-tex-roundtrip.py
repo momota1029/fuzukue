@@ -39,7 +39,7 @@ FLOWS = JS["TABLE_LITERALS"] | {
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
     "book-explicit-toc", "book-page-titles", "book-header-a4", "book-header-iso", "book-header-jis", "book-header-oneside",
-    "runin-fonts", "runin-break", "custom-tags", "label-aliases", "math-styles", "math-accents", "fence-scripts",
+    "runin-fonts", "runin-break", "custom-tags", "label-aliases", "formula-links", "formula-tags", "formula-branches", "math-styles", "math-accents", "fence-scripts",
     "page-points", "matter", "jsreport", "book-parts-toc",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks", "theorem-title-spaces",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
@@ -76,6 +76,11 @@ def export_case(api, file, name, directory, documents):
         raise ValueError("unexpected file command in generated fixture")
     required = {
         "custom-tags": [r"\tag*{特例A}", r"\tag{通常B}"],
+        "formula-links": [r"\eqref{eq:first}", r"\eqref{eq:later}", r"\ref{sec:intro}"],
+        "formula-tags": [r"\eqref{eq:a}", r"\ref{eq:s}", r"\tag*{特例A}", r"\tag{通常B}"],
+        "formula-branches": [r"\begin{subequations}", r"\label{eq:pair}", r"\begin{align}",
+                             r"\label{eq:a}", r"\label{eq:b}", r"\end{subequations}",
+                             r"\eqref{eq:b}", r"\eqref{eq:pair}", r"\ref*{eq:a}"],
         "table-literals": [r"\subsection*{\texttt{notes/short-table.tex}}", r"{\small \texttt{sec:long-result-id}}"],
         "manual-refs-left": [r"\begin{thebibliography}{10}", r"\raggedright", r"\bibitem{j}"],
         "manual-refs-jsbook": [r"\begin{thebibliography}{10}", r"\cite{a}", r"\cite{j}"],
@@ -280,6 +285,41 @@ def links(doc):
     return sorted(result)
 
 
+def check_formula_links(original, result, *, branches=False):
+    # Compare both notes and their bases, including the shaft of the
+    # arrow. Align by x rather than the PDF painting order.
+    for before, after in zip(original, result, strict=True):
+        def areas(page):
+            return sorted((entry["from"] for entry in page.get_links()), key=lambda r: r.x0)
+
+        boxes = areas(before)
+        other = areas(after)
+        if any(left.intersects(right) for i, left in enumerate(other) for right in other[i+1:]):
+            raise ValueError(f"overlapping math links {other}")
+        for a, b in zip(boxes, other, strict=True):
+            if max(abs(x - y) for x, y in zip(a, b)) > .05:
+                raise ValueError(f"displaced hit area {a} → {b}")
+        top = min(b.y0 for b in boxes) - 2
+        bottom = max(b.y1 for b in boxes) + 10
+
+        def row(page):
+            points = [(x, y, unicodedata.normalize("NFKC", chr(c)))
+                      for run in page.get_texttrace()
+                      for c, _, (x, y), _ in run["chars"]
+                      if top <= y <= bottom and not chr(c).isspace()]
+            if branches:
+                # Include the numbers at the margin and the annotated
+                # operators above and below the subequations group.
+                return sorted((p for p in points if p[2] in ("a", "b", "A", "1", "2")),
+                              key=lambda p: (round(p[1]), p[0]))
+            return sorted(points)
+
+        a, b = row(before), row(after)
+        if not a or any(l != r or max(abs(x - u), abs(y - v)) > .05
+                        for (x, y, l), (u, v, r) in zip(a, b, strict=True)):
+            raise ValueError(f"displaced annotated operator {a} → {b}")
+
+
 def check_text(name, migrated, exported):
     def compact(page):
         return "".join(unicodedata.normalize("NFKC", page.get_text()).split())
@@ -395,6 +435,29 @@ def compile_and_check(name, directory, tex, env):
             if name in JS["TABLE_LITERALS"]:
                 JS["check_table_literals"](x, z)
         targets = links(migrated)
+        if name == "formula-links":
+            if targets != [(0, 1), (1, 0), (1, 0)] or links(original) != targets:
+                raise ValueError(f"missing or displaced math links {targets}")
+            check_formula_links(original, migrated)
+            check_formula_links(original, exported)
+        if name == "formula-branches":
+            if targets != [(0, 0)] * 2 or targets != links(original):
+                raise ValueError(f"branch links or unlinked star reference changed {targets}")
+            for doc in (migrated, exported):
+                check_formula_links(original, doc, branches=True)
+            for doc in (original, migrated, exported):
+                row = unicodedata.normalize("NFKC", "".join(doc[0].get_text().split()))
+                if row.count("1a") != 2 or row.count("(1b)") != 2 or "(1)" not in row or "(2)" not in row:
+                    raise ValueError(f"wrong parent, branch or following number {row}")
+        if name == "formula-tags":
+            if targets != [(0, 0)] * 3 or targets != links(original):
+                raise ValueError(f"lost literal tags in math {targets}")
+            for doc in (migrated, exported):
+                # Math italic A in a bare reference is extracted as U+1D434
+                # by Latin Modern Math and as an ASCII A by CMMI7.
+                row = unicodedata.normalize("NFKC", "".join(doc[0].get_text().split()))
+                if row.count("特例A") != 2 or row.count("通常B") != 3:
+                    raise ValueError(f"wrong equation tags {row}")
         if name.startswith("link-colors-") and links(original) != targets:
             raise ValueError(f"original link destinations {links(original)} → {targets}")
         if links(exported) != targets:

@@ -1683,7 +1683,7 @@ impl Japanese {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|item| item["kind"] == "equation")
+                .any(|item| matches!(item["kind"].as_str(), Some("equation" | "subequations")))
         {
             args.push(r#"equations="document""#.into());
         }

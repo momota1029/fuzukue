@@ -200,6 +200,12 @@ impl Document {
                         body = tail;
                         continue;
                     }
+                    "ref" if t.trim_start().strip_prefix('*').and_then(group).is_some() => {
+                        let (key, tail) = group(&t.trim_start()[1..]).unwrap();
+                        label.push_str(&self.math_number(key, numbering::MathLink::TextPlain));
+                        body = tail;
+                        continue;
+                    }
                     "myref" | "autoref" | "eqref" | "ref" | "pageref" | "cref" | "Cref"
                         if group(t).is_some() =>
                     {
@@ -207,6 +213,8 @@ impl Document {
                         if cmd == "pageref" {
                             label.push_str(key);
                             self.notes.insert("式内のページ参照をラベル名で表示".into());
+                        } else if cmd == "ref" {
+                            label.push_str(&self.math_number(key, numbering::MathLink::TextRef));
                         } else {
                             label.push_str(&self.math_link(cmd, key));
                         }

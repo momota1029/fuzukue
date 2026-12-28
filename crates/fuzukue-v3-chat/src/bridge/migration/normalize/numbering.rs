@@ -2,7 +2,8 @@
 //! Keep global article numbers and literal AMS tags on the same display
 //! as their anchors. Resolve references inside math after all forward
 //! definitions have been seen, without rewriting quoted prose.
-use super::{finish::Change, group, strip_comments, BTreeMap, BTreeSet, Document};
+mod links;
+use super::{finish::Change, group, strip_comments, BTreeMap, Document};
 use serde_json::Value;
 
 struct Tag {
@@ -92,16 +93,58 @@ fn tag_text(mut value: &str) -> &str {
     value
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MathLink {
+    Ref,
+    EqRef,
+    Plain,
+    TextRef,
+    TextPlain,
+}
+
+impl MathLink {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Ref => r#"\refnum(""#,
+            Self::EqRef => r#"\eqnum(""#,
+            Self::Plain => r#"\refnum_plain(""#,
+            Self::TextRef => r#"\refnum(text=true, ""#,
+            Self::TextPlain => r#"\refnum_plain(text=true, ""#,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Numbers {
     tags: BTreeMap<usize, Tag>,
-    pub(super) links: BTreeSet<usize>,
+    // Keep the display convention even when two references share a key.
+    pub(super) links: BTreeMap<usize, MathLink>,
+    // Some labels are introduced by a macro, so their family is known
+    // only after the document pass has created the corresponding item.
+    pub(super) infer_name: BTreeMap<usize, bool>,
 }
 
 impl Document {
-    pub(super) fn math_reference(&mut self, key: &str) -> String {
+    pub(super) fn math_reference(&mut self, key: &str, parens: bool) -> String {
+        self.math_number(
+            key,
+            if parens {
+                MathLink::EqRef
+            } else {
+                MathLink::Ref
+            },
+        )
+    }
+
+    pub(super) fn math_number(&mut self, key: &str, form: MathLink) -> String {
+        let expanded = self.expanded_key(key);
+        let key = expanded.as_deref().unwrap_or(key).trim();
         if let Some(value) = self.external_number(key, false) {
-            return value;
+            return if form == MathLink::EqRef {
+                format!("({value})")
+            } else {
+                value
+            };
         }
         let key = self
             .crossrefs
@@ -118,9 +161,7 @@ impl Document {
                 .insert("数式内に複雑なラベル。参照先を確認".into());
             return key.to_owned();
         }
-        self.notes
-            .insert("数式内の参照は移行時の番号で固定。編集後は参照先を照合".into());
-        self.numbering.links.insert(self.markers.len());
+        self.numbering.links.insert(self.markers.len(), form);
         self.mark(key)
     }
 }
@@ -206,7 +247,7 @@ impl Numbers {
                         references.insert(key.into(), format!("({theorem})"));
                     }
                 }
-                Some("equation") => {
+                Some("equation" | "subequations") => {
                     let (Some(start), Some(end), Some(at)) = (
                         item["yu_start"].as_u64(),
                         item["yu_end"].as_u64(),
@@ -241,7 +282,7 @@ impl Numbers {
                     if let Some(key) = label {
                         references.insert(key.into(), format!("({n})"));
                     }
-                    if !numbered && custom.is_none() {
+                    if item["kind"] == "subequations" || !numbered && custom.is_none() {
                         continue;
                     }
                     display_tag(old, start, block, custom, &n, changes);
@@ -305,6 +346,12 @@ impl Numbers {
                     references.insert(key.to_owned(), format!("({value})"));
                 }
             }
+        }
+        // A repeated TeX label is ambiguous. Never turn it into the
+        // number of whichever display happened to be visited last.
+        if !self.links.is_empty() {
+            let labels = links::targets(map);
+            references.retain(|key, _| matches!(labels.get(key.as_str()), Some(Some(_))));
         }
         references
     }

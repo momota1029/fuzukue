@@ -1250,7 +1250,8 @@ impl Document {
                 }
                 if *n == 1 && short.contains(r"\hyperref[#1]") && group(t).is_some() {
                     let (key, tail) = group(t).unwrap();
-                    let link = self.math_reference(key);
+                    let parens = short.contains(r"(\ref") || short.contains(r"\eqref");
+                    let link = self.math_reference(key, parens);
                     self.text.push_str(&format!("\\text{{{link}}}"));
                     s = tail;
                     continue;
@@ -2163,7 +2164,13 @@ impl Document {
                     s = a;
                     self.notes.insert(format!("式の設定: \\{cmd}{{{v}}}"));
                 }
-                "eqref" | "ref" | "cref" | "Cref" if group(t).is_some() => {
+                "ref" if t.trim_start().strip_prefix('*').and_then(group).is_some() => {
+                    let (key, tail) = group(&t.trim_start()[1..]).unwrap();
+                    let link = self.math_number(key, numbering::MathLink::Plain);
+                    self.text.push_str(&format!("\\text{{{link}}}"));
+                    s = tail;
+                }
+                "eqref" | "ref" | "autoref" | "cref" | "Cref" if group(t).is_some() => {
                     let (key, tail) = group(t).unwrap();
                     let link = self.math_link(cmd, key);
                     self.text.push_str(&format!("\\text{{{link}}}"));

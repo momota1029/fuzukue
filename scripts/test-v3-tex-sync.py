@@ -2285,6 +2285,92 @@ def typed_references(root):
     request(root, "clean", draft.name)
 
 
+def formula_references(root):
+    root.mkdir()
+    main, draft = root / "main.tex", root / "main.yu"
+    tex = r"""\documentclass[uplatex]{jsarticle}
+\usepackage{amsmath,amsthm,hyperref}
+\newtheorem{lem}{補題}
+\providecommand{\lemautorefname}{補題}
+\newcommand{\myref}[1]{\hyperref[#1]{\textsf{(\ref*{#1})}}}
+\begin{document}
+\section{準備}\label{sec:start}
+比較する。\eqref{eq:first}を使う。
+\[
+  a\overset{\eqref{eq:first}}{=}b % keep this spacing
+\]
+\begin{lem}\label{lem:split}
+  質量を固定する。
+\end{lem}
+\begin{equation}\label{eq:first}a=1\end{equation}
+\begin{equation}\label{eq:later}b=1\end{equation}
+\[
+  A\xrightarrow{\text{\autoref{lem:split}と\myref{eq:later}}}B
+\]
+\end{document}
+"""
+    main.write_bytes(tex.encode())
+    request(root, "applied", main.name, "sync")
+    initial = draft.read_text(encoding="utf-8")
+    assert r'overset(\eqnum("eq_first"),=)' in initial, initial
+    assert r'"補題" \refnum("lem_split") "と" \eqnum("eq_later")' in initial, initial
+    assert not any("数式内の参照" in s for s in json.loads(
+        draft.with_suffix(".yu.map.json").read_bytes())["project"]["notes"])
+    # A coauthor edits the lemma while I change only the first math target.
+    change(main, "質量を固定する", "質量を保存する")
+    change(draft, r'\eqnum("eq_first")', r'\eqnum("eq_later")')
+    request(root, "applied", draft.name, "sync")
+    expected = tex.replace("質量を固定する", "質量を保存する").replace(
+        r"\overset{\eqref{eq:first}}", r"\overset{\eqref{eq:later}}")
+    assert main.read_bytes() == expected.encode(), main.read_text()
+    assert "質量を保存する" in draft.read_text(encoding="utf-8")
+    request(root, "clean", main.name)
+    # The coauthor switches a reference inside a custom macro. Its
+    # source spelling, comments and unrelated prose links are untouched.
+    change(main, r"\myref{eq:later}", r"\myref{eq:first}")
+    request(root, "applied", main.name, "sync")
+    current = draft.read_text(encoding="utf-8")
+    assert r'"と" \eqnum("eq_first")' in current, current
+    assert r'overset(\eqnum("eq_later"),=)' in current
+    request(root, "clean", draft.name)
+    # In the opposite direction edit only the key, even if a custom
+    # wrapper produced the number inside a mixed text/number atom.
+    change(draft, r'"と" \eqnum("eq_first")', r'"と" \eqnum("eq_later")')
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == expected.encode(), main.read_text()
+    request(root, "clean", main.name)
+
+
+def equation_branches(root):
+    root.mkdir()
+    main, draft = root / "main.tex", root / "main.yu"
+    sample = Path(__file__).resolve().parent.parent / "examples" / "tex-sync-equations" / "main.tex"
+    tex = sample.read_bytes()
+    main.write_bytes(tex)
+    request(root, "applied", main.name, "sync")
+    source = draft.read_text(encoding="utf-8")
+    assert "$$::eq_pair\n" in source, source
+    assert r'\label("eq_sum")' in source and r'\label("eq_other")' in source
+    assert r'\eqnum("eq_sum")' in source and r"\literal(" not in source, source
+    change(draft, r'\eqnum("eq_sum")', r'\eqnum("eq_other")')
+    change(main, "two ways to agree", "two matching outcomes")
+    request(root, "applied", draft.name, "sync")
+    expected = tex.replace(rb"\eqref{eq:sum}", rb"\eqref{eq:other}").replace(
+        b"two ways to agree", b"two matching outcomes")
+    assert main.read_bytes() == expected, main.read_text()
+    request(root, "clean", main.name)
+    # New terms use the printer's spacing. The existing terms, label
+    # margins and alignment tabs must remain byte-for-byte unchanged.
+    change(draft, "1-p", "1-p+0")
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == expected.replace(b"1-p ", b"1-p + 0 "), main.read_text()
+    change(main, "1-p + 0", "1-p")
+    request(root, "applied", main.name, "sync")
+    current = draft.read_text(encoding="utf-8")
+    assert "1-p+0" not in current and r'\eqnum("eq_other")' in current
+    request(root, "clean", draft.name)
+
+
 def link_colors(root):
     root.mkdir()
     main, draft = root / "main.tex", root / "main.yu"
@@ -2533,6 +2619,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

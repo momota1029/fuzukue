@@ -1,0 +1,34 @@
+\documentclass{amsart}
+\usepackage{amsmath,amsthm}
+\usepackage[hidelinks]{hyperref}
+\newtheorem{lemma}{Lemma}
+
+\begin{document}
+\section{Two outcomes}\label{sec:setup}
+
+Let $p$ and $q$ be the probabilities of the two outcomes.
+We can express the same constraint in two ways.
+\begin{subequations}\label{eq:pair}
+  \begin{align}
+    p+q &= 1   \label{eq:sum}\\
+    q   &= 1-p \label{eq:other}
+  \end{align}
+\end{subequations}
+
+\begin{lemma}\label{lem:square}
+  The probability that two independent trials agree is $1-2pq$.
+\end{lemma}
+
+\begin{proof}
+  Summing the probabilities of the two ways to agree gives
+  \[
+    p^2+q^2 = (p+q)^2-2pq
+    \overset{\eqref{eq:sum}}{=} 1-2pq.
+  \]
+\end{proof}
+
+In particular, when $p=q$, the agreement probability is
+\begin{equation}\label{eq:fair}
+  1-2pq = \frac{1}{2}.
+\end{equation}
+\end{document}
