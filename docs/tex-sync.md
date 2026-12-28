@@ -148,7 +148,7 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 
 ### 同じ文字や数式をもう一方の原稿で開く
 
-開発版の `--tex-sync --positions` に対応したサーバーとエディター拡張で使えます。
+`--tex-sync --positions` に対応したサーバーとエディター拡張で使えます。
 作業フォルダには親原稿とすべての節を含め、保存して同期してから本文の文字や
 数式コマンドにカーソルを置きます。PDF の組版もファイルへの書き込みも行いません。
 
@@ -158,7 +158,12 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 | Neovim | `:YumarkJump`。キーに割り当てるときは `<Plug>(YumarkJump)` |
 | Zed など | 対応版の `yulang-lsp` と `window/showDocument` を使い、カーソル位置のコードアクションから［対応箇所へ移動］ |
 
-たとえば、`main.yu` の `bb(R)` を選ぶと、`sections/proof.tex` で使った
+[連立式の作例](../examples/tex-sync-equations/main.tex)では、証明中の `\eqref{eq:sum}` と
+`\eqnum("eq_sum")` の間を移動できます。コマンド名の上でも引数の上でも、
+相手の原稿でその参照全体が選択されます。同じ番号を本文と数式の両方で使うときも、
+それぞれの呼び出しの位置を対応させます。
+
+`main.yu` の `bb(R)` を選ぶと、`sections/proof.tex` で使った
 `\R` に戻れます。親原稿の `\input` からは、展開された節の最初の対応先へ移ります。
 同じ節を繰り返し取り込んだ場合は最初の対応先を使います。変換時に追加した構文や
 対応を確かめられない文字には移動しません。変更があるときは先に内容を確かめて、
@@ -462,6 +467,36 @@ $$ A xrightarrow(\refnum("sec_intro") ", " \eqnum("eq_first")) B $$
 重複したラベルや参照先が原稿外にある場合は、移行の記録を確認してください。
 番号だけが固定された箇所と、参照先を特定できなかった箇所には別々の注意が付きます。
 以前の版で数字だけに変換された注記は、数字だけから元の参照先を判定できません。
+
+### 矢印の上にリンクとページ番号を置く
+
+「比較」の文字から別の節に飛びたいときは、式の中で次のように書きます。
+
+```yu
+$$ a xrightarrow(\mathlink(page=true, "sec_examples", "比較")) b $$
+```
+
+リンクになるのは「比較」の部分です。節が次のページに移ると、横のページ番号も変わります。
+ページ番号を添えない場合は `\mathlink("sec_examples", "比較")` を使います。
+
+たとえば TeX のプリアンブルと本文に次の記述があるとします。
+
+```tex
+\newcommand{\jump}[2]{\hyperref[#1]{#2}\,{\scriptsize p.\pageref*{#1}}}
+
+% 本文
+\[ a\xrightarrow{\text{\jump{sec:examples}{比較}}}b \]
+```
+
+表示を「例へ」に変えて同期すると、元の TeX は `\jump{sec:examples}{例へ}` になります。
+変換時にマクロの定義を読みます。名前が違っても、同じ形式で二つの引数が
+ラベルと文字列なら扱えます。同期では呼び出し箇所を一つに特定できることを確かめ、
+再読込で変更を再現できる場合に書き戻します。単独の TeX を書き出すときには
+`\hyperref` と `\pageref*` を使います。
+
+本文の `\ref*` と `\pageref*` は、それぞれ `\plain_ref` と `\page_number` に移ります。
+たとえば `\hyperref[sec:examples]{第\ref*{sec:intro}節の補足}` では、節番号を含む
+「第1節の補足」の全体から `sec:examples` に飛びます。
 
 ### 連立式の枝番号を保つ
 

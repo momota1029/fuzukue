@@ -4,6 +4,7 @@
 //! definitions have been seen, without rewriting quoted prose.
 mod links;
 use super::{finish::Change, group, strip_comments, BTreeMap, Document};
+pub(in crate::bridge::migration) use links::targets as math_link_targets;
 use serde_json::Value;
 
 struct Tag {
@@ -100,6 +101,8 @@ pub(super) enum MathLink {
     Plain,
     TextRef,
     TextPlain,
+    Caption,
+    PageCaption,
 }
 
 impl MathLink {
@@ -110,6 +113,8 @@ impl MathLink {
             Self::Plain => r#"\refnum_plain(""#,
             Self::TextRef => r#"\refnum(text=true, ""#,
             Self::TextPlain => r#"\refnum_plain(text=true, ""#,
+            Self::Caption => r#"\mathlink(""#,
+            Self::PageCaption => r#"\mathlink(page=true, ""#,
         }
     }
 }
@@ -119,12 +124,33 @@ pub(super) struct Numbers {
     tags: BTreeMap<usize, Tag>,
     // Keep the display convention even when two references share a key.
     pub(super) links: BTreeMap<usize, MathLink>,
+    pub(super) captions: BTreeMap<usize, String>,
+    pub(super) caption_commands: std::collections::BTreeSet<(String, bool)>,
     // Some labels are introduced by a macro, so their family is known
     // only after the document pass has created the corresponding item.
     pub(super) infer_name: BTreeMap<usize, bool>,
 }
 
 impl Document {
+    pub(super) fn math_caption(&mut self, key: &str, caption: &str, page: bool) -> String {
+        let id = self.markers.len();
+        let form = if page {
+            MathLink::PageCaption
+        } else {
+            MathLink::Caption
+        };
+        let marker = self.math_number(key, form);
+        if self.numbering.links.contains_key(&id) {
+            self.numbering.captions.insert(id, caption.to_owned());
+            marker
+        } else {
+            // An external document may supply a number but no local
+            // destination. Keep the caption even when it has no link.
+            self.notes.insert(format!("式内のリンク先: {key}"));
+            caption.to_owned()
+        }
+    }
+
     pub(super) fn math_reference(&mut self, key: &str, parens: bool) -> String {
         self.math_number(
             key,

@@ -46,6 +46,62 @@ fn label_key(key: &str) -> bool {
 }
 
 impl Document {
+    // Accept a plain hyperref and transparent two-argument shorthand.
+    // The page suffix is an unlinked *logical* page, not a stored digit.
+    // Do not guess a macro's meaning from its name.
+    pub(super) fn caption_link<'s>(&mut self, cmd: &str, t: &'s str) -> Option<(String, &'s str)> {
+        let ((key, tail), page) = if cmd == "hyperref" {
+            (option(t.trim_start())?, false)
+        } else {
+            let (2, body) = self.macros.get(cmd)? else {
+                return None;
+            };
+            if self.defaults.contains_key(cmd) || !body.contains(r"\hyperref") {
+                return None;
+            }
+            let compact = body.split_whitespace().collect::<String>();
+            let suffix = compact.strip_prefix(r"\hyperref[#1]{#2}")?;
+            if !suffix.is_empty() {
+                let mut note = suffix.strip_prefix(r"\,")?;
+                if let Some(color) = note.strip_prefix(r"\textcolor") {
+                    let (_, rest) = group(color)?;
+                    let (value, "") = group(rest)? else {
+                        return None;
+                    };
+                    note = value;
+                } else if let Some((value, "")) = group(note) {
+                    note = value;
+                }
+                if note != r"\scriptsizep.\pageref*{#1}" {
+                    return None;
+                }
+            }
+            (group(t)?, !suffix.is_empty())
+        };
+        let (caption, after) = group(tail)?;
+        let caption = caption
+            .strip_prefix(r"\text")
+            .and_then(group)
+            .filter(|(_, tail)| tail.is_empty())
+            .map_or(caption, |(inner, _)| inner);
+        // This is a quoted Yumark argument. Do not emit a second command
+        // or consume a marker through a macro argument.
+        if key.trim().is_empty()
+            || caption.trim().is_empty()
+            || caption.len() > 512
+            || caption.contains([
+                '\\', '"', '{', '}', '$', '%', '#', '&', '^', '_', '~', '\u{e000}', '\u{e001}',
+            ])
+            || caption.chars().any(char::is_control)
+        {
+            return None;
+        }
+        self.numbering
+            .caption_commands
+            .insert((cmd.to_owned(), page));
+        Some((self.math_caption(key, caption, page), after))
+    }
+
     // Select an argument only if the declaration is exactly a projection
     // or a choice of projections using a known switch. The name may vary
     // between preambles. Non-selected branches need no expansion.
@@ -106,6 +162,11 @@ impl Document {
         let mut label = String::new();
         while !body.is_empty() {
             if let Some((cmd, t)) = command(body) {
+                if let Some((link, tail)) = self.caption_link(cmd, t) {
+                    label.push_str(&link);
+                    body = tail;
+                    continue;
+                }
                 if let Some((choice, tail)) = self.selected_argument(cmd, t) {
                     flush(&mut self.text, &mut label);
                     self.math_label(choice, depth + 1)?;

@@ -496,7 +496,9 @@ impl Document {
                 if live.contains(&at) {
                     continue;
                 }
-                let value = if let Some(value) = numbers.get(&insert) {
+                let value = if let Some(caption) = self.numbering.captions.get(&id) {
+                    caption.clone()
+                } else if let Some(value) = numbers.get(&insert) {
                     if form == numbering::MathLink::EqRef {
                         value.clone()
                     } else {
@@ -521,6 +523,7 @@ impl Document {
                 r"\pageref"
                     | r"\page_number"
                     | r"\number_ref"
+                    | r"\plain_ref"
                     | r"\paren_ref"
                     | r"\Cref"
                     | r"\cref"

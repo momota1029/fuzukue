@@ -496,6 +496,10 @@ fn synchronize<G>(
         &incoming.source
     };
     let crlf = local.contains("\r\n");
+    // Keep the editor's byte order mark out of the first declaration.
+    // Restore it only after merging, on both saved and incoming-only paths.
+    let plain = local.trim_start_matches('\u{feff}');
+    let bom = local[..local.len() - plain.len()].to_owned();
     let canonical = previous["draft"]["source"]
         .as_str()
         .unwrap_or(&incoming.source);
@@ -503,18 +507,20 @@ fn synchronize<G>(
     // Remember the contributor's spelling as the base for the next edit.
     // Replay only new TeX edits over that spelling; a fresh TeX change
     // takes precedence over a previously verified spelling difference.
-    let canonical = canonical.replace("\r\n", "\n");
+    let canonical = canonical
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n");
     let saved = if let Some(saved) = previous["sync"]["source"].as_str() {
         ensure!(
             previous["sync"]["revision"] == stamp(saved)
                 && previous["sync"]["projection"] == previous["draft"]["revision"],
             "対応表の同期元が変更されています"
         );
-        saved.replace("\r\n", "\n")
+        saved.trim_start_matches('\u{feff}').replace("\r\n", "\n")
     } else {
         canonical.clone()
     };
-    let local = local.replace("\r\n", "\n");
+    let local = plain.replace("\r\n", "\n");
     let (canonical, saved, local) = if canonical != incoming.source
         && local != incoming.source
         && saved != incoming.source
@@ -576,7 +582,11 @@ fn synchronize<G>(
         .get("reference_pdf")
         .filter(|v| v["status"] == "applied")
         .cloned();
-    let ending = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
+    let ending = |s: String| {
+        let mut text = if crlf { s.replace('\n', "\r\n") } else { s };
+        text.insert_str(0, &bom);
+        text
+    };
     let target = ending(target);
     ensure!(
         target.len() <= MANUSCRIPT_BYTES,

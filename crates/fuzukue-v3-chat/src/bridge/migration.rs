@@ -3448,11 +3448,13 @@ There is an identity.
 x=x
 \end{equation}
 See \hyperref[eq:a]{\textsf{(\ref*{eq:a})}}.
+\hyperref[thm:a]{\pageref*{thm:a}} and \ref*{thm:a}.
 \end{document}",
             &[
                 r#"\link_to("thm_a")[Statement]"#,
                 r#"\link_to("eq_a")[its formula]"#,
                 r"\number_ref:eq_a;",
+                r"\plain_ref:thm_a;",
             ],
         )
     }
@@ -4202,6 +4204,7 @@ See $\eqref{eq:later}$.
         let input = r"\documentclass{amsart}
 \begin{document}
 \[a\overset{\eqref{eq:twice}}{=}b\underset{\ref{missing}}{=}c\]
+\[ A\xrightarrow{\text{\hyperref[missing]{Further reading}}}B \]
 \begin{equation}\label{eq:twice}a=1\end{equation}
 \begin{equation}\label{eq:twice}a=2\end{equation}
 \end{document}";
@@ -4217,6 +4220,8 @@ See $\eqref{eq:later}$.
                 .any(|s| s == &note));
         }
         assert!(!source.contains(r"\eqnum("));
+        assert!(source.contains("Further reading"), "{source}");
+        assert!(!source.contains(r"\mathlink("));
         project.verify_migration(&folder, &source, &map)?;
         let mut forged = map.clone();
         forged["project"]["notes"] = serde_json::json!([]);

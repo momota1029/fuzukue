@@ -697,6 +697,16 @@ impl Document {
                 .filter(|_| self.slides || !matches!(destination, Destination::Point))
             {
                 if matches!(destination, Destination::LinkedNumber) {
+                    // The starred inner number has no link of its own.
+                    // Its enclosing hyperref supplies exactly that link,
+                    // with the same destination. Keep it as one atom.
+                    for marker in &mut self.markers[open + 1..close] {
+                        match marker.as_str() {
+                            r"\plain_ref" => *marker = r"\number_ref".into(),
+                            r"\page_number" => *marker = r"\pageref".into(),
+                            _ => {}
+                        }
+                    }
                     continue;
                 }
                 let command = if self.slides { "slide_link" } else { "link_to" };

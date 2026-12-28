@@ -975,6 +975,11 @@ impl Document {
                     continue;
                 }
             }
+            if let Some((link, tail)) = self.caption_link(cmd, t) {
+                self.text.push_str(&format!("\\text{{{link}}}"));
+                s = tail;
+                continue;
+            }
             if let Some((chosen, rest)) = self.selected_argument(cmd, t) {
                 self.text.push('{');
                 self.formula_body(chosen, depth + 1, MathContext::Argument)?;

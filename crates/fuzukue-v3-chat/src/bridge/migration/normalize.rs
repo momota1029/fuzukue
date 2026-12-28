@@ -42,6 +42,7 @@ mod lists;
 mod manual;
 mod minipage;
 mod numbering;
+pub(super) use numbering::math_link_targets;
 mod paper;
 mod parameters;
 mod plot;
@@ -719,6 +720,9 @@ impl Document {
         manifest["notes"] = serde_json::json!(self.notes);
         manifest["pending"] = serde_json::json!(self.pending);
         manifest["tokens"] = serde_json::json!(self.markers);
+        if !self.numbering.caption_commands.is_empty() {
+            manifest["math_link_commands"] = serde_json::json!(self.numbering.caption_commands);
+        }
     }
     #[cfg(test)]
     pub fn parse(source: &str, flatten_highlights: bool) -> Result<Self> {
@@ -5795,9 +5799,16 @@ impl Document {
                         s = tail;
                         continue;
                     }
+                    if !self.slides && t.starts_with('*') && cmd == "pageref" {
+                        self.reference_marker(key, Some(r"\page_number"));
+                        s = tail;
+                        continue;
+                    }
                     if !self.slides && matches!(cmd, "ref" | "eqref") {
                         self.emit(if cmd == "eqref" {
                             r"\paren_ref"
+                        } else if t.starts_with('*') {
+                            r"\plain_ref"
                         } else {
                             r"\number_ref"
                         });

@@ -7,8 +7,10 @@ pub(super) mod columns;
 mod commands;
 pub(super) mod definitions;
 mod formula;
+mod math_links;
 mod nodes;
 mod plots;
+mod references;
 mod repeated;
 use anyhow::{bail, ensure, Context, Result};
 use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
@@ -622,6 +624,10 @@ pub(super) fn transfer(
     let mut patches = vec![];
     let mut remaining = std::borrow::Cow::Borrowed(after);
     if !tex {
+        if let Some((text, edits)) = math_links::project(before, &remaining, files, leaves, map) {
+            remaining = std::borrow::Cow::Owned(text);
+            patches.extend(edits);
+        }
         for project in [columns::project, plots::project] {
             if let Some((text, edits)) = project(before, &remaining, files, leaves) {
                 remaining = std::borrow::Cow::Owned(text);
@@ -1184,14 +1190,28 @@ pub(super) fn positions(
         }
         lines.push([src.offset, src.end(), dest.offset, dest.end()]);
     }
-    commands::anchors(notation, report, &input, &output, &pairs, |leaf, span| {
+    let mut record = |leaf: usize, span: [usize; 4]| {
         positions.record(leaf, draft, span[2], span[3]);
         positions
             .commands
             .entry(leaves[leaf].path.clone())
             .or_default()
             .push(span);
-    });
+    };
+    commands::anchors(notation, report, &input, &output, &pairs, &mut record);
+    references::anchors(
+        files,
+        leaves,
+        report,
+        (&input, &output),
+        draft,
+        &pairs,
+        record,
+    );
+    for spans in positions.commands.values_mut() {
+        spans.sort_unstable_by_key(|span| span[2]);
+        spans.dedup();
+    }
     Ok(positions)
 }
 

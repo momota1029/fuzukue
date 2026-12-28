@@ -39,7 +39,8 @@ FLOWS = JS["TABLE_LITERALS"] | {
 }
 SMOKE = TABLES | FIGURES | FLOWS | {
     "book-explicit-toc", "book-page-titles", "book-header-a4", "book-header-iso", "book-header-jis", "book-header-oneside",
-    "runin-fonts", "runin-break", "custom-tags", "label-aliases", "formula-links", "formula-tags", "formula-branches", "math-styles", "math-accents", "fence-scripts",
+    "runin-fonts", "runin-break", "custom-tags", "label-aliases", "formula-links", "formula-tags", "formula-branches",
+    "formula-captions", "formula-folios", "formula-unlinked", "math-styles", "math-accents", "fence-scripts",
     "page-points", "matter", "jsreport", "book-parts-toc",
     "appendix-jsbook", "proof-flow-1", "display-size-large", "double-breaks", "theorem-title-spaces",
     "book-number-jsbook-section", "appendix-equations", "book-open-left",
@@ -77,6 +78,11 @@ def export_case(api, file, name, directory, documents):
     required = {
         "custom-tags": [r"\tag*{特例A}", r"\tag{通常B}"],
         "formula-links": [r"\eqref{eq:first}", r"\eqref{eq:later}", r"\ref{sec:intro}"],
+        "formula-captions": [r"\hyperref[sec:two]{比較}", r"\pageref*{sec:two}",
+                             r"\hyperref[sec:three]{次の例}", r"\pageref*{sec:three}"],
+        "formula-unlinked": [r"\ref*{sec:last}", r"\pageref*{sec:last}", r"\ref*{sec:first}",
+                             r"\hyperref[sec:last]{第", r"\hyperref[sec:last]{比較 $"],
+        "formula-folios": [r"\hyperref[sec:last]{比較}", r"\pageref*{sec:last}"],
         "formula-tags": [r"\eqref{eq:a}", r"\ref{eq:s}", r"\tag*{特例A}", r"\tag{通常B}"],
         "formula-branches": [r"\begin{subequations}", r"\label{eq:pair}", r"\begin{align}",
                              r"\label{eq:a}", r"\label{eq:b}", r"\end{subequations}",
@@ -414,6 +420,14 @@ def compile_and_check(name, directory, tex, env):
             if round(source_delta, 3) > 0.02 or (source_delta != 0 and output_delta > 0.0051):
                 raise ValueError(f"page {x.number + 1} sizes {x.rect} → {y.rect} → {z.rect}")
             check_text(name, y, z)
+            if name in ("formula-captions", "formula-folios", "formula-unlinked"):
+                # Check the clickable ink as well as the destination. The page
+                # suffix outside the caption must not expand the hit area.
+                boxes = [[link["from"] for link in page.get_links()] for page in (x, y, z)]
+                for src, native, tex in zip(*boxes, strict=True):
+                    if any(abs(a - b) > .06 or abs(a - c) > .02
+                           for a, b, c in zip(src, native, tex, strict=True)):
+                        raise ValueError(f"page {x.number + 1} link bounds {src} → {native} → {tex}")
             if name in ("lecture-cover", "quotes", "quotes-columns", "lecture-references"):
                 original_letters = list(JS["glyphs"](x))
                 exported_letters = list(JS["glyphs"](z))
@@ -449,6 +463,27 @@ def compile_and_check(name, directory, tex, env):
                 row = unicodedata.normalize("NFKC", "".join(doc[0].get_text().split()))
                 if row.count("1a") != 2 or row.count("(1b)") != 2 or "(1)" not in row or "(2)" not in row:
                     raise ValueError(f"wrong parent, branch or following number {row}")
+        if name == "formula-captions":
+            if targets != [(0, 1), (0, 2), (1, 2)] or targets != links(original):
+                raise ValueError(f"wrong destinations for captions {targets}")
+            for doc in (original, migrated, exported):
+                for sheet, caption, suffix in ((0, "比較", "p.2"), (1, "例へ", "p.3")):
+                    content = "".join(doc[sheet].get_text().split())
+                    if content.count(suffix) != 1 or caption not in content:
+                        raise ValueError(f"missing caption or page number {content}")
+        if name == "formula-folios":
+            if targets != [(0, 9)] or targets != links(original):
+                raise ValueError(f"wrong two-digit folio link {targets}")
+            for doc in (original, migrated, exported):
+                if "p.10" not in "".join(doc[0].get_text().split()):
+                    raise ValueError("wrong two-digit folio")
+                sizes = [run["size"] for run in doc[0].get_texttrace()
+                         if any(c == ord("p") for c, *_ in run["chars"])]
+                if len(sizes) != 1 or abs(sizes[0] - 6.974) > 0.02:
+                    raise ValueError(f"wrong page suffix size {sizes}")
+        if name == "formula-unlinked":
+            if targets != [(0, 1), (0, 1)] or targets != links(original):
+                raise ValueError(f"split or nested manual hyperlink {targets}")
         if name == "formula-tags":
             if targets != [(0, 0)] * 3 or targets != links(original):
                 raise ValueError(f"lost literal tags in math {targets}")

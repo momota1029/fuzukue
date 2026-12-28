@@ -965,6 +965,43 @@ $x$の値。
   A\xrightarrow{\text{\ref*{eq:a}, \eqref{eq:pair}}}B
 \]
 """, preamble="\\usepackage{amsmath,hyperref}\n")
+    yield Case("formula-captions", r"""\section{準備}\label{sec:first}
+番号とリンクを区別する。
+\[
+  a\xrightarrow{\text{\jump{sec:two}{比較}}}b
+\]
+\[
+  \underbrace{a+b}_{\text{\hyperref[sec:three]{次の例}}}
+\]
+\newpage
+\section{比較の節}\label{sec:two}
+次の例を見る。
+\[ X\xleftarrow{\text{\jump{sec:three}{例へ}}}Y \]
+\newpage
+\section{例}\label{sec:three}
+ここで終わる。
+""", preamble=r"""\usepackage{amsmath,hyperref}
+\newcommand{\jump}[2]{\hyperref[#1]{#2}\,{\scriptsize p.\pageref*{#1}}}
+""")
+    yield Case("formula-folios", r"""\section{序論}\label{sec:first}
+参照する。
+\[ a\xrightarrow{\text{\go{sec:last}{比較}}}b \]
+""" + "\\newpage\n本文。\n" * 8 + r"""\newpage
+\section{比較の節}\label{sec:last}
+最終ページ。
+""", preamble=r"""\usepackage{amsmath,xcolor,hyperref}
+\newcommand{\go}[2]{\hyperref[#1]{#2}\,\textcolor{blue}{\scriptsize p.\pageref*{#1}}}
+""")
+    yield Case("formula-unlinked", r"""\section{序論}\label{sec:first}
+単独では\ref*{sec:last}と\pageref*{sec:last}。
+
+前方の\hyperref[sec:last]{第\ref*{sec:first}節の補足}を見る。
+
+\hyperref[sec:last]{比較 $a+b$}へ。
+\newpage
+\section{参照先}\label{sec:last}
+最終ページ。
+""", preamble="\\usepackage{amsmath,hyperref}\n")
     yield Case("formula-tags", r"""\section{式番号}
 先の式と後の式を比べる。
 \begin{equation*}x=0\tag*{特例A}\label{eq:s}\end{equation*}

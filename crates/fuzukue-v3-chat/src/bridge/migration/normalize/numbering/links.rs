@@ -5,7 +5,7 @@
 use super::{BTreeMap, Change, Document, MathLink, Numbers, Value};
 use std::collections::BTreeSet;
 
-pub(super) fn targets(map: &Value) -> BTreeMap<&str, Option<(&str, &str)>> {
+pub(in crate::bridge::migration) fn targets(map: &Value) -> BTreeMap<&str, Option<(&str, &str)>> {
     let mut out = BTreeMap::new();
     for item in map["items"].as_array().into_iter().flatten() {
         let kind = item["kind"].as_str().unwrap_or_default();
@@ -75,9 +75,11 @@ impl Document {
                 MathLink::Plain,
                 MathLink::TextRef,
                 MathLink::TextPlain,
+                MathLink::Caption,
+                MathLink::PageCaption,
             ] {
                 for tail in math.split(form.prefix()).skip(1) {
-                    if let Some((name, _)) = tail.split_once(r#"")"#) {
+                    if let Some((name, _)) = tail.split_once('"') {
                         *active.entry((name, form.prefix())).or_insert(0usize) += 1;
                     }
                 }
@@ -215,7 +217,11 @@ impl Numbers {
                 parts.push(format!(r#""{label}""#));
             }
             offsets.push(size - s.len() + plain.len());
-            parts.push(format!(r#"{prefix}{target}")"#));
+            if let Some(caption) = self.captions.get(&id) {
+                parts.push(format!(r#"{prefix}{target}", "{caption}")"#));
+            } else {
+                parts.push(format!(r#"{prefix}{target}")"#));
+            }
             s = tail;
         }
         if offsets.is_empty() {
@@ -265,6 +271,20 @@ mod tests {
         let (out, count) = convert(&doc, &format!(r#"x^"{eq}式"" ""{raw}"" ""#), items);
         assert_eq!(out, r#"x^(\eqnum("eq_x") "式") " " \refnum("eq_x") " ""#);
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn a_caption_is_independent_of_the_destination_number() {
+        let mut doc = Document::default();
+        let left = doc.math_caption("eq:x", "比較", true);
+        let right = doc.math_caption("eq:x", "see this", false);
+        let items = json!([{"kind":"equation","label":"eq:x","target":"eq_x"}]);
+        let (out, count) = convert(&doc, &format!(r#""{left}と{right}""#), items);
+        assert_eq!(count, 2);
+        assert_eq!(
+            out,
+            r#"\mathlink(page=true, "eq_x", "比較") "と" \mathlink("eq_x", "see this")"#
+        );
     }
 
     #[test]

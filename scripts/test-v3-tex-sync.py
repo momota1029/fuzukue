@@ -2285,6 +2285,31 @@ def typed_references(root):
     request(root, "clean", draft.name)
 
 
+def assert_command_pair(root, tex, yu, *, occurrence=0):
+    # A command remains selectable at the backslash, throughout the
+    # argument and up to the last closing delimiter. No composer needed.
+    env = dict(os.environ, FUZUKUE_YUMARK_CANVAS=str(root / "unused"))
+
+    def site(path, term, index):
+        text = (root / path).read_bytes().decode()
+        prefix = term.join(text.split(term)[:index + 1])
+        assert text[len(prefix):].startswith(term), (path, term, index)
+        assert "\n" not in term
+        start = {"line": prefix.count("\n"),
+                 "character": len(prefix.split("\n")[-1].encode("utf-16-le")) // 2}
+        end = dict(start, character=start["character"] + len(term.encode("utf-16-le")) // 2)
+        return path, start, end
+
+    left = site("main.tex", tex, occurrence)
+    right = site("main.yu", yu, 0)
+    for (path, a, b), expected in ((left, right), (right, left)):
+        for column in (a["character"], b["character"] - 1):
+            cursor = dict(a, character=column, encoding="utf-16")
+            hit = request(root, "positions", path, "positions", position=cursor, env=env)["target"]
+            assert hit and hit["kind"] == "command", (tex, yu, path, cursor, hit)
+            assert (hit["path"], hit["start"], hit["end"]) == expected, (cursor, expected, hit)
+
+
 def formula_references(root):
     root.mkdir()
     main, draft = root / "main.tex", root / "main.yu"
@@ -2314,6 +2339,10 @@ def formula_references(root):
     initial = draft.read_text(encoding="utf-8")
     assert r'overset(\eqnum("eq_first"),=)' in initial, initial
     assert r'"補題" \refnum("lem_split") "と" \eqnum("eq_later")' in initial, initial
+    assert_command_pair(root, r"\eqref{eq:first}", r"\paren_ref:eq_first;")
+    assert_command_pair(root, r"\eqref{eq:first}", r'\eqnum("eq_first")', occurrence=1)
+    assert_command_pair(root, r"\autoref{lem:split}", r'\refnum("lem_split")')
+    assert_command_pair(root, r"\myref{eq:later}", r'\eqnum("eq_later")')
     assert not any("数式内の参照" in s for s in json.loads(
         draft.with_suffix(".yu.map.json").read_bytes())["project"]["notes"])
     # A coauthor edits the lemma while I change only the first math target.
@@ -2341,6 +2370,60 @@ def formula_references(root):
     request(root, "clean", main.name)
 
 
+def formula_captions(root):
+    root.mkdir()
+    main, draft = root / "main.tex", root / "main.yu"
+    tex = r"""\documentclass[uplatex]{jsarticle}
+\usepackage{amsmath,xcolor,hyperref}
+\newcommand{\jump}[2]{\hyperref[#1]{#2}\,\textcolor{blue}{\scriptsize p.\pageref*{#1}}}
+\begin{document}
+\section{準備}
+\[ a\xrightarrow{\text{\jump{sec:first}{比較}}}b \] % keep this
+\newpage
+\section{場合分け}\label{sec:first}
+条件を見る。
+\newpage
+\section{応用}\label{sec:later}
+結果を見る。
+\end{document}
+"""
+    main.write_bytes(tex.encode())
+    request(root, "applied", main.name, "sync")
+    initial = draft.read_text(encoding="utf-8")
+    assert r'\mathlink(page=true, "sec_first", "比較")' in initial, initial
+    assert_command_pair(root, r"\jump{sec:first}{比較}", r'\mathlink(page=true, "sec_first", "比較")')
+    assert not any("式内の" in s for s in json.loads(
+        draft.with_suffix(".yu.map.json").read_bytes())["project"]["notes"])
+    change(draft, '"sec_first", "比較"', '"sec_later", "詳細"')
+    change(main, "条件を見る", "条件を検討する")
+    request(root, "applied", draft.name, "sync")
+    expected = tex.replace("条件を見る", "条件を検討する").replace(
+        r"\jump{sec:first}{比較}", r"\jump{sec:later}{詳細}")
+    assert main.read_bytes() == expected.encode(), main.read_text()
+    request(root, "clean", main.name)
+    change(main, r"\jump{sec:later}{詳細}", r"\jump{sec:first}{確認}")
+    request(root, "applied", main.name, "sync")
+    current = draft.read_text(encoding="utf-8")
+    assert r'\mathlink(page=true, "sec_first", "確認")' in current, current
+    request(root, "clean", draft.name)
+    # Two visually identical labels can refer to the same destination.
+    # Editing the second one must not touch the first or the comment.
+    same = r"\jump{sec:first}{確認}"
+    following = r"\[ c\xrightarrow{\text{" + same + r"}}d \] % " + same
+    repeated = main.read_text(encoding="utf-8").replace("結果を見る。", following)
+    main.write_bytes(repeated.encode())
+    request(root, "applied", main.name, "sync")
+    source = draft.read_text(encoding="utf-8")
+    call = r'\mathlink(page=true, "sec_first", "確認")'
+    assert source.count(call) == 2
+    changed = source.replace("c xrightarrow(" + call, 'c xrightarrow(' + call.replace('確認', '再確認'))
+    assert changed != source
+    draft.write_bytes(changed.encode())
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == repeated.replace(following, following.replace("確認", "再確認", 1)).encode()
+    request(root, "clean", main.name)
+
+
 def equation_branches(root):
     root.mkdir()
     main, draft = root / "main.tex", root / "main.yu"
@@ -2352,6 +2435,8 @@ def equation_branches(root):
     assert "$$::eq_pair\n" in source, source
     assert r'\label("eq_sum")' in source and r'\label("eq_other")' in source
     assert r'\eqnum("eq_sum")' in source and r"\literal(" not in source, source
+    assert_command_pair(root, r"\eqref{eq:sum}", r'\eqnum("eq_sum")')
+    assert_command_pair(root, r"\label{eq:other}", r'\label("eq_other")')
     change(draft, r'\eqnum("eq_sum")', r'\eqnum("eq_other")')
     change(main, "two ways to agree", "two matching outcomes")
     request(root, "applied", draft.name, "sync")
@@ -2369,6 +2454,22 @@ def equation_branches(root):
     current = draft.read_text(encoding="utf-8")
     assert "1-p+0" not in current and r'\eqnum("eq_other")' in current
     request(root, "clean", draft.name)
+    assert_command_pair(root, r"\eqref{eq:other}", r'\eqnum("eq_other")')
+    win = b"\xef\xbb\xbf" + draft.read_bytes().replace(b"\n", b"\r\n")
+    draft.write_bytes(win)
+    request(root, "error", draft.name, "positions")
+    request(root, "applied", draft.name, "sync")
+    assert_command_pair(root, r"\eqref{eq:other}", r'\eqnum("eq_other")')
+    assert draft.read_bytes() == win and main.read_bytes() == expected
+    change(main, "two matching outcomes", "both matching outcomes")
+    draft.write_bytes(win.replace(br'\eqnum("eq_other")', br'\eqnum("eq_sum")'))
+    request(root, "applied", draft.name, "sync")
+    assert draft.read_bytes() == win.replace(b"two matching outcomes", b"both matching outcomes").replace(
+        br'\eqnum("eq_other")', br'\eqnum("eq_sum")')
+    assert main.read_bytes() == expected.replace(b"two matching outcomes", b"both matching outcomes").replace(
+        br"\eqref{eq:other}", br"\eqref{eq:sum}")
+    request(root, "clean", draft.name)
+    assert_command_pair(root, r"\eqref{eq:sum}", r'\eqnum("eq_sum")')
 
 
 def link_colors(root):
@@ -2619,6 +2720,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
