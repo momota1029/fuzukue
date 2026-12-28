@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 // Version 5 introduces class-specific line and page breaks and optical
 // sizes. A guide from preview.26 can match both source revisions while
 // the typesetter rejects its layout digest.
-const LAYOUT_VERSION: u64 = 5;
+// Version 6 includes jsclasses hyphenation and numeric bibliography
+// layout. Only re-fit against the exact original PDF.
+const LAYOUT_VERSION: u64 = 6;
 
 #[derive(Deserialize)]
 struct Layout {

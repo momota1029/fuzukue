@@ -1319,6 +1319,9 @@ impl Japanese {
         }
         param(&mut args, "stretch", stretch, 1.);
         if !xe && !bx {
+            if let Some(setting) = super::parameters::broken_penalty(s) {
+                args.push(setting);
+            }
             if let Some(extra) = emergency_stretch(s, &units) {
                 param(&mut args, "emergency_stretch", extra, -1.);
             }
@@ -1557,6 +1560,35 @@ fn display_flex(raw: &str, units: &Units) -> Option<(f64, f64)> {
         );
     }
     (grow.is_some() || shrink.is_some()).then_some((grow.unwrap_or(0.), shrink.unwrap_or(0.)))
+}
+
+#[test]
+fn global_hyphen_page_penalty_keeps_the_author_value() {
+    for class in ["jsarticle", "ltjsarticle", "jsbook", "jsreport"] {
+        let writer = |preamble: &str| {
+            Japanese::read(&format!("\\documentclass{{{class}}}\n{preamble}"), "")
+                .unwrap()
+                .writer(&serde_json::Value::Null)
+        };
+        let out = writer(
+            r"\brokenpenalty=0
+            \brokenpenalty = 250 % priority
+            \newcommand{\local}{\brokenpenalty=0}
+            {\brokenpenalty=-50}
+            \iffalse \brokenpenalty=1 \fi",
+        );
+        assert!(out.contains("broken_penalty=250,"), "{out}");
+        assert!(!out.contains("hyphen_pages"));
+        assert!(writer(r"\brokenpenalty -25").contains("broken_penalty=-25,"));
+        assert!(writer(r"\brokenpenalty=0").contains("hyphen_pages=true,"));
+        for reset in ["10000", "250pt", r"\count0"] {
+            let out = writer(&format!("\\brokenpenalty=75\\brokenpenalty={reset}"));
+            assert!(
+                !out.contains("broken_penalty") && !out.contains("hyphen_pages"),
+                "{out}"
+            );
+        }
+    }
 }
 
 #[test]

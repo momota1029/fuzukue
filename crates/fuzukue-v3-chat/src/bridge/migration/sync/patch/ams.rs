@@ -1,4 +1,4 @@
-//! Match only the AMS paragraph and page registers emitted by the structured
+//! Match only the AMS and jsclasses registers emitted by the structured
 //! printer. The rest of the preamble must be identical in both printouts.
 //! The caller imports the patched project again before it can be written.
 use super::super::super::syntax::{command, document_commands, group};
@@ -66,6 +66,9 @@ fn literal(line: &str) -> Option<(Key, &str)> {
     };
     let value = value.trim();
     let number = value.strip_suffix(suffix)?;
+    if key == Key::Hyphen {
+        return number.parse::<i32>().ok().map(|_| (key, value));
+    }
     if number.is_empty()
         || !number.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         || !number.parse::<f64>().ok()?.is_finite()
@@ -79,12 +82,21 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
     let mut fields = BTreeMap::new();
     let mut other = vec![];
     let mut lines = head.lines();
-    let mut ams = false;
+    let class = head
+        .lines()
+        .find(|line| line.starts_with(r"\documentclass"))?
+        .rsplit_once('{')?
+        .1
+        .strip_suffix('}')?;
+    let ams = match class {
+        "amsart" => true,
+        "jsarticle" | "jsbook" | "jsreport" | "ltjsarticle" | "ltjsbook" | "ltjsreport" => false,
+        _ => return None,
+    };
     while let Some(line) = lines.next() {
-        if line.starts_with(r"\documentclass") {
-            ams = line.ends_with("{amsart}");
-        }
-        if let Some((key, value)) = literal(line) {
+        if let Some((key, value)) =
+            literal(line).filter(|(k, _)| ams || matches!(k, Key::Hyphen | Key::Stretch))
+        {
             if fields.insert(key, value).is_some() {
                 return None;
             }
@@ -95,12 +107,17 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
             other.push(line);
         }
     }
-    ams.then_some((other, fields))
+    Some((other, fields))
 }
 
 // Track top-level, standalone settings and a safe insertion point before
 // the real document environment, skipping comments, verbatim and groups.
-fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Range<usize>>)> {
+struct Place {
+    value: Range<usize>,
+    command: Range<usize>,
+}
+
+fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
     let mut found = BTreeMap::new();
     for (s, cmd, _) in document_commands(input) {
         let at = s.as_ptr().addr() - input.as_ptr().addr();
@@ -118,7 +135,13 @@ fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Range<usize>>)> {
                         .trim_end();
                     if let Some((key, value)) = literal(line).filter(|_| line.len() < 512) {
                         let start = value.as_ptr().addr() - input.as_ptr().addr();
-                        found.insert(key, start..start + value.len());
+                        found.insert(
+                            key,
+                            Place {
+                                value: start..start + value.len(),
+                                command: at..at + line.len(),
+                            },
+                        );
                     }
                 }
             }
@@ -162,12 +185,20 @@ pub(super) fn project(
             continue;
         }
         let value = b.get(&key).copied().unwrap_or_else(|| key.default());
-        if let Some(range) = places.get(&key) {
+        if let Some(place) = places.get(&key) {
+            // jsarticle distinguishes the class default from an explicit
+            // zero. Leave the comment and line terminator with the author.
+            let reset = key == Key::Stretch
+                && !b.contains_key(&key)
+                && fixed
+                    .iter()
+                    .any(|s| s.starts_with(r"\documentclass") && !s.ends_with("{amsart}"));
+            let range = if reset { &place.command } else { &place.value };
             edits.push(Patch {
                 path: entry.into(),
                 start: range.start,
                 end: range.end,
-                text: value.into(),
+                text: if reset { String::new() } else { value.into() },
             });
         } else {
             insert.push_str(&key.declaration(value, newline));
@@ -255,6 +286,21 @@ mod tests {
         let new = old.replace("8pt", "0pt").replace("2em", "1.5em");
         let (out, _) = apply(&input, old, &new).unwrap();
         assert_eq!(out, input.replace("8pt", "0pt").replace("2em", "1.5em"));
+    }
+
+    #[test]
+    fn only_shared_registers_are_projected_in_jsclasses() {
+        let header = "\\documentclass[uplatex]{jsarticle}\n\\setlength{\\parindent}{4pt}\n";
+        let input =
+            format!("{header}\\brokenpenalty = -5\n\\setlength{{\\emergencystretch}}{{2em}}\n");
+        let (fixed, settings) = printed(&input).unwrap();
+        assert_eq!(fixed, header.lines().collect::<Vec<_>>());
+        assert_eq!(
+            settings,
+            BTreeMap::from([(Key::Hyphen, "-5"), (Key::Stretch, "2em")])
+        );
+        assert!(printed(&input.replace("jsarticle", "article")).is_none());
+        assert!(literal(r"\brokenpenalty=5.5").is_none());
     }
 
     #[test]

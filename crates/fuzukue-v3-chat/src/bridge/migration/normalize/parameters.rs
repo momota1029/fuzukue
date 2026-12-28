@@ -1,5 +1,25 @@
 use super::jsclasses;
 
+/// A value between zero and the prohibition threshold still matters
+/// when competing breaks have similar costs. Keep the last global value.
+pub(super) fn broken_penalty(s: &str) -> Option<String> {
+    let (_, tail) = jsclasses::preamble_commands(s)
+        .filter(|(name, _)| *name == "brokenpenalty")
+        .last()?;
+    let after = layout_assignment("brokenpenalty", tail)?;
+    let value = tail[..tail.len() - after.len()]
+        .trim()
+        .trim_start_matches('=')
+        .trim()
+        .parse::<i32>()
+        .ok()?;
+    match value {
+        0 => Some("hyphen_pages=true".to_owned()),
+        -9999..=9999 => Some(format!("broken_penalty={value}")),
+        _ => None,
+    }
+}
+
 // Table declarations may occur between \begin{center} and \begin{tabular}.
 // Consume only validated assignments, with the same migration notes as in
 // ordinary paragraphs. The caller commits the notes when its probe succeeds.

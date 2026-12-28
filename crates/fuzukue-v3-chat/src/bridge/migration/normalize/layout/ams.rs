@@ -18,7 +18,6 @@ fn assignment<'a>(name: &str, tail: &'a str) -> Option<&'a str> {
 
 pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<String>) {
     let mut ragged = false;
-    let mut permit = false;
     let mut spread = None;
     let mut normal = Some(12.);
     let mut indent = normal;
@@ -27,11 +26,6 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
         match cmd {
             "raggedbottom" => ragged = true,
             "flushbottom" => ragged = false,
-            "brokenpenalty" => {
-                permit = assignment(cmd, tail)
-                    .and_then(|v| v.parse::<i32>().ok())
-                    .is_some_and(|p| p < 10000);
-            }
             "linespread" => spread = factor(tail),
             "renewcommand" => {
                 if let Some((_, value)) =
@@ -82,8 +76,8 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     if let Some(n) = indent.filter(|v| (0.0..=120.).contains(v) && v.round() != 12.) {
         fields.push(format!("indent={}", n.round() as u32));
     }
-    if permit {
-        fields.push("hyphen_pages=true".to_owned());
+    if let Some(setting) = super::super::parameters::broken_penalty(s) {
+        fields.push(setting);
     }
     if ragged {
         fields.push("ragged_bottom=true".to_owned());
@@ -136,7 +130,7 @@ mod tests {
         assert_eq!(writer(r"\parindent= 5 pt \addtolength{\parindent}{.5em}
             \renewcommand{\baselinestretch}{1.2} \brokenpenalty 250
             \setlength{\emergencystretch}{1em}\addtolength{\emergencystretch}{.5em}"),
-            "amsart(leading=14.4, indent=10, hyphen_pages=true, emergency_stretch=1.5, manuscript::get())");
+            "amsart(leading=14.4, indent=10, broken_penalty=250, emergency_stretch=1.5, manuscript::get())");
     }
 
     #[test]

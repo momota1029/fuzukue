@@ -139,13 +139,13 @@ def first_sync_reference(root):
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 5
+    assert saved["reference_pdf"]["layout_version"] >= 6
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 4
+    old["reference_pdf"]["layout_version"] = 5
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -2035,6 +2035,44 @@ The difference is nonempty.
     request(folder, "clean", part.name, "sync")
 
 
+def js_settings(root):
+    root.mkdir(parents=True)
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{amsmath}
+\brokenpenalty=10
+\newcommand{\local}{\brokenpenalty=50}
+\brokenpenalty = 250 % この値だけを編集する。
+\setlength{\emergencystretch}{2em} % 予備の伸び
+\begin{document}
+\section{和文}
+第一の段落では連続性を考える。
+
+第二の段落では単調性を考える。
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    body = yu.read_text(encoding="utf-8")
+    assert "broken_penalty=250," in body and "emergency_stretch=2," in body, body
+    change(yu, "broken_penalty=250,", "hyphen_pages=true,")
+    change(yu, "emergency_stretch=2,", "emergency_stretch=1.5,")
+    change(yu, "連続性", "一様連続性")
+    request(root, "applied", yu.name, "sync")
+    after = (original.replace(b"250", b"0").replace(b"2em", b"1.5em")
+             .replace("連続性".encode(), "一様連続性".encode()))
+    assert tex.read_bytes() == after, tex.read_bytes()
+    change(tex, "penalty = 0", "penalty = 350")
+    request(root, "applied", tex.name, "sync")
+    now = yu.read_text(encoding="utf-8")
+    assert "broken_penalty=350," in now and "hyphen_pages" not in now, now
+    change(yu, "emergency_stretch=1.5, ", "")
+    old = tex.read_bytes()
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == old.replace(br"\setlength{\emergencystretch}{1.5em}", b"")
+    request(root, "clean", yu.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -2956,6 +2994,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
