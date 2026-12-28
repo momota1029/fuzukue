@@ -216,13 +216,16 @@ TeX 側で後から段落を更新しても選択は残ります。
 | `ragged_bottom=true` | ページ下端をそろえるために縦の空きを広げない | `\raggedbottom` |
 | `hyphen_pages=true` | 分綴した語の途中でも改ページを許可 | `\brokenpenalty=0` |
 | `broken_penalty=250` | 分綴した語の途中での改ページを少し避ける | `\brokenpenalty=250` |
-| `lmodern=true` | 本文の欧文に Latin Modern の字幅と語間を使う | `\usepackage{lmodern}` |
+| `lmodern=true` | 欧文の字幅と語間、数式の数字・太字・大型演算子などに Latin Modern の寸法を使う | `\usepackage{lmodern}` |
 | `microtype=true` | 欧文の行端と字幅の両方を調整 | `\usepackage{microtype}` |
 | `protrusion=true` | 行端のみを調整 | `\usepackage[expansion=false]{microtype}` |
 | `expansion=true` | 字幅のみを調整 | `\usepackage[protrusion=false]{microtype}` |
 
 書体の選択と行端・字幅の調整は独立しています。たとえば `\usepackage{lmodern,microtype}`
 を取り込むと `lmodern=true, microtype=true` になります。
+たとえば 12pt の原稿でも、`lmodern=true` なら総和記号や大きな括弧には 10pt 固定の
+拡張フォントの寸法を使います。添字や数式軸は本文のサイズに従います。記号の輪郭には
+内蔵書体を使うため、TeX のフォントで出力した線と異なる場合があります。
 TeX 式の行分割で字幅の調整を有効にしたときは、最大 ±2% 調整します。数式の箱と等幅のコードは固定です。
 同期するとき、ほかのパッケージとの併記や追加オプションがある場合は宣言を残し、
 プリアンブルの `\microtypesetup` で調整します。オフに戻してもパッケージは読み込んだままにします。
@@ -653,9 +656,9 @@ preview.25 では、AMS 数式の寸法や日本語の見出しが変わった�
 前回と同じ PDF で座標を取り直せた場合、位置の更新は `*.yu.map.json` だけに入ります。
 この更新のために、`*.yu` を消したり、TeX から取り込み直したりする必要はありません。
 
-preview.25 から preview.26 に更新した原稿も対象です。以前の座標（`layout_version` が
-3 以下）は、前回と同じ参照 PDF がある場合に同期で再計測します。
-更新後の対応表には `reference_pdf.layout_version` が 4 と記録されます。
+preview.26 は座標の版を 4 と記録します。その後の開発版は、AMS の表題や数式、
+和文の配列の行送りの変更に合わせて `reference_pdf.layout_version` を 8 に更新します。
+版が 7 以下、または版の記録がないときは、前回と同じ参照 PDF がある場合に同期で再計測します。
 一度更新した後は、変更のない原稿を同期しても再計測しません。
 
 PDF が移動した場合や、同名の別の版に置き換わった場合は、元の記録を残します。

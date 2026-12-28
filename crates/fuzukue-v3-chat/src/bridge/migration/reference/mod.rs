@@ -19,8 +19,10 @@ use std::collections::BTreeMap;
 // the typesetter rejects its layout digest.
 // Version 6 includes jsclasses hyphenation and numeric bibliography
 // layout. Version 7 includes optical line breaks in AMS articles.
+// Version 8 accounts for JS display arrays, AMS title glue, short
+// display skips and the extension font selected by lmodern.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 7;
+const LAYOUT_VERSION: u64 = 8;
 
 #[derive(Deserialize)]
 struct Layout {
