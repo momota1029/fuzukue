@@ -199,7 +199,7 @@ impl Catalog {
     ) {
         for row in rows {
             let target = if let Some((tag, _)) = super::numbering::tag(row) {
-                valid_key(tag).then(|| ("equation", tag.to_owned()))
+                super::numbering::literal_tag(tag).map(|value| ("equation", value))
             } else if env.ends_with('*') || row.contains(r"\nonumber") || row.contains(r"\notag") {
                 None
             } else {
@@ -248,6 +248,14 @@ impl Catalog {
             if let Some(t) = opaque(s) {
                 s = t;
                 continue;
+            }
+            if active && (s.starts_with(r"\[") || s.starts_with("$$")) {
+                if let Some((_, body, _, after)) = super::math(s) {
+                    let row = super::strip_comments(body);
+                    self.alignment(prefix, "equation*", vec![&row], &mut counters, &mut budget);
+                    s = after;
+                    continue;
+                }
             }
             if let Some(super::Declaration {
                 name,
@@ -413,6 +421,22 @@ impl Catalog {
                     if !active {
                         continue;
                     }
+                    // An explicit tag also applies to a preceding label.
+                    // Reading an equation as one row keeps that order and
+                    // avoids advancing the counter for a manual tag.
+                    if matches!(env, "equation" | "equation*" | "displaymath") {
+                        if let Some((body, after)) = super::environments::parts(rest, env) {
+                            let kind = if env == "equation" {
+                                "equation"
+                            } else {
+                                "equation*"
+                            };
+                            let clean = super::strip_comments(body);
+                            self.alignment(prefix, kind, vec![&clean], &mut counters, &mut budget);
+                            s = after;
+                            continue;
+                        }
+                    }
                     if matches!(
                         env,
                         "align"
@@ -489,7 +513,8 @@ impl Catalog {
                 }
                 "tag" if active => {
                     if let Some((key, rest)) = group(t.trim_start_matches('*')) {
-                        current = valid_key(key).then(|| ("equation", key.to_owned()));
+                        current =
+                            super::numbering::literal_tag(key).map(|value| ("equation", value));
                         s = rest;
                     }
                 }
@@ -643,6 +668,42 @@ impl Document {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tags_in_external_equations_do_not_advance_the_counter() {
+        let mut c = Catalog::default();
+        c.add(
+            "P:",
+            r"\documentclass{amsart}
+        \begin{document}
+        \begin{equation}x=0\label{first}\end{equation}
+        \begin{equation}\label{star}x=1\tag{$*$}\end{equation}
+        \begin{equation*}x=2\tag{BI$_1$}\label{idx}\end{equation*}
+        \[\label{early}x=2\tag{BI$_{12}$}\]
+        $$x=0\tag*{A-*}\label{late}$$
+        \begin{align}q&=3\tag*{\(*\)}\label{q}\\ y&=4\label{second}\end{align}
+        \begin{equation}z=5\label{third}\end{equation}
+        \end{document}",
+        );
+        for (key, value) in [
+            ("first", "1"),
+            ("star", "∗"),
+            ("idx", "BI₁"),
+            ("early", "BI₁₂"),
+            ("late", "A-*"),
+            ("q", "∗"),
+            ("second", "2"),
+            ("third", "3"),
+        ] {
+            assert_eq!(
+                c.labels
+                    .get(&format!("P:{key}"))
+                    .and_then(Option::as_ref)
+                    .map(|v| v.1.as_str()),
+                Some(value),
+                "{key}"
+            );
+        }
+    }
     #[test]
     fn standalone_label_numbers_and_pages_keep_their_distinct_keys() {
         let doc = Document::parse(

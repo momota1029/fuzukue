@@ -475,6 +475,37 @@ The tilde is \textasciitilde{} and the accent is \~n.
     request(root, "clean", DRAFT)
 
 
+def mathematical_tags(root):
+    fixture(root)
+    main, yu = root / ENTRY, root / DRAFT
+    source = r"""\documentclass{amsart}
+\begin{document}
+See $\eqref{eq:star}$ and \eqref{eq:sub}.
+\begin{equation}a=1\label{eq:one}\end{equation}
+\[b=2\tag{$*$}\label{eq:star}\]
+\begin{equation*}c=3\tag{BI$_1$}\label{eq:sub}\end{equation*}
+\begin{equation*}d=4\tag*{\(*\)}\end{equation*}
+\begin{equation}e=5\label{eq:two}\end{equation}
+Compare \eqref{eq:one} and \eqref{eq:two}. % Keep this.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    draft = yu.read_text(encoding="utf8")
+    for part in [r'\tag("∗")', r'\tag_plain("∗")', r'\tag("BI₁")',
+                 r'\eqnum("eq_star")', r"\paren_ref:eq_sub;", "$$:eq_two"]:
+        assert part in draft, draft
+    change(yu, "b=2", "b=17")
+    change(main, "BI$_1$", "BI$_{12}$")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(b"b=2", b"b=17").replace(b"BI$_1$", b"BI$_{12}$")
+    assert main.read_bytes() == expected
+    change(yu, "BI₁₂", "BI₂")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == expected.replace(b"BI$_{12}$", b"BI$_2$")
+    request(root, "clean", DRAFT, "sync")
+
+
 def equation_rows(root):
     fixture(root)
     main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
@@ -3334,6 +3365,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -4226,6 +4226,31 @@ x &= 1 \\
     }
 
     #[test]
+    fn mathematical_tags_keep_their_labels_and_the_next_ordinary_number() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+See $\eqref{eq:star}$, $\eqref{eq:sub}$ and \eqref{eq:sub}.
+\begin{equation}a=1\label{eq:one}\end{equation}
+\[b=2\tag{$*$}\label{eq:star}\]
+\begin{equation*}c=3\tag{BI$_1$}\label{eq:sub}\end{equation*}
+\begin{equation*}d=4\tag*{\(*\)}\end{equation*}
+\begin{equation}e=5\label{eq:two}\end{equation}
+Compare \eqref{eq:one} and \eqref{eq:two}.
+\end{document}",
+            &[
+                r#"\tag("∗")"#,
+                r#"\tag("BI₁")"#,
+                r#"\tag_plain("∗")"#,
+                r#"\eqnum("eq_star")"#,
+                r#"\eqnum("eq_sub")"#,
+                r"\paren_ref:eq_sub;",
+                r"\paren_ref:eq_two;",
+            ],
+        )
+    }
+
+    #[test]
     fn tagged_display_and_forward_math_reference() -> Result<()> {
         let input = r"\documentclass{article}
 \usepackage{amsmath}

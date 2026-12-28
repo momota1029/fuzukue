@@ -50,7 +50,7 @@ pub(super) fn tag(mut s: &str) -> Option<(&str, bool)> {
             let tail = tail.trim_start();
             let star = tail.strip_prefix('*');
             let (value, _) = group(star.unwrap_or(tail))?;
-            return Some((tag_text(value), star.is_none()));
+            return Some((value, star.is_none()));
         }
         s = tail;
     }
@@ -92,6 +92,108 @@ fn tag_text(mut value: &str) -> &str {
         }
     }
     value
+}
+
+/// A printed AMS tag can mix a literal prefix and a short math atom
+/// (e.g. BI$_1$). Keep the same visible value for the display, forward
+/// references and an external source. Never evaluate arbitrary TeX here.
+pub(super) fn literal_tag(input: &str) -> Option<String> {
+    fn subscript(digits: &str, result: &mut String) -> Option<()> {
+        if digits.is_empty() || !digits.bytes().all(|d| d.is_ascii_digit()) {
+            return None;
+        }
+        for digit in digits.bytes() {
+            result.push(char::from_u32(0x2080 + u32::from(digit - b'0'))?);
+        }
+        Some(())
+    }
+
+    if input.len() > 1024 {
+        return None;
+    }
+    let mut rest = tag_text(input).trim();
+    let mut result = String::new();
+    while !rest.is_empty() {
+        let head = rest.find(['$', '\\']).unwrap_or(rest.len());
+        result.push_str(&rest[..head]);
+        rest = &rest[head..];
+        if rest.is_empty() {
+            break;
+        }
+        let (atom, tail) = if let Some(s) = rest.strip_prefix('$') {
+            s.split_once('$')?
+        } else if let Some(s) = rest.strip_prefix(r"\(") {
+            s.split_once(r"\)")?
+        } else if let Some(s) = rest.strip_prefix(r"\ensuremath") {
+            group(s)?
+        } else if let Some(s) = rest.strip_prefix(r"\textsubscript") {
+            let (digits, tail) = group(s)?;
+            subscript(digits, &mut result)?;
+            rest = tail;
+            continue;
+        } else {
+            return None;
+        };
+        let atom = tag_text(atom).trim();
+        if atom == r"\ast" || atom == "∗" {
+            result.push('∗');
+        } else if !atom.is_empty() && atom.bytes().all(|b| b == b'*') {
+            result.extend(std::iter::repeat_n('∗', atom.len()));
+        } else {
+            let (base, index) = atom
+                .split_once('_')
+                .map_or((atom, None), |(b, i)| (b, Some(i)));
+            if atom.is_empty() || !base.chars().all(char::is_alphanumeric) {
+                return None;
+            }
+            result.push_str(base);
+            if let Some(index) = index {
+                let digits = match group(index) {
+                    Some((digits, "")) => digits,
+                    None if index.len() == 1 => index,
+                    _ => return None,
+                };
+                subscript(digits, &mut result)?;
+            }
+        }
+        rest = tail;
+    }
+    (!result.trim().is_empty()
+        && result.len() <= 128
+        && result
+            .chars()
+            .all(|c| c.is_alphanumeric() || ".-+*∗: ,/[]()'′".contains(c)))
+    .then_some(result)
+}
+
+#[test]
+fn literal_math_tags_allow_only_plain_characters_and_small_atoms() {
+    for (raw, text) in [
+        (r"$*$", "∗"),
+        (r"\(*\)", "∗"),
+        (r"\ensuremath{\ast}", "∗"),
+        ("*", "*"),
+        ("**", "**"),
+        (r"BI$_1$", "BI₁"),
+        (r"BI\textsubscript{10}", "BI₁₀"),
+        (r"$BI_{12}$", "BI₁₂"),
+        (r"\textcolor{red}{\ensuremath{C}}", "C"),
+        ("原6", "原6"),
+    ] {
+        assert_eq!(literal_tag(raw).as_deref(), Some(text), "{raw}");
+    }
+    for raw in [
+        r"$\input{x}$",
+        r"A$*$\input{x}",
+        r"\ensuremath{\foo}",
+        r"$a+b$",
+        r#"$*$""$"#,
+        r"$B_10$",
+        r"$B_{x}$",
+        r"BI$",
+    ] {
+        assert!(literal_tag(raw).is_none(), "{raw}");
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -207,19 +309,8 @@ impl Numbers {
     }
 
     pub(super) fn record(&mut self, at: usize, value: &str, parens: bool) {
-        if !value.trim().is_empty()
-            && value.len() <= 128
-            && value
-                .chars()
-                .all(|c| c.is_alphanumeric() || ".-+*: ,/[]()'′".contains(c))
-        {
-            self.tags.insert(
-                at,
-                Tag {
-                    value: value.to_owned(),
-                    parens,
-                },
-            );
+        if let Some(value) = literal_tag(value) {
+            self.tags.insert(at, Tag { value, parens });
         }
     }
 
