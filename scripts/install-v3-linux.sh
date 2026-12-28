@@ -73,6 +73,7 @@ mono_files=(fonts/lmmono{8,9,10,12}-regular.otf)
 oblique_files=(fonts/lmsans{8,9,10,12,17}-oblique.otf)
 termes_files=(fonts/texgyretermes-{regular,italic}.otf)
 tiny_files=(fonts/lmroman5-regular.otf)
+footnote_files=(fonts/lmroman6-regular.otf)
 includes_any_font() {
     local dir=$1 file
     shift
@@ -115,6 +116,10 @@ if includes_any_font "$data" "${tiny_files[@]}"; then
     includes_any_font "$data" "${termes_files[@]}" || fail 'TeX Gyre Termes の書体がありません。'
     files+=("${tiny_files[@]}")
 fi
+if includes_any_font "$data" "${footnote_files[@]}"; then
+    includes_any_font "$data" "${tiny_files[@]}" || fail 'Latin Modern Roman 5 の書体がありません。'
+    files+=("${footnote_files[@]}")
+fi
 if exists "$data/skills"; then files+=("${skill_files[@]}"); fi
 for file in "${files[@]}"; do
     [[ -f "$data/$file" && ! -L "$data/$file" && -s "$data/$file" ]] ||
@@ -156,6 +161,10 @@ managed() {
     if includes_any_font "$dir" "${tiny_files[@]}"; then
         includes_any_font "$dir" "${termes_files[@]}" || return 1
         files+=("${tiny_files[@]}")
+    fi
+    if includes_any_font "$dir" "${footnote_files[@]}"; then
+        includes_any_font "$dir" "${tiny_files[@]}" || return 1
+        files+=("${footnote_files[@]}")
     fi
     if exists "$dir/skills"; then files+=("${skill_files[@]}"); fi
     [[ -d $dir && ! -L $dir && -O $dir && ${dir%/*} == "$base" &&

@@ -1162,6 +1162,9 @@ def check_heading_navigation(api, root):
 \begin{document}
 \section{Parent}
 Start.
+\pdfbookmark[0]{A reader's guide}{guide}
+\pdfbookmark[\TranslationLevel]{R and Julia}{languages}
+Explanatory text.
 \topicentry{2}{a}{First topic}
 Short.
 \begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
@@ -1190,6 +1193,8 @@ See page \pageref{item:a} and \pageref{item:b}.
     source = draft["source"]
     assert source.count("my topichead = heading_style(") == 1, source
     assert r'\bookmarks(numbered=true, depth=3, open=2)' in source
+    assert r"""\bookmark("A reader's guide")""" in source
+    assert r'\bookmark(level=5, "R and Julia")' in source
     assert r'\topichead(level=2, ref="item:a")[First topic]' in source
     assert r'\topichead(level=3, ref="item:b")[Second topic]' in source
     assert r'\paragraph_title(bookmark=5)[A fine detail]' in source
@@ -1205,6 +1210,8 @@ See page \pageref{item:a} and \pageref{item:b}.
     tex = v3["export"](api, file, known, "tex")
     assert tex.count(r"\newcommand{\topichead}") == 1 and r"\topichead{2}{First topic}\label{item:a}" in tex, tex
     assert tex.count(r"\usepackage{bookmark}") == 1 and "bookmarksnumbered=true" in tex
+    assert r"""\pdfbookmark[0]{A reader's guide}""" in tex
+    assert r"\pdfbookmark[5]{R and Julia}" in tex
     assert r"\paragraph{A fine detail}" in tex and r"\pdfbookmark[5]{A fine detail}" in tex, tex
     assert r"\pdfbookmark[5]{R note}" in tex and r"\pdfbookmark[1]{References}" in tex
     assert r"\pageref{item:b}" in tex

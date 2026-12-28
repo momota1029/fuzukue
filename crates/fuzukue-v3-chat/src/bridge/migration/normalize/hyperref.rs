@@ -17,7 +17,7 @@ fn options<'a>(command: &str, tail: &'a str) -> Option<&'a str> {
 }
 
 pub(super) fn bookmarks(preamble: &str) -> Option<String> {
-    if !preamble.contains("bookmarks") {
+    if !preamble.contains("bookmarks") && !preamble.contains("tocdepth") {
         return None;
     }
     let clean = strip_comments(preamble);
@@ -25,7 +25,21 @@ pub(super) fn bookmarks(preamble: &str) -> Option<String> {
     let mut opened = false;
     let mut depth = None;
     let mut level = None;
+    let mut toc = None;
+    let mut class = "";
+    let rank = |s: &str| s.parse::<i8>().ok().filter(|n| (-1..=8).contains(n));
     for (name, tail) in jsclasses::preamble_commands(&clean) {
+        if name == "documentclass" {
+            class = group(super::skip_option(tail)).map_or("", |p| p.0.trim());
+        }
+        if name == "setcounter" {
+            if let Some((value, _)) = group(tail)
+                .filter(|p| p.0.trim() == "tocdepth")
+                .and_then(|p| group(p.1))
+            {
+                toc = rank(value.trim());
+            }
+        }
         let Some(keys) = options(name, tail) else {
             continue;
         };
@@ -35,12 +49,22 @@ pub(super) fn bookmarks(preamble: &str) -> Option<String> {
             let value = group(value)
                 .filter(|(_, s)| s.trim().is_empty())
                 .map_or(value, |p| p.0.trim());
-            let rank = || value.parse::<u8>().ok().filter(|n| *n <= 8);
             match key.trim() {
                 "bookmarksnumbered" => numbered = value == "true",
                 "bookmarksopen" => opened = value == "true",
-                "bookmarksopenlevel" => level = rank(),
-                "bookmarksdepth" => depth = rank(),
+                "bookmarksopenlevel" => level = rank(value).filter(|n| *n >= 0),
+                "bookmarksdepth" => {
+                    depth = match value {
+                        "part" if class.ends_with("book") || class.ends_with("report") => Some(-1),
+                        "part" | "chapter" => Some(0),
+                        "section" => Some(1),
+                        "subsection" => Some(2),
+                        "subsubsection" => Some(3),
+                        "paragraph" => Some(4),
+                        "subparagraph" => Some(5),
+                        _ => rank(value),
+                    }
+                }
                 _ => (),
             }
         }
@@ -49,13 +73,43 @@ pub(super) fn bookmarks(preamble: &str) -> Option<String> {
     if numbered {
         args.push("numbered=true".to_owned());
     }
-    if let Some(depth) = depth {
-        args.push(format!("depth={depth}"));
+    // hyperref inherits tocdepth unless bookmarksdepth was set.
+    let default = (opened || numbered).then(|| jsclasses::contents_depth(class) as i8);
+    if let Some(depth) = depth.or(toc).or(default) {
+        args.push(if depth < 0 {
+            "depth = -1".into()
+        } else {
+            format!("depth={depth}")
+        });
     }
     if opened {
         args.push(format!("open={}", level.unwrap_or(8)));
     }
     (!args.is_empty()).then(|| format!("\\bookmarks({})", args.join(", ")))
+}
+
+#[test]
+fn bookmark_levels_follow_the_class_and_explicit_overrides() {
+    for (source, expected) in [
+        (
+            r"\documentclass{ltjsarticle}\usepackage[bookmarksnumbered]{hyperref}",
+            r"\bookmarks(numbered=true, depth=2)",
+        ),
+        (
+            r"\documentclass{jsbook}\hypersetup{bookmarksdepth=part}",
+            r"\bookmarks(depth = -1)",
+        ),
+        (
+            r"\usepackage[bookmarksdepth=subsection]{hyperref}\setcounter{tocdepth}{1}",
+            r"\bookmarks(depth=2)",
+        ),
+        (
+            r"\setcounter{tocdepth}{2}\newcommand{\extra}{\setcounter{tocdepth}{5}}",
+            r"\bookmarks(depth=2)",
+        ),
+    ] {
+        assert_eq!(bookmarks(source).as_deref(), Some(expected), "{source}");
+    }
 }
 
 #[test]

@@ -151,7 +151,7 @@ pub(super) struct Document {
     images: BTreeMap<String, String>,
     listings: BTreeMap<String, String>,
     listing_defaults: std::sync::Arc<BTreeMap<String, String>>,
-    caption_package: bool,
+    caption_package: Option<jsclasses::CaptionStyle>,
     snippets: BTreeMap<String, String>,
     pub(super) requested_inputs: BTreeSet<String>,
     pub(super) requested_listings: BTreeSet<String>,
@@ -1025,11 +1025,7 @@ impl Document {
             let kind = group(skip_option(class)).map_or("", |p| p.0);
             // The native classes choose different depths. A TeX contents
             // lists unlabelled divisions, too. Do not synthesize source IDs.
-            doc.contents_depth = match kind {
-                "jsbook" | "ltjsbook" | "bxjsbook" | "jsreport" | "ltjsreport" | "bxjsreport" => 1,
-                "amsart" | "jsarticle" | "bxjsarticle" | "ltjsarticle" | "book" | "report" => 2,
-                _ => 3,
-            };
+            doc.contents_depth = jsclasses::contents_depth(kind);
             if let Some(n) = jsclasses::setting(class, r"\setcounter", "tocdepth")
                 .and_then(|s| s.trim().parse::<u8>().ok())
                 .filter(|n| (1..=3).contains(n))
@@ -1056,14 +1052,7 @@ impl Document {
         }
         doc.layout = layout::Layout::parse(preamble, body, doc.slides);
         if preamble.contains("caption") {
-            doc.caption_package = jsclasses::preamble_commands(&strip_comments(preamble))
-                .filter(|(cmd, _)| matches!(*cmd, "usepackage" | "RequirePackage"))
-                .filter_map(|(_, tail)| group(skip_option(tail)))
-                .any(|(names, _)| {
-                    names
-                        .split(',')
-                        .any(|p| matches!(p.trim(), "caption" | "subcaption"))
-                });
+            doc.caption_package = jsclasses::caption_package(&strip_comments(preamble));
         }
         if doc.layout.js.is_none() && doc.statements.use_builtin_styles() {
             doc.notes.insert(
@@ -1139,6 +1128,11 @@ impl Document {
         }
         doc.preamble_end = doc.text.len();
         doc.box_styles = callout::styles(preamble);
+        if preamble.contains("counter") && !doc.slides {
+            for (name, args) in jsclasses::preamble_commands(&strip_comments(preamble)) {
+                doc.document_counter(name, args);
+            }
+        }
         if let Some(expanded) = doc.expand_displays(body)? {
             doc.render(&expanded, 0)?;
         } else {
@@ -1273,6 +1267,19 @@ impl Document {
     fn emit(&mut self, value: impl Into<String>) {
         let token = self.mark(value);
         self.text.push_str(&token);
+    }
+    // A destination in vertical mode does not start a line. A later
+    // \noindent still applies, including after several label aliases.
+    fn before_text(&self) -> bool {
+        let tail = self.text.rsplit("\n\n").next().unwrap_or("").trim();
+        tail.split_inclusive('\u{e001}').all(|part| {
+            part.trim_start()
+                .strip_prefix('\u{e000}')
+                .and_then(|id| id.strip_suffix('\u{e001}'))
+                .and_then(|id| id.parse::<usize>().ok())
+                .and_then(|id| self.markers.get(id))
+                .is_some_and(|marker| marker.starts_with(r"\anchor("))
+        })
     }
     fn after_list_block(&mut self, rest: &str) {
         if self.layout.js.is_some() && jsclasses::continues_text(rest) {
@@ -1927,10 +1934,13 @@ impl Document {
                     }
                 } else {
                     let region = &s[..s.len() - t.len()];
-                    if !self.verbatim(region, depth)?
-                        && !self.qr_overlay(region, depth)?
-                        && !self.diagram(region, depth)?
-                    {
+                    if self.verbatim(region, depth)? {
+                        // A nonfloating listing ends like a list. The following
+                        // text keeps the margin unless a blank line intervenes.
+                        if region.starts_with(r"\begin{lstlisting}") {
+                            self.after_list_block(t);
+                        }
+                    } else if !self.qr_overlay(region, depth)? && !self.diagram(region, depth)? {
                         self.unresolved(region);
                     }
                 }
@@ -2130,7 +2140,7 @@ impl Document {
                         part = part.trim_start();
                     }
                     let end_paragraph = part.trim_end().ends_with(r"\par");
-                    let content = part.trim_end_matches(r"\par").trim();
+                    let content = part.trim_end().trim_end_matches(r"\par").trim();
                     // A soft wrap in a plain slide caption is interword
                     // space, even when a size and color enclose the row.
                     let joined;
@@ -2195,7 +2205,15 @@ impl Document {
                     let multi = size.is_some() && self.breaks_phrase(content);
                     let block_size = displays.is_some()
                         || multi
-                        || js_size && content.contains(['\n', '\r'])
+                        // A named class size selects its own line spacing.
+                        // A single cover line already carries its size
+                        // and must not switch the surrounding body font.
+                        // Keep an explicit \fontsize with its exact leading.
+                        || js_size
+                            && !self.in_titlepage
+                            && point_size.is_none()
+                            && (end_paragraph
+                                || command(content).is_some_and(|(name, _)| name == "noindent"))
                         || size.is_some()
                             && !self.slides
                             && (content.contains(['\n', '\r']) || content.contains(r"\\"));
@@ -2362,7 +2380,9 @@ impl Document {
                         self.emit(r"\headline: ");
                         self.render(content, depth + 1)?;
                         self.paragraph();
-                    } else if let Some(n) = size.filter(|_| block_size && !js_size) {
+                    } else if let Some(n) =
+                        size.filter(|_| block_size && (!js_size || point_size.is_some()))
+                    {
                         self.paragraph();
                         self.emit(format!("{}{{", size_command(n)));
                         self.paragraph();
@@ -2484,33 +2504,10 @@ impl Document {
                     }
                     continue;
                 }
-                if c == '\n' && self.layout.js.is_some() && self.text.ends_with(jsclasses::japanese)
-                {
-                    let rest = jsclasses::after_control_word(s);
-                    // pTeX drops this endline before inline material.
-                    // Keep the boundary for the block and label parser.
-                    let inline = rest.starts_with(|c: char| c.is_ascii_alphanumeric())
-                        || rest.starts_with(r"\(")
-                        || rest.starts_with('$') && !rest.starts_with("$$")
-                        || command(rest).is_some_and(|(name, _)| {
-                            matches!(
-                                name,
-                                "textup"
-                                    | "textbf"
-                                    | "textit"
-                                    | "textsf"
-                                    | "texttt"
-                                    | "textrm"
-                                    | "textnormal"
-                                    | "emph"
-                                    | "underline"
-                                    | "mbox"
-                            )
-                        });
-                    if rest.len() != s.len()
-                        && (rest.starts_with(jsclasses::japanese)
-                            || inline && self.layout.js.as_ref().is_some_and(|js| !js.xe))
-                    {
+                if c == '\n' {
+                    if let Some(rest) = self.layout.js.as_ref().and_then(|js| {
+                        js.joined_line(&input[..input.len() - s.len()], &self.text, s)
+                    }) {
                         s = rest;
                         continue;
                     }
@@ -2572,7 +2569,19 @@ impl Document {
                 }
                 self.define(&decl);
                 self.inline_definitions.insert(decl.name.into());
-                s = decl.tail;
+                // A declaration on its own input line must not turn the
+                // two surrounding soft wraps into a blank paragraph.
+                s = if self.text.ends_with('\n')
+                    && !self.text.ends_with("\n\n")
+                    && decl
+                        .tail
+                        .trim_start_matches([' ', '\t', '\r'])
+                        .starts_with('\n')
+                {
+                    jsclasses::after_control_word(decl.tail)
+                } else {
+                    decl.tail
+                };
                 continue;
             }
             if let Some(after) = self.set_listing(cmd, t) {
@@ -2584,6 +2593,7 @@ impl Document {
                 if let Some((path, after)) = group(rest) {
                     let name = self.resource_path(path);
                     self.input_listing(name.as_deref().unwrap_or(path.trim()), options, depth)?;
+                    self.after_list_block(after);
                     s = after;
                     continue;
                 }
@@ -2684,6 +2694,10 @@ impl Document {
                 continue;
             }
             if let Some(after) = self.hyperlink(cmd, t, depth)? {
+                s = after;
+                continue;
+            }
+            if let Some(after) = self.document_counter(cmd, t) {
                 s = after;
                 continue;
             }
@@ -4505,6 +4519,15 @@ impl Document {
                 }
                 "setbeamercolor" | "setbeamerfont" | "setlength" | "addtolength" | "setcounter"
                 | "markboth" | "addcontentsline" | "pdfbookmark" => {
+                    if cmd == "pdfbookmark" && !self.slides {
+                        if let Some((entry, rest)) = self.standalone_bookmark(t) {
+                            self.paragraph();
+                            self.emit(entry);
+                            self.paragraph();
+                            s = rest;
+                            continue;
+                        }
+                    }
                     next = skip_option(t);
                     for _ in 0..if cmd == "addcontentsline" { 3 } else { 2 } {
                         next = arg(next).context("Missing layout argument")?.1;
@@ -4888,6 +4911,17 @@ impl Document {
                 "paragraph" | "subparagraph"
                     if !self.slides && group(skip_option(t.trim_start_matches('*'))).is_some() =>
                 {
+                    // An included excerpt can suppress a redundant run-in
+                    // title locally with \renewcommand{\paragraph}[1]{}.
+                    if let Some((_, tail)) = group(t).filter(|_| {
+                        self.macros
+                            .get(cmd)
+                            .is_some_and(|(n, v)| *n == 1 && v.is_empty())
+                            && !self.defaults.contains_key(cmd)
+                    }) {
+                        s = tail;
+                        continue;
+                    }
                     let (body, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
                     let top = cmd == "paragraph";
                     let mut after_bookmark = None;
@@ -5364,12 +5398,12 @@ impl Document {
                     }
                     next = jsclasses::after_control_word(tail);
                 }
-                "noindent"
-                    if self.layout.js.is_some()
-                        && self.text.trim_end_matches([' ', '\t']).ends_with("\n\n") =>
-                {
-                    self.emit(r#"\noindent()"#);
-                    self.paragraph();
+                "noindent" if self.layout.js.is_some() => {
+                    if self.before_text() {
+                        self.paragraph();
+                        self.emit(r"\noindent()");
+                        self.paragraph();
+                    }
                     next = jsclasses::after_control_word(t);
                 }
                 "appendix" if self.slides => {
@@ -5429,6 +5463,41 @@ impl Document {
                     };
                     self.emit(format!(r#"\appendix({short}"{level}")"#));
                     self.paragraph();
+                }
+                "\\" | "newline" | "linebreak"
+                    if !self.slides
+                        && !self.ams_manual
+                        && !self.centered
+                        && self.lists.is_empty()
+                        && !self.text.trim_end().is_empty()
+                        && !after_paragraph(&self.text)
+                        && (cmd == "newline" || !t.trim_start().starts_with(['*', '[']))
+                        && jsclasses::continues_text(t) =>
+                {
+                    // Distinguish an authored break from a soft source wrap.
+                    // It stays in the same paragraph in both projections.
+                    let end = self.text.trim_end_matches([' ', '\t', '\r', '\n']).len();
+                    self.text.truncate(end);
+                    self.emit(r"\newline()");
+                    next = jsclasses::after_control_word(t);
+                }
+                "linebreak" if option(t).is_some() => {
+                    let (priority, tail) = option(t).unwrap();
+                    // Lower priorities are discretionary. Do not print
+                    // the bracketed number as part of the author's prose.
+                    if priority.trim() == "4" {
+                        if !self.slides && jsclasses::continues_text(tail) {
+                            self.emit(r"\newline()");
+                        } else {
+                            self.paragraph();
+                        }
+                        next = jsclasses::after_control_word(tail);
+                    } else {
+                        if !self.slides && !tail.starts_with(char::is_whitespace) {
+                            self.emit(r"\allowbreak()");
+                        }
+                        next = tail;
+                    }
                 }
                 "par" | "clearpage" | "newpage" | "cleardoublepage" | "linebreak" | "newline"
                 | "medskip" | "smallskip" | "bigskip" | "vfill" | "appendix" | "breakline" => {

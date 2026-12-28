@@ -25,6 +25,7 @@ pub(super) struct Japanese {
     pub class: Class,
     pub english: bool,
     pub xe: bool,
+    lua_engine: bool,
     design: u8,
     pub columns: bool,
     pub secnumdepth: i8,
@@ -148,6 +149,14 @@ pub(super) fn key_values(s: &str) -> impl Iterator<Item = &str> {
         _ => false,
     })
     .map(str::trim)
+}
+
+pub(super) fn contents_depth(class: &str) -> u8 {
+    match class {
+        "jsbook" | "ltjsbook" | "bxjsbook" | "jsreport" | "ltjsreport" | "bxjsreport" => 1,
+        "amsart" | "jsarticle" | "bxjsarticle" | "ltjsarticle" | "book" | "report" => 2,
+        _ => 3,
+    }
 }
 
 pub(super) fn setting<'a>(s: &'a str, cmd: &str, name: &str) -> Option<&'a str> {
@@ -381,10 +390,19 @@ pub(super) fn page_titles(even: Option<&str>, odd: &str) -> Option<String> {
     })
 }
 
-fn text(mut s: &str) -> Option<String> {
+fn text(s: &str) -> Option<String> {
+    running_text(s).map(|(s, _)| s)
+}
+
+fn running_text(mut s: &str) -> Option<(String, bool)> {
+    let mut normal = true;
     while let Some((cmd, tail)) = super::command(s.trim_start()) {
         s = match cmd {
-            "small" | "sffamily" | "gtfamily" | "bfseries" | "footnotesize" => tail,
+            "small" | "footnotesize" | "normalsize" => {
+                normal = cmd == "normalsize";
+                tail
+            }
+            "sffamily" | "gtfamily" | "bfseries" => tail,
             "color" => group(tail)?.1,
             "textcolor" => group(group(tail)?.1)?.0,
             _ => break,
@@ -419,7 +437,7 @@ fn text(mut s: &str) -> Option<String> {
             s = &s[ch.len_utf8()..];
         }
     }
-    literal(&out)
+    Some((literal(&out)?, normal))
 }
 
 // A setting inside an unused macro or a local group does not apply to
@@ -434,6 +452,41 @@ pub(super) fn preamble_commands(mut s: &str) -> impl Iterator<Item = (&str, &str
             s = tail;
             return Some((cmd, tail));
         }
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CaptionStyle {
+    Colon,
+    Custom,
+}
+
+/// caption.sty's default uses the normal body font and a colon.
+/// A separate listing setup must not override the figure style.
+pub(super) fn caption_package(s: &str) -> Option<CaptionStyle> {
+    let mut loaded = false;
+    let mut plain = true;
+    for (cmd, tail) in preamble_commands(s) {
+        if matches!(cmd, "usepackage" | "RequirePackage") {
+            let (args, rest) = option(tail).unwrap_or(("", tail));
+            if group(rest).is_some_and(|(names, _)| {
+                names
+                    .split(',')
+                    .any(|p| matches!(p.trim(), "caption" | "subcaption"))
+            }) {
+                loaded = true;
+                plain &= args.trim().is_empty();
+            }
+        } else if cmd == "captionsetup"
+            && option(tail).is_none_or(|(kind, _)| matches!(kind.trim(), "figure" | "table"))
+        {
+            plain = false;
+        }
+    }
+    loaded.then_some(if plain {
+        CaptionStyle::Colon
+    } else {
+        CaptionStyle::Custom
     })
 }
 
@@ -494,6 +547,7 @@ fn furniture(args: &mut Vec<String>, s: &str, custom: bool, units: &Units) {
     if empty {
         args.push("folio=\"none\"".into());
     }
+    let mut heads = Vec::new();
     for (token, key) in [
         (r"\fancyhead[L]", "left_head"),
         (r"\fancyhead[R]", "right_head"),
@@ -503,15 +557,22 @@ fn furniture(args: &mut Vec<String>, s: &str, custom: bool, units: &Units) {
             break;
         }
         if let Some((content, _)) = s.rsplit_once(token).and_then(|(_, t)| group(t)) {
-            if let Some(encoded) = text(content) {
+            if let Some((encoded, normal)) = running_text(content) {
                 args.push(format!(r#"{key}="{encoded}""#));
+                if key != "left_foot" {
+                    heads.push((key, normal));
+                }
             }
         }
     }
-    if args
-        .iter()
-        .any(|a| a.starts_with("left_head=") || a.starts_with("right_head="))
-    {
+    if !heads.is_empty() {
+        if !custom {
+            if heads.iter().all(|(_, normal)| *normal) {
+                args.push("head_size=\"normal\"".into());
+            } else if let Some((key, _)) = heads.iter().find(|(_, normal)| *normal) {
+                args.push(format!(r#"{key}_size="normal""#));
+            }
+        }
         // fancyhdr draws a 0.4 TeX pt rule by default. An explicit zero
         // disables it. Respect the same magnification as the other lengths.
         let rule = match s.rsplit_once(r"\headrulewidth") {
@@ -1440,6 +1501,7 @@ impl Japanese {
             class,
             english: standard || flag("english"),
             xe,
+            lua_engine,
             design,
             columns,
             secnumdepth,
@@ -1566,6 +1628,52 @@ fn paired_display_glue_preserves_stretch_and_shrink() {
 }
 
 impl Japanese {
+    /// pTeX drops the endline after a Japanese character. LuaTeX-ja's
+    /// input callback also looks through final grouping braces before
+    /// TeX expands a font command. The output may already end in ']'.
+    pub fn joined_line<'s>(&self, input: &str, rendered: &str, line: &'s str) -> Option<&'s str> {
+        if !rendered.ends_with(japanese)
+            && !(self.lua_engine
+                && input
+                    .trim_end_matches([' ', '\t', '\r'])
+                    .trim_end_matches(['{', '}'])
+                    .ends_with(japanese))
+        {
+            return None;
+        }
+        let rest = after_control_word(line);
+        if rest.len() == line.len() {
+            return None;
+        }
+        // Retain the boundary for blocks, labels and blank lines.
+        let inline = rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || rest.starts_with(r"\(")
+            || rest.starts_with('$') && !rest.starts_with("$$")
+            || matches!(
+                super::command(rest),
+                Some((
+                    "textup"
+                        | "textbf"
+                        | "textit"
+                        | "textsf"
+                        | "texttt"
+                        | "textrm"
+                        | "textnormal"
+                        | "emph"
+                        | "nolinkurl"
+                        | "url"
+                        | "href"
+                        | "hyperref"
+                        | "pageref"
+                        | "ref"
+                        | "underline"
+                        | "mbox",
+                    _
+                ))
+            );
+        (rest.starts_with(japanese) || inline && !self.xe).then_some(rest)
+    }
+
     /// Keep the public span representation. The old renderer ignores layout
     /// annotations, and still renders the ordinary page, headings and rule.
     pub fn writer(&self, map: &serde_json::Value) -> String {
@@ -1606,6 +1714,33 @@ impl Japanese {
             format!("{}(\n    {}\n)", self.writer, args.join(",\n    "))
         }
     }
+
+    pub fn colon_captions(&mut self) {
+        let option = r#"captions="colon""#;
+        if !self.xe && !self.args.iter().any(|arg| arg == option) {
+            self.args.push(option.into());
+        }
+    }
+}
+
+#[test]
+fn caption_package_distinguishes_the_class_and_local_overrides() {
+    assert_eq!(
+        caption_package(r"\newcommand{\note}{\usepackage{caption}}"),
+        None
+    );
+    assert_eq!(
+        caption_package(r"\RequirePackage{float, caption}\captionsetup[lstlisting]{font=small}"),
+        Some(CaptionStyle::Colon)
+    );
+    assert_eq!(
+        caption_package(r"\usepackage[labelsep=quad]{caption}"),
+        Some(CaptionStyle::Custom)
+    );
+    assert_eq!(
+        caption_package(r"\usepackage{subcaption}\captionsetup[figure]{font=small}"),
+        Some(CaptionStyle::Custom)
+    );
 }
 
 #[test]

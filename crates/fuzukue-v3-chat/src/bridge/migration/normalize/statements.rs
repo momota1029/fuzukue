@@ -530,6 +530,14 @@ impl Document {
         long: bool,
     ) -> Result<&'a str> {
         let english = self.layout.js.as_ref().is_some_and(|js| js.english);
+        // A chapter loaded with \input may contain all the floats. Decide
+        // here so starred captions, listings and examples in code blocks
+        // do not change the document's numbered caption style.
+        if !long && self.caption_package == Some(super::jsclasses::CaptionStyle::Colon) {
+            if let Some(js) = self.layout.js.as_mut() {
+                js.colon_captions();
+            }
+        }
         let (kind, name) = if long || self.caption_env == Some(true) {
             ("table", if english { "Table " } else { "表" })
         } else {

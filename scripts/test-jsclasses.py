@@ -874,6 +874,16 @@ def cases(extended):
                "\\renewcommand{\\headrulewidth}{0.6pt}\n")
     yield Case("running-default", "既定の見出し位置。\n",
                preamble=running.split(r"\setlength")[0])
+    for name, left, right in (
+        ("normal", "点群から地図へ", "資料 第三版"),
+        ("mixed", r"\small 小さな見出し", "分類の方法"),
+        ("opposite", "分類の方法", r"\small 小さな見出し"),
+    ):
+        heads = (r"\usepackage[margin=24mm]{geometry}" + "\n"
+                 + running.replace(r"\small 見出し", left)
+                 .replace(r"\small 右端", right).split(r"\setlength")[0])
+        yield Case("running-" + name, "最初の頁。\\newpage\n次の頁。\n",
+                   "11pt", "ltjsarticle", "lualatex", .03, heads)
     for label, option in (("10pt", "10pt"), ("11pt", "11pt"), ("12pt", "12pt"),
                           ("columns", "twocolumn"), ("titlepage", "titlepage")):
         yield Case("undated-" + label + "-both", short, option)
@@ -1413,6 +1423,354 @@ $d_n=\frac12\|\sigma_{a,i,n}-\rho_{a,i}\|_1 \leq e_n$ for every index.
             yield Case(name + "-breaks", TITLE + COLUMNS, option)
     if not extended:
         return
+    # LuaTeX-ja uses the Roman section sign, including at the boundary
+    # with a Japanese character. The Japanese face consumes a full square.
+    yield Case("section-mark", r"""
+本文の §2、§3 を参照。続きは§4に示す。
+
+{\small\noindent 手法文献：Alpha・Bravo・Gamma・Delta (2015 v1) / 同文献の該当ページ：v1 §2、式(3)、PDF p.3。\par}
+""", "11pt", "ltjsarticle", "lualatex", .04, r"\usepackage[margin=24mm]{geometry}" + "\n")
+    # With paragraph spacing the caption package still uses zero parskip.
+    # The medium and small skips supply enough stretch to allow the code
+    # to start on the first page after a conditional space request.
+    caption = r"""\usepackage[margin=24mm]{geometry}
+\usepackage{listings,hyperref,caption,needspace}
+\setlength{\parskip}{5pt}
+\renewcommand{\lstlistingname}{コード}
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,
+  breaklines=true,keepspaces=true,frame=tlr}
+"""
+    intro = "\n\n".join("\\\\\n".join(["説明の行。"] * n) for n in (3, 2, 5))
+    lines = "\n".join(f"value = {i}" for i in range(70))
+    # A short caption is centred. A longer one uses the full line length.
+    # A fixed image contributes fractional points and the caption starts
+    # with a fresh parskip even inside a manuscript with spaced paragraphs.
+    for point, parskip in ((10, 0), (11, 5), (12, 6)):
+        yield Case(f"plain-caption-{point}", r"""
+段落の前半。
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.38\linewidth]{block.pdf}
+\caption*{短い説明}
+\end{figure}
+
+本文に戻る。
+\begin{figure}[H]\centering
+\includegraphics[width=0.38\linewidth]{block.pdf}
+\caption*{\textbf{長い説明。}""" + "画像の見方を説明する。" * 12 + r"""{\small 縦と横の距離。}}
+\end{figure}
+
+さらに詳しく。
+""", f"{point}pt,a4paper", "ltjsarticle", "lualatex", .06, r"""
+\usepackage[margin=23mm]{geometry}
+\usepackage{graphicx,float,caption}
+""" + rf"\setlength{{\parskip}}{{{parskip}pt}}" + "\n")
+    # Numbered captions keep their counters and links. caption.sty
+    # replaces the class's smaller type and full-width separator.
+    for point in (10, 11, 12):
+        yield Case(f"plain-caption-numbered-{point}", r"""
+\setcounter{figure}{25}
+本文を始める。
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.38\linewidth]{block.pdf}
+\caption{短い説明}\label{fig:a}
+\end{figure}
+
+\addtocounter{figure}{-3}
+続く本文。
+\begin{figure}[H]\centering
+\includegraphics[width=0.38\linewidth]{block.pdf}
+\caption{""" + "二枚目の図を説明する。" * 11 + r"""}\label{fig:b}
+\end{figure}
+
+最後の文。
+""", f"{point}pt,a4paper", "ltjsarticle", "lualatex", .06, r"""
+\usepackage[margin=23mm]{geometry}
+\usepackage{graphicx,float,caption}
+\setlength{\parskip}{5pt}
+""")
+    # At the three boundaries the caption fits, only its text would fit
+    # without the bottom skip, or a naive break splits it across two pages.
+    for count in (29, 30, 32):
+        yield Case(f"plain-caption-break-{count}", "\\\\\n".join(["直前の行。"]*count) + r"""
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.42\linewidth]{block.pdf}
+\caption*{\textbf{長い説明。}""" + "画像の見方を説明する。" * 12 + r"""{\small 縦と横の距離。}}
+\end{figure}
+
+続きの説明。
+""", "11pt,a4paper", "ltjsarticle", "lualatex", .06, r"""
+\usepackage[margin=23mm]{geometry}
+\usepackage{graphicx,float,caption}
+\setlength{\parskip}{5pt}
+""")
+    # Adjacent local headings leave \@nobreak set. Only the first
+    # before-skip can stretch. A point label between them makes no line.
+    def paragraphs(counts):
+        return "\n\n".join("\\\\\n".join(["本文の行。"] * n) for n in counts)
+    # The insertion skip is charged once and costs more than the visible
+    # gap to the footnote rule. The last paragraph belongs on sheet two.
+    yield Case("footnote-reserve",
+               r"本文の注\footnote{脚注の行。}。" + "\\\\\n" + paragraphs((37, 1)),
+               "11pt", "ltjsarticle", "lualatex", .04, caption)
+    for pt in ("10", "11", "12"):
+        yield Case("footnote-marks-" + pt, r"""
+最初の注\footnote{脚注の例。}。
+
+別の注\footnote[12]{指定した番号。}と続き\footnote{次の脚注。}。
+""", pt + "pt", "ltjsarticle", "lualatex", .04, caption)
+    local_heads = r"""
+\usepackage[margin=24mm]{geometry}
+\usepackage{bookmark,needspace}
+\setlength{\parskip}{5pt}
+\makeatletter
+\newcommand{\unithead}[2]{%
+  \par\needspace{6\baselineskip}%
+  \@startsection{unithead}{#1}{\z@}%
+    {2ex plus .5ex minus .2ex}{.8ex}{\normalfont\large\bfseries}*{#2}%
+  \bookmark[level=#1,depth=8,dest=\@currentHref]{#2}%
+}
+\newcommand{\topichead}[2]{%
+  \par\needspace{4\baselineskip}%
+  \@startsection{topichead}{#1}{\z@}%
+    {1.6ex plus .4ex minus .2ex}{.5ex}{\normalfont\normalsize\bfseries}*{#2}%
+  \bookmark[level=#1,depth=8,dest=\@currentHref]{#2}%
+}
+\makeatother
+"""
+    yield Case("topic-break", paragraphs((3, 1, 5, 1, 4, 1, 1)) + "\n\n" +
+               r"\paragraph{要点}" + paragraphs((4,)) + r"""
+
+\unithead{2}{最初の見出し}\label{unit:a}
+\phantomsection\label{point:a}
+\topichead{3}{次の見出し}\label{unit:b}
+""" + paragraphs((3, 1, 3, 1, 2, 1, 3, 2)),
+               "11pt", "ltjsarticle", "lualatex", .03, local_heads)
+    # A deep box forces lineskip before the zero-height box inserted
+    # by the class. The skip is independent of the next title font.
+    for name, title in (("topic", r"\topichead{3}{小見出し}"),
+                        ("unit", r"\unithead{2}{見出し}"),
+                        ("section", r"\section{節の先頭}")):
+        yield Case("boxed-" + name, r"""
+\noindent\begin{minipage}{\linewidth}
+""" + paragraphs((2, 3, 2)) + r"""
+\end{minipage}
+""" + title + "\n次の段落。\n", "11pt", "ltjsarticle", "lualatex", .04, local_heads)
+    yield Case("outline-counters", r"""
+\section{序章}
+\setcounter{section}{3}
+\section{埋め込み}
+\setcounter{subsection}{1}
+\subsection{解析}
+\setcounter{subsubsection}{2}
+\subsubsection{整列法}\label{sec:align}
+資料は第\ref{sec:align}節を参照。
+\begingroup
+\renewcommand{\paragraph}[1]{}
+\paragraph{表示しない}資料を読む。
+\endgroup
+
+\paragraph{補足}本文。
+\addtocounter{subsection}{2}
+\subsection{比較}
+\subsubsection{詳細}
+この節は最初から始める。
+""", "11pt", "ltjsarticle", "lualatex", 0.06, r"""
+\usepackage{bookmark}
+\hypersetup{bookmarksdepth=5,bookmarksnumbered=true}
+\setcounter{section}{-1}
+""")
+    yield Case("outline-depth", r"""
+\pdfbookmark[0]{導入}{guide}
+\section{最初の節}
+はじめに。
+\paragraph[実験]{実験と資料}本文の段落。
+\subparagraph{手順}別の段落。
+\paragraph*{追加}番号のない見出し。
+\newpage
+\pdfbookmark[1]{補足}{extra}
+見出しを付けない補足。
+""", "11pt", "ltjsarticle", "lualatex", 0.06, r"""
+\usepackage{bookmark}
+\hypersetup{bookmarksdepth=5}
+""")
+    # A new paragraph in a list is separated by parsep. In particular,
+    # a paragraph after an item label must not restore the outer parskip.
+    yield Case("list-continue", r"""
+開始。
+\begin{enumerate}
+\item 最初の項目。
+\par\noindent 一つめの補足。
+\par\noindent 二つめの補足。
+\item 次の項目。
+\par\noindent 最後の補足。
+\end{enumerate}
+続き。
+""", "11pt", "ltjsarticle", "lualatex", .04, r"\setlength{\parskip}{5pt}" + "\n")
+    # The class's default caption differs from the caption package.
+    # A fixed box ending in a listing must include its bottom rule and skip.
+    for points in (10, 11, 12):
+        yield Case(f"listing-default-{points}", r"""
+\noindent 前の段落。
+\begin{lstlisting}[language=Python,frame=single,caption={計算例}]
+value = 1
+value = 2
+\end{lstlisting}
+後の説明。
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[language=Python,frame=single,caption={次の例}]
+value = 3
+value = 4
+\end{lstlisting}
+\end{minipage}
+
+外の段落。
+""", f"{points}pt", "ltjsarticle", "lualatex", .04,
+                   caption.replace("hyperref,caption,needspace", "hyperref,needspace"))
+    for name, limit in (("omit", "0"), ("one", "1"), ("source", "*1")):
+        yield Case("listing-empty-" + name, r"""
+空行を挟む例。
+\begin{lstlisting}[language=Python,numbers=left,firstnumber=18,emptylines=""" + limit + r"""]
+value = 1
+
+
+value = 2
+
+value = 3
+\end{lstlisting}
+続く本文。
+""", "11pt", "ltjsarticle", "lualatex", 0.02, caption)
+    # A listing at the very start of a minipage retains its vertical
+    # skip. The first code line may also carry an invisible anchor.
+    for frame in ("single", "none"):
+        yield Case("listing-first-" + frame, r"""
+\noindent 前の段落。
+\par\noindent\begin{minipage}{\linewidth}
+\phantomsection\label{code:first}
+\begin{lstlisting}[language=Python,frame=""" + frame + r"""]
+value = 1
+value = 2
+value = 3
+\end{lstlisting}
+\noindent 後の説明。
+\end{minipage}
+
+外の段落。
+""", "11pt", "ltjsarticle", "lualatex", 0.02, caption)
+    # The frame glue is part of the minipage even without a preceding
+    # baseline. A shift at the top can push the final line to a new sheet.
+    for points in (10, 11, 12):
+        yield Case("listing-top-" + str(points), r"""
+\noindent\begin{minipage}{\linewidth}
+\phantomsection\label{code:top}
+\begin{lstlisting}[language=Python,frame=single]
+value = 1
+value = 2
+value = 3
+\end{lstlisting}
+\par\nopagebreak[4]\phantomsection\label{code:end}
+\noindent\begin{minipage}{\linewidth}
+{\small\textbf{直上のコード：}計算の結果。\par}
+\end{minipage}\end{minipage}
+
+外の段落。
+""", f"{points}pt", "ltjsarticle", "lualatex", 0.02, caption)
+    # The requested height uses the body size at the request. Switching
+    # to small print immediately afterwards does not reduce seven lines.
+    yield Case("space-before-size", "\\\\\n".join(["説明の行。"] * 34) + r"""
+
+\needspace{7\baselineskip}
+{\small\noindent 小さな補足。\par}
+次の段落。
+""", "11pt", "ltjsarticle", "lualatex", .04, caption)
+    # The run-in title waits for the first text. Neither a page request
+    # nor a named destination or a font declaration starts a paragraph.
+    yield Case("anchor-indent", r"""
+\noindent 字下げのない書き出し。
+
+普通の段落。
+\par\phantomsection\label{first}\label{alias}\noindent\textbf{要点。}次の行。
+
+\phantomsection\label{second}
+\noindent ここも字下げしない。
+
+\phantomsection\label{third}ここは通常の段落。
+段落の途中に\phantomsection\label{fourth}\noindent 置いた指示。
+""", "11pt", "ltjsarticle", "lualatex", .04, caption)
+    yield Case("runin-pending", r"""
+最初の本文。
+
+\paragraph{小見出し}
+\needspace{7\baselineskip}
+\phantomsection\label{pending}
+{\small\noindent 続く補足の本文。\par}
+
+次の段落。
+""", "11pt", "ltjsarticle", "lualatex", .04, caption)
+    # In LuaTeX-ja the end of a group does not hide an immediately
+    # preceding Japanese glyph from the input callback. A literal space
+    # on the same line, a blank line and a Latin ending stay distinct.
+    yield Case("grouped-endline", r"""
+\textbf{手順。}
+  \nolinkurl{foo_bar}を調べる。
+
+\textbf{手順。} \nolinkurl{foo_bar}を調べる。
+
+{\textbf{手順。}}
+  次の項目。
+
+\textbf{Note}
+  次の項目。
+
+\textbf{末尾。}
+
+この行は別段落。
+""", "11pt", "ltjsarticle", "lualatex", .04, caption)
+    yield Case("grouped-justified", r"""
+\textbf{計算の手順。}
+\nolinkurl{sample_points}の入力、\texttt{A}は標本の座標、\texttt{n}は標本数、\texttt{seed}は乱数列を決める整数である。次の関数は各行の和を記録する。最後に、途中で得られた値の比較を行う。
+
+前段の計算。Sample と標本。「集計の条件」を定める。すべての行で合計を求め、結果の一致を確かめる。補足。
+""", "11pt", "ltjsarticle", "lualatex", .04, caption)
+    # url.sty can break after /, but by default not after the hyphen.
+    # Its empty subscript there also affects the justified line width.
+    yield Case("path-break", r"""
+\textbf{計算例。}
+\nolinkurl{sample_points}の入力を一行ずつ読み取る。途中で読み込んだ座標を標本ごとに保存し、毎回同じ計算を繰り返すために用いた初期条件も記録する。保存先は\nolinkurl{examples/reading-notes/dataset/configuration.py}を参照。
+""", "11pt", "ltjsarticle", "lualatex", .04, caption)
+    yield Case("listing-reserve", intro + r"""
+\needspace{8\baselineskip}
+\phantomsection\label{lst:begin}
+\begin{lstlisting}[language=Python,caption={手順}]
+""" + lines + r"""
+\end{lstlisting}
+終わり。
+""", "11pt", "ltjsarticle", "lualatex", 0.02, caption)
+    # Top rule at the start of the sheet and a paragraph containing one
+    # minipage between two listings. Internal parskip is zero. The outer
+    # paragraph keeps its 5pt and both listings supply flexible glue.
+    yield Case("listing-box", r"""
+\begin{lstlisting}[language=Python]
+""" + "\n".join(f"value = {i}" for i in range(10)) + r"""
+\end{lstlisting}
+
+\noindent\begin{minipage}{\linewidth}
+  \noindent 手順の補足。
+
+  \noindent 中間の説明。
+
+  \noindent 最後の行。
+\end{minipage}
+
+\needspace{8\baselineskip}
+\begin{lstlisting}[language=Python,caption={続きの手順}]
+""" + "\n".join(f"value = {i}" for i in range(10, 70)) + r"""
+\end{lstlisting}
+終わり。
+""", "11pt", "ltjsarticle", "lualatex", 0.06, caption)
     for suffix, cls, engine in (("lua", "ltjsarticle", "lualatex"), ("up", "jsarticle", "uplatex")):
         yield Case("steps-" + suffix, STEP_BODY, "10pt", cls, engine, 0.05, STEPS)
         yield Case("punctuation-" + suffix, PUNCT, "10pt", cls, engine, 0.05)
@@ -1457,6 +1815,8 @@ def source(case):
         driver = "\\usepackage[haranoaji,noalphabet]{pxchfon}\n"
     text = (f"\\documentclass[{prefix}{case.options}]{{{case.cls}}}\n"
             + driver + case.preamble + HEADER + "\\begin{document}\n" + case.body + "\\end{document}\n")
+    if case.name == "plain-caption-numbered-11":
+        text = text.replace(case.body, "\\input{figures}\n")
     if case.name.startswith("undated-"):
         text = text.replace("春の研究会", "")
         if case.name.endswith("-both"):
@@ -1564,19 +1924,19 @@ def head_rule(a, b):
 TABLE_LITERALS = {"table-literals", "table-series", "table-nomag", "table-boundaries", "table-depth"}
 
 
-def check_roman_marks(a, b, tolerance):
+def check_roman_marks(a, b, tolerance, expected="“”“”–—‘’", max_size=100):
     def marks(page):
         return [(ch["c"], *ch["origin"], span["size"])
                 for block in page.get_text("rawdict")["blocks"]
                 for line in block.get("lines", [])
                 for span in line["spans"] for ch in span["chars"]
-                if ch["c"] in "“”‘’–—"]
+                if ch["c"] in expected and span["size"] < max_size]
 
     original = marks(a)
-    assert "".join(p[0] for p in original) == "“”“”–—‘’", original
+    assert "".join(p[0] for p in original) == expected, original
     for before, after in zip(original, marks(b), strict=True):
         if before[0] != after[0] or max(abs(x-y) for x, y in zip(before[1:], after[1:])) > tolerance:
-            raise ValueError(f"Roman punctuation moved: {before} -> {after}")
+            raise ValueError(f"Roman mark moved: {before} -> {after}")
 
 
 def check_book_headers(a, b):
@@ -1634,10 +1994,54 @@ def check_table_literals(a, b):
             raise ValueError(f"table literal moved: {s} → {t}")
 
 
+def check_listing_rows(tex, yu, counts):
+    def rows(page):
+        lines = (line["spans"] for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
+                 for line in block["lines"])
+        return [("".join(s["text"] for s in spans), *spans[0]["origin"])
+                for spans in lines if spans and spans[0]["text"].startswith("value")]
+    if len(tex) != 2:
+        raise ValueError(f"expected a two-page listing, got {len(tex)}")
+    for n, (a, b) in enumerate(zip(tex, yu, strict=True)):
+        src, dst = rows(a), rows(b)
+        if len(src) != counts[n] or len(dst) != len(src):
+            raise ValueError(f"listing page {n+1}: {len(src)} lines → {len(dst)}")
+        for (v, x, y), (w, u, z) in zip(src, dst):
+            if v != w or abs(x-u) > .02 or abs(y-z) > .1:
+                raise ValueError(f"listing position: {v} ({x}, {y}) → {w} ({u}, {z})")
+
+
 def compare(case, path):
     with pymupdf.open(path / "main.pdf") as tex, pymupdf.open(path / "out/main.pdf") as yu:
         if len(tex) != len(yu):
             raise ValueError(f"page count {len(tex)} → {len(yu)}")
+        if case.name in ("listing-reserve", "listing-box"):
+            check_listing_rows(tex, yu, (41, 29) if case.name == "listing-reserve" else (51, 19))
+        if case.name.startswith("listing-empty-"):
+            def numbered_rows(page):
+                rows = {}
+                for block in page.get_text("dict", flags=0)["blocks"]:
+                    for line in block.get("lines", []):
+                        for s in line["spans"]:
+                            token = s["text"].strip().split(" ", 1)[0]
+                            if token == "value" or token.isdecimal() and int(token) >= 18:
+                                rows.setdefault(round(s["origin"][1]), []).append(token)
+                return sorted((y, "".join(sorted(tokens))) for y, tokens in rows.items())
+            src, dst = numbered_rows(tex[0]), numbered_rows(yu[0])
+            if not src or src != dst:
+                raise ValueError(f"blank listing lines: {src} → {dst}")
+            fence = (path / "out/main.yu").read_text(encoding="utf8")
+            if "value = 1\n\n\nvalue = 2\n\nvalue = 3\n" not in fence:
+                raise ValueError("a display setting changed the source program")
+        if case.name == "topic-break":
+            for doc in (tex, yu):
+                if len(doc) != 2 or "最初の見出し" not in doc[1].get_text():
+                    raise ValueError("adjacent headings must start the second page")
+        if case.name.startswith("outline-"):
+            src, dst = tex.get_toc(), yu.get_toc()
+            expected = 7 if case.name == "outline-counters" else 5
+            if len(src) != expected or src != dst:
+                raise ValueError(f"outline entries: {src} → {dst}")
         errors = []
         for i, (a, b) in enumerate(zip(tex, yu, strict=True), 1):
             if max(abs(x-y) for x, y in zip(a.rect, b.rect)) > 0.05:
@@ -1674,10 +2078,31 @@ def compare(case, path):
             if case.name == "runin-fonts":
                 check_runin_fonts(a)
                 check_runin_fonts(b)
+            if case.name.startswith("plain-caption-"):
+                if case.name.startswith("plain-caption-numbered-"):
+                    for page in (a, b):
+                        text = "".join(page.get_text().split())
+                        if any(f"図{n}:" not in text for n in (26, 24)):
+                            raise ValueError(f"caption numbering: {text[:90]}")
+                def rectangles(page):
+                    return [line["rect"] for line in page.get_drawings() if line["fill"] is not None]
+                left_boxes, right_boxes = rectangles(a), rectangles(b)
+                expected = 2
+                if case.name.startswith("plain-caption-break-"):
+                    expected = int(i == (1 if case.name.endswith("-29") else 2))
+                if len(left_boxes) != expected or len(right_boxes) != expected or any(
+                    abs(x - y) > .04 for src, dst in zip(left_boxes, right_boxes)
+                    for x, y in zip(src, dst)
+                ):
+                    raise ValueError(f"image rectangles: {left_boxes} → {right_boxes}")
             if case.name.startswith("link-colors-"):
                 check_link_colors(a, b)
             if case.name == "roman-quotes":
                 check_roman_marks(a, b, .12)
+            if case.name.startswith("footnote-marks-"):
+                # Check raised numbers in the body and the matching
+                # smaller labels in the footnotes, excluding the folio.
+                check_roman_marks(a, b, .04, "*1*12*2" * 2, max_size=9)
             if case.name in TABLE_LITERALS:
                 check_table_literals(a, b)
             if case.name.startswith("manual-refs-"):
@@ -1961,12 +2386,26 @@ def test(case, folder, cli, env):
     path.mkdir()
     main = path / "main.tex"
     main.write_text(source(case), encoding="utf8")
-    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end", "lecture-cover", "lecture-references") or case.name.startswith(("typed-refs", "matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "steps-")) else 1):
+    images = []
+    if case.name == "plain-caption-numbered-11":
+        (path / "figures.tex").write_text(case.body, encoding="utf8")
+    if case.name.startswith("plain-caption-"):
+        with pymupdf.open() as graphic:
+            page = graphic.new_page(width=240, height=120)
+            page.draw_rect(page.rect, color=None, fill=(0, 0, 0))
+            graphic.save(path / "block.pdf")
+        images.append("--images")
+    for _ in range(2 if case.name in ("references", "picture", "page-points", "custom-tags", "label-aliases", "ja-line-end", "lecture-cover", "lecture-references") or case.name.startswith(("typed-refs", "matter", "appendix-", "book-number-", "book-parts", "longtable-", "table-", "manual-refs-", "link-colors-", "book-explicit-toc", "outline-", "steps-")) else 1):
         run([case.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error",
              "main.tex"], path, env)
     if case.engine == "uplatex":
         run(["dvipdfmx", "-q", "main.dvi"], path, env)
-    run([cli, main, "--out", path / "out", "--pdf", "--no-reference"], path, env)
+    run([cli, main, "--out", path / "out", "--pdf", "--no-reference", *images], path, env)
+    if case.name.startswith("plain-caption-"):
+        yu = (path / "out/main.yu").read_text(encoding="utf8")
+        expected = int(case.name.startswith("plain-caption-numbered-"))
+        if yu.count('captions="colon"') != expected:
+            raise ValueError(f"unexpected caption style in {yu[:600]}")
     if main.read_text(encoding="utf8") != source(case):
         raise ValueError("the original TeX file was modified")
     return compare(case, path)

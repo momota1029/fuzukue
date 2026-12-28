@@ -65,10 +65,11 @@ MONO = tuple(f"fonts/lmmono{n}-regular.otf" for n in (8, 9, 10, 12))
 OBLIQUE = tuple(f"fonts/lmsans{n}-oblique.otf" for n in (8, 9, 10, 12, 17))
 TERMES = tuple(f"fonts/texgyretermes-{face}.otf" for face in ("regular", "italic"))
 TINY = ("fonts/lmroman5-regular.otf",)
+FOOTNOTE = ("fonts/lmroman6-regular.otf",)
 # tex-fonts.txt grows by complete groups. Preserve exactly the historical
-# prefixes, including the build before Termes and the one before 5pt Roman.
+# prefixes, including separate builds with 5pt and 6pt Roman.
 BASE_TEX_FONTS = TEX_FONTS[:TEX_FONTS.index(ITALIC[0])]
-TEX_VERSIONS = tuple(accumulate((BASE_TEX_FONTS, ITALIC, MONO, OBLIQUE, TERMES, TINY)))
+TEX_VERSIONS = tuple(accumulate((BASE_TEX_FONTS, ITALIC, MONO, OBLIQUE, TERMES, TINY, FOOTNOTE)))
 if TEX_VERSIONS[-1] != TEX_FONTS:
     raise ValueError("Add each new TeX font group to the installer and archive manifests")
 ROMAN = (

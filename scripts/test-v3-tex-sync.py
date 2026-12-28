@@ -391,6 +391,31 @@ After the proof.""".encode() in original
     assert source_pair == (main.read_bytes(), part.read_bytes())
     assert b"Fix\n            a positive" in draft.read_bytes()
 
+    # A hard break, a soft TeX endline and a blank line are three different
+    # author choices. Keep them distinct, including a simultaneous edit.
+    hard = r"""First line.\\
+Other $x=4$.\newline
+Quoted \emph{word}.\linebreak[4]
+Final line.
+
+A soft
+wrap.\linebreak[2] Continue.
+""".replace("\n", "\r\n").encode()
+    part.write_bytes(part.read_bytes().replace(b"After the proof.", hard))
+    request(root, "applied", action="sync")
+    assert draft.read_text().count(r"\newline()") == 3
+    assert "A soft wrap. Continue." in draft.read_text()
+    change(draft, "Other", "Second")
+    change(main, "revised paragraph", "edited paragraph")
+    request(root, "applied", DRAFT, "sync")
+    assert hard.replace(b"Other", b"Second") in part.read_bytes()
+    assert "edited paragraph" in draft.read_text()
+    change(draft, "Final line.", r"Final\newline()line.")
+    request(root, "applied", DRAFT, "sync")
+    assert draft.read_text().count(r"\newline()") == 4
+    assert b"\\newline\r\nline." in part.read_bytes()
+    request(root, "clean", DRAFT)
+
 
 def display_continuation(root):
     fixture(root)
@@ -736,6 +761,20 @@ A plain title remains.
     change(draft, "their words", "new words")
     request(root, "applied", action="sync")
     assert main.read_bytes() == expected.replace(b"their words", b"new words")
+    request(root, "clean")
+
+    # Two writers edit different paragraphs. Removing the text inside the
+    # brackets should include its one separating space, but no surrounding
+    # line breaks, tabs or comments.
+    before = main.read_bytes().replace(
+        b"Check $", "訳語「Alpha の模型」を見る。\r\n\r\nCheck $".encode())
+    main.write_bytes(before)
+    request(root, "applied", action="sync")
+    change(main, "new words", "revised words")
+    change(draft, "「Alpha の模型」", "「Alpha」")
+    request(root, "applied", action="sync")
+    assert main.read_bytes() == before.replace(b"new words", b"revised words").replace(
+        " の模型".encode(), b"")
     request(root, "clean")
 
 
@@ -1827,6 +1866,49 @@ def inline_notes(root):
     request(root, "clean", "main.yu")
 
 
+def excerpt_counters(root):
+    for cls in ("ltjsarticle", "amsart", "article"):
+        work = root / cls
+        work.mkdir(parents=True)
+        tex, yu = work / "main.tex", work / "main.yu"
+        original = (r"\documentclass{" + cls + r"""}
+\usepackage{hyperref}
+\setcounter{section}{-1}
+\begin{document}
+\pdfbookmark[0]{Reading guide}{read}
+\section{Introduction}
+Start here.
+\setcounter{section}{3} % continue a chapter
+\section{Main}
+\setcounter{subsection}{1}
+\subsection{Estimate}
+\addtocounter{subsection}{2}
+\subsection{Comparison}
+See the results.
+\end{document}
+""").replace("\n", "\r\n").encode()
+        tex.write_bytes(original)
+        request(work, "applied", "main.tex", "sync")
+        assert r'\bookmark("Reading guide")' in yu.read_text()
+        for before, after, old, new in (
+            ("Reading guide", "Start reading", b"Reading guide", b"Start reading"),
+            ('("section", 3)', '("section", 4)', b"{section}{3}", b"{section}{4}"),
+            ('("section", -1)', '("section", 2)', b"{section}{-1}", b"{section}{2}"),
+            ('("subsection", 2)', '("subsection", -1)', b"{subsection}{2}", b"{subsection}{-1}"),
+        ):
+            change(yu, before, after)
+            request(work, "applied", "main.yu", "sync")
+            original = original.replace(old, new)
+            assert tex.read_bytes() == original
+            request(work, "clean", "main.tex")
+        tex.write_bytes(original.replace(b"{subsection}{1}", b"{subsection}{3}"))
+        change(yu, "See the results.", "Compare results.")
+        request(work, "applied", "main.tex", "sync")
+        assert r'\set_counter("subsection", 3)' in yu.read_text()
+        assert b"Compare results." in tex.read_bytes()
+        request(work, "clean", "main.yu")
+
+
 def bookmarked_heading(root):
     # The same macro and key are used in two parts of the manuscript.
     # The key prefix is local to each call, and only the title is printed.
@@ -2205,6 +2287,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

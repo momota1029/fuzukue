@@ -69,27 +69,44 @@ fn reservation(prefix: &str) -> Option<(&str, bool, &str)> {
 }
 
 impl Document {
+    fn bookmark_level(&self, rank: &str) -> Option<i8> {
+        let expanded = self.expanded_key(rank.trim());
+        expanded
+            .as_deref()
+            .unwrap_or(rank.trim())
+            .parse::<i8>()
+            .ok()
+            .filter(|n| (-1..=8).contains(n))
+    }
+
+    fn bookmark_text(mark: &str) -> Option<String> {
+        let short = mark.trim();
+        (!short.is_empty() && !short.contains(['\\', '{', '}', '$', '\n', '\r', '\t']))
+            .then(|| verbatim::quoted(short, false))
+    }
+
+    pub(super) fn standalone_bookmark<'s>(&self, tail: &'s str) -> Option<(String, &'s str)> {
+        let (rank, mark, rest) = layout::pdf_bookmark(tail)?;
+        let title = Self::bookmark_text(mark)?;
+        let level = self.bookmark_level(rank)?;
+        let prefix = match level {
+            0 => String::new(),
+            -1 => "level = -1, ".into(),
+            n => format!("level={n}, "),
+        };
+        Some((format!(r#"\bookmark({prefix}"{title}")"#), rest))
+    }
+
     pub(super) fn bookmark_option(&self, rank: &str, mark: &str, title: &str) -> Option<String> {
         if self.layout.js.is_none() || self.slides {
             return None;
         }
-        let expanded = self.expanded_key(rank.trim());
-        let level = expanded
-            .as_deref()
-            .unwrap_or(rank.trim())
-            .parse::<u8>()
-            .ok()
-            .filter(|n| *n <= 8)?;
+        let level = self.bookmark_level(rank).filter(|n| *n >= 0)?;
         let mut args = format!("bookmark={level}");
-        let short = mark.trim();
-        if short != title.trim()
-            && !short.is_empty()
-            && !short.contains(['\\', '{', '}', '$', '\n', '\r', '\t'])
-        {
-            args.push_str(&format!(
-                r#", bookmark_title="{}""#,
-                verbatim::quoted(short, false)
-            ));
+        if mark.trim() != title.trim() {
+            if let Some(short) = Self::bookmark_text(mark) {
+                args.push_str(&format!(r#", bookmark_title="{short}""#));
+            }
         }
         Some(args)
     }

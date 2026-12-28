@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0d30510b7b787ffb558a957bbff84573a3620f1b"
+REVISION = "54c19477e0b24be06bf1a9c0e3014f9432775aef"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",
@@ -58,7 +58,7 @@ def copy_fonts(src, dest):
     for item in src.iterdir():
         if item.is_file() and (item.suffix in (".otf", ".ttf") or item.name.endswith(("LICENSE.txt", "-OFL.txt"))):
             shutil.copyfile(item, dest / item.name)
-    for stem in (*FAMILY, *ITALIC, *MONO, *OBLIQUE, *TERMES, "lmroman5-regular"):
+    for stem in (*FAMILY, *ITALIC, *MONO, *OBLIQUE, *TERMES, "lmroman5-regular", "lmroman6-regular"):
         filename = stem + ".otf"
         path = dest / filename
         if path.is_file():

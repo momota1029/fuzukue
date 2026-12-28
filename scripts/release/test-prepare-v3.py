@@ -338,7 +338,7 @@ class Preview(unittest.TestCase):
         windows = self.input / ARCHIVES["WINDOWS"]
         installed = [(self.out, tex)]
         expected = list(BUILD["BASE_TEX_FONTS"])
-        for group in ("ITALIC", "MONO", "OBLIQUE", "TERMES", "TINY"):
+        for group in ("ITALIC", "MONO", "OBLIQUE", "TERMES", "TINY", "FOOTNOTE"):
             names = BUILD[group]
             with self.subTest(group=group):
                 first, *rest = names

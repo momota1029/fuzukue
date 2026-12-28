@@ -437,7 +437,27 @@ impl<'a> Correspondence<'a> {
         let src = &self.files[&file.path];
         // Remove at most one separator, respecting source line breaks.
         if text.is_empty() && !before.is_empty() {
-            if src[end..file.end].starts_with(' ')
+            // When a deletion joins two neighbours (e.g. 「A 語」→「A」),
+            // the single space attached to the deleted words goes with
+            // them. Use the requested adjacency, independent of the script
+            // or punctuation. Keep comments, indentation and TeX gaps.
+            let joined = prev(after.start)
+                .zip(next(after.end))
+                .is_some_and(|(a, b)| !a.math && !b.math && a.end() == b.offset);
+            if let Some((a, b)) = old_prev.zip(old_next).filter(|(a, b)| {
+                joined
+                    && a.leaf == leaf
+                    && b.leaf == leaf
+                    && !a.math
+                    && !b.math
+                    && matches!(
+                        (src.get(a.end()..start), src.get(end..b.offset)),
+                        (Some(" "), Some("")) | (Some(""), Some(" "))
+                    )
+            }) {
+                start = a.end();
+                end = b.offset;
+            } else if src[end..file.end].starts_with(' ')
                 && (src[file.start..start].ends_with(char::is_whitespace)
                     || start == file.start
                     || src[file.start..start].ends_with('{'))
@@ -976,6 +996,49 @@ fn math_edits_keep_control_words_and_outside_prose_separate() -> Result<()> {
         original.replace_range(patch.start..patch.end, &patch.text);
     }
     assert_eq!(original, r"For $x\ast y$ we have $ z $.");
+    Ok(())
+}
+
+#[test]
+fn deleting_words_joins_the_requested_text_across_writing_systems() -> Result<()> {
+    for (from, to) in [
+        ("「Alpha の模型」を見る。", "「Alpha」を見る。"),
+        ("（旧版 Beta）", "（Beta）"),
+        ("資料 Aを使う。", "資料を使う。"),
+        ("資料A の表。", "資料の表。"),
+        ("one short example.", "one example."),
+    ] {
+        let files = BTreeMap::from([("part.tex".into(), from.into())]);
+        let leaves = [Leaf {
+            path: "part.tex".into(),
+            start: 0,
+            end: from.len(),
+        }];
+        for tex in [false, true] {
+            let mut result = from.to_owned();
+            let wrap = |s: &str| {
+                if tex {
+                    s.to_owned()
+                } else {
+                    format!("\n...\n{s}")
+                }
+            };
+            for edit in transfer(
+                &wrap(from),
+                &wrap(to),
+                &files,
+                &leaves,
+                tex,
+                &serde_json::Value::Null,
+            )?
+            .into_iter()
+            .rev()
+            {
+                result.replace_range(edit.start..edit.end, &edit.text);
+            }
+            assert_eq!(result, to);
+        }
+    }
     Ok(())
 }
 

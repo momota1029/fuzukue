@@ -235,7 +235,7 @@ impl Document {
                     && s.len() <= 96
             })
             .map_or("Listing", |p| p.1.as_str());
-        let small = if self.layout.js.is_some() && !self.caption_package {
+        let small = if self.layout.js.is_some() && self.caption_package.is_none() {
             "small=true, "
         } else {
             ""
@@ -375,6 +375,14 @@ impl Document {
         if let Some(left) = opts.get("xleftmargin").and_then(|v| listing_length(v)) {
             if !left.starts_with('0') || left.starts_with("0.") {
                 let _ = write!(block, " indent={left}");
+            }
+        }
+        // Keep the complete program. A listings empty-line limit only
+        // affects the printed excerpt, including its displayed numbers.
+        if let Some(raw) = opts.get("emptylines").copied() {
+            let (prefix, digits) = raw.strip_prefix('*').map_or(("", raw), |rest| ("*", rest));
+            if let Ok(n @ 0..=4096) = digits.parse::<u16>() {
+                let _ = write!(block, " emptylines={prefix}{n}");
             }
         }
         // The code remains verbatim. Carry the stop only for excerpts

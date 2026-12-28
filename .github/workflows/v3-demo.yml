@@ -18,7 +18,7 @@ permissions:
 env:
   APPS_REV: b6983ace09add316f3c07216e8cd5e7fec699c12
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: 0d30510b7b787ffb558a957bbff84573a3620f1b
+  YULANG_REV: 54c19477e0b24be06bf1a9c0e3014f9432775aef
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -51,7 +51,9 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs['intel-only'] && '["macos-26-intel"]' || '["ubuntu-24.04","windows-2025","macos-26","macos-26-intel"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 100
+    # On a slower Intel runner the three Rust builds before the desktop
+    # client can take 85 minutes. Keep the existing limit on other hosts.
+    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 150 || 100 }}
     steps:
       - uses: actions/checkout@v6
         with:

@@ -7,7 +7,7 @@ pub(super) struct Definitions {
     environments: BTreeMap<String, Environment>,
     pub(super) columns: BTreeMap<char, (usize, String)>,
     counters: BTreeMap<String, (usize, String)>,
-    section: usize,
+    section: i64,
 }
 
 impl Definitions {
@@ -424,6 +424,47 @@ impl Document {
                 *count = 0;
             }
         }
+    }
+
+    pub(super) fn document_counter<'s>(&mut self, cmd: &str, args: &'s str) -> Option<&'s str> {
+        if self.slides || !matches!(cmd, "setcounter" | "addtocounter") {
+            return None;
+        }
+        let (name, tail) = group(args)?;
+        let name = name.trim();
+        if !matches!(
+            name,
+            "part"
+                | "chapter"
+                | "section"
+                | "subsection"
+                | "subsubsection"
+                | "equation"
+                | "figure"
+                | "table"
+        ) || self.extensions.counters.contains_key(name)
+        {
+            return None;
+        }
+        let (number, tail) = group(tail)?;
+        let value = number
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|n| (-999999..=999999).contains(n))?;
+        let add = cmd == "addtocounter";
+        if name == "section" {
+            self.extensions.section = if add {
+                self.extensions.section + value
+            } else {
+                value
+            };
+        }
+        let op = if add { "add_counter" } else { "set_counter" };
+        self.paragraph();
+        self.emit(format!(r#"\{op}("{name}", {value})"#));
+        self.paragraph();
+        Some(tail)
     }
 
     pub(super) fn counter<'s>(&mut self, cmd: &str, t: &'s str) -> Option<&'s str> {
