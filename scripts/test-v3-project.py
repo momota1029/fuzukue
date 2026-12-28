@@ -1043,6 +1043,298 @@ def check_slide_images(api, root):
     print("Chat migration, shared image, stale input, conflict, PDF and TeX passed")
 
 
+def check_inline_notes(api, root):
+    """The mark moves with its line. Keep the note body editable and linked."""
+    entry = root / "sub/inline-notes.tex"
+    entry.write_text(r"""\documentclass[11pt]{ltjsarticle}
+\usepackage{amsmath,hyperref}
+\begin{document}
+\section{Notes}\label{sec:notes}
+Start.\footnote{First with \emph{emphasis} and $x_i^2$.}
+Manual.\footnote[7]{A website \url{https://example.org/item?id=2}.}
+After.\footnote{Cite Section \ref{sec:notes} and \href{https://example.net/}{the paper}.}
+\newpage
+Next.\footnote{Last with $\alpha+\beta$.} Done.
+\end{document}""", encoding="utf8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path="sub/inline-notes.tex")
+    source = draft["source"]
+    for part in [r"Start.\footnote[First with \textit[emphasis] and $ x_i^2 $.]",
+                 r"Manual.\footnote(number=7)[A website", r"\number_ref:sec_notes;",
+                 r'\link("https://example.net/")[the paper]']:
+        assert part in source, source
+    assert source.count(r"\footnote") == 4, source
+    assert not draft["map"]["project"]["pending"]
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=draft["map"])
+    file = PROJECT + "/sub/inline-notes.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    assert pdf.count(b"/Link") >= 7
+    if shutil.which("pdftotext"):
+        text = subprocess.check_output(["pdftotext", "-layout", "-", "-"], input=pdf).decode()
+        pages = ["".join(page.split()) for page in text.split("\f") if page.strip()]
+        assert len(pages) == 2 and "Start.*1Manual.*7After.*2" in pages[0], pages
+        assert "After." in pages[0].split("First")[0] and "First" in pages[0], pages
+        assert "Next.*3Done." in pages[1] and "Last" in pages[1] and "Last" not in pages[0], pages
+    tex = v3["export"](api, file, known, "tex")
+    for part in [r"Start.\footnote{First with \textit{emphasis} and $ x_{i}^{2} $.}",
+                 r"Manual.\footnote[7]{A website \url{https://example.org/item?id=2}.}",
+                 r"After.\footnote{Cite Section \ref{sec:notes} and \href{https://example.net/}{the paper}.}"]:
+        assert part in tex, tex
+    assert tex.count(r"\footnote") == 4, tex
+    print("Structured inline footnotes, numbering and links passed")
+
+
+def check_title_and_page_space(api, root):
+    """A title leaf consumes physical space but the next printed page is 1."""
+    entry = root / "sub/leaf.tex"
+    entry.write_text(r"""\documentclass{ltjsarticle}
+\usepackage{needspace,hyperref}
+\begin{document}
+\begin{titlepage}\centering
+Cover
+\end{titlepage}
+Start.
+\smallskip
+\needspace{2\baselineskip}
+Short.
+\Needspace{50\baselineskip}
+Later.
+\medskip
+\Needspace*{2\baselineskip}
+After.
+\bigskip
+End.
+\end{document}""", encoding="utf8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path="sub/leaf.tex")
+    source = draft["source"]
+    assert '\\titlepage(align="center"):\n    Cover' in source, source
+    assert r"\need_lines(2)" in source and r"\need_lines(exact=true, 50)" in source
+    assert r"\need_lines(fill=true, 2)" in source
+    assert not draft["map"]["project"]["pending"]
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=draft["map"])
+    file = PROJECT + "/sub/leaf.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    if shutil.which("pdftotext"):
+        text = subprocess.check_output(["pdftotext", "-", "-"], input=pdf).decode()
+        pages = ["".join(page.split()) for page in text.split("\f") if page.strip()]
+        assert len(pages) == 3 and "Cover" in pages[0], pages
+        assert all(part in pages[1] for part in ["1", "Start", "Short"]), pages
+        assert all(part in pages[2] for part in ["2", "Later", "After"]), pages
+    tex = v3["export"](api, file, known, "tex")
+    assert tex.count(r"\begin{titlepage}") == tex.count(r"\end{titlepage}") == 1, tex
+    assert "\\begin{titlepage}\n  \\hypersetup{pageanchor=false}\n  \\centering" in tex, tex
+    assert tex.count(r"\usepackage{needspace}") == 1, tex
+    for skip in ["smallskip", "medskip", "bigskip"]:
+        assert f"\\{skip}()" in source and f"\\par\\{skip}" in tex, tex
+    for part in [r"\needspace{2\baselineskip}", r"\Needspace{50\baselineskip}",
+                 r"\Needspace*{2\baselineskip}"]:
+        assert part in tex, tex
+    print("Title leaf, printed page numbers and conditional page breaks passed")
+
+
+def check_heading_navigation(api, root):
+    """The same heading is a single editable item, even with a bookmark and a label."""
+    entry = root / "sub/navigation.tex"
+    entry.write_text(r"""\documentclass[a4paper,11pt]{ltjsarticle}
+\usepackage{needspace,bookmark}
+\hypersetup{bookmarksnumbered=true,bookmarksdepth=3,bookmarksopen=true,bookmarksopenlevel=2}
+\newcommand{\Detail}[2]{\par\needspace{5\baselineskip}\paragraph{#2}\phantomsection\pdfbookmark[5]{#2}{trial-ltsa:detail:#1}}
+\newcommand{\Role}[2]{\par\needspace{6\baselineskip}\subsubsection*{#2}\phantomsection\label{trial-ltsa:role:#1}\pdfbookmark[4]{#2}{trial-ltsa:role-bookmark:#1}}
+\newcommand{\TranslationLevel}{5}
+\makeatletter
+\newcommand{\entrymark}[3]{%
+ \phantomsection\label{item:#2}%
+ \bookmarksetup{depth=8}\bookmark[level=#1,dest=\@currentHref]{#3}\bookmarksetup{depth=3}%
+}
+\newcommand{\topicentry}[3]{%
+ \par\needspace{4\baselineskip}%
+ \@startsection{topichead}{#1}{\z@}%
+ {1.6ex plus .4ex minus .2ex}{.5ex}%
+ {\normalfont\normalsize\bfseries}*{%
+ \entrymark{#1}{#2}{#3}#3}%
+}
+\makeatother
+\begin{document}
+\section{Parent}
+Start.
+\topicentry{2}{a}{First topic}
+Short.
+\begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\item One
+\item Two
+\end{itemize}
+\newpage
+\topicentry{3}{b}{Second topic}
+Later.
+\Role{one}{A small role}
+Role text.
+\Detail{two}{A fine detail}Here is the main body.
+\phantomsection\label{lead}\pdfbookmark[2]{Introduction}{lead}
+\subsection*{Introduction}
+After.
+\pdfbookmark[\TranslationLevel]{R note}{rcode}
+\subsubsection*{Long R note}
+After again.
+\subsection*{References and original notes}
+\phantomsection\label{refs}\pdfbookmark[1]{References}{navref}
+More.
+See page \pageref{item:a} and \pageref{item:b}.
+\end{document}""", encoding="utf8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path="sub/navigation.tex")
+    source = draft["source"]
+    assert source.count("my topichead = heading_style(") == 1, source
+    assert r'\bookmarks(numbered=true, depth=3, open=2)' in source
+    assert r'\topichead(level=2, ref="item:a")[First topic]' in source
+    assert r'\topichead(level=3, ref="item:b")[Second topic]' in source
+    assert r'\paragraph_title(bookmark=5)[A fine detail]' in source
+    assert source.count("Introduction") == 1 and source.count("A fine detail") == 1, source
+    assert r'bookmark_title="R note"' in source and r'bookmark_title="References"' in source
+    assert not draft["map"]["project"]["pending"]
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=draft["map"])
+    file = PROJECT + "/sub/navigation.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    assert b"/Outlines" in pdf
+    tex = v3["export"](api, file, known, "tex")
+    assert tex.count(r"\newcommand{\topichead}") == 1 and r"\topichead{2}{First topic}\label{item:a}" in tex, tex
+    assert tex.count(r"\usepackage{bookmark}") == 1 and "bookmarksnumbered=true" in tex
+    assert r"\paragraph{A fine detail}" in tex and r"\pdfbookmark[5]{A fine detail}" in tex, tex
+    assert r"\pdfbookmark[5]{R note}" in tex and r"\pdfbookmark[1]{References}" in tex
+    assert r"\pageref{item:b}" in tex
+    # Simulate a return trip from a collaborator, including an edited
+    # heading and a label moved to its own line.
+    edited = tex.replace(r"{2}{First topic}\label", "{3}{Revised topic}\n" + r"\label")
+    (entry.parent / "revised.tex").write_text(edited, encoding="utf-8")
+    revised = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                  path="sub/revised.tex")
+    again = revised["source"]
+    assert again.count("my topichead = heading_style(") == 1
+    assert r'\topichead(level=3, ref="item:a")[Revised topic]' in again, again
+    assert r'\topichead(level=3, ref="item:b")[Second topic]' in again
+    assert r"\literal(" not in again and not revised["map"]["project"]["pending"]
+    print("Reusable heading styles, manual PDF bookmarks and linked page references passed")
+
+
+def check_terms_and_listings(api, root):
+    """Terms can contain math. Only captioned listings advance the code counter."""
+    entry = root / "sub/terms.tex"
+    entry.write_text(r"""\documentclass[11pt]{ltjsarticle}
+\usepackage{listings,hyperref,caption}
+\renewcommand{\lstlistingname}{コード}
+\begin{document}
+\begin{description}
+\item[] First item.
+\item[Key] Short entry.
+\item[{$F_i$}] Value with formula in its heading.
+\item[{[S]}] \phantomsection\label{s} Reference.
+\end{description}
+See \ref{code:first} on p.\pageref{code:first} and \pageref{s}.
+\begin{lstlisting}[language=Python,firstnumber=3,numbers=left,caption={First, $x$ with \ref{code:second}},label={code:first}]
+def first(x):
+    return x + 1
+\end{lstlisting}
+\begin{lstlisting}[language=Python]
+pass
+\end{lstlisting}
+\newpage
+\begin{lstlisting}[language=Python,caption={Second after \ref{code:first}},label=code:second]
+print("Hello #")  # line
+\end{lstlisting}
+After. See \ref{code:second}.
+\end{document}""", encoding="utf8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path="sub/terms.tex")
+    source = draft["source"]
+    assert "\\description:\n    - First item." in source
+    assert r"- \term[Key] Short entry." in source and r"- \term[$ F_i $] Value" in source, source
+    assert r'- \term[\chars("[S]")] \anchor("s") Reference.' in source
+    assert source.count('my codecaption = listing_caption("コード")') == 1
+    assert source.count(r"\codecaption(") == 2
+    assert 'def first(x):\n    return x + 1\n' in source
+    assert not draft["map"]["project"]["pending"]
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=draft["map"])
+    file = PROJECT + "/sub/terms.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    pdf = v3["export"](api, file, known, "pdf")
+    assert b"/Link" in pdf
+    tex = v3["export"](api, file, known, "tex")
+    assert "\\begin{description}\n  \\item[] First item." in tex, tex
+    assert r"\item[$ F_{i} $] Value" in tex and r"\item[{[S]}] \phantomsection\label{s} Reference." in tex
+    assert tex.count(r"\renewcommand{\lstlistingname}{コード}") == 1
+    assert tex.count(r"\usepackage{caption}") == 1
+    assert tex.count(r"\begin{lstlisting}") == 3 and tex.count("caption={") == 2
+    assert r"caption={First, $ x $ with \ref{code:second}},label={code:first}" in tex
+    assert r"caption={Second after \ref{code:first}},label={code:second}" in tex
+    assert "def first(x):\n    return x + 1\n" in tex
+    assert r"\pageref{code:first}" in tex
+    print("Definition terms, listing captions, unchanged indentation and forward references passed")
+
+
+def check_minipage_code(api, root):
+    """A program's indentation belongs to it, even under a nested block."""
+    entry = root / "sub/minipage.tex"
+    entry.write_text(r"""\documentclass[11pt]{ltjsarticle}
+\usepackage{xcolor,listings,hyperref}
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,breaklines=true,keepspaces=true,
+    numbers=left,numberstyle=\tiny,frame=single,backgroundcolor=\color{black!3},tabsize=4}
+\begin{document}
+\section{Samples}
+Start. See \pageref{pre} below and \pageref{end} for the end.
+\par\noindent\begin{minipage}{\linewidth}\phantomsection\label{pre}
+\begin{lstlisting}[language=C,frame=tlr,caption={Two lines and a brace},label={code:first}]
+int main() {
+    return 1;
+}
+\end{lstlisting}
+\par\nopagebreak[4]\phantomsection\label{end}
+\noindent\begin{minipage}{\linewidth}{\small\textbf{Postscript.} See the sample. $x$ is not part of it.}\end{minipage}\end{minipage}
+\par\noindent Following.
+\par\noindent\begin{minipage}[t]{.45\linewidth}
+Left. $x + y$
+\end{minipage}\hfill\vrule\hfill%
+\begin{minipage}[t]{.5\linewidth}
+Right.
+\end{minipage}
+\par After. See \ref{code:first}.
+\begin{lstlisting}[language=C,frame=blr,xleftmargin=2em,numbersep=5pt,firstnumber=10]
+int more() {
+    return 2;
+}
+\end{lstlisting}
+\end{document}""".replace("    return", "\treturn"), encoding="utf8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path="sub/minipage.tex")
+    source = draft["source"]
+    assert not draft["map"]["project"]["pending"]
+    assert source.count(r"\minipage:") == 2
+    assert 'listing_caption(small=true, "Listing")' in source
+    assert '    ```listing C frame=tlr shade=3 first=1 numbers=tiny tabsize=4\n    int main() {\n    \treturn 1;\n    }\n    ```' in source
+    assert r"\minipages(widths=(0.45, 0.5), divider=true, left_pane):" in source
+    assert "frame=blr shade=3 first=10 numbers=tiny sep=5pt indent=2em tabsize=4" in source
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=source, map=draft["map"])
+    file = PROJECT + "/sub/minipage.yu"
+    known = api("sync", "snapshot", file=file)["known"]
+    assert b"/Link" in v3["export"](api, file, known, "pdf")
+    tex = v3["export"](api, file, known, "tex")
+    assert tex.count(r"\begin{minipage}") == tex.count(r"\end{minipage}") == 4
+    assert r"\end{minipage}\hfill\vrule\hfill%" in tex, tex
+    assert "int main() {\n\treturn 1;\n}\n" in tex
+    assert "int more() {\n\treturn 2;\n}\n" in tex
+    assert tex.count("xleftmargin=") == 1 and "numbersep=5pt,xleftmargin=2em" in tex
+    assert "frame=tlr" in tex and "frame=blr" in tex and "frame=single" not in tex
+    assert tex.count(r"backgroundcolor=\color{black!3}") == tex.count(r"numberstyle=\tiny") == 2
+    print("Single, nested and adjacent minipages and exact listing tabs passed")
+
+
 def check_article_images(api, root):
     folder = root / "sub"
     entry = folder / "paper-figures.tex"
@@ -1083,12 +1375,13 @@ After. See \ref{fig:one}.
     tex = v3["export"](api, file, snap["known"], "tex")
     figure = tex.split(r"\begin{figure}[htbp]", 1)[1].split(r"\end{figure}", 1)[0]
     assert r"\hyperref[sec:start]{Go to the figure}" in tex, tex
-    assert r"\subsection*{Illustration}\label{sec:start}" in tex and tex.count("Illustration") == 1
+    assert tex.count(r"\subsection*{Illustration}\label{sec:start}") == 1
+    assert tex.count(r"\pdfbookmark[2]{Illustration}") == 1 and tex.count("Illustration") == 2
     assert "\n  \\caption*{A note.}\n  \\caption{One}" in figure, figure
     assert figure.count(image) == 1 and r"\centering" in figure
     assert r"\caption{One}\label{fig:one}" in figure and r"\captionof{figure}" not in tex
     assert r"\ref{fig:one}" in tex
-    assert tex.count(image) == 2 and r"width=0.800000\linewidth" in tex
+    assert tex.count(image) == 2 and r"width=0.8\linewidth" in tex
     assert (folder / image).read_bytes() == (folder / "fig/plot.png").read_bytes()
     print("Article figures, proportions, repeated images, missing PDF and TeX export passed")
 
@@ -1398,6 +1691,42 @@ def check_claims(api, root):
     print("Numbered lemmas, links and live TeX page references passed")
 
 
+def check_literal_commands(api, root):
+    entry = root / "legacy.tex"
+    original = r"""\documentclass{ltjsarticle}
+\begin{document}
+\section{Notes}
+資料：\LegacyMark{A} と \LegacyMark{B}。
+
+\MinorHint{再検査}。ここはサンプル \verb|\IgnoredCommand|。
+\end{document}
+"""
+    entry.write_text(original, encoding="utf8")
+    api("ask", "accepted", id="legacy", message="/tex legacy.tex", file=THREAD, project=PROJECT)
+    turn = v3["until_complete"](api, "legacy", THREAD)["chat"][-1]
+    assert turn["phase"] == "done", turn["reply"]
+    assert "本文に TeX のまま残った命令が 3 件" in turn["reply"], turn["reply"]
+    assert "LegacyMark" not in json.dumps(turn["progress"]), turn["progress"]
+    (draft,) = turn["suggestions"]
+    mapping = draft["map"]
+    report = mapping["literal_commands"]
+    assert report["total"] == 3
+    assert [(r["name"], r["count"]) for r in report["commands"]] == [
+        ("LegacyMark", 2), ("MinorHint", 1)]
+    for command in report["commands"]:
+        (i,) = command["items"]
+        item = mapping["items"][i]
+        text = draft["source"].encode()[item["yu_start"]:item["yu_end"]].decode()
+        assert command["name"] in text
+    assert not entry.with_suffix(".yu").exists()
+    api("save_migration", "saved", file=THREAD, workspace=PROJECT, folder="",
+        source=draft["source"], map=mapping)
+    assert entry.read_text(encoding="utf8") == original
+    saved = json.loads(entry.with_suffix(".yu.map.json").read_bytes())
+    assert saved["literal_commands"] == report
+    print("Unconverted commands are counted independently of math, comments and verbatim examples")
+
+
 def check_unresolved_references(api, root):
     entry = root / "references.tex"
     target = entry.with_suffix(".yu")
@@ -1508,10 +1837,16 @@ def test_tex(server):
             check_folder(api, path.parent, text)
             check_bibliography(api, path.parent)
             check_pdf_reference(api, path.parent)
+            check_literal_commands(api, path.parent)
             check_unresolved_references(api, path.parent)
             check_frame_links(api, path.parent)
             check_slide_images(api, path.parent)
             check_local_style(api, path.parent)
+            check_inline_notes(api, path.parent)
+            check_title_and_page_space(api, path.parent)
+            check_heading_navigation(api, path.parent)
+            check_terms_and_listings(api, path.parent)
+            check_minipage_code(api, path.parent)
             check_article_images(api, path.parent)
             check_claims(api, path.parent)
             check_author_resources(api, path.parent)

@@ -186,11 +186,17 @@ fn lines(source: &str) -> Vec<Line<'_>> {
     let mut lines: Vec<Line> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     let mut previous = None;
+    let mut fence = false;
     for raw in body.split_inclusive('\n') {
         let line = raw.trim_end_matches(['\r', '\n']);
         let text = line.trim_start_matches([' ', '\t']);
         let mut action = Action::Text;
-        if text == "}" {
+        if text.starts_with("```") {
+            fence = !fence;
+        } else if fence {
+            // Add the surrounding block's margin but never treat the
+            // program's braces, commands or dollar signs as markup.
+        } else if text == "}" {
             if let Some(Block { head, brace, split }) = blocks.pop() {
                 let open = lines[head].text;
                 if let Some(mid) = split {

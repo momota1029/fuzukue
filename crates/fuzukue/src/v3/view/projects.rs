@@ -203,6 +203,41 @@ fn migration_review(source: &str, map: &Value, w: &mut Window, cx: &mut Cx) -> R
         tr!("v3-tex-pending", count = items.len(), flagged = flagged),
     );
     let _ = writeln!(preview, "{}", conversion_counts(source, map));
+    if let Some(commands) = map["literal_commands"]["commands"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+    {
+        let total = map["literal_commands"]["total"]
+            .as_u64()
+            .unwrap_or_default();
+        let _ = writeln!(preview, "{}", tr!("v3-tex-commands", count = total));
+        let mut order = commands.iter().collect::<Vec<_>>();
+        order.sort_by_key(|row| std::cmp::Reverse(row["count"].as_u64().unwrap_or_default()));
+        for row in order.into_iter().take(6) {
+            if let (Some(name), Some(count), Some(item)) = (
+                row["name"].as_str(),
+                row["count"].as_u64(),
+                row["items"][0].as_u64(),
+            ) {
+                let _ = writeln!(
+                    preview,
+                    "  · \\{name}  {}",
+                    tr!(
+                        "v3-tex-command-locations",
+                        count = count,
+                        item = item.saturating_add(1)
+                    )
+                );
+            }
+        }
+        if commands.len() > 6 {
+            let _ = writeln!(
+                preview,
+                "  {}",
+                tr!("v3-tex-more-commands", count = commands.len() - 6)
+            );
+        }
+    }
     if let Some(keys) = map["unresolved_references"]
         .as_array()
         .filter(|v| !v.is_empty())

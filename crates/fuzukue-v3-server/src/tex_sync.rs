@@ -114,9 +114,10 @@ pub(super) fn preview() -> Result<()> {
     req["format"] = json!("pdf");
     let reply = tex_sync(req)?;
     let bytes = STANDARD.decode(reply["pdf"].as_str().context("PDF を取得できません")?)?;
-    if reply["pending"] != 0 || reply["raw"] != 0 {
+    let commands = reply["literal_commands"].as_u64().unwrap_or(0);
+    if reply["pending"] != 0 || reply["raw"] != 0 || commands != 0 {
         eprintln!(
-            "変換保留 {} 件、未変換の数式 {} 件",
+            "変換保留 {} 件、未変換の数式 {} 件、本文に残った TeX 命令 {commands} 件",
             reply["pending"], reply["raw"]
         );
     }

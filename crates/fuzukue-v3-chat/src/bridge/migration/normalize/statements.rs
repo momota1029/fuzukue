@@ -439,7 +439,14 @@ impl Statements {
                 .as_u64()
                 .and_then(|at| self.variants.get(&(at as usize)))
                 .copied();
-            if let Some(caption @ ("figcaption" | "tablecaption" | "longcaption")) = variant {
+            if let Some(caption @ ("figcaption" | "tablecaption" | "longcaption" | "codecaption")) =
+                variant
+            {
+                let caption = if caption == "codecaption" {
+                    name.as_str()
+                } else {
+                    caption
+                };
                 let mut opts = vec![];
                 if !key.is_empty() {
                     opts.push(format!(r#"ref="{key}""#));

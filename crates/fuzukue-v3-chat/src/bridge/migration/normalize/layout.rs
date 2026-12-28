@@ -18,6 +18,7 @@ pub(super) struct Layout {
     pub(super) ams: Option<String>,
     pub(super) document_equations: bool,
     pub(super) link_colors: Option<String>,
+    pub(super) bookmarks: Option<String>,
     article: Option<Dimensions>,
     pub(super) js: Option<super::jsclasses::Japanese>,
     headers: Option<String>,
@@ -139,30 +140,57 @@ pub(super) fn bookmarked_heading(s: &str) -> Option<(&str, &str)> {
 // the printed heading. Hand the title to the normal section reader so its
 // level, star and inline formatting survive. A second label needs separate
 // treatment, and a bookmark alone can still stand for a manual heading.
-pub(super) fn leading_bookmark(s: &str) -> Option<(&str, &str, &str)> {
+pub(super) struct MarkedHeading<'s> {
+    pub command: &'s str,
+    pub args: &'s str,
+    pub key: Option<&'s str>,
+    pub level: &'s str,
+    pub title: &'s str,
+}
+
+pub(super) fn pdf_bookmark(s: &str) -> Option<(&str, &str, &str)> {
+    let (level, t) = option(s).unwrap_or(("0", s));
+    let (title, t) = group(t)?;
+    let (_, t) = group(t)?;
+    Some((level, title, t))
+}
+
+pub(super) fn leading_bookmark(
+    s: &str,
+    labelled: bool,
+    short_title: bool,
+) -> Option<MarkedHeading<'_>> {
     fn next(mut s: &str) -> &str {
         while let Some(comment) = s.trim_start().strip_prefix('%') {
             s = comment.split_once('\n').map_or("", |(_, tail)| tail);
         }
         s.trim_start()
     }
-    let (key, rest) = group(next(s).strip_prefix(r"\label")?)?;
-    let (mark, rest) = group(super::skip_option(
-        next(rest).strip_prefix(r"\pdfbookmark")?,
-    ))?;
-    let (_, rest) = group(rest)?;
+    let (key, rest) = if labelled {
+        let (key, rest) = group(next(s).strip_prefix(r"\label")?)?;
+        (Some(key), next(rest).strip_prefix(r"\pdfbookmark")?)
+    } else {
+        (None, s)
+    };
+    let (rank, mark, rest) = pdf_bookmark(rest)?;
     let (level @ ("section" | "subsection" | "subsubsection"), args) = super::command(next(rest))?
     else {
         return None;
     };
     let (title, tail) = group(args.strip_prefix('*')?)?;
-    if title.trim() != mark.trim()
+    if !short_title && title.trim() != mark.trim()
         || title.contains(r"\label")
         || super::heading_metadata(tail).label.is_some()
     {
         return None;
     }
-    Some((level, args, key))
+    Some(MarkedHeading {
+        command: level,
+        args,
+        key,
+        level: rank,
+        title: mark,
+    })
 }
 
 // A bookmark with a mark and an identical styled title is one heading.
@@ -541,6 +569,11 @@ impl Layout {
         Self {
             ams,
             link_colors: super::hyperref::colors(preamble),
+            bookmarks: if slides {
+                None
+            } else {
+                super::hyperref::bookmarks(preamble)
+            },
             document_equations,
             article,
             js,

@@ -133,6 +133,15 @@ fn indent_the_indexed_equation_only_once() {
 }
 
 #[test]
+fn nested_minipage_keeps_braces_tabs_and_markup_inside_a_fence_literal() {
+    let code = "int main() {\n\treturn 0;\n}\n}{\n\\sample{\n$$";
+    let input = format!("head\n...\n\\minipage{{\n\n```listing C\n{code}\n```\n\n\\minipage{{\n\nNote.\n\n}}\n\n}}\n\nAfter.");
+    let indented = code.replace('\n', "\n    ");
+    let output = format!("head\n...\n\\minipage:\n    ```listing C\n    {indented}\n    ```\n\n    \\minipage:\n        Note.\n\nAfter.");
+    assert_eq!(format(&input, &json!({"items":[]})), output);
+}
+
+#[test]
 fn two_panes_avoid_capturing_existing_names() {
     let input = "my left_pane = 1\n...\n\\split_columns(0.5, 0.4){\n\nLeft.\n\n}{\n\nRight.\n\n}\n";
     let expected="my left_pane = 1\n...\n\\my left_pane2:\n    Left.\n\n\\split_columns(0.5, 0.4, left_pane2):\n    Right.\n";

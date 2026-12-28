@@ -16,6 +16,64 @@ fn options<'a>(command: &str, tail: &'a str) -> Option<&'a str> {
         .then_some(keys)
 }
 
+pub(super) fn bookmarks(preamble: &str) -> Option<String> {
+    if !preamble.contains("bookmarks") {
+        return None;
+    }
+    let clean = strip_comments(preamble);
+    let mut numbered = false;
+    let mut opened = false;
+    let mut depth = None;
+    let mut level = None;
+    for (name, tail) in jsclasses::preamble_commands(&clean) {
+        let Some(keys) = options(name, tail) else {
+            continue;
+        };
+        for setting in jsclasses::key_values(keys) {
+            let (key, value) = setting.split_once('=').unwrap_or((setting, "true"));
+            let value = value.trim();
+            let value = group(value)
+                .filter(|(_, s)| s.trim().is_empty())
+                .map_or(value, |p| p.0.trim());
+            let rank = || value.parse::<u8>().ok().filter(|n| *n <= 8);
+            match key.trim() {
+                "bookmarksnumbered" => numbered = value == "true",
+                "bookmarksopen" => opened = value == "true",
+                "bookmarksopenlevel" => level = rank(),
+                "bookmarksdepth" => depth = rank(),
+                _ => (),
+            }
+        }
+    }
+    let mut args = Vec::new();
+    if numbered {
+        args.push("numbered=true".to_owned());
+    }
+    if let Some(depth) = depth {
+        args.push(format!("depth={depth}"));
+    }
+    if opened {
+        args.push(format!("open={}", level.unwrap_or(8)));
+    }
+    (!args.is_empty()).then(|| format!("\\bookmarks({})", args.join(", ")))
+}
+
+#[test]
+fn outline_preferences_do_not_depend_on_link_colours() {
+    assert_eq!(
+        bookmarks(
+            r"\usepackage[bookmarksnumbered]{hyperref}
+        \hypersetup{bookmarksopen=true,bookmarksopenlevel=2,bookmarksdepth={3}}"
+        )
+        .as_deref(),
+        Some(r"\bookmarks(numbered=true, depth=3, open=2)")
+    );
+    assert_eq!(
+        bookmarks(r"\hypersetup{bookmarksopenlevel=2,bookmarksdepth=\macro}"),
+        None
+    );
+}
+
 pub(super) fn colors(preamble: &str) -> Option<String> {
     if !preamble.contains("colorlinks") {
         return None;

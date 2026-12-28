@@ -42,7 +42,7 @@ impl Defaults {
         for key in scope.split(',').map(str::trim) {
             match key {
                 "" => (),
-                "enumerate" | "itemize" => kinds.push(key),
+                "enumerate" | "itemize" | "description" => kinds.push(key),
                 _ => {
                     let Some(level) = key.parse::<usize>().ok().filter(|n| (1..=16).contains(n))
                     else {
@@ -181,6 +181,7 @@ impl Defaults {
 /// next item. An inner enumerate must not advance the enclosing counter.
 pub(super) struct Sequence<'a> {
     ordered: bool,
+    terms: Option<Vec<Option<&'a str>>>,
     options: Vec<String>,
     start: u32,
     series: Option<Series>,
@@ -373,7 +374,8 @@ impl<'a> Sequence<'a> {
             }
         }
         values.push(body[last?..].trim());
-        if explicit.iter().any(Option::is_some) {
+        let description = kind == "description";
+        if !description && explicit.iter().any(Option::is_some) {
             if !ordered || start != 1 {
                 return None;
             }
@@ -393,6 +395,7 @@ impl<'a> Sequence<'a> {
         Some((
             Self {
                 ordered,
+                terms: description.then_some(explicit),
                 options,
                 start,
                 series,
@@ -405,11 +408,19 @@ impl<'a> Sequence<'a> {
 
     pub fn write(self, doc: &mut Document, depth: usize) -> Result<()> {
         let native = doc.layout.js.is_some() || doc.layout.ams.is_some();
-        let name = match (self.ordered, native) {
-            (true, true) => "enumerate",
-            (false, true) => "itemize",
-            (true, false) => "numbered_list",
-            (false, false) => "bullet_list",
+        let name = if self.terms.is_some() {
+            if native {
+                "description"
+            } else {
+                "description_list"
+            }
+        } else {
+            match (self.ordered, native) {
+                (true, true) => "enumerate",
+                (false, true) => "itemize",
+                (true, false) => "numbered_list",
+                (false, false) => "bullet_list",
+            }
         };
         let opts = if self.options.is_empty() {
             String::new()
@@ -427,6 +438,23 @@ impl<'a> Sequence<'a> {
                 doc.emit(format!("{}. ", self.start + i as u32));
             } else {
                 doc.emit("- ");
+            }
+            if let Some(term) = self
+                .terms
+                .as_ref()
+                .and_then(|v| v[i])
+                .filter(|s| !s.is_empty())
+            {
+                let term = group(term)
+                    .filter(|(_, t)| t.trim().is_empty())
+                    .map_or(term, |p| p.0);
+                doc.emit(r"\term[");
+                if term.contains(['[', ']']) && !term.contains(['\\', '$', '{', '}']) {
+                    doc.emit(format!(r#"\chars("{}")"#, verbatim::quoted(term, false)));
+                } else {
+                    doc.render_title(term, depth + 1)?;
+                }
+                doc.emit("] ");
             }
             doc.render(body, depth + 1)?;
         }

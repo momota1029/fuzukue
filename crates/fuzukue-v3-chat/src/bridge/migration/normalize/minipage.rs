@@ -1,4 +1,4 @@
-//! Recognize two adjacent minipages and equal-column environments, including
+//! Recognize full-width boxes, adjacent minipages and equal-column environments, including
 //! literal shorthand around their widths. Retain the two bodies as paragraphs.
 use super::*;
 
@@ -20,7 +20,7 @@ fn fraction(s: &str) -> Option<u32> {
     } else {
         factor.parse::<f64>().ok()?
     };
-    (0.02..=0.98)
+    (0.02..=1.0)
         .contains(&f)
         .then(|| (f * 10_000.).round() as u32)
 }
@@ -71,6 +71,24 @@ fn next_token(mut t: &str) -> &str {
 }
 
 impl Document {
+    fn pane_body(&mut self, body: &str, depth: usize) -> Result<()> {
+        let body = next_token(body);
+        let prior = self.centered;
+        if let Some(("centering", inner)) = command(body) {
+            self.centered = true;
+            self.emit("\\center{");
+            self.paragraph();
+            self.render(inner.trim(), depth + 1)?;
+            self.paragraph();
+            self.emit("}");
+        } else {
+            self.render(body.trim(), depth + 1)?;
+        }
+        self.centered = prior;
+        self.paragraph();
+        Ok(())
+    }
+
     pub(super) fn minipages<'a>(
         &mut self,
         name: &str,
@@ -83,6 +101,24 @@ impl Document {
         let Some((left, t)) = pane(self, name, tail) else {
             return Ok(None);
         };
+        if left.width == 10_000 && !left.fixed && name == "minipage" {
+            let style = self.body_face;
+            let align = match left.align {
+                't' => r#"(align="top")"#,
+                'b' => r#"(align="bottom")"#,
+                _ => "",
+            };
+            self.paragraph();
+            self.emit(format!("\\minipage{align}{{"));
+            self.paragraph();
+            self.pane_body(left.body, depth)?;
+            self.emit("}");
+            self.paragraph();
+            if style != self.body_face {
+                self.set_body_face(style);
+            }
+            return Ok(Some(t));
+        }
         let mut rest = next_token(t);
         let mut rule = false;
         let mut fill = false;
@@ -156,24 +192,11 @@ impl Document {
         self.emit(format!("\\minipages{suffix}{{\n\n"));
         for (i, p) in [left, right].into_iter().enumerate() {
             let style = self.body_face;
-            let prior = self.centered;
             self.pane = Some(width * f64::from(p.width) / 10_000.);
             if i == 1 {
                 self.emit("}{\n\n");
             }
-            let body = next_token(p.body);
-            if let Some(("centering", inner)) = command(body) {
-                self.centered = true;
-                self.emit("\\center{");
-                self.paragraph();
-                self.render(inner.trim(), depth + 1)?;
-                self.paragraph();
-                self.emit("}");
-            } else {
-                self.render(body.trim(), depth + 1)?;
-            }
-            self.centered = prior;
-            self.paragraph();
+            self.pane_body(p.body, depth)?;
             if style != self.body_face {
                 self.set_body_face(style);
             }

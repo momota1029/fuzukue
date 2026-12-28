@@ -1178,6 +1178,11 @@ def preview(root):
     for path, spans in result["spans"].items():
         for a, b, c, d in spans:
             assert dirty[path].encode()[a:b] == draft.encode()[c:d]
+    assert result["literal_commands"] == pdf["literal_commands"] == 0
+    dirty[PART] += "\n\n" + r"\LegacyIndicator{word} and \LegacyIndicator{test}."
+    for form in (inspect(), inspect(format="pdf")):
+        assert form["literal_commands"] == 2 and not form["raw"]
+    assert snapshot(root) == saved
     dirty[ENTRY] = main.replace(r"\input{sections/proof}", "Separate.")
     assert inspect()["entry"] == PART
     dirty[PART] = DOCUMENT.replace(r"\input{sections/proof}", "Independent.")
@@ -1797,6 +1802,31 @@ Write $\Meas$ for the positive measures.
     assert snapshot(root) == old
 
 
+def inline_notes(root):
+    root.mkdir()
+    source, draft = root / "main.tex", root / "main.yu"
+    text = r"""\documentclass{amsart}
+\begin{document}
+  Before.\footnote{First with \emph{emphasis} and $x_i^2$.}% preserve
+  Manual.\footnote[7]{A special mark.} After.
+\end{document}
+""".replace("\n", "\r\n")
+    source.write_bytes(text.encode())
+    request(root, "applied", "main.tex", "sync")
+    yu = draft.read_text(encoding="utf8")
+    assert r"\footnote[First with" in yu and r"\footnote(number=7)[A special mark.]" in yu, yu
+    for old, new in [("emphasis", "attention"), ("special mark", "fixed number")]:
+        change(draft, old, new)
+        request(root, "applied", "main.yu", "sync")
+        text = text.replace(old, new)
+        assert source.read_bytes() == text.encode(), source.read_bytes()
+        request(root, "clean", "main.tex")
+    change(source, "attention", "detail")
+    request(root, "applied", "main.tex", "sync")
+    assert r"\emph[detail]" in draft.read_text(encoding="utf8"), draft.read_text(encoding="utf8")
+    request(root, "clean", "main.yu")
+
+
 def bookmarked_heading(root):
     # The same macro and key are used in two parts of the manuscript.
     # The key prefix is local to each call, and only the title is printed.
@@ -1827,10 +1857,11 @@ Done.
     request(root, "applied", "main.tex", "sync")
     yu = draft.read_text(encoding="utf-8")
     assert r"\missing" not in yu and yu.count("setup") == 2, yu
+    assert yu.count(r"\need_lines(5)") == 2, yu
     for prefix, title in [("first", "Initial setup"), ("second", "Final setup")]:
         key = f"sec_{prefix}_start"
         assert rf'\link_to("{key}")[Open {prefix}] (\page_ref:{key};)' in yu, yu
-        assert rf'\subsubsection_title(ref="{key}")[{title}]' in yu, yu
+        assert rf'\subsubsection_title(bookmark=3, ref="{key}")[{title}]' in yu, yu
         assert rf'\link_to("{key}")[Back to {prefix}]' in yu, yu
     assert "\n    \\figcaption(numbered=false):\n        \\strong[No number.]" in yu, yu
     for before, after in [("Initial setup", "Initial state"), ("No number.", "A note.")]:
@@ -2174,6 +2205,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, page_titles, typed_references, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

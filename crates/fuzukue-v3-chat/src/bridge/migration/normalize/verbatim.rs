@@ -90,28 +90,38 @@ impl Document {
             self.emit(format!(r#"\chars("{}")"#, quoted(text, false)));
         }
     }
-    pub(super) fn verbatim(&mut self, region: &str) -> Option<()> {
-        let (cmd, t) = command(region)?;
+    pub(super) fn verbatim(&mut self, region: &str, depth: usize) -> super::Result<bool> {
+        let Some((cmd, t)) = command(region) else {
+            return Ok(false);
+        };
         if cmd == "verb" {
             let raw = t.strip_prefix('*').unwrap_or(t);
-            let c = raw.chars().next()?;
-            let text = raw.strip_prefix(c)?.strip_suffix(c)?;
+            let Some(c) = raw.chars().next() else {
+                return Ok(false);
+            };
+            let Some(text) = raw.strip_prefix(c).and_then(|s| s.strip_suffix(c)) else {
+                return Ok(false);
+            };
             if c.is_whitespace() || text.contains(['\r', '\n']) {
-                return None;
+                return Ok(false);
             }
             self.emit(format!("\\code(\"{}\")", quoted(text, raw != t)));
-            return Some(());
+            return Ok(true);
         }
         if cmd != "begin" {
-            return None;
+            return Ok(false);
         }
-        let (name, t) = group(t)?;
+        let Some((name, t)) = group(t) else {
+            return Ok(false);
+        };
         if !matches!(name, "verbatim" | "verbatim*" | "comment" | "lstlisting") {
-            return None;
+            return Ok(false);
         }
-        let text = t.strip_suffix(&format!("\\end{{{name}}}"))?;
+        let Some(text) = t.strip_suffix(&format!("\\end{{{name}}}")) else {
+            return Ok(false);
+        };
         if name == "comment" {
-            return Some(());
+            return Ok(true);
         }
         let (options, text) = if name == "lstlisting" {
             super::option(text).unwrap_or(("", text))
@@ -124,9 +134,9 @@ impl Document {
             .unwrap_or(text);
         if name != "verbatim*"
             && !self.slides
-            && self.listing(text, options, None, name == "lstlisting")
+            && self.listing(text, options, None, name == "lstlisting", depth)?
         {
-            return Some(());
+            return Ok(true);
         }
         self.paragraph();
         for line in text.lines() {
@@ -138,12 +148,34 @@ impl Document {
             ));
             self.paragraph();
         }
-        Some(())
+        Ok(true)
     }
 }
 
-/// Listing options may contain a caption with commas. Only decimal line
-/// numbers may become fence attributes. File names and captions never do.
+// Only explicit, bounded lengths enter the fence. Omitting these fields
+// leaves the code flush with the column and the numbers in its margin.
+fn listing_length(s: &str) -> Option<String> {
+    let s = s.trim();
+    let unit = ["pt", "bp", "em", "mm", "cm", "in"]
+        .into_iter()
+        .find(|unit| s.ends_with(unit))?;
+    let digits = s.strip_suffix(unit)?.trim();
+    if !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let number = digits.parse::<f64>().ok()?;
+    let limit = match unit {
+        "em" => 12.,
+        "mm" => 40.,
+        "cm" => 4.,
+        "in" => 1.5,
+        _ => 120.,
+    };
+    (number <= limit).then(|| format!("{}{unit}", super::jsclasses::decimal(number)))
+}
+
+// A braced caption can contain commas. Filenames and caption text are
+// manuscript data and must never become fence options.
 fn listing_options(mut options: &str) -> std::collections::BTreeMap<&str, &str> {
     let mut out = std::collections::BTreeMap::new();
     while !options.is_empty() {
@@ -167,7 +199,15 @@ impl Document {
         for (key, value) in listing_options(options) {
             if matches!(
                 key,
-                "language" | "frame" | "numbers" | "firstnumber" | "backgroundcolor" | "tabsize"
+                "language"
+                    | "frame"
+                    | "numbers"
+                    | "firstnumber"
+                    | "backgroundcolor"
+                    | "tabsize"
+                    | "numberstyle"
+                    | "numbersep"
+                    | "xleftmargin"
             ) {
                 defaults.remove(key);
                 if value.len() <= 80 {
@@ -178,7 +218,64 @@ impl Document {
         Some(tail)
     }
 
-    fn listing(&mut self, source: &str, options: &str, path: Option<&str>, styled: bool) -> bool {
+    // The fence contains only the literal program. Keep its caption as
+    // ordinary markup, with its own counter and a separately editable label.
+    fn listing_caption(&mut self, options: &str, depth: usize) -> super::Result<()> {
+        let attrs = listing_options(options);
+        let Some(caption) = attrs.get("caption").filter(|c| !c.is_empty()) else {
+            return Ok(());
+        };
+        let raw = self
+            .macros
+            .get("lstlistingname")
+            .filter(|(n, s)| {
+                *n == 0
+                    && !s.contains(['\\', '{', '}', '$', '\n', '\r'])
+                    && !s.is_empty()
+                    && s.len() <= 96
+            })
+            .map_or("Listing", |p| p.1.as_str());
+        let small = if self.layout.js.is_some() && !self.caption_package {
+            "small=true, "
+        } else {
+            ""
+        };
+        let style = format!(r#"listing_caption({small}"{}")"#, quoted(raw, false));
+        let mut name = "codecaption".to_owned();
+        let mut n = 1;
+        while self.local_styles.get(&name).is_some_and(|s| *s != style)
+            || self.aliases.contains_key(&name)
+            || self.stacks.values().any(|s| s == &name)
+            || self.macros.contains_key(&name)
+        {
+            n += 1;
+            name = format!("codecaption{n}");
+        }
+        self.local_styles.insert(name.clone(), style);
+        let (label, inner, _) =
+            super::floats::split(caption, "").unwrap_or_else(|| ("", caption.to_string(), ""));
+        let key = attrs.get("label").copied().unwrap_or(label);
+        let key = self.expanded_key(key).unwrap_or_else(|| key.to_string());
+        let key = if key.contains(['\\', '{', '}', '\r', '\n']) {
+            ""
+        } else {
+            key.as_str()
+        };
+        self.numbered_head("codecaption", &name, "texdoc-listing", key);
+        self.render(inner.trim(), depth + 1)?;
+        self.text.push_str(r"\end{theorem}");
+        self.paragraph();
+        Ok(())
+    }
+
+    fn listing(
+        &mut self,
+        source: &str,
+        options: &str,
+        path: Option<&str>,
+        styled: bool,
+        depth: usize,
+    ) -> super::Result<bool> {
         let mut opts = listing_options(options);
         if styled {
             for (name, value) in self.listing_defaults.iter() {
@@ -198,7 +295,7 @@ impl Document {
             || opts.contains_key("lastline") && integer("lastline").is_none()
             || opts.contains_key("linerange")
         {
-            return false;
+            return Ok(false);
         }
         let mut selected = source
             .lines()
@@ -206,7 +303,7 @@ impl Document {
             .take(last - first + 1)
             .peekable();
         if selected.peek().is_none() {
-            return false;
+            return Ok(false);
         }
         let language = opts
             .get("language")
@@ -224,20 +321,61 @@ impl Document {
             integer("firstnumber").or_else(|| opts.get("numbers").is_some().then_some(first))
         };
         let mut block = format!("```listing {language}");
-        if opts.get("frame") == Some(&"single") {
-            block.push_str(" frame=single");
-            if let Some(shade) = opts
-                .get("backgroundcolor")
-                .and_then(|s| s.strip_prefix(r"\color{black!"))
-                .and_then(|s| s.strip_suffix('}'))
-                .and_then(|s| s.parse::<u8>().ok())
-                .filter(|n| (1..=100).contains(n))
-            {
-                let _ = write!(block, " shade={shade}");
-            }
+        // A listing split across two excerpts can have three sides on
+        // each part. Preserve the open edge as well as the shared fill.
+        if let Some(frame) = opts.get("frame").filter(|s| {
+            matches!(
+                **s,
+                "single"
+                    | "lines"
+                    | "topline"
+                    | "bottomline"
+                    | "tlr"
+                    | "blr"
+                    | "lr"
+                    | "tb"
+                    | "t"
+                    | "b"
+                    | "l"
+                    | "r"
+                    | "tl"
+                    | "tr"
+                    | "bl"
+                    | "br"
+                    | "tbl"
+                    | "tbr"
+                    | "tblr"
+            )
+        }) {
+            let _ = write!(block, " frame={frame}");
+        }
+        if let Some(shade) = opts
+            .get("backgroundcolor")
+            .and_then(|s| s.strip_prefix(r"\color{black!"))
+            .and_then(|s| s.strip_suffix('}'))
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|n| (1..=100).contains(n))
+        {
+            let _ = write!(block, " shade={shade}");
         }
         if let Some(n) = num {
             block.push_str(&format!(" first={n}"));
+            if opts
+                .get("numberstyle")
+                .is_some_and(|s| s.contains(r"\tiny"))
+            {
+                block.push_str(" numbers=tiny");
+            }
+            if let Some(gap) = opts.get("numbersep").and_then(|v| listing_length(v)) {
+                if gap != "10pt" {
+                    let _ = write!(block, " sep={gap}");
+                }
+            }
+        }
+        if let Some(left) = opts.get("xleftmargin").and_then(|v| listing_length(v)) {
+            if !left.starts_with('0') || left.starts_with("0.") {
+                let _ = write!(block, " indent={left}");
+            }
         }
         // The code remains verbatim. Carry the stop only for excerpts
         // that need it, leaving ordinary fences free of unused settings.
@@ -255,20 +393,23 @@ impl Document {
                 || line.trim_start().starts_with("```")
                 || line.len() > 16 * 1024
             {
-                return false;
+                return Ok(false);
             }
             block.push_str(line);
             block.push('\n');
             if self.listing_bytes + block.len() > 2 * 1024 * 1024 {
-                return false;
+                return Ok(false);
             }
         }
         block.push_str("```");
         self.listing_bytes += block.len();
+        if styled {
+            self.listing_caption(options, depth)?;
+        }
         self.paragraph();
         self.emit(block);
         self.paragraph();
-        true
+        Ok(true)
     }
 
     pub(super) fn input_listing(
@@ -285,21 +426,21 @@ impl Document {
             self.requested_listings.insert(path.to_owned());
         }
         let attrs = listing_options(options);
-        if let Some(caption) = attrs.get("caption") {
-            self.paragraph();
-            self.render(caption, depth + 1)?;
-            self.paragraph();
-        }
         let first = attrs.get("firstline").copied().unwrap_or("1");
         let last = attrs.get("lastline").copied().unwrap_or("end");
         let label = format!("{path} ({first}–{last})");
         if let Some(data) = self.listings.remove(path) {
-            let copied = self.listing(&data, options, Some(path), true);
+            let copied = self.listing(&data, options, Some(path), true, depth);
             self.listings.insert(path.to_owned(), data);
-            if copied {
+            if copied? {
                 self.notes.insert(format!("コードの引用元: {label}"));
                 return Ok(());
             }
+        }
+        if let Some(caption) = attrs.get("caption") {
+            self.paragraph();
+            self.render(caption, depth + 1)?;
+            self.paragraph();
         }
         self.paragraph();
         self.pending
@@ -419,10 +560,11 @@ fn identifiers_in_declared_url_commands_remain_breakable_code() {
 #[test]
 fn preserve_code_as_data() {
     let mut d = Document::default();
-    d.verbatim(r#"\verb|"\evil;$%|"#).unwrap();
+    assert!(d.verbatim(r#"\verb|"\evil;$%|"#, 0).unwrap());
     assert_eq!(d.markers[0], r#"\code("\u{22}\\evil;\u{24}\u{25}")"#);
-    d.verbatim("\\begin{verbatim}\n\\a\n  \\b\n\\end{verbatim}")
-        .unwrap();
+    assert!(d
+        .verbatim("\\begin{verbatim}\n\\a\n  \\b\n\\end{verbatim}", 0)
+        .unwrap());
     assert_eq!(d.markers[1], "```listing text\n\\a\n  \\b\n```");
-    assert!(d.verbatim(r"\verb!broken").is_none());
+    assert!(!d.verbatim(r"\verb!broken", 0).unwrap());
 }

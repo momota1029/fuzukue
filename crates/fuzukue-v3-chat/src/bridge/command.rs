@@ -202,6 +202,7 @@ pub(crate) async fn direct(
     let files = count(&draft["inputs"]).max(1);
     let flagged = count(&draft["flagged"]);
     let pending = count(&draft["pending_blocks"]);
+    let commands = count(&draft["literal_commands"]);
     let formulas = count(&draft["math"]["formulas"]);
     let literal = count(&draft["math"]["literal"]);
     let info = match draft["reference_pdf"]["status"].as_str() {
@@ -233,6 +234,9 @@ pub(crate) async fn direct(
     }
     if pending > 0 {
         reply.push_str(&format!("未変換のブロックが {pending} 件あります。"));
+    }
+    if commands > 0 {
+        reply.push_str(&format!("本文に TeX のまま残った命令が {commands} 件あります。命令名と該当箇所は対応表の literal_commands に記録しました。"));
     }
     if flagged > 0 {
         reply.push_str(&format!(

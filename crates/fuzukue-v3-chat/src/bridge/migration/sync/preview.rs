@@ -107,6 +107,7 @@ pub(super) fn preview(request: Value) -> Result<Value> {
     let (_, source, report) =
         project.convert_book(&entry, String::new(), outputs, book, None, None)?;
     let pending = report["project"]["pending"].as_array().map_or(0, Vec::len);
+    let literal_commands = report["literal_commands"]["total"].as_u64().unwrap_or(0);
     let raw = report["math"]["formulas"]
         .as_array()
         .into_iter()
@@ -137,7 +138,8 @@ pub(super) fn preview(request: Value) -> Result<Value> {
             })?;
         return Ok(json!({
             "status":"preview", "entry":entry, "inputs":inputs,
-            "pdf":STANDARD.encode(bytes), "pending":pending, "raw":raw
+            "pdf":STANDARD.encode(bytes), "pending":pending, "raw":raw,
+            "literal_commands":literal_commands
         }));
     }
     let images: BTreeMap<_, _> = assets
@@ -153,6 +155,7 @@ pub(super) fn preview(request: Value) -> Result<Value> {
     Ok(json!({
         "status":"preview", "entry":entry, "draft":draft, "inputs":inputs,
         "files":files, "images":images, "originals":texts, "spans":positions.spans,
-        "pending":pending, "raw":raw, "commands":positions.commands, "includes":includes
+        "pending":pending, "raw":raw, "commands":positions.commands, "includes":includes,
+        "literal_commands":literal_commands
     }))
 }

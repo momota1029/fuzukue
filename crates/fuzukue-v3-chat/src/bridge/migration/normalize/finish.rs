@@ -1,5 +1,6 @@
 mod arguments;
 mod indent;
+mod literals;
 mod styles;
 use super::*;
 use fuzukue_v3::stamp;
@@ -90,7 +91,7 @@ impl Document {
         for (command, name) in &self.stacks {
             helper.push_str(&format!("my {name} = {command}\n"));
         }
-        for (name, command) in &self.index_styles {
+        for (name, command) in &self.local_styles {
             helper.push_str(&format!("my {name} = {command}\n"));
         }
         let automatic_date = if self.markers.iter().any(|s| s == r"\today()") {
@@ -561,6 +562,7 @@ impl Document {
                 r"\qed_here(",
                 r"\runin(",
                 r"\noindent(",
+                r"\need_lines(",
                 r"\end_size(",
                 r"\clearpage(",
                 r"\new_paragraph(",
@@ -778,6 +780,7 @@ impl Document {
         let header = old.split_once("\n...\n").map_or(old, |p| p.0);
         let mut settings = self.crossrefs.settings();
         settings.extend(self.layout.link_colors.iter().cloned());
+        settings.extend(self.layout.bookmarks.iter().cloned());
         if !settings.is_empty() && header.len() < old.len() {
             let at = header.len() + "\n...\n".len();
             changes.push(Change {
@@ -879,7 +882,9 @@ impl Document {
         // block is indented. Its rows share that margin on continuation.
         let source = reply["source"].as_str().context("Missing draft")?;
         let changes = indent::spacing(source, &reply["map"]);
-        Self::rewrite(reply, changes, Pass::Indent)
+        Self::rewrite(reply, changes, Pass::Indent)?;
+        literals::record(reply);
+        Ok(())
     }
 
     fn rewrite(reply: &mut Value, mut changes: Vec<Change>, pass: Pass<'_>) -> Result<()> {

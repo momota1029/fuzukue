@@ -29,6 +29,7 @@ mod finish;
 mod floats;
 mod formula;
 mod graphics;
+mod headings;
 pub(super) use graphics::PdfPage;
 mod frame_rules;
 mod hooks;
@@ -120,7 +121,7 @@ pub(super) struct Document {
     pub(super) day: Option<chrono::NaiveDate>,
     pub markers: Vec<String>,
     stacks: BTreeMap<String, String>,
-    index_styles: BTreeMap<String, String>,
+    local_styles: BTreeMap<String, String>,
     stack_macro: Option<String>,
     numbering: numbering::Numbers,
     manual: manual::Items,
@@ -150,6 +151,7 @@ pub(super) struct Document {
     images: BTreeMap<String, String>,
     listings: BTreeMap<String, String>,
     listing_defaults: std::sync::Arc<BTreeMap<String, String>>,
+    caption_package: bool,
     snippets: BTreeMap<String, String>,
     pub(super) requested_inputs: BTreeSet<String>,
     pub(super) requested_listings: BTreeSet<String>,
@@ -1053,6 +1055,16 @@ impl Document {
             }
         }
         doc.layout = layout::Layout::parse(preamble, body, doc.slides);
+        if preamble.contains("caption") {
+            doc.caption_package = jsclasses::preamble_commands(&strip_comments(preamble))
+                .filter(|(cmd, _)| matches!(*cmd, "usepackage" | "RequirePackage"))
+                .filter_map(|(_, tail)| group(skip_option(tail)))
+                .any(|(names, _)| {
+                    names
+                        .split(',')
+                        .any(|p| matches!(p.trim(), "caption" | "subcaption"))
+                });
+        }
         if doc.layout.js.is_none() && doc.statements.use_builtin_styles() {
             doc.notes.insert(
                 "独自の定理書式を標準書式に置換。見出し・本文の書体と前後の空きを原本と照合".into(),
@@ -1895,7 +1907,7 @@ impl Document {
                 if let Some((example, rest)) =
                     s[1..].split_once('|').filter(|(x, _)| !x.contains('\n'))
                 {
-                    self.verbatim(&format!(r"\verb|{example}|"));
+                    self.verbatim(&format!(r"\verb|{example}|"), depth)?;
                     s = rest;
                     continue;
                 }
@@ -1915,7 +1927,7 @@ impl Document {
                     }
                 } else {
                     let region = &s[..s.len() - t.len()];
-                    if self.verbatim(region).is_none()
+                    if !self.verbatim(region, depth)?
                         && !self.qr_overlay(region, depth)?
                         && !self.diagram(region, depth)?
                     {
@@ -2753,13 +2765,16 @@ impl Document {
                 None
             };
             let (cmd, t) = following_heading.unwrap_or((cmd, t));
-            let (cmd, t, bookmark) = if cmd == "phantomsection" && !self.slides {
-                layout::leading_bookmark(t).map_or((cmd, t, None), |(level, args, key)| {
-                    (level, args, Some(key))
-                })
-            } else {
-                (cmd, t, None)
+            let bookmark = match cmd {
+                "phantomsection" if !self.slides => {
+                    layout::leading_bookmark(t, true, self.layout.js.is_some())
+                }
+                "pdfbookmark" if self.layout.js.is_some() && !self.slides => {
+                    layout::leading_bookmark(t, false, true)
+                }
+                _ => None,
             };
+            let (cmd, t) = bookmark.as_ref().map_or((cmd, t), |b| (b.command, b.args));
             let mut next = t;
             if cmd == "phantomsection"
                 && self
@@ -3153,7 +3168,7 @@ impl Document {
                     if open
                         && !self.slides
                         && self.lists.is_empty()
-                        && matches!(kind, "enumerate" | "itemize")
+                        && matches!(kind, "enumerate" | "itemize" | "description")
                     {
                         if let Some((list, after)) = lists::Sequence::read(self, kind, tail) {
                             list.write(self, depth)?;
@@ -3161,7 +3176,10 @@ impl Document {
                             s = after;
                             continue;
                         }
-                        if let Some((items, after)) = lists::Items::read(self, kind, tail) {
+                        if let Some((items, after)) = (kind != "description")
+                            .then(|| lists::Items::read(self, kind, tail))
+                            .flatten()
+                        {
                             items.write(self, depth, 0)?;
                             self.after_list_block(after);
                             s = after;
@@ -4231,7 +4249,10 @@ impl Document {
                         || cmd != level
                     {
                         let meta = heading_metadata(tail);
-                        let label = meta.label.or_else(|| bookmark.map(|k| (k, tail)));
+                        let label = meta
+                            .label
+                            .or_else(|| bookmark.as_ref()?.key.map(|k| (k, tail)));
+                        let mut after_bookmark = None;
                         // Expand a local zero-argument prefix while its
                         // definition is still in scope. Later sections can
                         // legitimately reuse the suffix with another prefix.
@@ -4261,10 +4282,22 @@ impl Document {
                                 (name, label.map(|p| p.0))
                             };
                             self.paragraph();
+                            let nav = if let Some(b) = &bookmark {
+                                self.bookmark_option(b.level, b.title, name)
+                            } else if star && listing.is_none() {
+                                self.trailing_bookmark(label.map_or(tail, |p| p.1), name)
+                                    .map(|(option, end)| {
+                                        after_bookmark = Some(end);
+                                        option
+                                    })
+                            } else {
+                                None
+                            };
                             let options = [
                                 (!star).then_some("numbered=true"),
                                 following_heading.is_some().then_some("page=true"),
                                 listing.as_deref(),
+                                nav.as_deref(),
                             ]
                             .into_iter()
                             .flatten()
@@ -4308,7 +4341,7 @@ impl Document {
                                 self.paragraph();
                             }
                         }
-                        next = label.map_or(tail, |p| p.1);
+                        next = after_bookmark.unwrap_or_else(|| label.map_or(tail, |p| p.1));
                         if self
                             .layout
                             .js
@@ -4480,9 +4513,9 @@ impl Document {
                         .insert("余白・柱・しおりは文書クラスに合わせて再設定".into());
                 }
                 "Needspace" | "needspace" if group(t.trim_start_matches('*')).is_some() => {
-                    next = group(t.trim_start_matches('*')).unwrap().1;
-                    self.notes
-                        .insert("改ページ位置を本文の高さに合わせて再計算".into());
+                    let (size, after) = group(t.trim_start_matches('*')).unwrap();
+                    next = after;
+                    self.reserve_lines(cmd, t.starts_with('*'), size);
                 }
                 "samepage" | "leavevmode" | "ignorespaces" | "unskip" if !self.slides => {}
                 "checkmark" if !self.macros.contains_key(cmd) => {
@@ -4857,6 +4890,7 @@ impl Document {
                 {
                     let (body, tail) = group(skip_option(t.trim_start_matches('*'))).unwrap();
                     let top = cmd == "paragraph";
+                    let mut after_bookmark = None;
                     let mark = self
                         .layout
                         .js
@@ -4871,14 +4905,15 @@ impl Document {
                         self.render_title(mark, depth + 1)?;
                     } else {
                         self.emit(&format!(r"\{cmd}_title"));
+                        let mut args = Vec::new();
                         if t.starts_with('*') {
-                            self.emit("(numbered=false)");
+                            args.push("numbered=false".to_owned());
                         } else if let Some((short, _)) = option(t) {
                             if !short.contains([
                                 '\\', '$', '%', '#', '~', '^', '&', '_', '{', '}', '\n', '\r',
                             ]) {
-                                self.emit(format!(
-                                    r#"(toc_title="{}")"#,
+                                args.push(format!(
+                                    r#"toc_title="{}""#,
                                     verbatim::quoted(short, false)
                                 ));
                             } else {
@@ -4886,10 +4921,18 @@ impl Document {
                                     .insert(format!("目次用の短い見出しを確認: \\{cmd}"));
                             }
                         }
+                        if let Some((option, end)) = self.trailing_bookmark(tail, body) {
+                            args.push(option);
+                            after_bookmark = Some(end);
+                        }
+                        if !args.is_empty() {
+                            self.emit(format!("({})", args.join(", ")));
+                        }
                         self.emit("[");
                     }
                     self.render_title(body, depth + 1)?;
                     self.emit("]");
+                    let tail = after_bookmark.unwrap_or(tail);
                     let tail = tail
                         .trim_start()
                         .strip_prefix(r"\label")
@@ -5100,6 +5143,30 @@ impl Document {
                                 self.notes.insert(
                                     "脚注の書体を統一し、短い上付き数字を文字に変換".into(),
                                 );
+                                s = tail;
+                                continue;
+                            }
+                        }
+                        if cmd == "footnote"
+                            && !self.slides
+                            && !body.trim().is_empty()
+                            && !body.contains("\n\n")
+                            && ![r"\begin", r"\footnote{", r"\footnote[", r"\[", "$$"]
+                                .iter()
+                                .any(|s| body.contains(s))
+                        {
+                            let number = match option(t) {
+                                Some((s, _)) => s.trim().parse::<u32>().ok().filter(|n| *n > 0),
+                                None => Some(0),
+                            };
+                            if let Some(number) = number {
+                                self.emit(if number == 0 {
+                                    r"\footnote[".to_owned()
+                                } else {
+                                    format!(r"\footnote(number={number})[")
+                                });
+                                self.render(body.trim(), depth + 1)?;
+                                self.emit("]");
                                 s = tail;
                                 continue;
                             }
@@ -5342,17 +5409,9 @@ impl Document {
                 "smallskip" | "medskip" | "bigskip"
                     if self.layout.js.is_some() && !self.layout.custom_head =>
                 {
-                    if self.layout.js.as_ref().is_some_and(|j| j.mag() == 1.) {
-                        self.paragraph();
-                        self.emit(format!("\\{cmd}()"));
-                        self.paragraph();
-                    } else {
-                        self.vertical_space(match cmd {
-                            "smallskip" => "3pt",
-                            "medskip" => "6pt",
-                            _ => "12pt",
-                        });
-                    }
+                    self.paragraph();
+                    self.emit(format!("\\{cmd}()"));
+                    self.paragraph();
                 }
                 "appendix" if !self.slides => {
                     self.paragraph();
@@ -5930,7 +5989,7 @@ impl Document {
         };
         let mut name = base.to_string();
         let mut count = 1;
-        while self.index_styles.get(&name).is_some_and(|s| *s != style)
+        while self.local_styles.get(&name).is_some_and(|s| *s != style)
             || self.stacks.values().any(|old| old == &name)
             || self.aliases.contains_key(&name)
             || name != cmd && self.macros.contains_key(&name)
@@ -5938,7 +5997,7 @@ impl Document {
             count += 1;
             name = format!("{base}{count}");
         }
-        self.index_styles.insert(name.clone(), style);
+        self.local_styles.insert(name.clone(), style);
         format!("\\{name}")
     }
 
@@ -6097,6 +6156,14 @@ impl Document {
             && self.flow_command(cmd, &body, &args, depth)?
         {
             return Ok(Some(rest));
+        }
+        if matches!(n, 2 | 3)
+            && (self.layout.js.is_some() || self.slides)
+            && body.contains(r"\@startsection")
+        {
+            if let Some(end) = self.local_heading(cmd, &body, &args, rest, depth)? {
+                return Ok(Some(end));
+            }
         }
         if self.reading_wrapper(cmd, &body, &args, depth)? {
             return Ok(Some(rest));

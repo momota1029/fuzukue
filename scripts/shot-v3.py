@@ -234,6 +234,10 @@ print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=24, output_
 
 def exercise_tex_batch(root, automatic=False, overwrite=False):
     sample = runpy.run_path(str(ROOT / "scripts/test-v3-project.py"))["TEX_MATH"]
+    commands = os.environ.get("V3_SHOT_TEX") == "commands"
+    if commands:
+        sample = sample.replace(
+            "A lemma.", r"A lemma. \SourceMark{A} と \SourceMark{B}。\ReviewPoint{再検査}。")
     originals = {"main.tex": sample, "sub/main.tex": sample.replace("A lemma", "Another lemma")}
     (root / "sub").mkdir()
     for path, text in originals.items():
@@ -258,6 +262,8 @@ def exercise_tex_batch(root, automatic=False, overwrite=False):
     seen = set()
     for path in root.rglob("main.yu.map.json"):
         mapping = json.loads(path.read_bytes())
+        if commands:
+            assert mapping["literal_commands"]["total"] == 3
         source = mapping["origin"]["path"]
         seen.add(source)
         assert (root / source).read_bytes() == originals[source].encode()
@@ -1527,7 +1533,7 @@ def exercise_project(api, directory):
         assert (root / "body.tex").read_text() == sample["BODY"]
         print("v3 UI: Beamer, project edit review, original preserved")
         return
-    if os.environ.get("V3_SHOT_TEX") == "batch":
+    if os.environ.get("V3_SHOT_TEX") in ("batch", "commands"):
         exercise_tex_batch(directory / "papers/study")
         assert not api("sync", "snapshot", file=":dialogue")["chat"]
         return

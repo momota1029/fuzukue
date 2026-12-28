@@ -652,45 +652,6 @@ impl Document {
         if self.layout.js.is_none() && !self.slides {
             return Ok(false);
         }
-        if args.len() == 3 && body.contains(r"\@startsection") && body.contains("#3") {
-            let Some((_, start)) = body.split_once(r"\@startsection") else {
-                return Ok(false);
-            };
-            let mut t = start;
-            for _ in 0..6 {
-                let Some((_, tail)) = group(t) else {
-                    return Ok(false);
-                };
-                t = tail;
-            }
-            if let Some((title, _)) = t.trim_start().strip_prefix('*').and_then(group) {
-                if let Some((key, tail)) = command(title.trim()) {
-                    if let Some((3, bookmark)) = self.macros.get(key) {
-                        if bookmark.contains(r"\bookmark") && tail.trim_end().ends_with("#3") {
-                            if let Some(label) = bookmark
-                                .split_once(r"\label")
-                                .and_then(|(_, t)| group(t))
-                                .and_then(|(s, _)| environments::substitute(s, args))
-                            {
-                                self.paragraph();
-                                self.page_anchor(&label);
-                            }
-                            self.paragraph();
-                            let depth_name = match args[0].trim() {
-                                "0" | "1" => "section",
-                                "2" => "subsection",
-                                _ => "subsubsection",
-                            };
-                            self.emit(format!("\\{depth_name}_title["));
-                            self.render_title(args[2], depth + 1)?;
-                            self.emit("]");
-                            self.paragraph();
-                            return Ok(true);
-                        }
-                    }
-                }
-            }
-        }
         if let Some(s) = body.strip_prefix(r"\csname") {
             if let Some(expanded) = environments::substitute(s, args) {
                 if let Some((key, "")) = lookup(&expanded) {

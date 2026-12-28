@@ -3679,7 +3679,8 @@ literal
             source,
             &[
                 "```listing Python frame=single shade=3 first=61\ndef weight(x):\n    return x * 2",
-                "```listing R\nanswer <- 42",
+                // frame=none disables the rules but keeps the inherited fill.
+                "```listing R shade=3\nanswer <- 42",
                 "```listing Python frame=single shade=3\nprint(1)",
                 "```listing text\nliteral",
             ],
