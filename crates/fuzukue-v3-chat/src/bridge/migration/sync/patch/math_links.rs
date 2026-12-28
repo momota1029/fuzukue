@@ -144,7 +144,8 @@ pub(super) fn project(
                 s = rest;
                 continue;
             }
-            let start = source.len() - s.len();
+            // An input can end this leaf in the middle of its source.
+            let start = leaf.end - s.len();
             let (cmd, rest) = command(s)?;
             s = rest;
             let tail = &s[..s.floor_char_boundary(s.len().min(2048))];

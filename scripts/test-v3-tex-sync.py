@@ -816,11 +816,14 @@ def commands(root):
     request(root, "applied", action="sync")
     before, original = main.read_bytes(), part.read_bytes()
     preview = request(root, "preview", PART, "preview")
+    yu = preview["files"]["main.yu"].encode()
+    expected_calls = {
+        ENTRY: [(br"\R", b"bb(R)")],
+        PART: [(br"\eqref{eq:one}", br"\paren_ref:eq_one;"), (br"\R", b"bb(R)")],
+    }
     for name, src in [(ENTRY, before), (PART, original)]:
-        [call] = preview["commands"][name]
-        a, b, c, d = call
-        assert src[a:b] == br"\R"
-        assert preview["files"]["main.yu"].encode()[c:d] == b"bb(R)"
+        calls = [(src[a:b], yu[c:d]) for a, b, c, d in preview["commands"][name]]
+        assert calls == expected_calls[name], (name, calls)
     change(draft, "First section", "一つめの節")
     change(draft, "bb(R)", "cal(C)")
     request(root, "applied", action="sync")
@@ -2410,7 +2413,12 @@ def formula_captions(root):
     # Editing the second one must not touch the first or the comment.
     same = r"\jump{sec:first}{確認}"
     following = r"\[ c\xrightarrow{\text{" + same + r"}}d \] % " + same
-    repeated = main.read_text(encoding="utf-8").replace("結果を見る。", following)
+    # An input splits the root into disjoint byte ranges. Exercise an
+    # identical link before and after it, changing one at a time.
+    middle = root / "middle.tex"
+    middle.write_bytes("補足を読む。\n".encode())
+    repeated = main.read_text(encoding="utf-8").replace(
+        "結果を見る。", following).replace("条件を検討する。", r"\input{middle}")
     main.write_bytes(repeated.encode())
     request(root, "applied", main.name, "sync")
     source = draft.read_text(encoding="utf-8")
@@ -2421,6 +2429,14 @@ def formula_captions(root):
     draft.write_bytes(changed.encode())
     request(root, "applied", draft.name, "sync")
     assert main.read_bytes() == repeated.replace(following, following.replace("確認", "再確認", 1)).encode()
+    request(root, "clean", main.name)
+    draft.write_bytes(source.encode())
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == repeated.encode()
+    draft.write_bytes(source.replace(call, call.replace("確認", "参照"), 1).encode())
+    request(root, "applied", draft.name, "sync")
+    assert main.read_bytes() == repeated.replace(same, same.replace("確認", "参照"), 1).encode()
+    assert middle.read_bytes() == "補足を読む。\n".encode()
     request(root, "clean", main.name)
 
 
