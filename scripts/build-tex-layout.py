@@ -22,6 +22,7 @@ FAMILY = (
 ITALIC = tuple(f"lmroman{n}-italic" for n in (7, 8, 9, 10, 12))
 MONO = tuple(f"lmmono{n}-regular" for n in (8, 9, 10, 12))
 OBLIQUE = tuple(f"lmsans{n}-oblique" for n in (8, 9, 10, 12, 17))
+TERMES = ("texgyretermes-regular", "texgyretermes-italic")
 
 
 def extract(repo, dest):
@@ -57,7 +58,7 @@ def copy_fonts(src, dest):
     for item in src.iterdir():
         if item.is_file() and (item.suffix in (".otf", ".ttf") or item.name.endswith(("LICENSE.txt", "-OFL.txt"))):
             shutil.copyfile(item, dest / item.name)
-    for stem in (*FAMILY, *ITALIC, *MONO, *OBLIQUE):
+    for stem in (*FAMILY, *ITALIC, *MONO, *OBLIQUE, *TERMES, "lmroman5-regular"):
         filename = stem + ".otf"
         path = dest / filename
         if path.is_file():

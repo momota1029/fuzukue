@@ -13,6 +13,7 @@ import struct
 import tarfile
 import unicodedata
 import zipfile
+from itertools import accumulate
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -62,9 +63,14 @@ TEX_FONTS = tuple("fonts/" + n for n in (HERE / "tex-fonts.txt").read_text(encod
 ITALIC = tuple(f"fonts/lmroman{n}-italic.otf" for n in (7, 8, 9, 10, 12))
 MONO = tuple(f"fonts/lmmono{n}-regular.otf" for n in (8, 9, 10, 12))
 OBLIQUE = tuple(f"fonts/lmsans{n}-oblique.otf" for n in (8, 9, 10, 12, 17))
-MONO_TEX_FONTS = tuple(name for name in TEX_FONTS if name not in OBLIQUE)
-ITALIC_TEX_FONTS = tuple(name for name in MONO_TEX_FONTS if name not in MONO)
-BASE_TEX_FONTS = tuple(name for name in ITALIC_TEX_FONTS if name not in ITALIC)
+TERMES = tuple(f"fonts/texgyretermes-{face}.otf" for face in ("regular", "italic"))
+TINY = ("fonts/lmroman5-regular.otf",)
+# tex-fonts.txt grows by complete groups. Preserve exactly the historical
+# prefixes, including the build before Termes and the one before 5pt Roman.
+BASE_TEX_FONTS = TEX_FONTS[:TEX_FONTS.index(ITALIC[0])]
+TEX_VERSIONS = tuple(accumulate((BASE_TEX_FONTS, ITALIC, MONO, OBLIQUE, TERMES, TINY)))
+if TEX_VERSIONS[-1] != TEX_FONTS:
+    raise ValueError("Add each new TeX font group to the installer and archive manifests")
 ROMAN = (
     "fonts/lmroman10-regular.otf",
     "fonts/lmroman10-bold.otf",
@@ -82,7 +88,7 @@ def resources(members, prefix):
     if extra and extra != ROMAN:
         raise ValueError(f"Incomplete Latin Modern family in {prefix}")
     tex = tuple(name for name in TEX_FONTS if prefix + name in members)
-    if tex and (extra != ROMAN or tex not in (BASE_TEX_FONTS, ITALIC_TEX_FONTS, MONO_TEX_FONTS, TEX_FONTS)):
+    if tex and (extra != ROMAN or tex not in TEX_VERSIONS):
         raise ValueError(f"Incomplete TeX layout fonts or licenses in {prefix}")
     skills = tuple(name for name in APP_SKILLS if prefix + name in members)
     if skills and skills != APP_SKILLS:

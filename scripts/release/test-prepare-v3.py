@@ -336,56 +336,37 @@ class Preview(unittest.TestCase):
             self.assertEqual((tex / name).read_bytes(), name.encode())
 
         windows = self.input / ARCHIVES["WINDOWS"]
-        first, *rest = BUILD["ITALIC"]
-        with zipfile.ZipFile(windows, "a") as bundle:
-            bundle.writestr("Fuzukue-v3/data/" + first, first.encode())
-        with self.assertRaisesRegex(ValueError, "Incomplete TeX"):
-            BUILD["package_linux"](windows, self.home / "partial-italic.tar.gz")
-        with zipfile.ZipFile(windows, "a") as bundle:
-            for name in rest:
-                bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
-        self.out = self.out.parent / "with-italic"
-        BUILD["prepare"](self.input, self.out, TAG)
-        self.install("WSL")
-        italic = command.resolve().parent.parent
-        self.assertNotEqual(italic, tex)
-        for name in BUILD["ITALIC_TEX_FONTS"]:
-            self.assertEqual((italic / name).read_bytes(), name.encode())
-
-        first, *rest = BUILD["MONO"]
-        with zipfile.ZipFile(windows, "a") as bundle:
-            bundle.writestr("Fuzukue-v3/data/" + first, first.encode())
-        with self.assertRaisesRegex(ValueError, "Incomplete TeX"):
-            BUILD["package_linux"](windows, self.home / "partial-mono.tar.gz")
-        with zipfile.ZipFile(windows, "a") as bundle:
-            for name in rest:
-                bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
-        self.out = self.out.parent / "with-mono"
-        BUILD["prepare"](self.input, self.out, TAG)
-        self.install("WSL")
-        mono = command.resolve().parent.parent
-        self.assertNotEqual(mono, italic)
-        for name in BUILD["MONO_TEX_FONTS"]:
-            self.assertEqual((mono / name).read_bytes(), name.encode())
-
-        first, *rest = BUILD["OBLIQUE"]
-        with zipfile.ZipFile(windows, "a") as bundle:
-            bundle.writestr("Fuzukue-v3/data/" + first, first.encode())
-        with self.assertRaisesRegex(ValueError, "Incomplete TeX"):
-            BUILD["package_linux"](windows, self.home / "partial-oblique.tar.gz")
-        with zipfile.ZipFile(windows, "a") as bundle:
-            for name in rest:
-                bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
-        self.out = self.out.parent / "with-oblique"
-        BUILD["prepare"](self.input, self.out, TAG)
-        self.install("WSL")
-        oblique = command.resolve().parent.parent
-        self.assertNotEqual(oblique, mono)
-        for name in BUILD["TEX_FONTS"]:
-            self.assertEqual((oblique / name).read_bytes(), name.encode())
+        installed = [(self.out, tex)]
+        expected = list(BUILD["BASE_TEX_FONTS"])
+        for group in ("ITALIC", "MONO", "OBLIQUE", "TERMES", "TINY"):
+            names = BUILD[group]
+            with self.subTest(group=group):
+                first, *rest = names
+                with zipfile.ZipFile(windows, "a") as bundle:
+                    bundle.writestr("Fuzukue-v3/data/" + first, first.encode())
+                if rest:
+                    with self.assertRaisesRegex(ValueError, "Incomplete TeX"):
+                        BUILD["package_linux"](windows, self.home / f"partial-{group}.tar.gz")
+                    with zipfile.ZipFile(windows, "a") as bundle:
+                        for name in rest:
+                            bundle.writestr("Fuzukue-v3/data/" + name, name.encode())
+                expected.extend(names)
+                self.out = self.out.parent / f"with-{group}"
+                BUILD["prepare"](self.input, self.out, TAG)
+                self.install("WSL")
+                current = command.resolve().parent.parent
+                self.assertNotEqual(current, installed[-1][1])
+                for name in expected:
+                    self.assertEqual((current / name).read_bytes(), name.encode())
+                installed.append((self.out, current))
+        self.assertEqual(tuple(expected), BUILD["TEX_FONTS"])
 
         # The installer's digest must use the installed manifest even
         # when the next bundle no longer includes the optional fonts.
+        for folder, path in reversed(installed[:-1]):
+            self.out = folder
+            self.install("WSL")
+            self.assertEqual(command.resolve().parent.parent, path)
         self.out = three
         self.install("WSL")
         self.assertEqual(command.resolve().parent.parent, old)
