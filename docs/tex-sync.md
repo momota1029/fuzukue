@@ -226,6 +226,23 @@ TeX を読み込むときは文書全体に適用される直接の指定を順�
 コメント、局所的なグループ、無効になっている分岐、未使用のマクロ定義は更新しません。
 複雑な式や条件の値は推測せず、書き戻した結果を再度取り込んで確認できない場合は同期を止めます。
 
+### 共著者の略名だけを編集する
+
+AMS 論文で複数の `\author` がある場合、略名も著者ごとに残ります。
+
+```text
+\author(short="A. West"){Alice West}
+
+\author: Bob East
+
+\author(short="C. Hill"){Carla Hill}
+```
+
+最後の略名を `C. A. Hill` に変えて同期すると、元の
+`\author[C. Hill]{Carla Hill}` の角括弧の中だけが変わります。
+一つの `\author[Team]{Alice West\and Bob East}` に付いたグループの略名は分割しません。
+名前が長くて柱とページ番号が重なる場合は、LaTeX 側にも反映できる短い略名を指定します。
+
 ### 一つの箇条書きだけ間隔を変える
 
 たとえばプリアンブルの `\setlist[enumerate]{leftmargin=2em,itemsep=0.25em}` を
