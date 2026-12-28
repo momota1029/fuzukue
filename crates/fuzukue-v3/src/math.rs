@@ -384,6 +384,24 @@ pub struct Notation {
 }
 
 impl Notation {
+    /// Map offsets in normalized Yumark to the original editor file.
+    /// Keep the saved text verbatim, including CRLF and a UTF-8 BOM.
+    pub fn on_disk(source: &str) -> Self {
+        let mut ends = vec![];
+        let mut removed = source.len() - source.trim_start_matches('\u{feff}').len();
+        if removed > 0 {
+            ends.push((removed, 0));
+        }
+        for (index, _) in source.match_indices("\r\n") {
+            removed += 1;
+            ends.push((index + 2, index + 2 - removed));
+        }
+        Self {
+            text: source.to_owned(),
+            ends,
+        }
+    }
+
     pub fn original(&self, n: usize) -> Option<usize> {
         let i = self.ends.partition_point(|&(at, _)| at <= n);
         if i == 0 {

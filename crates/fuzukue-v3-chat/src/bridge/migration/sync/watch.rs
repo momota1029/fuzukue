@@ -60,13 +60,10 @@ pub(super) fn keeps_sources(previous: &Value, incoming: &Value, entry: &str) -> 
     })
 }
 
-pub(super) fn status(
-    project: &Project,
+pub(super) fn recorded<'a>(
     entry: &str,
-    draft: &str,
-    previous: &Value,
-    batch: &Batch,
-) -> Result<Value> {
+    previous: &'a Value,
+) -> Result<(&'a str, BTreeMap<String, String>)> {
     let origin = &previous["origin"];
     let map = &previous["project"];
     let old = map["entry"]
@@ -100,6 +97,18 @@ pub(super) fn status(
         known.contains_key(entry) && known.len() <= 4096,
         "入力の記録が不正です"
     );
+    Ok((old, known))
+}
+
+pub(super) fn status(
+    project: &Project,
+    entry: &str,
+    draft: &str,
+    previous: &Value,
+    batch: &Batch,
+) -> Result<Value> {
+    let (old, mut known) = recorded(entry, previous)?;
+    let map = &previous["project"];
     // A missing dependency at import time is different from a previously
     // used file being deleted. Notify only when the former appears, and
     // include its revision in the follow ticket just like a regular input.

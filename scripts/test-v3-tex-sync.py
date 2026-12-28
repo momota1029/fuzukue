@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the editor protocol with the real importer, printer and filesystem."""
 import base64
+import hashlib
 import json
 import os
 import runpy
@@ -1606,6 +1607,9 @@ def sibling_chapters(root):
     assert set(parts).issubset(info["project"]["inputs"])
     assert {s["path"] for s in info["sync"]["leaves"]} == {parts[0]}
     assert "bb(R)" in first.read_text(encoding="utf8")
+    paired = request(root, "positions", "papers/one.yu", "positions")
+    assert paired["entry"] == parts[0] and set(paired["spans"]) == {parts[0]}
+    assert set(paired["originals"]) == {parts[0]} and not paired["includes"]
     before = snapshot(root)
     request(root, "unpaired", parts[1], "status")
     assert request(root, "clean", parts[1], paired_only=True)["entry"] == parts[1]
@@ -1619,6 +1623,75 @@ def sibling_chapters(root):
     assert plan["entry"] == master and not (folder / "three.yu").exists()
     assert request(root, "clean", parts[1])["entry"] == parts[1]
     assert all((root / path).read_bytes() == data for path, data in originals.items())
+
+
+def saved_positions(root):
+    fixture(root)
+    request(root, "error", ENTRY, "positions")
+    request(root, "applied", ENTRY, "sync")
+    before = snapshot(root)
+    # The route reads an existing pair. It must also work on a machine with
+    # no typesetter installed, including after a move or a change to CRLF.
+    env = dict(os.environ, FUZUKUE_YUMARK_CANVAS=str(root / "unused"))
+    data = request(root, "positions", PART, "positions", env=env)
+    assert data["entry"] == ENTRY and data["draft"] == DRAFT
+    assert data["offsets"] == "utf8-bytes" and data["includes"][ENTRY]
+    assert data["originals"] == {key: hashlib.sha256(before[key]).hexdigest()
+                                 for key in (ENTRY, PART)}
+    assert data["revision"] == hashlib.sha256(before[DRAFT]).hexdigest()
+    command = [SERVER, "--tex-sync", "--positions", "--root", root, root / DRAFT]
+    assert json.loads(subprocess.check_output(command, env=env)) == data
+    assert subprocess.run(command + ["--check"], capture_output=True).returncode != 0
+    for source, runs in data["spans"].items():
+        for a, b, c, d in runs:
+            assert before[source][a:b] == before[DRAFT][c:d]
+
+    def locate(path, needle, encoding="utf-16"):
+        text = (root / path).read_bytes().decode()
+        prefix = text[:text.index(needle)]
+        row = prefix.rsplit("\n", 1)[-1]
+        column = len(row.encode()) if encoding == "utf-8" else len(row.encode("utf-16-le")) // 2
+        return {"line": prefix.count("\n"), "character": column, "encoding": encoding}
+
+    def jump(path, needle, encoding="utf-16"):
+        cursor = locate(path, needle, encoding)
+        result = request(root, "positions", path, "positions", position=cursor, env=env)
+        assert "spans" not in result
+        assert path in result["inputs"]
+        assert result["opened_revision"] == hashlib.sha256((root / path).read_bytes()).hexdigest()
+        return result["target"]
+
+    def at(path, needle, encoding="utf-16"):
+        p = locate(path, needle, encoding)
+        return dict(line=p["line"], character=p["character"])
+
+    # This is the invocation in the body, not the spelling in the preamble.
+    tex = jump(DRAFT, "bb(R)")
+    assert (tex["path"], tex["kind"], tex["start"]) == (ENTRY, "command", at(ENTRY, r"\R$"))
+    assert jump(ENTRY, r"\R$")["start"] == at(DRAFT, "bb(R)")
+    assert jump(ENTRY, "sections/proof")["kind"] == "include"
+    body = jump(DRAFT, "answer")
+    assert body["path"] == PART and body["start"] == at(PART, "answer")
+    assert jump(PART, "answer", "utf-8")["start"] == at(DRAFT, "answer", "utf-8")
+    assert jump(ENTRY, "Keep tabs") is None
+    request(root, "error", ENTRY, "positions", position={"line": 900, "character": 0})
+    request(root, "error", ENTRY, "sync", position={"line": 0, "character": 0})
+    assert snapshot(root) == before
+
+    draft = root / DRAFT
+    draft.write_bytes(before[DRAFT].replace(b"\n", b"\r\n"))
+    modified = snapshot(root)
+    request(root, "error", ENTRY, "positions")
+    assert snapshot(root) == modified
+    request(root, "applied", DRAFT, "sync")
+    x = request(root, "positions", DRAFT, "positions")
+    a, b, c, d = x["commands"][ENTRY][0]
+    assert before[ENTRY][a:b] == br"\R" and draft.read_bytes()[c:d] == b"bb(R)"
+    assert jump(DRAFT, "bb(R)")["start"] == at(ENTRY, r"\R$")
+    change(root / PART, "answer", "conclusion")
+    modified = snapshot(root)
+    request(root, "error", DRAFT, "positions")
+    assert snapshot(root) == modified
 
 
 def table_widths(root):
@@ -2377,6 +2450,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

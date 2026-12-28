@@ -3,6 +3,7 @@
 //! from a fresh import of the manuscript selected by the caller.
 mod files;
 mod patch;
+mod positions;
 mod preview;
 mod project;
 mod watch;
@@ -36,6 +37,8 @@ struct Request {
     #[serde(default)]
     action: Action,
     #[serde(default)]
+    position: Option<positions::Cursor>,
+    #[serde(default)]
     choices: Vec<Side>,
     #[serde(default)]
     ticket: Option<String>,
@@ -49,6 +52,7 @@ enum Action {
     #[default]
     Plan,
     Status,
+    Positions,
     Apply,
     Sync,
 }
@@ -339,6 +343,7 @@ impl Project {
             path: path.into(),
             paired_only: true,
             action: Action::Sync,
+            position: None,
             follow: None,
             choices: vec![],
             ticket: None,
@@ -376,10 +381,15 @@ fn synchronize<G>(
         paired_only,
         follow,
         action,
+        position,
         ticket,
         choices,
         plan,
     } = request;
+    ensure!(
+        position.is_none() || action == Action::Positions,
+        "対応位置の照会には positions を使ってください"
+    );
     let path = path.replace('\\', "/");
     project.resolve(&path)?;
     if action == Action::Status
@@ -429,10 +439,20 @@ fn synchronize<G>(
         );
         Value::Null
     };
-    if action == Action::Status || follow.is_some() {
+    if matches!(action, Action::Status | Action::Positions) || follow.is_some() {
         let status = watch::status(&project, &entry, &names.draft, &previous, &batch)?;
         if action == Action::Status {
             return Ok(status);
+        }
+        if action == Action::Positions {
+            return positions::saved(
+                &project,
+                &path,
+                text(&batch, &names.draft)?,
+                &previous,
+                &status,
+                position,
+            );
         }
         ensure!(
             paired_only

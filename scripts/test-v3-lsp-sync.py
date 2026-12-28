@@ -31,6 +31,8 @@ if data.get("action","plan") == "plan" and Path("hold").exists():
         time.sleep(.025)
     else:
         sys.exit(10)
+if data.get("action") == "positions" and Path("replace").exists():
+    Path("replace").replace("proof.tex")
 sys.stdout.buffer.write(result)
 """
 
@@ -96,6 +98,25 @@ def run(root):
         send("workspace/executeCommand", button, id=number)
         assert receive(request=number) is None
 
+    def proof_position(path):
+        lines = path.read_text(encoding="utf8").splitlines()
+        row = next(i for i, line in enumerate(lines) if "Here is a proof." in line)
+        return {"line": row, "character": lines[row].index("proof") + 1}
+
+    def jump(path, destination, number):
+        at = proof_position(path)
+        send("textDocument/codeAction", {
+            "textDocument": {"uri": path.as_uri()}, "range": {"start": at, "end": at},
+        }, id=number)
+        button = next(action for action in receive(request=number)
+                      if action["command"] == "yumark.jumpManuscript")
+        synchronize(button, number + 1)
+        shown = receive("window/showDocument")
+        assert shown["params"]["uri"] == destination.as_uri(), shown
+        assert shown["params"]["selection"]["start"] == proof_position(destination), shown
+        send(id=shown["id"], result={"success": True})
+        return button
+
     def event(path):
         send("workspace/didChangeWatchedFiles", {"changes": [{"uri": path.as_uri(), "type": 2}]})
 
@@ -150,6 +171,20 @@ def run(root):
         assert "Here is a proof." in draft.read_text(encoding="utf8")
         send("textDocument/didClose", {"textDocument": {"uri": tex.as_uri()}})
         opened(draft, "yulang-yumark")
+        forward = jump(draft, part, 32)
+        opened(part, "latex")
+        jump(part, draft, 34)
+        edit(part, 2, "% local edit\n" + part.read_text())
+        synchronize(forward, 36)
+        notice("保存")
+        send("textDocument/didClose", {"textDocument": {"uri": part.as_uri()}})
+        # A checkout can replace a closed target after the server has
+        # returned its positions. Do not jump to that stale offset.
+        original = part.read_bytes()
+        (root / "replace").write_text("different text\n")
+        synchronize(forward, 37)
+        notice("再読み込み")
+        part.write_bytes(original)
         # The watched file can be replaced before the subscription round
         # trip has completed. The first notification must not get lost.
         for n, word in enumerate(["lemma", "claim"], 2):

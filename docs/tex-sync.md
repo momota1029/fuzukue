@@ -146,6 +146,24 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 表示された対象を確認し、TeX 側でその箇所を編集するか、変更を小さく分けて再度同期します。
 置き換え前のファイルは `Fuzukue-backups/` に元の階層を保って退避します。
 
+### 同じ文字や数式をもう一方の原稿で開く
+
+開発版の `--tex-sync --positions` に対応したサーバーとエディター拡張で使えます。
+作業フォルダには親原稿とすべての節を含め、保存して同期してから本文の文字や
+数式コマンドにカーソルを置きます。PDF の組版もファイルへの書き込みも行いません。
+
+| エディター | 操作 |
+| --- | --- |
+| VS Code 拡張 0.3.25 | 右クリックかコマンドパレットで［TeX ↔ Yumark の対応箇所へ移動］ |
+| Neovim | `:YumarkJump`。キーに割り当てるときは `<Plug>(YumarkJump)` |
+| Zed など | 対応版の `yulang-lsp` と `window/showDocument` を使い、カーソル位置のコードアクションから［対応箇所へ移動］ |
+
+たとえば、`main.yu` の `bb(R)` を選ぶと、`sections/proof.tex` で使った
+`\R` に戻れます。親原稿の `\input` からは、展開された節の最初の対応先へ移ります。
+同じ節を繰り返し取り込んだ場合は最初の対応先を使います。変換時に追加した構文や
+対応を確かめられない文字には移動しません。変更があるときは先に内容を確かめて、
+必要に応じて再読込、保存、同期を行います。
+
 ### 図や計算結果が後から届いたとき
 
 たとえば `papers/results/main.tex` に次の 3 行があり、初回同期では本文だけが届いたとします。
@@ -726,7 +744,29 @@ fuzukue-v3-server --tex-sync --check --root . papers/talk.tex
 # 初回は隣に作成し、次回からは編集した箇所を同期する
 fuzukue-v3-server --tex-sync --root . papers/talk.tex
 fuzukue-v3-server --tex-sync --root . papers/talk.yu
+
+# 同期済みの原稿から、対応する文字の範囲だけを取得する
+fuzukue-v3-server --tex-sync --positions --root . papers/talk.yu
 ```
 
 `--root` には親とすべての節を含むフォルダを指定します。省略時は入力ファイルのフォルダです。
 対話で既存の移行結果を丸ごと作り直す前に、日常の編集ではまず同期の差分を確認します。
+
+`--positions` の出力は JSON です。`originals` と `revision` は元ファイルと
+Yumark の SHA-256、`spans`、`commands`、`includes` はそれぞれ一致する本文、
+対応するマクロ、読み込み箇所を元ファイル別に記録します。
+`[a,b,c,d]` は保存された TeX の `[a,b)` と Yumark の `[c,d)` の組です。
+単位は BOM や改行を含む UTF-8 バイトです。
+
+カーソル 1 箇所だけなら、`fuzukue-v3-server --tex-sync --json` の標準入力に
+次の形式のリクエストを渡します。
+
+```json
+{"action":"positions","root":".","path":"papers/talk.yu","position":{"line":15,"character":8,"encoding":"utf-16"}}
+```
+
+行と列は 0 始まりです。列は既定で UTF-16 のコード単位数、`utf-8` ならバイト数で、
+先頭の BOM と行末の改行を除きます。応答の `target` は対応先の `path`、版を示す
+`revision`、`kind`、`start`、`end` を含みます。対応がない位置は `null` です。
+クライアントは移動元の `opened_revision` と移動先の `revision` を照合し、
+編集中のバッファや外部更新で位置が変わった場合は移動を中止します。

@@ -1142,7 +1142,17 @@ pub(super) fn positions(
     report: &serde_json::Value,
 ) -> Result<Positions> {
     let draft = &notation.text;
-    let start = draft.find("\n...\n").map_or(0, |i| i + 5);
+    let start = draft
+        .match_indices("...")
+        .find_map(|(i, _)| {
+            if !draft[..i].ends_with(['\n', '\r']) {
+                return None;
+            }
+            let rest = &draft[i + 3..];
+            rest.starts_with(['\n', '\r'])
+                .then(|| i + if rest.starts_with("\r\n") { 5 } else { 4 })
+        })
+        .unwrap_or(0);
     let mut output = vec![];
     lex(&draft[start..], start, 0, false, &mut output)?;
     let (input, _) = source_tokens(files, leaves)?;

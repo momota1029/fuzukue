@@ -139,6 +139,7 @@ pub(super) fn run() -> Result<()> {
     let mut root = None;
     let mut file = None;
     let mut check = false;
+    let mut positions = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--json") => {
@@ -155,7 +156,7 @@ pub(super) fn run() -> Result<()> {
                             request["action"] == "preview" || data.len() <= 1 << 20,
                             "同期リクエストが大きすぎます"
                         );
-                        if request["action"] != "status" {
+                        if !matches!(request["action"].as_str(), Some("status" | "positions")) {
                             configure()?;
                         }
                         tex_sync(request)
@@ -165,23 +166,42 @@ pub(super) fn run() -> Result<()> {
                 return Ok(());
             }
             Some("--check") => check = true,
+            Some("--positions") => positions = true,
             Some("--root") => root = Some(PathBuf::from(args.next().context("--root DIR")?)),
             Some("--help" | "-h") => {
-                println!("fuzukue-v3-server --tex-sync [--root DIR] [--check] FILE\nfuzukue-v3-server --tex-sync --json");
+                println!("fuzukue-v3-server --tex-sync [--root DIR] [--check | --positions] FILE\nfuzukue-v3-server --tex-sync --json");
                 return Ok(());
             }
             Some(name) if !name.starts_with('-') && file.is_none() => {
                 file = Some(PathBuf::from(arg))
             }
-            _ => bail!("usage: fuzukue-v3-server --tex-sync [--root DIR] [--check] FILE"),
+            _ => bail!(
+                "usage: fuzukue-v3-server --tex-sync [--root DIR] [--check | --positions] FILE"
+            ),
         }
     }
-    configure()?;
+    ensure!(
+        !positions || !check,
+        "--check と --positions は同時に指定できません"
+    );
+    if !positions {
+        configure()?;
+    }
     let reply = tex_sync(request(
         &file.context("同期する TeX または Yumark ファイルが必要です")?,
         root.as_deref(),
-        if check { "plan" } else { "sync" },
+        if positions {
+            "positions"
+        } else if check {
+            "plan"
+        } else {
+            "sync"
+        },
     )?)?;
+    if positions {
+        serde_json::to_writer(io::stdout().lock(), &reply)?;
+        return Ok(());
+    }
     if reply["status"] == "conflict" {
         for item in reply["conflicts"].as_array().unwrap() {
             println!("TeX    {}\nYumark {}", item["tex"], item["yumark"]);
