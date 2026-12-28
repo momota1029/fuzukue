@@ -8,6 +8,7 @@ pub(super) mod columns;
 mod commands;
 pub(super) mod definitions;
 mod formula;
+mod lists;
 mod math_links;
 mod nodes;
 mod plots;
@@ -655,12 +656,13 @@ pub(super) fn transfer(
     let mut patches = vec![];
     let mut remaining = std::borrow::Cow::Borrowed(after);
     if tex {
-        if let Some((text, edits)) = map["sync"]["entry"]
-            .as_str()
-            .and_then(|entry| ams::project(before, after, files, leaves, entry))
-        {
-            remaining = std::borrow::Cow::Owned(text);
-            patches.extend(edits);
+        if let Some(entry) = map["sync"]["entry"].as_str() {
+            for project in [ams::project, lists::project] {
+                if let Some((text, edits)) = project(before, &remaining, files, leaves, entry) {
+                    remaining = std::borrow::Cow::Owned(text);
+                    patches.extend(edits);
+                }
+            }
         }
     } else {
         if let Some((text, edits)) = math_links::project(before, &remaining, files, leaves, map) {

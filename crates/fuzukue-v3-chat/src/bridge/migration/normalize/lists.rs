@@ -288,7 +288,15 @@ impl<'a> Sequence<'a> {
         // These assignments belong to the open list. Letting the ordinary
         // paragraph parser see them splits every item into a new list and
         // leaks its parskip into the prose that follows.
-        while let Some(("setlength", tail)) = command(body.trim_start()) {
+        loop {
+            body = body.trim_start();
+            if body.starts_with('%') {
+                body = opaque(body)?;
+                continue;
+            }
+            let Some(("setlength", tail)) = command(body) else {
+                break;
+            };
             let (name, tail) = group(tail)?;
             let (value, tail) = group(tail)?;
             let key = match name.trim() {
@@ -467,6 +475,24 @@ impl<'a> Sequence<'a> {
             .finish(doc.list_depth + 1, self.ordered, self.series, self.history);
         Ok(())
     }
+}
+
+#[test]
+fn comments_before_the_first_item_preserve_the_list_options() {
+    let mut doc = Document::default();
+    doc.list_defaults
+        .declare("[enumerate]{leftmargin=2em,itemsep=.25em}")
+        .unwrap();
+    let (list, _) = Sequence::read(
+        &doc,
+        "enumerate",
+        "[label=(\\roman*)] % keep this label\r\n\
+         \\setlength{\\itemsep}{.5em} % override\r\n\
+         % \\item hidden\r\n\\item A\\item B\\end{enumerate}",
+    )
+    .unwrap();
+    assert_eq!(list.values, ["A", "B"]);
+    assert_eq!(list.options, ["spacing=0.5", "label=\"(i)\"", "margin=2"]);
 }
 
 #[test]

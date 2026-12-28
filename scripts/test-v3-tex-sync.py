@@ -1939,6 +1939,51 @@ The second paragraph.
     request(root, "clean", yu.name, "sync")
 
 
+def list_settings(root):
+    # One list overrides the shared preamble and an unrelated item also
+    # changes. The other list and both comments keep their original bytes.
+    root.mkdir(parents=True)
+    tex, yu, chapter = root / "main.tex", root / "main.yu", root / "chapter.tex"
+    original = r"""\documentclass[11pt]{amsart}
+\usepackage{enumitem}
+\setlist[enumerate]{leftmargin=2em,itemsep=0.25em,topsep=0.25em}
+\begin{document}
+\section{Introduction}
+\input{chapter}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    body = r"""\begin{enumerate}[label=\textup{(\roman*)}] % preserve this label
+  \item The upper estimate.
+  \item The lower estimate.
+\end{enumerate}
+
+The reverse direction.
+\begin{enumerate} % preserve the default
+  \item We use the lower bound.
+  \item We use the upper bound.
+\end{enumerate}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    chapter.write_bytes(body)
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf-8").count("spacing=0.25") == 2
+    change(yu, "spacing=0.25", "spacing=0.5")
+    change(yu, "upper estimate", "upper estimate for the first map")
+    plan = request(root, "ready", yu.name)
+    assert chapter.read_bytes() == body
+    apply(root, "applied", plan, yu.name)
+    edited = body.replace(b"] %", b",itemsep=0.5em] %").replace(
+        b"upper estimate", b"upper estimate for the first map")
+    assert chapter.read_bytes() == edited and tex.read_bytes() == original
+    change(yu, "spacing=0.5", "spacing=0.75")
+    change(yu, "spacing=0.25", "spacing=0")
+    request(root, "applied", yu.name, "sync")
+    assert chapter.read_bytes() == edited.replace(b"0.5em", b"0.75em").replace(
+        b"{enumerate} %", b"{enumerate}[itemsep=0em] %")
+    assert tex.read_bytes() == original
+    request(root, "clean", tex.name, "sync")
+
+
 def citation_notes(root):
     root.mkdir(parents=True)
     tex, yu = root / "main.tex", root / "main.yu"
@@ -2815,6 +2860,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
