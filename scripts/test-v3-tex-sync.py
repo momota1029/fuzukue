@@ -1967,6 +1967,74 @@ The conclusion holds under these assumptions.
     request(root, "clean", yu.name, "sync")
 
 
+def theorem_aliases(root):
+    # The label type is the alias. The actual counter still belongs to the
+    # first theorem, even when that environment has not been used yet.
+    root.mkdir(parents=True)
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass{amsart}
+\usepackage{aliascnt}
+\usepackage{cleveref}
+\newtheorem{theorem}{Theorem}[section]
+\newaliascnt{lemma}{theorem}
+\newtheorem{lemma}[lemma]{Lemma} % Shared sequence, distinct name.
+\aliascntresetthe{lemma}
+\theoremstyle{definition}
+\newaliascnt{definition}{theorem}
+\newtheorem{definition}[definition]{Definition}
+\aliascntresetthe{definition}
+\crefname{definition}{concept}{concepts}
+\begin{document}
+\section{Bounds}
+We use \Cref{d}, \Cref{l} and \Cref{t}.
+\begin{definition}[Bound $x+y$]\label{d}
+The first interval is closed.
+\end{definition}
+\begin{lemma}\label{l}
+The second interval is open.
+\end{lemma}
+\begin{theorem}\label{t}
+The difference is nonempty.
+\end{theorem}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    body = yu.read_text(encoding="utf-8")
+    assert 'newtheorem(alias="lemma", "Lemma", "theorem", "section")' in body
+    assert 'newtheorem(style="definition", alias="definition", "Definition", "theorem", "section")' in body
+    assert r'\ref_name("definition", "concept", plural="concepts")' in body
+    assert r"\theorem_note[Bound $" in body
+    change(yu, "first interval", "first subinterval")
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == original.replace(b"first interval", b"first subinterval")
+    change(tex, "second interval", "other interval")
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf-8") == body.replace("first interval", "first subinterval").replace("second", "other")
+    request(root, "clean", yu.name, "sync")
+
+    # A locally maintained style is also a dependency of a standalone
+    # section. Keep its declarations in the same order.
+    folder = root / "book"
+    folder.mkdir()
+    before, source = original.split(b"\\begin{document}", 1)
+    first, declarations = before.split(b"\\newtheorem", 1)
+    style = folder / "statements.sty"
+    style.write_bytes(b"\\newtheorem" + declarations)
+    main, part = folder / "main.tex", folder / "part.tex"
+    main.write_bytes(first + b"\\usepackage{statements}\r\n\\begin{document}\r\n\\input{part}\r\n\\end{document}\r\n")
+    part.write_bytes(b"% !TeX root = main.tex\r\n" + source.split(b"\\end{document}", 1)[0])
+    request(folder, "applied", part.name, "sync")
+    fragment = part.with_suffix(".yu")
+    text = fragment.read_text(encoding="utf-8")
+    assert 'alias="definition"' in text and 'alias="lemma"' in text
+    change(fragment, "first interval", "left interval")
+    request(folder, "applied", fragment.name, "sync")
+    assert b"left interval" in part.read_bytes()
+    assert style.read_bytes() == b"\\newtheorem" + declarations
+    request(folder, "clean", part.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -2888,6 +2956,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

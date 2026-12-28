@@ -566,6 +566,27 @@ $$
 各行の番号を自動で振る `align`、`gather`、連続する `equation` が対象です。
 途中に本文を含む組や、行ごとに `\tag` や `\notag` を使う組では移行時の注意を確認してください。
 
+### 定義と補題で定理の番号を共有する
+
+開発版では、`aliascnt` で共有した番号と `cleveref` が使う参照名を別々に引き継ぎます。
+たとえば次の宣言では、定義と補題も定理の番号を一つ進めます。
+
+```tex
+\newtheorem{theorem}{Theorem}[section]
+\newaliascnt{lemma}{theorem}
+\newtheorem{lemma}[lemma]{Lemma}
+\aliascntresetthe{lemma}
+\theoremstyle{definition}
+\newaliascnt{definition}{theorem}
+\newtheorem{definition}[definition]{Definition}
+\aliascntresetthe{definition}
+```
+
+Yumark では定義を `my definition = newtheorem(style="definition", alias="definition", "Definition", "theorem", "section")`
+と宣言します。最初の節に定義、補題、定理がこの順であれば、本文からの参照も
+「Definition 1.1」「Lemma 1.2」「Theorem 1.3」になります。
+同じ宣言をプロジェクト内の `.sty` に置いた場合も、親原稿を特定できれば節の単独編集に使えます。
+
 ### 命題を一時的に例として組む
 
 複数のカードをまとめて組版する文書では、同じ形式のカードを違う見出しで使うことがあります。

@@ -123,10 +123,10 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
                 "brokenpenalty" | "parindent" | "normalparindent" | "emergencystretch" => {
                     super::parameters::layout_assignment(cmd, args)?
                 }
-                "linespread" => group(args)?.1,
+                "linespread" | "aliascntresetthe" => group(args)?.1,
                 "crefname" | "Crefname" => group(group(group(args)?.1)?.1)?.1,
                 "creflabelformat" | "setlength" | "numberwithin" | "setbeamercolor"
-                | "setbeamerfont" => group(group(args)?.1)?.1,
+                | "setbeamerfont" | "newaliascnt" => group(group(args)?.1)?.1,
                 "setbeamertemplate" => {
                     let rest = group(args)?.1;
                     group(rest).or_else(|| option(rest))?.1

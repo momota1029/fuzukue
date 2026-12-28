@@ -264,7 +264,8 @@ fn setting<'a>(
         "colorlet" | "definecolor" => format!("color:{}", group(t)?.0),
         "newtcolorbox" | "renewtcolorbox" => format!("tcolorbox:{}", group(t)?.0),
         "setbeamercolor" | "setbeamerfont" | "setbeamertemplate" | "setlength" | "newtheorem"
-        | "newtheoremstyle" | "newenvironment" | "numberwithin" | "counterwithin" => {
+        | "newtheoremstyle" | "newenvironment" | "numberwithin" | "counterwithin"
+        | "newaliascnt" | "aliascntresetthe" | "crefname" | "Crefname" => {
             format!("{cmd}:{}", group(t)?.0)
         }
         "DeclareMathOperator" => arg(t)?.0.strip_prefix('\\')?.to_owned(),

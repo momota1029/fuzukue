@@ -510,9 +510,8 @@ pub(super) fn style_declaration(s: &str) -> Option<&str> {
         "newtheorem" => skip_option(group(skip_option(group(unstar)?.1))?.1),
         "setlist" => group(skip_option(unstar))?.1,
         "DeclareMathOperator" => group(arg(unstar)?.1)?.1,
-        "theoremstyle" | "graphicspath" | "geometry" | "setbeamersize" | "setbeameroption" => {
-            group(t)?.1
-        }
+        "theoremstyle" | "aliascntresetthe" | "graphicspath" | "geometry" | "setbeamersize"
+        | "setbeameroption" => group(t)?.1,
         "setmainfont" | "setsansfont" | "setmonofont" | "setmathfont" => {
             skip_option(group(skip_option(t))?.1)
         }
@@ -525,7 +524,9 @@ pub(super) fn style_declaration(s: &str) -> Option<&str> {
                 group(rest)?.1
             }
         }
-        "numberwithin" | "counterwithin" | "colorlet" | "setlength" => group(group(t)?.1)?.1,
+        "numberwithin" | "counterwithin" | "colorlet" | "setlength" | "newaliascnt" => {
+            group(group(t)?.1)?.1
+        }
         "definecolor" | "crefname" | "Crefname" => group(group(group(t)?.1)?.1)?.1,
         "def" | "gdef" | "long" | "newenvironment" | "renewenvironment" | "provideenvironment"
         | "newtcolorbox" | "renewtcolorbox" | "newcolumntype" | "newcounter" => {
@@ -887,6 +888,21 @@ impl Document {
                     if let Some((style, next)) = group(t) {
                         doc.statements.style(style);
                         rest = next;
+                        continue;
+                    }
+                }
+                if cmd == "newaliascnt" {
+                    if let Some((alias, next)) = group(t) {
+                        if let Some((owner, after)) = group(next) {
+                            doc.statements.alias(alias, owner);
+                            rest = after;
+                            continue;
+                        }
+                    }
+                }
+                if cmd == "aliascntresetthe" {
+                    if let Some((_, after)) = group(t) {
+                        rest = after;
                         continue;
                     }
                 }

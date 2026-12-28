@@ -9,6 +9,11 @@ pub(super) mod design;
 #[derive(Default)]
 pub(super) struct Statements {
     declarations: BTreeMap<String, (String, String)>,
+    // aliascnt gives one number series several independent reference names.
+    // Resolve a live owner at declaration time, without following a graph
+    // of commands from the input when a reference is printed.
+    aliases: BTreeMap<String, String>,
+    reference_kinds: BTreeMap<String, String>,
     saved_controls: BTreeMap<String, String>,
     current_style: Option<String>,
     styles: BTreeMap<String, String>,
@@ -127,6 +132,26 @@ impl Statements {
         .then(|| name.to_owned());
     }
 
+    pub(super) fn alias(&mut self, alias: &str, owner: &str) {
+        if alias.is_empty()
+            || alias.len() > 64
+            || !alias
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || self.declarations.contains_key(alias)
+            || self.aliases.contains_key(alias)
+        {
+            return;
+        }
+        let root = self.aliases.get(owner).map_or(owner, String::as_str);
+        let Some((_, series)) = self.declarations.get(root) else {
+            return;
+        };
+        if !series.starts_with("texstar-") {
+            self.aliases.insert(alias.to_owned(), root.to_owned());
+        }
+    }
+
     pub(super) fn declare(
         &mut self,
         kind: &str,
@@ -146,10 +171,17 @@ impl Statements {
         let Some(title) = jsclasses::heading(title) else {
             return;
         };
+        let mut reference_kind = None;
         let family = if star {
             format!("texstar-{kind}")
         } else if let Some(name) = shared {
-            let Some((_, family)) = self.declarations.get(name) else {
+            let root = if let Some(owner) = self.aliases.get(name) {
+                reference_kind = Some(name);
+                owner.as_str()
+            } else {
+                name
+            };
+            let Some((_, family)) = self.declarations.get(root) else {
                 return;
             };
             family.clone()
@@ -162,6 +194,11 @@ impl Statements {
             };
             format!("{prefix}-{kind}")
         };
+        if let Some(alias) = reference_kind {
+            self.reference_kinds.insert(kind.into(), alias.into());
+        } else {
+            self.reference_kinds.remove(kind);
+        }
         // A shared counter does not imply a shared theorem style.
         if let Some(style) = self.current_style.clone() {
             self.styles.insert(kind.to_owned(), style);
@@ -211,9 +248,12 @@ impl Statements {
             }
         }
     }
-    // A shared counter can serve several headings. cleveref writes its
-    // owner (not the visible environment) into each auxiliary label.
+    // A regular shared series uses the owner's name. With aliascnt the
+    // auxiliary label uses the alias while the number still uses the owner.
     pub(super) fn counter(&self, kind: &str) -> Option<&str> {
+        if let Some(alias) = self.reference_kinds.get(kind) {
+            return Some(alias);
+        }
         let (_, family) = self.declarations.get(kind)?;
         let (scope, counter) = family.split_once('-')?;
         (scope != "texstar").then_some(counter)
@@ -401,8 +441,10 @@ impl Statements {
                             style.map_or_else(String::new, |s| format!("style=\"{s}\", ")),
                         )
                     };
+                    let alias = self.reference_kinds.get(kind)
+                        .map_or_else(String::new, |alias| format!("alias=\"{alias}\", "));
                     helper.push_str(&format!(
-                        "my {cmd} = {constructor}({style}\"{}\", \"{series}\", \"{within}\")\n",
+                        "my {cmd} = {constructor}({style}{alias}\"{}\", \"{series}\", \"{within}\")\n",
                         verbatim::quoted(name, false)
                     ));
                     cmd
@@ -799,6 +841,30 @@ impl Document {
             self.paragraph();
         }
         Ok(Some(after))
+    }
+}
+
+#[test]
+fn aliases_share_a_number_series_and_keep_their_reference_names() {
+    let mut s = Statements::default();
+    s.declare("thm", "Theorem", None, Some("section"), false);
+    s.declare("note", "Note", None, None, true);
+    s.alias("lemma", "thm");
+    s.alias("method", "lemma");
+    s.alias("thm", "method");
+    s.alias("lemma", "note");
+    s.alias("bad", "note");
+    s.alias("self", "self");
+    s.alias(r#"x", y="a"#, "thm");
+    s.declare("lemma", "Lemma", Some("lemma"), None, false);
+    s.declare("prop", "Proposition", Some("thm"), None, false);
+    s.declare("ex", "Example", Some("method"), None, false);
+    assert_eq!(s.aliases.len(), 2);
+    assert_eq!(s.counter("lemma"), Some("lemma"));
+    assert_eq!(s.counter("ex"), Some("method"));
+    assert_eq!(s.counter("prop"), Some("thm"));
+    for kind in ["lemma", "ex", "prop", "thm"] {
+        assert_eq!(s.declarations[kind].1, "texsec-thm");
     }
 }
 
