@@ -2153,6 +2153,46 @@ def page_titles(root):
     request(root, "clean", draft.name)
 
 
+def article_summary(root):
+    for columns, early in [(False, True), (False, False), (True, True), (True, False)]:
+        topic = root / f"{columns}-{early}"
+        topic.mkdir(parents=True)
+        tex, draft = topic / "main.tex", topic / "main.yu"
+        summary = r"""\begin{abstract}
+  近似を調べる。$\mathcal{X}$ の場合。
+
+  次に極限を取る。% keep the comment here
+\end{abstract}
+"""
+        title = "\\maketitle\n"
+        option = ",twocolumn" if columns else ""
+        text = (r"\documentclass[uplatex" + option + r"]{jsarticle}" "\n"
+                r"\title{写像}\date{春}" "\n" r"\begin{document}" "\n"
+                + (summary + title if early else title + summary)
+                + r"\section{動機}" "\n" "本文。\n" r"\end{document}" "\n")
+        original = text.replace("\n", "\r\n").encode()
+        tex.write_bytes(original)
+        request(topic, "applied", tex.name, "sync")
+        yu = draft.read_text(encoding="utf-8")
+        option = ", column=true" if columns and not early else ""
+        tag = rf'\abstract(name="概要"{option}):'
+        assert tag in yu and "summary_block" not in yu, yu
+        assert (yu.index(tag) < yu.index(r"\title")) == (early and not columns), yu
+        assert "\n    近似" in yu and "\n\n    次に" in yu, yu
+        change(draft, "近似", "収束")
+        change(draft, "cal(X)", "cal(Y)")
+        request(topic, "applied", draft.name, "sync")
+        expected = original.replace("近似".encode(), "収束".encode())
+        expected = expected.replace(br"\mathcal{X}", br"\mathcal{Y}")
+        assert tex.read_bytes() == expected, tex.read_bytes()
+        change(tex, "次に極限", "最後に極限")
+        request(topic, "applied", tex.name, "sync")
+        assert draft.read_text(encoding="utf-8") == (
+            yu.replace("近似", "収束").replace("cal(X)", "cal(Y)").replace("次に極限", "最後に極限")
+        )
+        request(topic, "clean", draft.name)
+
+
 def lecture_index(root):
     root.mkdir()
     source, draft = root / "main.tex", root / "main.yu"
@@ -2493,6 +2533,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, lecture_index, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

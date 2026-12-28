@@ -1515,7 +1515,30 @@ impl Document {
             ("summary-title", "summary")
         };
         let name = js.abstract_name.clone();
+        let book = js.class == jsclasses::Class::Book;
         self.paragraph();
+        // The article owns the label, spacing and placement relative to
+        // maketitle. A jsbook abstract is an untitled, indented list.
+        if book
+            || !name.trim().is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.'))
+        {
+            if book {
+                self.emit("\\abstract(name=\"\"){\n\n");
+            } else if name == "Abstract" && !inline {
+                self.emit("\\abstract{\n\n");
+            } else {
+                let column = if inline { ", column=true" } else { "" };
+                self.emit(format!("\\abstract(name=\"{name}\"{column}){{\n\n"));
+            }
+            self.render(text.trim(), depth + 1)?;
+            self.paragraph();
+            self.emit("}");
+            self.paragraph();
+            return Ok(());
+        }
         if !name.trim().is_empty() {
             self.emit(format!("\\summary_block(\"{heading}\"){{\n\n"));
             self.render_title(&name, depth + 1)?;
@@ -3280,6 +3303,11 @@ impl Document {
                                     self.title
                                         && self.layout.js.as_ref().is_some_and(|js| js.columns),
                                 )?;
+                                if jsclasses::new_paragraph(after)
+                                    && jsclasses::continues_text(after.trim_start())
+                                {
+                                    self.display_paragraph();
+                                }
                             }
                             next = after;
                         }

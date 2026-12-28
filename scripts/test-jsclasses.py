@@ -1412,6 +1412,13 @@ $d_n=\frac12\|\sigma_{a,i,n}-\rho_{a,i}\|_1 \leq e_n$ for every index.
     digits = "零一二三四五六七八九"
     long = "".join("第" + "".join(digits[int(c)] for c in str(i)) + "段落の本体。\n\n"
                    for i in range(180))
+    yield Case("early-summary", ABSTRACT + TITLE + HEADINGS, "11pt", tolerance=0.3)
+    yield Case("jsbook-summary-new", "前置きの文章。\n" + ABSTRACT + "\n改めて記す。\n",
+               "11pt,openany", "jsbook", tolerance=.3)
+    for cls in ("jsbook", "ltjsbook"):
+        engine = "lualatex" if cls.startswith("lt") else "uplatex"
+        yield Case(cls + "-summary", "前置きの文章。\n" + ABSTRACT + "解説を始める。\n",
+                   "11pt,openany", cls, engine, .3)
     for name, option in (("standard", "10pt"), ("nomag", "11pt,nomag*"),
                          ("double", "twocolumn"), ("double11", "twocolumn,11pt")):
         yield Case(name + "-sections", TITLE + HEADINGS, option)

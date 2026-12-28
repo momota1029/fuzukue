@@ -29,7 +29,9 @@ FLOWS = JS["TABLE_LITERALS"] | {
     "running-11", "running-12", "running-default",
     "grid-after-heading",
     "standard-flow", "double-flow", "double11-flow", "nomag-flow",
-    "standard-sections", "double-sections", "standard-summary", "report-inline-title",
+    "standard-sections", "double-sections", "standard-summary", "early-summary",
+    "double-wide", "double-summary", "jsbook-summary", "jsbook-summary-new",
+    "ltjsbook-summary", "report-inline-title",
     "opening-alignment", "grouped-displays", "justified-inline", "inline-pass", "inline-norm", "inline-hyphenation",
     "manual-refs-jsbook", "manual-refs-jsreport",
     "link-colors-section", "link-colors-all", "link-colors-page", "link-colors-none",
@@ -164,6 +166,18 @@ def export_case(api, file, name, directory, documents):
                              r"\renewcommand{\headrulewidth}{0.6pt}"])
         if "{geometry}" in tex:
             raise ValueError("a running head reset the class text grid")
+    if name in {"jsbook-summary", "jsbook-summary-new", "ltjsbook-summary"}:
+        required.extend([r"\begin{abstract}", r"\end{abstract}", "次の段落も考える。"])
+        if r"\newenvironment{abstract}" in tex or r"\abstractname" in tex:
+            raise ValueError("jsbook owns the untitled abstract list")
+    if name in {"standard-summary", "early-summary", "double-wide", "double-summary",
+                "nomag-summary", "double11-wide", "double11-summary"}:
+        if tex.count(r"\begin{abstract}") != 1 or tex.count(r"\end{abstract}") != 1:
+            raise ValueError("abstract lost its environment")
+        early = name == "early-summary" or name.endswith("-wide")
+        if (tex.index(r"\end{abstract}") < tex.index(r"\maketitle")) != early:
+            raise ValueError("abstract moved across the title")
+        required.append("次の段落も考える。")
     if name in {"standard-sections", "double-sections", "standard-summary"}:
         required.extend([r"\paragraph{段落の見出し}", r"\subparagraph{追記の見出し}",
                          r"\paragraph*{別の見出し}"])
