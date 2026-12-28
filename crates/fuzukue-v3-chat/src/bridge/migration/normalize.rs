@@ -1597,14 +1597,15 @@ impl Document {
                     value
                 };
                 if self.captions.live
-                    && field == "title"
                     && value.contains(r"\\")
-                    && (value.contains(r"\vspace") || self.layout.ams.is_some())
+                    && (field == "title" && value.contains(r"\vspace")
+                        || matches!(field, "title" | "author") && self.layout.ams.is_some())
                 {
-                    // Cover sheets use the line breaks inside a title for
-                    // the degree, bilingual title, author and year.
+                    // In amsart each declaration owns all of its lines.
+                    // A second line can be an affiliation, not a coauthor.
+                    // Cover sheets may also group a degree and bilingual title.
                     self.paragraph();
-                    self.emit(format!("\\{}{{\n\n", self.credits.front_name("title")));
+                    self.emit(format!("\\{}{{\n\n", self.credits.front_name(field)));
                     let mut lines = value.as_str();
                     loop {
                         let (line, tail) = metadata_row(lines);

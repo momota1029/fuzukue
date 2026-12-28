@@ -1939,6 +1939,34 @@ The second paragraph.
     request(root, "clean", yu.name, "sync")
 
 
+def multiline_credits(root):
+    root.mkdir(parents=True)
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass[11pt]{amsart}
+\title[Intervals]{Notes on intervals\\
+  A second line} % Keep this comment and the short title.
+\author[Narita]{Temi Narita\\Research Institute}
+\begin{document}
+\maketitle
+\section{Introduction}
+The conclusion holds under these assumptions.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    body = yu.read_text(encoding="utf-8")
+    assert body.count(r"\title") == body.count(r"\author") == 1
+    assert r'\title(short="Intervals")' in body and r'\author(short="Narita")' in body
+    change(yu, "Research Institute", "Lake Institute")
+    request(root, "applied", yu.name, "sync")
+    after = original.replace(b"Research Institute", b"Lake Institute")
+    assert tex.read_bytes() == after
+    change(tex, "A second line", "A longer line")
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf-8") == body.replace("Research", "Lake").replace("second", "longer")
+    request(root, "clean", yu.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -2860,6 +2888,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
