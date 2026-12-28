@@ -23,8 +23,10 @@ use std::collections::BTreeMap;
 // display skips and the extension font selected by lmodern.
 // Version 9 accounts for paragraph break penalties, AMS run-in
 // headings, bibliography labels and inline math spacing.
+// Version 10 accounts for line costs, optical equation tags, AMS
+// abstract paragraphs and the final depth at the end of an article.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 9;
+const LAYOUT_VERSION: u64 = 10;
 
 #[derive(Deserialize)]
 struct Layout {
