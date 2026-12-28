@@ -71,7 +71,67 @@ pub(super) fn typewriter(text: &str) -> Option<String> {
     code(text)
 }
 
+// An initial font switch continues across explicit line breaks. Accept
+// literal characters and TeX's escaped symbols only. Structural macros
+// and nested groups still go through the regular document converter.
+fn literal_lines(mut body: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    loop {
+        let (line, rest) = super::metadata_row(body);
+        let text = line.trim();
+        if text.is_empty() {
+            return None;
+        }
+        lines.push(code(text)?);
+        let Some(tail) = rest else { break };
+        body = tail.trim_start();
+        if body.starts_with(['[', '*']) {
+            return None;
+        }
+    }
+    Some(lines.join(r"\newline()"))
+}
+
 impl Document {
+    pub(super) fn ams_quote(&mut self, kind: &str, body: &str, depth: usize) -> super::Result<()> {
+        let mut body = body.trim();
+        let mut size = "";
+        let mut mono = false;
+        let mut text = body;
+        while let Some((cmd, tail)) = command(text) {
+            if cmd == "ttfamily" {
+                mono = true;
+            } else if super::font(cmd).is_some_and(|n| n <= 22) {
+                size = cmd;
+            } else {
+                break;
+            }
+            text = super::jsclasses::after_control_word(tail);
+        }
+        let literal = mono.then(|| literal_lines(text)).flatten();
+        if literal.is_some() || !mono {
+            body = text;
+        } else {
+            size = "";
+        }
+        self.paragraph();
+        if size.is_empty() || size == "normalsize" {
+            self.emit(format!("\\{kind}{{"));
+        } else {
+            self.emit(format!("\\{kind}(size=\"{size}\"){{"));
+        }
+        self.paragraph();
+        if let Some(literal) = literal {
+            self.emit(literal);
+        } else {
+            self.render_alignment(body, depth)?;
+        }
+        self.paragraph();
+        self.emit("}");
+        self.paragraph();
+        Ok(())
+    }
+
     pub(super) fn plain_or_literal(&mut self, text: &str) {
         if !text.is_empty()
             && text.len() <= 512
@@ -478,6 +538,24 @@ fn sized_literal_labels_preserve_their_typewriter_face_and_scope() {
     );
     assert!(typewriter(r"\small x+\foo").is_none());
     assert!(typewriter(r"\smallcaps x").is_none());
+}
+
+#[test]
+fn literal_quote_lines_preserve_code_but_never_hide_macros_or_math() {
+    assert_eq!(
+        literal_lines("path/to/\\\\\n  a\\_b--c").as_deref(),
+        Some(r#"\code("path/to/")\newline()\code("a_b--c")"#)
+    );
+    for source in [
+        r"p\\[2pt]q",
+        r"p\\*q",
+        r"p\\\emph{q}",
+        r"p\\$x$",
+        r"p\\",
+        r"p{q}",
+    ] {
+        assert!(literal_lines(source).is_none(), "{source}");
+    }
 }
 
 #[test]

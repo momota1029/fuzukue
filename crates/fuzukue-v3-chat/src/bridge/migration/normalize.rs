@@ -1303,7 +1303,9 @@ impl Document {
         })
     }
     fn after_list_block(&mut self, rest: &str) {
-        if self.layout.js.is_some() && jsclasses::continues_text(rest) {
+        if (self.layout.js.is_some() || self.layout.ams.is_some())
+            && jsclasses::continues_text(rest)
+        {
             self.paragraph();
             self.emit(r"\noindent()");
             self.paragraph();
@@ -3203,6 +3205,18 @@ impl Document {
                             if !self.mathpar(body)? {
                                 self.unresolved(&s[..s.len() - after.len()]);
                             }
+                            s = after;
+                            continue;
+                        }
+                    }
+                    if open && self.layout.ams.is_some() && matches!(kind, "quote" | "quotation") {
+                        if let Some((body, after)) =
+                            environments::parts(tail, kind).filter(|(body, _)| {
+                                !body.trim().is_empty() && !body.contains(r"\begin{")
+                            })
+                        {
+                            self.ams_quote(kind, body, depth)?;
+                            self.after_list_block(after);
                             s = after;
                             continue;
                         }
@@ -5465,7 +5479,7 @@ impl Document {
                     }
                     next = jsclasses::after_control_word(tail);
                 }
-                "noindent" if self.layout.js.is_some() => {
+                "noindent" if self.layout.js.is_some() || self.layout.ams.is_some() => {
                     if self.before_text() {
                         self.paragraph();
                         self.emit(r"\noindent()");
