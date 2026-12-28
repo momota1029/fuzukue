@@ -2160,6 +2160,40 @@ The second page contains the proof.
     request(root, "clean", yu.name, "sync")
 
 
+def japanese_citation(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\section{補題}
+文献 \cite[Lemma~4.4]{sample} に従う。 % 版を保持
+また \cite[定義~3$\frac12$.1]{sample} を参照。
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    bib = root / "refs.bib"
+    book = b"@book{sample,author={A. Writer},title={Notes on intervals},year={2026},publisher={Books}}\n"
+    bib.write_bytes(book)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text(encoding="utf-8")
+    assert '\\bib_at("sample", "Lemma\u00a04.4")' in text, text
+    assert '\\bib_note("sample")[定義\u00a03$ frac(1,2) $.1]' in text, text
+    change(yu, "4.4", "4.5")
+    request(root, "applied", yu.name, "sync")
+    edited = original.replace(b"4.4", b"4.5")
+    assert tex.read_bytes() == edited
+    request(root, "clean", yu.name, "sync")
+    revised = edited.replace(br"\frac12", br"\frac13")
+    tex.write_bytes(revised)
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf-8") == text.replace("4.4", "4.5").replace("frac(1,2)", "frac(1,3)")
+    assert tex.read_bytes() == revised and bib.read_bytes() == book
+    request(root, "clean", tex.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -3081,6 +3115,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, japanese_citation, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
