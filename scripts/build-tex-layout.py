@@ -58,7 +58,8 @@ def copy_fonts(src, dest):
     for item in src.iterdir():
         if item.is_file() and (item.suffix in (".otf", ".ttf") or item.name.endswith(("LICENSE.txt", "-OFL.txt"))):
             shutil.copyfile(item, dest / item.name)
-    for stem in (*FAMILY, *ITALIC, *MONO, *OBLIQUE, *TERMES, "lmroman5-regular", "lmroman6-regular"):
+    for stem in (*FAMILY, *ITALIC, *MONO, *OBLIQUE, *TERMES, "lmroman5-regular", "lmroman6-regular",
+                 "lmroman8-bold", "lmroman9-bold"):
         filename = stem + ".otf"
         path = dest / filename
         if path.is_file():
