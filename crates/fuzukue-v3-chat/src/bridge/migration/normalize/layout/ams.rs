@@ -84,11 +84,17 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     let mut spread = None;
     let mut normal = Some(12.);
     let mut indent = normal;
+    let mut lmodern = false;
     let factor = |t: &str| group(t).and_then(|(value, _)| value.trim().parse::<f64>().ok());
     for (cmd, tail) in preamble_commands(s) {
         match cmd {
             "raggedbottom" => ragged = true,
             "flushbottom" => ragged = false,
+            "usepackage" | "RequirePackage" => {
+                let names = option(tail).map_or(tail, |(_, rest)| rest);
+                lmodern |= group(names)
+                    .is_some_and(|(names, _)| names.split(',').any(|n| n.trim() == "lmodern"));
+            }
             "linespread" => spread = factor(tail),
             "renewcommand" => {
                 if let Some((_, value)) =
@@ -148,6 +154,9 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     if let Some(extra) = units.emergency_stretch(s).filter(|&v| v > 0.) {
         fields.push(format!("emergency_stretch={}", decimal(extra)));
     }
+    if lmodern {
+        fields.push("lmodern=true".to_owned());
+    }
     if let Some(setting) = optical(s) {
         fields.push(setting.to_owned());
     }
@@ -178,7 +187,7 @@ mod tests {
         }
         assert_eq!(
             writer(r"\usepackage{lmodern, microtype}"),
-            "amsart(microtype=true, manuscript::get())"
+            "amsart(lmodern=true, microtype=true, manuscript::get())"
         );
         assert_eq!(
             writer(r"\PassOptionsToPackage{expansion=false}{microtype}\RequirePackage{microtype}"),
@@ -193,6 +202,26 @@ mod tests {
                 r"\usepackage[protrusion = false, final]{microtype}{\microtypesetup{activate=false}}"
             ),
             "amsart(expansion=true, manuscript::get())"
+        );
+    }
+
+    #[test]
+    fn latin_modern_changes_metrics_independently_of_optical_spacing() {
+        assert_eq!(
+            writer(r"\usepackage[T1]{fontenc}\usepackage{lmodern}"),
+            "amsart(lmodern=true, manuscript::get())"
+        );
+        assert_eq!(
+            writer(r"\RequirePackage[lighttt]{lmodern,microtype}\microtypesetup{activate=false}"),
+            "amsart(lmodern=true, manuscript::get())"
+        );
+        assert_eq!(
+            writer(r"\usepackage[T1]{fontenc}{\usepackage{lmodern}}"),
+            "amsart(manuscript::get())"
+        );
+        assert_eq!(
+            writer(r"\PassOptionsToPackage{lighttt}{lmodern}\usepackage{microtype}"),
+            "amsart(microtype=true, manuscript::get())"
         );
     }
 

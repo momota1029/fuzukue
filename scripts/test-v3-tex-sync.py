@@ -2233,6 +2233,39 @@ def optical_settings(root):
         request(doc, "clean", tex.name, "sync")
 
 
+def text_metrics(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = b"\r\n".join((
+        br"\documentclass[11pt]{amsart}",
+        br"\usepackage[T1]{fontenc}",
+        br"\usepackage{lmodern, microtype} % local package choices",
+        br"\begin{document}",
+        br"\section{Introduction}", b"Two intervals.", br"\end{document}", b"",
+    ))
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    src = yu.read_text(encoding="utf-8")
+    assert "lmodern=true, microtype=true" in src, src
+    change(yu, "lmodern=true, ", "")
+    request(root, "applied", yu.name, "sync")
+    edited = original.replace(b"lmodern, ", b"")
+    assert tex.read_bytes() == edited
+    request(root, "clean", tex.name, "sync")
+    change(yu, "microtype=true", "lmodern=true, microtype=true")
+    request(root, "applied", yu.name, "sync")
+    added = edited.replace(br"\begin", b"\\usepackage{lmodern}\r\n\\begin")
+    assert tex.read_bytes() == added
+    request(root, "clean", yu.name, "sync")
+    tex.write_bytes(edited)
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf-8") == src.replace("lmodern=true, ", "")
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf-8") == src
+    request(root, "clean", tex.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -3154,6 +3187,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

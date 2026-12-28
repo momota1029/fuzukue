@@ -12,6 +12,7 @@ enum Key {
     Hyphen,
     Bottom,
     Stretch,
+    LatinModern,
     Optical,
 }
 
@@ -23,6 +24,7 @@ impl Key {
             Self::Hyphen => "10000",
             Self::Bottom => r"\flushbottom",
             Self::Stretch => "0em",
+            Self::LatinModern => "",
             Self::Optical => r"\usepackage[activate=false]{microtype}",
         }
     }
@@ -34,7 +36,7 @@ impl Key {
                 r"\setlength{{\normalparindent}}{{{value}}}{newline}\setlength{{\parindent}}{{\normalparindent}}"
             ),
             Self::Hyphen => format!(r"\brokenpenalty={value}"),
-            Self::Bottom | Self::Optical => value.into(),
+            Self::Bottom | Self::Optical | Self::LatinModern => value.into(),
             Self::Stretch => format!(r"\setlength{{\emergencystretch}}{{{value}}}"),
         }
     }
@@ -45,6 +47,7 @@ impl Key {
 fn literal(line: &str) -> Option<(Key, &str)> {
     let (cmd, rest) = command(line)?;
     let (key, value, suffix) = match cmd {
+        "usepackage" if line == r"\usepackage{lmodern}" => return Some((Key::LatinModern, line)),
         "usepackage" if optics(line).is_some() => return Some((Key::Optical, line)),
         "raggedbottom" | "flushbottom" if rest.is_empty() => return Some((Key::Bottom, line)),
         "brokenpenalty" => (Key::Hyphen, rest.trim_start_matches([' ', '=']), ""),
@@ -79,6 +82,51 @@ fn literal(line: &str) -> Option<(Key, &str)> {
         return None;
     }
     Some((key, value))
+}
+
+// Limit removal to a literal, unambiguous package in the entry file.
+// Preserve any other names, all options, trailing comments and newlines.
+fn remove_lmodern(input: &str) -> Option<Range<usize>> {
+    let mut result = None;
+    for (s, name, tail) in document_commands(input) {
+        if name == "begin" {
+            break;
+        }
+        if !matches!(name, "usepackage" | "RequirePackage") {
+            continue;
+        }
+        let (keys, rest) = option(tail).unwrap_or(("", tail));
+        let (names, after) = group(rest)?;
+        let start = names.as_ptr().addr() - input.as_ptr().addr();
+        let parts: Vec<_> = names.split(',').collect();
+        for (i, raw) in parts
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.trim() == "lmodern")
+        {
+            let declaration = &s[..s.len() - after.len()];
+            if result.is_some()
+                || declaration.contains(['%', '\n', '\r'])
+                || after.trim_start().starts_with('[')
+            {
+                return None;
+            }
+            let at = raw.as_ptr().addr() - input.as_ptr().addr();
+            let end = at + raw.len();
+            result = Some(if parts.len() == 1 {
+                if !keys.is_empty() {
+                    return None;
+                }
+                let base = s.as_ptr().addr() - input.as_ptr().addr();
+                base..base + declaration.len()
+            } else if i == 0 {
+                start..end + 1 + parts[1].len() - parts[1].trim_start().len()
+            } else {
+                at - 1..end
+            });
+        }
+    }
+    result
 }
 
 fn optics(package: &str) -> Option<&'static str> {
@@ -255,13 +303,22 @@ pub(super) fn project(
         Key::Hyphen,
         Key::Bottom,
         Key::Stretch,
+        Key::LatinModern,
         Key::Optical,
     ] {
         if a.get(&key) == b.get(&key) {
             continue;
         }
         let value = b.get(&key).copied().unwrap_or_else(|| key.default());
-        if key == Key::Optical {
+        if key == Key::LatinModern && value.is_empty() {
+            let range = remove_lmodern(input)?;
+            edits.push(Patch {
+                path: entry.into(),
+                start: range.start,
+                end: range.end,
+                text: String::new(),
+            });
+        } else if key == Key::Optical {
             let (range, text) = optical_edit(input, a.contains_key(&key), value)?;
             if let Some(range) = range {
                 edits.push(Patch {
@@ -345,6 +402,30 @@ mod tests {
         }
         assert_eq!(modified, print(old, "new"));
         Some((out, modified))
+    }
+
+    #[test]
+    fn a_font_change_keeps_other_packages_comments_and_local_commands() {
+        let doc =
+            "\\documentclass{amsart}\n\\usepackage{lmodern, microtype} % fonts\n\\begin{document}";
+        let old = "\\usepackage{lmodern}\n\\usepackage{microtype}\n";
+        let new = "\\usepackage{microtype}\n";
+        let (edited, _) = apply(doc, old, new).unwrap();
+        assert_eq!(edited, doc.replace("lmodern, ", ""));
+        let (restored, _) = apply(&edited, new, old).unwrap();
+        assert_eq!(
+            restored,
+            edited.replace("\\begin", "\\usepackage{lmodern}\n\\begin")
+        );
+        assert_eq!(remove_lmodern(r"\usepackage[lighttt]{lmodern}"), None);
+        assert_eq!(
+            remove_lmodern(r"\newcommand{\f}{\usepackage{lmodern}}"),
+            None
+        );
+        assert_eq!(
+            remove_lmodern(r"\usepackage{lmodern}\RequirePackage{lmodern}"),
+            None
+        );
     }
 
     #[test]

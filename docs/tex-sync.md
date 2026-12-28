@@ -216,11 +216,14 @@ TeX 側で後から段落を更新しても選択は残ります。
 | `ragged_bottom=true` | ページ下端をそろえるために縦の空きを広げない | `\raggedbottom` |
 | `hyphen_pages=true` | 分綴した語の途中でも改ページを許可 | `\brokenpenalty=0` |
 | `broken_penalty=250` | 分綴した語の途中での改ページを少し避ける | `\brokenpenalty=250` |
+| `lmodern=true` | 本文の欧文に Latin Modern の字幅と語間を使う | `\usepackage{lmodern}` |
 | `microtype=true` | 欧文の行端と字幅の両方を調整 | `\usepackage{microtype}` |
 | `protrusion=true` | 行端のみを調整 | `\usepackage[expansion=false]{microtype}` |
 | `expansion=true` | 字幅のみを調整 | `\usepackage[protrusion=false]{microtype}` |
 
-TeX 式の行分割では、字幅を最大 ±2% 調整します。数式の箱と等幅のコードは固定です。
+書体の選択と行端・字幅の調整は独立しています。たとえば `\usepackage{lmodern,microtype}`
+を取り込むと `lmodern=true, microtype=true` になります。
+TeX 式の行分割で字幅の調整を有効にしたときは、最大 ±2% 調整します。数式の箱と等幅のコードは固定です。
 同期するとき、ほかのパッケージとの併記や追加オプションがある場合は宣言を残し、
 プリアンブルの `\microtypesetup` で調整します。オフに戻してもパッケージは読み込んだままにします。
 文中の局所的な切り替えや独自のフォント設定は取り込みません。
