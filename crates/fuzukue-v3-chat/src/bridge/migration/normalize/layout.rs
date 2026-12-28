@@ -3,6 +3,8 @@
 use super::{finish::Change, group, jsclasses::Dimensions, option};
 use serde_json::Value;
 
+mod ams;
+
 #[derive(Clone, Copy)]
 struct ArticleGrid {
     cols: usize,
@@ -301,7 +303,6 @@ fn ams_writer(preamble: &str) -> Option<(String, Dimensions)> {
     if let Some(mm) = margin {
         fields.push(format!("margin={}", (mm * 1000.).round() / 1000.))
     }
-    fields.push("manuscript::get()".to_owned());
     let pt = 72. / 72.27;
     let mm = 72. / 25.4;
     let a4 = paper == "a4";
@@ -315,10 +316,11 @@ fn ams_writer(preamble: &str) -> Option<(String, Dimensions)> {
     } else {
         (360. * pt, if a4 { 632. * pt } else { 584. * pt })
     };
-    Some((
-        format!("amsart({})", fields.join(", ")),
-        Dimensions::article(width, height, size.parse().ok()?),
-    ))
+    let size = size.parse().ok()?;
+    let dimensions = Dimensions::article(width, height, if size == 11. { 10.95 } else { size });
+    ams::settings(&clean, size, &dimensions, &mut fields);
+    fields.push("manuscript::get()".to_owned());
+    Some((format!("amsart({})", fields.join(", ")), dimensions))
 }
 
 fn grid(preamble: &str) -> Option<ArticleGrid> {

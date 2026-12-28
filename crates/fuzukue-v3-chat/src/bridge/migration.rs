@@ -3949,6 +3949,28 @@ Normal again.
         )
     }
     #[test]
+    fn ams_document_settings_reach_the_native_composer() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[11pt,reqno]{amsart}
+\linespread{1.25}
+\setlength{\normalparindent}{8pt}
+\setlength{\parindent}{\normalparindent}
+\setlength{\emergencystretch}{2em}
+\brokenpenalty=0
+\raggedbottom
+\begin{document}
+\section{Test}
+The first paragraph.
+
+The second paragraph.
+\end{document}",
+            &[
+                r#"amsart(size=11, tags="right", leading=16.25, indent=8, hyphen_pages=true, ragged_bottom=true, emergency_stretch=2, manuscript::get())"#,
+            ],
+        )
+    }
+
+    #[test]
     fn trimmed_footnotes_and_spaced_punctuation_keep_the_next_sentence() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{article}

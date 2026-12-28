@@ -118,9 +118,12 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
                     title = true;
                     group(skip_option(args))?.1
                 }
-                "raggedbottom" | "makeatletter" | "makeatother" | "allowdisplaybreaks" => {
-                    skip_option(args)
+                "raggedbottom" | "flushbottom" | "makeatletter" | "makeatother"
+                | "allowdisplaybreaks" => skip_option(args),
+                "brokenpenalty" | "parindent" | "normalparindent" | "emergencystretch" => {
+                    super::parameters::layout_assignment(cmd, args)?
                 }
+                "linespread" => group(args)?.1,
                 "crefname" | "Crefname" => group(group(group(args)?.1)?.1)?.1,
                 "creflabelformat" | "setlength" | "numberwithin" | "setbeamercolor"
                 | "setbeamerfont" => group(group(args)?.1)?.1,

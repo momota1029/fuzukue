@@ -256,6 +256,83 @@ pub(super) fn math(s: &str) -> Option<(&str, &str, &str, &str)> {
     None
 }
 
+/// Preamble declarations outside groups and environments. Return original
+/// slices (including the command, name, and arguments) so import and sync
+/// agree about which declaration is live. A branch may end before EOF.
+pub(super) fn document_commands(mut s: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let mut resume = Vec::new();
+    let mut depth = 0usize;
+    let mut flags = std::collections::BTreeMap::new();
+    std::iter::from_fn(move || loop {
+        let Some(i) = s.find(['\\', '{', '%']) else {
+            s = resume.pop()?;
+            continue;
+        };
+        s = &s[i..];
+        if let Some(rest) = opaque(s) {
+            s = rest;
+            continue;
+        }
+        if s.starts_with('{') {
+            s = group(s)?.1;
+            continue;
+        }
+        let original = s;
+        let (name, tail) = command(s)?;
+        s = tail;
+        match name {
+            "newif" => {
+                let (key, rest) = command(tail.trim_start())?;
+                flags.insert(key.strip_prefix("if")?.to_owned(), false);
+                s = rest;
+            }
+            "iftrue" | "iffalse" | "ifdefined" | "ifnum" | "ifx" | "ifdim" | "if" => {
+                if resume.len() >= 32 {
+                    return None;
+                }
+                let (yes, no, rest) = branch(s, &flags)?;
+                // A dynamic test is not evaluated here. Neither branch is
+                // a safe place to edit a document-wide default.
+                match name {
+                    "iftrue" | "iffalse" => {
+                        resume.push(rest);
+                        s = if name == "iftrue" { yes } else { no };
+                    }
+                    _ => s = rest,
+                }
+            }
+            _ if name
+                .strip_prefix("if")
+                .is_some_and(|key| flags.contains_key(key)) =>
+            {
+                s = branch(s, &flags)?.2;
+            }
+            "begin" if depth == 0 && group(tail)?.0 == "document" => {
+                s = "";
+                resume.clear();
+                return Some((original, name, tail));
+            }
+            "begin" | "begingroup" | "bgroup" => depth += 1,
+            "end" | "endgroup" | "egroup" => depth = depth.checked_sub(1)?,
+            _ if depth == 0 => {
+                // The target of an unbraced definition is not an invocation.
+                if matches!(
+                    name,
+                    "newcommand" | "renewcommand" | "providecommand" | "def" | "gdef" | "edef"
+                ) {
+                    if let Some((_, rest)) =
+                        command(tail.trim_start().trim_start_matches('*').trim_start())
+                    {
+                        s = rest;
+                    }
+                }
+                return Some((original, name, tail));
+            }
+            _ => {}
+        }
+    })
+}
+
 /// Literal \newif conditionals in split Beamer appendices.
 pub(super) fn branch<'a>(
     source: &'a str,
@@ -280,10 +357,12 @@ pub(super) fn branch<'a>(
                     })
                 }
                 "fi" => depth -= 1,
-                _ if matches!(name, "ifdefined" | "ifnum" | "ifx" | "ifdim" | "if")
-                    || name
-                        .strip_prefix("if")
-                        .is_some_and(|key| known.contains_key(key)) =>
+                _ if matches!(
+                    name,
+                    "iftrue" | "iffalse" | "ifdefined" | "ifnum" | "ifx" | "ifdim" | "if"
+                ) || name
+                    .strip_prefix("if")
+                    .is_some_and(|key| known.contains_key(key)) =>
                 {
                     depth += 1
                 }

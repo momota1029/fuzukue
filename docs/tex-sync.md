@@ -189,6 +189,39 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 その下のパスを使って探します。ファイル名だけで別の原稿の素材を選ぶことはありません。
 一度取り込んだ入力が消えた場合は同期を止めます。削除が意図したものなら TeX 側の参照も見直します。
 
+### AMS の体裁を保ちながら組み方を選ぶ
+
+次の文書設定は preview.26 より後の開発版用です。原稿の先頭にある
+`amsart(..., manuscript::get())` で、変更したい項目だけを指定します。
+既存の `size` や `tags` などは残します。共著者の TeX にも反映する設定と、
+自分の Yumark で使う処理の選択を同じ場所に書けます。
+
+```text
+amsart(size=11, layout="yumark", line_breaks="tex",
+       leading=16.25, indent=8, emergency_stretch=2,
+       ragged_bottom=true, manuscript::get())
+```
+
+この例では英文の行分割は TeX 式、改ページは Yumark 式です。
+`layout` の初期値は `amsart` なら `"tex"`、通常の `article` なら `"yumark"` です。
+`line_breaks` と `page_breaks` は個別に指定でき、`"auto"` なら `layout` に従います。
+この3項目だけを直して同期すると選択を対応表に記録し、TeX 本文やプリアンブルには触れません。
+TeX 側で後から段落を更新しても選択は残ります。
+
+| AMS の設定 | 原稿での意味 | 対応する LaTeX |
+| --- | --- | --- |
+| `leading=16.25` | 行送りを TeX ポイントで指定。11 pt の標準は 13 pt | `\linespread{1.25}` |
+| `indent=8` | 段落の字下げを TeX ポイントで指定 | `\normalparindent`、`\parindent` |
+| `emergency_stretch=2` | 行が収まらない場合に使う語間の伸びを em で指定 | `\emergencystretch` |
+| `ragged_bottom=true` | ページ下端をそろえるために縦の空きを広げない | `\raggedbottom` |
+| `hyphen_pages=true` | 分綴した語の途中でも改ページを許可 | `\brokenpenalty=0` |
+
+自動分綴や複合語のハイフンの直後では、標準でページを分けません。明示した改ページは残ります。
+TeX を読み込むときは文書全体に適用される直接の指定を順に読みます。
+単独行の単純な指定は値だけを更新し、指定がなければ本文の直前に追加します。
+コメント、局所的なグループ、無効になっている分岐、未使用のマクロ定義は更新しません。
+複雑な式や条件の値は推測せず、書き戻した結果を再度取り込んで確認できない場合は同期を止めます。
+
 ### 共通の数式コマンドを直す
 
 preview.18 から、取り込み時に作られた数式定義も同期できます。

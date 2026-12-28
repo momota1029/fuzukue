@@ -290,6 +290,7 @@ impl Units {
         for (end, factor) in [
             ("zw", self.zw),
             ("em", self.em),
+            ("pc", 12. * PT * self.mag),
             ("ex", self.em * 0.43055556),
         ] {
             if let Some(d) = s.strip_suffix(end) {
@@ -442,17 +443,8 @@ fn running_text(mut s: &str) -> Option<(String, bool)> {
 
 // A setting inside an unused macro or a local group does not apply to
 // the whole manuscript. Keep the order of top-level declarations.
-pub(super) fn preamble_commands(mut s: &str) -> impl Iterator<Item = (&str, &str)> {
-    std::iter::from_fn(move || loop {
-        s = &s[s.find(['\\', '{'])?..];
-        if let Some((_, tail)) = group(s) {
-            s = tail;
-        } else {
-            let (cmd, tail) = super::command(s)?;
-            s = tail;
-            return Some((cmd, tail));
-        }
-    })
+pub(super) fn preamble_commands(s: &str) -> impl Iterator<Item = (&str, &str)> {
+    super::document_commands(s).map(|(_, name, tail)| (name, tail))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -717,6 +709,18 @@ pub(super) fn index_columns(body: &str) -> Option<(u16, u16, u16)> {
 }
 
 impl Dimensions {
+    pub(super) fn emergency_stretch(&self, source: &str) -> Option<f64> {
+        emergency_stretch(source, &self.units)
+    }
+
+    pub(super) fn tex_points(&self, literal: &str) -> Option<f64> {
+        let literal = literal
+            .split_ascii_whitespace()
+            .collect::<String>()
+            .replace(',', ".");
+        self.units.length(&literal).map(|v| v / PT)
+    }
+
     pub(super) fn article(measure: f64, depth: f64, size: f64) -> Self {
         let em = size * PT;
         Self {

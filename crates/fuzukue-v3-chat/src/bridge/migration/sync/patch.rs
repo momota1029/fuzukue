@@ -3,6 +3,7 @@
 //! whitespace, never pass through a TeX printer.
 use super::super::book::Leaf;
 mod align;
+mod ams;
 pub(super) mod columns;
 mod commands;
 pub(super) mod definitions;
@@ -623,7 +624,15 @@ pub(super) fn transfer(
 ) -> Result<Vec<Patch>> {
     let mut patches = vec![];
     let mut remaining = std::borrow::Cow::Borrowed(after);
-    if !tex {
+    if tex {
+        if let Some((text, edits)) = map["sync"]["entry"]
+            .as_str()
+            .and_then(|entry| ams::project(before, after, files, leaves, entry))
+        {
+            remaining = std::borrow::Cow::Owned(text);
+            patches.extend(edits);
+        }
+    } else {
         if let Some((text, edits)) = math_links::project(before, &remaining, files, leaves, map) {
             remaining = std::borrow::Cow::Owned(text);
             patches.extend(edits);

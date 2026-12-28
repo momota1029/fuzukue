@@ -139,13 +139,13 @@ def first_sync_reference(root):
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 4
+    assert saved["reference_pdf"]["layout_version"] >= 5
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 3
+    old["reference_pdf"]["layout_version"] = 4
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -1892,6 +1892,53 @@ def outline(root):
     request(root, "clean", "main.tex")
 
 
+def ams_settings(root):
+    # A native line/page choice belongs to the editor. Literal spacings
+    # also have TeX counterparts. Simultaneous changes must keep both.
+    root.mkdir(parents=True)
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass[11pt,reqno]{amsart}
+% Keep this comment and the command order.
+\usepackage{amsmath}
+\linespread{1.25}
+\setlength{\normalparindent}{8pt}
+\setlength{\parindent}{\normalparindent}
+\setlength{\emergencystretch}{2em} % allow long words
+\brokenpenalty=0
+\raggedbottom
+\begin{document}
+\section{Introduction}
+The first paragraph.
+
+The second paragraph.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    writer = ('amsart(size=11, tags="right", leading=16.25, indent=8, hyphen_pages=true, '
+              'ragged_bottom=true, emergency_stretch=2, manuscript::get())')
+    assert writer in yu.read_text(encoding="utf-8")
+    local = 'layout="yumark", line_breaks="tex", '
+    change(yu, "amsart(", "amsart(" + local)
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == original
+    change(tex, "The first", "The revised first")
+    change(tex, "2em", "1em")
+    request(root, "applied", tex.name, "sync")
+    merged = yu.read_text(encoding="utf-8")
+    assert local in merged and "The revised first" in merged and "emergency_stretch=1," in merged
+    change(yu, "indent=8", "indent=4")
+    change(yu, "emergency_stretch=1,", "emergency_stretch=1.5,")
+    change(yu, "The second", "A new second")
+    old = tex.read_bytes()
+    plan = request(root, "ready", yu.name)
+    assert tex.read_bytes() == old
+    apply(root, "applied", plan, yu.name)
+    assert tex.read_bytes() == (old.replace(b"8pt", b"4pt").replace(b"1em", b"1.5em")
+                               .replace(b"The second", b"A new second"))
+    request(root, "clean", yu.name, "sync")
+
+
 def macro_definitions(root):
     # Preserve call sites, inline comments, source line endings and
     # independent body edits in a different leaf.
@@ -2736,6 +2783,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -25,7 +25,8 @@ pub(super) fn line_setting<'a>(cmd: &str, t: &'a str) -> Option<(&'a str, &'stat
     let note = match key {
         "emergencystretch" => "非常時の単語間隔は Yumark の改行時に再計算",
         "Urlmuskip" => "URL の改行許容幅は Yumark で再計算",
-        _ => "組版警告の閾値は PDF 出力に影響しないため省略",
+        "hbadness" | "vbadness" => "組版警告の閾値は PDF 出力に影響しないため省略",
+        _ => return None,
     };
     Some((rest, note))
 }
@@ -49,10 +50,10 @@ pub(super) fn layout_assignment<'a>(cmd: &str, tail: &'a str) -> Option<&'a str>
     let t = tail.trim_start();
     let mut t = t.strip_prefix('=').unwrap_or(t).trim_start();
     match cmd {
-        "hbadness" | "vbadness" => t = number(t, false)?,
-        "emergencystretch" => {
+        "hbadness" | "vbadness" | "brokenpenalty" => t = number(t, false)?,
+        "emergencystretch" | "parindent" | "normalparindent" => {
             let unit = number(t, true)?.trim_start();
-            t = ["em", "ex", "pt", "mm", "cm", "bp", "in", "zw"]
+            t = ["em", "ex", "pt", "pc", "mm", "cm", "bp", "in", "zw"]
                 .iter()
                 .find_map(|u| unit.strip_prefix(u))?;
         }
