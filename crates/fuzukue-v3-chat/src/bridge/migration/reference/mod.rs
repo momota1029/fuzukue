@@ -18,8 +18,9 @@ use std::collections::BTreeMap;
 // sizes. A guide from preview.26 can match both source revisions while
 // the typesetter rejects its layout digest.
 // Version 6 includes jsclasses hyphenation and numeric bibliography
-// layout. Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 6;
+// layout. Version 7 includes optical line breaks in AMS articles.
+// Only re-fit against the exact original PDF.
+const LAYOUT_VERSION: u64 = 7;
 
 #[derive(Deserialize)]
 struct Layout {

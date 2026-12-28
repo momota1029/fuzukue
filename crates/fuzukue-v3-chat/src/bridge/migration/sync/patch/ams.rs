@@ -1,7 +1,7 @@
 //! Match only the AMS and jsclasses registers emitted by the structured
 //! printer. The rest of the preamble must be identical in both printouts.
 //! The caller imports the patched project again before it can be written.
-use super::super::super::syntax::{command, document_commands, group};
+use super::super::super::syntax::{command, document_commands, group, option};
 use super::{BTreeMap, Leaf, Patch};
 use std::ops::Range;
 
@@ -12,6 +12,7 @@ enum Key {
     Hyphen,
     Bottom,
     Stretch,
+    Optical,
 }
 
 impl Key {
@@ -22,6 +23,7 @@ impl Key {
             Self::Hyphen => "10000",
             Self::Bottom => r"\flushbottom",
             Self::Stretch => "0em",
+            Self::Optical => r"\usepackage[activate=false]{microtype}",
         }
     }
 
@@ -32,7 +34,7 @@ impl Key {
                 r"\setlength{{\normalparindent}}{{{value}}}{newline}\setlength{{\parindent}}{{\normalparindent}}"
             ),
             Self::Hyphen => format!(r"\brokenpenalty={value}"),
-            Self::Bottom => value.into(),
+            Self::Bottom | Self::Optical => value.into(),
             Self::Stretch => format!(r"\setlength{{\emergencystretch}}{{{value}}}"),
         }
     }
@@ -43,6 +45,7 @@ impl Key {
 fn literal(line: &str) -> Option<(Key, &str)> {
     let (cmd, rest) = command(line)?;
     let (key, value, suffix) = match cmd {
+        "usepackage" if optics(line).is_some() => return Some((Key::Optical, line)),
         "raggedbottom" | "flushbottom" if rest.is_empty() => return Some((Key::Bottom, line)),
         "brokenpenalty" => (Key::Hyphen, rest.trim_start_matches([' ', '=']), ""),
         "linespread" => (
@@ -76,6 +79,78 @@ fn literal(line: &str) -> Option<(Key, &str)> {
         return None;
     }
     Some((key, value))
+}
+
+fn optics(package: &str) -> Option<&'static str> {
+    Some(match package {
+        r"\usepackage{microtype}" => "activate=true",
+        r"\usepackage[expansion=false]{microtype}" => "protrusion=true,expansion=false",
+        r"\usepackage[protrusion=false]{microtype}" => "protrusion=false,expansion=true",
+        r"\usepackage[activate=false]{microtype}" => "activate=false",
+        _ => return None,
+    })
+}
+
+// A bare, dedicated package declaration can be changed in place. For
+// combined packages, options supplied elsewhere or a local style, keep
+// the author's declarations and add a single override to the preamble.
+// Reuse that override on future edits. Never unload a package: macros
+// such as \textls may still be needed in the document body.
+fn optical_edit(input: &str, prior: bool, value: &str) -> Option<(Option<Range<usize>>, String)> {
+    let mut loaded = prior;
+    let mut package = None;
+    let mut setup = None;
+    let mut override_only = false;
+    for (s, cmd, tail) in document_commands(input) {
+        let at = s.as_ptr().addr() - input.as_ptr().addr();
+        match cmd {
+            "begin" => break,
+            "microtypesetup" => {
+                let (keys, _) = group(tail)?;
+                let start = keys.as_ptr().addr() - input.as_ptr().addr();
+                override_only = true;
+                setup = matches!(
+                    keys,
+                    "activate=true"
+                        | "activate=false"
+                        | "protrusion=true,expansion=false"
+                        | "protrusion=false,expansion=true"
+                )
+                .then_some(start..start + keys.len());
+            }
+            "PassOptionsToPackage" | "usepackage" | "RequirePackage" => {
+                let pass = cmd == "PassOptionsToPackage";
+                let (_, rest) = if pass {
+                    group(tail)?
+                } else {
+                    option(tail).unwrap_or(("", tail))
+                };
+                let (names, after) = group(rest)?;
+                if !names.split(',').any(|n| n.trim() == "microtype") {
+                    continue;
+                }
+                let len = s.len() - after.len();
+                override_only |= pass || package.is_some() || optics(&s[..len]).is_none();
+                if !pass {
+                    loaded = true;
+                    package = Some(at..at + len);
+                    setup = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    if loaded && (override_only || package.is_none()) {
+        let keys = optics(value)?;
+        let text = if setup.is_some() {
+            keys.to_owned()
+        } else {
+            format!(r"\microtypesetup{{{keys}}}")
+        };
+        Some((setup, text))
+    } else {
+        Some((package, value.to_owned()))
+    }
 }
 
 fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
@@ -180,12 +255,26 @@ pub(super) fn project(
         Key::Hyphen,
         Key::Bottom,
         Key::Stretch,
+        Key::Optical,
     ] {
         if a.get(&key) == b.get(&key) {
             continue;
         }
         let value = b.get(&key).copied().unwrap_or_else(|| key.default());
-        if let Some(place) = places.get(&key) {
+        if key == Key::Optical {
+            let (range, text) = optical_edit(input, a.contains_key(&key), value)?;
+            if let Some(range) = range {
+                edits.push(Patch {
+                    path: entry.into(),
+                    start: range.start,
+                    end: range.end,
+                    text,
+                });
+            } else {
+                insert.push_str(&text);
+                insert.push_str(newline);
+            }
+        } else if let Some(place) = places.get(&key) {
             // jsarticle distinguishes the class default from an explicit
             // zero. Leave the comment and line terminator with the author.
             let reset = key == Key::Stretch
@@ -256,6 +345,45 @@ mod tests {
         }
         assert_eq!(modified, print(old, "new"));
         Some((out, modified))
+    }
+
+    #[test]
+    fn optical_settings_preserve_shared_packages_and_comments() {
+        let both = "\\usepackage{microtype}\n";
+        let margin = "\\usepackage[expansion=false]{microtype}\n";
+        let doc = "\\documentclass{amsart}\r\n\\usepackage{microtype} % keep\r\n\\begin{document}";
+        let (edited, _) = apply(doc, both, margin).unwrap();
+        assert_eq!(
+            edited,
+            doc.replace("{microtype}", "[expansion=false]{microtype}")
+        );
+        let (reset, _) = apply(&edited, margin, "").unwrap();
+        assert_eq!(
+            reset,
+            doc.replace("{microtype}", "[activate=false]{microtype}")
+        );
+        assert_eq!(apply(&reset, "", both).unwrap().0, doc);
+        let shared = doc.replace("{microtype}", "{lmodern, microtype}");
+        let (edited, _) = apply(&shared, both, margin).unwrap();
+        assert_eq!(
+            edited,
+            shared.replace(
+                "\\begin",
+                "\\microtypesetup{protrusion=true,expansion=false}\r\n\\begin"
+            )
+        );
+        let (reset, _) = apply(&edited, margin, "").unwrap();
+        assert_eq!(
+            reset,
+            edited.replace("protrusion=true,expansion=false", "activate=false")
+        );
+        let (restored, _) = apply(&reset, "", both).unwrap();
+        assert_eq!(restored, reset.replace("activate=false", "activate=true"));
+        let plain = "\\documentclass{amsart}\n% \\usepackage{microtype}\n\\begin{document}";
+        assert_eq!(
+            apply(plain, "", both).unwrap().0,
+            plain.replace("\\begin", &format!("{both}\\begin"))
+        );
     }
 
     #[test]

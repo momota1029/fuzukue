@@ -139,13 +139,13 @@ def first_sync_reference(root):
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 6
+    assert saved["reference_pdf"]["layout_version"] >= 7
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 5
+    old["reference_pdf"]["layout_version"] = 6
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -2194,6 +2194,45 @@ def japanese_citation(root):
     request(root, "clean", tex.name, "sync")
 
 
+def optical_settings(root):
+    for folder, package in (
+        ("simple", br"\usepackage{microtype}"),
+        ("combined", br"\usepackage{lmodern,microtype}"),
+        ("other", br"\usepackage[final]{microtype}"),
+    ):
+        doc = root / folder
+        doc.mkdir(parents=True)
+        tex, yu = doc / "paper.tex", doc / "paper.yu"
+        original = b"\r\n".join((
+            br"\documentclass{amsart}", br"\usepackage[T1]{fontenc}",
+            package + b" % keep options", br"\begin{document}",
+            br"\section{A theorem}", b"A family of maps.", br"\end{document}", b"",
+        ))
+        tex.write_bytes(original)
+        request(doc, "applied", tex.name, "sync")
+        src = yu.read_text(encoding="utf-8")
+        assert 'microtype=true' in src, src
+        change(yu, "microtype=true", "protrusion=true")
+        change(yu, "family of maps", "family of intervals")
+        request(doc, "applied", yu.name, "sync")
+        expected = original.replace(b"maps", b"intervals")
+        if folder == "simple":
+            expected = expected.replace(package, br"\usepackage[expansion=false]{microtype}")
+        else:
+            expected = expected.replace(br"\begin", br"\microtypesetup{protrusion=true,expansion=false}" + b"\r\n\\begin")
+        assert tex.read_bytes() == expected, tex.read_bytes()
+        request(doc, "clean", yu.name, "sync")
+        revised = expected.replace(b"protrusion=true,expansion=false", b"protrusion=false,expansion=true").replace(b"[expansion=false]", b"[protrusion=false]")
+        tex.write_bytes(revised)
+        request(doc, "applied", tex.name, "sync")
+        assert yu.read_text(encoding="utf-8") == src.replace("microtype=true", "expansion=true").replace("maps", "intervals")
+        request(doc, "clean", tex.name, "sync")
+        change(yu, "expansion=true, ", "")
+        request(doc, "applied", yu.name, "sync")
+        assert tex.read_bytes() == expected.replace(b"protrusion=true,expansion=false", b"activate=false").replace(b"[expansion=false]", b"[activate=false]")
+        request(doc, "clean", tex.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -3115,6 +3154,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, japanese_citation, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

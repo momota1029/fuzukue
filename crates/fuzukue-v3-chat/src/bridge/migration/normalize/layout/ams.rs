@@ -2,9 +2,72 @@
 //! in source order, leaving dynamic TeX and local groups to the author.
 use super::super::{
     group,
-    jsclasses::{decimal, preamble_commands, Dimensions},
+    jsclasses::{decimal, key_values, preamble_commands, Dimensions},
+    option,
     parameters::layout_assignment,
 };
+
+// Only explicit, document-wide microtype settings are imported. Keep
+// \PassOptionsToPackage pending until the package is actually loaded.
+// TeX's default setup in PDF mode enables both features.
+fn optical(s: &str) -> Option<&'static str> {
+    if !s.contains("microtype") {
+        return None;
+    }
+    let mut loaded = false;
+    let (mut margin, mut width) = (true, true);
+    for (cmd, tail) in preamble_commands(s) {
+        let keys = match cmd {
+            "microtypesetup" if loaded => group(tail).map(|(keys, _)| keys),
+            "PassOptionsToPackage" | "usepackage" | "RequirePackage" => {
+                let pass = cmd == "PassOptionsToPackage";
+                if loaded {
+                    continue;
+                }
+                let (keys, rest) = if pass {
+                    group(tail)?
+                } else {
+                    option(tail).unwrap_or(("", tail))
+                };
+                if !group(rest)?.0.split(',').any(|n| n.trim() == "microtype") {
+                    continue;
+                }
+                loaded = !pass;
+                Some(keys)
+            }
+            _ => continue,
+        }?;
+        for item in key_values(keys) {
+            let (key, value) = item.split_once('=').unwrap_or((item, "true"));
+            let key = key.trim();
+            if !matches!(key, "expansion" | "protrusion" | "activate" | "disable") {
+                continue;
+            }
+            let raw = value.trim();
+            let value = match group(raw)
+                .filter(|(_, t)| t.is_empty())
+                .map_or(raw, |v| v.0.trim())
+            {
+                "true" | "nocompatibility" => true,
+                "false" => false,
+                _ => return None,
+            };
+            match key {
+                "protrusion" => margin = value,
+                "expansion" => width = value,
+                "activate" => (margin, width) = (value, value),
+                "disable" if value => return None,
+                _ => {}
+            }
+        }
+    }
+    match (loaded, margin, width) {
+        (true, true, true) => Some("microtype=true"),
+        (true, true, false) => Some("protrusion=true"),
+        (true, false, true) => Some("expansion=true"),
+        _ => None,
+    }
+}
 
 fn assignment<'a>(name: &str, tail: &'a str) -> Option<&'a str> {
     let remainder = layout_assignment(name, tail)?;
@@ -85,6 +148,9 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     if let Some(extra) = units.emergency_stretch(s).filter(|&v| v > 0.) {
         fields.push(format!("emergency_stretch={}", decimal(extra)));
     }
+    if let Some(setting) = optical(s) {
+        fields.push(setting.to_owned());
+    }
 }
 
 #[cfg(test)]
@@ -93,6 +159,41 @@ mod tests {
         super::super::ams_writer(&format!(r"\documentclass{{amsart}}{s}"))
             .unwrap()
             .0
+    }
+
+    #[test]
+    fn keeps_static_microtype_settings_in_package_order() {
+        for source in [
+            r"\PassOptionsToPackage{expansion=false}{microtype}",
+            r"\usepackage[activate=false]{microtype}",
+            r"\usepackage[disable]{microtype}",
+            r"\usepackage[protrusion=\flag]{microtype}",
+            r"\newcommand{\fake}{\usepackage{microtype}}",
+            r"\iffalse\usepackage{microtype}\fi",
+            "% \\usepackage{microtype}\n\\usepackage{amssymb}",
+            r"\usepackage{microtype}\microtypesetup{activate=false}",
+            r"\usepackage{mymicrotype}\microtypesetup{activate=true}",
+        ] {
+            assert_eq!(writer(source), "amsart(manuscript::get())", "{source}");
+        }
+        assert_eq!(
+            writer(r"\usepackage{lmodern, microtype}"),
+            "amsart(microtype=true, manuscript::get())"
+        );
+        assert_eq!(
+            writer(r"\PassOptionsToPackage{expansion=false}{microtype}\RequirePackage{microtype}"),
+            "amsart(protrusion=true, manuscript::get())"
+        );
+        assert_eq!(
+            writer(r"\usepackage[activate=false]{microtype}\microtypesetup{expansion={true}}"),
+            "amsart(expansion=true, manuscript::get())"
+        );
+        assert_eq!(
+            writer(
+                r"\usepackage[protrusion = false, final]{microtype}{\microtypesetup{activate=false}}"
+            ),
+            "amsart(expansion=true, manuscript::get())"
+        );
     }
 
     #[test]

@@ -216,6 +216,14 @@ TeX 側で後から段落を更新しても選択は残ります。
 | `ragged_bottom=true` | ページ下端をそろえるために縦の空きを広げない | `\raggedbottom` |
 | `hyphen_pages=true` | 分綴した語の途中でも改ページを許可 | `\brokenpenalty=0` |
 | `broken_penalty=250` | 分綴した語の途中での改ページを少し避ける | `\brokenpenalty=250` |
+| `microtype=true` | 欧文の行端と字幅の両方を調整 | `\usepackage{microtype}` |
+| `protrusion=true` | 行端のみを調整 | `\usepackage[expansion=false]{microtype}` |
+| `expansion=true` | 字幅のみを調整 | `\usepackage[protrusion=false]{microtype}` |
+
+TeX 式の行分割では、字幅を最大 ±2% 調整します。数式の箱と等幅のコードは固定です。
+同期するとき、ほかのパッケージとの併記や追加オプションがある場合は宣言を残し、
+プリアンブルの `\microtypesetup` で調整します。オフに戻してもパッケージは読み込んだままにします。
+文中の局所的な切り替えや独自のフォント設定は取り込みません。
 
 自動分綴や複合語のハイフンの直後では、標準でページを分けません。明示した改ページは残ります。
 `broken_penalty` は −9999 から 10000 までの整数で、`hyphen_pages` より優先します。
