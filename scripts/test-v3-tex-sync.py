@@ -1918,7 +1918,7 @@ The second paragraph.
     writer = ('amsart(size=11, tags="right", leading=16.25, indent=8, hyphen_pages=true, '
               'ragged_bottom=true, emergency_stretch=2, manuscript::get())')
     assert writer in yu.read_text(encoding="utf-8")
-    local = 'layout="yumark", line_breaks="tex", '
+    local = 'layout="yumark", line_breaks="tex", overfull="reflow", '
     change(yu, "amsart(", "amsart(" + local)
     request(root, "applied", yu.name, "sync")
     assert tex.read_bytes() == original
