@@ -18,7 +18,7 @@ permissions:
 env:
   APPS_REV: b6983ace09add316f3c07216e8cd5e7fec699c12
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: 0d9b10501acc4ffa510ed4461d88d64434c279f5
+  YULANG_REV: cfb5659b74007548edd9890487728a3de0f7b129
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -66,11 +66,11 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          repository: momota1029/yulang
+          repository: momota1029/yuami
           ref: ${{ env.YULANG_REV }}
           path: yulang
           persist-credentials: false
-      - name: Extract the pinned Yulang source for editable TeX documents
+      - name: Extract the pinned Yuami source for editable TeX documents
         shell: bash
         run: |
           python=python3
@@ -93,7 +93,7 @@ jobs:
             xcodebuild -downloadComponent metalToolchain
           fi
           echo MACOSX_DEPLOYMENT_TARGET=15.0 >> "$GITHUB_ENV"
-      - name: Build desktop, server and both Yulang helpers
+      - name: Build desktop, server and both Yuami helpers
         env:
           PREVIEW_TAG: ${{ inputs['release-tag'] }}
         shell: bash
@@ -206,7 +206,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          repository: momota1029/yulang
+          repository: momota1029/yuami
           ref: ${{ env.YULANG_REV }}
           path: yulang
           persist-credentials: false

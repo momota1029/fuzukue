@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
 2026-12-27 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/0d9b10501acc4ffa510ed4461d88d64434c279f5) の `yumark-app desk-v3` と
+開発版では [Yulang の固定版](https://github.com/momota1029/yuami/commit/cfb5659b74007548edd9890487728a3de0f7b129) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -18,18 +18,18 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 preview.25 では、[PGFPlots の式と凡例](../tex-sync.md#グラフの式と凡例を編集する)を Yumark から編集し、元の TeX に反映できる。
 [グラフの作例](../../examples/tex-sync-plot/README.md)で、曲線の幅を変えてから共著者が軸名を直す手順を試せる。
 AMS 数式、和文の柱と段落見出しを改善した。以前の対応表に残る [参照 PDF の位置情報](../tex-sync.md#旧版で取り込んだ-pdf-の位置を合わせ直す)も同期時に更新できる。
-この版には [Yulang preview.23](https://github.com/momota1029/yulang/commit/9ec96917da1aa9c11ae3281cb9060b1bc68a025f) を同梱した。
+この版には [Yulang preview.23](https://github.com/momota1029/yuami/commit/9ec96917da1aa9c11ae3281cb9060b1bc68a025f) を同梱した。
 
 preview.24 では、[Beamer の見出しや下線、枠の角、段組みの余白](../tex-sync.md#beamer-の見出しと余白を編集する)を調整できる。
 Mac で新しい作業コピーを作るときは、`.temp/` にある原稿と同名の参照 PDF も取り込み、生成時のままの文献一覧を作り直す。
-この版は [Yulang preview.20](https://github.com/momota1029/yulang/commit/958e9c08d147193b5a6b7d92da38195467fef765) を使う。
+この版は [Yulang preview.20](https://github.com/momota1029/yuami/commit/958e9c08d147193b5a6b7d92da38195467fef765) を使う。
 
 preview.23 では、［対話］の［＋］から[使い方・操作と開発メニュー](#対話から使い方を調べて開発を始める)を開ける。
 Yulang や Yumark の例を読みながら、今の対話で作業先と権限を確認して依頼を書ける。
 
 preview.22 では、[分割した原稿](../tex-sync.md)の章に `% !TeX root = ../main.tex` と書くと、
 その章を読み込む親原稿のマクロと参照番号を使える。図や計算結果が後から届いた場合は、親原稿で同期する。
-preview.22 に同梱した[組版エンジン](../../tools/tex-layout/README.md)は [Yulang preview.19](https://github.com/momota1029/yulang/commit/8cd7ee2c3968ca824dad0181bbf96c92348c27db) を使う。
+preview.22 に同梱した[組版エンジン](../../tools/tex-layout/README.md)は [Yulang preview.19](https://github.com/momota1029/yuami/commit/8cd7ee2c3968ca824dad0181bbf96c92348c27db) を使う。
 
 preview.21 では、[紙面](#紙面とコード)で見出しをクリックすると、参照名を含む原稿がその場に開く。Esc で入力を残して組版表示に戻る。
 この版で通過曲線と[関数グラフ](graph-editor.md)の描画命令を加えた。
