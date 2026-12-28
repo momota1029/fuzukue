@@ -1,35 +1,38 @@
+use super::super::registers::{register, Register, REGISTERS};
 use super::jsclasses;
 
-fn penalty(name: &str, tail: &str) -> Option<i32> {
-    let after = layout_assignment(name, tail)?;
-    tail[..tail.len() - after.len()]
-        .trim()
-        .trim_start_matches('=')
-        .trim()
-        .parse::<i32>()
-        .ok()
-        .filter(|n| (-9_999..=10_000).contains(n))
+fn integer(reg: Register, tail: &str) -> Option<i32> {
+    let after = layout_assignment(reg.name, tail)?;
+    reg.value(
+        tail[..tail.len() - after.len()]
+            .trim()
+            .trim_start_matches('=')
+            .trim(),
+    )
 }
 
 /// Keep only the last global assignment for each register, even if a
 /// later expression prevents us from determining the final value.
-pub(super) fn page_penalties(s: &str, edge_default: i32, fields: &mut Vec<String>) {
-    let regs = [
-        ("brokenpenalty", "broken_penalty", 10_000),
-        ("clubpenalty", "club_penalty", edge_default),
-        ("widowpenalty", "widow_penalty", edge_default),
-        ("displaywidowpenalty", "display_widow_penalty", 50),
-    ];
-    let mut values = [None; 4];
+pub(super) fn break_settings(s: &str, ams: bool, fields: &mut Vec<String>) {
+    let mut values = [None; REGISTERS.len()];
     for (name, tail) in jsclasses::preamble_commands(s) {
-        if let Some(i) = regs.iter().position(|&(cmd, _, _)| cmd == name) {
-            values[i] = penalty(name, tail);
+        let key = match name {
+            "sloppy" | "fussy" => "tolerance",
+            _ => name,
+        };
+        if let Some(i) = REGISTERS.iter().position(|r| r.name == key) {
+            values[i] = match name {
+                "sloppy" => Some(9999),
+                "fussy" => Some(200),
+                _ => integer(REGISTERS[i], tail),
+            };
         }
     }
-    for ((_, key, default), value) in regs.into_iter().zip(values) {
+    for (reg, value) in REGISTERS.iter().zip(values) {
+        let key = reg.argument;
         match value {
             Some(0) if key == "broken_penalty" => fields.push("hyphen_pages=true".into()),
-            Some(n) if n != default => fields.push(format!("{key}={n}")),
+            Some(n) if n != reg.initial(ams) => fields.push(format!("{key}={n}")),
             _ => {}
         }
     }
@@ -85,12 +88,8 @@ pub(super) fn layout_assignment<'a>(cmd: &str, tail: &'a str) -> Option<&'a str>
     let t = tail.trim_start();
     let mut t = t.strip_prefix('=').unwrap_or(t).trim_start();
     match cmd {
-        "hbadness"
-        | "vbadness"
-        | "brokenpenalty"
-        | "clubpenalty"
-        | "widowpenalty"
-        | "displaywidowpenalty" => t = number(t, false)?,
+        "hbadness" | "vbadness" => t = number(t, false)?,
+        _ if register(cmd).is_some() => t = number(t, false)?,
         "emergencystretch" | "parindent" | "normalparindent" => {
             let unit = number(t, true)?.trim_start();
             t = ["em", "ex", "pt", "pc", "mm", "cm", "bp", "in", "zw"]

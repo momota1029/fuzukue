@@ -271,6 +271,44 @@ AMS と和文の同期では、プリアンブルの `\clubpenalty=10000\widowpe
 連続した整数指定も認識します。一方だけ変更したときはその数字だけを書き換えます。
 通常の `article` は Yumark の直接指定と LaTeX への書き出しに対応します。
 
+### 行の折り返しと分綴を調整する
+
+単語の途中で行を折り返してもページは分けたくないときは、標準の設定のままで使えます。
+辞書による自動分綴を止めて、`finite-dimensional` のような語のハイフンでだけ
+折り返す場合は、次のように指定します。
+
+```text
+amsart(hyphen_penalty=10000, emergency_stretch=2, manuscript::get())
+```
+
+自動分綴は許して複合語のハイフンでの改行を止めたい場合は、
+`explicit_hyphen_penalty=10000` と指定します。この2つの禁止指定は Yumark 式の英文にも効きます。
+改行する位置のペナルティと連続する行の評価は、TeX 式の行分割で使います。
+
+| Yumark | TeX | 初期値 | 範囲 | 役割 |
+| --- | --- | ---: | ---: | --- |
+| `pretolerance` | `\pretolerance` | 100 | -1〜10000 | 分綴なしの許容値。−1 で最初の試行を省略 |
+| `tolerance` | `\tolerance` | 200 | 0〜10000 | 分綴を含む試行での許容値 |
+| `line_penalty` | `\linepenalty` | 10 | -9999〜10000 | 各行で一定の加点 |
+| `hyphen_penalty` | `\hyphenpenalty` | 50 | -9999〜10000 | 辞書による自動分綴 |
+| `explicit_hyphen_penalty` | `\exhyphenpenalty` | 50 | -9999〜10000 | 複合語に書かれたハイフン直後の改行 |
+| `relation_penalty` | `\relpenalty` | 500 | -9999〜10000 | 文中数式の関係記号の直後 |
+| `binary_penalty` | `\binoppenalty` | 700 | -9999〜10000 | 文中数式の二項演算子の直後 |
+| `adjacent_demerits` | `\adjdemerits` | 10000 | -100000000〜100000000 | 隣り合う行の詰まり具合の大きな差 |
+| `double_hyphen_demerits` | `\doublehyphendemerits` | 10000 | -100000000〜100000000 | 連続する分綴 |
+| `final_hyphen_demerits` | `\finalhyphendemerits` | 5000 | -100000000〜100000000 | 段落の最終行にまたがる分綴 |
+
+AMS と和文の両方で、プリアンブルに直接書かれた整数を同期できます。
+TeX から移すときは同じ設定の最後の指定を読み、初期値と同じ引数を省略します。
+たとえば `\pretolerance=-1\tolerance=600` は `pretolerance=-1, tolerance=600` に対応します。
+後者だけを変更すれば、前者の表記や後ろのコメントは残ります。
+初期値に戻すには Yumark 側で引数を削除します。
+
+プリアンブルの `\sloppy` からは改行に関係する `tolerance=9999` と
+`emergency_stretch=3` を取り込みます。`\fussy` ならそれぞれ 200 と 0 に戻ります。
+その後の代入は個別に反映します。グループ内の指定を文書全体には広げません。
+同期で値を上書きする場合も、元の `\sloppy` や `\fussy` は残します。
+
 ### AMS の参考文献で番号欄の幅を保つ
 
 手書きの `\begin{thebibliography}{99}` は、

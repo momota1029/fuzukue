@@ -145,7 +145,7 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     if let Some(n) = indent.filter(|v| (0.0..=120.).contains(v) && v.round() != 12.) {
         fields.push(format!("indent={}", n.round() as u32));
     }
-    super::super::parameters::page_penalties(s, 10_000, fields);
+    super::super::parameters::break_settings(s, true, fields);
     if ragged {
         fields.push("ragged_bottom=true".to_owned());
     }
@@ -221,6 +221,29 @@ mod tests {
             writer(r"\PassOptionsToPackage{lighttt}{lmodern}\usepackage{microtype}"),
             "amsart(microtype=true, manuscript::get())"
         );
+    }
+
+    #[test]
+    fn the_last_global_line_setting_wins_without_promoting_local_switches() {
+        assert_eq!(
+            writer(r"\sloppy\begingroup\fussy\endgroup\newcommand{\custom}{\tolerance=10}"),
+            "amsart(tolerance=9999, emergency_stretch=3, manuscript::get())"
+        );
+        assert_eq!(writer(r"\sloppy\fussy"), writer(""));
+        assert_eq!(
+            writer(r"\pretolerance=-1\tolerance=108\sloppy\tolerance=600\emergencystretch=2em\linepenalty=13\hyphenpenalty=10000\exhyphenpenalty=5\relpenalty=0\binoppenalty=4\adjdemerits=12000\doublehyphendemerits=0\finalhyphendemerits=-100"),
+            "amsart(pretolerance=-1, tolerance=600, line_penalty=13, hyphen_penalty=10000, explicit_hyphen_penalty=5, relation_penalty=0, binary_penalty=4, adjacent_demerits=12000, double_hyphen_demerits=0, final_hyphen_demerits=-100, emergency_stretch=2, manuscript::get())"
+        );
+        for bad in [
+            r"\pretolerance=-2",
+            r"\tolerance=600\tolerance=\numexpr1+2\relax",
+            r"\tolerance=0.3",
+            r"\linepenalty=10001",
+            r"\adjdemerits=100000001",
+            r"\hyphenpenalty=2em",
+        ] {
+            assert_eq!(writer(bad), writer(""), "{bad}");
+        }
     }
 
     #[test]

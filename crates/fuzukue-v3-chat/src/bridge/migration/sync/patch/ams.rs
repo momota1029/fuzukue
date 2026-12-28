@@ -1,6 +1,7 @@
 //! Match only the AMS and jsclasses registers emitted by the structured
 //! printer. The rest of the preamble must be identical in both printouts.
 //! The caller imports the patched project again before it can be written.
+use super::super::super::registers::{register, Register, REGISTERS};
 use super::super::super::syntax::{command, document_commands, group, option};
 use super::{BTreeMap, Leaf, Patch};
 use std::ops::Range;
@@ -9,10 +10,7 @@ use std::ops::Range;
 enum Key {
     Leading,
     Indent,
-    Hyphen,
-    Club,
-    Widow,
-    DisplayWidow,
+    Integer(Register),
     Bottom,
     Stretch,
     LatinModern,
@@ -20,26 +18,21 @@ enum Key {
 }
 
 impl Key {
-    fn default(self, ams: bool) -> &'static str {
+    fn default(self, ams: bool) -> String {
         match self {
             Self::Leading => "1",
             Self::Indent => "12pt",
-            Self::Hyphen => "10000",
-            Self::Club | Self::Widow if ams => "10000",
-            Self::Club | Self::Widow => "150",
-            Self::DisplayWidow => "50",
+            Self::Integer(reg) => return reg.initial(ams).to_string(),
             Self::Bottom => r"\flushbottom",
             Self::Stretch => "0em",
             Self::LatinModern => "",
             Self::Optical => r"\usepackage[activate=false]{microtype}",
         }
+        .to_owned()
     }
 
-    fn penalty(self) -> bool {
-        matches!(
-            self,
-            Self::Hyphen | Self::Club | Self::Widow | Self::DisplayWidow
-        )
+    fn integer(self) -> bool {
+        matches!(self, Self::Integer(_))
     }
 
     fn declaration(self, value: &str, newline: &str) -> String {
@@ -48,10 +41,7 @@ impl Key {
             Self::Indent => format!(
                 r"\setlength{{\normalparindent}}{{{value}}}{newline}\setlength{{\parindent}}{{\normalparindent}}"
             ),
-            Self::Hyphen => format!(r"\brokenpenalty={value}"),
-            Self::Club => format!(r"\clubpenalty={value}"),
-            Self::Widow => format!(r"\widowpenalty={value}"),
-            Self::DisplayWidow => format!(r"\displaywidowpenalty={value}"),
+            Self::Integer(reg) => format!(r"\{}={value}", reg.name),
             Self::Bottom | Self::Optical | Self::LatinModern => value.into(),
             Self::Stretch => format!(r"\setlength{{\emergencystretch}}{{{value}}}"),
         }
@@ -66,15 +56,14 @@ fn literal(line: &str) -> Option<(Key, &str)> {
         "usepackage" if line == r"\usepackage{lmodern}" => return Some((Key::LatinModern, line)),
         "usepackage" if optics(line).is_some() => return Some((Key::Optical, line)),
         "raggedbottom" | "flushbottom" if rest.is_empty() => return Some((Key::Bottom, line)),
-        "brokenpenalty" | "clubpenalty" | "widowpenalty" | "displaywidowpenalty" => {
-            let key = match cmd {
-                "clubpenalty" => Key::Club,
-                "widowpenalty" => Key::Widow,
-                "displaywidowpenalty" => Key::DisplayWidow,
-                _ => Key::Hyphen,
-            };
+        _ if register(cmd).is_some() => {
+            let reg = register(cmd)?;
             let rest = rest.trim_start();
-            (key, rest.strip_prefix('=').unwrap_or(rest), "")
+            (
+                Key::Integer(reg),
+                rest.strip_prefix('=').unwrap_or(rest),
+                "",
+            )
         }
         "linespread" => (
             Key::Leading,
@@ -97,8 +86,8 @@ fn literal(line: &str) -> Option<(Key, &str)> {
     };
     let value = value.trim();
     let number = value.strip_suffix(suffix)?;
-    if key.penalty() {
-        return number.parse::<i32>().ok().map(|_| (key, value));
+    if let Key::Integer(reg) = key {
+        return reg.value(number).map(|_| (key, value));
     }
     if number.is_empty()
         || !number.bytes().all(|b| b.is_ascii_digit() || b == b'.')
@@ -243,7 +232,7 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
     };
     while let Some(line) = lines.next() {
         if let Some((key, value)) =
-            literal(line).filter(|(k, _)| ams || k.penalty() || *k == Key::Stretch)
+            literal(line).filter(|(k, _)| ams || k.integer() || *k == Key::Stretch)
         {
             if fields.insert(key, value).is_some() {
                 return None;
@@ -267,13 +256,13 @@ struct Place {
 
 // Accept a row of adjacent integer assignments only when the whole
 // line is understood. Keep the author's spacing, comment and line ending.
-fn penalty_line(line: &str, base: usize) -> Option<Vec<(Key, Place)>> {
+fn integer_line(line: &str, base: usize) -> Option<Vec<(Key, Place)>> {
     let mut remaining = line;
     let mut result = vec![];
     while let Some(tail) = remaining.strip_prefix('\\') {
         let size = tail.find('\\').unwrap_or(tail.len()) + 1;
         let item = remaining[..size].trim_end();
-        let (key, value) = literal(item).filter(|(k, _)| k.penalty())?;
+        let (key, value) = literal(item).filter(|(k, _)| k.integer())?;
         let start = base + line.len() - remaining.len();
         let at = start + item.len() - value.len();
         result.push((
@@ -294,18 +283,24 @@ fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
         let at = s.as_ptr().addr() - input.as_ptr().addr();
         match cmd {
             "begin" => return Some((at, found)),
-            "linespread"
-            | "parindent"
-            | "normalparindent"
-            | "emergencystretch"
-            | "setlength"
-            | "renewcommand"
-            | "brokenpenalty"
-            | "clubpenalty"
-            | "widowpenalty"
-            | "displaywidowpenalty"
-            | "raggedbottom"
-            | "flushbottom" => {
+            // These class commands replace both registers. A literal in
+            // an earlier line no longer controls either value.
+            "sloppy" | "fussy" => {
+                found.remove(&Key::Stretch);
+                found.remove(&Key::Integer(register("tolerance")?));
+            }
+            _ if matches!(
+                cmd,
+                "linespread"
+                    | "parindent"
+                    | "normalparindent"
+                    | "emergencystretch"
+                    | "setlength"
+                    | "renewcommand"
+                    | "raggedbottom"
+                    | "flushbottom"
+            ) || register(cmd).is_some() =>
+            {
                 // Bound the line scan on generated single-line preambles.
                 let start = input.ceil_char_boundary(at.saturating_sub(512));
                 let prefix = input[start..at].rsplit('\n').next()?;
@@ -317,7 +312,7 @@ fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
                     if line.len() >= 512 {
                         continue;
                     }
-                    if let Some(entries) = penalty_line(line, at) {
+                    if let Some(entries) = integer_line(line, at) {
                         found.extend(entries);
                     } else if let Some((key, value)) = literal(line) {
                         let start = value.as_ptr().addr() - input.as_ptr().addr();
@@ -363,22 +358,22 @@ pub(super) fn project(
     let newline = if input.contains("\r\n") { "\r\n" } else { "\n" };
     let mut edits = vec![];
     let mut insert = String::new();
-    for key in [
-        Key::Leading,
-        Key::Indent,
-        Key::Hyphen,
-        Key::Club,
-        Key::Widow,
-        Key::DisplayWidow,
-        Key::Bottom,
-        Key::Stretch,
-        Key::LatinModern,
-        Key::Optical,
-    ] {
+    for key in [Key::Leading, Key::Indent]
+        .into_iter()
+        .chain(REGISTERS.iter().copied().map(Key::Integer))
+        .chain([Key::Bottom, Key::Stretch, Key::LatinModern, Key::Optical])
+    {
         if a.get(&key) == b.get(&key) {
             continue;
         }
-        let value = b.get(&key).copied().unwrap_or_else(|| key.default(ams));
+        let reset_value;
+        let value = match b.get(&key) {
+            Some(&value) => value,
+            None => {
+                reset_value = key.default(ams);
+                reset_value.as_str()
+            }
+        };
         if key == Key::LatinModern && value.is_empty() {
             let range = remove_lmodern(input)?;
             edits.push(Patch {
@@ -470,6 +465,19 @@ mod tests {
     }
 
     #[test]
+    fn line_parameters_after_sloppy_override_the_switch_not_shadowed_registers() {
+        let doc = "\\documentclass{amsart}\r\n\\tolerance=42\r\n\\emergencystretch=1em\r\n\\sloppy % class macro\r\n\\begin{document}";
+        let old = "\\tolerance=9999\n\\setlength{\\emergencystretch}{3em}\n";
+        let new = "\\tolerance=250\n\\hyphenpenalty=10000\n";
+        let changed = apply(doc, old, new).unwrap().0;
+        assert_eq!(changed, doc.replace("\\begin", "\\tolerance=250\r\n\\hyphenpenalty=10000\r\n\\setlength{\\emergencystretch}{0em}\r\n\\begin"));
+        assert_eq!(
+            apply(&changed, new, "").unwrap().0,
+            changed.replace("=250", "=200").replace("=10000", "=50")
+        );
+    }
+
+    #[test]
     fn changing_adjacent_integer_settings_leaves_the_other_bytes_in_place() {
         let doc = "\\documentclass{amsart}\r\n\\clubpenalty=0\r\n  \\clubpenalty = +45  \\widowpenalty=-10\\displaywidowpenalty 90 % notes\r\n\\begin{document}";
         let old = "\\clubpenalty=45\n\\widowpenalty=-10\n\\displaywidowpenalty=90\n";
@@ -480,8 +488,8 @@ mod tests {
             apply(&edited, new, "").unwrap().0,
             edited.replace("+45", "10000").replace("300", "10000")
         );
-        assert!(penalty_line(r"\clubpenalty==250", 0).is_none());
-        assert!(penalty_line(r"\clubpenalty=10\widowpenalty=\numexpr3+4\relax", 0).is_none());
+        assert!(integer_line(r"\clubpenalty==250", 0).is_none());
+        assert!(integer_line(r"\clubpenalty=10\widowpenalty=\numexpr3+4\relax", 0).is_none());
     }
 
     #[test]
@@ -586,7 +594,10 @@ mod tests {
         assert_eq!(fixed, header.lines().collect::<Vec<_>>());
         assert_eq!(
             settings,
-            BTreeMap::from([(Key::Hyphen, "-5"), (Key::Stretch, "2em")])
+            BTreeMap::from([
+                (Key::Integer(register("brokenpenalty").unwrap()), "-5"),
+                (Key::Stretch, "2em")
+            ])
         );
         assert!(printed(&input.replace("jsarticle", "article")).is_none());
         assert!(literal(r"\brokenpenalty=5.5").is_none());

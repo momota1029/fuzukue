@@ -119,14 +119,13 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
                     group(skip_option(args))?.1
                 }
                 "raggedbottom" | "flushbottom" | "makeatletter" | "makeatother"
-                | "allowdisplaybreaks" => skip_option(args),
-                "brokenpenalty"
-                | "clubpenalty"
-                | "widowpenalty"
-                | "displaywidowpenalty"
-                | "parindent"
-                | "normalparindent"
-                | "emergencystretch" => super::parameters::layout_assignment(cmd, args)?,
+                | "allowdisplaybreaks" | "sloppy" | "fussy" => skip_option(args),
+                _ if super::super::registers::register(cmd).is_some() => {
+                    super::parameters::layout_assignment(cmd, args)?
+                }
+                "parindent" | "normalparindent" | "emergencystretch" => {
+                    super::parameters::layout_assignment(cmd, args)?
+                }
                 "linespread" | "aliascntresetthe" => group(args)?.1,
                 "crefname" | "Crefname" => group(group(group(args)?.1)?.1)?.1,
                 "creflabelformat" | "setlength" | "numberwithin" | "setbeamercolor"

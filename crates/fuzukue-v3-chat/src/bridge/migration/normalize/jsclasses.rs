@@ -496,6 +496,10 @@ fn emergency_stretch(s: &str, units: &Units) -> Option<f64> {
     let mut value = None;
     for (cmd, tail) in preamble_commands(s) {
         let raw = match cmd {
+            "sloppy" | "fussy" => {
+                value = Some(if cmd == "sloppy" { 3. } else { 0. });
+                continue;
+            }
             "setlength" | "addtolength" => {
                 let Some((name, rest)) = group(tail) else {
                     continue;
@@ -1319,7 +1323,7 @@ impl Japanese {
         }
         param(&mut args, "stretch", stretch, 1.);
         if !xe && !bx {
-            super::parameters::page_penalties(s, 150, &mut args);
+            super::parameters::break_settings(s, false, &mut args);
             if let Some(extra) = emergency_stretch(s, &units) {
                 param(&mut args, "emergency_stretch", extra, -1.);
             }

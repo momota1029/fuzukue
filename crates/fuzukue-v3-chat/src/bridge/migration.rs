@@ -4,6 +4,7 @@ mod book;
 mod media;
 mod normalize;
 mod reference;
+mod registers;
 mod reimport;
 mod sync;
 pub use reference::{pdf_figure_size, pdf_preview, serve_tex_pdf};

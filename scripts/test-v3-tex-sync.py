@@ -2104,6 +2104,47 @@ The next paragraph.
         request(folder, "clean", yu.name, "sync")
 
 
+def line_settings(root):
+    for name, doc in [("ams", "{amsart}"), ("js", "[uplatex,dvipdfmx]{jsarticle}")]:
+        folder = root / name
+        folder.mkdir(parents=True)
+        tex, yu = folder / "main.tex", folder / "main.yu"
+        original = rf"""\documentclass{doc}
+\newcommand{{\narrow}}{{\tolerance=900\hyphenpenalty=700}}
+\pretolerance -1\tolerance=900\linepenalty=2 % keep
+\hyphenpenalty = 700\exhyphenpenalty=0
+\relpenalty=350\binoppenalty=800
+\adjdemerits=8888\doublehyphendemerits=11000\finalhyphendemerits=-5
+\iffalse\tolerance=42\fi
+\begin{{document}}
+The first paragraph.
+
+The second paragraph.
+\end{{document}}
+""".replace("\n", "\r\n").encode()
+        tex.write_bytes(original)
+        request(folder, "applied", tex.name, "sync")
+        body = yu.read_text(encoding="utf8")
+        for arg in ["pretolerance=-1", "tolerance=900", "line_penalty=2", "hyphen_penalty=700",
+                    "explicit_hyphen_penalty=0", "relation_penalty=350", "binary_penalty=800",
+                    "adjacent_demerits=8888", "double_hyphen_demerits=11000", "final_hyphen_demerits=-5"]:
+            assert arg + "," in body, body
+        change(yu, "hyphen_penalty=700", "hyphen_penalty=10000")
+        change(yu, "tolerance=900,", "")
+        change(yu, "adjacent_demerits=8888", "adjacent_demerits=10100")
+        change(yu, "second paragraph.", "revised paragraph.")
+        request(folder, "applied", yu.name, "sync")
+        expected = (original.replace(rb"900\linepenalty", rb"200\linepenalty")
+                    .replace(b" = 700", b" = 10000").replace(b"8888", b"10100")
+                    .replace(b"second paragraph.", b"revised paragraph."))
+        assert tex.read_bytes() == expected, tex.read_bytes()
+        change(tex, "exhyphenpenalty=0", "exhyphenpenalty=50")
+        request(folder, "applied", tex.name, "sync")
+        text = yu.read_text(encoding="utf8")
+        assert "explicit_hyphen_penalty" not in text and "hyphen_penalty=10000," in text, text
+        request(folder, "clean", yu.name, "sync")
+
+
 def js_settings(root):
     root.mkdir(parents=True)
     tex, yu = root / "main.tex", root / "main.yu"
@@ -3293,6 +3334,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, manual_references, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
