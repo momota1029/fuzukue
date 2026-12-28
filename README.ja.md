@@ -6,11 +6,11 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-**[Windows x64 版をダウンロード（Fuzukue-Setup.exe）](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/SHA256SUMS)
+**[Windows x64 版をダウンロード（Fuzukue-Setup.exe）](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/SHA256SUMS)
 
 ファイルを開いて［インストール］を押すと、スタートメニューに追加されます。管理者権限や追加のダウンロードは不要です。ターミナルで使う場合だけ PATH への追加を選べます。インストーラーは未署名のため、Windows の警告が出ることがあります。
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.25)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.26)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
 
 ［対話］の［＋］から[使い方・操作と開発メニュー](docs/experiments/fuzukue-v3.md#対話から使い方を調べて開発を始める)を開けます。「Yulang の使い方」と入力すると、コピーして試せる関数とテストの例が表示されます。
 
@@ -23,6 +23,8 @@ Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度
 ［対話］→［プロジェクト］でフォルダを選び、［TeX 一括移行］を開くと、[複数の原稿をまとめて Yumark に移行](docs/experiments/project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)できます。分割原稿や Beamer は親の TeX を選びます。保存した原稿は［対話で編集］から差分を確認して修正できます。
 
 共著者と TeX を使い続ける場合は、[TeX の直接プレビューと同期](docs/tex-sync.md)を使えます。VS Code、Zed、Neovim で `.tex` を開いたまま紙面を確認できます。Yumark 側でも編集する場合だけ、隣に `.yu` と対応表を作ります。［執筆］では、保存または Ctrl＋クリック（Mac では ⌘＋クリック）で編集箇所に対応する紙面を表示できます。
+
+[連立式の作例](examples/tex-sync-equations/main.tex)を一度同期し、証明中の `\eqref{eq:sum}` にカーソルを置くと、VS Code や Neovim から [Yumark の対応箇所](docs/tex-sync.md#同じ文字や数式をもう一方の原稿で開く)に移動できます。独立した原稿を共著者に渡すときは、［執筆］で保存した後に[［TeX一式］](docs/tex-sync.md#共著者に原稿と図をまとめて渡す)を押します。ZIP に `main.tex` と原稿で使った図が入ります。
 
 ## ソースからのビルド
 

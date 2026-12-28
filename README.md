@@ -6,11 +6,11 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/SHA256SUMS)
+**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/SHA256SUMS)
 
 Open the file and select **Install**. The offline installer adds Fuzukue to your Start menu without administrator access. Adding the terminal command to your PATH is optional. Windows may warn you because the installer is unsigned.
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.25) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.26) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
 In **Chat**, open **+ → Help and controls** or **+ → Development**. Type `/help en yulang` for a function and a test you can copy, or `/open yulang` to draft a development task.
 
@@ -25,11 +25,17 @@ In the current development build, select a project and send `/tex papers/talk.te
 ## Write with LaTeX collaborators
 
 [Preview a TeX manuscript or synchronize two editable files](docs/tex-sync.md).
-With preview.14, open a `.tex` file in VS Code, Zed or Neovim to typeset it
+Open a `.tex` file in VS Code, Zed or Neovim to typeset it
 with Yumark, including unsaved changes. Preview leaves the source folder
 untouched. To edit either version, sync once and keep the adjacent `.yu` and
 `.yu.map.json`. The desktop follows incoming changes to paired manuscripts.
 Use **Sync TeX** to send your edits back to the original chapters.
+
+[Try the equation example](examples/tex-sync-equations/main.tex). Sync it once,
+then put the cursor in `\eqref{eq:sum}` and [jump to the corresponding formula](docs/tex-sync.md#同じ文字や数式をもう一方の原稿で開く)
+in VS Code or Neovim. To send a separate manuscript to a coauthor, save it
+in **Writing** and choose [**TeX ZIP**](docs/tex-sync.md#共著者に原稿と図をまとめて渡す).
+The archive contains `main.tex` and the figures it uses.
 
 ## Build from source
 
