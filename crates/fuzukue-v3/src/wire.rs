@@ -3,7 +3,7 @@
 mod pdf;
 use crate::{Reply, Request};
 use anyhow::{bail, ensure, Result};
-pub use pdf::{read_request, write_reply, Pdf};
+pub use pdf::{read_request, write_reply, Pdf, TexZip};
 use rustls::{
     client::ClientConnection,
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},

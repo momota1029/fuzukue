@@ -10,6 +10,7 @@ mod preview;
 mod reception;
 mod session;
 mod store;
+mod tex_package;
 mod tex_sync;
 mod workspaces;
 use anyhow::{bail, ensure, Context, Result};
@@ -360,7 +361,7 @@ impl Server {
                 let (source, files, map) = {
                     let store = self.store.lock().unwrap();
                     let (source, files) = store.layout(&file, &base)?;
-                    let map = if format == "tex" {
+                    let map = if matches!(format.as_str(), "tex" | "zip") {
                         store.tex_map(&file)
                     } else {
                         None
@@ -372,8 +373,25 @@ impl Server {
                     "組版用ファイルが更新されました"
                 );
                 let bytes = reader.export(&self.previews, &file, &base, &inputs, |composer| {
-                    if let Some(map) = map {
-                        let names = fuzukue_v3::layout::tex_names(&map, &file, &base);
+                    if matches!(format.as_str(), "tex" | "zip") {
+                        let names = map
+                            .as_deref()
+                            .map(|data| fuzukue_v3::layout::tex_names(data, &file, &base))
+                            .unwrap_or_default();
+                        if format == "zip" {
+                            let (tex, figures) =
+                                composer.export_tex_package(&file, &source, &files, &names)?;
+                            let images = {
+                                let store = self.store.lock().unwrap();
+                                let (_, current) = store.layout(&file, &base)?;
+                                ensure!(
+                                    store::key(&current)? == inputs,
+                                    "組版用ファイルが更新されました"
+                                );
+                                store.figure_buffers(&file, &figures)?
+                            };
+                            return tex_package::build(&tex, &images);
+                        }
                         return composer.export_tex_with_names(&file, &source, &files, &names);
                     }
                     composer.export_with_images(&file, &source, &files, &format, |names| {
@@ -391,6 +409,10 @@ impl Server {
                 if format == "pdf" && bytes.len() > fuzukue_v3::INLINE_FILE_BYTES {
                     Ok(Reply::ExportPdf {
                         bytes: wire::Pdf::new(bytes)?,
+                    })
+                } else if format == "zip" && bytes.len() > fuzukue_v3::INLINE_FILE_BYTES {
+                    Ok(Reply::ExportTexZip {
+                        bytes: wire::TexZip::new(bytes)?,
                     })
                 } else {
                     Ok(Reply::Export {
@@ -463,6 +485,9 @@ impl Server {
                     Request::WriteFile { path, base, bytes } => s.folders.write(&path, base, bytes),
                     Request::WritePdf { path, base, bytes } => {
                         s.folders.write_pdf(&path, base, bytes)
+                    }
+                    Request::WriteTexZip { path, base, bytes } => {
+                        s.folders.write_tex_zip(&path, base, bytes)
                     }
                     Request::List => {
                         let (drafts, draft_apps) = s.drafts()?;

@@ -1,4 +1,5 @@
 mod drafts;
+mod inputs;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{
@@ -8,7 +9,7 @@ use fuzukue_v3::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
@@ -16,7 +17,6 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MAX_TEXT: usize = 1024 * 1024;
-const MAX_INPUTS: usize = 4 * 1024 * 1024;
 const MAX_THREAD_INDEX: usize = 2 * 1024 * 1024;
 const CHAT_PAGE: usize = 4 * 1024 * 1024;
 
@@ -688,12 +688,12 @@ impl Store {
             } else {
                 Default::default()
             };
-        let mut total = 0;
+        let mut inputs = inputs::Candidates::default();
         let path = self.folders.manuscript(file)?;
+        let dir = path.parent().context("原稿のフォルダがありません")?;
         let file = fuzukue_v3::leaf(file);
         let map = format!("{file}.map.json");
-        for entry in fs::read_dir(path.parent().context("原稿のフォルダがありません")?)?
-        {
+        for entry in fs::read_dir(dir)? {
             let e = entry?;
             let Some(name) = e.file_name().into_string().ok() else {
                 continue;
@@ -729,23 +729,9 @@ impl Store {
             {
                 continue;
             }
-            // A workspace can also contain non-UTF-8 notes. Only pass valid
-            // UTF-8 sidecars to Yumark. A referenced missing file is still
-            // diagnosed by the compositor, and raw materials stay available.
-            if e.metadata()?.len() > MAX_INPUTS as u64 {
-                continue;
-            }
-            let text = match fs::read_to_string(e.path()) {
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
-                result => result?,
-            };
-            total += text.len() as u64;
-            ensure!(
-                total <= MAX_INPUTS as u64 && out.len() < 256,
-                "組版用ファイルが多すぎます"
-            );
-            out.insert(name, text);
+            inputs.add(name, e.metadata()?.len());
         }
+        inputs.load(dir, source, &mut out)?;
         sizes.apply(&mut out);
         Ok(out)
     }
@@ -1058,20 +1044,35 @@ impl Store {
         })
     }
     pub fn export_images(&self, file: &str, names: &[String]) -> Result<Files> {
+        Ok(self
+            .figure_buffers(file, names)?
+            .into_iter()
+            .map(|(name, data)| (name, STANDARD.encode(data)))
+            .collect())
+    }
+    pub fn figure_buffers(
+        &self,
+        file: &str,
+        names: &[String],
+    ) -> Result<BTreeMap<String, Vec<u8>>> {
         use fuzukue_v3::yumark_images::matches_figure;
         use std::io::Read;
         let manuscript = self.folders.manuscript(file)?;
-        let mut images = Files::new();
+        let mut images = BTreeMap::new();
+        ensure!(
+            names.len() <= crate::tex_package::MAX_IMAGES,
+            "図の数が上限を超えています"
+        );
         let mut remaining = 32 * 1024 * 1024;
         for name in names {
             ensure!(
                 figure(name) && !images.contains_key(name),
-                "PDF に使う画像名が不正です"
+                "書き出しに使う画像名が不正です"
             );
             let path = manuscript.with_file_name(name);
             let limit = figure_byte_limit(name).min(remaining);
             regular(&path, limit)
-                .with_context(|| format!("PDF に使う画像を読み込めません: {name}"))?;
+                .with_context(|| format!("書き出しに使う画像を読み込めません: {name}"))?;
             let mut data = Vec::new();
             File::open(path)?
                 .take(limit as u64 + 1)
@@ -1081,7 +1082,7 @@ impl Store {
                 "画像の形式またはサイズを確認してください: {name}"
             );
             remaining -= data.len();
-            images.insert(name.clone(), STANDARD.encode(data));
+            images.insert(name.clone(), data);
         }
         Ok(images)
     }

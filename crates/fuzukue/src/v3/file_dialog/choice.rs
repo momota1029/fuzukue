@@ -57,6 +57,8 @@ impl Choice {
                     1
                 } else if path.to_ascii_lowercase().ends_with(".pdf") {
                     fuzukue_v3::PDF_BYTES >> 20
+                } else if path.to_ascii_lowercase().ends_with(".zip") {
+                    fuzukue_v3::TEX_ZIP_BYTES >> 20
                 } else {
                     fuzukue_v3::INLINE_FILE_BYTES >> 20
                 };
@@ -64,7 +66,15 @@ impl Choice {
                     bytes.len() <= limit * 1024 * 1024,
                     tr!("v3-server-limit", limit = limit)
                 );
-                let request = if bytes.len() > fuzukue_v3::INLINE_FILE_BYTES {
+                let request = if bytes.len() > fuzukue_v3::INLINE_FILE_BYTES
+                    && path.to_ascii_lowercase().ends_with(".zip")
+                {
+                    Request::WriteTexZip {
+                        path,
+                        base,
+                        bytes: fuzukue_v3::wire::TexZip::new(bytes.to_vec())?,
+                    }
+                } else if bytes.len() > fuzukue_v3::INLINE_FILE_BYTES {
                     Request::WritePdf {
                         path,
                         base,

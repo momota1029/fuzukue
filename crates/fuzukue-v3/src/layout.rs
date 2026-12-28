@@ -22,6 +22,11 @@ static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 /// Virtual canvas input. Never create a sibling file with this name.
 pub const REFERENCE_INPUT: &str = ".yumark-reference";
 
+struct Exported {
+    bytes: Vec<u8>,
+    figures: Option<Vec<String>>,
+}
+
 /// The canvas currently reports a missing indented body as text in
 /// either language, independent of the client's locale. The language
 /// server uses the English prefix. Ignore any example following it.
@@ -470,6 +475,7 @@ impl Composer {
         resolve: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>>,
     ) -> Result<Vec<u8>> {
         self.export_document(file, source, inputs, format, &TexNames::default(), resolve)
+            .map(|result| result.bytes)
     }
 
     /// Restore the author's original keys on this TeX export only. Names
@@ -502,6 +508,25 @@ impl Composer {
         self.export_document(file, source, inputs, "tex", names, |_| {
             bail!("TeX export does not request image buffers")
         })
+        .map(|result| result.bytes)
+    }
+
+    /// The canonical scene supplies image names for every page. A code
+    /// listing that mentions a filename cannot add a file to the archive.
+    pub fn export_tex_package(
+        &mut self,
+        file: &str,
+        source: &str,
+        inputs: &Files,
+        names: &TexNames,
+    ) -> Result<(Vec<u8>, Vec<String>)> {
+        let result = self.export_document(file, source, inputs, "tex", names, |_| {
+            bail!("TeX export does not request image buffers")
+        })?;
+        let figures = result.figures.context(
+            "図の一覧を取得できません。TeX 一式の書き出しに対応する組版エンジンに更新してください",
+        )?;
+        Ok((result.bytes, figures))
     }
 
     fn export_document(
@@ -512,7 +537,7 @@ impl Composer {
         format: &str,
         names: &TexNames,
         resolve: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Exported> {
         let op = match format {
             "pdf" => "pdf",
             "tex" => "latex",
@@ -564,7 +589,10 @@ impl Composer {
             bail!("{error}")
         }
         if op == "pdf" {
-            return Ok(bytes);
+            return Ok(Exported {
+                bytes,
+                figures: None,
+            });
         }
         let Some(Value::String(text)) = reply.get_mut("latex").map(Value::take) else {
             bail!("missing LaTeX source")
@@ -573,7 +601,15 @@ impl Composer {
             (1..=crate::INLINE_FILE_BYTES).contains(&text.len()),
             "TeX のサイズが範囲外です（上限 20 MiB）"
         );
-        Ok(text.into_bytes())
+        let figures = reply
+            .get_mut("figures")
+            .map(Value::take)
+            .map(serde_json::from_value)
+            .transpose()?;
+        Ok(Exported {
+            bytes: text.into_bytes(),
+            figures,
+        })
     }
 
     pub fn view(

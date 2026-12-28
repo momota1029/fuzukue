@@ -22,6 +22,10 @@ fn save(
             std::str::from_utf8(bytes).context(tr!("v3-tex-encoding"))?;
         }
         "pdf" => ensure!(bytes.starts_with(b"%PDF-"), tr!("v3-pdf-missing")),
+        "zip" => ensure!(
+            bytes.starts_with(b"PK\x03\x04") && bytes.len() <= fuzukue_v3::TEX_ZIP_BYTES,
+            tr!("v3-zip-missing")
+        ),
         _ => bail!(tr!("v3-format-unknown")),
     }
     destination.save(servers, bytes)
@@ -72,6 +76,7 @@ impl Desk {
                     match remote.call(request)? {
                         Reply::Export { bytes } => Ok(STANDARD.decode(bytes)?),
                         Reply::ExportPdf { bytes } if format == "pdf" => Ok(bytes.into_bytes()),
+                        Reply::ExportTexZip { bytes } if format == "zip" => Ok(bytes.into_bytes()),
                         _ => bail!(tr!("v3-export-error")),
                     }
                 })
@@ -90,15 +95,16 @@ impl Desk {
                     file_dialog::Choice::Server { server, .. } => servers.name(*server).to_owned(),
                     file_dialog::Choice::Local(_) => tr!("v3-device").to_owned(),
                 };
+                let name = path.name()?;
                 smol::unblock(move || save(&servers, path, format, &data)).await?;
-                Ok(Some(place))
+                Ok(Some((name, place)))
             }
             .await;
             let _ = desk.update(cx, |s, cx| {
                 s.exporting = false;
                 s.status = match result {
                     Ok(None) => String::new(),
-                    Ok(Some(place)) => tr!("v3-exported", format = format, place = place),
+                    Ok(Some((name, place))) => tr!("v3-exported", name = name, place = place),
                     Err(e) => tr!("v3-export-stopped", e = format!("{e:#}")),
                 };
                 cx.notify();
@@ -135,6 +141,11 @@ mod tests {
         let pdf = name.with_extension("pdf");
         assert!(save(pdf.clone(), "pdf", b"wrong").is_err());
         assert_eq!(fs::read(pdf)?, b"%PDF-1.7");
+        let archive = name.with_extension("zip");
+        assert!(save(name.clone(), "zip", b"wrong").is_err());
+        assert!(!archive.exists());
+        save(name.clone(), "zip", b"PK\x03\x04bytes")?;
+        assert_eq!(fs::read(archive)?, b"PK\x03\x04bytes");
         Ok(())
     }
 }

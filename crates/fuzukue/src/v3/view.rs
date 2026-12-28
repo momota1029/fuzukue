@@ -2335,6 +2335,9 @@ impl Desk {
                 .child(btn("tex", "TeX", false, cx, |s, w, cx| {
                     s.export("tex", w, cx)
                 }))
+                .child(btn("tex-zip", tr!("v3-tex-zip"), false, cx, |s, w, cx| {
+                    s.export("zip", w, cx)
+                }))
             })
             .into_any_element()
     }

@@ -8,6 +8,7 @@ same environment as test-jsclasses.py --extended, plus the v3 server.
 import argparse
 from collections import Counter
 import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import re
 import runpy
 import tempfile
 import unicodedata
+import zipfile
 
 import pymupdf
 
@@ -56,6 +58,12 @@ EDITS = {"grid": ("札幌", "神戸"), "picture": ("座標と曲線", "図形と
 
 def export_case(api, file, name, directory, documents):
     source = (directory / "out/main.yu").read_text(encoding="utf-8")
+    figures = {}
+    if name.startswith("plain-caption-"):
+        pdf = (directory / "out/figure-1.pdf").read_bytes()
+        figures["figure-1.pdf"] = pdf
+        (documents / "figure-1.pdf").write_bytes(pdf)
+        (documents / "private.pdf").write_bytes(pdf)
     api("create", "saved", file=file, source=source)
     sidecar = json.loads((directory / "out/main.yu.map.json").read_bytes())
     sidecar["draft"]["path"] = file
@@ -71,6 +79,7 @@ def export_case(api, file, name, directory, documents):
         api("save", "saved", file=file, base=snapshot["known"]["source"], source=source)
         snapshot = api("sync", "snapshot", file=file)
     tex = V3["export"](api, file, snapshot["known"], "tex")
+    package = V3["export"](api, file, snapshot["known"], "zip")
     if source != snapshot["source"] or not tex.rstrip().endswith(r"\end{document}"):
         raise ValueError("incomplete source or document")
     if re.search(r"\\(?:write|input|include|read|openout|openin|catcode|immediate)\b", tex):
@@ -170,12 +179,21 @@ def export_case(api, file, name, directory, documents):
         raise ValueError("a default jsarticle should retain the class line-breaking settings")
     if name.startswith("running-"):
         required.extend([r"\usepackage{fancyhdr}", r"\fancyhead[L]", r"\fancyhead[R]"])
-        if name != "running-default":
+        heads = {
+            "running-normal": ("点群から地図へ", "資料 第三版"),
+            "running-mixed": (r"\small 小さな見出し", "分類の方法"),
+            "running-opposite": ("分類の方法", r"\small 小さな見出し"),
+        }
+        if name in heads:
+            left, right = heads[name]
+            required.extend([r"\usepackage[margin=24mm]{geometry}",
+                             rf"\fancyhead[L]{{{left}}}", rf"\fancyhead[R]{{{right}}}"])
+        elif name != "running-default":
             required.extend([r",papersize]", r"\setlength{\headheight}{14pt}"])
         if name == "running-12":
             required.extend([r"\setlength{\headsep}{15pt}", r"\setlength{\footskip}{24pt}",
                              r"\renewcommand{\headrulewidth}{0.6pt}"])
-        if "{geometry}" in tex:
+        if name not in heads and "{geometry}" in tex:
             raise ValueError("a running head reset the class text grid")
     if name in {"jsbook-summary", "jsbook-summary-new", "ltjsbook-summary"}:
         required.extend([r"\begin{abstract}", r"\end{abstract}", "次の段落も考える。"])
@@ -229,6 +247,18 @@ def export_case(api, file, name, directory, documents):
     for token in required:
         if token not in tex:
             raise ValueError(f"missing {token!r} in LaTeX")
+    # Compile only the public package, without the workspace, map or source figures.
+    folder = directory / "export"
+    folder.mkdir()
+    expected = {"main.tex": tex.encode(), **figures}
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        if archive.namelist() != list(expected):
+            raise ValueError(f"unexpected export members: {archive.namelist()}")
+        for path, content in expected.items():
+            data = archive.read(path)
+            if data != content:
+                raise ValueError(f"wrong file in exported archive: {path}")
+            (folder / path).write_bytes(data)
     return tex
 
 
@@ -377,8 +407,6 @@ def label_numbers(folder):
 
 def compile_and_check(name, directory, tex, env):
     folder = directory / "export"
-    folder.mkdir()
-    (folder / "main.tex").write_text(tex, encoding="utf-8")
     # Native jsclasses exports need upLaTeX and a separate DVI step.
     # Only the editor's fixed set of engines can be selected here.
     program = re.fullmatch(r"% !TeX program = (pdflatex|xelatex|lualatex|uplatex)", tex.splitlines()[0])
@@ -410,6 +438,13 @@ def compile_and_check(name, directory, tex, env):
         if len(original) != len(migrated) or len(original) != len(exported):
             raise ValueError(f"pages {len(original)} → {len(migrated)} → {len(exported)}")
         for x, y, z in zip(original, migrated, exported, strict=True):
+            if name.startswith("plain-caption-"):
+                boxes = [[item["rect"] for item in page.get_drawings() if item["fill"] is not None]
+                         for page in (x, z)]
+                if len(boxes[0]) != len(boxes[1]) or any(
+                    abs(a - b) > .04 for src, dst in zip(*boxes) for a, b in zip(src, dst)
+                ):
+                    raise ValueError(f"exported figure moved: {boxes}")
             # Dvipdfmx writes hundredths of a point. At 595 pt the PDF
             # reader's float32 subtraction gives 0.0200195 for 595.28-595.26.
             source_delta = max(abs(a - b) for a, b in zip(x.rect, z.rect))
@@ -539,11 +574,11 @@ def main():
         cache.mkdir()
         env = dict(os.environ, TEXMFVAR=str(cache), TEXMFCACHE=str(cache),
                    openin_any="p", openout_any="p")
-        documents = root / "documents"
-        documents.mkdir()
         positions, results, failures = [], [], []
         for i, name in enumerate(sorted(chosen)):
             case = cases[name]
+            documents = root / f"documents-{i}"
+            documents.mkdir()
             try:
                 # Luaotfload opens its installed font database by absolute
                 # path. Allow this only for our fixed LuaLaTeX inputs.
@@ -553,7 +588,7 @@ def main():
                 # A font-cache rebuild can outlast the server's idle timeout.
                 # Own a fresh session just for the edit and export.
                 with (
-                    V3["server"](args.server.resolve(), documents, root / "state") as address,
+                    V3["server"](args.server.resolve(), documents, root / f"state-{i}") as address,
                     V3["client"](address) as api,
                 ):
                     tex = export_case(api, f"paper{i}.yu", name, directory, documents)

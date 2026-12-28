@@ -359,6 +359,7 @@ impl Folders {
         ensure!(
             extension == "yu"
                 || extension.eq_ignore_ascii_case("pdf")
+                || extension.eq_ignore_ascii_case("zip")
                 || extension.eq_ignore_ascii_case("tex"),
             "保存形式が不正です"
         );
@@ -369,6 +370,8 @@ impl Folders {
             &file,
             if extension.eq_ignore_ascii_case("pdf") {
                 fuzukue_v3::PDF_BYTES
+            } else if extension.eq_ignore_ascii_case("zip") {
+                fuzukue_v3::TEX_ZIP_BYTES
             } else {
                 LIMIT
             },
@@ -445,6 +448,19 @@ impl Folders {
         self.save_file(path, base, body.into_bytes())
     }
 
+    pub fn write_tex_zip(
+        &self,
+        path: &str,
+        base: Option<String>,
+        body: fuzukue_v3::wire::TexZip,
+    ) -> Result<Reply> {
+        ensure!(
+            path.to_ascii_lowercase().ends_with(".zip"),
+            "TeX 一式の保存先が不正です"
+        );
+        self.save_file(path, base, body.into_bytes())
+    }
+
     fn save_file(&self, path: &str, base: Option<String>, data: Vec<u8>) -> Result<Reply> {
         let (file, previous) = self.target(path)?;
         if previous != base {
@@ -458,6 +474,7 @@ impl Folders {
             .as_str()
         {
             "pdf" => ensure!(data.starts_with(b"%PDF-"), "PDF 形式を確認してください"),
+            "zip" => crate::tex_package::verify(&data)?,
             "yu" => ensure!(
                 data.len() <= fuzukue_v3::MANUSCRIPT_BYTES && std::str::from_utf8(&data).is_ok(),
                 "原稿は UTF-8、4 MiB までです"

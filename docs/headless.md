@@ -19,6 +19,8 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=reimport bash scripts/shot.sh --fuzukue-v3 /tmp/v3
 V3_SHOT_PAGES=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pages
 V3_SHOT_PAGES=locate bash scripts/shot.sh --fuzukue-v3 /tmp/v3-locate
 V3_SHOT_PAGES=locate V3_SHOT_REMOTE_PREVIEW=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-locate
+V3_SHOT_TEX_ZIP=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tex-zip
+V3_SHOT_SERVERS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-cross-server
 V3_SHOT_TEX_SYNC=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tex-sync
 V3_SHOT_DEVELOPMENT=defaults bash scripts/shot.sh --fuzukue-v3 /tmp/v3-defaults
 V3_SHOT_DEVELOPMENT=restricted bash scripts/shot.sh --fuzukue-v3 /tmp/v3-restricted

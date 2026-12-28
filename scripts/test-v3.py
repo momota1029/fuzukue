@@ -246,6 +246,9 @@ def export(client, file, known, fmt, expect="export"):
     assert 0 < len(data) <= 20 << 20
     if fmt == "tex":
         return data.decode()
+    if fmt == "zip":
+        assert data.startswith(b"PK\x03\x04")
+        return data
     assert data.startswith(b"%PDF-") and data.rstrip().endswith(b"%%EOF")
     return data
 
@@ -450,7 +453,7 @@ write_article manuscript::get()
     (root / "chapter.yu").write_text(
         chapter.replace("Spring", "Neap"), encoding="utf-8"
     )
-    for fmt in ("pdf", "tex"):
+    for fmt in ("pdf", "tex", "zip"):
         export(client, file, known, fmt, "error")
     updated = client("sync", "snapshot", file=file)["known"]
     assert updated["source"] == known["source"] and updated["inputs"] != known["inputs"]
@@ -462,7 +465,7 @@ write_article manuscript::get()
         "revision"
     ]
     export(client, file, updated, "tex", "error")
-    for fmt in ("pdf", "tex"):
+    for fmt in ("pdf", "tex", "zip"):
         export(client, file, {**updated, "source": broken}, fmt, "error")
     repaired = client(
         "save", "saved", file=file, base=broken, source=paper.replace("Survey", "Coast")
@@ -471,6 +474,40 @@ write_article manuscript::get()
     export(client, file, updated, "pdf")
     assert r"\title{Coast}" in export(client, file, updated, "tex")
     assert before == {path.name for path in root.iterdir()}
+
+
+def check_many_manuscripts(root, api):
+    document = "book.yu"
+    book = r"""use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::article::*
+
+write_article manuscript::get()
+
+...
+
+\title: A library
+
+\embed mod opening
+"""
+    chapter = "emit manuscript::get()\n\n...\n\n"
+    api("create", "saved", file=document, source=book)
+    api("create", "saved", file="opening.yu", source=chapter + "First.\n\n\\embed mod detail\n")
+    api("create", "saved", file="detail.yu", source=chapter + "Last.\n")
+    for n in range(310):
+        (root / f"paper{n}.yu").write_text(f"Unrelated {n}", encoding="utf-8")
+    before = api("sync", "snapshot", file=document)
+    assert set(before["inputs"]) == {"opening.yu", "detail.yu"}, before["inputs"].keys()
+    known = before["known"]
+    tex = export(api, document, known, "tex")
+    assert "Last." in tex and "First." in tex
+    (root / "paper309.yu").write_text("Different", encoding="utf-8")
+    same = api("sync", "snapshot", file=document, known=known)
+    assert same["known"] == known and same["inputs"] is None
+    (root / "detail.yu").write_text(chapter + "Updated.\n", encoding="utf-8")
+    export(api, document, known, "zip", "error")
+    updated = api("sync", "snapshot", file=document, known=known)["known"]
+    assert "Updated." in export(api, document, updated, "tex")
 
 
 def check_session(address, root):
@@ -671,6 +708,7 @@ def main():
             with client(address) as peer:
                 check_journal(after, peer)
                 check_research(after, peer)
+            check_many_manuscripts(root, after)
             assert (root / FILE).read_bytes() == latest["source"].encode()
     print(
         "v3 server: two clients, CAS, imports, canvas patches, PDF/TeX, concurrent threads, demo chat, research journal and restart passed"

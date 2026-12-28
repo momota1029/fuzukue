@@ -8,12 +8,15 @@ python3 scripts/test-v3-folders.py /path/to/fuzukue-v3-server
 import argparse
 import base64
 import hashlib
+import io
 import json
 import os
 import runpy
 import socket
 import subprocess
 import tempfile
+import zipfile
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Timer
@@ -85,6 +88,11 @@ def client(address):
             assert 0 < length <= 32 << 20, (op, length)
             reply = json.loads(f.read(length))
             assert reply["result"] == expected, (op, expected, str(reply)[:300])
+            if expected == "export_tex_zip":
+                size = reply["bytes"]
+                assert 20 << 20 < size <= 64 << 20
+                reply["bytes"] = f.read(size)
+                assert len(reply["bytes"]) == size
             return reply
 
         yield call
@@ -164,6 +172,59 @@ def check_paths(call, work):
     call("read_material", "error", path=path)
     call("write_file", "saved", path=path, base=token, bytes=encoded(b"%PDF-2"))
     assert (work / "lessons/book.pdf").read_bytes() == b"%PDF-2"
+
+
+def check_tex_package(binary):
+    # A transfer larger than the JSON limit must leave the connection
+    # usable in both directions. The large ancillary chunk keeps each PNG valid.
+    png = base64.b64decode(V3["PNG"])
+    note = b"tEXtComment\0" + b"x" * (3500 << 10)
+    chunk = (len(note) - 4).to_bytes(4, "big") + note + zlib.crc32(note).to_bytes(4, "big")
+    png = png[:-12] + chunk + png[-12:]
+    names = [f"図{i}.png" for i in range(6)]
+    source = r"""use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::*
+use std::mark::js::*
+use std::mark::print::*
+
+jsarticle(manuscript::get())
+
+...
+
+""" + "\n\n".join(rf'\graphic(points=60, height=15, "{name}")' for name in [*names, names[0]])
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        for directory in FOLDERS.values():
+            (work / directory).mkdir()
+        papers = work / "papers"
+        for name in [*names, "未使用.png"]:
+            (papers / name).write_bytes(png)
+        file, path = "研究/source.yu", "教材/論文.zip"
+        (papers / "source.yu").write_bytes(source.encode())
+        with server(launch(binary, work, FOLDERS)) as addr, client(addr) as api:
+            known = api("sync", "snapshot", file=file)["known"]
+            args = dict(file=file, base=known["source"], inputs=known["inputs"], format="zip")
+            data = api("export", "export_tex_zip", **args)["bytes"]
+            tex = V3["export"](api, file, known, "tex")
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                assert archive.namelist() == ["main.tex", *names]
+                assert archive.read("main.tex") == tex.encode()
+                for name in names:
+                    assert archive.read(name) == png and name in tex
+            saved = api("write_tex_zip", "saved", path=path, base=None, bytes=len(data), payload=data)
+            token = hashlib.sha256(data).hexdigest()
+            assert saved["revision"] == token
+            assert api("check_destination", "destination", path=path)["current"] == token
+            api("write_tex_zip", "conflict", path=path, base=None, bytes=4, payload=data[:4])
+            api("write_tex_zip", "error", path=path, base=token, bytes=4, payload=data[:4])
+            api("write_file", "error", path=path, base=token, bytes=encoded(b"not a package"))
+            assert (work / "lessons/論文.zip").read_bytes() == data
+            # A missing figure cannot silently produce a partial archive.
+            (papers / names[0]).unlink()
+            args["inputs"] = api("sync", "snapshot", file=file)["known"]["inputs"]
+            api("export", "error", **args)
+            assert (work / "lessons/論文.zip").read_bytes() == data
 
 
 def check_document(a, b, directory, prefix, marker):
@@ -322,6 +383,7 @@ def main():
         if not os.environ.get(variable):
             parser.error(f"set {variable}")
     check_desktop(binary)
+    check_tex_package(binary)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         for name in FOLDERS.values():

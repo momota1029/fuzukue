@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import textwrap
 import time
+import zipfile
 from contextlib import nullcontext
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -508,7 +509,7 @@ def exercise_body(path):
 
     wait(format_ready, "standalone paper loaded", timeout=50)
     shot("body-paper")
-    click(737, 63)
+    manuscript_tool("body")
     shot("body-writing")
     assert selected() == body
     key("Control_L", "End")
@@ -619,7 +620,7 @@ def exercise_locator(path, profile):
         ])
 
     def position():
-        return read_region("42x18+743+55")
+        return read_region("42x18+669+55")
 
     def marked(name, previous):
         # The marker lasts two seconds regardless of the Xvfb input
@@ -640,7 +641,7 @@ def exercise_locator(path, profile):
 
     wait(first_page, "first rendered heading", timeout=45)
     shot("locate-start")
-    click(912, 64)
+    manuscript_tool("source")
     time.sleep(.5 * PACE)
     shot("locate-source")
     first = position()
@@ -662,7 +663,7 @@ def exercise_locator(path, profile):
     wait(lambda: "ここに追記。" not in path.read_text(), "undo on the same editor")
     control_click(382, 752)
     assert marked("locate-final", fourth) == last, "final math formula should be on the last page"
-    click(870, 63)
+    manuscript_tool("preview")
     time.sleep(.4)
     shot("locate-hidden")
     control_click(362, 272)
@@ -740,7 +741,7 @@ def exercise_plot_sync(root):
     time.sleep(1.5 * PACE)
     shot("plot-follow")
     before = curve()
-    click(912, 64)
+    manuscript_tool("source")
     time.sleep(.6 * PACE)
     key("Control_L", "a")
     code = draft.read_text().replace("-2.0 * square(x)", "-3.0 * square(x)").replace('"Narrow"', '"Narrower"')
@@ -749,11 +750,11 @@ def exercise_plot_sync(root):
     assert entry.read_bytes() == incoming
     time.sleep(1.5 * PACE)
     shot("plot-source")
-    click(766, 63)
+    manuscript_tool("sync")
     expected = incoming.replace(b"exp(-2*x", b"exp(-3*x").replace(b"{Narrow}", b"{Narrower}")
     wait(lambda: entry.read_bytes() == expected, "original two PGFPlots arguments", timeout=20)
     time.sleep(.8 * PACE)
-    click(912, 64)
+    manuscript_tool("source")
     wait(lambda: (after := curve()) > 50 and after != before,
          "updated curve in the preview", timeout=20)
     shot("plot-sync")
@@ -772,7 +773,7 @@ def exercise_tex_sync(root, profile):
     time.sleep(1.1 * PACE)
     shot("tex-sync-follow")
     assert entry.read_bytes() == original
-    click(912, 64)
+    manuscript_tool("source")
     time.sleep(.6)
     key("Control_L", "a")
     paste(draft.read_text().replace("short", "long"))
@@ -782,7 +783,7 @@ def exercise_tex_sync(root, profile):
     time.sleep(5 * PACE)
     assert "tiny" in entry.read_text() and "long" in draft.read_text()
     shot("tex-sync-badge")
-    click(766, 63)
+    manuscript_tool("sync")
     time.sleep(.8)
     shot("tex-sync-choose")
     click(342, 340)
@@ -800,7 +801,7 @@ def exercise_tex_sync(root, profile):
     time.sleep(5 * PACE)
     assert draft.read_bytes() == saved, "notification mode must not import changes"
     shot("tex-sync-notify")
-    click(766, 63)
+    manuscript_tool("sync")
     wait(lambda: "The assertion" in draft.read_text(), "acknowledge a TeX update", timeout=20)
     preview = open_editor_settings()
     select_editor_option(profile, 554, preview + 61, "tex", "off")
@@ -835,12 +836,12 @@ def exercise_slide_scroll(path):
             key(str(page))
             key("Return")
         elif action in ("prev", "next"):
-            click(665 if action == "prev" else 727, 64)
+            manuscript_tool(action)
         else:
             key(action)
         time.sleep(.45 * PACE)
         shot(f"slides-step-{n}")
-        number = paper_pixels("34x16+679+55")
+        number = paper_pixels("34x16+607+55")
         assert number == numbers.setdefault(page, number), ("page number", action, page)
         paste("挿入位置")
         wait(lambda: "挿入位置" in path.read_text(), "keyboard input after changing slides")
@@ -899,7 +900,7 @@ def exercise_continuous(path):
 
 def exercise_page_jump(path, source):
     def position():
-        return paper_pixels("42x18+743+55")
+        return paper_pixels("42x18+669+55")
 
     def editable():
         if bytes.fromhex("1463d0") in paper_pixels("26x24+322+243"):
@@ -939,7 +940,7 @@ def exercise_page_jump(path, source):
     assert edited.index("# 関数の合成") < edited.index("七枚目") < edited.index("# 補足と展望")
     key("Control_L", "z")
     wait(lambda: path.read_text() == source, "undo on destination")
-    click(764, 62)
+    manuscript_tool("page")
     time.sleep(.6 * PACE)
     key("1")
     key("Return")
@@ -1027,12 +1028,12 @@ def exercise_page_selection(path, source):
     shot("pages-return")
     start = line(300, 500)
     assert start
-    first_number = paper_pixels("20x22+746+53")
+    first_number = paper_pixels("20x22+672+53")
     move(*start)
     mouse(True)
     move(620, 814)
     # Hold at the lower edge. No further motion or wheel events.
-    wait(lambda: paper_pixels("20x22+746+53") != first_number,
+    wait(lambda: paper_pixels("20x22+672+53") != first_number,
          "edge scrolling reached the next sheet", timeout=15)
     mouse(False)
     shot("pages-autoscroll")
@@ -1215,9 +1216,9 @@ def exercise_project(api, directory):
             time.sleep(2)
             shot("frames-opened")
             original = target.read_text()
-            click(726, 64)
+            manuscript_tool("next")
             time.sleep(1.1)
-            click(779, 63)
+            manuscript_tool("slide-insert")
             shot("frames-menu")
             click(534, 111)
             time.sleep(1.8)
@@ -1238,7 +1239,7 @@ def exercise_project(api, directory):
             key("Control_L", "z")
             wait(lambda: target.read_text() == original, "undo floating panel")
             time.sleep(1.2)
-            click(779, 63)
+            manuscript_tool("slide-insert")
             click(274, 111)
             time.sleep(1.8)
             shot("frames-inserted")
@@ -2014,7 +2015,7 @@ def exercise_book(api, directory):
         return api("sync", "snapshot", file=PAPER, app_id="book")
 
     def open_insert():
-        click(724, 63)
+        manuscript_tool("book-insert")
         wait(lambda: bytes.fromhex("e2f1eb") * 10 in paper_pixels("220x36+475+93"),
              "book insertion menu")
 
@@ -2112,6 +2113,37 @@ def exercise_app_tabs(api, directory):
     print("v3 app tabs: independent rails, drafts and chat passed")
 
 
+def manuscript_tool(name):
+    # Centres on a 1360 px desktop. The export group stays fixed on
+    # the right as the buttons on its left change with the active pane.
+    x = {
+        "body": 664, "slide-insert": 707, "book-insert": 652, "draw": 709,
+        "prev": 593, "next": 655, "page": 692, "sync": 694,
+        "yu": 756, "preview": 797, "source": 838,
+        "pdf": 893, "tex": 942, "zip": 1003,
+    }
+    click(x[name], 63)
+
+
+def exercise_tex_zip(api, directory):
+    time.sleep(5)
+    shot("tex-zip")
+    export = directory / "共著者へ.zip"
+    manuscript_tool("zip")
+    time.sleep(0.8)
+    shot("tex-zip-dialog")
+    key("Control_L", "a")
+    paste(str(export.with_suffix("")))
+    key("Return")
+    wait(export.exists, "export standalone TeX package")
+    known = api("sync", "snapshot", file=PAPER, app_id="studio")["known"]
+    tex = helpers["export"](api, PAPER, known, "tex")
+    with zipfile.ZipFile(export) as archive:
+        assert archive.namelist() == ["main.tex"]
+        assert archive.read("main.tex") == tex.encode()
+    shot("tex-zip-saved")
+
+
 def exercise(api, directory):
     def current():
         return api("sync", "snapshot", file=PAPER, app_id="studio")
@@ -2155,7 +2187,7 @@ def exercise(api, directory):
     key("Escape", delay=0.7)
     # Shut off only the paper. The source in the remaining pane must still
     # save, and switching back to two panes must preserve the undo history.
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(1.2)
     shot("code-only")
     click(398, 265)
@@ -2163,16 +2195,16 @@ def exercise(api, directory):
     updated = before.replace("成田てみ", "筆者")
     paste(updated)
     wait(lambda: current()["source"] == updated, "source-only save")
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(1.3)
     shot("both")
     key("Control_L", "z")
     wait(lambda: current()["source"] == before, "shared undo across panes")
     time.sleep(0.7)
-    click(912, 63)
+    manuscript_tool("source")
     time.sleep(0.85)
     # Two clients edit one paper, before the local typing debounce fires.
-    click(912, 63)
+    manuscript_tool("source")
     time.sleep(0.6)
 
     def other_edit(local, remote):
@@ -2222,7 +2254,7 @@ def exercise(api, directory):
     )
     api("save", "saved", file=PAPER, base=current()["known"]["source"], source=before)
     time.sleep(2)
-    click(912, 63)
+    manuscript_tool("source")
     time.sleep(0.7)
     # The caret follows the previous whole-source paste when resizing the
     # sheet. Bring the same two physical lines into view on every run.
@@ -2266,7 +2298,7 @@ def exercise(api, directory):
     shot("notebook")
     # Save to the disposable client home, then cancel an overwrite.
     export = directory / "確認用.pdf"
-    click(964, 63)
+    manuscript_tool("pdf")
     time.sleep(0.8)
     shot("save-dialog")
     key("Control_L", "a")
@@ -2276,7 +2308,7 @@ def exercise(api, directory):
     assert export.read_bytes().startswith(b"%PDF-")
     time.sleep(0.8)
     export.write_bytes(b"keep")
-    click(964, 63)
+    manuscript_tool("pdf")
     time.sleep(0.8)
     key("Control_L", "a")
     paste(str(export))
@@ -2461,7 +2493,7 @@ def exercise(api, directory):
         return api("sync", "snapshot", file=SLIDES)["source"]
 
     original = slide()
-    click(779, 63)
+    manuscript_tool("slide-insert")
     shot("insert")
     click(534, 111)
     wait(lambda: "draw(circle(" in slide(), "insert circle")
@@ -2483,7 +2515,7 @@ def exercise(api, directory):
     shot("moved")
     key("Control_L", "z")
     wait(lambda: slide() == original, "undo placement")
-    click(913, 63)
+    manuscript_tool("source")
     time.sleep(0.5)
     shot("source")
     click(198, 842)
@@ -2794,7 +2826,7 @@ def exercise_versions(api, address, directory, previous):
     initial = original.replace("成田てみ", "新しい端末")
     revised = initial.replace("半分", "二分の一")
     assert original != initial != revised
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(1)
     select_source(original)
     paste(initial)
@@ -2823,7 +2855,7 @@ def exercise_versions(api, address, directory, previous):
     try:
         time.sleep(5)
         assert other.poll() is None
-        click(870, 64)
+        manuscript_tool("preview")
         time.sleep(1)
         select_source(initial)
         paste(revised)
@@ -2972,7 +3004,7 @@ def exercise_drawing(path, inverted=False):
         # The source is saved before the renderer finishes the restored page.
         wait(lambda: paper_pixels(band) == original_band, "restore the page after undo", timeout=45)
 
-    click(781, 62)
+    manuscript_tool("draw")
     if slide:
         shot("drawing-menu")
         click(660, 108)
@@ -4026,7 +4058,7 @@ def exercise_dark_pdf(directory, start):
     page(True)
 
     output = directory / "確認用.pdf"
-    click(965, 63)
+    manuscript_tool("pdf")
     wait(lambda: bytes.fromhex("20453f") * 20 in paper_pixels("150x27+310+177"), "save dialog")
     key("Control_L", "a")
     paste(str(output))
@@ -4271,7 +4303,7 @@ def exercise_paper_edit(api, directory, inverted=False):
             key("Control_L", "z")
         wait(lambda: source() == before and not diagnostic(), "undo the extra block", timeout=30)
 
-        click(912, 64)
+        manuscript_tool("source")
         key("Control_L", "End")
         paste("\n\\proof:")
         key("Return")
@@ -4394,16 +4426,16 @@ def exercise_tabs(api, directory):
     shot("created")
     updated = saved().replace("ここから書き始めよう。", "新月の夜に空を見た。")
     assert "新月の夜" in updated
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(0.8)
     click(430, 265)
     key("Control_L", "a")
     paste(updated)
     wait(lambda: saved() == updated, "draft autosave")
     time.sleep(0.65)
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(0.7)
-    click(912, 64)
+    manuscript_tool("source")
     time.sleep(0.8)
     shot("draft")
     click(195, 194)
@@ -4437,7 +4469,7 @@ def exercise_tabs(api, directory):
     shot("named")
     # Close during the typing debounce. Verify the tab actually switched by
     # reading the next editor, then undo the close and check the saved text.
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(0.8)
     click(430, 265)
     key("Control_L", "a")
@@ -4461,9 +4493,9 @@ def exercise_tabs(api, directory):
     reopened = clipboard_source()
     assert reopened == final, repr(reopened)
     key("Left")
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(0.65)
-    click(912, 64)
+    manuscript_tool("source")
     time.sleep(1.35)
     shot("restored")
     assert named.read_text() == final
@@ -4669,7 +4701,7 @@ def exercise_mixed(source, other):
     key("Control_L", "l")
     assert selected_text() == "WSL の未送信メモ"
     key("Escape", delay=0.65)
-    click(870, 64)
+    manuscript_tool("preview")
     time.sleep(1.1)
     wait(source_is_ready, "selected the peer's source")
     updated = peer.replace("WSL サーバーの原稿", "WSL の編集")
@@ -4702,7 +4734,7 @@ def exercise_mixed(source, other):
     shot("reopened")
     # A pending local comment on a hidden tab vetoes closing the whole
     # workspace. The tab that needs attention should become visible.
-    click(912, 64)
+    manuscript_tool("source")
     time.sleep(1.3)
     click(432, 414)
     key("Shift_L", "Right")
@@ -4754,12 +4786,12 @@ def exercise_servers(addr, second, source, target):
     time.sleep(0.6)
     click(458, 121)
     time.sleep(0.8)
-    click(970, 181)  # Advanced keeps existing hand-written conditions editable.
-    click(978, 300)
+    click(970, 241)  # Advanced keeps existing hand-written conditions editable.
+    click(978, 360)
     time.sleep(0.6)
     condition = "論文の推敲や表現の調整をするとき"
     paste(condition)
-    click(715, 430)
+    click(715, 490)
     paste("example-editor")
     click(978, 827)
     wait(lambda: settings(addr)["models"]["rules"], "model preferences")
@@ -4798,9 +4830,9 @@ def exercise_servers(addr, second, source, target):
     time.sleep(0.9)
 
     # Export the second server's saved revision onto the first. The client
-    # filesystem appears as an extra location only for PDF and TeX.
-    for x, ext in [(965, "pdf"), (1013, "tex"), (830, "yu")]:
-        click(x, 65)
+    # filesystem appears as an extra location for exports.
+    for ext in ("pdf", "tex", "zip", "yu"):
+        manuscript_tool(ext)
         time.sleep(0.85)
         offset = 0 if ext == "yu" else 36
         click(375, 192 + offset)
@@ -4816,12 +4848,17 @@ def exercise_servers(addr, second, source, target):
             assert data.startswith(b"%PDF-")
         elif ext == "tex":
             assert b"\\begin{document}" in data
+        elif ext == "zip":
+            with zipfile.ZipFile(dest) as archive:
+                assert archive.namelist() == ["main.tex", "folds.png"]
+                assert archive.read("folds.png") == (target.parent / "folds.png").read_bytes()
+                assert archive.read("main.tex") == dest.with_suffix(".tex").read_bytes()
         else:
             assert data == initial.encode()
         assert source.read_bytes() == before and target.read_text() == initial
         time.sleep(1.1)
     print(
-        "v3 desktop: settings isolation, server switching, nested editing, undo and cross-server PDF, TeX and manuscript saves passed"
+        "v3 desktop: settings isolation, server switching, nested editing, undo and cross-server PDF, TeX, ZIP and manuscript saves passed"
     )
 
 
@@ -5110,6 +5147,16 @@ with tempfile.TemporaryDirectory() as tmp:
         target.write_text(
             (root / PAPER).read_text().replace("成田てみ", "WSL サーバーの原稿")
         )
+        if os.environ.get("V3_SHOT_SERVERS") == "1":
+            # Only the second server owns the figure. A same-named file
+            # on the destination must never be used for the ZIP.
+            (root / "folds.png").write_bytes(b"unrelated")
+            (target.parent / "folds.png").write_bytes(base64.b64decode(helpers["PNG"]))
+            (target.parent / "unused.png").write_bytes(b"unrelated")
+            target.write_text(
+                "use std::mark::print::graphic\n" + target.read_text()
+                + '\n\n\\graphic(points=72, height=36, "folds.png")\n'
+            )
         if mixed:
             (other / PAPER).write_bytes(target.read_bytes())
         (d / "lab" / "papers").mkdir(parents=True)
@@ -6218,6 +6265,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_login(d)
             elif os.environ.get("V3_SHOT_FILES"):
                 exercise_attachments(api, d)
+            elif os.environ.get("V3_SHOT_TEX_ZIP"):
+                exercise_tex_zip(api, d)
             elif model_test:
                 exercise_models(addr, models["settings"])
             elif mixed:

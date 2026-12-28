@@ -26,6 +26,8 @@ pub const INLINE_FILE_BYTES: usize = 20 * 1024 * 1024;
 /// An exported PDF may include 32 MiB of original plots plus fonts and text.
 /// Such a PDF travels as a bounded binary payload outside the JSON frame.
 pub const PDF_BYTES: usize = 64 * 1024 * 1024;
+/// A single main.tex (20 MiB), up to 32 MiB of figures, and ZIP headers.
+pub const TEX_ZIP_BYTES: usize = 64 * 1024 * 1024;
 
 /// The default folder retains leaf-only keys, including all earlier histories.
 pub const PRIMARY: &str = "原稿";
@@ -579,6 +581,11 @@ pub enum Request {
         base: Option<String>,
         bytes: wire::Pdf,
     },
+    WriteTexZip {
+        path: String,
+        base: Option<String>,
+        bytes: wire::TexZip,
+    },
     MemorySpace,
     MemoryIds,
     MemoryExport {
@@ -983,6 +990,9 @@ pub enum Reply {
     },
     ExportPdf {
         bytes: wire::Pdf,
+    },
+    ExportTexZip {
+        bytes: wire::TexZip,
     },
     Imported {
         name: String,
