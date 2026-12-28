@@ -7,7 +7,13 @@ pub(super) struct Items(BTreeMap<String, (usize, String)>);
 
 // Only a declaration at the start of the environment applies to
 // the complete list. A command inside a title or item is local.
-pub(super) fn opening(body: &str, js: bool, compact: bool, english: bool) -> (String, &str) {
+pub(super) fn opening<'a>(
+    body: &'a str,
+    js: bool,
+    compact: bool,
+    english: bool,
+    sample: &str,
+) -> (String, &'a str) {
     let name = if js {
         "reference_section"
     } else {
@@ -19,13 +25,34 @@ pub(super) fn opening(body: &str, js: bool, compact: bool, english: bool) -> (St
         "参考文献"
     };
     let size = if js && compact { "compact=true, " } else { "" };
+    // This argument reserves label space even if the author has not
+    // entered all the references yet. Do not evaluate TeX in the sample.
+    let width = if !js && plain_label(sample) {
+        format!(
+            r#"widest="{}", "#,
+            super::verbatim::quoted(&label(sample), false)
+        )
+    } else {
+        String::new()
+    };
     let (align, entries) = match command(body.trim_start()) {
         Some(("raggedright", rest)) => ("align=\"left\", ", rest),
         Some(("raggedleft", rest)) => ("align=\"right\", ", rest),
         Some(("centering", rest)) => ("align=\"center\", ", rest),
         _ => ("", body),
     };
-    (format!(r#"\{name}({size}{align}"{title}"){{"#), entries)
+    (
+        format!(r#"\{name}({size}{width}{align}"{title}"){{"#),
+        entries,
+    )
+}
+
+fn plain_label(value: &str) -> bool {
+    value.len() <= 100
+        && !value.trim().is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || " .-,:+;()–—".contains(c))
 }
 
 // A PDF bookmark can name the bibliography itself. Its real heading
@@ -89,12 +116,7 @@ impl Items {
                     }
                     let i = items.len() + 1;
                     let value = option(t).map_or_else(|| i.to_string(), |p| p.0.to_owned());
-                    if value.len() > 100
-                        || value.is_empty()
-                        || !value
-                            .chars()
-                            .all(|c| c.is_alphanumeric() || " .-,:+;()–—".contains(c))
-                    {
+                    if !plain_label(&value) {
                         return Self::default();
                     }
                     items.insert(key.to_owned(), (i, value));

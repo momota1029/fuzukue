@@ -2035,6 +2035,34 @@ The difference is nonempty.
     request(folder, "clean", part.name, "sync")
 
 
+def manual_references(root):
+    root.mkdir(exist_ok=True, parents=True)
+    tex, yu = root / "source.tex", root / "source.yu"
+    original = r"""\documentclass{amsart}
+\newcommand{\sample}{99}
+\begin{document}
+We refer to \cite{example} and \cite{next}.
+% Preserve thebibliography and the number 99 here.
+\begin{thebibliography}{99} % 99
+\bibitem{example} A. Writer, First title. % first
+\bibitem{next} B. Writer, Second title.
+\end{thebibliography}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    assert tex.read_bytes() == original
+    change(yu, 'widest="99"', 'widest="999"')
+    change(yu, "Second title", "Next title")
+    request(root, "applied", yu.name, "sync")
+    expected = original.replace(b"thebibliography}{99}", b"thebibliography}{999}").replace(b"Second title", b"Next title")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    change(tex, "thebibliography}{999}", "thebibliography}{9}")
+    request(root, "applied", tex.name, "sync")
+    assert 'widest="9"' in yu.read_text(encoding="utf8")
+    request(root, "clean", yu.name, "sync")
+
+
 def paragraph_settings(root):
     for name, doc, pair, reset in [
         ("ams", "{amsart}", 150, 10000),
@@ -3265,6 +3293,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, manual_references, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

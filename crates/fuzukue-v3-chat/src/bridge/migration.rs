@@ -2785,7 +2785,7 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
     #[test]
     fn ordered_bibliographies_have_an_explicit_scope() -> Result<()> {
         for (class, list) in [
-            ("amsart", r"\reference_list("),
+            ("amsart", r#"\reference_list(widest="99", "#),
             ("jsarticle", r"\reference_section("),
         ] {
             let input = r"\documentclass{CLASS}

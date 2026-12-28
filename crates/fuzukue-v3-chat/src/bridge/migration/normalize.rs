@@ -3732,7 +3732,8 @@ impl Document {
                         "thebibliography" => {
                             self.paragraph();
                             if open {
-                                next = group(tail).map_or(tail, |(_, a)| a);
+                                let (sample, rest) = group(tail).unwrap_or(("", tail));
+                                next = rest;
                                 if (self.layout.flowing || self.stock_deck())
                                     && self.manual.active()
                                 {
@@ -3763,6 +3764,11 @@ impl Document {
                                         self.layout.js.is_some(),
                                         compact,
                                         self.captions.live,
+                                        if self.layout.ams.is_some() {
+                                            sample
+                                        } else {
+                                            ""
+                                        },
                                     );
                                     next = entries;
                                     self.emit(start);
