@@ -1583,6 +1583,42 @@ def fragments(root):
     request(root, "clean", a)
 
 
+def sibling_chapters(root):
+    # A chapter's parent supplies macros, numbers and labels. This dependency
+    # list also contains its siblings. None of them are included in that draft.
+    folder = root / "papers"
+    folder.mkdir(parents=True)
+    master = "papers/master.tex"
+    parts = ["papers/one.tex", "papers/two.tex", "papers/three.tex"]
+    text = (r"\documentclass{amsart}\newcommand{\World}{\mathbb{R}}"
+            r"\begin{document}\input{one}\input{two}\input{three}\end{document}")
+    (root / master).write_bytes(text.encode())
+    for i, path in enumerate(parts):
+        paragraph = (r"\section{Chapter " + str(i + 1) + r"}\label{s" + str(i) + r"} "
+                     + ["First", "Second", "Third"][i] + r" result in $\World$. See \ref{s2}.")
+        (root / path).write_bytes(paragraph.encode())
+    originals = snapshot(root)
+    request(root, "applied", parts[0], "sync")
+    first = folder / "one.yu"
+    info = json.loads((folder / "one.yu.map.json").read_bytes())
+    assert set(parts).issubset(info["project"]["inputs"])
+    assert {s["path"] for s in info["sync"]["leaves"]} == {parts[0]}
+    assert "bb(R)" in first.read_text(encoding="utf8")
+    before = snapshot(root)
+    request(root, "unpaired", parts[1], "status")
+    assert request(root, "clean", parts[1], paired_only=True)["entry"] == parts[1]
+    assert snapshot(root) == before
+    request(root, "applied", parts[1], "sync")
+    assert first.read_bytes() == before["papers/one.yu"]
+    assert "Second result" in (folder / "two.yu").read_text(encoding="utf8")
+    # An actual parent still wins for the remaining unpaired chapter.
+    request(root, "applied", master, "sync")
+    plan = request(root, "clean", parts[2])
+    assert plan["entry"] == master and not (folder / "three.yu").exists()
+    assert request(root, "clean", parts[1])["entry"] == parts[1]
+    assert all((root / path).read_bytes() == data for path, data in originals.items())
+
+
 def hooks(root):
     root.mkdir()
     # Injected matter has no unique source. The literal body before and
@@ -2287,6 +2323,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

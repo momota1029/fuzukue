@@ -150,7 +150,15 @@ fn entry(project: &Project, path: &str) -> Result<String> {
                             .trim_start_matches('/')
                     ),
                 };
+                // A standalone chapter reads its parent's other chapters
+                // for counters and labels. Only actual inclusions make
+                // this draft a candidate for syncing a different file.
+                // Older maps without leaf data still get the fresh
+                // membership check in synchronize().
                 if map["project"]["inputs"].get(&key).is_some()
+                    && map["sync"]["leaves"]
+                        .as_array()
+                        .is_none_or(|leaves| leaves.iter().any(|part| part["path"] == key))
                     && project.resolve(&candidate).is_ok()
                 {
                     parents.push(candidate);
