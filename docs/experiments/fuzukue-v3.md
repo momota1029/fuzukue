@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
-2026-12-27 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-開発版では [Yulang の固定版](https://github.com/momota1029/yuami/commit/cfb5659b74007548edd9890487728a3de0f7b129) の `yumark-app desk-v3` と
+2026-12-28 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
+開発版では [Yuami（旧 Yulang）の固定版](https://github.com/momota1029/yuami/commit/c941ad8332e8b2d0b065407464250fe63eff9431) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。
@@ -9,11 +9,16 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 
 ## プレリリースを試す
 
-[Windows・WSL・Mac 用 v3.0.0-preview.25](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.25) は、
+[Windows・WSL・Mac 用 v3.0.0-preview.26](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.26) は、
 見本の原稿とスライド、書体、ローカルサーバー、執筆・読解・本・研究の4アプリを含む。開発の操作は［対話］にまとまっている。
 [チャットを選ぶ](#チャットを選ぶ)と、同じ保存先・モードのサーバーがあれば接続し、なければこの端末内で起動する。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見本の原稿を開き、紙面で本文を直して PDF に書き出すところから試せる。
 ［対話］の［プロジェクト］からフォルダを選ぶと、[TeX 一括移行](project-dialogue.md#フォルダ内の-tex-をまとめて下書きにする)で複数の原稿を下書きにできる。
+
+preview.26 では、［執筆］の[［TeX一式］](../tex-sync.md#共著者に原稿と図をまとめて渡す)で、独立した原稿と図をまとめて書き出せる。
+[式の枝番号や証明中の参照](../examples/tex-sync-equations/main.tex)を編集して同期し、
+[エディターから相手の原稿の同じ箇所に移動](../tex-sync.md#同じ文字や数式をもう一方の原稿で開く)できる。
+[Yuami preview.24](https://github.com/momota1029/yuami/releases/tag/v0.2.0-preview.24) を同梱した。
 
 preview.25 では、[PGFPlots の式と凡例](../tex-sync.md#グラフの式と凡例を編集する)を Yumark から編集し、元の TeX に反映できる。
 [グラフの作例](../../examples/tex-sync-plot/README.md)で、曲線の幅を変えてから共著者が軸名を直す手順を試せる。
@@ -61,7 +66,7 @@ preview.10 以降は、[節だけを移す場合と原本が足りない場合](
 [執筆用カードを作業コピーで編集する](project-dialogue.md#執筆用カードを作業コピーで編集する)を参照。
 
 導入スクリプトは版ごとに取得する。スクリプトは配布ファイルの SHA-256 を照合してから展開する。
-Windows インストーラーを含む配布物の照合値は [SHA256SUMS](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/SHA256SUMS) にある。
+Windows インストーラーを含む配布物の照合値は [SHA256SUMS](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/SHA256SUMS) にある。
 Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
 組織のポリシーなどで実行できない場合は、設定を変えずにソースからのビルドを検討する。
 
@@ -104,7 +109,7 @@ macOS 15 以降の Apple Silicon または Intel、または x86-64 の WSL で�
 WSL でウィンドウを表示するには WSLg などの GUI 環境が必要。ビルドには Ubuntu 24.04 を使用している。
 
 ```sh
-curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/install-v3.sh | bash
+curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/install-v3.sh | bash
 ```
 
 - Mac は Finder でホームの「アプリケーション」から「Fuzukue v3」を開く。
@@ -117,7 +122,7 @@ curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-previe
 
 ### Windows から導入する
 
-1. [Windows x64 版 Fuzukue-Setup.exe](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/Fuzukue-Setup.exe) をダウンロードして開く。
+1. [Windows x64 版 Fuzukue-Setup.exe](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/Fuzukue-Setup.exe) をダウンロードして開く。
 2. ［インストール］を押す。既に導入済みのときは、同じ導入先を使う画面とサーバーを終了してから［更新］を押す。ターミナルでも使いたい場合だけ PATH への追加を選ぶ。
 3. 初回の起動時に［Windows］か［Windows + WSL］を選ぶ。次回からはスタートメニューの「Fuzukue v3」で起動できる。
 
@@ -130,7 +135,7 @@ curl -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-previe
 ```powershell
 $p = Join-Path $env:TEMP ("fuzukue-" + [guid]::NewGuid() + ".ps1")
 try {
-    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.25/install-v3.ps1 -o $p
+    curl.exe -fsSL https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/install-v3.ps1 -o $p
     if ($LASTEXITCODE -eq 0) { & $p }
 } finally {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
@@ -362,7 +367,7 @@ Windows 版の通常起動では、通知領域の本を右クリックすると
 4. 執筆のノートでメモや校正待ちの件数を変更する。中央下の入力欄をクリックするか Ctrl+L でフォーカスを移すと、中央が会話に切り替わる。ポインターを置くだけなら紙面のまま。Ctrl+Enter で送信、Esc または［原稿に戻る］で編集に戻る。質問から返答までまとめて選択してコピーできる。
 5. 執筆の会話で `「校正待ち」を「確認待ち」に置換` と送る。［変更案を見る］で差分と全文を確認し、［この端末で有効化］で別のアプリとして登録する。左下の吹き出しから開く対話は原稿と独立しており、`読書記録アプリを作って` も試せる。
 6. 読解で［材料］からテキストの全文か一部を追加し、［図解を依頼］で文面を確認して Ctrl+Enter で送る。差分を見て［原稿に反映］を押して初めて本文が変わる。Ctrl+Z で元に戻せる。元の原稿の版が変わったときはそのまま適用できない。全体の記憶はタイトルバーの歯車から検索、追加できる。
-7. ［PDF］または［TeX］でサーバーの保存済み原稿を書き出す。原稿・組版用テキストの版を照合し、
+7. ［PDF］、［TeX］、［TeX一式］のいずれかでサーバーの保存済み原稿を書き出す。原稿・組版用テキストの版を照合し、
    ［この端末］または選択したサーバーの公開フォルダに保存する。
 
 ## アプリごとの原稿と対話
@@ -670,9 +675,9 @@ Ctrl+Z で本文への挿入と追加した `use` を一度に戻せる。取り
 | ［原稿を開く］ | サーバー | 選んだ `.yu` をその場所で編集する。接続先が違っても同じ縦タブの一覧に加わる。 |
 | ［原稿に名前を付けて保存］ | サーバー | 保存済みの `.yu` 一つをコピーして開く。章や画像、ノート、会話履歴はコピーしない。 |
 | ［資料を開く］、［材料］からの追加 | この端末、サーバー | 選んだテキストや PDF を端末に読み込み、投稿時に選択範囲を会話先へ渡す。 |
-| ［PDF］、［TeX］ | この端末、サーバー | 保存済みの版を原稿のサーバーで組版し、出力を端末経由で選んだ場所へ保存する。 |
+| ［PDF］、［TeX］、［TeX一式］ | この端末、サーバー | 保存済みの版を原稿のサーバーで組版し、出力を端末経由で選んだ場所へ保存する。 |
 
-PDF と TeX の拡張子は省くと自動で補う。既存の同名ファイルには上書きの確認が出る。
+PDF、TeX、ZIP の拡張子は省くと自動で補う。既存の同名ファイルには上書きの確認が出る。
 確認中に保存先の内容が変わった場合は保存を中止する。保存先を確認し直してからやり直す。
 
 ### サーバーにフォルダを追加する
@@ -1031,7 +1036,9 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
 
 - 原稿は公開フォルダ内の UTF-8 の `.yu`（最大 4 MiB）。同じ階層の他の `.yu`、`.bib`、`.toml`、
   `.txt`、`.csv` は組版用にまとめて端末にも渡す。UTF-8 以外のファイルと単体で 4 MiB を超えるファイルは除く。
-  組版用に渡す上限は合計 4 MiB、256 件。
+  同じ階層のファイルが合計 4 MiB または 256 件を超えるときは、親原稿とそこから参照する章の
+  `mod`、`\embed mod`、二重引用符で囲んだファイル名をたどる。参照先も合わせて 4 MiB、256 件を超える場合は組版できない。
+  ファイル名を実行時に組み立てる原稿では、必要な資料を原稿と同じ小さなフォルダーに分ける。
 - 入力直後の本文は端末で仮に折り返す。端末に組版プログラムと書体のフォルダを指定すると、そのまま端末で組版する。指定がそろっていない場合は保存後のサーバーの組版結果を使う。
   接続ごとに組版子プロセスと字形を再利用し、
   同じ文書では変更した入力と紙面の差分を渡す。原稿保存時は全文と元の版を送る。
@@ -1045,11 +1052,12 @@ Git と GitHub CLI を端末に用意する。GitHub の操作はその端末の
   PDF 図は 1 点 8 MiB まで。画面には軽量な PNG を使い、書き出し時には元のページを使う。
   画像は合計 32 MiB まで。1 点あたり 16,777,216 画素、合計 33,554,432 画素が上限。
   画像がない場合や壊れている場合は、同じ名前で戻してからもう一度書き出す。
-  Beamer の TeX には画像ファイル名が残る。別の場所で組版するときは画像も一緒に移す。
-  書き出す PDF は 64 MiB、TeX は 20 MiB まで。20 MiB を超える PDF の書き出しと
+  ［TeX］はソース一つを保存する。［TeX一式］は同じソースと参照した図を ZIP にまとめる。
+  書き出す PDF は 64 MiB、TeX は 20 MiB、ZIP は 64 MiB まで。20 MiB を超える PDF や ZIP の書き出しと
   公開フォルダーへの保存には、サーバーと端末の両方がバイナリ転送に対応している必要がある。
   通常の通信は従来どおり 32 MiB 以内の JSON フレームを使う。大きな PDF は
   `export_pdf` 応答または `write_pdf` 要求の `bytes` でバイト数を予告し、その直後に PDF 本体を送る。
+  大きな ZIP も同様に `export_tex_zip` 応答と `write_tex_zip` 要求でバイト数と本体を送る。
   受信が途切れた場合は接続を破棄し、保存を自動で再試行しない。
 
 ## Linux のデモと回帰検査
@@ -1151,7 +1159,7 @@ V3_SHOT_PROJECT=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `APPS_REV` に固定している。[TeX 移行用の組版エンジン](../../tools/tex-layout/README.md)を全環境で使う。ビルドには公開権限を渡さない。
-公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.25`。
+公開用は `release-tag` に予定のタグを渡す。開発用は空にする。例は `gh workflow run v3-demo.yml --ref main -f release-tag=v3.0.0-preview.26`。
 `main` の全環境を検査すると、`verified-desktop` に `BUILD` と `SHA256SUMS` が入る。配布用の6ファイルに加え、開発版更新用の `preview-linux` も生成される。
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
@@ -1167,7 +1175,7 @@ Windows 用 ZIP、`preview-windows-setup` の `Fuzukue-Setup.exe`、通常の Ma
 
 ```sh
 python3 -B scripts/release/test-prepare-v3.py
-python3 -B scripts/release/prepare-v3.py --cards --windows-setup input staged v3.0.0-preview.25
+python3 -B scripts/release/prepare-v3.py --cards --windows-setup input staged v3.0.0-preview.26
 (cd staged && sha256sum -c SHA256SUMS)
 ```
 

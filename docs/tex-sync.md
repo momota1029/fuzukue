@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.25](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.25) を
+[Fuzukue v3.0.0-preview.26](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.26) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -13,9 +13,9 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.24](https://github.com/momota1029/yuami/releases/tag/v0.2.0-preview.23) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.25](https://github.com/momota1029/yuami/releases/tag/v0.2.0-preview.24) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yuami/tree/v0.2.0-preview.23/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yuami/tree/v0.2.0-preview.24/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
@@ -54,7 +54,7 @@ preview.24 以降で再移行するときは、以前の対応表で `.yu.bib` �
 `papers/talk.tex` に `\input{parts/proof}` がある場合、`papers/parts/proof.tex` を開いても
 親が一意に決まれば文書全体を組みます。日英の二つの親から参照する章は、確認したい親から開けます。
 
-開発版では、章を個別に同期するとき、別の章が共通の定義や参照番号を得るために
+preview.26 では、章を個別に同期するとき、別の章が共通の定義や参照番号を得るために
 そのファイルを読んでいても、同期先には選びません。
 たとえば `one.tex` と `two.tex` を取り込む `main.tex` があり、先に `one.yu` だけを作った場合、
 `two.tex` で同期すると隣に `two.yu` ができます。すでに `main.yu` があり、
@@ -449,7 +449,7 @@ preview.25 では、段落の先頭に付ける見出しも編集できます。
 
 ### 数式の上や下に置いた参照先を変える
 
-開発版では、式の中の `\ref{sec:intro}` は `\refnum("sec_intro")`、
+preview.26 では、式の中の `\ref{sec:intro}` は `\refnum("sec_intro")`、
 `\eqref{eq:later}` は `\eqnum("eq_later")` と書けます。後者は番号に丸括弧が付きます。
 リンクを付けずに番号だけを追随させる `\ref*{sec:intro}` には `\refnum_plain("sec_intro")` が対応します。
 式の前に別の式を挿入すると、矢印の上の番号も更新されます。
@@ -637,7 +637,7 @@ PDF のしおり用の文字列を分けます。たとえば `$q=0$` のしお�
 
 ### 講義録の索引を編集する
 
-開発版では、ページ番号と記号を固定幅にした 4 項目の索引を、列幅の定義と行に分けて取り込みます。
+preview.26 では、ページ番号と記号を固定幅にした 4 項目の索引を、列幅の定義と行に分けて取り込みます。
 ページ番号、数式、説明、参照のうち、元のマクロでリンクを付けた項目を個別に選べます。
 次の例では、数式を押すと「準備」に戻ります。
 
@@ -665,6 +665,25 @@ jsarticle(custom=true, manuscript::get())
 
 upLaTeX で書き出した jsclasses の原稿には、`pxchfon` と原ノ味フォントを用意してください。
 これらを使って dvipdfmx が和文フォントを埋め込むので、閲覧先のフォント設定に左右されにくくなります。
+
+## 共著者に原稿と図をまとめて渡す
+
+元の章立てやコメントを残して変更箇所だけを返すときは、［TeX 同期］を使います。
+独立して組版できる原稿を渡すときは、保存が終わってから［執筆］の［TeX一式］を押し、
+ZIP の保存先を選びます。［TeX］を押すと同じソースだけを保存できます。
+
+1. ZIP を新しいフォルダーに展開します。先頭の `main.tex` と、その原稿で使った PNG、JPEG、単ページ PDF が並びます。
+   同じ図を複数回使ってもファイルは一つです。`.yu`、対応表、元の原稿、同じ場所にあるだけの図は含みません。
+2. `main.tex` の先頭の `% !TeX program` に合わせて組版します。たとえば `uplatex` なら、
+   `uplatex -kanji=utf8 main.tex` を相互参照が確定するまで実行し、`dvipdfmx main.dvi` で PDF にします。
+   受け手の環境にも使用する文書クラス、パッケージ、書体が必要です。
+3. 送る前に参照番号、図の位置、本文や図に共有したくない情報がないかを確認します。
+   この `main.tex` は再構成した文書です。元の分割ファイルとの同期には、最初の作業場に残したペアを使います。
+
+TeX は 20 MiB、図は合計 32 MiB までで、PNG と JPEG は各 4 MiB、PDF は各 8 MiB までです。
+図がないときはファイルを戻してから書き出します。`main.pdf` という図は組版結果と同名になるため、
+図の名前と原稿中の参照先を変更します。別サーバーを使う場合は、端末・組版側・保存先をすべて
+preview.26 以降にそろえます。
 
 ## 図表とキャプション
 
@@ -739,12 +758,12 @@ Yumark の指定は `headheight=14` になります。柱と本文の間隔は `
 フッターまでの距離は `footskip` で、単位は TeX ポイントです。柱だけを指定した場合、
 再出力する TeX でもクラスの行数や余白を保ちます。
 
-preview.25 より後の開発版では、集合の中に下限や上限がある場合も、
+preview.26 では、集合の中に下限や上限がある場合も、
 元の括弧が通常の大きさなら途中で改行できます。たとえば
 `\{x\mid\inf_i a_i<x\}` は `$ fixed(brace.l x mid limits("inf")_i a_i<x brace.r) $` になります。
 `\left\{` と `\right\}` で囲んだ式は `lr(...)` で伸縮させます。
 
-同じ開発版で `jsarticle` や `jsbook` を TeX に書き出すと、通常はクラス標準の改行設定を使います。
+この版で `jsarticle` や `jsbook` を TeX に書き出すと、通常はクラス標準の改行設定を使います。
 プリアンブルの `\setlength{\emergencystretch}{1.5em}` は `emergency_stretch=1.5` として残ります。
 この値は TeX が通常の改行で収められなかった行に使う追加の伸び幅です。単位は em です。
 Yumark 本体の改行は独自に計算します。段落見出しの直後にある中央揃えの表は、再出力した TeX でも次の行から始まります。

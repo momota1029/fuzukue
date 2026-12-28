@@ -18,7 +18,7 @@ permissions:
 env:
   APPS_REV: b6983ace09add316f3c07216e8cd5e7fec699c12
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: cfb5659b74007548edd9890487728a3de0f7b129
+  YULANG_REV: c941ad8332e8b2d0b065407464250fe63eff9431
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -140,6 +140,8 @@ jobs:
           export FUZUKUE_YUMARK_CANVAS="$PWD/target/release/examples/yumark_canvas"
           export FUZUKUE_YUMARK_APP="$PWD/target/release/yumark-app"
           python3 -B scripts/test-v3-apps.py
+          python3 -B scripts/test-v3.py target/release/fuzukue-v3-server
+          python3 -B scripts/test-v3-folders.py target/release/fuzukue-v3-server
           python3 -B scripts/test-v3-drafts.py target/release/fuzukue-v3-server
           python3 -B scripts/test-v3-indent.py target/release/fuzukue-v3-server
           python3 -B scripts/test-v3-tex-sync.py target/release/fuzukue-v3-server
