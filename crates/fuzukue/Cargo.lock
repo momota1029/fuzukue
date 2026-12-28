@@ -919,7 +919,7 @@ dependencies = [
 [[package]]
 name = "chasa-recover"
 version = "0.2.0"
-source = "git+https://github.com/momota1029/yuami?rev=87e2e067692a62cecab83b73fdf814c88a802c35#87e2e067692a62cecab83b73fdf814c88a802c35"
+source = "git+https://github.com/momota1029/yuami?rev=a00f70ef2af625d717f9c4d00221422f04ff52a3#a00f70ef2af625d717f9c4d00221422f04ff52a3"
 dependencies = [
  "reborrow-generic",
 ]
@@ -9209,7 +9209,7 @@ dependencies = [
 [[package]]
 name = "yu-syntax"
 version = "0.1.0"
-source = "git+https://github.com/momota1029/yuami?rev=87e2e067692a62cecab83b73fdf814c88a802c35#87e2e067692a62cecab83b73fdf814c88a802c35"
+source = "git+https://github.com/momota1029/yuami?rev=a00f70ef2af625d717f9c4d00221422f04ff52a3#a00f70ef2af625d717f9c4d00221422f04ff52a3"
 dependencies = [
  "chasa-recover",
  "reborrow-generic",
