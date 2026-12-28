@@ -140,6 +140,18 @@ mod tests {
     }
 
     #[test]
+    fn eleven_point_text_units_do_not_change_the_drawing_grid() {
+        let (writer, grid) =
+            super::super::ams_writer(r"\documentclass[11pt]{amsart}\emergencystretch=10.95pt")
+                .unwrap();
+        assert_eq!(
+            writer,
+            "amsart(size=11, emergency_stretch=1, manuscript::get())"
+        );
+        assert!((grid.em() - 11. * 72. / 72.27).abs() < 1e-9);
+    }
+
+    #[test]
     fn malformed_settings_do_not_escape_into_the_document_call() {
         for text in [
             r"\linespread{NaN}\parindent=-1pt",

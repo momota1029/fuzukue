@@ -317,10 +317,15 @@ fn ams_writer(preamble: &str) -> Option<(String, Dimensions)> {
         (360. * pt, if a4 { 632. * pt } else { 584. * pt })
     };
     let size = size.parse().ok()?;
-    let dimensions = Dimensions::article(width, height, if size == 11. { 10.95 } else { size });
-    ams::settings(&clean, size, &dimensions, &mut fields);
+    // The 11pt class selects a 10.95pt text font. The native drawing
+    // coordinates still use the 11bp design grid at this class size.
+    let text = Dimensions::article(width, height, if size == 11. { 10.95 } else { size });
+    ams::settings(&clean, size, &text, &mut fields);
     fields.push("manuscript::get()".to_owned());
-    Some((format!("amsart({})", fields.join(", ")), dimensions))
+    Some((
+        format!("amsart({})", fields.join(", ")),
+        Dimensions::article(width, height, size),
+    ))
 }
 
 fn grid(preamble: &str) -> Option<ArticleGrid> {
