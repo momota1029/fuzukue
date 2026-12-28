@@ -2153,6 +2153,49 @@ def page_titles(root):
     request(root, "clean", draft.name)
 
 
+def lecture_index(root):
+    root.mkdir()
+    source, draft = root / "main.tex", root / "main.yu"
+    text = r"""\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{hyperref}
+\newcommand{\sub}[1]{\par\addvspace{1ex}\noindent #1\par}
+\newcommand{\go}[2]{\hyperref[#1]{#2}\,{\scriptsize p.\pageref*{#1}}}
+\newcommand{\atpage}[1]{\hyperref[#1]{\textsf{p.\pageref*{#1}}}}
+\newcommand{\lineitem}[4]{\par\noindent%
+ \makebox[.075\linewidth][l]{\atpage{#1}}%
+ \makebox[.285\linewidth][l]{\hyperref[#1]{$#2$}}%
+ #3\hfill #4\par}
+\begin{document}
+\section{概要}\label{sec:intro}
+\go{sec:limit}{極限に移動}と\go{note:case}{例に移動}。
+\sub{例外}\phantomsection\label{note:case}
+一つの例。
+\newpage
+\section{極限}\label{sec:limit}
+\lineitem{sec:intro}{X}{完備空間}{A}
+\lineitem{sec:limit}{Y}{距離空間}{B}
+\end{document}
+"""
+    source.write_bytes(text.encode())
+    request(root, "applied", source.name, "sync")
+    yu = draft.read_text(encoding="utf-8")
+    for part in ('index_row(page=0.075, symbol=0.285)', r'\link_to("sec_limit")[極限に移動]',
+                 r'\page_number:sec_limit;', r'\jump("note:case")[例に移動]',
+                 r'\anchor_page(link=false,"note:case")', r'\anchor("note:case")',
+                 r'\link_to("sec_intro")[$ X $]', r'\link_to("sec_limit")[$ Y $]'):
+        assert part in yu, (part, yu)
+    assert "##:" not in yu
+    change(draft, "極限に移動", "極限へ")
+    change(draft, "完備空間", "可分空間")
+    request(root, "applied", draft.name, "sync")
+    text = text.replace("極限に移動", "極限へ").replace("完備空間", "可分空間")
+    assert source.read_bytes() == text.encode(), source.read_bytes()
+    change(source, "距離空間", "確率空間")
+    request(root, "applied", source.name, "sync")
+    assert "確率空間" in draft.read_text(encoding="utf-8")
+    request(root, "clean", draft.name)
+
+
 def typed_references(root):
     root.mkdir()
     main, draft = root / "main.tex", root / "main.yu"
@@ -2450,6 +2493,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, lecture_index, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -533,6 +533,37 @@ PDF のしおり用の文字列を分けます。たとえば `$q=0$` のしお�
 文字列の定義なら、その場所での値を使います。ラベルが存在しない場合や重複する場合は
 リンク先を推測せず、表示する文章を残します。
 
+### 講義録の索引を編集する
+
+開発版では、ページ番号と記号を固定幅にした 4 項目の索引を、列幅の定義と行に分けて取り込みます。
+ページ番号、数式、説明、参照のうち、元のマクロでリンクを付けた項目を個別に選べます。
+次の例では、数式を押すと「準備」に戻ります。
+
+```yu
+my entry = index_row(page=0.075, symbol=0.285)
+jsarticle(custom=true, manuscript::get())
+...
+
+#:intro 準備
+
+\link_to("intro")[準備に戻る] p.\page_number:intro;
+
+\entry[p.\page_ref:intro;][\link_to("intro")[$ X $]][距離空間][A]
+```
+
+`index_row` は `std::mark::js`、`link_to`、`page_number` と `page_ref` は
+`std::mark::print` の関数です。本文中の `page_number` はページ番号だけを表示します。
+番号自体もリンクにするには `page_ref` を使います。どちらも改ページに追従します。
+再出力 TeX では前者が `\pageref*`、後者が `\pageref` になり、同じ列幅の行は
+プリアンブルで定義した `\indexrow` を共有します。
+
+講義録の小見出しに `\phantomsection\label{…}` が続く場合は、番号を進めずに
+リンク先を付けます。スライドでは各節の最初のページにしおりを置き、付録の節は
+付録の下にまとめます。
+
+upLaTeX で書き出した jsclasses の原稿には、`pxchfon` と原ノ味フォントを用意してください。
+これらを使って dvipdfmx が和文フォントを埋め込むので、閲覧先のフォント設定に左右されにくくなります。
+
 ## 図表とキャプション
 
 preview.21 では、`amsart`、`article`、`jsarticle`、`ltjsarticle` などの原稿から

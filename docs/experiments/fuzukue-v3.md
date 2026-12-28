@@ -1,7 +1,7 @@
 # fuzukue v3 を試す
 
 2026-12-27 時点の標準クライアントとサーバー。従来のクライアントと受付の設定・会話は移行しない。
-開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/7e7cd1d6c612155b3969320dcee49e1deb141228) の `yumark-app desk-v3` と
+開発版では [Yulang の固定版](https://github.com/momota1029/yulang/commit/0d9b10501acc4ffa510ed4461d88d64434c279f5) の `yumark-app desk-v3` と
 `yumark_canvas` を使う。手元のアプリ定義は [studio.yu](../../crates/fuzukue/src/v3/studio.yu) を参照。
 
 ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と互換性の設計案](fuzukue-v3-compatibility.md)を参照。

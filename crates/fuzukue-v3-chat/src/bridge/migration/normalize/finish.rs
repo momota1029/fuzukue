@@ -500,7 +500,12 @@ impl Document {
             }
             if matches!(
                 insert.as_str(),
-                r"\pageref" | r"\number_ref" | r"\paren_ref" | r"\Cref" | r"\cref"
+                r"\pageref"
+                    | r"\page_number"
+                    | r"\number_ref"
+                    | r"\paren_ref"
+                    | r"\Cref"
+                    | r"\cref"
             ) {
                 // The normalized link is a plain \ref while its original
                 // display convention travels in the preceding marker. Keep
@@ -520,7 +525,10 @@ impl Document {
                 const MISSING: &str = r#"\missing("ref","#;
                 if !in_literal
                     && rest.starts_with(MISSING)
-                    && matches!(insert.as_str(), r"\pageref" | r"\paren_ref")
+                    && matches!(
+                        insert.as_str(),
+                        r"\pageref" | r"\page_number" | r"\paren_ref"
+                    )
                 {
                     let kind = if insert == r"\paren_ref" {
                         "eqref"

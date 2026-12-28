@@ -515,46 +515,91 @@ impl Document {
             && !body.contains(r"\begin{")
             && !body.contains(r"\par")
             && (!external || web_address(key));
-        let open = self.markers.len();
-        if bind {
-            self.emit(if external {
-                format!(r#"\link("{}")["#, verbatim::quoted(key, false))
+        if bind && !external {
+            let destination = if cmd == "hyperlink" {
+                Destination::Point
+            } else if !self.slides && same_number(body, raw) {
+                Destination::LinkedNumber
             } else {
-                String::new()
-            });
+                Destination::Label
+            };
+            self.internal_link(key, destination, |doc| doc.render_title(body, depth + 1))?;
+        } else if bind {
+            self.emit(format!(r#"\link("{}")["#, verbatim::quoted(key, false)));
             self.crossrefs.inside_link = true;
-        } else if external {
-            self.notes
-                .insert(format!("リンク先は移行記録に保持: {key}"));
-        }
-        self.render_title(body, depth + 1)?;
-        if bind {
+            let result = self.render_title(body, depth + 1);
             self.crossrefs.inside_link = false;
+            result?;
+            self.emit("]");
+        } else {
             if external {
-                self.emit("]");
-            } else {
-                let close = self.markers.len();
-                self.emit("");
-                let label = if cmd == "hyperref" {
-                    self.crossrefs.aliases.get(key).map_or(key, String::as_str)
-                } else {
-                    key
-                };
-                self.crossrefs.jumps.push(Jump {
-                    key: label.to_owned(),
-                    open,
-                    close,
-                    destination: if cmd != "hyperref" {
-                        Destination::Point
-                    } else if !self.slides && same_number(body, raw) {
-                        Destination::LinkedNumber
-                    } else {
-                        Destination::Label
-                    },
-                });
+                self.notes
+                    .insert(format!("リンク先は移行記録に保持: {key}"));
             }
+            self.render_title(body, depth + 1)?;
         }
         Ok(Some(after))
+    }
+
+    // The title of a navigation shortcut and each field of a fixed-width
+    // index can have their own destination. Preserve only explicit links.
+    pub(super) fn field_link(
+        &mut self,
+        template: &str,
+        field: &str,
+        key: &str,
+        value: &str,
+        render: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        if self.crossrefs.inside_link || value.contains("\n\n") || value.contains(r"\begin{") {
+            return render(self);
+        }
+        let label = template.match_indices(r"\hyperref").find_map(|(i, cmd)| {
+            let (label, tail) = option(template[i + cmd.len()..].trim_start())?;
+            let (content, _) = group(tail.trim_start())?;
+            if content.trim() != field {
+                return None;
+            }
+            match label.trim() {
+                "#1" => Some(key.trim().to_owned()),
+                "eq:#1" => Some(format!("eq:{}", key.trim())),
+                _ => None,
+            }
+        });
+        let Some(label) = label else {
+            return render(self);
+        };
+        let expanded = self.expanded_key(&label);
+        let label = expanded.as_deref().unwrap_or(&label);
+        self.internal_link(label, Destination::Label, render)
+    }
+
+    fn internal_link(
+        &mut self,
+        key: &str,
+        destination: Destination,
+        render: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let open = self.markers.len();
+        self.emit("");
+        self.crossrefs.inside_link = true;
+        let result = render(self);
+        self.crossrefs.inside_link = false;
+        result?;
+        let close = self.markers.len();
+        self.emit("");
+        let label = if matches!(destination, Destination::Point) {
+            key
+        } else {
+            self.crossrefs.aliases.get(key).map_or(key, String::as_str)
+        };
+        self.crossrefs.jumps.push(Jump {
+            key: label.to_owned(),
+            open,
+            close,
+            destination,
+        });
+        Ok(())
     }
 
     // A run-in heading or a hyperref phantom section has a location
@@ -679,18 +724,21 @@ impl Document {
             let Ok(id) = id.parse::<usize>() else {
                 continue;
             };
-            let Some(marker) = self
-                .markers
-                .get_mut(id)
-                .filter(|m| matches!(m.as_str(), r"\pageref" | r"\number_ref" | r"\paren_ref"))
-            else {
+            let Some(marker) = self.markers.get_mut(id).filter(|m| {
+                matches!(
+                    m.as_str(),
+                    r"\pageref" | r"\page_number" | r"\number_ref" | r"\paren_ref"
+                )
+            }) else {
                 continue;
             };
             let Some((key, after)) = rest.strip_prefix(r"\ref").and_then(group) else {
                 continue;
             };
             if self.crossrefs.page_anchors.contains(key) {
-                *marker = if marker == r"\pageref" {
+                *marker = if marker == r"\page_number" {
+                    format!(r#"\anchor_page(link=false,"{key}")"#)
+                } else if marker == r"\pageref" {
                     format!(r#"\anchor_page("{key}")"#)
                 } else if self.crossrefs.fixed.contains(key) {
                     let link = format!(r#"\anchor_ref("{key}")"#);
@@ -1009,6 +1057,75 @@ mod tests {
                 doc.notes
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn index_links_keep_their_field_and_the_go_caption_owns_its_link() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\newcommand{\lineitem}[4]{\noindent\makebox[.28\linewidth][l]{\hyperref[#1]{$#2$}}#3\hfill #4\par}
+\newcommand{\itemeq}[3]{\noindent\makebox[.26\linewidth][l]{$#2$}\makebox[.60\linewidth][l]{\hyperref [eq:#1] {#3}}\hfill\eqref{eq:#1}\par}
+\newcommand{\go}[2]{\hyperref[#1]{#2}\,\scriptsize p.\pageref*{#1}}
+\newcommand{\jumpname}[2]{\hyperref[#1]{#2}}
+\begin{document}
+\lineitem{first}{K}{空間}{A}
+\itemeq{two}{E}{期待値}
+\go{first}{定理}
+\jumpname{first}{ここ}
+\lineitem{unknown}{X}{変数}{B}
+\end{document}";
+        let mut doc = Document::parse(input, false)?;
+        doc.resolve_links(&serde_json::json!({"items":[
+            {"kind":"heading","label":"first","target":"sec_first"},
+            {"kind":"equation","label":"eq:two","target":"eq_two"}
+        ]}));
+        let commands: Vec<_> = doc
+            .markers
+            .iter()
+            .filter(|v| v.starts_with(r"\link_to(") || *v == r"\page_number")
+            .map(String::as_str)
+            .collect();
+        let first = r#"\link_to("sec_first")["#;
+        assert_eq!(
+            commands,
+            [
+                first,
+                r#"\link_to("eq_two")["#,
+                first,
+                r"\page_number",
+                first
+            ]
+        );
+        assert_eq!(doc.text.matches(r"\ref{first}").count(), 1);
+        assert!(doc.notes.iter().any(|s| s.ends_with(": unknown")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_in_title_with_a_destination_does_not_add_a_numbered_heading() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\newcommand{\sub}[1]{\par\addvspace{1ex}\noindent #1\par}
+\newcommand{\go}[2]{\hyperref[#1]{#2}\,\scriptsize p.\pageref*{#1}}
+\begin{document}
+\go{point:one}{移動}
+\sub{別の表示}\phantomsection\label{point:one}
+Text
+\end{document}";
+        let mut doc = Document::parse(input, false)?;
+        doc.resolve_page_anchors();
+        doc.resolve_links(&serde_json::json!({"items":[]}));
+        for part in [
+            r#"\anchor("point:one")"#,
+            r#"\jump("point:one")["#,
+            r#"\anchor_page(link=false,"point:one")"#,
+        ] {
+            assert!(
+                doc.markers.iter().any(|m| m == part),
+                "{part} in {:?}",
+                doc.markers
+            );
+        }
+        assert!(!doc.text.contains(r"\subsection"));
         Ok(())
     }
 

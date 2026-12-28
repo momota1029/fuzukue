@@ -1731,6 +1731,10 @@ impl Document {
         Ok(())
     }
     fn reference(&mut self, key: &str, page: bool) {
+        self.reference_marker(key, page.then_some(r"\pageref"));
+    }
+    fn reference_marker(&mut self, key: &str, page_marker: Option<&str>) {
+        let page = page_marker.is_some();
         let expanded = self.expanded_key(key);
         let key = expanded.as_deref().unwrap_or(key);
         if self.external_ref(key, false, page) {
@@ -1738,8 +1742,8 @@ impl Document {
         }
         // The importer assigns reference names after macro expansion.
         // Mark page links until the target has been resolved.
-        if page && !self.slides {
-            self.emit(r"\pageref");
+        if let Some(marker) = page_marker.filter(|_| !self.slides) {
+            self.emit(marker);
         }
         let key = self.crossrefs.aliases.get(key).map_or(key, String::as_str);
         let command = if page && self.slides {
@@ -6367,18 +6371,22 @@ impl Document {
             }
         } else if n == 1 && body.contains(r"\addvspace") && body.contains("#1") {
             self.paragraph();
-            if let Some((id, tail)) = rest
-                .trim_start()
-                .strip_prefix(r"\phantomsection")
-                .and_then(|s| s.trim_start().strip_prefix(r"\label"))
-                .and_then(group)
-            {
-                self.heading("subsection", args[0], Some(id), depth, false)?;
-                rest = tail;
-            } else if args[0].contains(r"\result") {
+            if args[0].contains(r"\result") {
                 self.render(args[0], depth + 1)?;
             } else {
                 self.subheading();
+                // A phantom section supplies a destination only. Inserting
+                // a numbered heading here would advance the subsection
+                // counter and add an extra line to the PDF outline.
+                if let Some(tail) = rest
+                    .trim_start()
+                    .strip_prefix(r"\phantomsection")
+                    .and_then(|s| s.trim_start().strip_prefix(r"\label"))
+                    .and_then(group)
+                    .and_then(|(id, tail)| self.page_anchor(id).then_some(tail))
+                {
+                    rest = tail;
+                }
                 self.render(args[0], depth + 1)?;
                 self.emit(if self.layout.custom_head {
                     "\n\n}"
@@ -6388,22 +6396,21 @@ impl Document {
             }
             self.paragraph();
         } else if n == 2 && body.contains(r"\hyperref[#1]{#2}") {
-            let tinted = self.layout.custom_head && !args[1].contains('\n');
-            if tinted {
-                self.emit(r"\ref_text[");
-            }
-            self.render(args[1], depth + 1)?;
+            self.field_link(&body, "#2", args[0], args[1], |doc| {
+                doc.render(args[1], depth + 1)
+            })?;
             let tiny = self.layout.js.is_some()
                 && body.contains(r"\scriptsize")
                 && body.contains(r"\pageref*{#1}");
+            let tinted = tiny && self.layout.custom_head;
             if tiny {
                 if body.contains(r"\,") {
                     self.emit(r"\thinspace()");
                 }
+                if tinted {
+                    self.emit(r"\ref_text[");
+                }
                 self.emit(r"\scriptsize[");
-            }
-            if tinted && !tiny {
-                self.emit("]");
             }
             if body.contains(r"\pageref*{#1}") {
                 if !tiny {
@@ -6412,8 +6419,8 @@ impl Document {
                 if body.contains(r"p.\pageref") {
                     self.text.push_str("p.");
                 }
-                self.reference(args[0], true);
-            } else {
+                self.reference_marker(args[0], Some(r"\page_number"));
+            } else if body.contains(r"\ref{#1}") || body.contains(r"\ref*{#1}") {
                 self.text.push_str(&format!("（\\ref{{{}}}）", args[0]));
             }
             if tiny {
@@ -6426,6 +6433,17 @@ impl Document {
             self.paragraph();
             // Index rows often put a page link in the first column.
             let equation = body.contains("eq:#1");
+            let numbered = equation
+                || body
+                    .match_indices('\\')
+                    .filter_map(|(i, _)| command(&body[i..]))
+                    .any(|(cmd, t)| {
+                        group(t.strip_prefix('*').unwrap_or(t)).is_some_and(|(s, _)| s == "#1")
+                            && (matches!(cmd, "eqref" | "ref")
+                                || self.macros.get(cmd).is_some_and(|(n, b)| {
+                                    *n == 1 && (b.contains(r"\ref") || b.contains(r"\eqref"))
+                                }))
+                    });
             let page_column = body
                 .match_indices('\\')
                 .filter_map(|(i, _)| command(&body[i..]))
@@ -6447,7 +6465,7 @@ impl Document {
                 + usize::from(n == 4)
                 + if tail_page {
                     1
-                } else if equation || page_column.is_none() {
+                } else if equation || numbered && page_column.is_none() {
                     1 + usize::from(page_column.is_some())
                 } else {
                     0
@@ -6469,18 +6487,16 @@ impl Document {
                 self.reference(args[0], true);
                 self.index_separator(fields);
             }
-            self.text.push('$');
-            self.math_text(args[1], 0)?;
-            self.text.push('$');
+            self.field_link(&body, "$#2$", args[0], args[1], |doc| {
+                doc.text.push('$');
+                doc.math_text(args[1], 0)?;
+                doc.text.push('$');
+                Ok(())
+            })?;
             self.index_separator(fields);
-            let linked = columns.is_some() && self.layout.custom_head && body.contains("]{#3}");
-            if linked {
-                self.emit(r"\ref_text[");
-            }
-            self.render(args[2], depth + 1)?;
-            if linked {
-                self.emit("]");
-            }
+            self.field_link(&body, "#3", args[0], args[2], |doc| {
+                doc.render(args[2], depth + 1)
+            })?;
             if n == 4 {
                 self.index_separator(fields);
                 self.render(args[3], depth + 1)?;
@@ -6491,7 +6507,7 @@ impl Document {
                     self.text.push_str("p.");
                 }
                 self.reference(args[0], true);
-            } else if equation || page_column.is_none() {
+            } else if equation || numbered && page_column.is_none() {
                 let key = format!("{}{}", if equation { "eq:" } else { "" }, args[0]);
                 self.index_separator(fields);
                 if self.layout.js.is_some() {
