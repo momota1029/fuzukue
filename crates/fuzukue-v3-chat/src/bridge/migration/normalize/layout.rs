@@ -42,7 +42,7 @@ pub(super) struct Layout {
     pub(super) flowing: bool,
 }
 
-pub(super) fn points(v: &str) -> Option<f64> {
+pub(in super::super) fn points(v: &str) -> Option<f64> {
     for (suffix, k) in [
         ("mm", 72. / 25.4),
         ("cm", 72. / 2.54),

@@ -233,6 +233,11 @@ impl Import {
                 Err(first
                     .context("マクロ定義を TeX に書き戻せないため、原本と呼び出しを保持しました"))
             }
+            Err(first) if patch::columns::changed(&self.source, target) => {
+                // The fallback printer may flatten a measured slide table
+                // into text. Equality there does not verify its column widths.
+                Err(first.context("表の列幅を元の TeX に対応付けられません。変更を保存したまま、元の列指定を確認してください"))
+            }
             Err(first) => {
                 let [before, after] = self
                     .render_pair(target)

@@ -3,6 +3,7 @@
 //! whitespace, never pass through a TeX printer.
 use super::super::book::Leaf;
 mod align;
+pub(super) mod columns;
 mod commands;
 pub(super) mod definitions;
 mod formula;
@@ -618,18 +619,19 @@ pub(super) fn transfer(
     tex: bool,
     map: &serde_json::Value,
 ) -> Result<Vec<Patch>> {
-    let mut patches = match (!tex)
-        .then(|| plots::project(before, after, files, leaves))
-        .flatten()
-    {
-        Some((remaining, mut changes)) => {
-            if before != remaining {
-                changes.extend(text_edits(before, &remaining, files, leaves, false, map)?);
+    let mut patches = vec![];
+    let mut remaining = std::borrow::Cow::Borrowed(after);
+    if !tex {
+        for project in [columns::project, plots::project] {
+            if let Some((text, edits)) = project(before, &remaining, files, leaves) {
+                remaining = std::borrow::Cow::Owned(text);
+                patches.extend(edits);
             }
-            changes
         }
-        None => text_edits(before, after, files, leaves, tex, map)?,
-    };
+    }
+    if before != remaining {
+        patches.extend(text_edits(before, &remaining, files, leaves, tex, map)?);
+    }
     patches.sort_by(|a, b| (&a.path, a.start, a.end).cmp(&(&b.path, b.start, b.end)));
     patches.dedup();
     ensure!(patches.windows(2).all(|v| v[0].path!=v[1].path || (v[0].end<=v[1].start && v[0].start!=v[1].start)),

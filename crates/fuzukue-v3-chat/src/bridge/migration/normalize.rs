@@ -37,6 +37,7 @@ mod hyperref;
 pub(super) use hooks::document_hooks;
 mod jsclasses;
 mod layout;
+pub(super) use layout::points as length_bp;
 mod lists;
 mod manual;
 mod minipage;

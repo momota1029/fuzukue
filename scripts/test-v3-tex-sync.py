@@ -716,8 +716,10 @@ def table_literals(root):
     apply(root, "applied", request(root, "ready"))
     assert br'\small[\code("tag:a_1")]' in draft.read_bytes(), draft.read_text()
     change(draft, "tag:a_1", "tag:a_2")
+    change(draft, "50%,25%", "46%,28%")
     apply(root, "applied", request(root, "ready"))
     expected = original.replace(br"tag:a\_1", br"tag:a\_2")
+    expected = expected.replace(br".5\linewidth", br".46\linewidth").replace(br".25\linewidth", br".28\linewidth")
     assert main.read_bytes() == expected, main.read_text()
     request(root, "clean")
     change(main, "tag:b", "tag:c")
@@ -1619,6 +1621,58 @@ def sibling_chapters(root):
     assert all((root / path).read_bytes() == data for path, data in originals.items())
 
 
+def table_widths(root):
+    root.mkdir()
+    master, part = "main.tex", "frames.tex"
+    (root / master).write_bytes(br"""\documentclass{beamer}
+\usepackage{array,tabularx}
+\begin{document}
+\input{frames}
+\end{document}
+""")
+    slide = r"""\begin{frame}{Widths}
+% Sample \begin{tabularx}{\linewidth}{p{3.1cm}X}
+\iffalse
+\begin{tabularx}{\linewidth}{p{3.1cm}X}
+Hidden & Leave alone
+\end{tabularx}
+\fi
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{1.25cm}X>{\raggedleft\arraybackslash}p{3.1cm}@{}}
+Title & Content & Value\\
+Units & Local & Sunset
+\end{tabularx}
+
+\begin{tabularx}{\linewidth}{p{3.1cm}X}
+Duplicate & Another example
+\end{tabularx}
+\end{frame}
+""".replace("\n", "\r\n").encode()
+    (root / part).write_bytes(slide)
+    request(root, "applied", master, "sync")
+    saved = (root / master).read_bytes()
+    draft = root / "main.yu"
+    change(draft, "X,r:31mm]", "X,r:35.1mm]")
+    change(draft, "Content", "Contents")
+    change(root / part, "Another example", "Remote edit")
+    plan = request(root, "ready", draft.name)
+    assert (root / part).read_bytes() == slide.replace(b"Another example", b"Remote edit")
+    apply(root, "applied", plan, draft.name)
+    expected = slide.replace(b"Another example", b"Remote edit").replace(b"p{3.1cm}@{}", b"p{3.51cm}@{}")
+    expected = expected.replace(b"Content", b"Contents")
+    assert (root / part).read_bytes() == expected
+    assert b"Remote edit" in draft.read_bytes() and b"X,r:35.1mm]" in draft.read_bytes()
+    assert (root / master).read_bytes() == saved
+    request(root, "clean", part)
+    change(root / part, "{3.51cm}", "{3.25cm}")
+    request(root, "applied", part, "sync")
+    assert b"X,r:32.5mm]" in draft.read_bytes()
+    request(root, "clean", master)
+    change(draft, "X,r:32.5mm]", "X,r:25%]")
+    unchanged = snapshot(root)
+    error = request(root, "error", master, "sync")
+    assert "列幅" in error["error"] and snapshot(root) == unchanged
+
+
 def hooks(root):
     root.mkdir()
     # Injected matter has no unique source. The literal body before and
@@ -2323,6 +2377,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, table_widths, hooks, switched_slides, outline, macro_definitions, style_definitions, inline_notes, page_titles, typed_references, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

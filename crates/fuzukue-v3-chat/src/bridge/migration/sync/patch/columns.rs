@@ -1,0 +1,317 @@
+//! Project literal column widths back to the author's p{...}.
+//! Keep the original unit, hooks, rules and surrounding spaces.
+//! The entire document is re-imported before any write.
+use super::super::super::{
+    normalize::length_bp,
+    syntax::{branch, command, group, opaque, option},
+};
+use super::{BTreeMap, Leaf, Patch};
+
+fn specs(source: &str) -> impl Iterator<Item = &str> {
+    let mut fence = 0;
+    source.lines().filter_map(move |line| {
+        let line = line.trim();
+        let ticks = line.bytes().take_while(|b| *b == b'`').count();
+        if ticks >= 3 {
+            if fence == 0 {
+                fence = ticks;
+            } else if ticks >= fence && ticks == line.len() {
+                fence = 0;
+            }
+            return None;
+        }
+        if fence > 0 {
+            return None;
+        }
+        let line = line.strip_prefix(r"\table")?.trim_start();
+        if !line.starts_with(['(', '[']) {
+            return None;
+        }
+        let (_, args) = line.split_once('[')?;
+        let (args, end) = args.split_once(']')?;
+        end.trim_start().starts_with([':', '{']).then_some(args)
+    })
+}
+
+fn number(s: &str) -> Option<f64> {
+    if s.len() > 32 || !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|v| *v > 0. && *v < 100_000.)
+}
+
+fn dimension(column: &str) -> Option<(&str, &str)> {
+    let width = column.trim().trim_matches('|').rsplit(':').next()?.trim();
+    let unit = ["mm", "bp", "%"]
+        .into_iter()
+        .find(|suffix| width.ends_with(suffix))?;
+    let value = width.strip_suffix(unit)?.trim_end();
+    number(value)?;
+    Some((value, unit))
+}
+
+struct Edit<'a> {
+    table: usize,
+    column: usize,
+    old: &'a str,
+    new: &'a str,
+    unit: &'a str,
+}
+
+fn changes<'a>(before: &'a str, after: &'a str) -> Option<Vec<Edit<'a>>> {
+    if !before.contains(r"\table") {
+        return None;
+    }
+    let mut after = specs(after);
+    let mut edits = Vec::new();
+    for (table, prior) in specs(before).enumerate() {
+        let next = after.next()?;
+        if prior == next {
+            continue;
+        }
+        let mut columns = next.split(',');
+        for (column, col) in prior.split(',').enumerate() {
+            let other = columns.next()?;
+            if other == col {
+                continue;
+            }
+            let (old, unit) = dimension(col)?;
+            let (new, suffix) = dimension(other)?;
+            if suffix != unit || edits.len() >= 128 {
+                return None;
+            }
+            if number(old)? != number(new)? {
+                edits.push(Edit {
+                    table,
+                    column,
+                    old,
+                    new,
+                    unit,
+                });
+            }
+        }
+        if columns.next().is_some() {
+            return None;
+        }
+    }
+    (after.next().is_none() && !edits.is_empty()).then_some(edits)
+}
+
+pub(in super::super) fn changed(before: &str, after: &str) -> bool {
+    // Even a change we cannot project (e.g. switching units or editing an
+    // opaque column type) must not disappear into a flattened printout.
+    specs(before).zip(specs(after)).any(|(a, b)| {
+        a != b
+            && a.split(',')
+                .chain(b.split(','))
+                .any(|c| dimension(c).is_some())
+    })
+}
+
+// Only count top-level declarations. A 'p' can occur anywhere inside
+// an @{...} or >{...} argument, including in a control sequence.
+fn fixed(spec: &str, column: usize) -> Option<&str> {
+    let mut s = spec.trim_start();
+    let mut n = 0;
+    while !s.is_empty() {
+        let (kind, rest) = s.split_at_checked(1)?;
+        match kind {
+            "|" => s = rest,
+            ">" | "<" | "@" => s = group(rest)?.1,
+            "l" | "c" | "r" | "X" => {
+                n += 1;
+                s = rest;
+            }
+            "p" => {
+                let (width, rest) = group(rest)?;
+                if n == column {
+                    return Some(width.trim());
+                }
+                n += 1;
+                s = rest;
+            }
+            _ => return None,
+        }
+        s = s.trim_start();
+    }
+    None
+}
+
+fn tables<'a>(
+    files: &'a BTreeMap<String, String>,
+    leaves: &'a [Leaf],
+) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut result = Vec::new();
+    let flags = BTreeMap::from([("true".into(), true), ("false".into(), false)]);
+    for leaf in leaves {
+        let mut s = files.get(&leaf.path)?.get(leaf.start..leaf.end)?;
+        let mut resume = Vec::new();
+        loop {
+            let Some(i) = s.find(['\\', '%']) else {
+                let Some(rest) = resume.pop() else { break };
+                s = rest;
+                continue;
+            };
+            s = &s[i..];
+            if let Some(t) = opaque(s) {
+                s = t;
+                continue;
+            }
+            let (cmd, tail) = command(s)?;
+            s = tail;
+            if matches!(cmd, "iftrue" | "iffalse") {
+                if resume.len() >= 32 {
+                    return None;
+                }
+                let (yes, no, rest) = branch(s, &flags)?;
+                resume.push(rest);
+                s = if cmd == "iftrue" { yes } else { no };
+                continue;
+            }
+            if cmd != "begin" {
+                continue;
+            }
+            let (name, t) = group(s)?;
+            s = match name {
+                "tabularx" => group(t)?.1,
+                "tabular" | "longtable" => t,
+                _ => continue,
+            };
+            let (args, t) = group(option(s).map_or(s, |(_, t)| t))?;
+            result.push((leaf.path.as_str(), args));
+            s = t;
+        }
+    }
+    Some(result)
+}
+
+fn replace<'a>(width: &'a str, edit: &Edit<'_>) -> Option<(&'a str, String)> {
+    let raw = width
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '\\')
+        .trim_end();
+    let origin = width.strip_prefix(raw)?.trim_start();
+    let (factor, tolerance) = match (edit.unit, origin) {
+        ("%", r"\linewidth" | r"\textwidth") => (100., 5e-7),
+        ("mm", "cm") => (10., 5e-7),
+        ("mm", "mm") => (1., 5e-7),
+        ("bp", "bp" | "mm" | "cm" | "pt" | "in") => (length_bp(&format!("1{origin}"))?, 0.0005),
+        _ => return None,
+    };
+    let previous = if raw.is_empty() && edit.unit == "%" {
+        1.
+    } else {
+        number(raw)?
+    };
+    if (previous * factor - number(edit.old)?).abs() > tolerance {
+        return None;
+    }
+    let target = number(edit.new)?;
+    // Physical lengths are normalized to 0.001 bp. Prefer a short decimal
+    // such as 3.5cm to an expansion of that rounded value.
+    for places in 0..=8 {
+        let mut text = format!("{:.*}", places, target / factor);
+        if (number(&text).unwrap_or(0.) * factor - target).abs() < tolerance {
+            if raw.starts_with('.') && text.starts_with("0.") {
+                text.remove(0);
+            }
+            return Some((raw, text));
+        }
+    }
+    None
+}
+
+pub(super) fn project(
+    before: &str,
+    after: &str,
+    files: &BTreeMap<String, String>,
+    leaves: &[Leaf],
+) -> Option<(String, Vec<Patch>)> {
+    let edits = changes(before, after)?;
+    let tables = tables(files, leaves)?;
+    if tables.len() != specs(before).count() {
+        return None;
+    }
+    let mut patches = Vec::new();
+    let mut clean = after.to_string();
+    for edit in edits.into_iter().rev() {
+        let (path, args) = tables.get(edit.table).copied()?;
+        let (raw, text) = replace(fixed(args, edit.column)?, &edit)?;
+        let start = raw.as_ptr().addr() - files[path].as_ptr().addr();
+        patches.push(Patch {
+            path: path.into(),
+            start,
+            end: start + raw.len(),
+            text,
+        });
+        let at = edit.new.as_ptr().addr() - after.as_ptr().addr();
+        clean.replace_range(at..at + edit.new.len(), edit.old);
+    }
+    Some((clean, patches))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit(input: &str, before: &str, after: &str) -> Option<String> {
+        let path = "paper.tex".to_owned();
+        let files = BTreeMap::from([(path.clone(), input.into())]);
+        let leaf = Leaf {
+            path,
+            start: 0,
+            end: input.len(),
+        };
+        let (clean, edits) = project(before, after, &files, &[leaf])?;
+        assert_eq!(before, clean);
+        let mut result = input.to_owned();
+        for e in edits {
+            result.replace_range(e.start..e.end, &e.text);
+        }
+        Some(result)
+    }
+
+    #[test]
+    fn units_keep_their_spelling_in_active_columns() {
+        let original = r"\iffalse
+            \begin{tabular}{p{.25\linewidth}}unused\end{tabular}
+            \else
+            \iftrue
+              \begin{longtable}[l]{|p{.25\linewidth}|p{0.50\textwidth}|p{ 1.25 cm }|}
+              A & B & C\\
+              \end{longtable}
+            \else
+              \begin{tabular}{p{3cm}}hidden\end{tabular}
+            \fi\fi";
+        let before = r"```text
+\table[8mm]:
+```
+    \table[|25%,|50%,|35.433bp|]:";
+        let after = before.replace("25%,|50%,|35.433bp", "30%,|45%,|42.52bp");
+        let expected = original.replace(
+            r".25\linewidth}|p{0.50\textwidth}|p{ 1.25 cm",
+            r".3\linewidth}|p{0.45\textwidth}|p{ 1.5 cm",
+        );
+        assert_eq!(edit(original, before, &after), Some(expected));
+        assert_eq!(
+            edit(
+                r"\begin{tabular}{p{\linewidth}}",
+                r"\table[100%]:",
+                r"\table[80%]:"
+            )
+            .as_deref(),
+            Some(r"\begin{tabular}{p{0.8\linewidth}}")
+        );
+    }
+
+    #[test]
+    fn no_guessing_on_macros_stale_dimensions_or_extra_tables() {
+        for tex in [
+            r"\begin{tabular}{p{\Col}}",
+            r"\begin{tabular}{p{2.9cm}}",
+            r"\begin{tabular}{p{3cm}}\begin{tabular}{p{3cm}}",
+            r"\begin{verbatim}\begin{tabular}{p{3cm}}\end{verbatim}",
+        ] {
+            assert!(edit(tex, r"\table[30mm]:", r"\table[31mm]:").is_none());
+        }
+    }
+}
