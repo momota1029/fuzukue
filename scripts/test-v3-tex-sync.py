@@ -1782,7 +1782,7 @@ Duplicate & Another example
 
 def hooks(root):
     root.mkdir()
-    # Injected matter has no unique source. The literal body before and
+    # The injected copy is not a source. The literal body before and
     # after a child include must still accept navigation and single edits.
     text = r"""\documentclass{amsart}
 \title{Métrique}
@@ -1949,7 +1949,7 @@ The second paragraph.
     writer = ('amsart(size=11, tags="right", leading=16.25, indent=8, hyphen_pages=true, '
               'ragged_bottom=true, emergency_stretch=2, manuscript::get())')
     assert writer in yu.read_text(encoding="utf-8")
-    local = ('layout="yumark", line_breaks="tex", overfull="reflow", '
+    local = ('layout="yumark", line_breaks="tex", overfull="reflow", hyphen_limit=2, '
              'balance=line_balance(line=200, hyphen=4000, consecutive=15000), ')
     change(yu, "amsart(", "amsart(" + local)
     request(root, "applied", yu.name, "sync")
@@ -1996,6 +1996,55 @@ The conclusion holds under these assumptions.
     change(tex, "A second line", "A longer line")
     request(root, "applied", tex.name, "sync")
     assert yu.read_text(encoding="utf-8") == body.replace("Research", "Lake").replace("second", "longer")
+    request(root, "clean", yu.name, "sync")
+
+
+def hooked_credits(root):
+    root.mkdir()
+    main, yu = root / "main.tex", root / "main.yu"
+    source = r"""\documentclass{amsart}
+\usepackage{xcolor}
+\title{A small test}
+\author{A. Writer}
+\thanks{\textcolor{red}{Department of Mathematics\\Old address}\\[.4ex]\textcolor{blue}{New address\\Supported by a grant}}
+\AtBeginDocument{%
+\address{First hall}%
+\email{author@example.org}%
+\subjclass[2020]{Primary 53C23; Secondary 28A33}%
+\keywords{A family of sets, $\Gamma$-calculus}%
+\begin{abstract}
+A short abstract.
+\end{abstract}}
+\begin{document}
+\maketitle
+\section{First}
+First section text. % Keep this comment.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", main.name, "sync")
+    body = yu.read_bytes()
+    assert br'\linebreak(unit="ex", 0.4)' in body
+    preview = request(root, "preview", main.name, "preview")
+    for word in (b"First hall", b"author@example.org", b"short abstract"):
+        offset = source.index(word)
+        positions = {c + offset - a for a, b, c, _ in preview["spans"][main.name] if a <= offset < b}
+        assert positions == {body.index(word)}, word
+    # Simultaneous edits in the same literal hook, across an explicit
+    # line break and after the inserted copy of the abstract.
+    for file, old, new in [
+        (yu, "First hall", "Second hall"),
+        (yu, "short abstract", "long abstract"),
+        (yu, "a grant", "two grants"),
+        (main, "family of sets", "family of maps"),
+        (main, "First section text", "Revised section text"),
+    ]:
+        change(file, old, new)
+        source = source.replace(old.encode(), new.encode())
+        body = body.replace(old.encode(), new.encode())
+    request(root, "applied", yu.name, "sync")
+    assert main.read_bytes() == source
+    assert yu.read_bytes() == body
     request(root, "clean", yu.name, "sync")
 
 
@@ -2161,7 +2210,7 @@ The second paragraph.
                     "explicit_hyphen_penalty=0", "relation_penalty=350", "binary_penalty=800",
                     "adjacent_demerits=8888", "double_hyphen_demerits=11000", "final_hyphen_demerits=-5"]:
             assert arg + "," in body, body
-        change(yu, "hyphen_penalty=700", "hyphen_penalty=10000")
+        change(yu, "hyphen_penalty=700", "hyphen_limit=2, hyphen_penalty=10000")
         change(yu, "tolerance=900,", "")
         change(yu, "adjacent_demerits=8888", "adjacent_demerits=10100")
         change(yu, "second paragraph.", "revised paragraph.")
@@ -2174,6 +2223,7 @@ The second paragraph.
         request(folder, "applied", tex.name, "sync")
         text = yu.read_text(encoding="utf8")
         assert "explicit_hyphen_penalty" not in text and "hyphen_penalty=10000," in text, text
+        assert text.count("hyphen_limit=2,") == 1, text
         request(folder, "clean", yu.name, "sync")
 
 
@@ -3366,6 +3416,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

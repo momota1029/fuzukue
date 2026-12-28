@@ -203,7 +203,8 @@ pub(super) fn saved(
         &Value::Null
     };
     let notation = Notation::on_disk(source);
-    let positions = patch::positions(&notation, &texts, &book.leaves, commands)?;
+    let mut positions = patch::positions(&notation, &texts, &book.leaves, commands)?;
+    positions.contacts(&notation.text, &texts, &book.leaves, entry);
     let includes = positions.include_targets(&book.inclusions);
     if let Some(cursor) = cursor {
         let target = cursor.target(opened, draft, source, &texts, &positions, &includes)?;

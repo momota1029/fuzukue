@@ -269,7 +269,9 @@ impl Document {
         entries.extend(data.thanks.into_iter().map(|t| ("thanks".to_owned(), t)));
         entries.extend(data.contacts.into_iter().map(|(r, t)| (r.to_owned(), t)));
         for (role, text) in entries {
-            let mut text = text.trim().replace(r"\\", " ").replace(['\r', '\n'], " ");
+            // A physical wrap in the source is whitespace. Keep authored
+            // breaks for the normalizer, including in a first-page thanks.
+            let mut text = text.trim().replace(['\r', '\n'], " ");
             if text.is_empty() {
                 continue;
             }

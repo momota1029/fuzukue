@@ -34,7 +34,7 @@ pub(super) use graphics::PdfPage;
 mod frame_rules;
 mod hooks;
 mod hyperref;
-pub(super) use hooks::document_hooks;
+pub(super) use hooks::{document_hooks, hook_credits};
 mod jsclasses;
 mod layout;
 pub(super) use layout::points as length_bp;
@@ -221,21 +221,53 @@ fn display_edges(content: &str) -> Option<(bool, bool)> {
     last.map(|ends| (first, ends))
 }
 
-fn inline_color_body(body: &str) -> bool {
+// A length following \\ belongs to that line, not to a new paragraph.
+// Keep relative units until the renderer knows the size at the break.
+fn spaced_break(tail: &str) -> Option<(String, &str)> {
+    let (length, rest) = option(tail)?;
+    let s = length.trim();
+    let unit = ["pt", "bp", "mm", "cm", "in", "ex", "em"]
+        .into_iter()
+        .find(|&u| s.ends_with(u))?;
+    let n: f64 = s.strip_suffix(unit)?.trim().parse().ok()?;
+    if !n.is_finite() || n.abs() > 10000. || !jsclasses::continues_text(rest) {
+        return None;
+    }
+    let value = theme::native::number(n);
+    let code = if n == 0.0 {
+        r"\newline()".into()
+    } else if unit == "pt" {
+        format!(r"\linebreak({value})")
+    } else {
+        format!(r#"\linebreak(unit="{unit}", {value})"#)
+    };
+    Some((code, rest))
+}
+
+fn inline_color_body(mut body: &str, breaks: bool) -> bool {
     // Look at the entire control word. In particular, \partial and
     // \parallel inside inline math do not start a new paragraph.
-    !body.trim().is_empty()
-        && !body.contains("$$")
-        && !body.contains("\n\n")
-        && !body.match_indices('\\').any(|(i, _)| {
-            matches!(
-                command(&body[i..]),
-                Some((
-                    "begin" | "par" | "parbox" | "paragraph" | "parskip" | "parindent" | "\\" | "[",
-                    _
-                ))
-            )
-        })
+    if body.trim().is_empty() || body.contains("$$") || body.contains("\n\n") {
+        return false;
+    }
+    while let Some(i) = body.find('\\') {
+        let Some((cmd, tail)) = command(&body[i..]) else {
+            return false;
+        };
+        match cmd {
+            "begin" | "par" | "parbox" | "paragraph" | "parskip" | "parindent" | "[" => {
+                return false
+            }
+            "\\" if !breaks
+                || (tail.trim_start().starts_with(['*', '[']) && spaced_break(tail).is_none())
+                || !jsclasses::continues_text(tail) =>
+            {
+                return false
+            }
+            _ => body = tail,
+        }
+    }
+    true
 }
 
 fn after_paragraph(before: &str) -> bool {
@@ -811,6 +843,7 @@ impl Document {
         let mut preamble = "";
         let mut declaration_lines = Vec::new();
         let mut amsart = false;
+        let mut begin_hooks = Vec::new();
         while !rest.is_empty() {
             if let Some(t) = opaque(rest) {
                 rest = t;
@@ -962,6 +995,13 @@ impl Document {
                     }
                 }
                 if amsart {
+                    if cmd == "AtBeginDocument" {
+                        if let Some((body, tail)) = group(t) {
+                            begin_hooks.push(body);
+                            rest = tail;
+                            continue;
+                        }
+                    }
                     if matches!(cmd, "title" | "author") {
                         doc.credits.running(cmd, t);
                     }
@@ -1008,6 +1048,10 @@ impl Document {
             doc.operators.clear();
             doc.metadata.clear();
             doc.credits = Default::default();
+        } else {
+            for body in begin_hooks {
+                hooks::credits(body, &mut doc.credits);
+            }
         }
         let body = &source[preamble.len()..];
         doc.slides = body.contains(r"\begin{frame}")
@@ -4691,7 +4735,7 @@ impl Document {
                                 }
                                 _ => (None, body),
                             };
-                            if inline_color_body(body)
+                            if inline_color_body(body, false)
                                 && !body.contains(r"\qrcode")
                                 && !body.contains(r"\includegraphics")
                             {
@@ -4733,7 +4777,13 @@ impl Document {
                                 self.emit("\n\n}\n\n");
                                 self.paragraph();
                                 next = after;
-                            } else if inline_color_body(body) {
+                            } else if inline_color_body(
+                                body,
+                                !self.slides
+                                    && !self.ams_manual
+                                    && !self.centered
+                                    && self.lists.is_empty(),
+                            ) {
                                 if let Some([r, g, b]) = ink {
                                     // The argument is a local group. A size declaration
                                     // here must not split a frame inside an inline span.
@@ -5557,6 +5607,20 @@ impl Document {
                     };
                     self.emit(format!(r#"\appendix({short}"{level}")"#));
                     self.paragraph();
+                }
+                "\\" if !self.slides
+                    && !self.ams_manual
+                    && !self.centered
+                    && self.lists.is_empty()
+                    && !self.text.trim_end().is_empty()
+                    && !after_paragraph(&self.text)
+                    && spaced_break(t).is_some() =>
+                {
+                    let (code, tail) = spaced_break(t).unwrap();
+                    self.text
+                        .truncate(self.text.trim_end_matches([' ', '\t', '\r', '\n']).len());
+                    self.emit(code);
+                    next = jsclasses::after_control_word(tail);
                 }
                 "\\" | "newline" | "linebreak"
                     if !self.slides

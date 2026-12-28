@@ -216,7 +216,16 @@ pub(super) fn continues_text(s: &str) -> bool {
         return matches!(
             super::command(rest),
             Some((
-                "textbf" | "textit" | "emph" | "textrm" | "texttt" | "ref" | "eqref" | "cite" | "(",
+                "textbf"
+                    | "textit"
+                    | "emph"
+                    | "textrm"
+                    | "texttt"
+                    | "textcolor"
+                    | "ref"
+                    | "eqref"
+                    | "cite"
+                    | "(",
                 _
             ))
         );

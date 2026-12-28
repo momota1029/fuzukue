@@ -1703,6 +1703,79 @@ Words.
     }
 
     #[test]
+    fn ams_static_hook_keeps_the_credits_with_the_abstract() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\title{A small article}
+\author{A. Writer}
+\AtBeginDocument{%
+\address{First hall}%
+\email{author@example.org}%
+\subjclass[2020]{Primary 53C23; Secondary 28A33}%
+\keywords{A family of sets, $\Gamma$-calculus}%
+\begin{abstract}
+A short abstract.
+\end{abstract}}
+\keywords{Initial keywords}
+\begin{document}
+\maketitle
+\section{First}
+Text.
+\end{document}",
+            &[
+                r"\subject: Primary 53C23; Secondary 28A33.",
+                r"\keywords: A family of sets, $ ",
+                r"\address: First hall",
+                r"\email: author@example.org",
+                r"\abstract: ",
+                "A short abstract.",
+                "# First",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_first_page_line_gaps_stay_inside_the_colored_credit() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{xcolor}
+\title{Spacing}
+\author{A. Writer}
+\thanks{\textcolor{red}{First hall\\First contact}\\[.4ex]\textcolor{blue}{Second hall\\Second contact}}
+\begin{document}
+\maketitle
+First statement.\\[2pt]Next statement.
+\end{document}",
+            &[
+                r"\thanks",
+                r"First hall\newline()First contact",
+                r#"\linebreak(unit="ex", 0.4)"#,
+                r"Second hall\newline()Second contact",
+                r"First statement.\linebreak(2.0)Next statement.",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_thanks_retains_an_authored_linebreak() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\title{A small article}
+\author{A. Writer}
+\thanks{A long
+department name\\Corresponding author: \texttt{author@example.org}}
+\begin{document}
+\maketitle
+Text.
+\end{document}",
+            &[
+                r"\thanks",
+                r"A long department name\newline()Corresponding author:",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_title_keeps_multiple_authors_and_first_page_credits() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

@@ -26,8 +26,8 @@ pub(super) struct Leaf {
     pub end: usize,
 }
 
-// copy_part receives suffixes of one input. Keep the interval of
-// verbatim text in that input and its byte offset on disk.
+// copy_part receives suffixes of one input. The prefix up to 'original'
+// and the body after any inserted hook are verbatim ranges on disk.
 struct Origin {
     end: usize,
     body: std::ops::Range<usize>,
@@ -986,14 +986,26 @@ impl Book {
     fn copy_part(&mut self, path: &str, origin: &Origin, start: &str, remaining: usize) {
         let text = &start[..start.len() - remaining];
         self.tex.push_str(text);
-        let begin = (origin.end - start.len()).max(origin.body.start);
-        let end = (origin.end - remaining).min(origin.body.end);
-        if begin < end && path.to_ascii_lowercase().ends_with(".tex") {
-            self.leaves.push(Leaf {
-                path: path.to_owned(),
-                start: origin.original + (begin - origin.body.start),
-                end: origin.original + (end - origin.body.start),
-            });
+        if !path.to_ascii_lowercase().ends_with(".tex") {
+            return;
+        }
+        let begin = origin.end - start.len();
+        let end = origin.end - remaining;
+        // The literal preamble contains the editable title, credits and
+        // hook text. Never map the second copy inserted after \maketitle.
+        for (span, offset) in [
+            (0..origin.original, 0),
+            (origin.body.clone(), origin.original),
+        ] {
+            let from = begin.max(span.start);
+            let to = end.min(span.end);
+            if from < to {
+                self.leaves.push(Leaf {
+                    path: path.to_owned(),
+                    start: offset + (from - span.start),
+                    end: offset + (to - span.start),
+                });
+            }
         }
     }
 

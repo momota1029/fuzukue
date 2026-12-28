@@ -1,6 +1,6 @@
 //! Recover literal front and back matter stored by card generators in
-//! document hooks. Only materialize a static abstract or a single literal
-//! input. Keep it on the same include, cycle and revision path as the body.
+//! document hooks. Only recognize explicit AMS credits, a static abstract
+//! or one literal input. Keep the body's origin and include checks intact.
 use super::{command, declaration, group, opaque, skip_option};
 
 fn skip(mut s: &str) -> &str {
@@ -21,23 +21,54 @@ fn literal_input(s: &str) -> Option<&str> {
         .then(|| &s[..s.len() - after.len()])
 }
 
-fn summary(mut body: &str) -> Option<&str> {
+// Validate the entire hook before taking a field from it. A conditional,
+// declaration or unknown command can change the meaning of earlier fields.
+fn front(source: &str) -> Option<(&str, Option<&str>)> {
+    let mut body = source;
     loop {
         body = skip(body);
+        if body.is_empty() {
+            return Some((source, None));
+        }
         let (cmd, t) = command(body)?;
         match cmd {
-            "address" | "email" | "subjclass" | "keywords" => body = group(skip_option(t))?.1,
+            "address" | "email" | "subjclass" | "keywords" | "thanks" => {
+                body = group(skip_option(t))?.1
+            }
             "begin" => {
                 let ("abstract", inner) = group(t)? else {
                     return None;
                 };
                 let (_, tail) = inner.split_once(r"\end{abstract}")?;
-                return skip(tail)
-                    .is_empty()
-                    .then(|| &body[..body.len() - tail.len()]);
+                let credits = &source[..source.len() - body.len()];
+                let text = &body[..body.len() - tail.len()];
+                return skip(tail).is_empty().then_some((credits, Some(text)));
             }
             _ => return None,
         }
+    }
+}
+
+fn summary(body: &str) -> Option<&str> {
+    front(body)?.1
+}
+
+pub(in super::super) fn hook_credits(body: &str) -> Option<&str> {
+    Some(front(body)?.0)
+}
+
+/// A begin-document hook runs after the last preamble assignment.
+/// Copy the declarations into the class's existing metadata, never into
+/// the body, so addresses and keywords keep their own roles and spelling.
+pub(super) fn credits(body: &str, fields: &mut super::credits::Credits) {
+    let Some(mut rest) = hook_credits(body) else {
+        return;
+    };
+    while let Some((cmd, tail)) = command(skip(rest)) {
+        let Some(after) = fields.read(cmd, tail) else {
+            return;
+        };
+        rest = after;
     }
 }
 
@@ -166,6 +197,22 @@ pub(in super::super) fn document_hooks(source: &str) -> Option<Hooked> {
         body: first..first + len,
         original,
     })
+}
+
+#[test]
+fn conditional_and_partial_title_hooks_are_not_credits() {
+    for source in [
+        r"\keywords{Initial}\ifdraft\address{Only draft}\fi",
+        r"\keywords{Initial}\unknown{Something}",
+        r"\thanks{Initial}\begin{abstract}A\end{abstract}\ignored",
+        r"\input{other}",
+    ] {
+        assert!(front(source).is_none(), "{source}");
+    }
+    assert_eq!(
+        front(r"\address{Here}\keywords{Math}"),
+        Some((r"\address{Here}\keywords{Math}", None))
+    );
 }
 
 #[test]

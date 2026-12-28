@@ -149,7 +149,8 @@ pub(super) fn preview(request: Value) -> Result<Value> {
     let notation = fuzukue_v3::math::for_composer(&fuzukue_v3::layout::normalize(&source));
     // A very large edit may exceed the token alignment budget. Its preview
     // remains useful even if it has no reliable forward/inverse search.
-    let positions = patch::positions(&notation, &texts, &leaves, &report).unwrap_or_default();
+    let mut positions = patch::positions(&notation, &texts, &leaves, &report).unwrap_or_default();
+    positions.contacts(&notation.text, &texts, &leaves, &entry);
     let includes = positions.include_targets(&inclusions);
     files.insert(leaf(&draft).to_owned(), notation.text);
     Ok(json!({
