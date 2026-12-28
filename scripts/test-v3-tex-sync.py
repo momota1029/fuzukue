@@ -2121,6 +2121,45 @@ A new paragraph.
     request(root, "clean", yu.name, "sync")
 
 
+def short_authors(root):
+    root.mkdir(parents=True)
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass{amsart}
+\title[Maps]{Maps between intervals}
+\author[A. West]{Alice West}
+\thanks{With support from the group.}
+\author{Bob East} % no short form
+\author[C. Hill]{Carla Hill}
+\begin{document}
+\maketitle
+The result follows from continuity.
+\newpage
+The second page contains the proof.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    body = yu.read_text(encoding="utf-8")
+    assert body.count(r"\author") == 3, body
+    for term in [r'\author(short="A. West"){Alice West}', r'\author: Bob East',
+                 r'\author(short="C. Hill"){Carla Hill}', "With support from the group."]:
+        assert term in body, (term, body)
+    change(yu, "Carla Hill", "Carla Anne Hill")
+    request(root, "applied", yu.name, "sync")
+    after = original.replace(b"Carla Hill", b"Carla Anne Hill")
+    assert tex.read_bytes() == after, tex.read_bytes()
+    change(yu, "C. Hill", "C. A. Hill")
+    request(root, "applied", yu.name, "sync")
+    after = after.replace(b"C. Hill", b"C. A. Hill")
+    assert tex.read_bytes() == after, tex.read_bytes()
+    change(tex, "A. West", "A. M. West")
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf-8") == body.replace(
+        "Carla Hill", "Carla Anne Hill").replace("A. West", "A. M. West").replace(
+        "C. Hill", "C. A. Hill")
+    request(root, "clean", yu.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -3042,6 +3081,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

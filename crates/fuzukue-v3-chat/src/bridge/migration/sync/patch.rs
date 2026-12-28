@@ -6,6 +6,7 @@ mod align;
 mod ams;
 pub(super) mod columns;
 mod commands;
+mod credits;
 pub(super) mod definitions;
 mod formula;
 mod lists;
@@ -744,7 +745,11 @@ fn text_edits(
         }
     }
     let mut hits = aligned(&old, &raw, tex)?;
-    if !tex {
+    if tex {
+        if let Some(entry) = map["sync"]["entry"].as_str() {
+            credits::fill(before, &old, &raw, files, leaves, entry, &mut hits);
+        }
+    } else {
         repeated::fill(before, &old, &changes, &raw, files, leaves, &mut hits);
     }
     let reverse = Correspondence {

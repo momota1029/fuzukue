@@ -1495,7 +1495,7 @@ impl Document {
         self.paragraph();
         Ok(true)
     }
-    fn front(&mut self, field: &str, body: &str, depth: usize) -> Result<()> {
+    fn front(&mut self, field: &str, body: &str, depth: usize, short: Option<&str>) -> Result<()> {
         if body.trim().is_empty() {
             return Ok(());
         }
@@ -1509,8 +1509,8 @@ impl Document {
             });
             self.render_title(body, depth + 1)?;
             self.text.push('}');
-        } else if self.layout.ams.is_some() && self.credits.front_name(field) != field {
-            let name = self.credits.front_name(field);
+        } else if let Some(short) = short {
+            let name = credits::named(field, short);
             self.emit(format!("\\{name}{{"));
             self.render(body.trim(), depth + 1)?;
             self.emit("}");
@@ -1600,9 +1600,9 @@ impl Document {
             }
             if field == "author" && self.layout.ams.is_some() {
                 if let Some(authors) = self.credits.separate_authors() {
-                    for author in authors {
+                    for (short, author) in authors {
                         let name = self.credits.extract_thanks(&metadata_lines(&author));
-                        self.front("author", &name, depth)?;
+                        self.front("author", &name, depth, short.as_deref())?;
                     }
                     continue;
                 }
@@ -1623,7 +1623,8 @@ impl Document {
                     // A second line can be an affiliation, not a coauthor.
                     // Cover sheets may also group a degree and bilingual title.
                     self.paragraph();
-                    self.emit(format!("\\{}{{\n\n", self.credits.front_name(field)));
+                    let name = self.credits.short(field).map(|s| credits::named(field, &s));
+                    self.emit(format!("\\{}{{\n\n", name.as_deref().unwrap_or(field)));
                     let mut lines = value.as_str();
                     loop {
                         let (line, tail) = metadata_row(lines);
@@ -1652,7 +1653,7 @@ impl Document {
                             self.paragraph();
                             self.emit("\\authors{\n\n");
                             for author in names {
-                                self.front("author", author, depth)?;
+                                self.front("author", author, depth, None)?;
                             }
                             self.emit("}");
                             self.paragraph();
@@ -1729,7 +1730,13 @@ impl Document {
                     } else {
                         style
                     };
-                    self.front(subtitle_field.unwrap_or(style), &content, depth)?;
+                    let field = subtitle_field.unwrap_or(style);
+                    let short = if self.layout.ams.is_some() {
+                        self.credits.short(field)
+                    } else {
+                        None
+                    };
+                    self.front(field, &content, depth, short.as_deref())?;
                     if wrap {
                         self.emit("}");
                         self.paragraph();

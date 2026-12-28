@@ -60,6 +60,10 @@ pub(super) struct Credits {
     contacts: Vec<(&'static str, String)>,
 }
 
+pub(super) fn named(role: &str, short: &str) -> String {
+    format!(r#"{role}(short="{}")"#, verbatim::quoted(short, false))
+}
+
 impl Credits {
     pub(super) fn read<'a>(&mut self, cmd: &str, text: &'a str) -> Option<&'a str> {
         if !matches!(
@@ -105,8 +109,8 @@ impl Credits {
         }
     }
 
-    pub(super) fn front_name(&self, role: &str) -> String {
-        let label = match role {
+    pub(super) fn short(&self, role: &str) -> Option<String> {
+        match role {
             "title" => self.short_title.clone(),
             "author" if !self.short_authors.is_empty() => self
                 .short_authors
@@ -115,11 +119,6 @@ impl Credits {
                 .collect::<Option<Vec<_>>>()
                 .map(|v| v.join(", ")),
             _ => None,
-        };
-        if let Some(text) = label {
-            format!(r#"{role}(short="{}")"#, verbatim::quoted(&text, false))
-        } else {
-            role.to_string()
         }
     }
 
@@ -152,13 +151,23 @@ impl Credits {
         author_line(&self.authors)
     }
 
-    pub(super) fn separate_authors(&self) -> Option<Vec<String>> {
-        // Short running heads and multiline names can belong to the whole
-        // group. Keep those together until their boundaries are explicit.
-        (self.authors.len() > 1
-            && self.short_authors.iter().all(Option::is_none)
-            && self.authors.iter().all(|a| !a.contains(r"\\")))
-        .then(|| self.authors.clone())
+    pub(super) fn separate_authors(&self) -> Option<Vec<(Option<String>, String)>> {
+        // A short form on a single declaration containing \and belongs to
+        // the whole group. Never attach it to just the first person.
+        let paired = self.authors.len() == self.short_authors.len();
+        if self.authors.len() < 2
+            || !paired && self.short_authors.iter().any(Option::is_some)
+            || self.authors.iter().any(|a| a.contains(r"\\"))
+        {
+            return None;
+        }
+        Some(
+            self.authors
+                .iter()
+                .enumerate()
+                .map(|(i, body)| (self.short_authors.get(i).cloned().flatten(), body.clone()))
+                .collect(),
+        )
     }
 
     pub(super) fn extract_thanks(&mut self, mut s: &str) -> String {
@@ -180,6 +189,27 @@ impl Credits {
         }
         out
     }
+}
+
+#[test]
+fn short_names_are_scoped_to_their_own_declaration() {
+    let mut people = Credits::default();
+    people.running("author", "[A. West]{Alice West}");
+    people.author("Alice West");
+    people.running("author", "{Bob East}");
+    people.author("Bob East");
+    assert_eq!(
+        people.separate_authors().unwrap(),
+        [
+            (Some("A. West".to_owned()), "Alice West".to_owned()),
+            (None, "Bob East".to_owned()),
+        ]
+    );
+    let mut group = Credits::default();
+    group.running("author", r"[Team]{Alice West\and Bob East}");
+    group.author(r"Alice West\and Bob East");
+    assert!(group.separate_authors().is_none());
+    assert_eq!(group.short("author").as_deref(), Some("Team"));
 }
 
 // Running heads are short, unformatted text. An unsupported command
@@ -255,7 +285,7 @@ impl Document {
                 self.emit("}");
                 self.paragraph();
             } else {
-                self.front(&role, &text, depth)?;
+                self.front(&role, &text, depth, None)?;
             }
         }
         Ok(())
