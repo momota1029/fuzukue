@@ -2266,6 +2266,43 @@ def text_metrics(root):
     request(root, "clean", tex.name, "sync")
 
 
+def js_theorem_list(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass[uplatex,dvipdfmx,11pt]{jsarticle}
+\usepackage{amsthm,enumitem}
+\newtheorem{lemma}{Lemma}
+\setlist[enumerate]{leftmargin=2em,itemsep=0.25em}
+\begin{document}
+\begin{lemma}[基本形]\label{min}
+\begin{enumerate}[ label = (\alph*) , topsep=.4em ] % keep this
+  \item 最初の場合。
+  \item 次の場合。
+\end{enumerate}
+\end{lemma}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    label = 'label="(a)"'
+    style = label + ', upright=true'
+    assert label in yu.read_text(encoding="utf8")
+    change(yu, label, style)
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == original.replace(br"(\alph*)", br"\textup{(\alph*)}")
+    change(yu, style, label)
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == original
+    change(tex, r"(\alph*)", r"\textup{(\Alph*)}")
+    incoming = tex.read_bytes()
+    request(root, "applied", tex.name, "sync")
+    assert 'label="(A)", upright=true' in yu.read_text(encoding="utf8")
+    change(yu, "次の場合", "残りの場合")
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == incoming.replace("次の場合".encode(), "残りの場合".encode())
+    request(root, "clean", yu.name, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -3187,6 +3224,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, theorem_aliases, multiline_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

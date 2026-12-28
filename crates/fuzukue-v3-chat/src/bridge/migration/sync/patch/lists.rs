@@ -69,7 +69,25 @@ fn fields(brackets: &str) -> Option<BTreeMap<&str, &str>> {
     Some(out)
 }
 
-fn number(key: &str, value: &str) -> bool {
+fn supported(key: &str, value: &str) -> bool {
+    if key == "label" {
+        let marker = value
+            .strip_prefix(r"\textup{")
+            .and_then(|v| v.strip_suffix('}'))
+            .unwrap_or(value);
+        return matches!(
+            marker,
+            r"(\roman*)"
+                | r"(\Roman*)"
+                | r"(\alph*)"
+                | r"(\Alph*)"
+                | r"(\arabic*)"
+                | r"\arabic*)"
+                | r"\arabic*."
+                | r"\alph*."
+                | r"\Alph*."
+        );
+    }
     if key == "start" {
         return value
             .parse::<u32>()
@@ -105,11 +123,11 @@ fn local(before: &str, after: &str, source: &str) -> Option<String> {
         if old.get(key).copied() == Some(value) {
             continue;
         }
-        if !number(key, value) {
+        if !supported(key, value) {
             return None;
         }
         if let Some(&raw) = here.get(key) {
-            if !number(key, raw) {
+            if !supported(key, raw) {
                 return None;
             }
             let at = offset(source, raw);
@@ -148,6 +166,7 @@ pub(super) fn project(
         && !after.contains("leftmargin=")
         && !after.contains("topsep=")
         && !after.contains("start=")
+        && !after.contains("label=")
     {
         return None;
     }
@@ -253,6 +272,19 @@ mod tests {
             )
             .replace(".4em", "0.75em")
         );
+    }
+
+    #[test]
+    fn label_face_edits_touch_only_the_counter_pattern() {
+        let a = r"[label=(\alph*)]";
+        let b = r"[label=\textup{(\alph*)}]";
+        let raw = r"[ label = (\alph*) , topsep=.4em ]";
+        let edited = r"[ label = \textup{(\alph*)} , topsep=.4em ]";
+        assert_eq!(local(a, b, raw).as_deref(), Some(edited));
+        assert_eq!(local(b, a, edited).as_deref(), Some(raw));
+        assert_eq!(local(a, b, "[]").as_deref(), Some(b));
+        assert!(local(a, r"[label=\textup{\unknown}]", raw).is_none());
+        assert!(local(a, b, r"[label=\custom]").is_none());
     }
 
     #[test]

@@ -321,6 +321,9 @@ impl<'a> Sequence<'a> {
                         _ => 100_000,
                     };
                     options.push(format!(r#"label="{label}""#));
+                    if doc.layout.js.is_some() && upright(value) != value {
+                        options.push("upright=true".into());
+                    }
                 }
                 "label" if value == r"\textbullet" => {}
                 "start" if ordered => {
@@ -388,7 +391,17 @@ impl<'a> Sequence<'a> {
                 return None;
             }
             let label = explicit_style(&explicit)?;
-            options.retain(|s| !s.starts_with("label="));
+            options.retain(|s| !s.starts_with("label=") && s != "upright=true");
+            if doc.layout.js.is_some() {
+                let mut labels = explicit.iter().flatten().map(|s| upright(s) != *s);
+                let first = labels.next()?;
+                if labels.any(|upright| upright != first) {
+                    return None;
+                }
+                if first {
+                    options.insert(0, "upright=true".into());
+                }
+            }
             options.insert(0, format!(r#"label="{label}""#));
             bound = 100_000;
         }
@@ -514,6 +527,27 @@ fn local_lengths_keep_items_in_one_list_and_override_preamble_defaults() {
     assert_eq!(after, "After.");
     let (normal, _) = Sequence::read(&doc, "itemize", r"\item Later\end{itemize}").unwrap();
     assert_eq!(normal.options, ["spacing=0.5"]);
+}
+
+#[test]
+fn js_list_labels_keep_explicit_upright_independent_of_the_body() -> Result<()> {
+    let doc = Document::parse(
+        r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\usepackage{enumitem}
+\begin{document}本文。\end{document}",
+        false,
+    )?;
+    for (spec, expected) in [
+        (r"[label=(\alph*)]\item 一\item 二", false),
+        (r"[label=\textup{(\alph*)}]\item 一\item 二", true),
+        (r"\item[\textup{(a)}] 一\item[\textup{(b)}] 二", true),
+    ] {
+        let src = format!(r"{spec}\end{{enumerate}}");
+        let (list, _) = Sequence::read(&doc, "enumerate", &src).unwrap();
+        assert_eq!(list.options[0], r#"label="(a)""#);
+        assert_eq!(list.options.iter().any(|s| s == "upright=true"), expected);
+    }
+    Ok(())
 }
 
 #[test]
