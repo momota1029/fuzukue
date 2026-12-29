@@ -4135,6 +4135,7 @@ Normal again.
 \begin{document}
 \[\underbrace{x+y}_{a}+\overbrace{p+q}^n+\underbrace{x,y}_{i,j}\]
 \[\boxed{X \xrightarrow[j]{n} Y \xleftarrow{f} Z}\]
+\[A \xrightarrow[i]{} B \xleftarrow[j]{ } C\]
 \[\underbrace{x}_{}+\overbrace{y}\]
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
@@ -4147,6 +4148,8 @@ Normal again.
                 "boxed(",
                 "xrightarrow(n,j)",
                 "xleftarrow(f)",
+                r#"xrightarrow("",i)"#,
+                r#"xleftarrow("",j)"#,
                 "underbrace(x)+overbrace(y)",
             ],
         )

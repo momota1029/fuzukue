@@ -1966,7 +1966,7 @@ impl Document {
                     let (below, rest) = option(t).unwrap_or(("", t));
                     let (above, tail) = group(rest).context("Missing arrow label")?;
                     if matches!(cmd, "xrightarrow" | "xleftarrow" | "xmapsto")
-                        && !above.trim().is_empty()
+                        && (!above.trim().is_empty() || !below.trim().is_empty())
                     {
                         self.text.push_str(raw);
                         if !below.trim().is_empty() {
@@ -1975,7 +1975,9 @@ impl Document {
                             self.text.push(']');
                         }
                         self.text.push('{');
-                        self.formula_body(above, depth + 1, MathContext::Argument)?;
+                        if !above.trim().is_empty() {
+                            self.formula_body(above, depth + 1, MathContext::Argument)?;
+                        }
                         self.text.push('}');
                         s = tail;
                         continue;
