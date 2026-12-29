@@ -745,6 +745,13 @@ pub enum Request {
         base: String,
         state: Vec<String>,
     },
+    ManageInbox {
+        file: String,
+        app_id: String,
+        base: String,
+        names: Vec<String>,
+        action: InboxAction,
+    },
     ReadInbox {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         app_id: String,
@@ -1034,6 +1041,9 @@ pub struct Snapshot {
     pub previous: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<Vec<InboxItem>>,
+    /// Present only on servers that enforce retention. Never mix trash into inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_settings: Option<InboxSettings>,
     pub known: Known,
     pub source: Option<String>,
     pub app: Option<Vec<String>>,
@@ -1284,6 +1294,39 @@ pub const UPLOAD_COUNT: usize = 8;
 pub struct Upload {
     pub name: String,
     pub data: String,
+    // None inherits this conversation's setting. Older servers reject overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
+}
+
+pub const INBOX_MINUTES: &[u32] = &[10, 15, 30, 60, 180, 360, 720, 1440, 4320, 10080, 43200];
+pub const TRASH_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Retention {
+    #[default]
+    Normal,
+    Pinned,
+    Minutes(u32),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxAction {
+    Set(Retention),
+    Default(Retention),
+    Trash,
+    /// Permanently remove selected live entries. Purge only accepts trashed entries.
+    DeleteNow,
+    Restore,
+    Purge,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InboxSettings {
+    pub default: Retention,
+    pub trash: Vec<InboxItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1292,6 +1335,21 @@ pub struct InboxItem {
     pub sha256: String,
     pub bytes: usize,
     pub mime: String,
+    /// Zero means an upload from before retention support. Never guess its date.
+    #[serde(default)]
+    pub added_ms: u64,
+    #[serde(default)]
+    pub retention: Retention,
+    #[serde(default)]
+    pub expires_ms: Option<u64>,
+    #[serde(default)]
+    pub trashed_ms: Option<u64>,
+}
+
+impl InboxItem {
+    pub fn visible_at(&self, now: u64) -> bool {
+        self.trashed_ms.is_none() && self.expires_ms.is_none_or(|t| now < t)
+    }
 }
 
 /// Available to the desktop launcher or on explicitly managed mTLS servers.

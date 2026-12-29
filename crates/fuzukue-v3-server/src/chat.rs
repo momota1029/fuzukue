@@ -119,7 +119,13 @@ impl Server {
             .map_err(|_| anyhow::anyhow!("補足を送信中です。"))?;
         let pending = {
             let mut doc = self.store.lock().unwrap().doc(&file)?;
-            let pending = super::inbox::prepare(doc.room_mut(&room)?, attachments)?;
+            let current = doc.room_mut(&room)?;
+            let retry = current
+                .turns
+                .last()
+                .and_then(|t| t.supplements.iter().find(|s| s.id == id))
+                .map(|s| s.attachments.clone());
+            let pending = super::inbox::prepare_request(current, attachments, retry)?;
             let t = doc
                 .room(&file, &room)
                 .and_then(|r| r.turns.last())
@@ -461,9 +467,15 @@ impl Server {
         {
             return Ok(Reply::Accepted);
         }
+        store.age_inbox(&file, crate::store::now_ms())?;
         let mut document = store.doc(&file)?;
         let doc = document.room_mut(&room)?;
-        let pending = super::inbox::prepare(doc, attachments)?;
+        let retry = doc
+            .turns
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.attachments.clone());
+        let pending = super::inbox::prepare_request(doc, attachments, retry)?;
         let names = pending
             .iter()
             .map(|(i, _)| i.name.clone())

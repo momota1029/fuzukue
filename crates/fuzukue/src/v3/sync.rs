@@ -28,6 +28,7 @@ pub(super) fn rebase(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
 #[derive(Clone)]
 pub enum Operation {
     Stop(String),
+    ManageInbox(String, Vec<String>, fuzukue_v3::InboxAction),
     BindProject {
         previous: String,
         project: String,
@@ -83,6 +84,13 @@ impl Operation {
     fn request(&self, file: &str, app_id: &str, k: &Known, journal: bool) -> Request {
         let file = file.to_string();
         match self {
+            Self::ManageInbox(base, names, action) => Request::ManageInbox {
+                file,
+                app_id: app_id.into(),
+                base: base.clone(),
+                names: names.clone(),
+                action: *action,
+            },
             Self::Stop(id) => Request::CancelTurn {
                 file,
                 app_id: app_id.into(),
@@ -619,6 +627,12 @@ impl Desk {
                                         this.reveal_inbox(cx);
                                         w.blur(cx);
                                     }
+                                    (Operation::ManageInbox(..), Reply::Accepted) => {
+                                        this.uploads.organizer.selected.clear();
+                                        this.uploads.organizer.review = None;
+                                        this.next_sync = Instant::now();
+                                        cx.notify();
+                                    }
                                     (Operation::UndoRecord(_), Reply::Accepted) => {}
                                     (
                                         create @ (Operation::CreateThread
@@ -856,8 +870,17 @@ impl Desk {
         if self.previous.is_none() && !is_dialogue(&self.file) {
             s.chat = s.chat.map(|_| vec![]);
             s.inbox = None;
+            s.inbox_settings = None;
         }
         if self.known == s.known {
+            if self.inbox == "@files" {
+                let o = &mut self.uploads.organizer;
+                let minute = o.display_time() / 60_000;
+                if o.display_minute != minute {
+                    o.display_minute = minute;
+                    cx.notify();
+                }
+            }
             return;
         }
         if let Some(source) = s.source.filter(|_| self.known.source != s.known.source) {
@@ -916,7 +939,18 @@ impl Desk {
         // a message that an older server might accept without its files.
         if s.chat.is_some() {
             self.uploads.supported = s.inbox.is_some();
-            self.uploads.items = s.inbox.unwrap_or_default();
+            let items = s.inbox.unwrap_or_default();
+            if self.uploads.items != items && self.archive.is_none() {
+                self.uploads.close_preview();
+            }
+            let o = &mut self.uploads.organizer;
+            if self.known.chat != s.known.chat {
+                o.selected.clear();
+                o.review = None;
+            }
+            o.settings = s.inbox_settings;
+            o.display_minute = o.display_time() / 60_000;
+            self.uploads.items = items;
         }
         if let Some(chat) = s.chat {
             if s.earlier > self.chat.len() {

@@ -18,11 +18,23 @@ pub struct InboxFile {
     pub bytes: usize,
     pub mime: String,
     pub sha256: String,
+    #[serde(default)]
+    pub expires_ms: Option<u64>,
     #[serde(skip)]
     pub text: std::sync::OnceLock<String>,
 }
 
 impl InboxFile {
+    // A stream can outlive the attachment, including a previously cached
+    // extraction. Recheck at each MCP operation, also for supplements.
+    fn available(&self) -> bool {
+        self.expires_ms.is_none_or(|expiry| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|d| d.as_millis() < u128::from(expiry))
+        })
+    }
+
     fn data(&self) -> Result<Vec<u8>> {
         use sha2::{Digest, Sha256};
         let meta = self
@@ -181,6 +193,7 @@ impl Workspace {
                         path: dir.join(i.to_string()),
                         mime: item.mime,
                         sha256: item.sha256,
+                        expires_ms: item.expires_ms,
                         bytes: item.bytes,
                         text: Default::default(),
                     });
@@ -228,16 +241,16 @@ impl Workspace {
                         .is_none_or(|v| v.as_object().is_some_and(|o| o.is_empty())),
                     "Expected no arguments"
                 );
-                let items: Vec<_> = self
-                    .files
-                    .iter()
-                    .map(|(name, text)| json!({"name":name,"length":text.chars().count()}))
-                    .chain(
-                        self.inbox
-                            .iter()
-                            .map(|(name, i)| json!({"name":name,"bytes":i.bytes,"mime":i.mime})),
-                    )
-                    .collect();
+                let items: Vec<_> =
+                    self.files
+                        .iter()
+                        .map(|(name, text)| json!({"name":name,"length":text.chars().count()}))
+                        .chain(
+                            self.inbox.iter().filter(|(_, i)| i.available()).map(
+                                |(name, i)| json!({"name":name,"bytes":i.bytes,"mime":i.mime}),
+                            ),
+                        )
+                        .collect();
                 Ok(json!({"items":items}))
             }
             Some("workspace_read") => {
@@ -252,6 +265,7 @@ impl Workspace {
                     self.receive_attachments()?;
                 }
                 let text = if let Some(item) = self.inbox.get(&name) {
+                    ensure!(item.available(), "Attachment expired");
                     if matches!(item.mime.as_str(), "image/png" | "image/jpeg") {
                         use base64::Engine;
                         ensure!(offset == 0, "Images do not support paging");
@@ -413,6 +427,32 @@ mod tests {
 
     fn read(arguments: Value) -> Value {
         json!({"name":"workspace_read","arguments":arguments})
+    }
+
+    #[test]
+    fn expiry_also_hides_cached_text_in_an_open_workspace() -> Result<()> {
+        let mut w = fixture(false);
+        let name = "inbox/sample.txt";
+        w.inbox.insert(
+            name.into(),
+            InboxFile {
+                path: Default::default(),
+                bytes: 3,
+                mime: "text/plain".into(),
+                sha256: String::new(),
+                expires_ms: None,
+                text: "abc".to_string().into(),
+            },
+        );
+        let get = read(json!({"name": name}));
+        assert_eq!(w.call(&get)?["text"], "abc");
+        w.inbox.get_mut(name).unwrap().expires_ms = Some(0);
+        assert!(w.call(&get).is_err());
+        assert!(!w
+            .call(&json!({"name":"workspace_list"}))?
+            .to_string()
+            .contains(name));
+        Ok(())
     }
 
     #[test]

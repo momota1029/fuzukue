@@ -129,6 +129,7 @@ impl Store {
                 pending.push((stage(&dest, &fs::read(from)?)?, dest));
             }
         }
+        self.watch_inbox(target, &doc)?;
         let history = self.path(target);
         pending.push((stage(&history, &serde_json::to_vec(&doc)?)?, history));
         pending.push((stage(&new_path, source.as_bytes())?, new_path));

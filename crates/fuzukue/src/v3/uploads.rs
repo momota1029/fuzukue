@@ -12,8 +12,60 @@ use std::{
     sync::Arc,
 };
 
+/// A review is bound to one room and revision. Never reconstruct a destructive
+/// request from row indices, the current filter, or a later selection.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DeleteReview {
+    pub room: String,
+    pub base: String,
+    pub trash: bool,
+    pub bulk: bool,
+    pub files: Vec<(String, usize)>,
+}
+
+#[derive(Default)]
+pub(super) struct Organizer {
+    pub settings: Option<fuzukue_v3::InboxSettings>,
+    pub display_minute: u64,
+    pub trash: bool,
+    pub bulk: bool,
+    pub selected: HashSet<String>,
+    pub review: Option<DeleteReview>,
+    pub sort: u8,
+    pub age: u64,
+}
+
+impl Organizer {
+    // Local time is for labels and filters only. The server owns deadlines
+    // and enforces them independently of clock skew or disconnected clients.
+    pub fn display_time(&self) -> u64 {
+        chrono::Utc::now().timestamp_millis().max(0) as u64
+    }
+
+    pub fn matches_review(&self, review: &DeleteReview, room: &str, base: &str) -> bool {
+        if review.room != room
+            || review.base != base
+            || review.trash != self.trash
+            || review.bulk != self.bulk
+            || self.settings.is_none()
+            || review.files.is_empty()
+        {
+            return false;
+        }
+        if !self.bulk && !self.trash {
+            return review.files.len() == 1;
+        }
+        let names: HashSet<_> = review.files.iter().map(|(name, _)| name.as_str()).collect();
+        names.len() == review.files.len()
+            && names.len() == self.selected.len()
+            && names.iter().all(|name| self.selected.contains(*name))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Shelf {
+    pub organizer: Organizer,
+    pub once: HashMap<String, fuzukue_v3::Retention>,
     staging: HashMap<String, Vec<Pending>>,
     loading: HashSet<String>,
     pub supported: bool,
@@ -39,12 +91,16 @@ pub(super) enum Preview {
 
 impl Shelf {
     pub fn switch(&mut self) {
+        self.organizer = Organizer::default();
         self.supported = false;
         self.items.clear();
         self.preview = None;
         self.serial += 1;
     }
     pub fn rename(&mut self, old: &str, new: &str) {
+        if let Some(policy) = self.once.remove(old) {
+            self.once.insert(new.to_owned(), policy);
+        }
         if let Some(files) = self.staging.remove(old) {
             self.staging.insert(new.to_owned(), files);
         }
@@ -62,6 +118,19 @@ impl Shelf {
     pub fn accept(&mut self, file: &str, uploads: &[Upload]) {
         if let Some(staged) = self.staging.get_mut(file) {
             staged.retain(|p| !uploads.contains(&p.upload));
+        }
+    }
+    pub fn set_policy(
+        &mut self,
+        room: &str,
+        index: usize,
+        name: &str,
+        policy: Option<fuzukue_v3::Retention>,
+    ) {
+        if let Some(p) = self.staging.get_mut(room).and_then(|v| v.get_mut(index)) {
+            if p.upload.name == name {
+                p.upload.retention = policy;
+            }
         }
     }
     pub fn remove(&mut self, file: &str, i: usize) {
@@ -151,6 +220,7 @@ impl Source {
             upload: Upload {
                 name,
                 data: STANDARD.encode(bytes),
+                retention: None,
             },
         })
     }
@@ -243,8 +313,11 @@ impl Desk {
                 match result {
                     Ok(pending) => {
                         let list = s.uploads.staging.entry(file.clone()).or_default();
-                        for p in pending {
-                            if !list.iter().any(|q| q.upload == p.upload) {
+                        for mut p in pending {
+                            if !list.iter().any(|q| {
+                                q.upload.name == p.upload.name && q.upload.data == p.upload.data
+                            }) {
+                                p.upload.retention = s.uploads.once.remove(&file);
                                 list.push(p)
                             }
                         }
@@ -335,5 +408,43 @@ impl Desk {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn review_tracks_the_exact_selection_and_chat() {
+        let mut organizer = Organizer {
+            settings: Some(Default::default()),
+            bulk: true,
+            selected: HashSet::from(["a".to_owned(), "b".to_owned()]),
+            ..Default::default()
+        };
+        let mut review = DeleteReview {
+            room: "chat".into(),
+            base: "v1".into(),
+            trash: false,
+            bulk: true,
+            files: vec![("b".into(), 20), ("a".into(), 10)],
+        };
+        assert!(organizer.matches_review(&review, "chat", "v1"));
+        assert!(!organizer.matches_review(&review, "other", "v1"));
+        assert!(!organizer.matches_review(&review, "chat", "v2"));
+        organizer.selected.remove("a");
+        organizer.selected.insert("c".into());
+        assert!(!organizer.matches_review(&review, "chat", "v1"));
+        review.files[1].0 = "b".into();
+        assert!(!organizer.matches_review(&review, "chat", "v1"));
+        organizer.bulk = false;
+        organizer.selected.clear();
+        review.files.pop();
+        assert!(!organizer.matches_review(&review, "chat", "v1"));
+        review.bulk = false;
+        assert!(organizer.matches_review(&review, "chat", "v1"));
+        organizer.trash = true;
+        assert!(!organizer.matches_review(&review, "chat", "v1"));
     }
 }

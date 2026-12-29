@@ -1,5 +1,6 @@
 mod drafts;
 mod inputs;
+mod retention;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fuzukue_v3::{
@@ -79,6 +80,8 @@ pub struct Conversation {
     pub fast_once: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<fuzukue_v3::InboxItem>,
+    #[serde(default)]
+    pub inbox_default: fuzukue_v3::Retention,
     pub turns: Vec<Turn>,
     #[serde(skip)]
     index: std::sync::OnceLock<ChatIndex>,
@@ -99,7 +102,7 @@ impl Conversation {
     }
     fn index(&self) -> Result<&ChatIndex> {
         if self.index.get().is_none() {
-            let bytes = serde_json::to_vec(&(&self.turns, &self.inbox))?;
+            let bytes = serde_json::to_vec(&(&self.turns, &self.inbox, self.inbox_default))?;
             let earlier = if bytes.len() > CHAT_PAGE {
                 self.turns.len().saturating_sub(1)
             } else {
@@ -153,6 +156,7 @@ pub struct Store {
     pub(super) summaries: HashMap<String, super::office::Summary>,
     pub(super) command_roots: HashMap<String, super::office::Claim>,
     cache: HashMap<String, Document>,
+    inbox_next: HashMap<String, u64>,
     pub drafts: HashMap<(String, String, String), String>,
     threads: Vec<Thread>,
     models: fuzukue_v3::Models,
@@ -264,6 +268,7 @@ impl Store {
                     room.inbox.push(item.clone());
                 }
             }
+            super::inbox::limits(room)?;
             super::inbox::persist(&self.home, room, uploads)?;
         }
         Ok(())
@@ -452,6 +457,7 @@ impl Store {
             root,
             home,
             cache: HashMap::new(),
+            inbox_next: HashMap::new(),
             summaries: HashMap::new(),
             command_roots: HashMap::new(),
             guides: Default::default(),
@@ -874,6 +880,7 @@ impl Store {
         for room in doc.rooms_mut() {
             room.index.take();
         }
+        self.watch_inbox(file, &doc)?;
         replace(&self.path(file), &serde_json::to_vec(&doc)?)?;
         self.summaries.remove(file);
         // The transcript is authoritative. Retry a failed title update on the
@@ -914,7 +921,8 @@ impl Store {
             let inputs = self.inputs(file, &source, &revision)?;
             (source, inputs, revision)
         };
-        self.cached(file)?;
+        let now = now_ms();
+        self.age_inbox(file, now)?;
         let document = &self.cache[file];
         let empty = Vec::new();
         let app = document.apps.get(app_id).unwrap_or(&empty);
@@ -963,7 +971,22 @@ impl Store {
             earlier: if changed { index.earlier } else { 0 },
             source: (known.source != k.source).then_some(text),
             inputs: (known.inputs != k.inputs).then_some(inputs),
-            inbox: changed.then(|| doc.inbox.clone()),
+            inbox: changed.then(|| {
+                doc.inbox
+                    .iter()
+                    .filter(|i| i.visible_at(now))
+                    .cloned()
+                    .collect()
+            }),
+            inbox_settings: changed.then(|| fuzukue_v3::InboxSettings {
+                default: doc.inbox_default,
+                trash: doc
+                    .inbox
+                    .iter()
+                    .filter(|i| i.trashed_ms.is_some())
+                    .cloned()
+                    .collect(),
+            }),
             chat,
             app: (known.app != k.app).then(|| app.clone()),
             known,

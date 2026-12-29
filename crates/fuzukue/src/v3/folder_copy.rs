@@ -43,6 +43,7 @@ impl Copy {
                 upload: Upload {
                     name: item.name.clone(),
                     data: bytes,
+                    retention: None,
                 },
             })?;
             ensure!(matches!(added, Reply::Accepted), tr!("v3-copy-error"));

@@ -194,6 +194,26 @@ impl Server {
                 fuzukue_v3::memory::import(&self.home, &records)?;
                 Ok(Reply::Accepted)
             }
+            Request::ManageInbox {
+                file,
+                app_id,
+                base,
+                names,
+                action,
+            } => {
+                let room = if fuzukue_v3::is_dialogue(&file) {
+                    ""
+                } else {
+                    &app_id
+                };
+                ensure!(
+                    fuzukue_v3::is_dialogue(&file) || !room.is_empty(),
+                    "以前の対話は読み取り専用です"
+                );
+                let mut store = self.store.lock().unwrap();
+                store.check_target(&file)?;
+                store.manage_inbox(&file, room, &base, &names, action)
+            }
             Request::ReadInbox { file, name, app_id } => {
                 let mut store = self.store.lock().unwrap();
                 store.check_target(&file)?;
@@ -1030,6 +1050,22 @@ fn run(reply: &mut session::Announcement) -> Result<()> {
         jobs: Arc::new(Semaphore::new(MAX_JOBS)),
     };
     let published = session::publish(&server, tls.is_some(), reply, owner)?;
+    let inbox_store = Arc::downgrade(&server.store);
+    runtime.spawn(async move {
+        loop {
+            let Some(store) = inbox_store.upgrade() else {
+                break;
+            };
+            let result =
+                tokio::task::spawn_blocking(move || store.lock().unwrap().sweep_inboxes()).await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("inbox cleanup: {e:#}"),
+                Err(e) => eprintln!("inbox cleanup: {e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
     if server.desktop.is_some() {
         server.start_office();
     }
