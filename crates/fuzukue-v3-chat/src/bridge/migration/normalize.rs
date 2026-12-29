@@ -2543,6 +2543,21 @@ impl Document {
                     if let Some([r, g, b]) = accent {
                         self.emit(format!("\\textcolor({r},{g},{b})["));
                     }
+                    // A space before the closing brace belongs to the
+                    // current font. Give it to the ordinary scanner so
+                    // a control word can still consume its delimiter.
+                    let spaced;
+                    let inline = if !self.slides
+                        && !end_paragraph
+                        && (inline_size.is_some() || decorated || accent.is_some())
+                        && inside.ends_with([' ', '\t', '\n', '\r'])
+                        && !content.is_empty()
+                    {
+                        spaced = format!("{content} ");
+                        spaced.as_str()
+                    } else {
+                        content
+                    };
                     // Only a recognized cover layout supplies a title here.
                     // A display in a title line leaves an empty command before $$.
                     if custom_title {
@@ -2575,7 +2590,7 @@ impl Document {
                         self.paragraph();
                     } else if let Some(n) = inline_size {
                         self.emit(format!("{}[", size_command(n)));
-                        self.render(content, depth + 1)?;
+                        self.render(inline, depth + 1)?;
                         self.emit("]");
                     } else if let Some(n) = size.filter(|_| block_size) {
                         let previous = self.body_face;
@@ -2610,7 +2625,7 @@ impl Document {
                             self.display_paragraph();
                         }
                     } else {
-                        self.render(content, depth + 1)?;
+                        self.render(inline, depth + 1)?;
                     }
                     self.restore_bindings();
                     if accent.is_some() {

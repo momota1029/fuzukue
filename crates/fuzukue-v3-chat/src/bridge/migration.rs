@@ -2143,6 +2143,24 @@ Space.
         verify_layout_fixture(input, &["番号", "正方形", "grid=true", r#"\cell()"#])
     }
     #[test]
+    fn spaces_before_the_end_of_inline_groups_keep_their_face() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{xcolor}
+\begin{document}
+{\scriptsize old }word, {\bf next  }word.
+{\color{red}last }word. {\small tight}word.
+\end{document}",
+            &[
+                r"\scriptsize[old ]word",
+                r"\strong[next ]word",
+                r"\textcolor(255,0,0)[last ]word",
+                r"\small[tight]word",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_revision_pair_survives_a_proof_and_its_inline_note() -> Result<()> {
         let input = r"%DIF LATEXDIFF DIFFERENCE FILE
 \documentclass[11pt]{amsart}
@@ -2161,7 +2179,7 @@ in both versions.
                 r"\center:",
                 "display(q_(m,k)",
                 "display(q_n",
-                r"\quad()",
+                r"$] \textcolor(0,0,255)[$",
                 "in both versions.",
             ],
         )
@@ -2866,7 +2884,7 @@ Consider $\displaystyle \sum_{i=1}^n {\textstyle \frac{1}{i}}$.
 \usepackage{mathtools}
 \newcommand{\backwards}{d_{\overleftarrow{\mathrm F}}}
 \begin{document}
-$F=\{$ 左右に分けた括弧 $\}$ と $[0,r)$。
+$F=\{$ 左右に分けた括弧 $\}$ と $[0,r)$、$(a,b]$。
 
 $\|\|g\|_2\|_q$ と $\backwards$。
 \[
@@ -2879,6 +2897,8 @@ $\|\|g\|_2\|_q$ と $\backwards$。
             &[
                 "brace.l",
                 "brace.r",
+                "bracket.l",
+                "bracket.r",
                 "bar.v.double",
                 "script(",
                 "ならば",

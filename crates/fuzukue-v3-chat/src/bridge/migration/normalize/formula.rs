@@ -78,7 +78,7 @@ fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
         match mark {
             "&" | "\\" | "cr" => last_cell = at,
             "(" => pending.push((at, ")", " paren.l ")),
-            "[" => pending.push((at, "]", r#" "[" "#)),
+            "[" => pending.push((at, "]", " bracket.l ")),
             "{" | "lbrace" => pending.push((at, "}", " brace.l ")),
             "langle" => pending.push((at, "rangle", " angle.l ")),
             ")" | "]" | "rangle" | "}" | "rbrace" => {
@@ -100,7 +100,7 @@ fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
                     match mark {
                         "}" => " brace.r ",
                         ")" => " paren.r ",
-                        "]" => r#" "]" "#,
+                        "]" => " bracket.r ",
                         _ => " angle.r ",
                     },
                 );
@@ -713,7 +713,7 @@ impl Document {
                     }
                     if crosses_group || ams::spans_alignment(part) {
                         square_ends.push(rest.len() + 1);
-                        self.atom(r#" "[" "#);
+                        self.atom(" bracket.l ");
                         s = &s[1..];
                         continue;
                     }
@@ -721,7 +721,7 @@ impl Document {
             }
             if square_ends.last() == Some(&s.len()) {
                 square_ends.pop();
-                self.atom(r#" "]" "#);
+                self.atom(" bracket.r ");
                 s = &s[1..];
                 continue;
             }
@@ -1370,7 +1370,7 @@ impl Document {
                     let (part, tail) = option(t).unwrap();
                     self.text.push_str(r"\left[");
                     self.math_text(part, depth + 1)?;
-                    self.atom(r#" "]" "#);
+                    self.atom(" bracket.r ");
                     self.notes.insert(
                         "角括弧の数が一致しないため原稿の括弧を残して配置。対応を確認".into(),
                     );
@@ -1387,7 +1387,7 @@ impl Document {
                     } else if t.starts_with('(') {
                         " paren.l "
                     } else {
-                        r#" "[" "#
+                        " bracket.l "
                     });
                     s = &t[if brace { 2 } else { 1 }..];
                     fences.push(true);
@@ -1615,9 +1615,9 @@ impl Document {
                                     .is_some_and(|p| p.1.starts_with('['))) =>
                 {
                     self.atom(if t.starts_with('[') {
-                        r#" "[" "#
+                        " bracket.l "
                     } else {
-                        r#" "]" "#
+                        " bracket.r "
                     });
                     s = &t[1..];
                 }
@@ -1675,7 +1675,7 @@ impl Document {
                             });
                             if let Some((head, rest, tail)) = crossing {
                                 self.math_text(head, depth + 1)?;
-                                self.atom(r#" "[" "#);
+                                self.atom(" bracket.l ");
                                 self.math_text(rest, depth + 1)?;
                                 square_ends.push(tail.len() + 1);
                                 self.notes
@@ -2072,7 +2072,7 @@ impl Document {
                         s = &t[1..];
                     }
                     (Some(true), _) if t.starts_with(']') => {
-                        self.atom(r#" "]" "#);
+                        self.atom(" bracket.r ");
                         s = &t[1..];
                     }
                     (Some(true), _) if t.starts_with('|') => {

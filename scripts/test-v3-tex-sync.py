@@ -2545,8 +2545,10 @@ A new paragraph.
     tex.write_bytes(original)
     request(root, "applied", tex.name, "sync")
     body = yu.read_text(encoding="utf-8")
-    for term in [r'\quote(size="small")', r'\code("projects/volume-one/notes/")',
-                 r'\newline()', r'\code("circle_study_2026-01-09.tex")',
+    # \ttfamily keeps each literal word intact. The source supplies the
+    # only break between these two parts of the filename itself.
+    for term in [r'\quote(size="small")',
+                 r'\typewriter("projects/volume-one/notes/")\newline()\typewriter("circle_study_2026-01-09.tex")',
                  r'\quotation', r'\noindent()']:
         assert term in body, (term, body)
     assert body.count(r'\noindent()') == 1, body

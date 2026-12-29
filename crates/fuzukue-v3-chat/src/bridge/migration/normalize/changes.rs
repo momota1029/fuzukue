@@ -193,17 +193,20 @@ impl Style<'_> {
         };
         let body = body.trim();
         let face = self.face;
+        // In body text the space before the color pop was set in
+        // the changed face, including its space factor and shrink.
+        let (inner, outer) = if title { ("", after) } else { (after, "") };
         out.push_str(&format!(r"\textcolor{ink}{{{before}"));
         // The old declaration \sf resets the series before selecting
         // sans. A plain \textsf would inherit the bold AMS title.
         if title && face == "sf" {
             out.push_str(&format!(r"\textnormal{{\textsf{{{body}}}}}"));
         } else if matches!(face, "sf" | "sffamily") {
-            out.push_str(&format!(r"\textsf{{{body}}}"));
+            out.push_str(&format!(r"\textsf{{{body}{inner}}}"));
         } else {
-            out.push_str(&format!(r"{{\{face} {body}}}"));
+            out.push_str(&format!(r"{{\{face} {body}{inner}}}"));
         }
-        out.push_str(after);
+        out.push_str(outer);
         out.push('}');
     }
 }
@@ -268,13 +271,18 @@ fn revisions(mut s: &str) -> Option<(String, String)> {
                 .and_then(|v| v.lines().next())
             {
                 let atom = body.trim_end_matches('%').trim();
-                if matches!(
+                if matches!(atom, r"\quad" | r"\qquad") {
+                    // latexdiff suppressed the original layout command.
+                    // Keep the terms distinct, without restoring a full
+                    // column gap in the middle of a reconstructed formula.
+                    push(r"\; ", Some(false));
+                    removed = true;
+                } else if matches!(
                     atom,
                     "[" | "]"
                         | r"\coloneqq"
                         | r"\le"
                         | r"\ge"
-                        | r"\qquad"
                         | r"\overset{\mathrm d}{\longrightarrow}"
                 ) {
                     push(atom, Some(false));
@@ -455,7 +463,9 @@ pub(super) fn read(source: &str) -> Option<String> {
                             .unwrap_or_else(|| fallback.to_owned());
                         let painted = if pair {
                             if i != 0 {
-                                out.push_str(r" \quad ");
+                                // One breakable word space separates the
+                                // complete versions even on a narrow line.
+                                out.push(' ');
                             }
                             format!(r"\textcolor{color}{{$\displaystyle {}$}}", expr.trim())
                         } else {
@@ -700,11 +710,24 @@ fn revised_displays_keep_a_break_between_complete_formulas() {
     let s = read(source).unwrap();
     assert_eq!(s.matches(r"\begin{center}").count(), 1, "{s}");
     assert!(
-        s.contains(r"\begin{center}\textcolor{red}{$\displaystyle q_{m,k}(x)$} \quad \textcolor{blue}{$\displaystyle q_n (x)$}\end{center}"),
+        s.contains(r"\begin{center}\textcolor{red}{$\displaystyle q_{m,k}(x)$} \textcolor{blue}{$\displaystyle q_n (x)$}\end{center}"),
         "{s}"
     );
     assert!(s.contains(r"\textcolor{red}{\[a+b \]}"), "{s}");
     assert!(s.contains(r"\label{eq:id}"), "{s}");
+}
+
+#[test]
+fn suppressed_display_gaps_do_not_reinstate_a_wide_column() {
+    let (old, new) = revisions(
+        r"\DIFdelbegin \DIFdel{a}%DIFDELCMD < \le %%%
+\DIFdel{b}%DIFDELCMD < \qquad%%%
+\DIFdel{(x\in E)}\DIFdelend \DIFadd{c \qquad d}",
+    )
+    .unwrap();
+    let old: Vec<_> = old.split_whitespace().collect();
+    assert_eq!(old, ["a", r"\le", "b", r"\;", r"(x\in", "E)"]);
+    assert_eq!(new.trim(), r"c \qquad d");
 }
 
 #[test]
