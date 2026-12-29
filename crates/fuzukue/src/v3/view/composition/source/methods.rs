@@ -1,12 +1,16 @@
-use super::{Document, Kind};
+use super::{Document, Group, Kind};
 const TEX: &str = r#""tex""#;
 const NATIVE: &str = r#""yumark""#;
 const AUTO: &str = r#""auto""#;
 const ENGINES: &[&str] = &[TEX, NATIVE];
 const OVERRIDES: &[&str] = &[AUTO, TEX, NATIVE];
 const DICTIONARIES: &[&str] = &[AUTO, NATIVE, TEX, r#""ams""#];
+const JAPANESE: &[&str] = &[AUTO, r#""platex""#, r#""uplatex""#];
 const OVERFLOW: &[&str] = &[AUTO, TEX, r#""reflow""#];
 const FLAG: &[&str] = &["false", "true"];
+const OPTICAL: &[&str] = &["none", "protrusion", "expansion", "microtype"];
+const EQUATIONS: &[&str] = &[r#""document""#, r#""section""#];
+const TAGS: &[&str] = &[r#""left""#, r#""right""#];
 
 pub(in super::super) struct Method {
     pub key: &'static str,
@@ -17,6 +21,12 @@ pub(in super::super) struct Method {
 }
 
 impl Method {
+    pub fn group(&self) -> Group {
+        match self.key {
+            "microtype" | "mathtools" | "tags" | "equations" => Group::Typography,
+            _ => Group::Methods,
+        }
+    }
     pub fn active(&self) -> Option<&'static str> {
         self.value
             .map(|v| if v.is_empty() { self.default } else { v })
@@ -47,6 +57,30 @@ impl Method {
 }
 
 impl Document<'_> {
+    // Named arguments expansion and protrusion inherit microtype
+    // independently. Leave any author-supplied expressions untouched.
+    fn optical(&self) -> Option<&'static str> {
+        if !["microtype", "protrusion", "expansion"]
+            .iter()
+            .any(|k| self.args.contains_key(k))
+        {
+            return Some("");
+        }
+        let flag = |key, default| match self.args.get(key) {
+            None => Some(default),
+            Some(a) => a.raw.parse::<bool>().ok(),
+        };
+        let both = flag("microtype", false)?;
+        Some(
+            match (flag("protrusion", both)?, flag("expansion", both)?) {
+                (true, true) => "microtype",
+                (true, false) => "protrusion",
+                (false, true) => "expansion",
+                (false, false) => "none",
+            },
+        )
+    }
+
     pub fn methods(&self) -> Vec<Method> {
         let mut rows = Vec::new();
         let mut add =
@@ -80,9 +114,23 @@ impl Document<'_> {
         }
         if self.kind == Kind::Ams {
             add("ragged_bottom", "false", FLAG);
+            add("japanese", AUTO, JAPANESE);
         }
         if self.kind != Kind::Japanese {
             add("lmodern", "false", FLAG);
+        }
+        if self.kind == Kind::Ams {
+            add("equations", EQUATIONS[0], EQUATIONS);
+            add("tags", TAGS[0], TAGS);
+            add("mathtools", "false", FLAG);
+            let value = self.optical();
+            rows.push(Method {
+                key: "microtype",
+                options: OPTICAL,
+                default: "none",
+                original: value,
+                value,
+            });
         }
         rows
     }
@@ -109,6 +157,70 @@ mod tests {
             .find(|m| m.key == key)
             .unwrap()
             .choose(value);
+    }
+
+    #[test]
+    fn ams_typography_preserves_overrides_unless_their_control_changes() {
+        let input = "amsart(microtype=true, expansion=false, indent=8, manuscript::get())\r\n...\r\n$ f:X $";
+        let doc = Document::read(input.split_once("...").unwrap().0).unwrap();
+        let mut m = doc.methods();
+        assert_eq!(
+            m.iter().find(|v| v.key == "microtype").unwrap().active(),
+            Some("protrusion")
+        );
+        choose(&mut m, "tags", TAGS[1]);
+        choose(&mut m, "equations", EQUATIONS[1]);
+        choose(&mut m, "mathtools", "true");
+        let apply = |methods: &[Method]| {
+            let mut result = input.to_owned();
+            let edit = doc.advanced_edit(methods, []).unwrap();
+            result.replace_range(edit.bytes, &edit.text);
+            result
+        };
+        let original = apply(&m);
+        assert!(original.contains("microtype=true, expansion=false"));
+        let result = Document::read(original.split_once("...").unwrap().0).unwrap();
+        assert_eq!(result.args["equations"].raw, EQUATIONS[1]);
+        assert_eq!(result.args["tags"].raw, TAGS[1]);
+        assert_eq!(result.args["mathtools"].raw, "true");
+        assert!(!original.replace("\r\n", "").contains('\n'));
+        assert!(original.ends_with("\r\n...\r\n$ f:X $"));
+        choose(&mut m, "microtype", "expansion");
+        let wider = apply(&m);
+        assert!(!wider.contains("microtype="));
+        assert!(wider.contains("expansion=true"));
+        choose(&mut m, "microtype", "microtype");
+        let combined = apply(&m);
+        assert_eq!(combined.matches("microtype=true").count(), 1);
+        assert!(!combined.contains("expansion="));
+        assert!(!combined.contains("protrusion="));
+        for field in &mut m {
+            if field.group() == Group::Typography {
+                field.clear()
+            }
+        }
+        assert_eq!(
+            apply(&m),
+            input.replace("microtype=true, expansion=false, ", "")
+        );
+        for source in ["article(manuscript::get())", "jsarticle(manuscript::get())"] {
+            assert!(Document::read(source)
+                .unwrap()
+                .methods()
+                .iter()
+                .all(|v| v.group() != Group::Typography));
+        }
+        let dynamic = Document::read(
+            "amsart(protrusion=policy(), microtype=true, tags=side(), manuscript::get())",
+        )
+        .unwrap();
+        let mut m = dynamic.methods();
+        choose(&mut m, "microtype", "none");
+        choose(&mut m, "tags", TAGS[1]);
+        for field in &mut m {
+            field.clear()
+        }
+        assert!(dynamic.advanced_edit(&m, []).is_none());
     }
 
     #[test]
@@ -167,6 +279,33 @@ mod tests {
             js.methods().iter().map(|m| m.key).collect::<Vec<_>>(),
             ["display_breaks", "hyphen_patterns", "overfull"]
         );
+    }
+
+    #[test]
+    fn japanese_spacing_is_local_to_ams_and_keeps_computed_values() {
+        let src = "amsart(size=11, manuscript::get())\r\n...\r\nこの原稿。";
+        let doc = Document::read(src.split_once("...").unwrap().0).unwrap();
+        let mut methods = doc.methods();
+        choose(&mut methods, "japanese", r#""uplatex""#);
+        let edit = doc.advanced_edit(&methods, []).unwrap();
+        let mut changed = src.to_owned();
+        changed.replace_range(edit.bytes, &edit.text);
+        assert_eq!(
+            changed,
+            src.replace("manuscript", "japanese=\"uplatex\", manuscript")
+        );
+        let parsed = Document::read(changed.split_once("...").unwrap().0).unwrap();
+        let mut methods = parsed.methods();
+        choose(&mut methods, "japanese", AUTO);
+        let edit = parsed.advanced_edit(&methods, []).unwrap();
+        changed.replace_range(edit.bytes, &edit.text);
+        assert_eq!(changed, src);
+        let doc = Document::read("amsart(japanese=engine(), manuscript::get())").unwrap();
+        let mut methods = doc.methods();
+        choose(&mut methods, "japanese", r#""platex""#);
+        assert!(methods.iter().all(|m| !m.changed()));
+        let doc = Document::read("article(manuscript::get())").unwrap();
+        assert!(doc.methods().iter().all(|m| m.key != "japanese"));
     }
 
     #[test]

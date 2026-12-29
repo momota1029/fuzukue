@@ -51,10 +51,11 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 文末での選択を保持した状態を `settings-source.png` と `settings-preserved.png` に保存します。
 
 `V3_SHOT_PAGES=advanced` は図を含む AMS 原稿で［詳細設定…］を開きます。
-`advanced-custom.png` では基本の組み方と改ページの指定が異なる状態を、
+`advanced-custom.png` では基本の組み方と改ページの指定が異なり、和文の字幅に upLaTeX を選んだ状態を確認できます。
+`advanced-type.png` は節ごとの式番号、右側の式番号、mathtools の波括弧、欧文のぶら下げと字幅調整を有効にした例です。
 `advanced-invalid.png` では範囲外の値を反映できない状態を確認できます。
 `advanced-leading-invalid.png` では 12 pt の本文に対して行送りが狭すぎる状態を確認できます。
-全角の小数と 0 pt を含む12項目を反映し、取り消しとやり直し、タブごとの
+全角の小数と 0 pt を含む14項目を反映し、取り消しとやり直し、タブごとの
 リセットとキャンセルを検査します。図表と版面の設定、反映後の紙面は
 `advanced-figures.png`、`advanced-paper.png`、`advanced-changed.png` に保存します。
 

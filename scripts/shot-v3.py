@@ -791,8 +791,14 @@ The square of the hypotenuse is the sum of the squares of the two legs.
 def exercise_advanced(path):
     original = path.read_text()
     assert original == advanced_sample()
-    time.sleep(4 * PACE)
+
+    def paper_ready():
+        pixels = paper_pixels("360x40+410+248")[::3]
+        return pixels.count(255) > len(pixels) * .85 and sum(p < 128 for p in pixels) > 65
+
+    wait(paper_ready, "first AMS paragraph", timeout=45)
     click(535, 63)
+    wait(lambda: min(paper_pixels("180x28+249+94")) < 90, "document settings toolbar")
     shot("advanced-panel")
     # The old column begins at x=410. With 28 mm margins the new one
     # begins at x=350. Require ink in the widened column, with the
@@ -803,12 +809,20 @@ def exercise_advanced(path):
 
     assert not wide_paper()
     click(836, 141)
+    wait(lambda: min(paper_pixels("180x34+387+99")) < 80, "advanced settings dialog")
     shot("advanced-basic")
-    click(934, 214)
-    click(882, 305)
-    click(776, 352)
-    click(954, 397)
+    click(934, 211)
+    click(882, 293)
+    click(776, 334)
+    click(954, 375)
+    click(934, 498)
     shot("advanced-custom")
+    click(934, 145)
+    click(947, 211)
+    click(957, 257)
+    click(950, 303)
+    click(949, 349)
+    shot("advanced-type")
     apply_y = 614
 
     def field(text, y=214):
@@ -847,7 +861,8 @@ def exercise_advanced(path):
     wait(lambda: "caption_indent=18.5" in path.read_text(), "apply all tabs", timeout=12)
     changed = path.read_text()
     for text in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
-                 'display_breaks="tex"', 'hyphen_patterns="ams"',
+                 'equations="section"', 'tags="right"', "mathtools=true", "microtype=true",
+                 'display_breaks="tex"', 'hyphen_patterns="ams"', 'japanese="uplatex"',
                  "balance=line_balance(line=35)", "above_caption_skip=6", "in_text_sep=0",
                  "size=12", "leading=16.25", "indent=8", "margin=28", "emergency_stretch=1.5"):
         assert text in changed, changed
@@ -876,7 +891,8 @@ def exercise_advanced(path):
     for key_name in ("caption_indent=", "above_caption_skip=", "in_text_sep="):
         assert key_name not in cleared, cleared
     for keep in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
-                 'display_breaks="tex"', 'hyphen_patterns="ams"',
+                 'equations="section"', 'tags="right"', "mathtools=true", "microtype=true",
+                 'display_breaks="tex"', 'hyphen_patterns="ams"', 'japanese="uplatex"',
                  "balance=line_balance(line=35)", "leading=16.25", "size=12", "indent=8"):
         assert keep in cleared, cleared
     assert cleared.split("...", 1)[1] == original.split("...", 1)[1]

@@ -134,10 +134,8 @@ impl Panel {
         if w.has_marked_text(cx) {
             return;
         }
-        if self.group == Group::Methods {
-            for m in &mut self.methods {
-                m.clear()
-            }
+        for m in self.methods.iter_mut().filter(|m| m.group() == self.group) {
+            m.clear()
         }
         for row in self.items.iter().filter(|r| r.spec.group == self.group) {
             if let Some(e) = &row.input {
@@ -230,7 +228,7 @@ impl Render for Panel {
         let error = self.message(issue);
         let changed = self.items.iter().filter(|item| item.changed(cx)).count()
             + self.methods.iter().filter(|m| m.changed()).count();
-        let mut tabs = h_flex().gap_1().flex_wrap();
+        let mut tabs = h_flex().gap(px(2.)).flex_wrap();
         for group in [
             Group::Methods,
             Group::Pages,
@@ -239,8 +237,11 @@ impl Render for Panel {
             Group::Native,
             Group::Floats,
             Group::Paper,
+            Group::Typography,
         ] {
-            if group != Group::Methods && !self.items.iter().any(|r| r.spec.group == group) {
+            if !self.methods.iter().any(|m| m.group() == group)
+                && !self.items.iter().any(|r| r.spec.group == group)
+            {
                 continue;
             }
             let bad = self
@@ -267,9 +268,15 @@ impl Render for Panel {
             .min_h_0()
             .h((w.viewport_size().height - px(360.)).clamp(px(111.), px(373.)))
             .overflow_y_scroll();
-        if self.group == Group::Methods {
-            for (index, method) in self.methods.iter().enumerate() {
-                rows = rows.child(methods::row(index, method, cx));
+        let compact = self
+            .methods
+            .iter()
+            .filter(|m| m.group() == self.group)
+            .count()
+            > 8;
+        for (index, method) in self.methods.iter().enumerate() {
+            if method.group() == self.group {
+                rows = rows.child(methods::row(index, method, compact, cx));
             }
         }
         for item in self.items.iter().filter(|r| r.spec.group == self.group) {
@@ -320,6 +327,7 @@ impl Render for Panel {
         let hint = match self.group {
             Group::Methods if matches!(self.frame, Frame::Js { .. }) => tr!("v3-compose-hint-js"),
             Group::Methods => tr!("v3-compose-hint-methods"),
+            Group::Typography => tr!("v3-compose-hint-type"),
             Group::Pages => tr!("v3-compose-hint-page"),
             Group::Lines => tr!("v3-compose-hint-line"),
             Group::Hyphens => tr!("v3-compose-hint-word"),
@@ -331,7 +339,10 @@ impl Render for Panel {
                 Frame::Js { .. } => tr!("v3-compose-hint-paper-js"),
             },
         };
-        let can_clear = (self.group == Group::Methods && self.methods.iter().any(|m| m.explicit()))
+        let can_clear = self
+            .methods
+            .iter()
+            .any(|m| m.group() == self.group && m.explicit())
             || self
                 .items
                 .iter()

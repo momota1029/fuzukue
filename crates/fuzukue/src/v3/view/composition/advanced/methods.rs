@@ -7,6 +7,11 @@ fn name(key: &'static str) -> &'static str {
         "page_breaks" => tr!("v3-compose-pages"),
         "display_breaks" => tr!("v3-compose-displays"),
         "hyphen_patterns" => tr!("v3-compose-patterns"),
+        "japanese" => tr!("v3-compose-japanese"),
+        "equations" => tr!("v3-compose-equations"),
+        "tags" => tr!("v3-compose-tags"),
+        "mathtools" => tr!("v3-compose-braces"),
+        "microtype" => tr!("v3-compose-optical"),
         "overfull" => tr!("v3-compose-overfull"),
         "ragged_bottom" => tr!("v3-compose-ragged"),
         "english" => tr!("v3-compose-dictionary"),
@@ -23,7 +28,22 @@ fn choice(key: &str, value: &'static str) -> &'static str {
         r#""tex""# => "TeX",
         r#""yumark""# => "Yumark",
         r#""ams""# => "AMS",
-        r#""auto""# if matches!(key, "overfull" | "hyphen_patterns" | "display_breaks") => {
+        r#""platex""# => "pLaTeX",
+        r#""uplatex""# => "upLaTeX",
+        r#""document""# => tr!("v3-compose-continuous"),
+        r#""section""# => tr!("v3-compose-per-section"),
+        r#""left""# => tr!("v3-compose-tag-left"),
+        r#""right""# => tr!("v3-compose-tag-right"),
+        "none" => tr!("v3-compose-no"),
+        "protrusion" => tr!("v3-compose-protrusion"),
+        "expansion" => tr!("v3-compose-expansion"),
+        "microtype" => tr!("v3-compose-optical-both"),
+        r#""auto""#
+            if matches!(
+                key,
+                "overfull" | "hyphen_patterns" | "display_breaks" | "japanese"
+            ) =>
+        {
             tr!("v3-compose-auto")
         }
         r#""auto""# => tr!("v3-compose-inherit"),
@@ -36,12 +56,12 @@ fn choice(key: &str, value: &'static str) -> &'static str {
     }
 }
 
-pub(super) fn row(index: usize, m: &Method, cx: &Context<Panel>) -> Div {
+pub(super) fn row(index: usize, m: &Method, compact: bool, cx: &Context<Panel>) -> Div {
     let mut row = h_flex()
         .gap_1()
         .w_full()
         .flex_none()
-        .min_h(px(46.))
+        .min_h(px(if compact { 41. } else { 46. }))
         .flex_wrap()
         .border_b_1()
         .border_color(rgb(LINE))
@@ -81,7 +101,7 @@ pub(super) fn row(index: usize, m: &Method, cx: &Context<Panel>) -> Div {
 impl Panel {
     pub(super) fn summary(&self) -> String {
         let mut parts = Vec::new();
-        if self.group != Group::Methods {
+        if !matches!(self.group, Group::Methods | Group::Typography) {
             parts.push(tr!("v3-compose-empty").to_owned())
         }
         for (key, title) in [

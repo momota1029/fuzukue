@@ -29,6 +29,26 @@ test("display breaks and dictionary selection stay local and preserve the body",
     }
 });
 
+test("AMS annotation spacing can be changed independently of optical text options", () => {
+    const original = 'amsart(microtype=true, tags="right", manuscript::get())\n...\n\n$$ underbrace(x+y,text=n) $$';
+    const next = edit(original, {mathtools:"true"});
+    assert.equal(layout.read(next).values.mathtools, "true");
+    assert.equal(edit(next, {mathtools:"false"}), original);
+    assert.equal(layout.initial("article").mathtools, undefined);
+});
+
+test("Japanese AMS spacing changes neither the manuscript body nor a JS article", () => {
+    const suffix = "\r\n...\r\n\r\n区間 $ I $ を取る。";
+    const original = 'amsart(japanese="platex", tags="right", manuscript::get())' + suffix;
+    const next = edit(original, {japanese:"uplatex"});
+    assert.equal(next, original.replace("platex", "uplatex"));
+    assert.equal(edit(next, {japanese:"auto"}), 'amsart(tags="right", manuscript::get())' + suffix);
+    assert.equal(layout.initial("jsarticle").japanese, undefined);
+    assert.equal(layout.initial("article").japanese, undefined);
+    const sample = layout.build("amsart", {...layout.initial("amsart"), japanese:"platex"});
+    assert.match(layout.manuscript("amsart",sample), /実数直線/);
+});
+
 test("every preset reads back with the same parameters and no redundant defaults", () => {
     for (const doc of Object.keys(layout.classes)) {
         const start = layout.initial(doc);

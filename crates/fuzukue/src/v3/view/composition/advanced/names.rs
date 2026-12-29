@@ -2,6 +2,7 @@ use super::{Group, Number};
 pub(super) fn title(g: Group) -> &'static str {
     match g {
         Group::Methods => tr!("v3-compose-methods"),
+        Group::Typography => tr!("v3-compose-tab-type"),
         Group::Pages => tr!("v3-compose-tab-pages"),
         Group::Lines => tr!("v3-compose-tab-lines"),
         Group::Hyphens => tr!("v3-compose-tab-hyphens"),

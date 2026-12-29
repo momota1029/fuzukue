@@ -9,6 +9,7 @@ pub(in super::super) use paper::Frame;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Group {
     Methods,
+    Typography,
     Pages,
     Lines,
     Hyphens,
@@ -271,6 +272,19 @@ impl Document<'_> {
         let mut head = self.head.to_owned();
         for method in methods {
             if let Some(value) = method.replacement() {
+                if method.key == "microtype" {
+                    // The three arguments are one choice in the dialog.
+                    // A changed choice needs at most one argument.
+                    for key in ["microtype", "protrusion", "expansion"] {
+                        let doc = Document::read(&head)?;
+                        if key == value || doc.args.contains_key(key) {
+                            let next = if key == value { "true" } else { "" };
+                            let edit = doc.replace(key, next, false)?;
+                            head.replace_range(edit.bytes, &edit.text);
+                        }
+                    }
+                    continue;
+                }
                 let edit = Document::read(&head)?.replace(method.key, value, false)?;
                 head.replace_range(edit.bytes, &edit.text);
             }
