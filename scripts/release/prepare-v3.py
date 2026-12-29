@@ -67,11 +67,12 @@ TERMES = tuple(f"fonts/texgyretermes-{face}.otf" for face in ("regular", "italic
 TINY = ("fonts/lmroman5-regular.otf",)
 FOOTNOTE = ("fonts/lmroman6-regular.otf",)
 SMALL_BOLD = ("fonts/lmroman8-bold.otf", "fonts/lmroman9-bold.otf")
+SCRIPT_BOLD = ("fonts/lmroman7-bold.otf",)
 # tex-fonts.txt grows by complete groups. Preserve exactly the historical
 # prefixes, including separate builds with 5pt and 6pt Roman.
 BASE_TEX_FONTS = TEX_FONTS[:TEX_FONTS.index(ITALIC[0])]
 TEX_VERSIONS = tuple(accumulate((
-    BASE_TEX_FONTS, ITALIC, MONO, OBLIQUE, TERMES, TINY, FOOTNOTE, SMALL_BOLD,
+    BASE_TEX_FONTS, ITALIC, MONO, OBLIQUE, TERMES, TINY, FOOTNOTE, SMALL_BOLD, SCRIPT_BOLD,
 )))
 if TEX_VERSIONS[-1] != TEX_FONTS:
     raise ValueError("Add each new TeX font group to the installer and archive manifests")
