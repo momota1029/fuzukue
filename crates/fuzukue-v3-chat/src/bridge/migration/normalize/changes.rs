@@ -91,7 +91,13 @@ fn extension(tail: &str) -> Option<(&str, &str)> {
 impl Style<'_> {
     // Changes containing a display, comment or nested markers must still be
     // scanned token by token. Only collapse soft wraps in a single text span.
-    fn inline<'a>(self, tail: &'a str, out: &mut String, front: bool) -> Option<&'a str> {
+    fn inline<'a>(
+        self,
+        tail: &'a str,
+        out: &mut String,
+        front: bool,
+        title: bool,
+    ) -> Option<&'a str> {
         let (part, rest) = super::group(tail)?;
         if part.trim().is_empty()
             || part.contains('%')
@@ -111,12 +117,12 @@ impl Style<'_> {
             if !front || !super::inline_color_body(&body, true) {
                 return None;
             }
-            out.push_str(&self.lines(&body)?);
+            out.push_str(&self.lines(&body, title)?);
         } else {
             if body.contains(r"\[") {
                 return None;
             }
-            self.span(&body, out);
+            self.span(&body, out, title);
         }
         Some(rest)
     }
@@ -124,7 +130,7 @@ impl Style<'_> {
     // A title or credit can contain multiple lines. Keep the break (and its
     // optional length) between the styled spans. An inline face cannot
     // enclose a block in Yumark. Discard the entire attempt on ambiguity.
-    fn lines(self, mut body: &str) -> Option<String> {
+    fn lines(self, mut body: &str, title: bool) -> Option<String> {
         let mut out = String::new();
         let mut s = body;
         while let Some(i) = s.find(['\\', '{', '$']) {
@@ -143,7 +149,7 @@ impl Style<'_> {
             } else {
                 let (cmd, tail) = command(s)?;
                 if matches!(cmd, "\\" | "newline" | "linebreak") {
-                    self.span(&body[..body.len() - s.len()], &mut out);
+                    self.span(&body[..body.len() - s.len()], &mut out, title);
                     let next = if cmd == "newline" {
                         tail
                     } else {
@@ -157,11 +163,11 @@ impl Style<'_> {
                 s = tail;
             }
         }
-        self.span(body, &mut out);
+        self.span(body, &mut out, title);
         Some(out)
     }
 
-    fn span(self, body: &str, out: &mut String) {
+    fn span(self, body: &str, out: &mut String, title: bool) {
         if body.trim().is_empty() {
             out.push_str(body);
             return;
@@ -184,7 +190,11 @@ impl Style<'_> {
         let body = body.trim();
         let face = self.face;
         out.push_str(&format!(r"\textcolor{ink}{{{before}"));
-        if matches!(face, "sf" | "sffamily") {
+        // The old declaration \sf resets the series before selecting
+        // sans. A plain \textsf would inherit the bold AMS title.
+        if title && face == "sf" {
+            out.push_str(&format!(r"\textnormal{{\textsf{{{body}}}}}"));
+        } else if matches!(face, "sf" | "sffamily") {
             out.push_str(&format!(r"\textsf{{{body}}}"));
         } else {
             out.push_str(&format!(r"{{\{face} {body}}}"));
@@ -353,6 +363,7 @@ pub(super) fn read(source: &str) -> Option<String> {
     let mut out = String::with_capacity(source.len());
     let mut styles = Styles::preamble(source);
     let mut front = true;
+    let mut title_end = usize::MAX;
     let mut math_tail = source.len();
     let mut scopes = Vec::new();
     let mut s = source;
@@ -408,6 +419,12 @@ pub(super) fn read(source: &str) -> Option<String> {
         let Some((name, tail)) = command(s) else {
             break;
         };
+        if name == "title" {
+            let body = super::option(tail).map_or(tail, |opt| opt.1);
+            if let Some((_, after)) = super::group(body) {
+                title_end = after.len();
+            }
+        }
         if front && name == "begin" && super::group(tail).is_some_and(|(env, _)| env == "document")
         {
             front = false;
@@ -427,7 +444,7 @@ pub(super) fn read(source: &str) -> Option<String> {
                 };
                 if let Some(rest) = style
                     .filter(|_| s.len() <= math_tail)
-                    .and_then(|st| st.inline(tail, &mut out, front))
+                    .and_then(|st| st.inline(tail, &mut out, front, s.len() > title_end))
                 {
                     s = rest;
                     continue;
@@ -497,7 +514,7 @@ fn delayed_title_and_credit_use_the_generated_styles() {
     let output = read(&source).unwrap();
     assert!(
         output.contains(
-            r"\title{\textcolor{red}{{\scriptsize Old} }\textcolor{blue}{\textsf{New} }title}"
+            r"\title{\textcolor{red}{{\scriptsize Old} }\textcolor{blue}{\textnormal{\textsf{New}} }title}"
         ),
         "{output}"
     );
@@ -508,6 +525,8 @@ fn delayed_title_and_credit_use_the_generated_styles() {
         "{output}"
     );
     assert!(output.contains(r"\textcolor{blue}{\textsf{Body}}"));
+    let family = read(&source.replace(r"\sf #1", r"\sffamily #1")).unwrap();
+    assert!(!family.contains(r"\textnormal"));
     for nested in [
         r"First\\\textbf{A\\B}",
         r"First\\\[x\]",

@@ -5384,6 +5384,11 @@ impl Document {
                             Some(r"\textit[")
                         } else if sans {
                             Some(r"\sans_serif[")
+                        } else if cmd == "textnormal"
+                            && self.layout.ams.is_some()
+                            && !body.contains("\n\n")
+                        {
+                            Some(r"\textnormal[")
                         } else if bold {
                             Some(r"\strong[")
                         } else {

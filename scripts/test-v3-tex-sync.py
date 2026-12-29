@@ -2019,13 +2019,15 @@ First section text.
     main.write_bytes(source)
     request(root, "applied", main.name, "sync")
     body = yu.read_bytes()
-    assert br"\red[\scriptsize[Old] ]\blue[\sans_serif[New] ]title" in body
+    assert br"\red[\scriptsize[Old] ]\blue[\textnormal[\sans_serif[New]] ]title" in body
     assert br"\red[\scriptsize[Former institute]]\newline()\red[\scriptsize[First campus]]" in body
     assert br'\linebreak(unit="ex", 0.4)\blue[\sans_serif[Current institute]]\newline()' in body
     assert br'\blue[\sans_serif[Contact: \code("author@example.org")]]' in body
     change(yu, "Current institute", "Current department")
+    change(yu, r"\sans_serif[New]", r"\sans_serif[Revised]")
     request(root, "applied", yu.name, "sync")
-    assert main.read_bytes() == source.replace(b"Current institute", b"Current department")
+    assert main.read_bytes() == source.replace(b"Current institute", b"Current department").replace(
+        br"\DIFadd{New }", br"\DIFadd{Revised }")
     request(root, "clean", main.name, "sync")
 
 
