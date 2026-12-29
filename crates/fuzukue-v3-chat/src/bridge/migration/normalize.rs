@@ -750,6 +750,7 @@ impl Document {
             // An explicit empty set turns off the legacy map inference.
             manifest["awaiting_inputs"] = serde_json::json!([]);
         }
+        self.external.record_hints(manifest, &self.pending);
         manifest["notes"] = serde_json::json!(self.notes);
         manifest["pending"] = serde_json::json!(self.pending);
         manifest["tokens"] = serde_json::json!(self.markers);

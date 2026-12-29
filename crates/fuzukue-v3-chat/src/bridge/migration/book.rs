@@ -1023,6 +1023,15 @@ impl Book {
         let source = self
             .file(project, path, false)
             .with_context(|| format!("{path} を読み込めません"))?;
+        if !external_from.is_empty()
+            && path
+                .rsplit('.')
+                .next()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tex"))
+        {
+            // Retain physical lines before document hooks and input expansion.
+            self.external.collect_hints(path, &source);
+        }
         self.stack.push(path.into());
         let before = self.tex.len();
         let hooked = (!subfile)

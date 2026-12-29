@@ -1427,6 +1427,51 @@ def relative_paths(root):
     assert snapshot(root) == before and outside.read_bytes() == b"Unrelated"
 
 
+def external_labels(root):
+    """A comment can explain an unresolved xr key but cannot redefine it."""
+    root.mkdir()
+    entry, draft = "main.tex", "main.yu"
+    sidecar = root / "main.yu.map.json"
+    original = br"""\documentclass{amsart}
+\externaldocument[P-]{other/paper}
+\begin{document}
+See \ref{P-sec:previous}.
+\end{document}
+"""
+    (root / entry).write_bytes(original)
+    other = root / "other"
+    other.mkdir()
+    (other / "paper.tex").write_bytes(br"""\documentclass{amsart}
+\begin{document}\input{chapter}\end{document}
+""")
+    chapter = other / "chapter.tex"
+    data = b"% v2: sec:previous\r\n" + br"\section{New title}\label{sec:current}"
+    chapter.write_bytes(data)
+    request(root, "applied", entry, "sync")
+    project = json.loads(sidecar.read_bytes())["project"]
+    assert project["external_reference_hints"] == {"P-sec:previous": [
+        {"version": "v2", "line": 1, "path": "other/chapter.tex", "nearby_label": "sec:current"},
+    ]}
+    assert "外部参照: P-sec:previous" in project["pending"]
+    assert br'\external_ref("P-sec:previous","??")' in (root / draft).read_bytes()
+    request(root, "clean", draft)
+    # A coauthor restores the old label. Following the change removes stale
+    # hints without rewriting the external chapter or the referring source.
+    revised = data.replace(b"sec:current", b"sec:previous")
+    chapter.write_bytes(revised)
+    status = request(root, "tracked", draft, "status")
+    assert status["changed"] == ["other/chapter.tex"]
+    automatic = dict(paired_only=True, follow=status["version"])
+    plan = request(root, "ready", draft, **automatic)
+    assert not any(item["path"].endswith(".tex") for item in plan["files"])
+    apply(root, "applied", plan, draft, **automatic)
+    project = json.loads(sidecar.read_bytes())["project"]
+    assert "external_reference_hints" not in project and not project["pending"]
+    assert br'\external_ref("P-sec:previous","1")' in (root / draft).read_bytes()
+    assert chapter.read_bytes() == revised and (root / entry).read_bytes() == original
+    request(root, "clean", draft)
+
+
 def late_inputs(root):
     # The author moved writing/results to papers/results before sending
     # the data, local style and figure to the coauthor.
@@ -3734,6 +3779,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

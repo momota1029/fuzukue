@@ -500,6 +500,79 @@ fn repeated_frame_spans_follow_the_active_branch_in_presentation_order() -> Resu
 }
 
 #[test]
+fn xr_version_comments_give_locations_without_reassigning_labels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = root(&dir);
+    let root = dir.path();
+    fs::create_dir_all(root.join("other"))?;
+    fs::write(
+        root.join("other/paper.tex"),
+        r"\documentclass{amsart}
+\begin{document}\input{chapter}\end{document}",
+    )?;
+    let chapter = root.join("other/chapter.tex");
+    let text = r"\section{Current}\label{sec:live}
+  % v2: lem:old（former name）; prop:old(ii); sec:live
+% v2: lem:another
+\begin{lemma}[A {nested [reference]}]\label{lem:new}Other text.\end{lemma}
+% v3: lem:old
+An argument in prose.
+\label{lem:unrelated}
+% v12: sec:prev
+\section[Short]{Second}\label{sec:new}
+Text % v2: lem:inline
+\% v2: lem:escaped
+\begin{verbatim}
+% v2: lem:literal
+\end{verbatim}
+% v2: lem:unused
+% old: lem:bad
+";
+    fs::write(&chapter, text.replace('\n', "\r\n"))?;
+    fs::write(
+        root.join("main.tex"),
+        r"\documentclass{amsart}
+\externaldocument[X-]{other/paper}
+\begin{document}
+% v2: lem:local
+See \ref{X-lem:old}, \ref{X-lem:old}, \ref{X-prop:old}, \ref{X-sec:live},
+\ref{X-sec:prev}, \ref{X-lem:inline}, \ref{X-lem:escaped}, \ref{X-lem:literal},
+\ref{X-lem:bad}, \ref{X-lem:local}.
+\end{document}",
+    )?;
+    let read = || Book::read(&project, "main.tex")?.document(false);
+    let doc = read()?;
+    let mut manifest = serde_json::json!({});
+    doc.record_manifest(&mut manifest);
+    let hints = &manifest["external_reference_hints"];
+    assert_eq!(hints.as_object().unwrap().len(), 3, "{hints}");
+    assert_eq!(
+        hints["X-lem:old"],
+        serde_json::json!([
+            {"path":"other/chapter.tex","line":2,"version":"v2","nearby_label":"lem:new"},
+            {"path":"other/chapter.tex","line":5,"version":"v3"}
+        ])
+    );
+    assert_eq!(hints["X-prop:old"][0], hints["X-lem:old"][0]);
+    assert_eq!(hints["X-sec:prev"][0]["nearby_label"], "sec:new");
+    assert!(doc
+        .markers
+        .iter()
+        .any(|s| s == r#"\external_ref("X-lem:old","??")"#));
+    assert!(doc.pending.iter().any(|s| s == "外部参照: X-lem:old"));
+    assert!(doc
+        .markers
+        .iter()
+        .any(|s| s == r#"\external_ref("X-sec:live","1")"#));
+    assert!(!manifest.to_string().contains("Other text."));
+    fs::write(chapter, r"\section{Updated}\label{lem:old}")?;
+    let mut updated = serde_json::json!({});
+    read()?.record_manifest(&mut updated);
+    assert!(updated.get("external_reference_hints").is_none());
+    Ok(())
+}
+
+#[test]
 fn xr_expands_the_other_papers_inputs_without_adding_edit_targets() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let project = root(&dir);

@@ -5,11 +5,16 @@ use super::{
     command, declaration, group, opaque, option, skip_option, BTreeMap, BTreeSet, Document,
 };
 
+mod history;
+
+const PENDING_LABEL: &str = "外部参照: ";
+
 #[derive(Clone, Default)]
 pub(in super::super) struct Catalog {
     pub(in super::super) pages: BTreeMap<String, String>,
     labels: BTreeMap<String, Option<(String, String)>>,
     prefixes: BTreeSet<String>,
+    history: history::Hints,
     pub(super) bibliography: super::manual::Items,
 }
 
@@ -630,10 +635,13 @@ impl Document {
                 return Some(value.clone());
             }
         }
+        if self.external.history.contains(key) {
+            self.notes.insert("未解決の外部参照に旧ラベルの記録あり。対応表の external_reference_hints で参照先の行を確認".into());
+        }
         let prefix = if page {
             super::PENDING_PAGE
         } else {
-            "外部参照: "
+            PENDING_LABEL
         };
         let pending = format!("{prefix}{key}");
         if !self.pending.contains(&pending) {

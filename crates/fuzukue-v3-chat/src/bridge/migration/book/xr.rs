@@ -71,6 +71,7 @@ impl Book {
             }
         }
         self.external.add(prefix, &other.tex);
+        self.external.merge_hints(prefix, other.external);
         Ok(())
     }
 }
