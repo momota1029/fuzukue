@@ -806,7 +806,10 @@ def exercise_advanced(path):
     shot("advanced-basic")
     click(934, 214)
     click(882, 305)
+    click(776, 352)
+    click(954, 397)
     shot("advanced-custom")
+    apply_y = 614
 
     def field(text, y=214):
         click(868, y)
@@ -822,7 +825,7 @@ def exercise_advanced(path):
     click(817, 145)
     field("121")
     shot("advanced-invalid")
-    click(934, 522)
+    click(934, apply_y)
     assert path.read_text() == original
     field("１８．５")
     field("6", 260)
@@ -832,7 +835,7 @@ def exercise_advanced(path):
     field("12")
     field("12.5", 260)
     shot("advanced-leading-invalid")
-    click(932, 523)
+    click(932, apply_y)
     assert path.read_text() == original
     field("１６．２５", 260)
     field("8", 305)
@@ -840,10 +843,11 @@ def exercise_advanced(path):
     field("1.5", 396)
     shot("advanced-paper")
     assert path.read_text() == original
-    click(929, 522)
+    click(929, apply_y)
     wait(lambda: "caption_indent=18.5" in path.read_text(), "apply all tabs", timeout=12)
     changed = path.read_text()
     for text in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
+                 'display_breaks="tex"', 'hyphen_patterns="ams"',
                  "balance=line_balance(line=35)", "above_caption_skip=6", "in_text_sep=0",
                  "size=12", "leading=16.25", "indent=8", "margin=28", "emergency_stretch=1.5"):
         assert text in changed, changed
@@ -859,25 +863,26 @@ def exercise_advanced(path):
     wait(wide_paper, "restore the wide column", timeout=45)
     click(836, 141)
     click(817, 145)
-    click(455, 523)
+    click(455, apply_y)
     shot("advanced-reset")
-    click(825, 523)
+    click(825, apply_y)
     assert path.read_text() == changed
     click(836, 141)
     click(817, 145)
-    click(455, 523)
-    click(929, 522)
+    click(455, apply_y)
+    click(929, apply_y)
     wait(lambda: "caption_indent=" not in path.read_text(), "reset the figure tab")
     cleared = path.read_text()
     for key_name in ("caption_indent=", "above_caption_skip=", "in_text_sep="):
         assert key_name not in cleared, cleared
     for keep in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
+                 'display_breaks="tex"', 'hyphen_patterns="ams"',
                  "balance=line_balance(line=35)", "leading=16.25", "size=12", "indent=8"):
         assert keep in cleared, cleared
     assert cleared.split("...", 1)[1] == original.split("...", 1)[1]
     key("Control_L", "z")
     wait(lambda: path.read_text() == changed, "undo figure tab reset")
-    print("v3 UI: layout, page override, line costs, figure gaps, type and margins, single undo passed")
+    print("v3 UI: layout, pages, displays, hyphenation patterns, line costs, figure gaps, type and margins, single undo passed")
 
 
 def exercise_composition(path):

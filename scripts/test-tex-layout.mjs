@@ -14,6 +14,21 @@ function edit(source, changes) {
     return input.source === null ? result.call : layout.manuscript(input.doc, result, input);
 }
 
+test("display breaks and dictionary selection stay local and preserve the body", () => {
+    for (const doc of ["amsart", "article", "jsarticle"]) {
+        const body = "\n...\n\nEvery nonempty set.\n";
+        const edited = edit(doc + "(manuscript::get())" + body,
+                            {display_breaks:"yumark", hyphen_patterns:"ams"});
+        const parsed = layout.read(edited);
+        assert.equal(parsed.values.display_breaks, "yumark");
+        assert.equal(parsed.values.hyphen_patterns, "ams");
+        assert.ok(edited.endsWith(body));
+        const result = layout.build(doc, parsed.values, parsed);
+        assert.deepEqual([...result.personal], ["display_breaks", "hyphen_patterns"]);
+        assert.equal(edit(edited, {}), edited);
+    }
+});
+
 test("every preset reads back with the same parameters and no redundant defaults", () => {
     for (const doc of Object.keys(layout.classes)) {
         const start = layout.initial(doc);

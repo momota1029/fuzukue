@@ -195,7 +195,7 @@ const classes = {
   bxjsarticle:"和文論文 · BX", bxjsbook:"和文書籍 · BX", bxjsreport:"和文レポート · BX",
   xearticle:"和文論文 · Xe"
 };
-const local = ["layout","line_breaks","page_breaks","overfull","hyphen_limit","balance"];
+const local = ["layout","line_breaks","page_breaks","display_breaks","hyphen_patterns","overfull","hyphen_limit","balance"];
 const costs = [
   ["pretolerance","分綴なしの許容値",100,-1,10000,"pretolerance"],
   ["tolerance","分綴ありの許容値",200,0,10000,"tolerance"],
@@ -225,6 +225,8 @@ function fields(doc){
     choice("methods","line_breaks","行分割","auto",auto);
     choice("methods","page_breaks","改ページ","auto",auto);
   }
+  choice("methods","display_breaks","長い別行数式","auto",{auto:js?"クラスに従う":"基本に従う",tex:"TeX 式 · 余白も使う",yumark:"Yumark 式 · 折り返す"});
+  choice("methods","hyphen_patterns","英語の分綴辞書","auto",{auto:"自動",yumark:"Yumark",tex:"TeX",ams:"AMS"});
   choice("methods","overfull","行に収まらないとき","auto",{auto:"クラスに従う",tex:"TeX 式の最終候補を残す",reflow:"段落を組み直す"});
   number("limits","hyphen_limit","連続で分けられる行数",-1,-1,10000);
   number("limits","broken_penalty","分綴直後の改ページ",10000,-9999,10000,"brokenpenalty");
@@ -301,7 +303,9 @@ function presets(doc){
              ["Yumark 式で分綴を減らす",{...language,line_breaks:"yumark",hyphen:4000,consecutive:15000}]);
   }
   if(grid)all.push(["和文と欧文の書体を分ける",{lmodern:true,english:true}]);
-  if(ams)all.push(["A4 で校正する",{paper:"a4",size:11,leading:16.25,indent:8,margin:28}],
+  if(ams)all.push(["数式だけ版面内に折り返す",{display_breaks:"yumark"}],
+                  ["Yumark の行分割で AMS の辞書を使う",{line_breaks:"yumark",hyphen_patterns:"ams"}],
+                  ["A4 で校正する",{paper:"a4",size:11,leading:16.25,indent:8,margin:28}],
                   ["図表の説明文を広く使う",{caption_indent:18.5,above_caption_skip:7.5,below_caption_skip:6}],
                   ["図表の前後を詰める",{in_text_sep:8,text_float_sep:10,float_sep:6}],
                   ["行端と字幅を整える",{protrusion:true,expansion:true,emergency_stretch:1.5}]);

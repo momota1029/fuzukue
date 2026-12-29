@@ -1984,6 +1984,7 @@ The second paragraph.
               'ragged_bottom=true, emergency_stretch=2, manuscript::get())')
     assert writer in yu.read_text(encoding="utf-8")
     local = ('layout="yumark", line_breaks="tex", overfull="reflow", hyphen_limit=2, '
+             'display_breaks="yumark", hyphen_patterns="ams", '
              'balance=line_balance(line=200, hyphen=4000, consecutive=15000), ')
     change(yu, "amsart(", "amsart(" + local)
     request(root, "applied", yu.name, "sync")
@@ -2278,7 +2279,8 @@ The second paragraph.
     assert b"hyphen_pages=true" in yu.read_bytes()
     # The desktop and the offline editor both wrap added settings and
     # leave unrelated arguments in place. Only one option maps to TeX.
-    extra = '\n    line_breaks="yumark",\n    page_breaks="tex",\n    hyphen_limit=2,\n    '
+    extra = ('\n    line_breaks="yumark",\n    page_breaks="tex",\n    hyphen_limit=2,'
+             '\n    display_breaks="tex",\n    hyphen_patterns="yumark",\n    ')
     change(yu, ", manuscript::get()", "," + extra + "manuscript::get()")
     request(root, "applied", yu.name, "sync")
     assert tex.read_bytes() == original

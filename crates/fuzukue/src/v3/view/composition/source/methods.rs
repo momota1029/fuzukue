@@ -4,6 +4,7 @@ const NATIVE: &str = r#""yumark""#;
 const AUTO: &str = r#""auto""#;
 const ENGINES: &[&str] = &[TEX, NATIVE];
 const OVERRIDES: &[&str] = &[AUTO, TEX, NATIVE];
+const DICTIONARIES: &[&str] = &[AUTO, NATIVE, TEX, r#""ams""#];
 const OVERFLOW: &[&str] = &[AUTO, TEX, r#""reflow""#];
 const FLAG: &[&str] = &["false", "true"];
 
@@ -71,6 +72,8 @@ impl Document<'_> {
             add("line_breaks", AUTO, OVERRIDES);
             add("page_breaks", AUTO, OVERRIDES);
         }
+        add("display_breaks", AUTO, OVERRIDES);
+        add("hyphen_patterns", AUTO, DICTIONARIES);
         add("overfull", AUTO, OVERFLOW);
         if self.kind == Kind::Grid {
             add("english", "false", FLAG);
@@ -160,7 +163,43 @@ mod tests {
             r#"article(layout=policy(), running="日本語", manuscript::get())"#
         );
         let js = Document::read("jsarticle(manuscript::get())").unwrap();
-        assert_eq!(js.methods().len(), 1);
-        assert_eq!(js.methods()[0].key, "overfull");
+        assert_eq!(
+            js.methods().iter().map(|m| m.key).collect::<Vec<_>>(),
+            ["display_breaks", "hyphen_patterns", "overfull"]
+        );
+    }
+
+    #[test]
+    fn display_breaks_and_patterns_are_independent_of_lines_and_pages() {
+        for class in ["amsart", "article", "jsarticle"] {
+            let src = format!(r#"{class}(manuscript::get())"#);
+            let doc = Document::read(&src).unwrap();
+            let mut methods = doc.methods();
+            choose(&mut methods, "display_breaks", NATIVE);
+            choose(&mut methods, "hyphen_patterns", r#""ams""#);
+            let edit = doc.advanced_edit(&methods, []).unwrap();
+            let mut result = src.clone();
+            result.replace_range(edit.bytes, &edit.text);
+            assert_eq!(
+                result,
+                format!(
+                    r#"{class}(display_breaks="yumark", hyphen_patterns="ams", manuscript::get())"#
+                )
+            );
+            let doc = Document::read(&result).unwrap();
+            let mut methods = doc.methods();
+            for method in &mut methods {
+                method.clear();
+            }
+            let clear = doc.advanced_edit(&methods, []).unwrap();
+            result.replace_range(clear.bytes, &clear.text);
+            assert_eq!(result, src);
+        }
+        let src = r#"amsart(display_breaks=rules(), hyphen_patterns=words(), manuscript::get())"#;
+        let doc = Document::read(src).unwrap();
+        let mut methods = doc.methods();
+        choose(&mut methods, "display_breaks", TEX);
+        choose(&mut methods, "hyphen_patterns", TEX);
+        assert!(doc.advanced_edit(&methods, []).is_none());
     }
 }

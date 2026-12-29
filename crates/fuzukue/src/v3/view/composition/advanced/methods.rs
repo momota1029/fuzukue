@@ -5,6 +5,8 @@ fn name(key: &'static str) -> &'static str {
         "layout" => tr!("v3-compose-basis"),
         "line_breaks" => tr!("v3-compose-lines"),
         "page_breaks" => tr!("v3-compose-pages"),
+        "display_breaks" => tr!("v3-compose-displays"),
+        "hyphen_patterns" => tr!("v3-compose-patterns"),
         "overfull" => tr!("v3-compose-overfull"),
         "ragged_bottom" => tr!("v3-compose-ragged"),
         "english" => tr!("v3-compose-dictionary"),
@@ -15,10 +17,15 @@ fn name(key: &'static str) -> &'static str {
 
 fn choice(key: &str, value: &'static str) -> &'static str {
     match value {
+        r#""tex""# if key == "display_breaks" => tr!("v3-compose-display-tex"),
+        r#""yumark""# if key == "display_breaks" => tr!("v3-compose-display-yumark"),
         r#""tex""# if key == "overfull" => tr!("v3-compose-overhang"),
         r#""tex""# => "TeX",
         r#""yumark""# => "Yumark",
-        r#""auto""# if key == "overfull" => tr!("v3-compose-auto"),
+        r#""ams""# => "AMS",
+        r#""auto""# if matches!(key, "overfull" | "hyphen_patterns" | "display_breaks") => {
+            tr!("v3-compose-auto")
+        }
         r#""auto""# => tr!("v3-compose-inherit"),
         r#""reflow""# => tr!("v3-compose-reflow"),
         "true" if key == "ragged_bottom" => tr!("v3-compose-uneven"),
@@ -80,10 +87,14 @@ impl Panel {
         for (key, title) in [
             ("line_breaks", tr!("v3-compose-lines")),
             ("page_breaks", tr!("v3-compose-pages")),
+            ("display_breaks", tr!("v3-compose-displays")),
         ] {
             if let Some(mode) = engine(&self.methods, key) {
                 parts.push(format!("{title}  {mode}"))
             }
+        }
+        if !self.methods.iter().any(|m| m.key == "layout") {
+            parts.push(tr!("v3-compose-js").to_owned());
         }
         if parts.is_empty() {
             return tr!("v3-compose-code").to_owned();

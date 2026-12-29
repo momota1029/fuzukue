@@ -265,7 +265,7 @@ impl Render for Panel {
         let mut rows = v_flex()
             .id(format!("compose-rows-{:?}", self.group))
             .min_h_0()
-            .h((w.viewport_size().height - px(360.)).clamp(px(111.), px(281.)))
+            .h((w.viewport_size().height - px(360.)).clamp(px(111.), px(373.)))
             .overflow_y_scroll();
         if self.group == Group::Methods {
             for (index, method) in self.methods.iter().enumerate() {
@@ -318,7 +318,7 @@ impl Render for Panel {
             rows = rows.child(row);
         }
         let hint = match self.group {
-            Group::Methods if self.methods.len() == 1 => tr!("v3-compose-js"),
+            Group::Methods if matches!(self.frame, Frame::Js { .. }) => tr!("v3-compose-hint-js"),
             Group::Methods => tr!("v3-compose-hint-methods"),
             Group::Pages => tr!("v3-compose-hint-page"),
             Group::Lines => tr!("v3-compose-hint-line"),
