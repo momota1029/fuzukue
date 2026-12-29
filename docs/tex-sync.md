@@ -432,6 +432,26 @@ amsart(hyphen_penalty=10000, emergency_stretch=2, manuscript::get())
 `explicit_hyphen_penalty=10000` と指定します。この2つの禁止指定は Yumark 式の英文にも効きます。
 改行する位置のペナルティと連続する行の評価は、TeX 式の行分割で使います。
 
+TeX 式の英文では、空白を挟まない `North--South` や `North---South` も
+ダッシュの直後で改行できます。この位置には `explicit_hyphen_penalty` が効きます。
+改行しても行末にはダッシュを一つだけ印刷します。
+
+英語の分綴辞書も選べます。既定の `patterns="auto"` は行分割に合わせて選びます。
+Yumark 式は `"yumark"`、TeX 式は `"tex"`、AMS 論文の TeX 式はクラス固有の
+例外を含む `"ams"` です。たとえば次の段落だけ AMS の辞書を使い、
+`Gaussian` を途中で分けずに組むには次のように書きます。
+
+```text
+\language("en", patterns="ams", exceptions=["Gaussian"]){
+
+Every nonempty family contains a Gaussian measure.
+
+}
+```
+
+個別の例外は辞書より優先します。辞書の選択は Yumark の PDF に効きます。
+LaTeX への書き出しでは自動分綴の候補を本文に埋め込まず、出力先の辞書に委ねます。
+
 | Yumark | TeX | 初期値 | 範囲 | 役割 |
 | --- | --- | ---: | ---: | --- |
 | `pretolerance` | `\pretolerance` | 100 | -1〜10000 | 分綴なしの許容値。−1 で最初の試行を省略 |
@@ -919,6 +939,21 @@ Yumark では定義を `my definition = newtheorem(style="definition", alias="de
 と宣言します。最初の節に定義、補題、定理がこの順であれば、本文からの参照も
 「Definition 1.1」「Lemma 1.2」「Theorem 1.3」になります。
 同じ宣言をプロジェクト内の `.sty` に置いた場合も、親原稿を特定できれば節の単独編集に使えます。
+
+### 文頭と文中で参照名を使い分ける
+
+開発版では、本文で参照する表に `\crefname{table}{tab.}{tabs.}` と
+`\Crefname{table}{Table}{Tables}` を指定すると、次の設定を引き継ぎます。
+
+```yu
+\ref_name("table", "tab.", plural="tabs.")
+
+\ref_name("table", "Table", plural="Tables", capital=true)
+```
+
+表のラベルが `data` の場合、`\cref:data;` は「tab. 1」、`\Cref:data;` は「Table 1」になります。
+片方だけ指定した場合は、指定した形式だけを LaTeX に書き出します。
+頭文字を自動変換する場合は字間が変わるため、標準と同じ綴りの指定も保持します。
 
 ### 命題を一時的に例として組む
 

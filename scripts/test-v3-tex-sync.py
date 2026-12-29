@@ -2175,10 +2175,11 @@ def theorem_aliases(root):
 \newtheorem{definition}[definition]{Definition}
 \aliascntresetthe{definition}
 \crefname{definition}{concept}{concepts}
+\Crefname{definition}{Key concept}{Key concepts}
 \begin{document}
 \section{Bounds}
-We use \Cref{d}, \Cref{l} and \Cref{t}.
-\begin{definition}[Bound $x+y$]\label{d}
+We use \Cref{def:interval}, \Cref{l} and \Cref{t}. See also \cref{def:interval}.
+\begin{definition}[Bound $x+y$]\label{def:interval}
 The first interval is closed.
 \end{definition}
 \begin{lemma}\label{l}
@@ -2195,6 +2196,9 @@ The difference is nonempty.
     assert 'newtheorem(alias="lemma", "Lemma", "theorem", "section")' in body
     assert 'newtheorem(style="definition", alias="definition", "Definition", "theorem", "section")' in body
     assert r'\ref_name("definition", "concept", plural="concepts")' in body
+    assert r'\ref_name("definition", "Key concept", plural="Key concepts", capital=true)' in body
+    assert body.count(r'\ref_name("definition"') == 2
+    assert r"\Cref:def_interval;" in body and r"\cref:def_interval;" in body
     assert r"\theorem_note[Bound $" in body
     change(yu, "first interval", "first subinterval")
     request(root, "applied", yu.name, "sync")

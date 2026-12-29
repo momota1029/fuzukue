@@ -3,10 +3,13 @@
 //! counters), never by guessing from a label's spelling.
 use super::*;
 
+type ReferenceNames = BTreeMap<(String, bool), (String, String)>;
+
 #[derive(Default)]
 pub(super) struct CrossRefs {
     names: BTreeMap<String, (String, String)>,
-    live_names: BTreeMap<String, (String, String)>,
+    declared: BTreeSet<(String, bool)>,
+    live_names: ReferenceNames,
     active: bool,
     groups: BTreeMap<usize, usize>,
     name_in_link: bool,
@@ -208,13 +211,14 @@ impl CrossRefs {
         if !flags.is_empty() {
             out.push(format!("\\ref_style({})", flags.join(", ")));
         }
-        for (kind, (one, many)) in &self.live_names {
+        for ((kind, capital), (one, many)) in &self.live_names {
             let plural = if one == many {
                 String::new()
             } else {
                 format!(r#", plural="{many}""#)
             };
-            out.push(format!(r#"\ref_name("{kind}", "{one}"{plural})"#));
+            let form = if *capital { ", capital=true" } else { "" };
+            out.push(format!(r#"\ref_name("{kind}", "{one}"{plural}{form})"#));
         }
         out
     }
@@ -256,8 +260,9 @@ impl CrossRefs {
         };
         names.insert(
             kind.to_owned(),
-            (jsclasses::literal(one)?, jsclasses::literal(many)?),
+            (jsclasses::heading(one)?, jsclasses::heading(many)?),
         );
+        self.declared.insert((kind.to_owned(), cmd == "Crefname"));
         Some(after)
     }
 
@@ -832,12 +837,7 @@ impl Document {
     // Local targets can keep their families live in Yumark and in
     // the exported TeX. External labels and literal figure numbers still
     // have to use the captured number from the contributing file.
-    fn live_clever(
-        &mut self,
-        cmd: &str,
-        key: &str,
-        extra: &mut BTreeMap<String, (String, String)>,
-    ) -> bool {
+    fn live_clever(&mut self, key: &str, extra: &mut ReferenceNames) -> bool {
         if self.slides
             || self.layout.js.is_none() && self.layout.ams.is_none() && !self.captions.live
             || self.crossrefs.page_anchors.contains(key)
@@ -857,49 +857,40 @@ impl Document {
                 None => return false,
             },
         };
-        let capital = cmd == "Cref";
-        let stored = |kind: &str| {
-            self.crossrefs
-                .capital
-                .get(kind)
-                .filter(|_| capital)
-                .or_else(|| self.crossrefs.names.get(kind))
+        let plain = |name: &str| {
+            !name.is_empty()
+                && name.chars().all(|c| {
+                    c.is_alphanumeric() || matches!(c, ' ' | '\u{a0}' | '-' | '.' | '–' | '—')
+                })
         };
-        if let Some((one, many)) = stored(canonical) {
-            let plain = |name: &str| {
-                !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.'))
+        // Even "Table" can be an intentional override. If only one form
+        // was supplied, cleveref changes case on the first token of the
+        // other form. Preserve that distinction across both writers.
+        let mut authored = false;
+        for (capital, names) in [
+            (false, &self.crossrefs.names),
+            (true, &self.crossrefs.capital),
+        ] {
+            let key = (canonical.to_owned(), capital);
+            if !self.crossrefs.declared.contains(&key) {
+                continue;
+            }
+            let Some((one, many)) = names.get(canonical) else {
+                return false;
             };
             if !plain(canonical) || !plain(one) || !plain(many) {
                 return false;
             }
-            let default = match canonical {
-                "section" => "Section",
-                "chapter" => "Chapter",
-                "equation" => "Equation",
-                "table" => "Table",
-                "figure" => "Figure",
-                title => title,
-            };
-            // The package supplies the ordinary English counter names.
-            // Keep custom terms in one declaration per live series.
-            if !(one.eq_ignore_ascii_case(default)
-                && (many == one && !one.is_ascii()
-                    || many.eq_ignore_ascii_case(&format!("{default}s"))))
-            {
-                let value = (one.clone(), many.clone());
-                if self
-                    .crossrefs
-                    .live_names
-                    .get(canonical)
-                    .or_else(|| extra.get(canonical))
-                    .is_some_and(|other| other != &value)
-                {
-                    return false;
+            extra.insert(key, (one.clone(), many.clone()));
+            authored = true;
+        }
+        // Abbreviated counter keys such as thm still need their English
+        // expansion. Ordinary English names are already built in.
+        if !authored {
+            if let Some((one, many)) = self.crossrefs.names.get(canonical) {
+                if one != canonical || many != &format!("{canonical}s") {
+                    extra.insert((canonical.to_owned(), false), (one.clone(), many.clone()));
                 }
-                extra.insert(canonical.to_owned(), value);
             }
         }
         true
@@ -933,9 +924,7 @@ impl Document {
         let mut terms = BTreeMap::new();
         if matches!(cmd, "Cref" | "cref")
             && !t.starts_with('*')
-            && keys
-                .iter()
-                .all(|key| self.live_clever(cmd, key, &mut terms))
+            && keys.iter().all(|key| self.live_clever(key, &mut terms))
         {
             self.crossrefs.active = true;
             self.crossrefs.live_names.extend(terms);
@@ -1149,6 +1138,24 @@ Text
             );
         }
         assert!(!doc.text.contains(r"\subsection"));
+        Ok(())
+    }
+
+    #[test]
+    fn upper_only_and_unused_names_do_not_generate_extra_settings() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{cleveref}
+\Crefname{section}{Main section}{Main sections}
+\crefname{figure}{Panel}{Panels}
+\begin{document}
+\section{First}\label{s}
+\Cref{s} and \cref{s}.
+\end{document}";
+        let doc = Document::parse(input, false)?;
+        assert_eq!(
+            doc.crossrefs.settings(),
+            [r#"\ref_name("section", "Main section", plural="Main sections", capital=true)"#]
+        );
         Ok(())
     }
 

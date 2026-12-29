@@ -1928,6 +1928,36 @@ U \arrow[r,dashed,bend left=15,"p"] & V_1
         Ok(())
     }
     #[test]
+    fn cleveref_keeps_authored_names_even_when_they_look_like_defaults() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage[nameinlink]{cleveref}
+\crefname{table}{Table}{Tables}
+\crefname{section}{sect.}{sects.}
+\Crefname{section}{Part}{Parts}
+\crefname{figure}{Panel}{Panels}
+\begin{document}
+\section{First}\label{sec:first}
+\begin{table}[htbp]
+\caption{Data.}\label{tab:data}
+\begin{tabular}{ll} A & B\\ C & D \end{tabular}
+\end{table}
+\Cref{tab:data} compares \cref{sec:first} and \Cref{sec:first}.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\ref_style(linked=true)",
+                r#"\ref_name("section", "sect.", plural="sects.")"#,
+                r#"\ref_name("section", "Part", plural="Parts", capital=true)"#,
+                r#"\ref_name("table", "Table", plural="Tables")"#,
+                r"\Cref:tab_data;",
+                r"\cref:sec_first;",
+                r"\Cref:sec_first;",
+            ],
+        )
+    }
+
+    #[test]
     fn floating_figures_and_tables_keep_placement_and_nested_captions() -> Result<()> {
         for class in ["amsart", "article", "jsarticle"] {
             let input = r"\documentclass{CLASS}
