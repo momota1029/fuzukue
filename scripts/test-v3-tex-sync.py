@@ -520,6 +520,40 @@ Compare \eqref{eq:one} and \eqref{eq:two}. % Keep this.
     request(root, "clean", DRAFT, "sync")
 
 
+def colored_equation_sync(root):
+    fixture(root)
+    main, yu = root / ENTRY, root / DRAFT
+    source = r"""\documentclass{amsart}
+\usepackage{xcolor}
+\begin{document}
+An identity follows.
+\begin{equation*}
+  \textcolor[RGB]{255,0,0}{a=3}\tag{H1}\label{eq:red}
+\end{equation*}
+Next we have
+\begin{equation}
+  \textcolor{blue}{b=4}\label{eq:blue}
+\end{equation}
+Compare \eqref{eq:red} and \eqref{eq:blue}. % Keep this.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    draft = yu.read_text(encoding="utf8")
+    for part in [r'\textcolor(255,0,0):', r'\tag("H1")', r'\label("eq_red")',
+                 r'\textcolor(0,0,255):', "$$:eq_blue", r"\paren_ref:eq_red;"]:
+        assert part in draft, draft
+    change(yu, "a=3", "a=17")
+    change(main, "H1", "H2")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(b"a=3", b"a=17").replace(b"H1", b"H2")
+    assert main.read_bytes() == expected, main.read_bytes()
+    change(yu, "b=4", "b=22")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == expected.replace(b"b=4", b"b=22"), main.read_bytes()
+    request(root, "clean", DRAFT, "sync")
+
+
 def equation_rows(root):
     fixture(root)
     main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
@@ -3813,6 +3847,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

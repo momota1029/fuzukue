@@ -1,6 +1,65 @@
 use super::*;
 mod labels;
 
+// Only lift a color that spans the entire formula. A change partway
+// through a sum must never tint its other terms or the following text.
+fn display_color(preamble: &str, body: &str) -> Option<([u8; 3], String)> {
+    let mut body = body.trim();
+    if let Some((inside, "")) = group(body) {
+        body = inside.trim();
+    }
+    let (cmd @ ("color" | "textcolor"), tail) = command(body)? else {
+        return None;
+    };
+    let (rgb, tail) = theme::color_argument(preamble, tail)?;
+    let (formula, directives) = if cmd == "textcolor" {
+        let (inner, suffix) = group(tail.trim())?;
+        // The equation number and its destination belong to amsmath.
+        // They follow the colored expression in a standalone export.
+        let mut rest = suffix.trim();
+        while !rest.is_empty() {
+            let (name, arg) = command(rest)?;
+            let arg = match name {
+                "tag" => arg.trim_start_matches('*'),
+                "label" => arg,
+                _ => return None,
+            };
+            rest = group(arg)?.1.trim_start();
+        }
+        (inner.trim(), suffix)
+    } else {
+        (tail.trim(), "")
+    };
+    if formula.is_empty() || formula.contains(r"\color") || formula.contains(r"\textcolor") {
+        return None;
+    }
+    Some((rgb?, format!("{formula}{directives}")))
+}
+
+#[test]
+fn only_a_whole_formula_is_painted_as_a_display() {
+    assert_eq!(
+        display_color("", r"\textcolor[RGB]{0,0,255}{x=y}"),
+        Some(([0, 0, 255], "x=y".into()))
+    );
+    assert_eq!(
+        display_color("", r"{\color{red} a=b.}"),
+        Some(([255, 0, 0], "a=b.".into()))
+    );
+    assert_eq!(
+        display_color("", r"\textcolor{red}{a}\tag*{H1}\label{prior}"),
+        Some(([255, 0, 0], r"a\tag*{H1}\label{prior}".into()))
+    );
+    for partial in [
+        r"\textcolor{red}{x}+y",
+        r"\textcolor{red}{x}\label{term}+y",
+        r"{\color{blue} x}+y",
+        r"\color{blue}x\color{red}y",
+    ] {
+        assert_eq!(display_color("", partial), None, "{partial}");
+    }
+}
+
 /// Some PDF workflows wrap the original ordering relation to make its
 /// copied text unambiguous. A native relation already provides that text.
 /// Accept only a single saved symbol with a matching ActualText value.
@@ -492,6 +551,29 @@ impl Document {
         Ok(true)
     }
     pub(super) fn formula(&mut self, l: &str, body: &str, r: &str) -> Result<()> {
+        if self.layout.ams.is_some()
+            && matches!(
+                l,
+                r"\[" | "$$" | r"\begin{displaymath}" | r"\begin{equation*}" | r"\begin{equation}"
+            )
+        {
+            if let Some(([red, green, blue], inner)) =
+                display_color(&self.text[..self.preamble_end], body)
+            {
+                self.paragraph();
+                self.emit(format!(r"\textcolor({red},{green},{blue}){{"));
+                self.paragraph();
+                self.formula_environment(l, &inner, r)?;
+                self.paragraph();
+                self.emit("}");
+                self.paragraph();
+                return Ok(());
+            }
+        }
+        self.formula_environment(l, body, r)
+    }
+
+    fn formula_environment(&mut self, l: &str, body: &str, r: &str) -> Result<()> {
         let (l, r) = match l {
             r"\begin{math}" => ("$", "$"),
             r"\begin{displaymath}" => (r"\[", r"\]"),
@@ -2123,8 +2205,12 @@ impl Document {
                     s = tail;
                     self.notes.insert("式の背景色を確認".into());
                 }
-                "color" | "textcolor" if group(t).is_some() => {
-                    s = group(t).unwrap().1;
+                "color" | "textcolor"
+                    if theme::color_argument(&self.text[..self.preamble_end], t).is_some() =>
+                {
+                    s = theme::color_argument(&self.text[..self.preamble_end], t)
+                        .unwrap()
+                        .1;
                     self.notes.insert("式の色を確認".into());
                 }
                 "essinf" | "esssup" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),

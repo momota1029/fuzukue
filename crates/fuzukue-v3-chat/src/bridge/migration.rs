@@ -4257,6 +4257,54 @@ y \in \R \tag{B}
     }
 
     #[test]
+    fn ams_ink_inside_a_display_roundtrips_without_tinting_the_next_paragraph() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{xcolor}
+\begin{document}
+One equality is
+\begin{equation*}
+  \textcolor[RGB]{0,0,255}{x=y.}
+\end{equation*}
+Another is
+\[{\color{red} a=b.}\]
+The last paragraph.
+\end{document}",
+            &[
+                "\\textcolor(0,0,255):\n    $$ x=y. $$",
+                "\\textcolor(255,0,0):\n    $$ a=b. $$",
+                "\nThe last paragraph.",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_ink_keeps_the_tag_and_reference_on_the_colored_equation() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{xcolor}
+\begin{document}
+One equality is
+\begin{equation*}
+  \textcolor[RGB]{0,0,255}{x=y.}\tag{H1}\label{eq:prior}
+\end{equation*}
+Another is
+\begin{equation}
+  \textcolor{red}{a=b.}\label{eq:later}
+\end{equation}
+Compare \eqref{eq:prior} and \eqref{eq:later}.
+\end{document}",
+            &[
+                "\\textcolor(0,0,255):",
+                r#"x=y. \label("eq_prior") \tag("H1")"#,
+                "\\textcolor(255,0,0):\n    $$:eq_later",
+                r"\paren_ref:eq_prior;",
+                r"\paren_ref:eq_later;",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_ink_roundtrips_a_proof_and_a_small_equation() -> Result<()> {
         let input = r"\documentclass{amsart}
 \usepackage{xcolor}
