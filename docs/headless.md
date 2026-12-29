@@ -17,6 +17,7 @@ V3_SHOT_REMOTE_ROOTS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-roots
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3 /tmp/v3-project
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=reimport bash scripts/shot.sh --fuzukue-v3 /tmp/v3-reimport
 V3_SHOT_PAGES=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pages
+V3_SHOT_PAGES=settings bash scripts/shot.sh --fuzukue-v3 /tmp/v3-settings
 V3_SHOT_PAGES=locate bash scripts/shot.sh --fuzukue-v3 /tmp/v3-locate
 V3_SHOT_PAGES=locate V3_SHOT_REMOTE_PREVIEW=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-locate
 V3_SHOT_TEX_ZIP=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tex-zip
@@ -42,6 +43,11 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 ビルド先は [worker-cargo.sh](../scripts/worker-cargo.sh) で共有します。
 ビルド済みの同じ版を繰り返し撮る場合は、`V3_SKIP_BUILD=1` を設定できます。
 別の場所にあるバイナリを使う場合は `V3SERVER` と `V3CLIENT` に実行ファイルのフルパスを指定します。
+
+`V3_SHOT_PAGES=settings` は和文原稿で［文書設定］を開き、行分割、改ページ、
+欧文書体と分綴の変更を保存します。`settings-panel.png` と `settings-changed.png` で
+英文の折り返しを比較できます。取り消しとやり直しの後、［設定の行へ］で開いたソースと、
+文末での選択を保持した状態を `settings-source.png` と `settings-preserved.png` に保存します。
 
 ### 紙面での選択と書式変更を確認する
 

@@ -1,5 +1,6 @@
 use super::*;
 mod chat_files;
+mod composition;
 mod editor;
 pub(crate) use editor::{AutoArchive, EditorOptions, SourceJump};
 mod tex;
@@ -2254,7 +2255,10 @@ impl Desk {
                 }
                 let slides = self.paper.read(cx).slides();
                 let insert = self.can_insert(cx) && (self.pages > 0 || self.panes.code());
-                let d = d.when(insert && !slides, |bar| bar.child(self.insert_button(cx)));
+                let d = d.when(insert && !slides, |bar| {
+                    bar.child(self.composition_button(cx))
+                        .child(self.insert_button(cx))
+                });
                 d.when(
                     self.tab_app() == "studio" && !self.tex.paired && !slides,
                     |bar| {
@@ -3005,6 +3009,10 @@ impl Render for Desk {
             .when(self.insert_open && self.can_insert(cx), |d| {
                 d.child(self.insert_bar(cx))
             })
+            .when(
+                self.composition_open && self.can_insert(cx) && !self.paper.read(cx).slides(),
+                |d| d.child(self.composition_panel(cx)),
+            )
             .when(!self.status.is_empty(), |d| {
                 d.child(
                     h_flex()

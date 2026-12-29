@@ -364,6 +364,7 @@ struct Desk {
     inbox: String,
     guide: fuzukue_v3::guide::Topic,
     insert_open: bool,
+    composition_open: bool,
     reading_more: bool,
     research_more: bool,
     journal: bool,
@@ -588,6 +589,7 @@ impl Desk {
             inbox: "todo".into(),
             guide: Default::default(),
             insert_open: false,
+            composition_open: false,
             reading_more: false,
             research_more: false,
             journal: false,
@@ -843,6 +845,7 @@ impl Desk {
         self.apps_open = false;
         self.more_panels = false;
         self.insert_open = false;
+        self.composition_open = false;
         self.known = Default::default();
         self.article = None;
         self.tex = Default::default();

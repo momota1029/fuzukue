@@ -189,7 +189,7 @@ textarea{display:block;width:100%;padding:10px 12px;font:14px/1.55 var(--mono);r
 // The model is also used by test-tex-layout.mjs. It never runs pasted code.
 const Layout = (() => {
 const classes = {
-  amsart:"AMS 論文", article:"Yumark 一般文書",
+  amsart:"AMS 論文", article:"Yumark 一般文書", write_japanese:"和文原稿 · Fuzukue",
   jsarticle:"和文論文", jsbook:"和文書籍", jsreport:"和文レポート",
   ltjsarticle:"和文論文 · Lua", ltjsbook:"和文書籍 · Lua", ltjsreport:"和文レポート · Lua",
   bxjsarticle:"和文論文 · BX", bxjsbook:"和文書籍 · BX", bxjsreport:"和文レポート · BX",
@@ -210,7 +210,7 @@ const costs = [
 ];
 const nativeKeys = ["line","hyphen","consecutive"];
 const algorithms = {tex:"TeX 式", yumark:"Yumark 式"};
-function kind(doc){return doc==="amsart"?"ams":doc==="article"?"grid":"js"}
+function kind(doc){return doc==="amsart"?"ams":(doc==="article"||doc==="write_japanese")?"grid":"js"}
 function fields(doc){
   const ams=kind(doc)==="ams", js=kind(doc)==="js", grid=kind(doc)==="grid";
   const out=[];
@@ -239,18 +239,21 @@ function fields(doc){
     flag("paper","landscape","横置き");
     number("paper","columns","段数",1,1,2);
   }
-  number("paper","size","本文の文字サイズ（pt）",10,ams?8:grid?10:8,js?43:12);
+  const japanese=doc==="write_japanese";
+  if(japanese)number("paper","em","全角1字の幅（bp）",10,1,255);
+  else number("paper","size","本文の文字サイズ（pt）",10,ams?8:grid?10:8,js?43:12);
   if(ams){
     real("paper","margin","一律の余白（mm）",0,0,80);
     real("paper","leading","行送り（pt）",0,0,96);
     number("paper","indent","字下げ（pt）",12,0,120);
     choice("paper","tags","式番号の位置","left",{left:"左",right:"右"});
   }else if(grid){
-    number("paper","chars","行の幅（10 bp 単位）",42,1,59);
-    number("paper","lines","1ページの行数",38,1,70);
-    number("paper","leading","行送り（bp）",17,12,841);
-    number("paper","indent","字下げ（bp）",10,0,590);
-    flag("paper","english","英文の辞書と書体");
+    number("paper","chars",japanese?"1行の字数（全角）":"行の幅（10 bp 単位）",42,1,japanese?595:59);
+    number("paper","lines","1ページの行数",38,1,japanese?281:70);
+    number("paper","leading","行送り（bp）",17,japanese?3:12,841);
+    number("paper","indent",japanese?"字下げ（全角）":"字下げ（bp）",japanese?1:10,0,japanese?594:590);
+    flag("paper","english","英文の分綴辞書");
+    flag("paper","lmodern","欧文に Latin Modern を使用");
   }else{
     real("paper","margin","一律の余白（mm）",-1,-1,80);
     real("paper","stretch","行送りの倍率",1,.1,6);
@@ -287,6 +290,7 @@ function presets(doc){
              ["行は Yumark 式、ページは TeX 式",{...language,line_breaks:"yumark",page_breaks:"tex"}],
              ["Yumark 式で分綴を減らす",{...language,line_breaks:"yumark",hyphen:4000,consecutive:15000}]);
   }
+  if(grid)all.push(["和文と欧文の書体を分ける",{lmodern:true,english:true}]);
   if(ams)all.push(["A4 で校正する",{paper:"a4",size:11,leading:16.25,indent:8,margin:28}],
                   ["行端と字幅を整える",{protrusion:true,expansion:true,emergency_stretch:1.5}]);
   if(js)all.push(["和文に英文が混じる原稿",{emergency_stretch:2,broken_penalty:250,hyphen_limit:2}],
@@ -306,8 +310,11 @@ function validate(doc,values){
   if(kind(doc)==="ams" && +v.leading!==0 && +v.leading<+v.size+2)
     return ["leading","行送りは 0（自動）か "+(+v.size+2)+" pt 以上にします。"];
   if(kind(doc)==="grid"){
-    if(10+(v.lines-1)*v.leading>841.89)return ["lines","行数と行送りの積が A4 の高さを超えています。"];
-    if(+v.indent>=v.chars*10)return ["indent","字下げを行の幅より小さくしてください。"];
+    const japanese=doc==="write_japanese",em=japanese?+v.em:10;
+    if(em*v.chars>595.276)return ["chars","本文の幅が A4 の横幅を超えています。"];
+    if(+v.leading<em+2)return ["leading","行送りは "+(em+2)+" bp 以上にします。"];
+    if(em+(v.lines-1)*v.leading>841.89)return ["lines","行数と行送りの積が A4 の高さを超えています。"];
+    if(+v.indent>=(japanese?+v.chars:v.chars*10))return ["indent","字下げを行の幅より小さくしてください。"];
   }
   if(kind(doc)==="js"){
     if(![8,9,10,11,12,14,17,20,21,25,30,36,43].includes(+v.size))
@@ -334,7 +341,7 @@ function splitCall(text){
       continue;
     }
     if(ch==='"'){quoted=true;continue}
-    if(ch==="/" && (text[i+1]==="/" || text[i+1]==="*"))throw Error("呼び出しの中にコメントがあります。設定部分だけを貼り付けてください。");
+    if((ch==="-" && text[i+1]==="-") || (ch==="/" && (text[i+1]==="/" || text[i+1]==="*")))throw Error("呼び出しの中にコメントがあります。設定部分だけを貼り付けてください。");
     if(Object.hasOwn(close,ch))stack.push(close[ch]);
     if(")]}".includes(ch) && stack.pop()!==ch)throw Error("設定の括弧がそろっていません。");
     if(ch==="," && !stack.length){
@@ -353,7 +360,7 @@ function read(source,name=""){
   if(source.includes("\0"))throw Error("UTF-8 のテキスト原稿を選んでください。");
   const sep=/^\.\.\.[ \t]*\r?$/m.exec(source);
   const head=source.slice(0,sep?.index??source.length).trimEnd();
-  const match=Array.from(head.matchAll(/^(\uFEFF?)([a-z]+)[ \t]*\(/gm)).filter(m=>Object.hasOwn(classes,m[2]));
+  const match=Array.from(head.matchAll(/^(\uFEFF?)([a-z_]+)[ \t]*\(/gm)).filter(m=>Object.hasOwn(classes,m[2]));
   if(match.length!==1 || !head.endsWith(")"))throw Error("原稿の先頭から文書設定を1つ読み取れません。amsart(…) などの呼び出しだけを貼り付けてください。");
   const [found]=match, doc=found[2], start=found.index+found[1].length;
   if(!sep && (name || head.slice(0,start).trim()))throw Error("原稿には本文の区切り「...」が必要です。");
@@ -500,12 +507,13 @@ function readRegisters(doc,base,source){
 }
 function manuscript(doc,result,input=null){
   if(input?.source)return input.source.slice(0,input.start)+result.call+input.source.slice(input.end);
-  const part=kind(doc);
+  const part=kind(doc),jlreq=doc==="write_japanese"?"use std::mark::jlreq::*\n":"";
   const module=part==="ams"?"ams::article":part==="js"?"js":"article";
   const start=part==="ams"?"\\title: Notes on intervals\n\n\\author: A. Writer\n\n# Introduction\n\nEvery interval on the real line is connected.":
+    doc==="write_japanese"?"# はじめに\n\nこの段落から本文を書き始めます。\n\nEvery interval on the real line is connected.":
     part==="grid" && result.english?"# Introduction\n\nEvery interval on the real line is connected.":
     "# はじめに\n\nこの段落から本文を書き始めます。";
-  return "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::"+module+"::*\nuse std::mark::print::*\n\n"+result.call+"\n\n...\n\n"+start+"\n";
+  return "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::"+module+"::*\n"+jlreq+"use std::mark::print::*\n\n"+result.call+"\n\n...\n\n"+start+"\n";
 }
 return {classes,kind,fields,initial,effective,presets,validate,read,readRegisters,build,manuscript};
 })();
@@ -585,7 +593,8 @@ function populate(){
           inset=document.createElement("div"),note=document.createElement("p"),grid=document.createElement("div");
     detail.id="group-"+id;sum.textContent=label;
     inset.className="inset";note.className="note";grid.id=id;grid.className="grid";
-    note.textContent=tips[id==="paper"?kind:id];
+    note.textContent=id==="paper"&&doc==="write_japanese"?
+      "A4 の和文原稿です。文字サイズと行送りは bp、行幅と字下げは全角の文字数で指定します。1 bp は 1/72 インチです。":tips[id==="paper"?kind:id];
     inset.append(note,grid);detail.append(sum,inset);$("groups").append(detail);
   }
   for(const f of fs)control(f);

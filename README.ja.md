@@ -26,6 +26,8 @@ Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度
 
 [連立式の作例](examples/tex-sync-equations/main.tex)を一度同期し、証明中の `\eqref{eq:sum}` にカーソルを置くと、VS Code や Neovim から [Yumark の対応箇所](docs/tex-sync.md#同じ文字や数式をもう一方の原稿で開く)に移動できます。独立した原稿を共著者に渡すときは、［執筆］で保存した後に[［TeX一式］](docs/tex-sync.md#共著者に原稿と図をまとめて渡す)を押します。ZIP に `main.tex` と原稿で使った図が入ります。
 
+開発版の［執筆］では、[［文書設定］](docs/tex-sync.md#執筆中に文書設定を変える)から
+行分割、改ページ、英文の分綴を原稿ごとに変え、紙面で確かめられます。
 [文書設定を組み立てる](scripts/tex-layout.html)を保存し、ブラウザーで開くと、
 行分割と改ページを個別に選び、TeX の指定を貼り付けて、既存の原稿の設定を編集できます。
 保存先は別の `.yu` ファイルです。一部の設定には preview.26 より後の開発版が必要です。

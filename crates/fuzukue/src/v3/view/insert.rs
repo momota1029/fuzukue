@@ -193,6 +193,7 @@ impl Desk {
             |s, w, cx| {
                 if !w.has_marked_text(cx) && s.can_insert(cx) {
                     s.insert_open = !s.insert_open;
+                    s.composition_open = false;
                 }
             },
         )

@@ -31,6 +31,8 @@ untouched. To edit either version, sync once and keep the adjacent `.yu` and
 `.yu.map.json`. The desktop follows incoming changes to paired manuscripts.
 Use **Sync TeX** to send your edits back to the original chapters.
 
+In development builds, open **Writing → Layout** to change how a manuscript
+breaks lines, pages and hyphenated words. The preview updates with each edit.
 Download the [offline layout editor](scripts/tex-layout.html) and open it
 in a browser to choose line and page breaks separately, paste TeX penalties,
 or adjust the settings of an existing Yumark manuscript. The editor saves

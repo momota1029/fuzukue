@@ -762,6 +762,61 @@ def exercise_plot_sync(root):
     assert draft.read_text() == code
 
 
+def exercise_composition(path):
+    before = path.read_text()
+    body = before.split("...", 1)[1]
+
+    def setting(x, y, text):
+        click(x, y)
+        wait(lambda: text in path.read_text(), f"save layout {text}")
+        source = path.read_text()
+        assert source.split("...", 1)[1] == body
+        assert 'running="日英の組版"' in source
+        return source
+
+    def first_page():
+        pixels = paper_pixels("124x32+578+239")
+        return min(pixels) < 70 and max(pixels) == 255
+
+    wait(first_page, "title on paper", timeout=45)
+    shot("settings-start")
+    click(535, 63)
+    shot("settings-panel")
+    band = "510x106+365+409"
+    original_lines = paper_pixels(band)
+    setting(414, 107, 'line_breaks="tex"')
+    setting(753, 107, 'page_breaks="yumark"')
+    setting(836, 107, 'english=true')
+    setting(936, 107, 'lmodern=true')
+    saved = setting(423, 145, 'broken_penalty=250')
+    changed = setting(702, 145, 'hyphen_limit=1')
+    wait(lambda: sum(x != y for x, y in zip(original_lines, paper_pixels(band))) > 15000,
+         "reflow English text in the paper preview", timeout=30)
+    shot("settings-changed")
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == saved, "undo one setting")
+    key("Control_L", "y")
+    wait(lambda: path.read_text() == changed, "redo one setting")
+    click(920, 145)
+    shot("settings-source")
+    key("Control_L", "End")
+    more = "\n\n" + "段落を追加してスクロール位置を変えます。\n\n" * 24 + "末尾の選択"
+    paste(more)
+    wait(lambda: path.read_text() == changed + more, "append paragraphs in source")
+    key("Shift_L", "Home")
+    assert copy_selection() == "末尾の選択"
+    shot("settings-tail")
+    scroll_band = "330x480+245+212"
+    tail = paper_pixels(scroll_band)
+    click(355, 141)
+    expected = changed.replace("broken_penalty=250", "broken_penalty=10000") + more
+    wait(lambda: path.read_text() == expected, "change with selection")
+    assert copy_selection() == "末尾の選択"
+    assert paper_pixels(scroll_band) == tail, "layout change scrolled the source"
+    shot("settings-preserved")
+    print("v3 UI: document settings, preview, saved source, undo, redo and selection passed")
+
+
 def exercise_tex_sync(root, profile):
     draft, part = root / PAPER, root / "sections/proof.tex"
     entry = draft.with_suffix(".tex")
@@ -784,7 +839,9 @@ def exercise_tex_sync(root, profile):
     assert "tiny" in entry.read_text() and "long" in draft.read_text()
     shot("tex-sync-badge")
     manuscript_tool("sync")
-    time.sleep(.8)
+    # The server may still be computing the merge on a busy machine.
+    wait(lambda: bytes.fromhex("e2f1eb") * 20 in paper_pixels("132x29+269+325"),
+         "show the Yumark side of the conflict", timeout=30)
     shot("tex-sync-choose")
     click(342, 340)
     wait(lambda: "long" in entry.read_text(), "choose the Yumark edit")
@@ -5108,6 +5165,14 @@ with tempfile.TemporaryDirectory() as tmp:
     diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
     pages = os.environ.get("V3_SHOT_PAGES") in ("1", "select", "indent", "jump", "slides")
     locate = os.environ.get("V3_SHOT_PAGES") == "locate"
+    composition = os.environ.get("V3_SHOT_PAGES") == "settings"
+    if composition:
+        grid = (ROOT / "crates/fuzukue/src/v3/document.yu").read_text()
+        (root / PAPER).write_text(
+            grid.replace("新しい原稿", "日英の組版").replace("はじめに", "行とページの分け方")
+            .replace("ここから書き始めよう。", "設定を変えても、この本文はそのまま残ります。\n\n" +
+                     "The geometry of metric measure spaces and approximation by finite spaces. " * 6)
+        )
     tex_sync = os.environ.get("V3_SHOT_TEX_SYNC")
     if tex_sync in ("1", "plot"):
         tex_pair(root)
@@ -5378,7 +5443,7 @@ with tempfile.TemporaryDirectory() as tmp:
         cli = mock_github(d) if starters or login else {}
         paper_test = os.environ.get("V3_SHOT_PAPER_EDIT")
         drawing = os.environ.get("V3_SHOT_DRAWING")
-        if locate or paper_test or pages or drawing or blog or book:
+        if composition or locate or paper_test or pages or drawing or blog or book:
             # Terminating the client can skip the language server's tempdir
             # destructor. Keep its manuscript copies inside this fixture.
             cli["TMPDIR"] = str(d)
@@ -6265,6 +6330,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_login(d)
             elif os.environ.get("V3_SHOT_FILES"):
                 exercise_attachments(api, d)
+            elif composition:
+                exercise_composition(root / PAPER)
             elif os.environ.get("V3_SHOT_TEX_ZIP"):
                 exercise_tex_zip(api, d)
             elif model_test:

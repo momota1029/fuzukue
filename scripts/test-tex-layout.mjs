@@ -47,6 +47,13 @@ test("class-specific page penalties and local line choices stay distinct", () =>
     assert.deepEqual([...result.personal], ["page_breaks", "hyphen_limit"]);
 });
 
+test("new options wrap a long Japanese call like the desktop editor", () => {
+    const src = 'use std::mark::jlreq::*\r\nwrite_japanese(running="日英の組版", chars=35, leading=19, indent=2, manuscript::get())\r\n...\r\n本文';
+    const next = edit(src, {hyphen_limit: "2"});
+    assert.equal(next, src.replace(", manuscript", ",\r\n    hyphen_limit=2,\r\n    manuscript"));
+    assert.equal(edit(next, {lmodern: "true"}), next.replace("manuscript", "lmodern=true,\r\n    manuscript"));
+});
+
 test("change just the number across CRLF, a BOM and other nested settings", () => {
     const source = '\uFEFFuse std::mark::js::*\r\n// Keep.\r\njsarticle(\r\n' +
         '    left_head = "a, b) \\"Q\\"", display_spacing=(1.0, 2.0, 3.0),\r\n' +
@@ -131,4 +138,23 @@ test("one invalid TeX command cancels the entire paste", () => {
         assert.equal(base.tolerance,"200");
     }
     assert.throws(()=>layout.readRegisters("amsart",base,"% \\tolerance=250"));
+});
+
+test("the Fuzukue template retains its running title and uses character units", () => {
+    const original = readFileSync(new URL("../crates/fuzukue/src/v3/document.yu", import.meta.url), "utf8");
+    const input = layout.read(original);
+    assert.equal(input.doc, "write_japanese");
+    assert.equal(input.values.indent, "1");
+    assert.equal(edit(original, {}), original);
+    const revised = edit(original, {em:"11", chars:"35", lines:"34", leading:"19", indent:"2", lmodern:"true"});
+    assert.ok(revised.includes('running="新しい原稿"'));
+    assert.ok(revised.includes("lmodern=true"));
+    assert.equal(revised.split("...")[1], original.split("...")[1]);
+    const active = layout.read(revised);
+    assert.equal(active.values.english, "false");
+    assert.equal(active.values.em, "11");
+    for (const wrong of [{chars:"59"}, {lines:"57"}, {leading:"12"}, {indent:"35"}]) {
+        assert.throws(()=>edit(revised,wrong));
+    }
+    assert.throws(()=>layout.read("write_japanese(em=11, -- comment\nmanuscript::get())"));
 });
