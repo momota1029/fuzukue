@@ -1,0 +1,765 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>文書設定を組み立てる · Fuzukue</title>
+<style>
+:root{--bg:#f6f6f1;--ink:#173432;--muted:#506863;--line:#cfdbd4;--soft:#e9f2ec;--green:#116454;--tan:#fff3df;--warn:#8f3e1e;--red:#9a2921;--mono:Consolas,"SFMono-Regular","Yu Gothic UI",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.72 "Yu Gothic UI","Hiragino Sans",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header,footer{width:min(100% - 56px,1190px);margin:auto}
+header,.row,.brand,.actions,.links{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;padding:28px 0 18px}
+h1,h2,p{margin:0}
+h1{font:600 clamp(23px,2.7vw,33px)/1.45 "Yu Mincho","Hiragino Mincho ProN",serif;letter-spacing:.03em;margin:9px 0 3px}
+h2{font-size:1.16rem;line-height:1.6}
+.brand{color:var(--green);font-weight:650;font-size:13px;letter-spacing:.09em}
+.seal{display:grid;place-items:center;width:26px;height:26px;color:white;font:bold 20px/1 Georgia,serif;background:var(--green);border-radius:6px 6px 12px 6px}
+small,.note,footer{font-size:13px;color:var(--muted);line-height:1.7}
+code,pre,textarea{font-family:var(--mono);font-size:14px}
+button,.button,select,input,textarea{font:inherit;color:inherit;border:1px solid #b6c9c0;background:white;border-radius:8px}
+button,.button,select{cursor:pointer}
+button,.button{padding:8px 14px;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:41px;font-weight:600;color:var(--green)}
+button:hover,.button:hover{background:var(--soft)}
+button.primary{background:var(--green);color:white;border-color:var(--green)}
+.primary:hover{background:#0d5044}
+button:disabled{opacity:.46;cursor:default}
+:focus-visible{outline:3px solid #c97e22;outline-offset:3px}
+.links a,a{color:var(--green);text-underline-offset:3px}
+select,input{padding:7px 10px;min-width:0;width:100%;height:41px}
+select{padding-right:6px}
+input[type=number]{font-family:var(--mono);font-size:15px}
+input:invalid,[aria-invalid=true]{border-color:var(--red);background:#fff8f6}
+.card,details{background:white;border:1px solid var(--line);border-radius:14px}
+.card{padding:20px 22px}
+.flow{display:grid;gap:14px;min-width:0;align-content:start}
+main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(330px,1fr);gap:22px;align-items:start}
+.heading,.foot{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+.heading{margin-bottom:13px}
+.idx{font:600 13px var(--mono);color:var(--green);margin-right:.75em}
+.chip{font-weight:600;font-size:12px;line-height:1.65;color:var(--green);background:var(--soft);padding:3px 10px;border-radius:16px}
+#mode{max-width:100%;overflow-wrap:anywhere}#draft{scroll-margin-top:14px}
+#draft .heading{margin-bottom:16px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 18px}
+label.control{display:flex;flex-direction:column;gap:4px;font-weight:600;min-width:0}
+label.control small{font:12px/1.32 var(--mono);color:var(--muted);overflow-wrap:anywhere;margin-top:2px}
+label.control>span{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+label.control i{color:var(--green);font-size:11px;font-weight:600;line-height:1.5;font-style:normal}
+label.control :is(input,select){font-weight:400;margin-top:auto}
+.method-note{margin:9px 0 17px}.setting{font-size:13px;border-radius:5px;padding:2px 5px;background:var(--soft);color:var(--green)}
+.modified small,.modified span{color:var(--green)!important}
+.modified :is(select,input){border-color:#34836f;background:#f2fbf6}
+#preset{font-weight:400}
+.picker{padding-bottom:19px}
+details>summary{padding:14px 21px;cursor:pointer;font-weight:650;font-size:16px}
+summary::marker{color:var(--green)}
+details[open]>summary{border-bottom:1px solid #e3ebe6}
+.inset{padding:16px 21px 20px}
+.inset .note{margin-bottom:14px}
+.note.tinted{border-left:3px solid #9ab9a8;background:#f2f7f3;padding:8px 12px;margin-top:16px}
+.limits{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+.limits button{font-size:13px;padding:5px 10px;min-height:33px;border-radius:7px}
+aside{position:sticky;top:14px;max-height:calc(100dvh - 28px);overflow:auto}
+.result{background:#fcfffc}
+#summary{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 13px}
+#summary div{font-weight:600;background:var(--soft);border-radius:8px;padding:9px 12px}
+#summary span{display:block;font-size:12px;color:var(--muted);font-weight:400}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;margin:0;tab-size:2}
+#call{background:#153b37;color:#effaf5;padding:16px;border-radius:10px;font-size:15px;max-height:45dvh;overflow:auto}
+#call::selection{background:#aedfc9;color:#163632}
+#regs{font-size:13px;background:#f1f5f0;padding:13px;border-radius:7px}
+#sourceInfo{word-break:break-word;margin-top:8px}
+#message,.bad{color:var(--red);font-size:14px;font-weight:600}
+#message:not(:empty),.bad:not(:empty){background:#fff0e8;margin:12px 0;border-radius:6px;padding:9px 12px}
+#status{min-height:1.7em;padding-top:4px;color:var(--green)}
+.actions{gap:8px;margin-top:14px}
+.actions button{flex:1;font-size:14px;white-space:nowrap}
+details.export{border:none;background:transparent}
+details.export summary{font-size:14px;padding:12px 0}
+details.export p{margin:4px 0 10px}
+footer{border-top:1px solid var(--line);margin:30px auto 38px;padding:15px 0}
+dialog{border:none;border-radius:14px;color:var(--ink);padding:23px;max-width:min(600px,94vw);width:100%;max-height:92vh}
+#regNames,#regDiff{font:13px/1.8 var(--mono);overflow-wrap:anywhere}
+#regNames{word-spacing:.4em}
+#regDiff:not(:empty){background:#f1f6f2;border-radius:9px;padding:10px 14px}
+#registers details{margin:12px 0}
+dialog::backdrop{background:#102b2999}
+textarea{display:block;width:100%;padding:10px 12px;font:14px/1.55 var(--mono);resize:vertical;margin:7px 0}
+#open .row{margin:13px 0}
+#open input{height:auto}
+[hidden]{display:none!important}
+@media(max-width:880px){
+ main,header,footer{width:min(100% - 30px,700px)}
+ header{padding-top:18px}
+ main{grid-template-columns:minmax(0,1fr);gap:15px}
+ aside{position:static;max-height:none;overflow:visible}
+ .card{padding:17px}
+ .inset{padding:14px 17px 17px}
+ details>summary{padding:14px 17px}
+ #jump{display:inline-flex}
+ .bar{position:sticky;bottom:0;z-index:2;background:var(--bg);padding:7px 0}
+}
+@media(min-width:881px){.bar{display:none}}
+@media(max-width:520px){
+ .grid{grid-template-columns:minmax(0,1fr);gap:11px}
+ .actions button{padding:7px 10px}
+ .links button{font-size:14px}
+ #call{font-size:14px}
+}
+</style>
+</head>
+<body>
+<header>
+ <div><div class="brand"><b class="seal">F</b> Fuzukue　／　Yumark</div>
+ <h1>文書設定を組み立てる</h1>
+ <p class="note">文書の種類を選んで、変えたい項目だけを調整します。</p></div>
+ <div class="links"><button id="read">今の設定を読み込む</button><button id="fromTex">TeX の設定を貼る</button><button id="reset">初期値に戻す</button></div>
+</header>
+<main>
+ <section class="flow" aria-label="組版の設定">
+  <div class="card picker" id="setup">
+   <div class="heading"><h2><span class="idx">01</span>原稿</h2><span id="mode" class="chip">新規</span></div>
+   <div class="grid">
+    <label class="control">文書クラス<select id="class"></select></label>
+    <label class="control">設定例<select id="preset"></select></label>
+   </div>
+   <p id="sourceInfo" class="note"></p>
+  </div>
+  <section class="card" id="method">
+   <div class="heading"><h2><span class="idx">02</span>行とページの分け方</h2></div>
+   <div class="grid" id="methods"></div>
+   <p class="note" id="methodNote"></p>
+   <div class="grid" id="limits"></div>
+   <div class="limits" id="choices" aria-label="分綴直後の改ページの設定">
+    <button data-cost="10000">禁止</button><button data-cost="250">なるべく避ける</button><button data-cost="0">許可</button>
+   </div>
+   <p class="note tinted" id="meaning"></p>
+  </section>
+  <div id="groups" class="flow"></div>
+  <div class="bar"><a id="jump" class="button" href="#draft">生成した設定を見る ↓</a></div>
+ </section>
+ <aside class="flow" id="draft" aria-label="出力">
+  <section class="card result">
+   <div class="heading"><h2>原稿に入れる設定</h2><span id="count" class="chip"></span></div>
+   <div id="summary" aria-live="polite"></div>
+   <div id="message" role="alert"></div>
+   <pre id="call" tabindex="0" aria-label="Yumark の文書設定"></pre>
+   <div class="actions"><button id="copy" class="primary">設定をコピー</button><button id="save">原稿のひな形を保存</button></div>
+   <p id="status" role="status" class="note"></p>
+   <p id="instruction" class="note"></p>
+   <details class="export">
+    <summary>TeX に渡る改行・改ページの値</summary>
+    <p class="note">再出力する LaTeX のレジスタのうち、クラスの初期値から変えたものを表示します。同期できる項目は元の原稿の書き方にもよります。</p>
+    <pre id="regs" tabindex="0"></pre>
+    <p id="local" class="note"></p>
+   </details>
+  </section>
+  <p class="note">このページは設定の作成用です。実際の紙面は対応する開発版の Fuzukue または Yuami で確認できます。入力した原稿は外部に送信しません。</p>
+ </aside>
+</main>
+<footer>読み込んだ原稿の変更はダウンロードしたコピーに反映します。元のファイルと対応表は書き換えません。個別の設定には preview.26 より後の機能も含まれます。</footer>
+<dialog id="open" aria-labelledby="readTitle">
+ <h2 id="readTitle">今の設定を読み込む</h2>
+ <p class="note">原稿の先頭にある文書設定を貼り付けるか、UTF-8 の .yu ファイルを開きます。数値や文字列で直接指定した設定に対応します。</p>
+ <div class="row"><input id="file" type="file" accept=".yu" aria-label="Yumark 原稿"></div>
+ <label for="existing">文書設定の呼び出し</label>
+ <textarea id="existing" rows="6" spellcheck="false" placeholder='amsart(size=11, page_breaks="yumark", manuscript::get())'></textarea>
+ <p id="parseError" class="bad" role="alert"></p>
+ <div class="actions"><button id="cancel">閉じる</button><button id="apply" class="primary">読み込む</button></div>
+</dialog>
+<dialog id="registers" aria-labelledby="regTitle">
+ <h2 id="regTitle">TeX の設定を取り込む</h2>
+ <p class="note">改行・改ページに使う整数指定を貼り付けます。同じ項目は最後の指定が有効です。ここにない設定は変えません。</p>
+ <details class="export">
+  <summary>使えるコマンド</summary>
+  <p id="regNames" class="note"></p>
+ </details>
+ <label for="regSource">プリアンブルの指定</label>
+ <textarea id="regSource" rows="4" spellcheck="false" placeholder="\tolerance=600&#10;\brokenpenalty=10000"></textarea>
+ <p id="regError" class="bad" role="alert"></p>
+ <div id="regDiff" aria-live="polite"></div>
+ <div class="actions"><button id="regCancel">閉じる</button><button id="regApply" class="primary" disabled>設定に反映</button></div>
+</dialog>
+<noscript>設定の生成にはブラウザーの JavaScript を有効にします。</noscript>
+<script id="layout-model">
+"use strict";
+// The model is also used by test-tex-layout.mjs. It never runs pasted code.
+const Layout = (() => {
+const classes = {
+  amsart:"AMS 論文", article:"Yumark 一般文書",
+  jsarticle:"和文論文", jsbook:"和文書籍", jsreport:"和文レポート",
+  ltjsarticle:"和文論文 · Lua", ltjsbook:"和文書籍 · Lua", ltjsreport:"和文レポート · Lua",
+  bxjsarticle:"和文論文 · BX", bxjsbook:"和文書籍 · BX", bxjsreport:"和文レポート · BX",
+  xearticle:"和文論文 · Xe"
+};
+const local = ["layout","line_breaks","page_breaks","overfull","hyphen_limit","balance"];
+const costs = [
+  ["pretolerance","分綴なしの許容値",100,-1,10000,"pretolerance"],
+  ["tolerance","分綴ありの許容値",200,0,10000,"tolerance"],
+  ["line_penalty","1行ごとの加点",10,-9999,10000,"linepenalty"],
+  ["hyphen_penalty","自動分綴",50,-9999,10000,"hyphenpenalty"],
+  ["explicit_hyphen_penalty","複合語のハイフン",50,-9999,10000,"exhyphenpenalty"],
+  ["relation_penalty","関係記号の後",500,-9999,10000,"relpenalty"],
+  ["binary_penalty","二項演算子の後",700,-9999,10000,"binoppenalty"],
+  ["adjacent_demerits","隣の行との詰まり方の差",10000,-1e8,1e8,"adjdemerits"],
+  ["double_hyphen_demerits","連続する分綴",10000,-1e8,1e8,"doublehyphendemerits"],
+  ["final_hyphen_demerits","最終行へまたがる分綴",5000,-1e8,1e8,"finalhyphendemerits"]
+];
+const nativeKeys = ["line","hyphen","consecutive"];
+const algorithms = {tex:"TeX 式", yumark:"Yumark 式"};
+function kind(doc){return doc==="amsart"?"ams":doc==="article"?"grid":"js"}
+function fields(doc){
+  const ams=kind(doc)==="ams", js=kind(doc)==="js", grid=kind(doc)==="grid";
+  const out=[];
+  const choice=(group,key,label,start,options)=>out.push({group,key,label,start:String(start),options});
+  const flag=(group,key,label,start=false)=>choice(group,key,label,start,{true:"有効",false:"無効"});
+  const number=(group,key,label,start,min,max,reg="",decimal=false)=>
+    out.push({group,key,label,start:String(start),min,max,reg,decimal});
+  const real=(group,key,label,start,min,max)=>number(group,key,label,start,min,max,"",true);
+  if(!js){
+    choice("methods","layout","基本の組み方",ams?"tex":"yumark",algorithms);
+    const auto={auto:"基本に従う",...algorithms};
+    choice("methods","line_breaks","行分割","auto",auto);
+    choice("methods","page_breaks","改ページ","auto",auto);
+  }
+  choice("methods","overfull","行に収まらないとき","auto",{auto:"クラスに従う",tex:"TeX 式の最終候補を残す",reflow:"段落を組み直す"});
+  number("limits","hyphen_limit","連続で分けられる行数",-1,-1,10000);
+  number("limits","broken_penalty","分綴直後の改ページ",10000,-9999,10000,"brokenpenalty");
+  number("pages","club_penalty","段落の先頭行の後",js?150:10000,-9999,10000,"clubpenalty");
+  number("pages","widow_penalty","段落の最終行の前",js?150:10000,-9999,10000,"widowpenalty");
+  number("pages","display_widow_penalty","別行数式が続く最終行の前",grid?10000:50,-9999,10000,"displaywidowpenalty");
+  if(ams)flag("pages","ragged_bottom","ページ下端をそろえない");
+  if(ams)choice("paper","paper","用紙","letter",{letter:"レター",a4:"A4"});
+  if(js){
+    const names=["a3","a4","a5","a6","b4","b5","b6","iso-b4","iso-b5","iso-b6","letter","legal"];
+    choice("paper","stock","用紙",doc==="xearticle"?"letter":"a4",Object.fromEntries(names.map(s=>[s,s.toUpperCase()])));
+    flag("paper","landscape","横置き");
+    number("paper","columns","段数",1,1,2);
+  }
+  number("paper","size","本文の文字サイズ（pt）",10,ams?8:grid?10:8,js?43:12);
+  if(ams){
+    real("paper","margin","一律の余白（mm）",0,0,80);
+    real("paper","leading","行送り（pt）",0,0,96);
+    number("paper","indent","字下げ（pt）",12,0,120);
+    choice("paper","tags","式番号の位置","left",{left:"左",right:"右"});
+  }else if(grid){
+    number("paper","chars","行の幅（10 bp 単位）",42,1,59);
+    number("paper","lines","1ページの行数",38,1,70);
+    number("paper","leading","行送り（bp）",17,12,841);
+    number("paper","indent","字下げ（bp）",10,0,590);
+    flag("paper","english","英文の辞書と書体");
+  }else{
+    real("paper","margin","一律の余白（mm）",-1,-1,80);
+    real("paper","stretch","行送りの倍率",1,.1,6);
+    real("paper","parskip","段落間の空き（pt）",0,0,240);
+    real("paper","parindent","字下げ（pt）",-1,-1,240);
+  }
+  if(!js)choice("paper","equations","数式の番号",ams?"document":"section",{document:"文書の通し番号",section:"節ごと"});
+  if(ams){
+    flag("optical","lmodern","Latin Modern の寸法");
+    flag("optical","protrusion","句読点のぶら下げ");
+    flag("optical","expansion","字幅の微調整");
+  }
+  if(!grid)real("tex","emergency_stretch","最終試行の伸び（em）",js?-1:0,js?-1:0,14400);
+  for(const row of costs)number("tex",...row);
+  if(!js){
+    number("balance","line","1行ごとの加点",100,0,1e8);
+    number("balance","hyphen","分綴の加点",100,0,1e8);
+    number("balance","consecutive","連続したときの加点",650,0,1e8);
+  }
+  return out;
+}
+function initial(doc){return Object.fromEntries(fields(doc).map(f=>[f.key,f.start]))}
+function effective(doc,values){
+  if(kind(doc)==="js")return {lines:"和文の禁則",pages:"和文クラス"};
+  const resolve=k=>algorithms[values[k]==="auto"?values.layout:values[k]];
+  return {lines:resolve("line_breaks"),pages:resolve("page_breaks")};
+}
+function presets(doc){
+  const js=kind(doc)==="js",ams=kind(doc)==="ams",grid=kind(doc)==="grid";
+  const all=[["初期値",{}],["連続した分綴を避ける",{hyphen_limit:1}],["英単語を分けない",{hyphen_limit:0}]];
+  if(!js){
+    const language=grid?{english:true}:{};
+    all.push(["行は TeX 式、ページは Yumark 式",{...language,line_breaks:"tex",page_breaks:"yumark"}],
+             ["行は Yumark 式、ページは TeX 式",{...language,line_breaks:"yumark",page_breaks:"tex"}],
+             ["Yumark 式で分綴を減らす",{...language,line_breaks:"yumark",hyphen:4000,consecutive:15000}]);
+  }
+  if(ams)all.push(["A4 で校正する",{paper:"a4",size:11,leading:16.25,indent:8,margin:28}],
+                  ["行端と字幅を整える",{protrusion:true,expansion:true,emergency_stretch:1.5}]);
+  if(js)all.push(["和文に英文が混じる原稿",{emergency_stretch:2,broken_penalty:250,hyphen_limit:2}],
+                  ["二段組みの配布資料",{columns:2,margin:22}]);
+  return all;
+}
+function validate(doc,values){
+  for(const f of fields(doc)){
+    const v=values[f.key], n=Number(v);
+    if(f.options){
+      if(!Object.hasOwn(f.options,v))return [f.key,f.label+"の選択肢を確認してください。"];
+    }else if(!(f.decimal?/^-?\d+(?:\.\d{1,10})?$/:/^-?\d+$/).test(v)||!(n>=f.min && n<=f.max)){
+      return [f.key,f.label+" には "+f.min+" から "+f.max+" の"+(f.decimal?"数値":"整数")+"を入力します。"];
+    }
+  }
+  const v=values;
+  if(kind(doc)==="ams" && +v.leading!==0 && +v.leading<+v.size+2)
+    return ["leading","行送りは 0（自動）か "+(+v.size+2)+" pt 以上にします。"];
+  if(kind(doc)==="grid"){
+    if(10+(v.lines-1)*v.leading>841.89)return ["lines","行数と行送りの積が A4 の高さを超えています。"];
+    if(+v.indent>=v.chars*10)return ["indent","字下げを行の幅より小さくしてください。"];
+  }
+  if(kind(doc)==="js"){
+    if(![8,9,10,11,12,14,17,20,21,25,30,36,43].includes(+v.size))
+      return ["size","和文の文字サイズは 8〜12、14、17、20、21、25、30、36、43 pt から選びます。"];
+    const edge={a3:297,a4:210,a5:148,a6:105,b4:257,b5:182,b6:128,"iso-b4":250,"iso-b5":176,"iso-b6":125,letter:216,legal:216};
+    if(2*v.margin>=edge[v.stock])return ["margin","用紙に本文が収まるよう余白を小さくします。"];
+    for(const key of ["margin","parindent","emergency_stretch"])if(+v[key]<0 && +v[key]!==-1)
+      return [key,key+" の自動設定は −1 です。"];
+  }
+  return null;
+}
+
+
+// A single top-level call directly before the manuscript separator. Split
+// only at top-level commas. An unsupported call never yields a partial edit.
+function splitCall(text){
+  const close={"(":")","[":"]","{":"}"},stack=[],items=[];
+  let start=0,quoted=false;
+  for(let i=0;i<text.length;i++){
+    const ch=text[i];
+    if(quoted){
+      if(ch==="\\")i++;
+      else if(ch==='"')quoted=false;
+      continue;
+    }
+    if(ch==='"'){quoted=true;continue}
+    if(ch==="/" && (text[i+1]==="/" || text[i+1]==="*"))throw Error("呼び出しの中にコメントがあります。設定部分だけを貼り付けてください。");
+    if(Object.hasOwn(close,ch))stack.push(close[ch]);
+    if(")]}".includes(ch) && stack.pop()!==ch)throw Error("設定の括弧がそろっていません。");
+    if(ch==="," && !stack.length){
+      const part=text.slice(start,i).trim();
+      if(!part)throw Error("空の引数があります。");
+      items.push(part);
+      start=i+1;
+    }
+  }
+  if(stack.length||quoted)throw Error("設定の文字列または括弧が閉じていません。");
+  const last=text.slice(start).trim();
+  if(last)items.push(last);
+  return items;
+}
+function read(source,name=""){
+  if(source.includes("\0"))throw Error("UTF-8 のテキスト原稿を選んでください。");
+  const sep=/^\.\.\.[ \t]*\r?$/m.exec(source);
+  const head=source.slice(0,sep?.index??source.length).trimEnd();
+  const match=Array.from(head.matchAll(/^(\uFEFF?)([a-z]+)[ \t]*\(/gm)).filter(m=>Object.hasOwn(classes,m[2]));
+  if(match.length!==1 || !head.endsWith(")"))throw Error("原稿の先頭から文書設定を1つ読み取れません。amsart(…) などの呼び出しだけを貼り付けてください。");
+  const [found]=match, doc=found[2], start=found.index+found[1].length;
+  if(!sep && (name || head.slice(0,start).trim()))throw Error("原稿には本文の区切り「...」が必要です。");
+  const call=head.slice(start), left=call.indexOf("(");
+  if(call.length>65536)throw Error("文書設定の呼び出しが長すぎます。必要な引数に絞ってください。");
+  const parts=splitCall(call.slice(left+1,-1));
+  if(!/^manuscript::get\(\s*\)$/.test(parts.pop()||""))throw Error("最後の引数に manuscript::get() がある設定を読み込めます。");
+  const seen=new Set(), extra=[], values=initial(doc), known=fields(doc);
+  const pair=raw=>{
+    const m=/^([A-Za-z_][A-Za-z_0-9]*)\s*=\s*([^=][\s\S]*)$/.exec(raw);
+    if(!m || !m[2].trim() || seen.has(m[1]))throw Error("名前付きの引数が重複しているか、読み取れません。");
+    seen.add(m[1]);
+    return [m[1],m[2].trim()];
+  };
+  const literal=(key,s)=>{
+    const f=known.find(item=>item.key===key);
+    if(f?.options && Object.hasOwn(f.options,"true")){
+      if(!/^(?:true|false)$/.test(s))throw Error(key+" の値は true または false にします。");
+      return s;
+    }
+    if(f?.options && /^"[a-z0-9-]+"$/.test(s))return s.slice(1,-1);
+    if(f && !f.options && /^-?\d+(?:\.\d+)?$/.test(s))return s;
+    throw Error(key+" は数値または文字列で直接指定した場合に読み込めます。");
+  };
+  let micro=false,allow=false;
+  for(const part of parts){
+    const [key,s]=pair(part);
+    if(key==="balance" && kind(doc)!=="js"){
+      if(/^line_balance\s*\{\s*\}$/.test(s))continue;
+      if(!/^line_balance\([\s\S]*\)$/.test(s))throw Error("balance は line_balance(…) に対応しています。");
+      for(const v of splitCall(s.slice(s.indexOf("(")+1,-1))){
+        const [k,n]=pair(v);
+        if(!nativeKeys.includes(k))throw Error("未対応の line_balance の引数です。");
+        values[k]=literal(k,n);
+      }
+    }else if(key==="hyphen_pages" || key==="microtype" && kind(doc)==="ams"){
+      if(s!=="true" && s!=="false")throw Error(key+" は true または false にします。");
+      if(key==="microtype")micro=s==="true"; else allow=s==="true";
+    }else if(!nativeKeys.includes(key) && Object.hasOwn(values,key)){
+      values[key]=literal(key,s);
+    }else{
+      // Preserve class-specific arguments such as running titles and
+      // display_spacing. The editor does not evaluate their values.
+      extra.push(part);
+    }
+  }
+  if(allow&&!seen.has("broken_penalty"))values.broken_penalty="0";
+  if(micro)for(const key of ["protrusion","expansion"])if(!seen.has(key))values[key]="true";
+  const error=validate(doc,values);
+  if(error)throw Error(error[1]);
+  return {doc,values,extra,call,parts,name,source:sep?source:null,start,end:head.length};
+}
+// Keep whitespace, uncommon arguments and order intact. Only replace
+// literal values that changed. Add missing keys at the final argument.
+function revise(input,changed){
+  if(!changed.size)return input.call;
+  const pending=new Map(changed);
+  const keys=new Set(input.parts.map(s=>s.split("=")[0].trim()));
+  if(keys.has("hyphen_pages")&&!keys.has("broken_penalty")&&pending.has("broken_penalty")){
+    const n=pending.get("broken_penalty");
+    if(n==="0"||n==="10000"){
+      pending.delete("broken_penalty");pending.set("hyphen_pages",String(n==="0"));
+    }
+  }
+  let offset=input.call.indexOf("(")+1,out=input.call.slice(0,offset);
+  for(const item of input.parts){
+    const begin=input.call.indexOf(item,offset),key=item.split("=")[0].trim();
+    out+=input.call.slice(offset,begin);
+    if(pending.has(key)){
+      out+=item.match(/^[^=]+=\s*/)[0]+pending.get(key);
+      pending.delete(key);
+    }else if(key==="hyphen_pages"&&!keys.has("broken_penalty")&&pending.has("broken_penalty")){
+      out+="broken_penalty="+pending.get("broken_penalty");
+      pending.delete("broken_penalty");
+    }else out+=item;
+    offset=begin+item.length;
+  }
+  const m=input.call.indexOf("manuscript::get",offset);
+  const prefix=out+input.call.slice(offset,m),suffix=input.call.slice(m);
+  if(!pending.size)return prefix+suffix;
+  const additions=Array.from(pending,([k,value])=>k+"="+value);
+  const simple=prefix+additions.join(", ")+", "+suffix;
+  const indent=/\r?\n[ \t]*$/.exec(prefix)?.[0];
+  if(!indent && simple.length<=92)return simple;
+  const line=indent||((input.source||input.call).includes("\r\n")?"\r\n    ":"\n    ");
+  return (indent?prefix:prefix.trimEnd()+line)+additions.join(","+line)+","+line+suffix;
+}
+function build(doc,v,input=null){
+  const error=validate(doc,v);
+  if(error)throw Error(error[1]);
+  if(input && doc!==input.doc)throw Error("読み込んだ文書と異なるクラスです。");
+  const changes=[],registers=[],personal=[],native=[],options=[],changed=new Map();
+  const both=v.protrusion==="true"&&v.expansion==="true";
+  const fs=fields(doc);
+  for(const f of fs){
+    const key=f.key,s=v[key];
+    const literal=f.options?(Object.hasOwn(f.options,"true")?s:JSON.stringify(s)):s;
+    if(input && input.values[key]!==s)changed.set(f.group==="balance"?"balance":key,literal);
+    if(f.options?s===f.start:+s===+f.start)continue;
+    const item=key+"="+literal;
+    if(f.reg)registers.push("\\"+f.reg+"="+s);
+    if(f.group==="balance"){native.push(item);continue}
+    if(both && key==="expansion")continue;
+    if(local.includes(key))personal.push(key);
+    changes.push([key,both && key==="protrusion"?"microtype=true":item]);
+  }
+  if(native.length){
+    changes.push(["balance","balance=line_balance("+native.join(", ")+")"]);
+    personal.push("balance");
+  }
+  if(changed.has("balance"))changed.set("balance",native.length?"line_balance("+native.join(", ")+")":"line_balance {}");
+  options.push(...changes.map(([,text])=>text),"manuscript::get()");
+  const one=doc+"("+options.join(", ")+")";
+  const nl=input?.source?.includes("\r\n")?"\r\n":"\n";
+  const call=input?revise(input,changed):one.length<=78?one:
+    doc+"("+nl+"    "+options.join(","+nl+"    ")+nl+")";
+  return {call,registers,personal,english:v.english==="true",count:changes.length,differs:changed.size>0};
+}
+// Only literal register assignments are accepted. Reject a whole paste
+// before changing any field if it includes a macro, scope, unit or formula.
+function readRegisters(doc,base,source){
+  const regs=fields(doc).filter(f=>f.reg),values={...base},updates=new Map();
+  const text=source.replace(/%[^\r\n]*/g,"");
+  const token=/\\([a-zA-Z@]+)\s*=?\s*([+-]?\d+)(?![^\\\s])/y;
+  const skip=/\s*(?:\\relax(?![a-zA-Z@])\s*)*/y;
+  let i=0;
+  while(i<text.length){
+    skip.lastIndex=i;skip.exec(text);i=skip.lastIndex;
+    if(i===text.length)break;
+    token.lastIndex=i;
+    const item=token.exec(text);
+    const fail=message=>{throw Error(text.slice(0,i).split(/\r\n?|\n/).length+" 行目　"+message)};
+    if(!item)fail("コマンド名と整数を直接指定します。");
+    const [,name,digits]=item,f=regs.find(r=>r.reg===name);
+    if(!f)fail("\\"+name+" はここでは読み込めません。");
+    const number=Number(digits);
+    if(number<f.min || number>f.max)fail("\\"+name+" の範囲は "+f.min+" から "+f.max+" です。");
+    values[f.key]=String(number);
+    updates.set(name,{name,key:f.key,before:base[f.key],after:values[f.key]});
+    i=token.lastIndex;
+  }
+  if(!updates.size)throw Error("整数の設定を1件以上貼り付けます。");
+  return {values,updates:[...updates.values()]};
+}
+function manuscript(doc,result,input=null){
+  if(input?.source)return input.source.slice(0,input.start)+result.call+input.source.slice(input.end);
+  const part=kind(doc);
+  const module=part==="ams"?"ams::article":part==="js"?"js":"article";
+  const start=part==="ams"?"\\title: Notes on intervals\n\n\\author: A. Writer\n\n# Introduction\n\nEvery interval on the real line is connected.":
+    part==="grid" && result.english?"# Introduction\n\nEvery interval on the real line is connected.":
+    "# はじめに\n\nこの段落から本文を書き始めます。";
+  return "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::"+module+"::*\nuse std::mark::print::*\n\n"+result.call+"\n\n...\n\n"+start+"\n";
+}
+return {classes,kind,fields,initial,effective,presets,validate,read,readRegisters,build,manuscript};
+})();
+</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const opt=(select,key,title)=>select.add(new Option(title,key));
+const M=Layout;
+const groups={
+  paper:"用紙と本文",
+  pages:"段落の切れ目とページ下端",
+  tex:"TeX 式の行分割",
+  balance:"Yumark 式の英文の行分割",
+  optical:"欧文の書体と行端"
+};
+const tips={
+  ams:"本文は 8〜12 pt。余白と行送りは 0 でクラスの初期値です。行送りを変える場合は本文サイズに 2 pt 以上を加えます。",
+  grid:"A4 の中央に、指定した幅と行数の本文領域を置きます。行の幅は 10 bp 単位です。1 bp は 1/72 インチです。",
+  js:"余白と字下げは −1 でクラスの初期値です。用紙や段数の変更後は実際の紙面を確認してください。",
+  pages:"大きいほどその位置での改ページを避け、10000 で禁止します。負の値は改ページを促します。範囲は −9999 から 10000 です。",
+  tex:"最初の試行は自動分綴なし。許容値を −1 にすると、この試行を飛ばします。ハイフンや数式の改行の加点は 10000 で禁止です。",
+  balance:"値を大きくすると、行数や分綴を抑えます。分綴が続くときは「連続したときの加点」に置き換わります。各値は 0 から 100000000 です。",
+  optical:"TeX 式では行分割の候補を比べるときに、ぶら下げや字幅の調整を考慮します。両方を有効にすると microtype=true と書けます。"
+};
+let doc="amsart",loaded=null,v=M.initial(doc),rendered=null;
+const saved=new Map();
+for(const [key,text] of Object.entries(M.classes))opt($("class"),key,text+"  ·  "+key);
+
+function control(f){
+  const label=document.createElement("label");
+  label.className="control";
+  const title=document.createElement("span"),key=document.createElement("small");
+  title.textContent=f.label;
+  const name=f.group==="balance"?"line_balance · "+f.key:f.key;
+  key.textContent=name;
+  const input=document.createElement(f.options?"select":"input");
+  if(f.options){
+    for(const [value,text] of Object.entries(f.options))opt(input,value,text);
+  }else{
+    input.type="number";input.required=true;input.min=f.min;input.max=f.max;
+    input.step=f.decimal?"any":"1";
+    input.title="初期値 "+f.start+" ／ "+f.min+" 〜 "+f.max;
+  }
+  input.id="s-"+f.key;input.value=v[f.key];
+  input.addEventListener("input",()=>{
+    v[f.key]=input.value;$("preset").value="custom";
+    refresh();
+  });
+  label.append(title,input,key);
+  $(f.group).append(label);
+}
+function populate(){
+  const kind=M.kind(doc);
+  $("class").value=doc;
+  $("class").disabled=!!loaded;
+  $("preset").replaceChildren();
+  if(loaded)opt($("preset"),"original","読込時の設定");
+  for(const [index,[title]] of M.presets(doc).entries())opt($("preset"),String(index),title);
+  opt($("preset"),"custom","個別の設定");
+  $("preset").lastChild.disabled=true;
+  $("preset").value=loaded?"original":Object.keys(v).some(k=>v[k]!==M.initial(doc)[k])?"custom":"0";
+  $("mode").textContent=loaded?(loaded.name||"読込済み"):"新規";
+  $("reset").textContent=loaded?"読込を解除":"初期値に戻す";
+  $("sourceInfo").textContent=loaded?
+      "文書クラスは固定です。"+(loaded.extra.length?"個別の引数もそのまま保持します。":"")+"「読込時の設定」で変更を取り消せます。":"";
+  if(doc==="xearticle"||doc.startsWith("bxjs")){
+    const tex=doc.replace(/^(bxjs|xe)/,"");
+    $("sourceInfo").append(" 再出力の LaTeX は "+tex+" クラスと XeLaTeX を使います。");
+  }
+  $("save").textContent=loaded?.source?"原稿のコピーを保存":"原稿のひな形を保存";
+  $("methods").replaceChildren();$("limits").replaceChildren();$("groups").replaceChildren();
+  const fs=M.fields(doc);
+  for(const [id,label] of Object.entries(groups)){
+    if(!fs.some(f=>f.group===id))continue;
+    const detail=document.createElement("details"),sum=document.createElement("summary"),
+          inset=document.createElement("div"),note=document.createElement("p"),grid=document.createElement("div");
+    detail.id="group-"+id;sum.textContent=label;
+    inset.className="inset";note.className="note";grid.id=id;grid.className="grid";
+    note.textContent=tips[id==="paper"?kind:id];
+    inset.append(note,grid);detail.append(sum,inset);$("groups").append(detail);
+  }
+  for(const f of fs)control(f);
+  $("methodNote").className="note method-note";
+  $("methodNote").textContent=kind==="js"?
+    "和文では、句読点の禁則や段組みにクラス専用の処理を使います。下の設定は英単語の分け方も調整します。":
+    "「基本に従う」は、基本の組み方と一緒に切り替わります。行とページを別々に選べます。";
+  refresh();
+}
+function refresh(){
+  rendered=null;
+  $("status").textContent="";
+  const error=M.validate(doc,v),kind=M.kind(doc);
+  const native=kind==="ams"||kind==="grid"&&v.english==="true";
+  const {lines,pages}=M.effective(doc,v);
+  const summaries=[["行分割",lines],["改ページ",pages]];
+  $("summary").replaceChildren();
+  for(const [label,value] of summaries){
+    const row=document.createElement("div"),caption=document.createElement("span");
+    caption.textContent=label;
+    row.append(caption,value);$("summary").append(row);
+  }
+  const fs=M.fields(doc);
+  const set=(key,value)=>$(key).textContent=value;
+  const note=M.kind(doc)==="grid"&&v.english!=="true"?
+    "英文の分綴には「用紙と本文」で辞書を有効にします。":"";
+  let info="";
+  if(+v.hyphen_limit===0)info="英単語の途中と複合語のハイフンで行を分けません。";
+  else{
+    info=+v.hyphen_limit<0?"連続する分綴の上限は自動です。":"分綴は連続 "+v.hyphen_limit+" 行まで。";
+    info+=+v.broken_penalty===10000?"語が続く位置での改ページは禁止です。":
+          +v.broken_penalty>0?"語が続く位置での改ページを避けます。":
+          +v.broken_penalty<0?"語が続く位置での改ページを促します。":"語が続く位置でも改ページできます。";
+  }
+  if(kind==="js")info+=" 和文自体の禁則は変わりません。";
+  const intro="上限は −1 で自動、0 で分綴なし。";
+  set("meaning",note||intro+info);
+  const balance=$("group-balance");
+  if(balance){
+    const hidden=(!native||lines!=="Yumark 式")&&!fs.some(f=>f.group==="balance"&&v[f.key]!==f.start);
+    balance.hidden=hidden;
+    balance.querySelector(".note").textContent=tips.balance+(!native||lines!=="Yumark 式"?" 現在の組み方では待機中です。":"");
+  }
+  for(const f of fs){
+    const el=$("s-"+f.key);
+    const changed=f.options?v[f.key]!==f.start:+v[f.key]!==+f.start;
+    el.parentElement.classList.toggle("modified",changed);
+    el.setAttribute("aria-invalid",String(error?.[0]===f.key));
+    if(el.value!==v[f.key] && document.activeElement!==el)el.value=v[f.key];
+  }
+  const isTeX=lines!=="Yumark 式";
+  $("s-overfull").parentElement.hidden=!isTeX&&v.overfull==="auto";
+  $("tex").previousElementSibling.textContent=tips.tex+(kind==="js"?" 最終試行の伸びは −1 でクラスに従います。":"")+
+    (!isTeX?" 英文を Yumark 式で分ける場合も再出力する TeX に使います。":"");
+  set("instruction",loaded?.source?"本文と設定の前後をそのまま残し、文書設定だけを編集します。":
+    "原稿の先頭で、既存の "+doc+"(…) を置き換えます。ひな形には必要な use 行と短い本文も入ります。");
+  $("copy").disabled=$("save").disabled=!!error;
+  set("message",error?.[1]||"");
+  if(error){
+    set("call","入力値を直すと設定が表示されます。");set("count","入力を確認");
+    set("regs","");set("local","");return;
+  }
+  rendered=M.build(doc,v,loaded);
+  set("call",rendered.call);
+  set("count",rendered.count?rendered.count+" 項目を指定":"クラスの初期値");
+  set("regs",rendered.registers.join("\n")||"変更したレジスタはありません。");
+  set("local",rendered.personal.length?"Yumark にだけ残る項目　"+rendered.personal.join("、"):"");
+}
+
+
+$("class").onchange=()=>{
+  saved.set(doc,v);doc=$("class").value;
+  v=saved.get(doc)||M.initial(doc);
+  populate();
+};
+$("preset").onchange=()=>{
+  const key=$("preset").value;
+  if(key==="original"&&loaded)v={...loaded.values};
+  else{
+    const example=M.presets(doc)[Number(key)][1];
+    const base=loaded&&key!=="0"?loaded.values:M.initial(doc);
+    v={...base,...Object.fromEntries(Object.entries(example).map(([k,n])=>[k,String(n)]))};
+  }
+  refresh();
+};
+for(const b of $("choices").querySelectorAll("button"))b.onclick=()=>{
+  const input=$("s-broken_penalty");
+  v.broken_penalty=input.value=b.dataset.cost;$("preset").value="custom";
+  refresh();
+};
+$("reset").onclick=()=>{
+  const previous=!!loaded;loaded=null;
+  v=previous&&saved.has(doc)?saved.get(doc):M.initial(doc);
+  populate();
+};
+$("copy").onclick=async()=>{
+  if(!rendered)return;
+  try{
+    await navigator.clipboard.writeText(rendered.call);
+    $("status").textContent="文書設定をコピーしました。";
+  }catch{
+    const range=document.createRange(),selection=window.getSelection();
+    range.selectNodeContents($("call"));selection.removeAllRanges();selection.addRange(range);
+    $("status").textContent="選択した部分を Ctrl+C または ⌘C でコピーできます。";
+  }
+};
+$("save").onclick=()=>{
+  if(!rendered)return;
+  const blob=new Blob([M.manuscript(doc,rendered,loaded)],{type:"text/plain;charset=utf-8"});
+  const a=document.createElement("a");
+  const name=loaded?.name?.replace(/\.yu$/i,"")||doc;
+  a.download=name+"-layout.yu";
+  a.href=URL.createObjectURL(blob);a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  $("status").textContent=a.download+" の保存を開始しました。";
+};
+let pasted=null;
+$("fromTex").onclick=()=>{
+  $("regNames").textContent=M.fields(doc).filter(f=>f.reg).map(f=>"\\"+f.reg).join("  ");
+  $("regError").textContent=$("regSource").value="";
+  $("regDiff").replaceChildren();
+  $("regApply").disabled=true;
+  pasted=null;
+  $("registers").showModal();$("regSource").focus();
+};
+$("regCancel").onclick=()=>$("registers").close();
+$("regSource").oninput=()=>{
+  $("regDiff").replaceChildren();$("regError").textContent="";
+  pasted=null;$("regApply").disabled=true;
+  if(!$("regSource").value.trim())return;
+  try{
+    const parsed=M.readRegisters(doc,v,$("regSource").value);
+    for(const item of parsed.updates){
+      const line=document.createElement("p");
+      line.textContent=item.key+"　"+item.before+(item.before===item.after?"（同じ）":" → "+item.after);
+      $("regDiff").append(line);
+    }
+    pasted=parsed;
+    $("regApply").disabled=false;
+  }catch(error){$("regError").textContent=error.message}
+};
+$("regApply").onclick=()=>{
+  if(!pasted)return;
+  v=pasted.values;$("preset").value="custom";
+  refresh();$("registers").close();
+  $("status").textContent="TeX の指定 "+pasted.updates.length+" 件を取り込みました。";
+  pasted=null;
+};
+$("read").onclick=()=>{
+  $("file").value=$("existing").value=$("parseError").textContent="";
+  $("existing").disabled=false;
+  $("open").showModal();$("existing").focus();
+};
+$("cancel").onclick=()=>$("open").close();
+$("file").onchange=()=>{
+  $("existing").disabled=!!$("file").files.length;
+  $("parseError").textContent="";
+};
+$("apply").onclick=async()=>{
+  $("apply").disabled=true;
+  try{
+    const file=$("file").files[0];
+    const text=file?new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer()):$("existing").value;
+    if(!$("open").open)return;
+    const input=M.read(text,file?.name);
+    if(!loaded)saved.set(doc,v);
+    loaded=input;doc=input.doc;v={...input.values};
+    populate();$("open").close();
+    $("status").textContent="文書設定を読み込みました。";
+  }catch(error){
+    $("parseError").textContent=error instanceof TypeError?"原稿は UTF-8 で保存してください。":error.message;
+  }finally{$("apply").disabled=false}
+};
+populate();
+</script>
+</body>
+</html>
