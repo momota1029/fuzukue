@@ -2863,6 +2863,24 @@ First.
     }
 
     #[test]
+    fn an_inline_style_in_a_norm_keeps_the_following_sum_in_text_style() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\begin{document}
+\[
+ \|f-\textstyle\int f\|_2^2\le\|Df\|_2^2:=\sum_i\|D_i f\|_2^2.
+\]
+\end{document}",
+            &[
+                "bar.v.double",
+                "inline(integral f",
+                "lr(|| D f ||)",
+                "sum_i",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_math_styles_stay_editable_in_groups_and_alignment_cells() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

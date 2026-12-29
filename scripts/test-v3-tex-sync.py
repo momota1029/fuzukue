@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 13
+    assert saved["reference_pdf"]["layout_version"] >= 14
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 12
+    old["reference_pdf"]["layout_version"] = 13
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -192,6 +192,27 @@ exec "$REAL_CANVAS" "$@"
     assert json.loads(sidecar.read_bytes()) == saved
     assert [p.read_bytes() for p in (source, draft, pdf)] == unchanged
     request(root, "clean", source.name)
+
+    # Old readers rejected some guides purely because of a deferred
+    # float. Retry against that edition only, without touching the text.
+    rejected = json.loads(sidecar.read_bytes())
+    rejected.pop("layout_guide")
+    candidate = rejected["reference_pdf"]
+    candidate["status"] = "mismatch"
+    candidate.pop("layout_version")
+    candidate.pop("layout")
+    sidecar.write_bytes(json.dumps(rejected, ensure_ascii=False).encode())
+    pdf.write_bytes(result.stdout + b"\n")
+    before = snapshot(root)
+    request(root, "clean", draft.name, "sync")
+    assert snapshot(root) == before
+    pdf.write_bytes(result.stdout)
+    plan = request(root, "ready", source.name)
+    assert [f["path"] for f in plan["files"]] == [sidecar.name]
+    apply(root, "applied", plan, source.name)
+    assert json.loads(sidecar.read_bytes()) == saved
+    assert [p.read_bytes() for p in (source, draft, pdf)] == unchanged
+    request(root, "clean", draft.name, "sync")
 
     # A map from chat can use pretty printing. A no-op must not change
     # the file, even after a new PDF has appeared under the same name.
@@ -487,6 +508,34 @@ The tilde is \textasciitilde{} and the accent is \~n.
     assert main.read_bytes() == src.replace(b"First estimate", b"Next estimate")
     assert b"\n\nThen fix" in draft.read_bytes() and b"# Next estimate" in draft.read_bytes()
     request(root, "clean", DRAFT)
+
+
+def sans_expressions(root):
+    fixture(root)
+    main, yu = root / ENTRY, root / DRAFT
+    source = r"""\documentclass{amsart}
+\newcommand{\Kw}[1]{\mathsf{#1}}
+\begin{document}
+Compare $\mathsf{x_i+y+\mathcal{P}}$ with $\mathsf{Cov}$. % Preserve this.
+
+Next use $\Kw{z_k+\mathbb{R}}$ and $u$.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    draft = yu.read_text(encoding="utf8")
+    for part in ["sans(x_i+y+cal(P))", "sans(Cov)", "Kw(z_k+bb(R))"]:
+        assert part in draft, draft
+    change(yu, "x_i+y+cal(P)", "x_j+y+cal(Q)")
+    change(main, "z_k", "z_h")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(b"x_i", b"x_j").replace(b"{P}", b"{Q}").replace(b"z_k", b"z_h")
+    assert main.read_bytes() == expected, main.read_bytes()
+    assert "Kw(z_h+bb(R))" in yu.read_text(encoding="utf8")
+    change(yu, "Kw(z_h+bb(R))", "Kw(z_b+bb(R))")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == expected.replace(b"z_h", b"z_b"), main.read_bytes()
+    request(root, "clean", DRAFT, "sync")
 
 
 def mathematical_tags(root):
@@ -3847,6 +3896,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

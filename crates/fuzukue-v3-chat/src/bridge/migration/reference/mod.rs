@@ -27,8 +27,10 @@ use std::collections::BTreeMap;
 // abstract paragraphs and the final depth at the end of an article.
 // Version 11 accounts for AMS float boundaries and caption lengths.
 // Version 12 includes roman text in the optical width of inline math.
+// Version 14 includes optical sans math and keeps the native placement
+// order when a table or figure moves ahead of a paragraph's last lines.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 13;
+const LAYOUT_VERSION: u64 = 14;
 
 #[derive(Deserialize)]
 struct Layout {
@@ -497,9 +499,14 @@ impl Project {
         previous: &Value,
     ) -> (String, String, Value) {
         let old = &previous["reference_pdf"];
-        if old["status"] == "applied"
+        // Older canvases rejected a matching PDF when a deferred float
+        // interrupted a paragraph. Retry only this same file and digest.
+        let measured = old["status"] == "applied" && previous["layout_guide"].is_string();
+        let rejected = old["status"] == "mismatch" && previous["layout_guide"].is_null();
+        if (measured || rejected)
             && old["layout_version"].as_u64().unwrap_or(1) < LAYOUT_VERSION
-            && previous["layout_guide"].is_string()
+            && old["path"].is_string()
+            && old["revision"].is_string()
         {
             self.fit_reference(entry, draft, options, Some(old))
         } else {
@@ -580,6 +587,7 @@ impl Project {
                 let mut host = measurement_host()?;
                 let raw = measure(&mut host, 1, changes(source, &files))?;
                 report["status"] = json!("mismatch");
+                report["layout_version"] = json!(LAYOUT_VERSION);
                 let (guide, summary) = fit(&pdf, raw)?;
                 let mut converted = self.document_export_config(
                     entry,
@@ -606,7 +614,6 @@ impl Project {
                 let check = measure(&mut host, 2, delta)?;
                 ensure!(check["guided"] == true, "Stale coordinates");
                 report["status"] = json!("applied");
-                report["layout_version"] = json!(LAYOUT_VERSION);
                 report["layout"] = summary;
                 converted.2["reference_pdf"] = report.clone();
                 if converted.0.is_empty() {
@@ -633,8 +640,11 @@ impl Project {
                 break;
             }
         }
-        // On a failed refresh the sync layer retains the existing map.
-        if previous.is_none() {
+        // Never discard a working guide on failure. Record a confirmed
+        // mismatch once per version so that a clean sync stays cheap.
+        if previous.is_none()
+            || previous.is_some_and(|p| p["status"] == "mismatch") && status["status"] == "mismatch"
+        {
             draft.2["reference_pdf"] = status;
         }
         draft

@@ -173,6 +173,107 @@ fn loose_fences(mut s: &str) -> BTreeMap<usize, &'static str> {
     loose
 }
 
+fn math_style(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "displaystyle" => Some("display"),
+        "textstyle" => Some("inline"),
+        "scriptstyle" => Some("script"),
+        "scriptscriptstyle" => Some("scriptscript"),
+        _ => None,
+    }
+}
+
+/// Plain \| and \Vert are ordinary atoms in TeX. A style declaration
+/// between them outlives the second bar. Turn just these two marks into
+/// individual atoms before building the style call, so that the end of
+/// the norm cannot close the call (or swallow the next norm's opener).
+fn norms_across_styles(input: &str) -> Option<String> {
+    if !input.contains("style") || !(input.contains(r"\|") || input.contains(r"\Vert")) {
+        return None;
+    }
+    let mut s = input;
+    let mut groups = vec![None];
+    let mut ranges = Vec::new();
+    while let Some(i) = s.find(['\\', '{', '}', '&']) {
+        s = &s[i..];
+        let at = input.len() - s.len();
+        if let Some((cmd, tail)) = command(s) {
+            s = tail;
+            let pending = groups.last_mut().unwrap();
+            match cmd {
+                "|" | "Vert" => {
+                    let this = at..input.len() - tail.len();
+                    if let Some((left, crossed)) = pending.take() {
+                        if crossed {
+                            ranges.extend([left, this]);
+                        }
+                    } else {
+                        *pending = Some((this, false));
+                    }
+                }
+                "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "biggl"
+                | "biggr" | "Bigl" | "Bigr" | "Biggl" | "Biggr" => {
+                    s = arg(tail).map_or(tail, |(_, rest)| rest);
+                    if cmd == "left" {
+                        groups.push(None);
+                    } else if cmd == "right" && groups.len() > 1 {
+                        groups.pop();
+                    }
+                }
+                "text" | "hbox" | "mbox" | "operatorname" => {
+                    s = group(tail).map_or(tail, |(_, rest)| rest)
+                }
+                "\\" | "cr" => *pending = None,
+                _ if math_style(cmd).is_some() => {
+                    if let Some((_, crossed)) = pending {
+                        *crossed = true;
+                    }
+                }
+                _ => (),
+            }
+        } else {
+            match s.as_bytes()[0] {
+                b'{' => groups.push(None),
+                b'}' if groups.len() > 1 => {
+                    groups.pop();
+                }
+                _ => *groups.last_mut().unwrap() = None,
+            }
+            s = &s[1..];
+        }
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0;
+    for range in ranges {
+        out.push_str(&input[pos..range.start]);
+        out.push('‖');
+        pos = range.end;
+    }
+    out.push_str(&input[pos..]);
+    Some(out)
+}
+
+#[test]
+fn only_norms_split_by_a_style_in_the_same_group_need_literal_bars() {
+    assert_eq!(
+        norms_across_styles(r"\|f-\textstyle\int f\|_2^2\le\|Df\|_2^2").as_deref(),
+        Some(r"‖f-\textstyle\int f‖_2^2\le\|Df\|_2^2")
+    );
+    for s in [
+        r"\|{\textstyle\int f}\|",
+        r"\textstyle\|x\|",
+        r"\left\|\scriptstyle x\right\|",
+        r"\|x&\textstyle y\|",
+        r"\|x\text{\textstyle y}\|",
+    ] {
+        assert_eq!(norms_across_styles(s), None, "{s}");
+    }
+}
+
 /// A style declaration lasts until the end of this group or alignment
 /// cell. Skip balanced inner groups, including literal escaped braces.
 fn styled_part(mut s: &str) -> (&str, &str) {
@@ -738,9 +839,11 @@ impl Document {
     pub(super) fn math_cell(&mut self, s: &str, depth: usize) -> Result<()> {
         self.formula_body(s, depth, MathContext::ArrayCell)
     }
-    fn formula_body(&mut self, mut s: &str, depth: usize, context: MathContext) -> Result<()> {
+    fn formula_body(&mut self, s: &str, depth: usize, context: MathContext) -> Result<()> {
         let argument = context == MathContext::Argument;
         ensure!(depth < 48, "数式の入れ子が深すぎます");
+        let norms = norms_across_styles(s);
+        let mut s = norms.as_deref().unwrap_or(s);
         let wrap = depth == 0
             && self.layout.ams.is_none()
             && self.layout.js.is_none()
@@ -770,6 +873,11 @@ impl Document {
         let mut braces = 0usize;
         while !s.is_empty() {
             ensure!(self.text.len() < 8 * 1024 * 1024, "Math expansion limit");
+            if let Some(rest) = s.strip_prefix('‖') {
+                self.atom(" bar.v.double ");
+                s = rest;
+                continue;
+            }
             if let Some(code) = loose.get(&s.len()) {
                 self.atom(code);
                 s = command(s).map_or(&s[1..], |p| p.1);
@@ -938,14 +1046,7 @@ impl Document {
             }
             // A style declaration affects the rest of its group or cell,
             // including the size of operators and placement of limits.
-            let style = match cmd {
-                "displaystyle" => Some("display"),
-                "textstyle" => Some("inline"),
-                "scriptstyle" => Some("script"),
-                "scriptscriptstyle" => Some("scriptscript"),
-                _ => None,
-            };
-            if let Some(name) = style {
+            if let Some(name) = math_style(cmd) {
                 let (part, rest) = styled_part(t);
                 if !part.trim().is_empty() {
                     self.atom(&format!(" {name}("));

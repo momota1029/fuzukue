@@ -287,6 +287,7 @@ fn sidecars(
     if result.map["draft"]["revision"] == previous["draft"]["revision"]
         && result.map["origin"]["revision"] == previous["origin"]["revision"]
         && result.map["layout_guide"].is_null()
+        && result.map.get("reference_pdf").is_none()
     {
         for field in ["layout_guide", "reference_pdf"] {
             if let Some(value) = previous.get(field) {

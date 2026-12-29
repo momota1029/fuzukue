@@ -249,6 +249,12 @@ amsart(equations="section", tags="right", manuscript::get())
 `microtype=true` です。pLaTeX・upLaTeX ではこのパッケージが働かないため、
 これらのエンジンや DVI 用ドライバーの指定がある原稿では、自動で有効にしません。
 
+`\mathsf{x_i+y+\mathcal{P}}` は `$ sans(x_i+y+cal(P)) $` と書けます。
+添字の `i` もサンセリフ体で、`P` は内側で指定した花文字のままです。
+`sans(Cov)` は従来どおり3文字の名前をまとめて扱います。
+共著者が `\newcommand{\Kw}[1]{\mathsf{#1}}` を使っている原稿では、たとえば
+`Kw(z_k+bb(R))` の添字だけを変えて同期すると、元の `\Kw` を残して引数を更新します。
+
 数式の `:` は AMS では TeX の関係記号に合わせます。写像の `\colon` は `colon` と書き分けます。
 
 | 元の数式 | 編集する Yumark |
