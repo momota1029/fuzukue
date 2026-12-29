@@ -10,10 +10,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "e08f214447c7cecee03c3467f655b517b5d63197"
+REVISION = "d747c24e1967e6c4f6781af1fa23043bdd529023"
 FAMILY = (
     "lmroman12-regular", "lmroman9-regular", "lmroman12-bold", "lmroman17-regular",
     "lmsans8-regular", "lmsans9-regular", "lmsans10-bold", "lmsans10-regular",
@@ -118,6 +119,10 @@ def main():
         )
         for path in ("yulang", "examples/yumark_canvas"):
             shutil.copy(compiler / profile / path, bundle)
+        subprocess.run(
+            [sys.executable, "-B", ROOT / "scripts/check-tex-canvas.py", bundle / "yumark_canvas"],
+            check=True,
+        )
         subprocess.run(
             ["bash", "scripts/worker-cargo.sh", "build", "--locked", "-p", "fuzukue-v3-chat",
              "--example", "tex_to_yumark", *mode], cwd=ROOT, env=env, check=True,

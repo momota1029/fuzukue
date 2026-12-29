@@ -18,7 +18,7 @@ permissions:
 env:
   APPS_REV: b6983ace09add316f3c07216e8cd5e7fec699c12
   FUZUKUE_RELEASE_APPS: fuzukue-apps
-  YULANG_REV: e08f214447c7cecee03c3467f655b517b5d63197
+  YULANG_REV: d747c24e1967e6c4f6781af1fa23043bdd529023
   CARGO_INCREMENTAL: '0'
 
 jobs:
@@ -105,6 +105,10 @@ jobs:
               flags=(--config ../scripts/yulang-windows.toml)
             fi
             cargo build --locked --release --target-dir ../target "${flags[@]}" -p yu-core --features pdf,syntax --example yumark_canvas
+            python=python3
+            canvas=../target/release/examples/yumark_canvas
+            if [[ $RUNNER_OS == Windows ]]; then python=python; canvas="$canvas.exe"; fi
+            "$python" -B ../scripts/check-tex-canvas.py "$canvas"
             cargo build --locked --release --target-dir ../target "${flags[@]}" -p yumark-app -p yulang-lsp
           )
           export FUZUKUE_RELEASE_TAG="$PREVIEW_TAG"
