@@ -12,6 +12,22 @@ use std::mark::*
 """
 THEOREM = 'my result = newtheorem("Result", "result", "document")\n'
 SAMPLES = {
+    "article": r"""use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::article::*
+use std::mark::print::*
+
+my accent = textcolor(22, 54, 82)
+write_article manuscript::get()
+
+...
+
+\title: Survey
+
+# Observations
+
+A note on \accent[Explicit] data.
+""",
     "amsart": PREAMBLE + "use std::mark::ams::article::*\n" + THEOREM + r"""amsart(layout="yumark", page_breaks="tex", display_breaks="tex", hyphen_patterns="ams", manuscript::get())
 
 ...
@@ -54,8 +70,15 @@ def check(canvas):
         if not isinstance(pair, list) or len(pair) != 2 or pair[0] != pair[1]:
             raise SystemExit(f"Canvas exported inconsistent {name} buffers")
         document = pair[0]
-        marker = r"\begin{frame}" if name == "beamer" else r"\newtheorem"
-        if not re.search(r"\\documentclass(?:\[[^\]]*\])?\{" + name + r"\}", document) or marker not in document:
+        # The article template uses navy for its preview. The explicit
+        # color in the manuscript has exactly the same RGB value.
+        markers = {
+            "article": (r"\title{Survey}", r"\section{Observations}",
+                        r"\textcolor[RGB]{22,54,82}{Explicit}"),
+            "beamer": (r"\begin{frame}",),
+        }.get(name, (r"\newtheorem",))
+        if (not re.search(r"\\documentclass(?:\[[^\]]*\])?\{" + name + r"\}", document)
+                or any(marker not in document for marker in markers)):
             raise SystemExit(f"Missing {name} structure in exported TeX\n{document[:500]}")
         print(f"{name} export OK", flush=True)
 
