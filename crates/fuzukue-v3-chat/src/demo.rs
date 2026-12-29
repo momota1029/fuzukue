@@ -707,6 +707,12 @@ mod tests {
             Command::new(env::var_os("FUZUKUE_YUMARK_APP").unwrap()).arg("desk-v3"),
             json!({"op":"resume", "source":edit.text,"state":[]}),
         );
-        assert_eq!(reply["screen"][1]["title"], "読書title");
+        let notes = reply["screen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|panel| panel["id"] == "notes")
+            .unwrap();
+        assert_eq!(notes["title"], "読書title");
     }
 }

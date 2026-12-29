@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  APPS_REV: b6983ace09add316f3c07216e8cd5e7fec699c12
+  APPS_REV: 614ae60a3fc3c8b0bb1c6b48d1ff75b9ae1b4b13
   FUZUKUE_RELEASE_APPS: fuzukue-apps
   YULANG_REV: abcf27fb97f1dc396e45d71cfe0d299f063f1f57
   CARGO_INCREMENTAL: '0'

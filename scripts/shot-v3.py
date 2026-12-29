@@ -2268,6 +2268,37 @@ def exercise_book(api, directory):
     print("book: insert, typeset and undo a circle, open the drawing board and dispatch 12 readers")
 
 
+def exercise_work_drafts(api, directory):
+    """Keep the code and slide in separate roles, away from the paper."""
+    def saved():
+        return api("sync", "snapshot", file=PAPER, app_id="research")["app"]
+
+    before = (directory / "papers" / PAPER).read_text()
+    time.sleep(4 * PACE)
+    click(163, 842)
+    time.sleep(1.2 * PACE)
+    open_manuscript(PAPER)
+    click(1145, 842)
+    shot("research-home", delay=1)
+    click(1180, 842)
+    time.sleep(0.8 * PACE)
+    for y, text in [(252, "仮説 A"), (335, "x = 1"), (423, "入力を変えて比較"), (600, "例 A")]:
+        click(1165, y)
+        paste(text)
+        wait(lambda: any(text in field for field in saved()), "save " + text)
+    shot("research-work")
+    click(1103, 664)  # One slide, switching to the diagram mode
+    wait(lambda: "write_presentation" in saved()[4], "slide draft")
+    shot("research-slide", delay=0.8)
+    click(1101, 117)
+    wait(lambda: "手法開発" in saved()[4], "back to code")
+    shot("research-code", delay=0.8)
+    state = saved()[4]
+    assert all(text in state for text in ("x = 1", "例 A", "write_presentation"))
+    assert (directory / "papers" / PAPER).read_text() == before
+    print("research: slide and code drafts saved independently of the paper")
+
+
 def exercise_app_tabs(api, directory):
     def current(app):
         return api("sync", "snapshot", file=PAPER, app_id=app)
@@ -2482,7 +2513,7 @@ def exercise(api, directory):
     key("Control_L", "z")
     wait(lambda: current()["source"] == before, "undo paper typing")
     time.sleep(0.7)
-    click(1145, 842)
+    click(1214, 842)
     shot("notes")
     click(1160, 158)
     paste("図の位置と本文の折り返しを確認する。")
@@ -2559,7 +2590,7 @@ def exercise(api, directory):
         "app installation",
     )
     time.sleep(1.4)
-    click(1145, 840)
+    click(1214, 840)
     shot("approved")
 
     # Separate cross-device conversation without any manuscript context.
@@ -2916,7 +2947,7 @@ def exercise_starters(api, directory):
     skills = os.environ.get("V3_SHOT_SKILLS")
     time.sleep(5)
     if skills == "local":
-        click(1147, 842)  # notes
+        click(1214, 842)  # notes
         time.sleep(1)
         shot("before")
         app = directory / "apps-src/studio.yu"
@@ -3028,7 +3059,7 @@ def exercise_versions(api, address, directory, previous):
     select_source(original)
     paste(initial)
     wait(lambda: state()["source"] == initial, "current client saved")
-    click(1145, 842)
+    click(1214, 842)
     time.sleep(0.6)
     click(1160, 158)
     note = "図の根拠\n補題の位置"
@@ -4700,7 +4731,17 @@ def exercise_tabs(api, directory):
     time.sleep(1.2)
     open_manuscript(named.name)
     shot("book")
-    click(1245, 841)
+    # The book's writing preferences are now in the overflow menu.
+    click(1316, 842)
+    time.sleep(1 * PACE)
+    move(1280, 758)
+    for _ in range(8):
+        for pressed in (1, 0):
+            xt.XTestFakeButtonEvent(display, 5, pressed, 0)
+        x.XFlush(display)
+        time.sleep(0.12 * PACE)
+    time.sleep(0.8 * PACE)
+    click(1090, 615)
     time.sleep(0.7)
 
     def notes():
@@ -4720,7 +4761,8 @@ def exercise_tabs(api, directory):
     time.sleep(1.3)
     click(190, 64)
     time.sleep(0.5)
-    click(103, 103)
+    click(103, 134)  # Document, below the new research conversation
+    wait(lambda: bool(api("list", "files")["drafts"]), "research notebook")
     time.sleep(1.7)
     shot("research-start")
     draft = api("list", "files")["drafts"][0]
@@ -6467,6 +6509,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     folders["client"](second) as other_api,
                 ):
                     exercise_roots(local, other_api, d)
+            elif os.environ.get("V3_SHOT_APP_TABS") == "work":
+                exercise_work_drafts(api, d)
             elif os.environ.get("V3_SHOT_APP_TABS"):
                 exercise_app_tabs(api, d)
             elif login:
