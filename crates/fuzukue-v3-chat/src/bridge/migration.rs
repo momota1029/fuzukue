@@ -4,7 +4,6 @@ mod book;
 mod media;
 mod normalize;
 mod reference;
-mod registers;
 mod reimport;
 mod sync;
 pub use reference::{pdf_figure_size, pdf_preview, serve_tex_pdf};
@@ -12,7 +11,10 @@ pub use sync::tex_sync;
 mod syntax;
 use super::{collation, project_component, Project};
 use anyhow::{ensure, Context, Result};
-use fuzukue_v3::{layout::Host, stamp};
+use fuzukue_v3::{
+    layout::{registers, Host},
+    stamp,
+};
 use serde_json::{json, Value};
 
 /// Options for an explicit, verifiable conversion of a complete project.

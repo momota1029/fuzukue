@@ -18,6 +18,7 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=batch bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pr
 V3_SHOT_PROJECT=1 V3_SHOT_TEX=reimport bash scripts/shot.sh --fuzukue-v3 /tmp/v3-reimport
 V3_SHOT_PAGES=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-pages
 V3_SHOT_PAGES=settings bash scripts/shot.sh --fuzukue-v3 /tmp/v3-settings
+V3_SHOT_PAGES=advanced bash scripts/shot.sh --fuzukue-v3 /tmp/v3-advanced
 V3_SHOT_PAGES=locate bash scripts/shot.sh --fuzukue-v3 /tmp/v3-locate
 V3_SHOT_PAGES=locate V3_SHOT_REMOTE_PREVIEW=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-remote-locate
 V3_SHOT_TEX_ZIP=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-tex-zip
@@ -48,6 +49,13 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 欧文書体と分綴の変更を保存します。`settings-panel.png` と `settings-changed.png` で
 英文の折り返しを比較できます。取り消しとやり直しの後、［設定の行へ］で開いたソースと、
 文末での選択を保持した状態を `settings-source.png` と `settings-preserved.png` に保存します。
+
+`V3_SHOT_PAGES=advanced` は図を含む AMS 原稿で［詳細設定…］を開きます。
+`advanced-custom.png` では基本の組み方と改ページの指定が異なる状態を、
+`advanced-invalid.png` では範囲外の値を反映できない状態を確認できます。
+全角の小数と 0 pt を含む7項目を反映し、取り消しとやり直し、タブごとの
+リセットとキャンセルを検査します。図表の設定と反映後の紙面は
+`advanced-figures.png`、`advanced-changed.png` に保存します。
 
 ### 紙面での選択と書式変更を確認する
 

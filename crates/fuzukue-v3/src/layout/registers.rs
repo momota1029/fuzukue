@@ -1,7 +1,7 @@
-//! The import and patch paths must agree on the TeX spelling, the
-//! document class default, and what counts as a literal assignment.
+//! TeX import, synchronization and the document settings editor share
+//! register names, class defaults and the bounds on literal assignments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct FloatLength {
+pub struct FloatLength {
     pub name: &'static str,
     pub argument: &'static str,
     pub points: u8,
@@ -10,7 +10,7 @@ pub(super) struct FloatLength {
     pub elastic: Option<(u8, u8)>,
 }
 
-pub(super) const FLOAT_LENGTHS: [FloatLength; 6] = [
+pub const FLOAT_LENGTHS: [FloatLength; 6] = [
     FloatLength {
         name: "captionindent",
         argument: "caption_indent",
@@ -49,17 +49,17 @@ pub(super) const FLOAT_LENGTHS: [FloatLength; 6] = [
     },
 ];
 
-pub(super) fn float_length(name: &str) -> Option<FloatLength> {
+pub fn float_length(name: &str) -> Option<FloatLength> {
     FLOAT_LENGTHS.into_iter().find(|length| length.name == name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Register {
+pub struct Register {
     pub name: &'static str,
     pub argument: &'static str,
     initial: i32,
-    min: i32,
-    max: i32,
+    pub min: i32,
+    pub max: i32,
 }
 
 impl Register {
@@ -94,7 +94,7 @@ const fn setting(
     }
 }
 
-pub(super) const REGISTERS: &[Register] = &[
+pub const REGISTERS: &[Register] = &[
     setting("brokenpenalty", "broken_penalty", 10000, -9999, 10000),
     setting("clubpenalty", "club_penalty", 150, -9999, 10000),
     setting("widowpenalty", "widow_penalty", 150, -9999, 10000),
@@ -141,6 +141,6 @@ pub(super) const REGISTERS: &[Register] = &[
     ),
 ];
 
-pub(super) fn register(name: &str) -> Option<Register> {
+pub fn register(name: &str) -> Option<Register> {
     REGISTERS.iter().copied().find(|r| r.name == name)
 }

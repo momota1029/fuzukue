@@ -2,6 +2,10 @@
 //! Keep the original text (including extra settings) for a one-range edit.
 use std::collections::BTreeMap;
 use std::ops::Range;
+mod methods;
+mod numbers;
+pub(super) use methods::{engine, Method};
+pub(super) use numbers::{Group, Number, Problem};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Kind {
@@ -194,13 +198,32 @@ impl<'a> Document<'a> {
         if self.setting(key)? == value {
             return None;
         }
+        self.replace(key, value, true)
+    }
+
+    // A blank numeric field removes the named argument, leaving the
+    // document class (or an explicit legacy flag) in charge of its value.
+    fn replace(&self, key: &str, value: &str, toggle: bool) -> Option<Edit> {
         if let Some(arg) = self.args.get(key) {
+            if value.is_empty() {
+                let suffix = self.head[arg.value + arg.raw.len()..]
+                    .trim_start()
+                    .strip_prefix(',')?
+                    .trim_start();
+                return Some(Edit {
+                    bytes: arg.start..self.head.len() - suffix.len(),
+                    text: String::new(),
+                });
+            }
             return Some(Edit {
                 bytes: arg.value..arg.value + arg.raw.len(),
                 text: value.into(),
             });
         }
-        if key == "broken_penalty" {
+        if value.is_empty() {
+            return None;
+        }
+        if toggle && key == "broken_penalty" {
             if let Some(arg) = self.args.get("hyphen_pages") {
                 let end = arg.value + arg.raw.len();
                 return Some(if matches!(value, "0" | "10000") {

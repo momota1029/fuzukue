@@ -1,6 +1,7 @@
 //! The document owns its layout. Operations share the source buffer,
 //! selection, undo stack and the ordinary preview invalidation path.
 use super::*;
+mod advanced;
 mod source;
 use source::{Document, Kind};
 
@@ -78,6 +79,10 @@ impl Desk {
         let Some(edit) = Document::read(&head).and_then(|doc| doc.change(key, value)) else {
             return;
         };
+        self.apply_composition(edit, w, cx);
+    }
+
+    fn apply_composition(&mut self, edit: source::Edit, w: &mut Window, cx: &mut Cx) {
         let paper = !self.panes.code() || self.paper.read(cx).on_paper();
         if paper {
             self.paper.update(cx, |p, cx| p.focus_paper(w, cx));
@@ -205,6 +210,15 @@ impl Desk {
         let actions = h_flex()
             .gap_1()
             .flex_none()
+            .when(doc.is_some(), |actions| {
+                actions.child(btn(
+                    "compose-advanced",
+                    tr!("v3-compose-more"),
+                    false,
+                    cx,
+                    Self::open_advanced,
+                ))
+            })
             .child(btn(
                 "compose-code",
                 tr!("v3-compose-edit"),

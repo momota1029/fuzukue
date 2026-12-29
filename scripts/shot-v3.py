@@ -762,6 +762,104 @@ def exercise_plot_sync(root):
     assert draft.read_text() == code
 
 
+def advanced_sample():
+    return r'''use std::mark::sketch::{*, sketch, segment}
+use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::ams::article::*
+amsart(size=11, in_text_sep=6.25, manuscript::get())
+
+...
+
+The triangle has a horizontal leg of length four and a vertical leg of length three.
+
+\figure_block(place="htbp"):
+    \sketch:
+        \segment((0, 0), (4, 0))
+
+        \segment((0, 0), (0, 3))
+
+        \segment((0, 3), (4, 0))
+
+    \figcaption(ref="fig_triangle"):
+        The longest edge of a triangle with a single right angle. The two legs have lengths three and four, and the diagonal has length five.
+
+The square of the hypotenuse is the sum of the squares of the two legs.
+'''
+
+
+def exercise_advanced(path):
+    original = path.read_text()
+    assert original == advanced_sample()
+    time.sleep(4 * PACE)
+    click(535, 63)
+    shot("advanced-panel")
+    band = "456x150+408+391"
+    before = paper_pixels(band)
+    click(836, 141)
+    shot("advanced-basic")
+    click(934, 214)
+    click(882, 305)
+    shot("advanced-custom")
+
+    def field(text, y=214):
+        click(868, y)
+        key("Control_L", "a")
+        paste(text)
+
+    click(470, 145)
+    field("175")
+    shot("advanced-pages")
+    click(713, 145)
+    field("35")
+    shot("advanced-native")
+    click(817, 145)
+    field("121")
+    shot("advanced-invalid")
+    click(934, 522)
+    assert path.read_text() == original
+    field("１８．５")
+    field("6", 260)
+    field("0", 352)
+    shot("advanced-figures")
+    assert path.read_text() == original
+    click(929, 522)
+    wait(lambda: "caption_indent=18.5" in path.read_text(), "apply all tabs", timeout=12)
+    changed = path.read_text()
+    for text in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
+                 "balance=line_balance(line=35)", "above_caption_skip=6", "in_text_sep=0"):
+        assert text in changed, changed
+    assert changed.split("...", 1)[1] == original.split("...", 1)[1]
+    wait(lambda: sum(a != b for a, b in zip(before, paper_pixels(band))) > 2700,
+         "reflow figure and caption", timeout=30)
+    shot("advanced-changed", delay=1)
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == original, "undo all advanced settings")
+    key("Control_L", "y")
+    wait(lambda: path.read_text() == changed, "redo all advanced settings")
+    click(836, 141)
+    click(817, 145)
+    click(455, 523)
+    shot("advanced-reset")
+    click(825, 523)
+    assert path.read_text() == changed
+    click(836, 141)
+    click(817, 145)
+    click(455, 523)
+    click(929, 522)
+    wait(lambda: "caption_indent=" not in path.read_text(), "reset the figure tab")
+    cleared = path.read_text()
+    for key_name in ("caption_indent=", "above_caption_skip=", "in_text_sep="):
+        assert key_name not in cleared, cleared
+    for keep in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
+                 "balance=line_balance(line=35)"):
+        assert keep in cleared, cleared
+    assert cleared.split("...", 1)[1] == original.split("...", 1)[1]
+    key("Control_L", "z")
+    wait(lambda: path.read_text() == changed, "undo figure tab reset")
+    print("v3 UI: basic layout, page override, native line costs, figure gaps and single undo passed")
+
+
 def exercise_composition(path):
     before = path.read_text()
     body = before.split("...", 1)[1]
@@ -5165,8 +5263,11 @@ with tempfile.TemporaryDirectory() as tmp:
     diagram = os.environ.get("V3_SHOT_SLOPED") or os.environ.get("V3_SHOT_DIAGRAM")
     pages = os.environ.get("V3_SHOT_PAGES") in ("1", "select", "indent", "jump", "slides")
     locate = os.environ.get("V3_SHOT_PAGES") == "locate"
-    composition = os.environ.get("V3_SHOT_PAGES") == "settings"
-    if composition:
+    advanced = os.environ.get("V3_SHOT_PAGES") == "advanced"
+    composition = advanced or os.environ.get("V3_SHOT_PAGES") == "settings"
+    if advanced:
+        (root / PAPER).write_text(advanced_sample())
+    elif composition:
         grid = (ROOT / "crates/fuzukue/src/v3/document.yu").read_text()
         (root / PAPER).write_text(
             grid.replace("新しい原稿", "日英の組版").replace("はじめに", "行とページの分け方")
@@ -6330,6 +6431,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_login(d)
             elif os.environ.get("V3_SHOT_FILES"):
                 exercise_attachments(api, d)
+            elif advanced:
+                exercise_advanced(root / PAPER)
             elif composition:
                 exercise_composition(root / PAPER)
             elif os.environ.get("V3_SHOT_TEX_ZIP"):

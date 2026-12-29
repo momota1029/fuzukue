@@ -1,4 +1,5 @@
 mod labels;
+pub mod registers;
 use crate::{Files, PreviewSite, View};
 use anyhow::{bail, ensure, Context, Result};
 pub use labels::{tex_labels, tex_names, TexNames};
