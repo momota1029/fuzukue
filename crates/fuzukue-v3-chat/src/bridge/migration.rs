@@ -4257,6 +4257,35 @@ y \in \R \tag{B}
     }
 
     #[test]
+    fn ams_ink_inside_statements_keeps_both_display_boundaries() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{amsart}
+\usepackage{xcolor}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\begin{theorem}\label{thm:main}
+Every weak subsequential limit of the {\color{blue}Frobenius} pyramids
+\[{\color{blue}\mathcal P(X)}\]
+{\color{blue}satisfies the estimate.}
+\end{theorem}
+\begin{proof}
+The claim follows from
+\begin{equation*}
+  \textcolor[RGB]{255,0,0}{a=b}\tag{H1}\label{eq:red}
+\end{equation*}
+by the theorem.
+\end{proof}
+\end{document}",
+            &[
+                "\n    \\textcolor(0,0,255):\n        $$",
+                "\n    \\textcolor(255,0,0):\n        $$",
+                r#"a=b \label("eq_red") \tag("H1")"#,
+                "\n    by the theorem.",
+            ],
+        )
+    }
+
+    #[test]
     fn ams_ink_inside_a_display_roundtrips_without_tinting_the_next_paragraph() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}

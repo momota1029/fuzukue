@@ -557,17 +557,8 @@ impl Document {
                 r"\[" | "$$" | r"\begin{displaymath}" | r"\begin{equation*}" | r"\begin{equation}"
             )
         {
-            if let Some(([red, green, blue], inner)) =
-                display_color(&self.text[..self.preamble_end], body)
-            {
-                self.paragraph();
-                self.emit(format!(r"\textcolor({red},{green},{blue}){{"));
-                self.paragraph();
-                self.formula_environment(l, &inner, r)?;
-                self.paragraph();
-                self.emit("}");
-                self.paragraph();
-                return Ok(());
+            if let Some((ink, inner)) = display_color(&self.text[..self.preamble_end], body) {
+                return self.color_block(ink, |doc| doc.formula_environment(l, &inner, r));
             }
         }
         self.formula_environment(l, body, r)

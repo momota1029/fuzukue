@@ -1403,6 +1403,25 @@ impl Document {
             self.text.push_str("\n\n");
         }
     }
+    fn color_block(
+        &mut self,
+        [r, g, b]: [u8; 3],
+        contents: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        // The theorem and proof readers can fold the surrounding
+        // paragraphs into one line. Keep the block boundaries in the
+        // markers too, so neither edge becomes part of an inline span.
+        self.paragraph();
+        self.emit(format!("\n\n\\textcolor({r},{g},{b}){{\n\n"));
+        // Numbered equations must also start a paragraph before the
+        // marker has been expanded, when the label is collected.
+        self.paragraph();
+        contents(self)?;
+        self.paragraph();
+        self.emit("\n\n}\n\n");
+        self.paragraph();
+        Ok(())
+    }
     pub fn check_guide(&self, value: &str) -> Result<()> {
         ensure!(
             fuzukue_v3::layout::valid_reference(value),
@@ -2298,12 +2317,7 @@ impl Document {
                             self.emit(format!("{}{{", type_size(n)));
                             self.paragraph();
                         }
-                        self.emit(format!(r"\textcolor({r},{g},{b}){{"));
-                        self.paragraph();
-                        self.render(content, depth + 1)?;
-                        self.paragraph();
-                        self.emit("}");
-                        self.paragraph();
+                        self.color_block([r, g, b], |doc| doc.render(content, depth + 1))?;
                         if size.is_some() {
                             self.emit("}");
                             self.paragraph();
@@ -4875,12 +4889,7 @@ impl Document {
                                     matches!(l, r"\[" | "$$") && tail.is_empty()
                                 })
                             }) {
-                                self.paragraph();
-                                self.emit(format!("\n\n\\textcolor({r},{g},{b}){{\n\n"));
-                                self.render(body, depth + 1)?;
-                                self.paragraph();
-                                self.emit("\n\n}\n\n");
-                                self.paragraph();
+                                self.color_block([r, g, b], |doc| doc.render(body, depth + 1))?;
                                 next = after;
                             } else if inline_color_body(
                                 body,
