@@ -2270,7 +2270,66 @@ Third part.
             .unwrap();
         assert!(spec.ends_with("[|l:18%,|c:20%,r:15%,10%|]{"), "{spec}");
         assert!(!doc.text.contains("ragged") && !doc.text.contains("arraybackslash"));
-        verify_layout_fixture(input, &["[Regime & Scale & Limit & Name]", "Fixed & Text]"])
+        verify_layout_fixture(
+            input,
+            &[
+                r"\cells:",
+                "Regime",
+                "Scale",
+                "Limit",
+                r#"\aligned_cell("center")"#,
+                "Name",
+                "Fixed & Text]",
+            ],
+        )
+    }
+
+    #[test]
+    fn local_alignment_preserves_blank_columns_and_stacks() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+\begin{tabular}{p{.2\textwidth}p{.2\textwidth}p{.2\textwidth}}
+Name & Description & Area\\
+ & \raggedleft Examples & East\\
+\centering North & & West\\
+\raggedleft South & \shortstack[l]{one\\two} & \\
+\end{tabular}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\row[Name & Description & Area]",
+                r#"\aligned_cell("right")"#,
+                r#"\aligned_cell("center")"#,
+                r#"\shortstack("left")"#,
+                r"\cell()",
+                "Examples",
+                "West",
+            ],
+        )
+    }
+
+    #[test]
+    fn header_alignment_wraps_the_header_without_changing_the_body_columns() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{array,booktabs}
+\begin{document}
+\begin{tabular}{@{}p{.25\textwidth}p{.31\textwidth}p{.31\textwidth}@{}}
+\toprule
+\raggedright Feature & \raggedright Distribution in finite products & \raggedright Model \tabularnewline
+\midrule
+Height & symmetric & directed \\
+\bottomrule
+\end{tabular}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "[25%,31%,31%]",
+                r#"\row(above="top", align="left")[Feature & Distribution in finite products & Model]"#,
+                "[Height & symmetric & directed]",
+            ],
+        )
     }
 
     #[test]

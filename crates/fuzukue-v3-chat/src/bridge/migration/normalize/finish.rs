@@ -198,7 +198,11 @@ impl Document {
             changes.push(Change {
                 start: 0,
                 end: 0,
-                insert: "use std::mark::tabular::{*, table, row, cells, cell, shortstack}\n".into(),
+                insert: if self.markers.iter().any(|s| s.starts_with(r"\aligned_cell(")) {
+                    "use std::mark::tabular::{*, table, row, cells, cell, aligned_cell, shortstack}\n"
+                } else {
+                    "use std::mark::tabular::{*, table, row, cells, cell, shortstack}\n"
+                }.into(),
             });
         }
         if self.markers.iter().any(|s| s.starts_with(r"\sketch")) {
@@ -600,6 +604,7 @@ impl Document {
                 r"\mainmatter(",
                 r"\backmatter(",
                 r"\cell(",
+                r"\aligned_cell(",
                 r"\shortstack(",
                 r"\vspace(",
                 r"\vskip(",

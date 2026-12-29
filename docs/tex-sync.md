@@ -661,6 +661,22 @@ AMS 論文で複数の `\author` がある場合、略名も著者ごとに残�
 共有する `\setlist` は残ります。既存の `label` 指定があれば、同じ角括弧内に追加します。
 `enumitem` を読み込む原稿で、項目間の `spacing`、左余白の `margin`、
 リスト前後の `around` を em 単位で、開始番号の `start` を整数で指定できます。
+
+AMS の原稿で pt 指定を使う場合は `spacing_pt`、`margin_pt`、`around_pt` を使います。
+同じ寸法に em と pt を重ねず、項目ごとに単位を選びます。たとえば
+`\setlist[enumerate]{leftmargin=2em,itemsep=3pt,topsep=5pt}` を取り込むと、
+次のようになります。
+
+```text
+\enumerate(spacing_pt=3, margin=2, around_pt=5):
+    1. The upper bound.
+    2. The lower bound.
+```
+
+この例では、定理の斜体や本文の文字サイズに応じて変わるのは左余白だけです。
+`spacing_pt=3.5` に変更して同期すると、このリストに `[itemsep=3.5pt]` が付き、
+プリアンブルの `3pt` と他のリストの間隔は保たれます。
+
 和文の定理では `\enumerate(label="(a)")` の番号に本文の書体を使います。
 `upright=true` を加えると番号だけが立体になり、TeX では `label=\textup{(\alph*)}`
 と表します。番号の書体を変えても、em 単位の余白は定理本文の書体で決まります。
@@ -1348,6 +1364,33 @@ TeX の書き出しには `lstlisting` を使います。言語名や装飾の�
 引数なしの定義でまとめて読み込んだ行も、セルごとに編集できます。
 幅を指定した列の各セルに同じ寄せ方が書かれている場合は、列にまとめます。
 たとえば、すべてのセルに `\raggedright` がある `p{.18\textwidth}` は `l:18%` になります。
+本文と見出しの寄せ方が違うときは、見出し行にだけ `align` を付けます。
+行の途中で寄せ方が変わるときは `\cells:` の中でセルごとに指定します。
+`\cell()` は列の設定を引き継ぎ、内容を省くと空欄になります。
+
+```yu
+\table[40%,35%]:
+    \row(align="left")[Item & Result]
+
+    \row[Height & symmetric]
+
+    \cells:
+        \aligned_cell("right")
+
+        Width
+
+        \aligned_cell("center")
+
+        directed
+```
+
+幅を指定した段落列と `X` 列では、`"left"`、`"center"`、`"right"` が
+それぞれ `\raggedright`、`\centering`、`\raggedleft` に対応し、幅に合わせて改行します。
+最終セルで文字寄せを指定した行は、TeX に書き出すときに `\tabularnewline` で閉じます。
+元の表の各セルに直接指定した文字寄せを変更して同期すると、対応する命令を置き換えます。
+見出し全体が `align="left"` なら、`"center"` に変更すると該当セルの
+`\raggedright` がそれぞれ `\centering` になります。列の指定や `\arraybackslash` は残ります。
+
 列の左右の余白は片側 5pt（`amsart`）または 6pt（`article`）が基本です。
 既定の余白なら Yumark の表に数値は書きません。
 TeX に書き出すと、表の行と列を保ったまま `\resizebox` で幅を指定します。

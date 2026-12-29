@@ -457,35 +457,53 @@ pub(super) fn table_rows(s: &str) -> Vec<String> {
     table_entries(s).into_iter().map(|(text, _)| text).collect()
 }
 
-pub(super) fn table_entries(mut s: &str) -> Vec<(String, Option<&str>)> {
+pub(super) fn table_entries(s: &str) -> Vec<(String, Option<&str>)> {
     let mut rows = Vec::new();
     let mut row = String::new();
-    while !s.is_empty() {
-        if let Some(tail) = opaque(s)
-            .or_else(|| s.starts_with('{').then(|| group(s)).flatten().map(|v| v.1))
-            .or_else(|| math(s).map(|v| v.3))
-        {
-            row.push_str(&s[..s.len() - tail.len()]);
-            s = tail;
-        } else if let Some((name, t)) = command(s) {
-            if matches!(name, "\\" | "tabularnewline") {
-                let gap = option(t);
-                rows.push((std::mem::take(&mut row), gap.map(|p| p.0)));
-                s = gap.map_or(t, |p| p.1);
-            } else {
-                row.push_str(&s[..s.len() - t.len()]);
-                s = t;
-            }
+    for (raw, end, gap) in table_fields(s) {
+        row.push_str(raw);
+        if end {
+            rows.push((std::mem::take(&mut row), gap));
         } else {
-            let c = s.chars().next().unwrap();
-            if c == '&' {
-                row.push_str("　│　");
-            } else {
-                row.push(c);
-            }
-            s = &s[c.len_utf8()..];
+            row.push_str("　│　");
         }
     }
-    rows.push((row, None));
     rows
+}
+
+/// Share the same field boundaries with sync, which needs original
+/// slices for byte offsets. Include the final, possibly empty, field.
+pub(super) fn table_fields(mut s: &str) -> impl Iterator<Item = (&str, bool, Option<&str>)> {
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let start = s;
+        while !s.is_empty() {
+            if let Some(tail) = s.strip_prefix('&') {
+                let raw = &start[..start.len() - s.len()];
+                s = tail;
+                return Some((raw, false, None));
+            }
+            if let Some(tail) = opaque(s)
+                .or_else(|| s.starts_with('{').then(|| group(s)).flatten().map(|v| v.1))
+                .or_else(|| math(s).map(|v| v.3))
+            {
+                s = tail;
+            } else if let Some((name, t)) = command(s) {
+                if matches!(name, "\\" | "tabularnewline") {
+                    let raw = &start[..start.len() - s.len()];
+                    let gap = option(t);
+                    s = gap.map_or(t, |p| p.1);
+                    return Some((raw, true, gap.map(|p| p.0)));
+                }
+                s = t;
+            } else {
+                s = &s[s.chars().next()?.len_utf8()..];
+            }
+        }
+        done = true;
+        Some((start, true, None))
+    })
 }

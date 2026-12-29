@@ -94,6 +94,7 @@ struct TableCell {
     qr: Option<String>,
     text: String,
     marker: Option<String>,
+    align: Option<&'static str>,
     size: Option<u8>,
 }
 
@@ -203,6 +204,7 @@ impl TableCell {
             qr: None,
             text: text.to_owned(),
             marker: None,
+            align: None,
             size: None,
         };
         if !doc.slides {
@@ -882,23 +884,28 @@ impl Table {
                 if column >= count || raw.contains("\n\n") {
                     return None;
                 }
-                let raw = if !doc.slides && !raw.is_empty() {
+                let (prefix, raw) = if !doc.slides && !raw.is_empty() {
                     let (prefix, body) = cell_alignment(raw);
                     let prior = alignments[column].get_or_insert(prefix);
                     if *prior != prefix {
                         *prior = "";
                     }
-                    body
+                    (prefix, body)
                 } else {
-                    raw
+                    ("", raw)
                 };
                 let natural = matches!(names[column].trim_matches('|'), "l" | "c" | "r");
-                let (span, cell) = TableCell::parse(doc, raw, bold & (1 << column) != 0, natural)?;
+                let (span, mut cell) =
+                    TableCell::parse(doc, raw, bold & (1 << column) != 0, natural)?;
+                if !natural && cell.marker.is_none() && !prefix.is_empty() {
+                    cell.align = side(prefix.trim_end_matches(':'));
+                }
                 cells.push(cell);
                 column += span;
             }
             if column != count
-                || (cells.iter().any(TableCell::explicit)
+                || (doc.slides
+                    && cells.iter().any(TableCell::explicit)
                     && cells.iter().any(|c| c.text.is_empty()))
             {
                 return None;
@@ -928,13 +935,18 @@ impl Table {
         }
         // Only promote a unanimous declaration. In particular, do not
         // let a centered heading change an otherwise justified column.
-        for (spec, align) in names.iter_mut().zip(alignments) {
+        for (column, (spec, align)) in names.iter_mut().zip(alignments).enumerate() {
             if let Some(prefix) = align.filter(|s| !s.is_empty()) {
                 let col = spec.trim_matches('|');
                 if !matches!(col, "l" | "r" | "c") {
                     let start = usize::from(spec.starts_with('|'));
                     let end = start + col.find(':').map_or(0, |i| i + 1);
                     spec.replace_range(start..end, prefix);
+                    // The column already expresses the alignment. All
+                    // non-slide rows have exactly one cell per column.
+                    for row in &mut rows {
+                        row.cells[column].align = None;
+                    }
                 }
             }
         }
@@ -967,7 +979,7 @@ impl Table {
             doc.paragraph();
         }
         doc.emit(format!("\\table{}{{", self.spec));
-        for line in self.rows {
+        for mut line in self.rows {
             doc.paragraph();
             let mut options = vec![];
             if line.before != "none" {
@@ -981,6 +993,24 @@ impl Table {
             }
             if let Some(space) = line.space_after {
                 options.push(format!("space_after={space}"));
+            }
+            if let Some(align) = line.cells.iter().find_map(|cell| cell.align) {
+                // A header often aligns every cell the same way. Keep
+                // its text in one row. Use explicit cells only when the
+                // author used different alignments within that row.
+                if line
+                    .cells
+                    .iter()
+                    .all(|c| c.align == Some(align) && !c.explicit())
+                {
+                    options.push(format!(r#"align="{align}""#));
+                } else {
+                    for cell in &mut line.cells {
+                        if let Some(side) = cell.align {
+                            cell.marker = Some(format!(r#"\aligned_cell("{side}")"#));
+                        }
+                    }
+                }
             }
             let args = if options.is_empty() {
                 String::new()

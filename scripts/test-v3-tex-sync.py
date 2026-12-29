@@ -1828,6 +1828,49 @@ Duplicate & Another example
     assert "列幅" in error["error"] and snapshot(root) == unchanged
 
 
+def table_alignment(root):
+    root.mkdir()
+    tex = root / "main.tex"
+    yu = root / "main.yu"
+    original = br"""\documentclass{amsart}
+\usepackage{array,booktabs}
+\begin{document}
+% \raggedright Item & \raggedright Result \tabularnewline
+\begin{tabular}{@{}p{.4\textwidth}p{.35\textwidth}@{}}
+\toprule
+\raggedright Item & \raggedright\arraybackslash Result \tabularnewline
+\midrule
+Height & symmetric \\
+\raggedleft Width & \centering directed \tabularnewline
+\bottomrule
+\end{tabular}
+\end{document}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text()
+    assert r'\row(above="top", align="left")[Item & Result]' in text, text
+    assert r'\aligned_cell("right")' in text and r'\aligned_cell("center")' in text
+    change(yu, 'align="left"', 'align="center"')
+    change(yu, 'aligned_cell("right")', 'aligned_cell("left")')
+    change(yu, "Result", "Outcome")
+    change(tex, "symmetric", "unbounded")
+    plan = request(root, "ready", yu.name)
+    remote = original.replace(b"symmetric", b"unbounded")
+    assert tex.read_bytes() == remote
+    apply(root, "applied", plan, yu.name)
+    expected = remote.replace(br"\raggedright Item & \raggedright\arraybackslash Result",
+                              br"\centering Item & \centering\arraybackslash Outcome")
+    expected = expected.replace(br"\raggedleft Width", br"\raggedright Width")
+    assert tex.read_bytes() == expected, tex.read_text()
+    assert "unbounded" in yu.read_text()
+    request(root, "clean", tex.name)
+    change(tex, r"\centering directed", r"\raggedleft directed")
+    request(root, "applied", tex.name, "sync")
+    assert r'\aligned_cell("right")' in yu.read_text(), yu.read_text()
+    request(root, "clean", yu.name)
+
+
 def hooks(root):
     root.mkdir()
     # The injected copy is not a source. The literal body before and
@@ -2771,6 +2814,50 @@ The reverse direction.
     request(root, "clean", tex.name, "sync")
 
 
+def point_list_settings(root):
+    root.mkdir()
+    tex, yu, chapter = root / "main.tex", root / "main.yu", root / "chapter.tex"
+    original = br"""\documentclass[11pt]{amsart}
+\usepackage{enumitem}
+\setlist[enumerate]{leftmargin=2em,itemsep=3pt,topsep=5pt}
+\begin{document}
+\input{chapter}
+\end{document}
+""".replace(b"\n", b"\r\n")
+    body = br"""First list.
+\begin{enumerate} % leave the defaults alone
+  \item The upper bound.
+  \item The lower bound.
+\end{enumerate}
+
+Second list.
+\begin{enumerate}[leftmargin=20pt, itemsep=2pt] % local
+  \item The first estimate.
+  \item The next estimate.
+\end{enumerate}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(original)
+    chapter.write_bytes(body)
+    request(root, "applied", tex.name, "sync")
+    assert "spacing_pt=3, margin=2, around_pt=5" in yu.read_text()
+    assert "spacing_pt=2, margin_pt=20, around_pt=5" in yu.read_text()
+    change(yu, "spacing_pt=3", "spacing_pt=3.5")
+    change(yu, "margin_pt=20", "margin_pt=22")
+    change(chapter, "next estimate", "final estimate")
+    plan = request(root, "ready", yu.name)
+    remote = body.replace(b"next estimate", b"final estimate")
+    assert chapter.read_bytes() == remote
+    apply(root, "applied", plan, yu.name)
+    expected = remote.replace(b"{enumerate} %", b"{enumerate}[itemsep=3.5pt] %")
+    expected = expected.replace(b"leftmargin=20pt", b"leftmargin=22pt")
+    assert chapter.read_bytes() == expected, chapter.read_text()
+    assert tex.read_bytes() == original and "final estimate" in yu.read_text()
+    change(tex, "topsep=5pt", "topsep=6pt")
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text().count("around_pt=6") == 2
+    request(root, "clean", yu.name)
+
+
 def citation_notes(root):
     root.mkdir(parents=True)
     tex, yu = root / "main.tex", root / "main.yu"
@@ -3647,6 +3734,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, equation_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

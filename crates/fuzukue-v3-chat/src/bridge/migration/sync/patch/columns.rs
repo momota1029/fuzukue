@@ -6,8 +6,9 @@ use super::super::super::{
     syntax::{branch, command, group, opaque, option},
 };
 use super::{BTreeMap, Leaf, Patch};
+pub(super) mod alignment;
 
-fn specs(source: &str) -> impl Iterator<Item = &str> {
+fn lines(source: &str) -> impl Iterator<Item = &str> {
     let mut fence = 0;
     source.lines().filter_map(move |line| {
         let line = line.trim();
@@ -20,17 +21,22 @@ fn specs(source: &str) -> impl Iterator<Item = &str> {
             }
             return None;
         }
-        if fence > 0 {
-            return None;
-        }
-        let line = line.strip_prefix(r"\table")?.trim_start();
-        if !line.starts_with(['(', '[']) {
-            return None;
-        }
-        let (_, args) = line.split_once('[')?;
-        let (args, end) = args.split_once(']')?;
-        end.trim_start().starts_with([':', '{']).then_some(args)
+        (fence == 0).then_some(line)
     })
+}
+
+fn spec(line: &str) -> Option<&str> {
+    let line = line.strip_prefix(r"\table")?.trim_start();
+    if !line.starts_with(['(', '[']) {
+        return None;
+    }
+    let (_, args) = line.split_once('[')?;
+    let (args, end) = args.split_once(']')?;
+    end.trim_start().starts_with([':', '{']).then_some(args)
+}
+
+fn specs(source: &str) -> impl Iterator<Item = &str> {
+    lines(source).filter_map(spec)
 }
 
 fn number(s: &str) -> Option<f64> {
@@ -137,10 +143,14 @@ fn fixed(spec: &str, column: usize) -> Option<&str> {
     None
 }
 
-fn tables<'a>(
-    files: &'a BTreeMap<String, String>,
-    leaves: &'a [Leaf],
-) -> Option<Vec<(&'a str, &'a str)>> {
+struct Table<'a> {
+    path: &'a str,
+    env: &'a str,
+    args: &'a str,
+    tail: &'a str,
+}
+
+fn tables<'a>(files: &'a BTreeMap<String, String>, leaves: &'a [Leaf]) -> Option<Vec<Table<'a>>> {
     let mut result = Vec::new();
     let flags = BTreeMap::from([("true".into(), true), ("false".into(), false)]);
     for leaf in leaves {
@@ -178,7 +188,12 @@ fn tables<'a>(
                 _ => continue,
             };
             let (args, t) = group(option(s).map_or(s, |(_, t)| t))?;
-            result.push((leaf.path.as_str(), args));
+            result.push(Table {
+                path: &leaf.path,
+                env: name,
+                args,
+                tail: t,
+            });
             s = t;
         }
     }
@@ -234,8 +249,9 @@ pub(super) fn project(
     let mut patches = Vec::new();
     let mut clean = after.to_string();
     for edit in edits.into_iter().rev() {
-        let (path, args) = tables.get(edit.table).copied()?;
-        let (raw, text) = replace(fixed(args, edit.column)?, &edit)?;
+        let table = tables.get(edit.table)?;
+        let path = table.path;
+        let (raw, text) = replace(fixed(table.args, edit.column)?, &edit)?;
         let start = raw.as_ptr().addr() - files[path].as_ptr().addr();
         patches.push(Patch {
             path: path.into(),

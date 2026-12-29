@@ -11,6 +11,12 @@ struct List<'a> {
     brackets: &'a str,
 }
 
+pub(super) fn after_defaults(s: &str) -> Option<&str> {
+    let s = s.trim_start();
+    let s = s.strip_prefix('*').unwrap_or(s);
+    group(option(s).map_or(s, |p| p.1)).map(|p| p.1)
+}
+
 fn lists(mut s: &str) -> Option<Vec<List<'_>>> {
     let mut result = vec![];
     while let Some(i) = s.find(['\\', '{', '%']) {
@@ -28,7 +34,7 @@ fn lists(mut s: &str) -> Option<Vec<List<'_>>> {
             }
             let (kind, rest) = group(s)?;
             s = rest;
-            if !matches!(kind, "enumerate" | "itemize") {
+            if !matches!(kind, "enumerate" | "itemize" | "description") {
                 continue;
             }
             let brackets = if let Some((body, tail)) = option(s) {
@@ -93,11 +99,19 @@ fn supported(key: &str, value: &str) -> bool {
             .parse::<u32>()
             .is_ok_and(|n| (1..=100000).contains(&n));
     }
-    matches!(key, "itemsep" | "leftmargin" | "topsep")
-        && value.strip_suffix("em").is_some_and(|v| {
-            v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-                && v.parse::<f32>().is_ok_and(|n| (0.0..=50.0).contains(&n))
-        })
+    if !matches!(key, "itemsep" | "leftmargin" | "topsep") {
+        return false;
+    }
+    let (v, max) = if let Some(v) = value.strip_suffix("em") {
+        (v, 50.)
+    } else if let Some(v) = value.strip_suffix("pt") {
+        (v, 500.)
+    } else {
+        return false;
+    };
+    let v = v.trim_end();
+    v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        && v.parse::<f32>().is_ok_and(|n| (0.0..=max).contains(&n))
 }
 
 fn offset(text: &str, value: &str) -> usize {
@@ -244,6 +258,21 @@ mod tests {
             s.replace_range(edit.start..edit.end, &edit.text);
         }
         Some((remaining, s))
+    }
+
+    #[test]
+    fn default_list_lengths_never_supply_a_literal_item_edit() {
+        for raw in [
+            r"\setlist{itemsep=3pt}",
+            r"\setlist*[enumerate,2]{label={(\alph*)},itemsep=3pt}",
+            "\\setlist % scope\r\n[enumerate] % defaults\r\n{topsep=5pt, itemsep=3pt}",
+        ] {
+            let tex = format!("{raw}\nNext");
+            let tokens = super::super::tokens(&tex, true).unwrap();
+            assert_eq!(tokens.len(), 2);
+            assert_eq!(tokens[0].value, raw);
+            assert_eq!(tokens[1].value, "Next");
+        }
     }
 
     #[test]

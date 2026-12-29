@@ -145,8 +145,13 @@ fn lex<'a>(
         } else if c == '\\' {
             if tail.starts_with(alphabet) {
                 tail = tail.trim_start_matches(alphabet);
-                if !tex && !math && tail.starts_with("_title(") {
-                    let name = &s[begin..s.len() - tail.len()];
+                let name = &s[begin..s.len() - tail.len()];
+                if tex && name == r"\setlist" {
+                    // A default can happen to affect just one list today.
+                    // Keep its numbers out of prose matching so the list
+                    // projector writes local overrides for this edit.
+                    tail = lists::after_defaults(tail).unwrap_or(tail);
+                } else if !tex && !math && tail.starts_with("_title(") {
                     tail = heading_prefix(name, tail).unwrap_or(tail);
                 }
             } else if let Some(sym) = tail.chars().next() {
@@ -670,7 +675,11 @@ pub(super) fn transfer(
             remaining = std::borrow::Cow::Owned(text);
             patches.extend(edits);
         }
-        for project in [columns::project, plots::project] {
+        for project in [
+            columns::project,
+            columns::alignment::project,
+            plots::project,
+        ] {
             if let Some((text, edits)) = project(before, &remaining, files, leaves) {
                 remaining = std::borrow::Cow::Owned(text);
                 patches.extend(edits);

@@ -189,7 +189,13 @@ pub(super) struct Sequence<'a> {
     values: Vec<&'a str>,
 }
 
-fn em(doc: &Document, value: &str) -> Option<String> {
+fn length_option(doc: &Document, name: &str, value: &str) -> Option<String> {
+    if doc.layout.ams.is_some() {
+        if let Some(pt) = value.strip_suffix("pt") {
+            let n = pt.trim().parse::<f32>().ok()?;
+            return (0.0..=500.).contains(&n).then(|| format!("{name}_pt={n}"));
+        }
+    }
     let n = if let Some(em) = value.strip_suffix("em") {
         em.trim().parse::<f32>().ok()?
     } else if let Some(js) = &doc.layout.js {
@@ -197,7 +203,7 @@ fn em(doc: &Document, value: &str) -> Option<String> {
     } else {
         value.strip_suffix("pt")?.trim().parse::<f32>().ok()? / 10.
     };
-    (0.0..=50.).contains(&n).then(|| format!("{n}"))
+    (0.0..=50.).contains(&n).then(|| format!("{name}={n}"))
 }
 
 fn upright(label: &str) -> &str {
@@ -332,9 +338,9 @@ impl<'a> Sequence<'a> {
                 "nosep" => options.push("compact=true".into()),
                 "noitemsep" => options.push("spacing=0".into()),
                 "leftmargin" if value == "*" => (),
-                "leftmargin" => options.push(format!("margin={}", em(doc, value)?)),
-                "itemsep" => options.push(format!("spacing={}", em(doc, value)?)),
-                "topsep" => options.push(format!("around={}", em(doc, value)?)),
+                "leftmargin" => options.push(length_option(doc, "margin", value)?),
+                "itemsep" => options.push(length_option(doc, "spacing", value)?),
+                "topsep" => options.push(length_option(doc, "around", value)?),
                 "parsep" | "partopsep" if matches!(value, "0pt" | "0em" | "0") => (),
                 _ => return None,
             }
@@ -345,7 +351,7 @@ impl<'a> Sequence<'a> {
         let mut seen = std::collections::BTreeSet::new();
         if options
             .iter()
-            .any(|arg| !seen.insert(arg.split('=').next()))
+            .any(|arg| !seen.insert(arg.split('=').next().unwrap_or("").trim_end_matches("_pt")))
         {
             return None;
         }
@@ -488,6 +494,37 @@ impl<'a> Sequence<'a> {
             .finish(doc.list_depth + 1, self.ordered, self.series, self.history);
         Ok(())
     }
+}
+
+#[test]
+fn ams_list_lengths_keep_their_units_for_each_dimension() -> Result<()> {
+    let doc = Document::parse(
+        r"\documentclass[11pt]{amsart}
+\usepackage{enumitem}
+\setlist[enumerate]{leftmargin=2em,itemsep=3pt,topsep=5pt}
+\begin{document}Title.\end{document}",
+        false,
+    )?;
+    let (block, _) =
+        Sequence::read(&doc, "enumerate", r"\item One\item Two\end{enumerate}").unwrap();
+    assert_eq!(block.options, ["spacing_pt=3", "margin=2", "around_pt=5"]);
+    let (block, _) = Sequence::read(
+        &doc,
+        "enumerate",
+        r"[leftmargin=18.25pt,itemsep=.5em]\setlength{\topsep}{0pt}\item One\end{enumerate}",
+    )
+    .unwrap();
+    assert_eq!(
+        block.options,
+        ["spacing=0.5", "margin_pt=18.25", "around_pt=0"]
+    );
+    assert!(Sequence::read(
+        &doc,
+        "enumerate",
+        r"[itemsep=NaNpt]\item One\end{enumerate}"
+    )
+    .is_none());
+    Ok(())
 }
 
 #[test]
