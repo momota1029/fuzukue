@@ -113,6 +113,37 @@ pub(super) fn parts<'a>(s: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     scan(s, name, |_| {})
 }
 
+// The LaTeX writer scopes a painted display or statement with
+// \begingroup. Match just that structure. Other groups may change
+// definitions or paragraph settings and still need the normal scanner.
+pub(super) fn color_group<'a>(s: &'a str, preamble: &str) -> Option<(&'a str, &'a str)> {
+    let ("begingroup", inside) = command(s)? else {
+        return None;
+    };
+    let mut rest = inside.trim_start();
+    if let Some((_, tail)) = command(rest).filter(|(cmd, _)| font(cmd).is_some()) {
+        rest = tail.trim_start();
+    }
+    let ("color", args) = command(rest)? else {
+        return None;
+    };
+    let (Some(_), tail) = theme::color_argument(preamble, args)? else {
+        return None;
+    };
+    let ("begin", name) = command(tail.trim_start())? else {
+        return None;
+    };
+    let (kind, body) = group(name)?;
+    let (_, after) = parts(body, kind)?;
+    let ("endgroup", next) = command(after.trim_start())? else {
+        return None;
+    };
+    Some((
+        &inside[..inside.len() - after.len()],
+        jsclasses::after_control_word(next),
+    ))
+}
+
 // An inner proof owns its own QED. It must neither close the enclosing
 // proof nor suppress the mark that belongs to the enclosing proof.
 pub(super) fn proof_parts(s: &str) -> Option<(&str, &str, bool)> {

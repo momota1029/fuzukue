@@ -112,6 +112,23 @@ fn side(spec: &str) -> Option<&'static str> {
     )
 }
 
+// A paragraph column often repeats its alignment in every row instead
+// of using an array preamble. Consume the control word's trailing spaces
+// here, before text normalization can turn them into visible cell padding.
+fn cell_alignment(raw: &str) -> (&'static str, &str) {
+    let (align, rest) = match command(raw) {
+        Some(("raggedright", rest)) => ("l:", rest),
+        Some(("centering", rest)) => ("c:", rest),
+        Some(("raggedleft", rest)) => ("r:", rest),
+        _ => return ("", raw),
+    };
+    let rest = rest.trim_start();
+    match command(rest) {
+        Some(("arraybackslash", body)) => (align, body.trim_start()),
+        _ => (align, rest),
+    }
+}
+
 impl TableCell {
     // An entire changed cell can be wider than the page if old and new
     // formulas are side by side. Keep both in the same column. Only split
@@ -125,11 +142,17 @@ impl TableCell {
             .then(|| (&text[..text.len() - rest.len()], added))
     }
 
-    fn stack(&mut self, doc: &Document, text: &str) -> Option<()> {
+    fn stack(&mut self, doc: &Document, text: &str, natural: bool) -> Option<()> {
         let revisions = doc.difference.then(|| Self::revisions(text)).flatten();
         let (old, text) = revisions.unwrap_or(("", text));
         if !text.contains(r"\shortstack") {
             if !old.is_empty() {
+                // A natural-width column is exported to LaTeX as a shortstack.
+                // Use its last baseline for both revisions in the preview too.
+                // Paragraph and flexible columns still wrap the two paragraphs.
+                if natural {
+                    self.marker = Some(r#"\shortstack("center")"#.into());
+                }
                 self.text = format!(r"{old}\par {text}");
             }
             return Some(());
@@ -175,7 +198,7 @@ impl TableCell {
         Some(())
     }
 
-    fn parse(doc: &Document, text: &str, bold: bool) -> Option<(usize, Self)> {
+    fn parse(doc: &Document, text: &str, bold: bool, natural: bool) -> Option<(usize, Self)> {
         let mut cell = Self {
             qr: None,
             text: text.to_owned(),
@@ -183,7 +206,7 @@ impl TableCell {
             size: None,
         };
         if !doc.slides {
-            cell.stack(doc, text)?;
+            cell.stack(doc, text, natural)?;
         }
         if doc.slides && text.contains(r"\qrcode") {
             cell.qr = Some(qr::table_cell(text)?);
@@ -819,6 +842,7 @@ impl Table {
             options.push(format!(r#"long="{align}""#));
         }
         let mut rows: Vec<Line> = vec![];
+        let mut alignments = vec![None; count];
         for (raw, gap) in table_entries(&body) {
             let mut s = raw.trim_start();
             if let Some(("addlinespace", t)) = command(s).filter(|_| doc.slides) {
@@ -858,7 +882,18 @@ impl Table {
                 if column >= count || raw.contains("\n\n") {
                     return None;
                 }
-                let (span, cell) = TableCell::parse(doc, raw, bold & (1 << column) != 0)?;
+                let raw = if !doc.slides && !raw.is_empty() {
+                    let (prefix, body) = cell_alignment(raw);
+                    let prior = alignments[column].get_or_insert(prefix);
+                    if *prior != prefix {
+                        *prior = "";
+                    }
+                    body
+                } else {
+                    raw
+                };
+                let natural = matches!(names[column].trim_matches('|'), "l" | "c" | "r");
+                let (span, cell) = TableCell::parse(doc, raw, bold & (1 << column) != 0, natural)?;
                 cells.push(cell);
                 column += span;
             }
@@ -889,6 +924,18 @@ impl Table {
         if kind == "longtable" {
             if let Some((n, _)) = head.filter(|(n, _)| *n < rows.len()) {
                 options.push(format!("repeat={n}"));
+            }
+        }
+        // Only promote a unanimous declaration. In particular, do not
+        // let a centered heading change an otherwise justified column.
+        for (spec, align) in names.iter_mut().zip(alignments) {
+            if let Some(prefix) = align.filter(|s| !s.is_empty()) {
+                let col = spec.trim_matches('|');
+                if !matches!(col, "l" | "r" | "c") {
+                    let start = usize::from(spec.starts_with('|'));
+                    let end = start + col.find(':').map_or(0, |i| i + 1);
+                    spec.replace_range(start..end, prefix);
+                }
             }
         }
         let args = if options.is_empty() {

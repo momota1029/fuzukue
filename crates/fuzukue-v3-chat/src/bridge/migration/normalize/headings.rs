@@ -60,6 +60,25 @@ fn line_count(size: &str) -> Option<u16> {
     }
 }
 
+fn page_extent(size: &str) -> Option<(&'static str, f64)> {
+    let size = size.trim();
+    if let Some(n) = size.strip_suffix(r"\baselineskip") {
+        let n: f64 = match n.trim() {
+            "" | "+" => 1.,
+            "-" => -1.,
+            v => v.parse().ok()?,
+        };
+        return (n.abs() <= 1024.).then_some(("lines", n));
+    }
+    // Font-relative units and computed lengths cannot be replaced by
+    // absolute points without knowing the current font or registers.
+    if size.ends_with("ex") {
+        return None;
+    }
+    let pt = layout::points(size)? * 72.27 / 72.;
+    (pt.abs() <= 8191.).then_some(("points", pt))
+}
+
 fn reservation(prefix: &str) -> Option<(&str, bool, &str)> {
     let (cmd, tail) = [r"\needspace", r"\Needspace"]
         .into_iter()
@@ -123,6 +142,18 @@ impl Document {
             .trim_start();
         let (rank, mark, end) = layout::pdf_bookmark(tail.strip_prefix(r"\pdfbookmark")?)?;
         Some((self.bookmark_option(rank, mark, title)?, end))
+    }
+
+    pub(super) fn adjust_page(&mut self, starred: bool, size: &str) {
+        if let Some((unit, value)) = page_extent(size).filter(|_| !self.slides) {
+            let mode = if starred { "compact=true, " } else { "" };
+            let n = jsclasses::decimal(value);
+            self.paragraph();
+            self.emit(format!(r"\enlarge_page({mode}{unit}={n})"));
+            self.paragraph();
+        } else {
+            self.notes.insert("ページの高さ指定を確認".into());
+        }
     }
 
     pub(super) fn reserve_lines(&mut self, cmd: &str, starred: bool, size: &str) {

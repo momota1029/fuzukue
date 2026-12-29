@@ -1191,6 +1191,23 @@ impl Document {
         } else {
             doc.text.push_str(preamble);
         }
+        if doc.layout.ams.is_some() {
+            // The math reader treats every \let as a potential user
+            // definition. Hide just the two layout commands it cannot
+            // interpret, keeping byte offsets, newlines and the original.
+            if let Some(ranges) = brace_restorations(&doc.text) {
+                for range in ranges {
+                    let blank: String = doc.text[range.clone()]
+                        .bytes()
+                        .map(|b| match b {
+                            b'\r' | b'\n' => char::from(b),
+                            _ => ' ',
+                        })
+                        .collect();
+                    doc.text.replace_range(range, &blank);
+                }
+            }
+        }
         doc.preamble_end = doc.text.len();
         doc.box_styles = callout::styles(preamble);
         if preamble.contains("counter") && !doc.slides {
@@ -2154,8 +2171,10 @@ impl Document {
                 s = t;
                 continue;
             }
-            if s.starts_with('{') {
-                if let Some((inside, tail)) = group(s) {
+            if s.starts_with('{') || (s.starts_with(r"\begingroup") && self.layout.ams.is_some()) {
+                if let Some((inside, tail)) = group(s)
+                    .or_else(|| environments::color_group(s, &self.text[..self.preamble_end]))
+                {
                     let mut part = inside.trim();
                     // Footnotes and source lines can switch a local command
                     // before declaring a colour and size. Keep the binding
@@ -2205,7 +2224,10 @@ impl Document {
                             "color" => {
                                 part = theme::color_argument(&self.text[..self.preamble_end], t)
                                     .map_or(t, |(ink, a)| {
-                                        if self.slides || self.layout.js.is_some() {
+                                        if self.slides
+                                            || self.layout.js.is_some()
+                                            || self.layout.ams.is_some()
+                                        {
                                             color = ink;
                                         }
                                         a
@@ -2250,6 +2272,45 @@ impl Document {
                     }
                     let end_paragraph = part.trim_end().ends_with(r"\par");
                     let content = part.trim_end().trim_end_matches(r"\par").trim();
+                    // A color declaration around a whole theorem affects
+                    // its heading and the final proof mark too. Leave the
+                    // body structured, including nested displays and labels.
+                    if let Some([r, g, b]) = color.filter(|_| {
+                        self.layout.ams.is_some()
+                            && !bold
+                            && point_size.is_none()
+                            && (math(content).is_some_and(|(l, _, _, rest)| {
+                                !matches!(l, "$" | r"\(" | r"\begin{math}")
+                                    && rest.trim().is_empty()
+                            }) || size.is_none()
+                                && content.strip_prefix(r"\begin").and_then(group).is_some_and(
+                                    |(kind, body)| {
+                                        (kind == "proof" || self.theorems.contains_key(kind))
+                                            && environments::parts(body, kind)
+                                                .is_some_and(|(_, rest)| rest.trim().is_empty())
+                                    },
+                                ))
+                    }) {
+                        self.scopes.push(BTreeMap::new());
+                        self.paragraph();
+                        if let Some(n) = size {
+                            self.emit(format!("{}{{", type_size(n)));
+                            self.paragraph();
+                        }
+                        self.emit(format!(r"\textcolor({r},{g},{b}){{"));
+                        self.paragraph();
+                        self.render(content, depth + 1)?;
+                        self.paragraph();
+                        self.emit("}");
+                        self.paragraph();
+                        if size.is_some() {
+                            self.emit("}");
+                            self.paragraph();
+                        }
+                        self.restore_bindings();
+                        s = tail;
+                        continue;
+                    }
                     // A soft wrap in a plain slide caption is interword
                     // space, even when a size and color enclose the row.
                     let joined;
@@ -2570,6 +2631,21 @@ impl Document {
             }
             let Some((cmd, t)) = command(s) else {
                 let c = s.chars().next().unwrap();
+                // TeX tokenizes an interword run as a single space.
+                // In particular, a second literal space after a full
+                // stop must not be added to the sentence-space glue.
+                // Keep line boundaries for paragraphs and CJK joining.
+                // Math, verbatim and explicit spaces have their own paths.
+                if matches!(c, ' ' | '\t') {
+                    let rest = s.trim_start_matches([' ', '\t']);
+                    if !rest.starts_with(['\r', '\n'])
+                        && !input[..input.len() - s.len()].ends_with('\n')
+                    {
+                        self.text.push(' ');
+                    }
+                    s = rest;
+                    continue;
+                }
                 if c == '~' {
                     // TeX's unbreakable interword space is text, including
                     // in citation locators and initials in a bibliography.
@@ -2613,10 +2689,13 @@ impl Document {
                     }
                     continue;
                 }
-                if c == '\n' {
-                    if let Some(rest) = self.layout.js.as_ref().and_then(|js| {
-                        js.joined_line(&input[..input.len() - s.len()], &self.text, s)
-                    }) {
+                if c == '\n' && (self.layout.js.is_some() || self.layout.ams_ptex) {
+                    if let Some(rest) = jsclasses::Japanese::joined_line(
+                        self.layout.js.as_ref(),
+                        &input[..input.len() - s.len()],
+                        &self.text,
+                        s,
+                    ) {
                         s = rest;
                         continue;
                     }
@@ -3596,13 +3675,14 @@ impl Document {
                             if open
                                 && (self.layout.js.is_some()
                                     || kind == "center"
-                                        && self.layout.custom_head
-                                        && !self.title)
+                                        && (self.layout.ams.is_some()
+                                            || self.layout.custom_head && !self.title))
                                 && tail.split_once(&format!("\\end{{{kind}}}")).is_some_and(
                                     |(body, _)| {
                                         !body.contains(r"\begin{")
                                             && !body.trim().is_empty()
                                             && (self.layout.js.is_some()
+                                                || self.layout.ams.is_some()
                                                 || body.contains(r"\LARGE"))
                                     },
                                 ) =>
@@ -3611,8 +3691,14 @@ impl Document {
                                 tail.split_once(&format!("\\end{{{kind}}}")).unwrap();
                             let old_center = self.centered;
                             self.centered = kind == "center";
+                            // Proofs and statements can fold all original
+                            // paragraph breaks. Keep this block separate from
+                            // both the preceding inline note and the next line.
+                            let ams_center = self.centered && self.layout.ams.is_some();
                             self.paragraph();
-                            if self.centered {
+                            if ams_center {
+                                self.emit("\n\n\\center{\n\n");
+                            } else if self.centered {
                                 self.emit(r"\center{");
                             } else {
                                 let mut n = 10;
@@ -3627,7 +3713,7 @@ impl Document {
                             self.paragraph();
                             self.render_alignment(body, depth)?;
                             self.paragraph();
-                            self.emit("}");
+                            self.emit(if ams_center { "\n\n}\n\n" } else { "}" });
                             self.paragraph();
                             self.centered = old_center;
                             self.after_list_block(after);
@@ -5750,8 +5836,9 @@ impl Document {
                 ";" => self.emit(r"\thickspace()"),
                 "S" => self.text.push('§'),
                 "enlargethispage" if group(t.trim_start_matches('*')).is_some() => {
-                    next = group(t.trim_start_matches('*')).unwrap().1;
-                    self.notes.insert("ページの高さ指定を確認".into());
+                    let (size, after) = group(t.trim_start_matches('*')).unwrap();
+                    next = after;
+                    self.adjust_page(t.starts_with('*'), size);
                 }
                 "goodbreak" => self.paragraph(),
                 "ndash" => self.text.push('–'),

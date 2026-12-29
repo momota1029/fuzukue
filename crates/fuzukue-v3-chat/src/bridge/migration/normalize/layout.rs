@@ -18,6 +18,7 @@ pub(super) struct Layout {
     pub(super) theme: Option<super::theme::Theme>,
     grid: Option<ArticleGrid>,
     pub(super) ams: Option<String>,
+    pub(super) ams_ptex: bool,
     pub(super) document_equations: bool,
     pub(super) link_colors: Option<String>,
     pub(super) bookmarks: Option<String>,
@@ -236,7 +237,7 @@ fn compact(preamble: &str) -> bool {
 
 // A class choice belongs in the writer. Keep TeX's own defaults
 // implicit, and pass through only the author's literal overrides.
-fn ams_writer(preamble: &str) -> Option<(String, Dimensions)> {
+fn ams_writer(preamble: &str, body: &str) -> Option<(String, Dimensions, bool)> {
     let clean = super::strip_comments(preamble);
     let (_, args) = clean.split_once(r"\documentclass")?;
     let (options, class) = option(args).unwrap_or(("", args));
@@ -283,6 +284,10 @@ fn ams_writer(preamble: &str) -> Option<(String, Dimensions)> {
     if paper != "letter" {
         fields.push(format!("paper=\"{paper}\""))
     }
+    let japanese = ams::japanese(preamble, &clean, options, body);
+    if let Some(mode) = japanese {
+        fields.push(format!("japanese=\"{mode}\""))
+    }
     if super::numbering::by_section(&clean) {
         fields.push(r#"equations="section""#.to_owned())
     }
@@ -320,11 +325,15 @@ fn ams_writer(preamble: &str) -> Option<(String, Dimensions)> {
     // The 11pt class selects a 10.95pt text font. The native drawing
     // coordinates still use the 11bp design grid at this class size.
     let text = Dimensions::article(width, height, if size == 11. { 10.95 } else { size });
-    ams::settings(&clean, size, &text, &mut fields);
+    ams::settings(&clean, body, size, &text, &mut fields);
+    if let Some(setting) = ams::optical(&clean, preamble, options, japanese) {
+        fields.push(setting.to_owned());
+    }
     fields.push("manuscript::get()".to_owned());
     Some((
         format!("amsart({})", fields.join(", ")),
         Dimensions::article(width, height, size),
+        japanese.is_some(),
     ))
 }
 
@@ -546,10 +555,10 @@ impl Layout {
                 leading,
             });
         }
-        let (ams, article) = if slides || js.is_some() {
-            (None, None)
-        } else if let Some((writer, dimensions)) = ams_writer(preamble) {
-            (Some(writer), Some(dimensions))
+        let (ams, article, ams_ptex) = if slides || js.is_some() {
+            (None, None, false)
+        } else if let Some((writer, dimensions, ptex)) = ams_writer(preamble, body) {
+            (Some(writer), Some(dimensions), ptex)
         } else {
             let (width, height) = grid.map_or((420., 639.), |g| {
                 (g.width_pt, g.lines as f64 * g.leading as f64)
@@ -561,6 +570,7 @@ impl Layout {
                     height,
                     note_size.unwrap_or(10) as f64,
                 )),
+                false,
             )
         };
         // A plain article needs no imported page geometry. Its equation
@@ -575,6 +585,7 @@ impl Layout {
             && !super::numbering::by_section(preamble);
         Self {
             ams,
+            ams_ptex,
             link_colors: super::hyperref::colors(preamble),
             bookmarks: if slides {
                 None

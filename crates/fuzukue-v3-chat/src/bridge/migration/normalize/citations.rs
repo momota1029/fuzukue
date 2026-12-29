@@ -72,9 +72,13 @@ impl Document {
         }
         let (name, tail) = group(text)?;
         let name = name.trim();
-        self.bib_style = ["abbrv", "plain", "jplain", "amsplain", "unsrt"]
+        // A project may name its style relative to the TeX root.
+        // Select the built-in formatter without opening or running a BST.
+        let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        let stem = file.strip_suffix(".bst").unwrap_or(file);
+        self.bib_style = ["abbrv", "plain", "jplain", "amsplain", "unsrt", "tjm"]
             .into_iter()
-            .find(|style| *style == name);
+            .find(|style| *style == stem);
         if self.bib_style.is_none() {
             self.notes.insert(format!("文献スタイルを確認: {name}"));
         }

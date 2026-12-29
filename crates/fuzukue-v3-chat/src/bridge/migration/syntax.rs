@@ -13,6 +13,59 @@ pub(super) fn command(s: &str) -> Option<(&str, &str)> {
     }))
 }
 
+// mathtools saves the two ordinary LaTeX definitions under these names.
+// Only literal, paired restorations can stand for a document setting.
+pub(super) const PLAIN_BRACES: [&str; 2] = [
+    r"\let\underbrace\LaTeXunderbrace",
+    r"\let\overbrace\LaTeXoverbrace",
+];
+
+pub(super) fn plain_brace(tail: &str) -> Option<(usize, &str)> {
+    let (name, rest) = command(tail.trim_start())?;
+    let rest = rest.trim_start();
+    let (to, after) = command(rest.strip_prefix('=').unwrap_or(rest).trim_start())?;
+    match (name, to) {
+        ("underbrace", "LaTeXunderbrace") => Some((0, after)),
+        ("overbrace", "LaTeXoverbrace") => Some((1, after)),
+        _ => None,
+    }
+}
+
+// A paired restoration is layout metadata. A partial switch, a local
+// assignment or a custom binding must still shadow the math built-in.
+pub(super) fn brace_restorations(s: &str) -> Option<[std::ops::Range<usize>; 2]> {
+    if !s.contains(r"\LaTeXunderbrace") || !s.contains(r"\LaTeXoverbrace") {
+        return None;
+    }
+    let mut plain = [None, None];
+    let mut loaded = false;
+    for (line, name, args) in document_commands(s) {
+        match name {
+            "begin" => break,
+            "usepackage" | "RequirePackage" => {
+                let (packages, _) = group(option(args).map_or(args, |(_, rest)| rest))?;
+                loaded |= packages.split(',').any(|p| p.trim() == "mathtools");
+            }
+            "let"
+                if matches!(
+                    command(args.trim_start()),
+                    Some(("overbrace" | "underbrace", _))
+                ) =>
+            {
+                let (which, after) = plain_brace(args)?;
+                if !loaded || plain[which].is_some() {
+                    return None;
+                }
+                let start = line.as_ptr().addr() - s.as_ptr().addr();
+                plain[which] = Some(start..start + line.len() - after.len());
+            }
+            _ => {}
+        }
+    }
+    let [under, over] = plain;
+    Some([under?, over?])
+}
+
 pub(super) fn opaque(s: &str) -> Option<&str> {
     if s.starts_with('%') {
         return Some(s.split_once('\n').map_or("", |(_, t)| t));
@@ -259,10 +312,23 @@ pub(super) fn math(s: &str) -> Option<(&str, &str, &str, &str)> {
 /// Preamble declarations outside groups and environments. Return original
 /// slices (including the command, name, and arguments) so import and sync
 /// agree about which declaration is live. A branch may end before EOF.
-pub(super) fn document_commands(mut s: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+pub(super) fn document_commands(s: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    document_commands_excluding(s, &[])
+}
+
+/// Only the caller that knows the engine may rule out an engine branch.
+/// The same names must be visible to branch() when conditionals nest.
+pub(super) fn document_commands_excluding<'a>(
+    mut s: &'a str,
+    disabled: &[&str],
+) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
     let mut resume = Vec::new();
     let mut depth = 0usize;
+    // A locally redefined test is dynamic again, even with the same name.
     let mut flags = std::collections::BTreeMap::new();
+    for &key in disabled {
+        flags.insert(key.to_owned(), true);
+    }
     std::iter::from_fn(move || loop {
         let Some(i) = s.find(['\\', '{', '%']) else {
             s = resume.pop()?;
@@ -305,7 +371,17 @@ pub(super) fn document_commands(mut s: &str) -> impl Iterator<Item = (&str, &str
                 .strip_prefix("if")
                 .is_some_and(|key| flags.contains_key(key)) =>
             {
-                s = branch(s, &flags)?.2;
+                let (_, no, rest) = branch(s, &flags)?;
+                let inactive = flags[name.strip_prefix("if")?];
+                if inactive {
+                    if resume.len() >= 32 {
+                        return None;
+                    }
+                    resume.push(rest);
+                    s = no;
+                } else {
+                    s = rest;
+                }
             }
             "begin" if depth == 0 && group(tail)?.0 == "document" => {
                 s = "";

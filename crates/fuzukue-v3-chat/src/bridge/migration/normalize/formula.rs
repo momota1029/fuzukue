@@ -804,39 +804,6 @@ impl Document {
                 s = &s[c.len_utf8()..];
                 continue;
             }
-            // Infix binomial and Gaussian coefficients each own a
-            // complete group. Do not treat a nested command as its separator.
-            if s.starts_with('{') && (s.contains(r"\choose") || s.contains(r"\brack")) {
-                if let Some((args, tail)) = group(s) {
-                    let pair = args
-                        .split_once(r"\choose")
-                        .map(|p| ("binom", p))
-                        .or_else(|| args.split_once(r"\brack").map(|p| ("brack", p)));
-                    if let Some((name, (a, b))) = pair.filter(|(_, (x, y))| {
-                        !x.trim().is_empty()
-                            && !y.trim().is_empty()
-                            && !x.contains(['{', '}'])
-                            && !y.contains(['{', '}'])
-                            && !y.starts_with(char::is_alphabetic)
-                    }) {
-                        if name == "brack" {
-                            self.atom(" brack(");
-                            self.math_text(a.trim(), depth + 1)?;
-                            self.atom(", ");
-                            self.math_text(b.trim(), depth + 1)?;
-                            self.atom(") ");
-                        } else {
-                            self.text.push_str(r"\binom{");
-                            self.math_text(a.trim(), depth + 1)?;
-                            self.text.push_str("}{");
-                            self.math_text(b.trim(), depth + 1)?;
-                            self.text.push('}');
-                        }
-                        s = tail;
-                        continue;
-                    }
-                }
-            }
             if let Some(rest) = s.strip_prefix("'") {
                 let primes = 1 + rest.bytes().take_while(|b| *b == b'\'').count();
                 if primes >= 2 {
@@ -1639,13 +1606,6 @@ impl Document {
                     s = tail;
                     self.notes.insert("smash の高さ調整を省略".into());
                 }
-                "pod" if arg(t).is_some() => {
-                    let (v, tail) = arg(t).unwrap();
-                    self.text.push_str(r"\quad (");
-                    self.math_text(v, depth + 1)?;
-                    self.text.push(')');
-                    s = tail;
-                }
                 "backslash" => self.text.push_str(r"\setminus "),
                 "left" | "right"
                     if t.starts_with(']') && cmd == "left"
@@ -1661,18 +1621,11 @@ impl Document {
                     });
                     s = &t[1..];
                 }
-                "mod" | "bmod" => self.text.push_str(r"\quad\mathrm{mod}\quad "),
+                "bmod" => self.text.push_str(r"\quad\mathrm{mod}\quad "),
                 "qedhere" => self.text.push_str(r"\square "),
                 "cfrac" => {
                     self.text.push_str(r"\dfrac");
                     s = skip_option(t);
-                }
-                "pmod" if arg(t).is_some() => {
-                    let (v, tail) = arg(t).unwrap();
-                    self.text.push_str(r"\quad (\mathrm{mod}\,");
-                    self.math_text(v, depth + 1)?;
-                    self.text.push(')');
-                    s = tail;
                 }
                 "operatorname" if group(t.trim_start_matches('*')).is_some() => {
                     let (name, tail) = group(t.trim_start_matches('*')).unwrap();

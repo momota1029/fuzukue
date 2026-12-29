@@ -11,26 +11,55 @@ use super::super::{
 // Only explicit, document-wide microtype settings are imported. Keep
 // \PassOptionsToPackage pending until the package is actually loaded.
 // TeX's default setup in PDF mode enables both features.
-fn optical(s: &str) -> Option<&'static str> {
+pub(super) fn optical(
+    s: &str,
+    preamble: &str,
+    options: &str,
+    japanese: Option<&str>,
+) -> Option<&'static str> {
     if !s.contains("microtype") {
         return None;
     }
+    // microtype stops at load time on (u)pTeX. A DVI driver can be
+    // selected even for an all-English article without Japanese metrics.
+    let program = program(preamble);
+    if japanese.is_some() || matches!(program.as_deref(), Some("latex" | "ptex" | "uptex")) {
+        return None;
+    }
+    let dvi = |keys: &str| {
+        keys.split(',')
+            .any(|v| matches!(v.trim(), "dvipdfmx" | "dvipdfm" | "dvips"))
+    };
+    let mut dvi_driver = dvi(options);
     let mut loaded = false;
     let (mut margin, mut width) = (true, true);
-    for (cmd, tail) in preamble_commands(s) {
+    // The pTeX engines already returned above. A dual-engine preamble
+    // often loads hyperref with dvipdfmx only in its pTeX branch.
+    for (_, cmd, tail) in
+        super::super::document_commands_excluding(s, &["ptex", "pTeX", "uptex", "upTeX"])
+    {
         let keys = match cmd {
             "microtypesetup" if loaded => group(tail).map(|(keys, _)| keys),
             "PassOptionsToPackage" | "usepackage" | "RequirePackage" => {
                 let pass = cmd == "PassOptionsToPackage";
-                if loaded {
-                    continue;
-                }
                 let (keys, rest) = if pass {
                     group(tail)?
                 } else {
                     option(tail).unwrap_or(("", tail))
                 };
-                if !group(rest)?.0.split(',').any(|n| n.trim() == "microtype") {
+                let names = group(rest)?.0;
+                if !pass
+                    && dvi(keys)
+                    && names.split(',').any(|name| {
+                        matches!(
+                            name.trim(),
+                            "hyperref" | "graphics" | "graphicx" | "geometry" | "xcolor" | "color"
+                        )
+                    })
+                {
+                    dvi_driver = true;
+                }
+                if loaded || !names.split(',').any(|n| n.trim() == "microtype") {
                     continue;
                 }
                 loaded = !pass;
@@ -62,6 +91,9 @@ fn optical(s: &str) -> Option<&'static str> {
             }
         }
     }
+    if program.is_none() && dvi_driver && !s.contains("fontspec") && !s.contains("xeCJK") {
+        return None;
+    }
     match (loaded, margin, width) {
         (true, true, true) => Some("microtype=true"),
         (true, true, false) => Some("protrusion=true"),
@@ -80,7 +112,13 @@ fn assignment<'a>(name: &str, tail: &'a str) -> Option<&'a str> {
     )
 }
 
-pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<String>) {
+pub(super) fn settings(
+    s: &str,
+    body: &str,
+    size: f64,
+    units: &Dimensions,
+    fields: &mut Vec<String>,
+) {
     let mut ragged = false;
     let mut spread = None;
     let mut normal = Some(12.);
@@ -88,6 +126,7 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     let mut lengths =
         FLOAT_LENGTHS.map(|key| key.elastic.is_none().then_some(f64::from(key.points)));
     let mut lmodern = false;
+    let mut mathtools = false;
     let factor = |t: &str| group(t).and_then(|(value, _)| value.trim().parse::<f64>().ok());
     for (cmd, tail) in preamble_commands(s) {
         match cmd {
@@ -95,8 +134,12 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
             "flushbottom" => ragged = false,
             "usepackage" | "RequirePackage" => {
                 let names = option(tail).map_or(tail, |(_, rest)| rest);
-                lmodern |= group(names)
-                    .is_some_and(|(names, _)| names.split(',').any(|n| n.trim() == "lmodern"));
+                if let Some((names, _)) = group(names) {
+                    for name in names.split(',').map(str::trim) {
+                        lmodern |= name == "lmodern";
+                        mathtools |= name == "mathtools";
+                    }
+                }
             }
             "linespread" => spread = factor(tail),
             "renewcommand" => {
@@ -174,20 +217,179 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     if let Some(extra) = units.emergency_stretch(s).filter(|&v| v > 0.) {
         fields.push(format!("emergency_stretch={}", decimal(extra)));
     }
+    // The package also redefines ordinary LaTeX braces. Keep this
+    // distinction when a document or one of its macros uses them.
+    let braces = |source: &str| source.contains(r"\underbrace") || source.contains(r"\overbrace");
+    if mathtools
+        && super::super::super::syntax::brace_restorations(s).is_none()
+        && (braces(s) || (braces(body) && braces(&super::super::strip_comments(body))))
+    {
+        fields.push("mathtools=true".to_owned());
+    }
     if lmodern {
         fields.push("lmodern=true".to_owned());
     }
-    if let Some(setting) = optical(s) {
-        fields.push(setting.to_owned());
+}
+
+fn program(preamble: &str) -> Option<String> {
+    for line in preamble.lines().take(20) {
+        let Some(line) = line.trim_start().strip_prefix('%') else {
+            continue;
+        };
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("!TeX program") {
+            return Some(value.trim().to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+// Keep an explicit editor directive, including a choice of a different
+// engine. dvipdfmx alone is also used in English documents. Restrict the
+// implicit choice to Japanese text written for the pTeX family.
+pub(super) fn japanese(
+    preamble: &str,
+    clean: &str,
+    options: &str,
+    body: &str,
+) -> Option<&'static str> {
+    if let Some(name) = program(preamble) {
+        return match name.as_str() {
+            "platex" => Some("platex"),
+            "uplatex" => Some("uplatex"),
+            _ => None,
+        };
+    }
+    let class = |s| options.split(',').any(|v| v.trim() == s);
+    if class("uplatex") {
+        return Some("uplatex");
+    }
+    if class("platex") {
+        return Some("platex");
+    }
+    if clean.contains("xeCJK") || clean.contains("luatexja") || clean.contains("fontspec") {
+        return None;
+    }
+    if !(class("dvipdfmx") || clean.contains("{plautopatch}") || clean.contains("[dvipdfmx")) {
+        return None;
+    }
+    if !clean.chars().any(super::super::jsclasses::japanese)
+        && !super::super::strip_comments(body)
+            .chars()
+            .any(super::super::jsclasses::japanese)
+    {
+        return None;
+    }
+    if class("dvipdfmx") || clean.contains(r"\ifptex") || clean.contains(r"\ifuptex") {
+        Some("uplatex")
+    } else {
+        Some("platex")
     }
 }
 
 #[cfg(test)]
 mod tests {
     fn writer(s: &str) -> String {
-        super::super::ams_writer(&format!(r"\documentclass{{amsart}}{s}"))
+        super::super::ams_writer(&format!(r"\documentclass{{amsart}}{s}"), "")
             .unwrap()
             .0
+    }
+
+    #[test]
+    fn brace_spacing_needs_a_loaded_package_and_an_active_brace() {
+        let style = r"\documentclass{amsart}\usepackage{amsmath,mathtools}";
+        let parse = |s: &str, body: &str| super::super::ams_writer(s, body).unwrap().0;
+        let explicit = "amsart(mathtools=true, manuscript::get())";
+        let default = "amsart(manuscript::get())";
+        assert_eq!(parse(style, r"$\underbrace{xy}_{n}$"), explicit);
+        assert_eq!(parse(style, r"% \overbrace{xy}"), default);
+        let ordinary =
+            format!(r"{style}\let\underbrace\LaTeXunderbrace\let \overbrace = \LaTeXoverbrace");
+        assert_eq!(parse(&ordinary, r"$f\coloneqq\underbrace{x}_n$"), default);
+        let local =
+            format!(r"{style}{{\let\underbrace\LaTeXunderbrace\let\overbrace\LaTeXoverbrace}}");
+        assert_eq!(parse(&local, r"$\underbrace{x}_n$"), explicit);
+        assert_eq!(
+            parse(r"\documentclass{amsart}", r"$\overbrace{xy}$"),
+            default
+        );
+        assert_eq!(
+            writer(r"\RequirePackage{mathtools}\newcommand{\pair}{\overbrace{xy}}"),
+            explicit
+        );
+    }
+
+    #[test]
+    fn japanese_ams_preserves_a_declared_engine_and_avoids_latin_and_other_engines() {
+        let parse = |head: &str, body: &str| super::super::ams_writer(head, body).unwrap().0;
+        let explicit = "% !TeX program = platex\n\\documentclass[dvipdfmx]{amsart}";
+        assert_eq!(
+            parse(explicit, "A"),
+            r#"amsart(japanese="platex", manuscript::get())"#
+        );
+        let auto = r"\RequirePackage{plautopatch}\documentclass{amsart}";
+        assert_eq!(
+            parse(auto, "第一節"),
+            r#"amsart(japanese="platex", manuscript::get())"#
+        );
+        for (head, body) in [
+            (auto, "A % 和文"),
+            (r"\documentclass{amsart}", "原稿"),
+            (
+                r"\documentclass[dvipdfmx]{amsart}\usepackage{luatexja}",
+                "原稿",
+            ),
+            (
+                "% !TeX program = xelatex\n\\documentclass[uplatex]{amsart}",
+                "原稿",
+            ),
+        ] {
+            assert_eq!(parse(head, body), "amsart(manuscript::get())", "{head}");
+        }
+    }
+
+    #[test]
+    fn a_dvi_writer_does_not_activate_inert_microtype_settings() {
+        for s in [
+            r"\usepackage{microtype}\usepackage[unicode,dvipdfmx]{hyperref}",
+            r"\usepackage[dvipdfmx]{graphicx}\usepackage{microtype}",
+        ] {
+            assert_eq!(writer(s), "amsart(manuscript::get())");
+        }
+        let japanese =
+            "% !TeX program = uplatex\n\\documentclass{amsart}\\usepackage{lmodern,microtype}";
+        assert_eq!(
+            super::super::ams_writer(japanese, "A").unwrap().0,
+            r#"amsart(japanese="uplatex", lmodern=true, manuscript::get())"#
+        );
+        assert_eq!(
+            writer(r"\usepackage{microtype}\newcommand{\unused}{\usepackage[dvipdfmx]{graphicx}}"),
+            "amsart(microtype=true, manuscript::get())"
+        );
+    }
+
+    #[test]
+    fn dual_engine_packages_only_set_the_active_driver_and_expansion() {
+        let common = r"\usepackage{microtype}\usepackage{iftex}
+\ifptex\usepackage[dvipdfmx,hidelinks]{hyperref}
+\else\usepackage[hidelinks]{hyperref}\fi";
+        assert_eq!(writer(common), "amsart(microtype=true, manuscript::get())");
+        assert_eq!(
+            writer(
+                r"\ifpTeX\ifupTeX\usepackage[dvipdfmx]{graphicx}\fi
+                     \else\usepackage[protrusion=false]{microtype}\fi"
+            ),
+            "amsart(expansion=true, manuscript::get())"
+        );
+        for source in [
+            r"\ifuptex\usepackage{microtype}\fi",
+            r"\ifptex\else\usepackage[dvipdfmx]{hyperref}\fi\usepackage{microtype}",
+            r"\newif\ifptex\ifptex\else\usepackage{microtype}\fi",
+        ] {
+            assert_eq!(writer(source), "amsart(manuscript::get())");
+        }
     }
 
     #[test]
@@ -365,8 +567,8 @@ mod tests {
 
     #[test]
     fn eleven_point_text_units_do_not_change_the_drawing_grid() {
-        let (writer, grid) =
-            super::super::ams_writer(r"\documentclass[11pt]{amsart}\emergencystretch=10.95pt")
+        let (writer, grid, _) =
+            super::super::ams_writer(r"\documentclass[11pt]{amsart}\emergencystretch=10.95pt", "")
                 .unwrap();
         assert_eq!(
             writer,

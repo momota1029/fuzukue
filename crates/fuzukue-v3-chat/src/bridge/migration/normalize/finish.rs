@@ -592,6 +592,7 @@ impl Document {
                 r"\runin(",
                 r"\noindent(",
                 r"\need_lines(",
+                r"\enlarge_page(",
                 r"\end_size(",
                 r"\clearpage(",
                 r"\new_paragraph(",

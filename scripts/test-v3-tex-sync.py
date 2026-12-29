@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 12
+    assert saved["reference_pdf"]["layout_version"] >= 13
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 11
+    old["reference_pdf"]["layout_version"] = 12
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -2592,6 +2592,70 @@ def optical_settings(root):
         request(doc, "clean", tex.name, "sync")
 
 
+def equation_settings(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass[11pt, draft]{amsart} % keep my options
+\usepackage{amsmath}
+\begin{document}
+\section{Intervals}
+An open interval.
+\begin{equation}\label{eq:map}
+f\colon X\to Y
+\end{equation}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    per_section = 'equations="section", tags="right", '
+    change(yu, "size=11, ", "size=11, " + per_section)
+    change(yu, "An open", "A closed")
+    request(root, "applied", yu.name, "sync")
+    edited = original.replace(b"draft]", b"draft,reqno]").replace(b"An open", b"A closed")
+    edited = edited.replace(br"\begin{document}", b"\\numberwithin{equation}{section}\r\n\\begin{document}")
+    assert tex.read_bytes() == edited, tex.read_bytes()
+    request(root, "clean", tex.name, "sync")
+    change(yu, per_section, "")
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == edited.replace(b"reqno", b"leqno").replace(br"\numberwithin{equation}{section}", b""), tex.read_bytes()
+    change(tex, "leqno", "reqno")
+    change(tex, "A closed", "A bounded")
+    request(root, "applied", tex.name, "sync")
+    merged = yu.read_text(encoding="utf-8")
+    assert 'tags="right"' in merged and "A bounded" in merged and "equations=" not in merged, merged
+    request(root, "clean", yu.name, "sync")
+
+
+def brace_settings(root):
+    root.mkdir()
+    for use_package in (False, True):
+        sub = root / ("with-symbols" if use_package else "ordinary")
+        sub.mkdir()
+        tex, yu = sub / "main.tex", sub / "main.yu"
+        package = br"\usepackage{mathtools,bm} % keep both" if use_package else br"\usepackage{amsmath} % keep this"
+        formula = br"Let $t\coloneqq\underbrace{x+y}_{n}$." if use_package else br"Let $t=\overbrace{x+y}^{n}$."
+        original = b"\r\n".join((br"\documentclass{amsart}", package, br"\begin{document}",
+                                  formula, br"\end{document}", b""))
+        tex.write_bytes(original)
+        request(sub, "applied", tex.name, "sync")
+        option = "mathtools=true, "
+        assert (option in yu.read_text()) == use_package
+        if use_package:
+            change(yu, option, "")
+            extra = b"\\let\\underbrace\\LaTeXunderbrace\r\n\\let\\overbrace\\LaTeXoverbrace\r\n"
+        else:
+            change(yu, "amsart(", "amsart(" + option)
+            extra = b"\\usepackage{mathtools}\r\n"
+        request(sub, "applied", yu.name, "sync")
+        assert tex.read_bytes() == original.replace(br"\begin{document}", extra + br"\begin{document}"), tex.read_bytes()
+        request(sub, "clean", tex.name, "sync")
+        if use_package:
+            change(yu, "amsart(", "amsart(" + option)
+            request(sub, "applied", yu.name, "sync")
+            assert tex.read_bytes() == original
+            request(sub, "clean", yu.name, "sync")
+
+
 def text_metrics(root):
     root.mkdir()
     tex, yu = root / "main.tex", root / "main.yu"
@@ -3583,6 +3647,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, equation_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

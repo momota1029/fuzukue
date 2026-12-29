@@ -2136,6 +2136,144 @@ Space.
         verify_layout_fixture(input, &["番号", "正方形", "grid=true", r#"\cell()"#])
     }
     #[test]
+    fn ams_revision_pair_survives_a_proof_and_its_inline_note() -> Result<()> {
+        let input = r"%DIF LATEXDIFF DIFFERENCE FILE
+\documentclass[11pt]{amsart}
+\usepackage{xcolor}
+\begin{document}
+\begin{proof}[Comparison]
+Compare
+\[q\DIFdelbegin \DIFdel{_{m,k}}\DIFdelend \DIFaddbegin \DIFadd{_n}\DIFaddend (x)\]
+in both versions.
+\end{proof}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\proof",
+                r"\center:",
+                "display(q_(m,k)",
+                "display(q_n",
+                r"\quad()",
+                "in both versions.",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_maps_keep_literal_relations_and_explicit_colons_distinct() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{mathtools}
+\begin{document}
+Let $f:X\to Y$ and $g\colon X\to Y$ be maps.
+Write $A_{1:k}$ or $B_{a\colon b}$.
+\[
+  \underbrace{\bigl(x+y\bigr)}_{n}
+\]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "amsart(mathtools=true,",
+                "f:X",
+                "g colon X",
+                "1:k",
+                "a colon b",
+                "underbrace(big(paren.l)",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_congruences_and_gaussian_coefficients_remain_editable() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+If $a\equiv b\pmod{p^2}$, use $c\equiv d\pod m$ or $e\equiv f\mod n$.
+\[
+  {n\brack k}_q+{n\choose k}
+\]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "pmod(p^2)",
+                "pod(m)",
+                "modulo(n)",
+                "brack(n,k)_q",
+                "binom(n,k)",
+            ],
+        )
+    }
+
+    #[test]
+    fn japanese_ams_keeps_the_engine_without_switching_document_classes() -> Result<()> {
+        let input = r"\documentclass[uplatex,dvipdfmx,11pt]{amsart}
+\title{和文のテスト}
+\begin{document}
+\maketitle
+\section{仮定}
+和文の行末
+   は詰める。
+
+実数 $x$ を取る。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"amsart(size=11, japanese="uplatex","#,
+                "和文のテスト",
+                "仮定",
+                "和文の行末は詰める。",
+            ],
+        )
+    }
+
+    #[test]
+    fn page_adjustment_preserves_lines_points_and_compaction() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\begin{document}
+First part.
+
+\enlargethispage{\baselineskip}
+\section{Next}
+Second part.
+
+\enlargethispage*{-1.5\baselineskip}
+\enlargethispage{2pt}
+Third part.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\enlarge_page(lines=1)",
+                r"\enlarge_page(compact=true, lines=-1.5)",
+                r"\enlarge_page(points=2)",
+            ],
+        )
+    }
+
+    #[test]
+    fn cell_alignment_is_shared_only_by_unanimous_columns() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{array}
+\begin{document}
+\begin{tabular}{|>{\centering}p{.18\textwidth}|p{.2\textwidth}p{.15\textwidth}p{.1\textwidth}|}
+\raggedright Regime & \centering Scale & \raggedleft Limit & \centering Name\tabularnewline
+\raggedright $\beta_n$ & \centering $1$ & \raggedleft\arraybackslash Fixed & Text\tabularnewline
+\end{tabular}
+\end{document}";
+        let doc = normalize::Document::parse(input, false)?;
+        let spec = doc
+            .markers
+            .iter()
+            .find(|m| m.starts_with(r"\table("))
+            .unwrap();
+        assert!(spec.ends_with("[|l:18%,|c:20%,r:15%,10%|]{"), "{spec}");
+        assert!(!doc.text.contains("ragged") && !doc.text.contains("arraybackslash"));
+        verify_layout_fixture(input, &["[Regime & Scale & Limit & Name]", "Fixed & Text]"])
+    }
+
+    #[test]
     fn longtable_caption_is_numbered_before_first_header_and_keeps_cells() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \usepackage{longtable,array}
@@ -3943,6 +4081,53 @@ Left & Right\\[2pt]
     }
 
     #[test]
+    fn a_deleted_section_resets_children_before_the_counter_is_restored() -> Result<()> {
+        verify_layout_fixture(
+            r"%DIF LATEXDIFF DIFFERENCE FILE
+\documentclass{amsart}
+\newtheorem{thm}{Theorem}[section]
+\begin{document}
+\section{First}
+\begin{thm}Original.\end{thm}
+\section{\DIFdel{Old}}%DIFAUXCMD
+\addtocounter{section}{-1}%DIFAUXCMD
+\subsection{New}
+\begin{thm}\label{new}Replacement.\end{thm}
+\section{Last}
+\end{document}",
+            &[
+                r"\section_title(numbered=true)[\textcolor(255,0,0)[Old]]",
+                r#"\add_counter("section", -1)"#,
+                "## New",
+                r#"\thm(ref="thm_new"):"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn revised_table_cells_stack_only_in_natural_width_columns() -> Result<()> {
+        verify_layout_fixture(
+            r"%DIF LATEXDIFF DIFFERENCE FILE
+\documentclass{amsart}
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\providecommand{\DIFaddtex}[1]{{\protect\color{blue} \sf #1}} %DIF PREAMBLE
+\providecommand{\DIFdeltex}[1]{{\protect\color{red} \scriptsize #1}} %DIF PREAMBLE
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\begin{tabular}{|c|p{28mm}}
+\DIFdel{Short}\DIFadd{New} & \DIFdel{Paragraph}\DIFadd{Another}\\
+\end{tabular}
+\end{document}",
+            &[
+                "\\shortstack(\"center\")\n\n        \\textcolor(255,0,0)[\\scriptsize[Short]]",
+                "\\cell()\n\n        \\textcolor(255,0,0)[\\scriptsize[Paragraph]]",
+                r"\textcolor(0,0,255)[\sans_serif[New]]",
+                r"\textcolor(0,0,255)[\sans_serif[Another]]",
+            ],
+        )
+    }
+
+    #[test]
     fn article_tables_keep_local_line_breaks_and_flexible_columns() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
@@ -3981,6 +4166,83 @@ y \in \R \tag{B}
             &[
                 "$$:eq_first\n    x in cal(E)\n$$",
                 r#"bb(R) \label("eq_second") \tag("B")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_ink_roundtrips_a_proof_and_a_small_equation() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{xcolor}
+\begin{document}
+\begingroup\color[RGB]{0,0,255}
+\begin{proof}
+  This follows from the estimates.
+\end{proof}
+\endgroup
+
+\begingroup\scriptsize
+\color[RGB]{255,0,0}
+\begin{equation*}
+  x=y
+\end{equation*}
+\endgroup
+
+The last paragraph.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "\\textcolor(0,0,255):\n    \\proof:",
+                "\\scriptsize:\n    \\textcolor(255,0,0):",
+                "$$ x=y $$",
+                "\nThe last paragraph.",
+            ],
+        )
+    }
+
+    #[test]
+    fn ams_ink_preserves_a_whole_proof_in_its_own_scope() -> Result<()> {
+        let input = r"\documentclass{amsart}
+\usepackage{xcolor}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\begin{theorem}\label{first}The bound holds.\end{theorem}
+{\color{blue}
+\begin{proof}
+The two cases give
+\[ x=y. \]
+Thus the bound follows.
+\end{proof}
+}
+\section{Conclusion}
+This paragraph has the original color.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "\\textcolor(0,0,255):\n    \\proof:",
+                "The two cases give",
+                "$$ x=y. $$",
+                "\n# Conclusion",
+                "This paragraph has the original color.",
+            ],
+        )
+    }
+
+    #[test]
+    fn interword_spaces_are_tex_tokens_outside_verbatim_and_math() -> Result<()> {
+        let input = "\\documentclass{amsart}\n\\begin{document}
+First.  Then  \t  second.    \n    Next    line. A~~B.
+
+Use \\verb|a  b| and $a  +   b$ here.
+\\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "First. Then second. Next line. A\u{a0}\u{a0}B.",
+                "a  b",
+                "a+b",
             ],
         )
     }
@@ -4676,6 +4938,27 @@ See \pageref{a}.
             assert!(composer
                 .export("main.yu", &source, &files, "pdf")?
                 .starts_with(b"%PDF-"));
+        }
+        // A journal style may live outside the checkout. Keep the database
+        // editable and generate a self-contained list in the returned TeX.
+        for path in ["styles/tjm", "styles/tjm.bst"] {
+            let input = format!(
+                r"\documentclass{{amsart}}
+\begin{{document}}
+See \cite{{z}}.\nocite{{a}}
+\bibliographystyle{{{path}}}
+\bibliography{{works}}
+\end{{document}}"
+            );
+            std::fs::write(project.root.join("main.tex"), input)?;
+            let (folder, source, map) = project.document_draft("main.tex")?;
+            let files = project.verify_migration(&folder, &source, &map)?;
+            assert!(source.contains(r#"\bibtex("tjm", references)"#), "{source}");
+            let mut composer = fuzukue_v3::layout::Composer::default();
+            let tex = String::from_utf8(composer.export("main.yu", &source, &files, "tex")?)?;
+            assert!(tex.contains("Zed, A., On XYZ Groups, J (2024)."), "{tex}");
+            assert!(tex.contains("Brown, T., A Book, Press, 2020."), "{tex}");
+            assert!(!tex.contains("Unused") && !tex.contains(path), "{tex}");
         }
         Ok(())
     }

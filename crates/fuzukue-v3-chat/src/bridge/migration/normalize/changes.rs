@@ -167,16 +167,20 @@ impl Style<'_> {
         Some(out)
     }
 
+    fn color(self) -> String {
+        match self.ink {
+            [255, 0, 0] => "{red}".into(),
+            [0, 0, 255] => "{blue}".into(),
+            [r, g, b] => format!("[RGB]{{{r},{g},{b}}}"),
+        }
+    }
+
     fn span(self, body: &str, out: &mut String, title: bool) {
         if body.trim().is_empty() {
             out.push_str(body);
             return;
         }
-        let ink = match self.ink {
-            [255, 0, 0] => "{red}".into(),
-            [0, 0, 255] => "{blue}".into(),
-            [r, g, b] => format!("[RGB]{{{r},{g},{b}}}"),
-        };
+        let ink = self.color();
         let before = if body.starts_with(char::is_whitespace) {
             " "
         } else {
@@ -208,6 +212,32 @@ fn has_break(body: &str) -> bool {
     [r"\\", r"\newline", r"\linebreak"]
         .iter()
         .any(|v| body.contains(v))
+}
+
+// In an ordinary formula a text size switch comes too late to
+// change math fonts. An alignment, however, starts fresh math lists
+// in its cells. Move the declaration outside the display only when
+// the revision encloses the entire alignment.
+fn revised_alignment(body: &str) -> bool {
+    let Some(("DIFdel" | "DIFadd" | "DIFdelFL" | "DIFaddFL", args)) = command(body.trim()) else {
+        return false;
+    };
+    let Some((inner, rest)) = super::group(args) else {
+        return false;
+    };
+    if !rest.trim().is_empty() {
+        return false;
+    }
+    let Some(("begin", tail)) = command(inner.trim_start()) else {
+        return false;
+    };
+    let Some((env @ ("aligned" | "alignedat" | "gathered" | "array" | "matrix" | "cases"), tail)) =
+        super::group(tail)
+    else {
+        return false;
+    };
+    tail.split_once(&format!(r"\end{{{env}}}"))
+        .is_some_and(|(_, rest)| matches!(rest.trim(), "" | "." | "," | ";" | ":"))
 }
 
 // A math diff can bisect a delimiter, exponent or alignment cell. Keeping
@@ -307,9 +337,9 @@ fn revisions(mut s: &str) -> Option<(String, String)> {
     Some((old, new))
 }
 
-// latexdiff compensates a removed numbered heading with a generated
-// counter decrement. An unnumbered heading preserves both the title
-// and the counter seen by the next (surviving) section.
+// latexdiff prints the deleted section's number, then compensates for
+// that one step. Keep both operations. Its subsections, equations and
+// section-scoped theorems have already restarted when the number goes back.
 fn removed_heading<'a>(name: &str, tail: &'a str) -> Option<(String, &'a str)> {
     if !matches!(name, "section" | "subsection" | "subsubsection" | "chapter") {
         return None;
@@ -347,7 +377,7 @@ fn removed_heading<'a>(name: &str, tail: &'a str) -> Option<(String, &'a str)> {
         return None;
     }
     Some((
-        format!("\\{name}*{{\\textcolor{{red}}{{{removed}}}}}"),
+        format!("\\{name}{{\\textcolor{{red}}{{{removed}}}}}\n\\addtocounter{{{name}}}{{-1}}"),
         after,
     ))
 }
@@ -363,6 +393,7 @@ pub(super) fn read(source: &str) -> Option<String> {
     let mut out = String::with_capacity(source.len());
     let mut styles = Styles::preamble(source);
     let mut front = true;
+    let mut ams = false;
     let mut title_end = usize::MAX;
     let mut math_tail = source.len();
     let mut scopes = Vec::new();
@@ -379,6 +410,13 @@ pub(super) fn read(source: &str) -> Option<String> {
             }
             if !s.starts_with("%DIF") {
                 out.push_str(&s[..s.len() - t.len()]);
+            } else if !out.is_empty()
+                && !out.ends_with('\n')
+                && t.trim_start_matches([' ', '\t', '\r']).starts_with('\n')
+            {
+                // A comment consumes the end of its own line, but an
+                // empty line *after* it still contributes a TeX \par.
+                out.push('\n');
             }
             s = t;
             continue;
@@ -386,10 +424,54 @@ pub(super) fn read(source: &str) -> Option<String> {
         if let Some((l, body, r, rest)) = super::math(s) {
             if matches!(l, r"\[" | r"\(" | "$" | "$$") && body.contains(r"\DIF") {
                 if let Some((old, new)) = revisions(body) {
-                    for (color, expr) in [("red", old), ("blue", new)] {
-                        if !expr.trim().is_empty() {
-                            out.push_str(&format!(r"\textcolor{{{color}}}{{{l}{expr}{r}}}"));
+                    let sized = matches!(l, r"\[" | "$$") && revised_alignment(body);
+                    // One unnumbered display can contain a change to a
+                    // subscript or delimiter. Keep both reconstructed
+                    // expressions atomic, but let the paragraph builder
+                    // break *between* them when they do not fit together.
+                    let pair = ams
+                        && matches!(l, r"\[" | "$$")
+                        && [&old, &new].iter().all(|expr| {
+                            !expr.trim().is_empty()
+                                && !expr.contains(r"\begin")
+                                && !expr.contains('&')
+                                && !has_break(expr)
+                        });
+                    if pair {
+                        out.push_str(r"\begin{center}");
+                    }
+                    for (i, (style, fallback, expr)) in [
+                        (styles.removed, "{red}", old),
+                        (styles.added, "{blue}", new),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if expr.trim().is_empty() {
+                            continue;
                         }
+                        let color = style
+                            .map(Style::color)
+                            .unwrap_or_else(|| fallback.to_owned());
+                        let painted = if pair {
+                            if i != 0 {
+                                out.push_str(r" \quad ");
+                            }
+                            format!(r"\textcolor{color}{{$\displaystyle {}$}}", expr.trim())
+                        } else {
+                            format!(r"\textcolor{color}{{{l}{expr}{r}}}")
+                        };
+                        if let Some(face) = style
+                            .map(|s| s.face)
+                            .filter(|s| sized && super::font(s).is_some())
+                        {
+                            out.push_str(&format!(r"{{\{face} {painted}}}"));
+                        } else {
+                            out.push_str(&painted);
+                        }
+                    }
+                    if pair {
+                        out.push_str(r"\end{center}");
                     }
                     s = rest;
                     continue;
@@ -419,6 +501,10 @@ pub(super) fn read(source: &str) -> Option<String> {
         let Some((name, tail)) = command(s) else {
             break;
         };
+        if front && name == "documentclass" {
+            ams =
+                super::group(super::skip_option(tail)).is_some_and(|(class, _)| class == "amsart");
+        }
         if name == "title" {
             let body = super::option(tail).map_or(tail, |opt| opt.1);
             if let Some((_, after)) = super::group(body) {
@@ -498,6 +584,15 @@ fn diff_controls_are_local_to_marked_manuscripts() {
 }
 
 #[test]
+fn a_blank_line_after_a_removed_command_still_ends_the_paragraph() {
+    let s = read("%DIF LATEXDIFF DIFFERENCE FILE\n\\DIFdel{First.}%DIFDELCMD <\n\n%DIFDELCMD < %%%\n\\DIFdel{Second.}%DIFDELCMD < ignored\nNext.").unwrap();
+    assert_eq!(
+        s,
+        "\\textcolor{red}{First.}\n\n\\textcolor{red}{Second.}Next."
+    );
+}
+
+#[test]
 fn delayed_title_and_credit_use_the_generated_styles() {
     let source = format!(
         r"%DIF LATEXDIFF DIFFERENCE FILE
@@ -554,6 +649,33 @@ fn delayed_title_and_credit_use_the_generated_styles() {
 }
 
 #[test]
+fn a_whole_revised_alignment_selects_its_own_math_size() {
+    let source = r"%DIF LATEXDIFF DIFFERENCE FILE
+%DIF PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\providecommand{\DIFdeltex}[1]{{\protect\color{red} \scriptsize #1}} %DIF PREAMBLE
+%DIF END PREAMBLE EXTENSION ADDED BY LATEXDIFF
+\begin{document}
+\[\DIFdel{\begin{aligned}x&=a\\y&=b\end{aligned},}\]
+\[\DIFdel{x+y}\]
+$k\DIFdel{_i}$";
+    let result = read(source).unwrap();
+    assert!(
+        result.contains(
+            r"{\scriptsize \textcolor{red}{\[\begin{aligned}x&=a\\y&=b\end{aligned},\]}}"
+        ),
+        "{result}"
+    );
+    assert_eq!(result.matches(r"\scriptsize").count(), 1);
+    assert!(result.contains(r"\textcolor{red}{\[x+y \]}"));
+    assert!(!revised_alignment(
+        r"\DIFdel{\begin{aligned}x&=y\end{aligned}+a}"
+    ));
+    assert!(!revised_alignment(
+        r"\DIFdel{\begin{aligned}x&=y\end{aligned}}\DIFadd{z}"
+    ));
+}
+
+#[test]
 fn revised_exponents_do_not_attach_to_deleted_operands() {
     let s = read(
         r"%DIF LATEXDIFF DIFFERENCE FILE
@@ -567,6 +689,25 @@ fn revised_exponents_do_not_attach_to_deleted_operands() {
 }
 
 #[test]
+fn revised_displays_keep_a_break_between_complete_formulas() {
+    let source = r"%DIF LATEXDIFF DIFFERENCE FILE
+\documentclass[11pt]{amsart}\begin{document}
+\[q\DIFdelbegin \DIFdel{_{m,k}}\DIFdelend \DIFaddbegin \DIFadd{_n}\DIFaddend (x)\]
+\[\DIFdel{a+b}\]
+\[\DIFdel{c}\DIFadd{d}\label{eq:id}\]
+\[\DIFdel{\begin{aligned}a&=b\end{aligned}}\DIFadd{z}\]
+\end{document}";
+    let s = read(source).unwrap();
+    assert_eq!(s.matches(r"\begin{center}").count(), 1, "{s}");
+    assert!(
+        s.contains(r"\begin{center}\textcolor{red}{$\displaystyle q_{m,k}(x)$} \quad \textcolor{blue}{$\displaystyle q_n (x)$}\end{center}"),
+        "{s}"
+    );
+    assert!(s.contains(r"\textcolor{red}{\[a+b \]}"), "{s}");
+    assert!(s.contains(r"\label{eq:id}"), "{s}");
+}
+
+#[test]
 fn a_removed_heading_does_not_step_the_live_section() {
     let input = r"%DIF LATEXDIFF DIFFERENCE FILE
 \section{\DIFdel{Legacy}}%DIFAUXCMD
@@ -574,10 +715,13 @@ fn a_removed_heading_does_not_step_the_live_section() {
 \section{Current}\label{sec:new}";
     let normalized = read(input).unwrap();
     assert!(
-        normalized.contains(r"\section*{\textcolor{red}{Legacy}}"),
+        normalized.contains(
+            r"\section{\textcolor{red}{Legacy}}
+\addtocounter{section}{-1}"
+        ),
         "{normalized}"
     );
-    assert!(!normalized.contains(r"\addtocounter"));
+    assert_eq!(normalized.matches(r"\addtocounter").count(), 1);
     assert!(normalized.contains(r"\section{Current}\label{sec:new}"));
     assert!(removed_heading("section", r"{\DIFdel{X}}\addtocounter{section}{-1}").is_none());
     assert!(removed_heading(

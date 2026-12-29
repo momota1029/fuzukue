@@ -1696,9 +1696,14 @@ impl Japanese {
     /// pTeX drops the endline after a Japanese character. LuaTeX-ja's
     /// input callback also looks through final grouping braces before
     /// TeX expands a font command. The output may already end in ']'.
-    pub fn joined_line<'s>(&self, input: &str, rendered: &str, line: &'s str) -> Option<&'s str> {
+    pub fn joined_line<'s>(
+        js: Option<&Self>,
+        input: &str,
+        rendered: &str,
+        line: &'s str,
+    ) -> Option<&'s str> {
         if !rendered.ends_with(japanese)
-            && !(self.lua_engine
+            && !(js.is_some_and(|doc| doc.lua_engine)
                 && input
                     .trim_end_matches([' ', '\t', '\r'])
                     .trim_end_matches(['{', '}'])
@@ -1736,7 +1741,7 @@ impl Japanese {
                     _
                 ))
             );
-        (rest.starts_with(japanese) || inline && !self.xe).then_some(rest)
+        (rest.starts_with(japanese) || inline && !js.is_some_and(|doc| doc.xe)).then_some(rest)
     }
 
     /// Keep the public span representation. The old renderer ignores layout

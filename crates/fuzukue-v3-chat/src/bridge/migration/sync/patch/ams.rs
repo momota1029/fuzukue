@@ -4,9 +4,12 @@
 use super::super::super::registers::{
     float_length, register, FloatLength, Register, FLOAT_LENGTHS, REGISTERS,
 };
-use super::super::super::syntax::{command, document_commands, group, option};
+use super::super::super::syntax::{command, document_commands, group, option, PLAIN_BRACES};
 use super::{BTreeMap, Leaf, Patch};
 use std::ops::Range;
+
+mod braces;
+mod numbering;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Key {
@@ -18,6 +21,9 @@ enum Key {
     Stretch,
     LatinModern,
     Optical,
+    TagSide,
+    Equations,
+    Braces,
 }
 
 impl Key {
@@ -37,6 +43,8 @@ impl Key {
             Self::Stretch => "0em",
             Self::LatinModern => "",
             Self::Optical => r"\usepackage[activate=false]{microtype}",
+            Self::TagSide => "leqno",
+            Self::Equations | Self::Braces => "",
         }
         .to_owned()
     }
@@ -53,7 +61,12 @@ impl Key {
             ),
             Self::Length(length) => format!(r"\setlength{{\{}}}{{{value}}}", length.name),
             Self::Integer(reg) => format!(r"\{}={value}", reg.name),
-            Self::Bottom | Self::Optical | Self::LatinModern => value.into(),
+            Self::Bottom
+            | Self::Optical
+            | Self::LatinModern
+            | Self::Equations
+            | Self::TagSide
+            | Self::Braces => value.into(),
             Self::Stretch => format!(r"\setlength{{\emergencystretch}}{{{value}}}"),
         }
     }
@@ -259,6 +272,51 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
         _ => return None,
     };
     while let Some(line) = lines.next() {
+        if ams {
+            // A definition sign may require the package independently
+            // of the document's choice of brace spacing.
+            if let Some(plain) = match line {
+                r"\usepackage{amssymb,mathtools}" => Some(r"\usepackage{amssymb}"),
+                r"\usepackage{amssymb,mathtools,bm}" => Some(r"\usepackage{amssymb,bm}"),
+                _ => None,
+            } {
+                if fields.insert(Key::Braces, "mathtools").is_some() {
+                    return None;
+                }
+                other.push(plain);
+                continue;
+            }
+            if line == PLAIN_BRACES[0] {
+                if lines.next()? != PLAIN_BRACES[1] {
+                    return None;
+                }
+                fields.remove(&Key::Braces)?;
+                continue;
+            }
+            if let Some(args) = line.strip_prefix(r"\documentclass") {
+                let (opts, tail) = option(args).unwrap_or(("", args));
+                if tail != "{amsart}" {
+                    return None;
+                }
+                other.push(r"\documentclass{amsart}");
+                for name in opts.split(',').filter(|s| !s.is_empty()) {
+                    if matches!(name, "leqno" | "reqno") {
+                        if fields.insert(Key::TagSide, name).is_some() {
+                            return None;
+                        }
+                    } else {
+                        other.push(name);
+                    }
+                }
+                continue;
+            }
+            if line == r"\numberwithin{equation}{section}" {
+                if fields.insert(Key::Equations, line).is_some() {
+                    return None;
+                }
+                continue;
+            }
+        }
         if let Some((key, value)) =
             literal(line).filter(|(k, _)| ams || k.integer() || *k == Key::Stretch)
         {
@@ -273,6 +331,22 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
         }
     }
     Some((other, fields))
+}
+
+// The printer selects T1 for Latin Modern, including on ASCII input.
+// These defaults in the two generated preambles are not instructions
+// to add or delete the author's encoding declarations in the source.
+fn same_font_preamble(left: &[&str], right: &[&str]) -> bool {
+    let without_encoding = |line: &&str| {
+        !matches!(
+            *line,
+            r"\usepackage[T1]{fontenc}" | r"\usepackage[utf8]{inputenc}"
+        )
+    };
+    left.iter()
+        .copied()
+        .filter(without_encoding)
+        .eq(right.iter().copied().filter(without_encoding))
 }
 
 // Track top-level, standalone settings and a safe insertion point before
@@ -379,14 +453,17 @@ pub(super) fn project(
     entry: &str,
 ) -> Option<(String, Vec<Patch>)> {
     const BEGIN: &str = r"\begin{document}";
-    let (old, _) = before.split_once(BEGIN)?;
+    let (old, previous) = before.split_once(BEGIN)?;
     let (new, body) = after.split_once(BEGIN)?;
     if old == new {
         return None;
     }
     let (fixed, a) = printed(old)?;
     let (also_fixed, b) = printed(new)?;
-    if fixed != also_fixed {
+    if fixed != also_fixed
+        && (a.get(&Key::LatinModern) == b.get(&Key::LatinModern)
+            || !same_font_preamble(&fixed, &also_fixed))
+    {
         return None;
     }
     let input = files.get(entry)?;
@@ -401,7 +478,15 @@ pub(super) fn project(
         .into_iter()
         .chain(FLOAT_LENGTHS.into_iter().map(Key::Length))
         .chain(REGISTERS.iter().copied().map(Key::Integer))
-        .chain([Key::Bottom, Key::Stretch, Key::LatinModern, Key::Optical])
+        .chain([
+            Key::Bottom,
+            Key::Stretch,
+            Key::LatinModern,
+            Key::Optical,
+            Key::TagSide,
+            Key::Equations,
+            Key::Braces,
+        ])
     {
         if a.get(&key) == b.get(&key) {
             continue;
@@ -414,7 +499,24 @@ pub(super) fn project(
                 reset_value.as_str()
             }
         };
-        if key == Key::LatinModern && value.is_empty() {
+        if key == Key::Braces {
+            let uses = |s: &str| s.contains(r"\underbrace{") || s.contains(r"\overbrace{");
+            if !uses(previous) || !uses(body) {
+                return None;
+            }
+            braces::edit(
+                input,
+                entry,
+                !value.is_empty(),
+                &mut insert,
+                &mut edits,
+                newline,
+            )?;
+        } else if key == Key::TagSide {
+            edits.push(numbering::tag_side(input, entry, value)?);
+        } else if key == Key::Equations && value.is_empty() {
+            edits.push(numbering::remove_sections(input, entry)?);
+        } else if key == Key::LatinModern && value.is_empty() {
             let range = remove_lmodern(input)?;
             edits.push(Patch {
                 path: entry.into(),
@@ -530,6 +632,67 @@ mod tests {
         );
         assert!(integer_line(r"\clubpenalty==250", 0).is_none());
         assert!(integer_line(r"\clubpenalty=10\widowpenalty=\numexpr3+4\relax", 0).is_none());
+    }
+
+    #[test]
+    fn changing_the_text_face_does_not_drop_the_authors_encoding() {
+        let doc = "\\documentclass{amsart}\r\n\\usepackage[T1]{fontenc} % keep\r\n\\usepackage{lmodern, microtype} % fonts\r\n\\begin{document}";
+        let old = "\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\usepackage{microtype}\n";
+        let new = "\\usepackage{microtype}\n";
+        let edited = apply(doc, old, new).unwrap().0;
+        assert_eq!(edited, doc.replace("lmodern, ", ""));
+        assert_eq!(
+            apply(&edited, new, old).unwrap().0,
+            edited.replace("\\begin", "\\usepackage{lmodern}\r\n\\begin")
+        );
+        assert!(apply(doc, old, &format!("\\usepackage[OT2]{{fontenc}}\n{new}")).is_none());
+        assert!(apply(doc, old, &format!("\\usepackage{{geometry}}\n{new}")).is_none());
+        assert!(apply(doc, old, &old.replace("\\usepackage[T1]{fontenc}\n", "")).is_none());
+    }
+
+    #[test]
+    fn equation_style_edits_keep_the_authors_class_options_and_numbering_comments() {
+        let print = |args: &str, sec: &str| {
+            format!("\\documentclass{args}{{amsart}}\n{sec}\\begin{{document}}\nbody")
+        };
+        let base = print("[11pt]", "");
+        let per_section = print("[11pt,reqno]", "\\numberwithin{equation}{section}\n");
+        let path = "main.tex";
+        let transfer = |a: &str, b: &str, doc: &str| {
+            let files = BTreeMap::from([(path.to_owned(), doc.to_string())]);
+            let leaf = Leaf {
+                path: path.into(),
+                start: 0,
+                end: doc.len(),
+            };
+            let (_, mut edits) = project(a, b, &files, &[leaf], path)?;
+            edits.sort_by_key(|e| e.start);
+            let mut out = doc.to_string();
+            for edit in edits.into_iter().rev() {
+                out.replace_range(edit.start..edit.end, &edit.text);
+            }
+            Some(out)
+        };
+        let doc = "\\documentclass[11pt, leqno, draft]{amsart} % keep\r\n\\begin{document}";
+        let next="\\documentclass[11pt, reqno, draft]{amsart} % keep\r\n\\numberwithin{equation}{section}\r\n\\begin{document}";
+        assert_eq!(transfer(&base, &per_section, doc).as_deref(), Some(next));
+        let commented = next.replace(
+            "numberwithin{equation}{section}",
+            "counterwithin{equation}{section} % eqs",
+        );
+        let expected = doc.replace("\\begin", " % eqs\r\n\\begin");
+        assert_eq!(transfer(&per_section, &base, &commented), Some(expected));
+        let plain = "\\documentclass{amsart}\n\\begin{document}";
+        assert!(transfer(&base, &per_section, plain)
+            .unwrap()
+            .contains(r"\documentclass[reqno]{amsart}"));
+        for ambiguous in [
+            next.replace("reqno", "leqno,reqno"),
+            next.replace("\\begin", "\\counterwithin{equation}{section}\n\\begin"),
+        ] {
+            assert!(transfer(&per_section, &base, &ambiguous).is_none());
+        }
+        assert!(transfer(&base, &per_section.replace("11pt", "12pt"), doc).is_none());
     }
 
     #[test]

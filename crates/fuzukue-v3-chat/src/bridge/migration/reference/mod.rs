@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 // Version 11 accounts for AMS float boundaries and caption lengths.
 // Version 12 includes roman text in the optical width of inline math.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 12;
+const LAYOUT_VERSION: u64 = 13;
 
 #[derive(Deserialize)]
 struct Layout {
