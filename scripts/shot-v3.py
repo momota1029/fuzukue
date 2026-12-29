@@ -794,8 +794,14 @@ def exercise_advanced(path):
     time.sleep(4 * PACE)
     click(535, 63)
     shot("advanced-panel")
-    band = "456x150+408+391"
-    before = paper_pixels(band)
+    # The old column begins at x=410. With 28 mm margins the new one
+    # begins at x=350. Require ink in the widened column, with the
+    # dialog and its shadow gone. A transient repaint is not a reflow.
+    def wide_paper():
+        pixels = paper_pixels("62x360+341+255")[::3]
+        return pixels.count(255) > len(pixels) * .93 and sum(p < 145 for p in pixels) > 32
+
+    assert not wide_paper()
     click(836, 141)
     shot("advanced-basic")
     click(934, 214)
@@ -822,21 +828,35 @@ def exercise_advanced(path):
     field("6", 260)
     field("0", 352)
     shot("advanced-figures")
+    click(870, 145)
+    field("12")
+    field("12.5", 260)
+    shot("advanced-leading-invalid")
+    click(932, 523)
+    assert path.read_text() == original
+    field("１６．２５", 260)
+    field("8", 305)
+    field("28", 352)
+    field("1.5", 396)
+    shot("advanced-paper")
     assert path.read_text() == original
     click(929, 522)
     wait(lambda: "caption_indent=18.5" in path.read_text(), "apply all tabs", timeout=12)
     changed = path.read_text()
     for text in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
-                 "balance=line_balance(line=35)", "above_caption_skip=6", "in_text_sep=0"):
+                 "balance=line_balance(line=35)", "above_caption_skip=6", "in_text_sep=0",
+                 "size=12", "leading=16.25", "indent=8", "margin=28", "emergency_stretch=1.5"):
         assert text in changed, changed
     assert changed.split("...", 1)[1] == original.split("...", 1)[1]
-    wait(lambda: sum(a != b for a, b in zip(before, paper_pixels(band))) > 2700,
-         "reflow figure and caption", timeout=30)
+    wait(wide_paper, "reflow text into the widened column", timeout=45)
     shot("advanced-changed", delay=1)
+    assert wide_paper()
     key("Control_L", "z")
     wait(lambda: path.read_text() == original, "undo all advanced settings")
+    wait(lambda: not wide_paper(), "restore the narrow column", timeout=45)
     key("Control_L", "y")
     wait(lambda: path.read_text() == changed, "redo all advanced settings")
+    wait(wide_paper, "restore the wide column", timeout=45)
     click(836, 141)
     click(817, 145)
     click(455, 523)
@@ -852,12 +872,12 @@ def exercise_advanced(path):
     for key_name in ("caption_indent=", "above_caption_skip=", "in_text_sep="):
         assert key_name not in cleared, cleared
     for keep in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
-                 "balance=line_balance(line=35)"):
+                 "balance=line_balance(line=35)", "leading=16.25", "size=12", "indent=8"):
         assert keep in cleared, cleared
     assert cleared.split("...", 1)[1] == original.split("...", 1)[1]
     key("Control_L", "z")
     wait(lambda: path.read_text() == changed, "undo figure tab reset")
-    print("v3 UI: basic layout, page override, native line costs, figure gaps and single undo passed")
+    print("v3 UI: layout, page override, line costs, figure gaps, type and margins, single undo passed")
 
 
 def exercise_composition(path):

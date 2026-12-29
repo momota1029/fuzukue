@@ -241,7 +241,7 @@ function fields(doc){
   }
   const japanese=doc==="write_japanese";
   if(japanese)number("paper","em","全角1字の幅（bp）",10,1,255);
-  else number("paper","size","本文の文字サイズ（pt）",10,ams?8:grid?10:8,js?43:12);
+  else number("paper","size",grid?"本文の文字サイズ（bp）":"本文の文字サイズ（pt）",10,grid?10:8,js?43:12);
   if(ams){
     real("paper","margin","一律の余白（mm）",0,0,80);
     real("paper","leading","行送り（pt）",0,0,96);

@@ -7,10 +7,23 @@ pub(super) fn title(g: Group) -> &'static str {
         Group::Hyphens => tr!("v3-compose-tab-hyphens"),
         Group::Native => tr!("v3-compose-tab-native"),
         Group::Floats => tr!("v3-compose-tab-floats"),
+        Group::Paper => tr!("v3-compose-tab-paper"),
     }
 }
 pub(super) fn caption(n: &Number) -> &'static str {
     match n.key {
+        "size" => tr!("v3-compose-n-size"),
+        "em" => tr!("v3-compose-n-em"),
+        "leading" => tr!("v3-compose-n-leading"),
+        "indent" | "parindent" => tr!("v3-compose-n-indent"),
+        "margin" => tr!("v3-compose-n-margin"),
+        "columns" => tr!("v3-compose-n-columns"),
+        "emergency_stretch" => tr!("v3-compose-n-emergency"),
+        "chars" if n.unit == "zw" => tr!("v3-compose-n-chars"),
+        "chars" => tr!("v3-compose-n-width"),
+        "lines" => tr!("v3-compose-n-lines"),
+        "stretch" => tr!("v3-compose-n-stretch"),
+        "parskip" => tr!("v3-compose-n-parskip"),
         "broken_penalty" => tr!("v3-compose-n-broken-penalty"),
         "club_penalty" => tr!("v3-compose-n-club-penalty"),
         "widow_penalty" => tr!("v3-compose-n-widow-penalty"),

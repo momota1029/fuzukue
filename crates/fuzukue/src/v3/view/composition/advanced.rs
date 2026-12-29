@@ -1,7 +1,7 @@
 //! Keep choices and numeric settings local to the dialog.
 //! Apply once, after checking that its target and preamble are still current.
 use super::{
-    source::{engine, Group, Method, Number, Problem},
+    source::{engine, Frame, Group, Method, Number, Problem},
     *,
 };
 use gpui_kit::{
@@ -33,10 +33,6 @@ impl Item {
             .unwrap_or_default()
     }
 
-    fn problem(&self, cx: &App) -> Option<Problem> {
-        self.spec.normalized(&self.value(cx)).err()
-    }
-
     fn changed(&self, cx: &App) -> bool {
         let Some(raw) = &self.spec.raw else {
             return false;
@@ -54,6 +50,7 @@ struct Panel {
     group: Group,
     stale: bool,
     methods: Vec<Method>,
+    frame: Frame,
 }
 
 impl Desk {
@@ -104,6 +101,7 @@ impl Desk {
                 },
                 stale: false,
                 methods: doc.methods(),
+                frame: doc.frame(),
             }
         });
         let content = panel.clone();
@@ -151,8 +149,7 @@ impl Panel {
     }
 
     fn apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.stale || w.has_marked_text(cx) || self.items.iter().any(|r| r.problem(cx).is_some())
-        {
+        if self.stale || w.has_marked_text(cx) || self.problem(cx).is_some() {
             return;
         }
         let Some(edit) = Document::read(&self.head).and_then(|d| {
@@ -186,28 +183,51 @@ impl Panel {
         }
     }
 
-    fn message(&self, cx: &App) -> Option<String> {
+    fn problem(&self, cx: &App) -> Option<(&'static str, Problem)> {
+        let values: Vec<_> = self.items.iter().map(|r| r.value(cx)).collect();
+        self.frame.problem(
+            self.items
+                .iter()
+                .zip(&values)
+                .map(|(r, v)| (&r.spec, v.as_str())),
+        )
+    }
+
+    fn message(&self, issue: Option<(&'static str, Problem)>) -> Option<String> {
         if self.stale {
             return Some(tr!("v3-compose-stale").to_owned());
         }
-        self.items.iter().find_map(|r| {
-            let detail = match r.problem(cx)? {
-                Problem::Integer => tr!("v3-compose-integer", low = r.spec.min, high = r.spec.max),
-                Problem::Points => tr!("v3-compose-pt").to_string(),
-                Problem::Measure => tr!("v3-compose-measure").to_string(),
-            };
-            Some(format!(
-                "{}  /  {}  ·  {detail}",
-                title(r.spec.group),
-                caption(&r.spec)
-            ))
-        })
+        let (key, problem) = issue?;
+        let r = self.items.iter().find(|r| r.spec.key == key)?;
+        let detail = match problem {
+            Problem::Integer => tr!("v3-compose-integer", low = r.spec.min, high = r.spec.max),
+            Problem::Points => tr!("v3-compose-pt").to_string(),
+            Problem::Measure => tr!("v3-compose-measure").to_string(),
+            Problem::Decimal => tr!("v3-compose-decimal", low = r.spec.min, high = r.spec.max),
+            Problem::Leading if matches!(self.frame, Frame::Ams { .. }) => {
+                tr!("v3-compose-leading-ams").to_string()
+            }
+            Problem::Leading => tr!("v3-compose-leading-grid").to_string(),
+            Problem::Width => tr!("v3-compose-width").to_string(),
+            Problem::Height => tr!("v3-compose-height").to_string(),
+            Problem::Indent => tr!("v3-compose-indent").to_string(),
+            Problem::Margin => tr!("v3-compose-margin").to_string(),
+            Problem::Size => tr!("v3-compose-size").to_string(),
+            Problem::Scale => tr!("v3-compose-scale").to_string(),
+        };
+        Some(format!(
+            "{}  /  {}  ·  {detail}",
+            title(r.spec.group),
+            caption(&r.spec)
+        ))
     }
 }
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = self.message(cx);
+        let issue = self.problem(cx);
+        let invalid = |key: &str| issue.is_some_and(|(k, _)| k == key);
+        let error = self.message(issue);
         let changed = self.items.iter().filter(|item| item.changed(cx)).count()
             + self.methods.iter().filter(|m| m.changed()).count();
         let mut tabs = h_flex().gap_1().flex_wrap();
@@ -218,6 +238,7 @@ impl Render for Panel {
             Group::Hyphens,
             Group::Native,
             Group::Floats,
+            Group::Paper,
         ] {
             if group != Group::Methods && !self.items.iter().any(|r| r.spec.group == group) {
                 continue;
@@ -225,7 +246,7 @@ impl Render for Panel {
             let bad = self
                 .items
                 .iter()
-                .any(|r| r.spec.group == group && r.problem(cx).is_some());
+                .any(|r| r.spec.group == group && invalid(r.spec.key));
             tabs = tabs.child(
                 Button::new(format!("compose-group-{group:?}"))
                     .small()
@@ -253,7 +274,7 @@ impl Render for Panel {
         }
         for item in self.items.iter().filter(|r| r.spec.group == self.group) {
             let spec = &item.spec;
-            let color = if item.problem(cx).is_some() {
+            let color = if invalid(spec.key) {
                 RED
             } else if item.changed(cx) {
                 GREEN
@@ -263,7 +284,7 @@ impl Render for Panel {
             let title = caption(spec);
             let register = if spec.group == Group::Native {
                 format!("line_balance · {}", spec.name)
-            } else if spec.key == "hyphen_limit" {
+            } else if spec.key == "hyphen_limit" || spec.group == Group::Paper {
                 spec.name.to_string()
             } else {
                 format!(r"\{}", spec.name)
@@ -287,8 +308,12 @@ impl Render for Panel {
             } else {
                 row = row.child(label(tr!("v3-compose-code")));
             }
-            if self.group == Group::Floats {
-                row = row.child(label("pt"))
+            if !spec.unit.is_empty() {
+                row = row.child(label(if spec.unit == "zw" {
+                    tr!("v3-compose-zw")
+                } else {
+                    spec.unit
+                }))
             }
             rows = rows.child(row);
         }
@@ -300,6 +325,11 @@ impl Render for Panel {
             Group::Hyphens => tr!("v3-compose-hint-word"),
             Group::Native => tr!("v3-compose-hint-native"),
             Group::Floats => tr!("v3-compose-hint-float"),
+            Group::Paper => match self.frame {
+                Frame::Ams { .. } => tr!("v3-compose-hint-paper-ams"),
+                Frame::Grid { .. } => tr!("v3-compose-hint-paper-grid"),
+                Frame::Js { .. } => tr!("v3-compose-hint-paper-js"),
+            },
         };
         let can_clear = (self.group == Group::Methods && self.methods.iter().any(|m| m.explicit()))
             || self

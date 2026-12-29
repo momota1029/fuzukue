@@ -3,6 +3,9 @@
 use super::{parts, BTreeMap, Document, Edit, Kind};
 use fuzukue_v3::layout::registers::{FLOAT_LENGTHS, REGISTERS};
 
+mod paper;
+pub(in super::super) use paper::Frame;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Group {
     Methods,
@@ -11,12 +14,21 @@ pub(in super::super) enum Group {
     Hyphens,
     Native,
     Floats,
+    Paper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Problem {
     Integer,
     Points,
+    Decimal,
+    Leading,
+    Width,
+    Height,
+    Indent,
+    Margin,
+    Size,
+    Scale,
     Measure,
 }
 
@@ -29,7 +41,7 @@ pub(in super::super) struct Number {
     pub max: i32,
     // None denotes a computed value. Some("") inherits the default.
     pub raw: Option<String>,
-    measure: Option<f64>,
+    pub unit: &'static str,
 }
 
 fn digits(s: &str) -> String {
@@ -55,34 +67,62 @@ impl Number {
         if text.is_empty() {
             return Ok(text);
         }
-        if self.group != Group::Floats {
+        if !self.decimal() {
             let unsigned = text.strip_prefix('-').unwrap_or(&text);
-            return text
+            let n = text
                 .parse::<i32>()
                 .ok()
                 .filter(|n| {
                     (self.min..=self.max).contains(n)
                         && unsigned.bytes().all(|c| c.is_ascii_digit())
                 })
-                .map(|n| n.to_string())
-                .ok_or(Problem::Integer);
+                .ok_or(Problem::Integer)?;
+            if self.key == "size"
+                && self.max == 43
+                && !matches!(n, 8..=12 | 14 | 17 | 20 | 21 | 25 | 30 | 36 | 43)
+            {
+                return Err(Problem::Size);
+            }
+            return Ok(n.to_string());
         }
+        if self.group == Group::Paper
+            && self.default == "-1"
+            && matches!(text.as_str(), "-1" | "-1.0")
+        {
+            return Ok(String::new());
+        }
+        let problem = if self.key == "stretch" {
+            Problem::Scale
+        } else if self.group == Group::Floats {
+            Problem::Points
+        } else {
+            Problem::Decimal
+        };
         let valid = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
         if !text.split_once('.').map_or_else(
             || valid(&text),
             |(a, b)| valid(a) && valid(b) && b.len() <= 3,
         ) {
-            return Err(Problem::Points);
+            return Err(problem);
         }
-        let pt = text
+        let value = text
             .parse::<f64>()
             .ok()
-            .filter(|n| (0.0..=120.).contains(n))
-            .ok_or(Problem::Points)?;
-        if self.measure.is_some_and(|width| 2. * pt >= width) {
-            return Err(Problem::Measure);
+            .filter(|n| (f64::from(self.min)..=f64::from(self.max)).contains(n))
+            .ok_or(problem)?;
+        if self.key == "stretch" && value < 0.1 {
+            return Err(Problem::Scale);
         }
-        Ok(pt.to_string())
+        Ok(value.to_string())
+    }
+
+    fn decimal(&self) -> bool {
+        self.group == Group::Floats
+            || matches!(
+                self.key,
+                "margin" | "stretch" | "parindent" | "parskip" | "emergency_stretch"
+            )
+            || self.key == "leading" && self.unit == "pt"
     }
 }
 
@@ -147,7 +187,7 @@ impl Document<'_> {
                     min: reg.min,
                     max: reg.max,
                     raw: None,
-                    measure: None,
+                    unit: "",
                 }
                 .read(self.literal(key, "")),
             );
@@ -161,7 +201,7 @@ impl Document<'_> {
                 min: -1,
                 max: 10000,
                 raw: None,
-                measure: None,
+                unit: "",
             }
             .read(self.literal("hyphen_limit", "")),
         );
@@ -176,7 +216,7 @@ impl Document<'_> {
                     min: 0,
                     max: 100_000_000,
                     raw: None,
-                    measure: None,
+                    unit: "",
                 };
                 n.raw = costs
                     .as_ref()
@@ -185,23 +225,6 @@ impl Document<'_> {
             }
         }
         if self.kind == Kind::Ams {
-            // Use the narrowest supported measure for an expression.
-            let margin = self
-                .literal("margin", "0")
-                .parse::<f64>()
-                .ok()
-                .filter(|n| (0.0..=80.).contains(n))
-                .unwrap_or(80.);
-            let width = if self.literal("paper", r#""letter""#) == r#""letter""# {
-                215.9
-            } else {
-                210.
-            };
-            let column = if margin == 0. {
-                360.
-            } else {
-                (width - 2. * margin) * 72.27 / 25.4
-            };
             for length in FLOAT_LENGTHS {
                 let key = length.argument;
                 let stored = self.literal(key, "");
@@ -220,12 +243,13 @@ impl Document<'_> {
                         min: 0,
                         max: 120,
                         raw: None,
-                        measure: (key == "caption_indent").then_some(column),
+                        unit: "pt",
                     }
                     .read(text),
                 );
             }
         }
+        self.paper_controls(&mut out);
         out
     }
 
@@ -236,6 +260,14 @@ impl Document<'_> {
         methods: &[super::Method],
         fields: impl IntoIterator<Item = (&'n Number, String)>,
     ) -> Option<Edit> {
+        let fields: Vec<_> = fields.into_iter().collect();
+        if self
+            .frame()
+            .problem(fields.iter().map(|(n, s)| (*n, s.as_str())))
+            .is_some()
+        {
+            return None;
+        }
         let mut head = self.head.to_owned();
         for method in methods {
             if let Some(value) = method.replacement() {

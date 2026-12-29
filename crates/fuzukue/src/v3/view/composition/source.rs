@@ -5,7 +5,7 @@ use std::ops::Range;
 mod methods;
 mod numbers;
 pub(super) use methods::{engine, Method};
-pub(super) use numbers::{Group, Number, Problem};
+pub(super) use numbers::{Frame, Group, Number, Problem};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Kind {

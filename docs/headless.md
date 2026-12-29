@@ -53,9 +53,10 @@ V3_SHOT_PROJECT=1 V3_SHOT_TEX=refs bash scripts/shot.sh --fuzukue-v3 /tmp/v3-ref
 `V3_SHOT_PAGES=advanced` は図を含む AMS 原稿で［詳細設定…］を開きます。
 `advanced-custom.png` では基本の組み方と改ページの指定が異なる状態を、
 `advanced-invalid.png` では範囲外の値を反映できない状態を確認できます。
-全角の小数と 0 pt を含む7項目を反映し、取り消しとやり直し、タブごとの
-リセットとキャンセルを検査します。図表の設定と反映後の紙面は
-`advanced-figures.png`、`advanced-changed.png` に保存します。
+`advanced-leading-invalid.png` では 12 pt の本文に対して行送りが狭すぎる状態を確認できます。
+全角の小数と 0 pt を含む12項目を反映し、取り消しとやり直し、タブごとの
+リセットとキャンセルを検査します。図表と版面の設定、反映後の紙面は
+`advanced-figures.png`、`advanced-paper.png`、`advanced-changed.png` に保存します。
 
 ### 紙面での選択と書式変更を確認する
 

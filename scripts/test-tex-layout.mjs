@@ -178,6 +178,18 @@ test("one invalid TeX command cancels the entire paste", () => {
     assert.throws(()=>layout.readRegisters("amsart",base,"% \\tolerance=250"));
 });
 
+test("text area measurements use the units of the class", () => {
+    const label = (doc, key) => layout.fields(doc).find(f => f.key === key).label;
+    for (const doc of ["amsart", "jsarticle", "ltjsbook", "xearticle"]) {
+        assert.match(label(doc,"size"), /（pt）$/);
+    }
+    for (const [doc,key] of [["article","size"],["article","indent"],["write_japanese","em"]]) {
+        assert.match(label(doc,key), /（bp）$/);
+        assert.match(label(doc,"leading"), /（bp）$/);
+    }
+    assert.match(label("write_japanese","indent"), /全角/);
+});
+
 test("the Fuzukue template retains its running title and uses character units", () => {
     const original = readFileSync(new URL("../crates/fuzukue/src/v3/document.yu", import.meta.url), "utf8");
     const input = layout.read(original);

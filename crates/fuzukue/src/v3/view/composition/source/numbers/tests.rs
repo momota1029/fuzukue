@@ -67,7 +67,7 @@ fn never_replace_functions_or_legacy_fallbacks() {
     let src =
         "amsart(hyphen_pages=true, balance=custom(1, 2), float_sep=config.gap, manuscript::get())";
     let settings = Document::read(src).unwrap().numbers();
-    assert_eq!(settings.len(), 24);
+    assert_eq!(settings.len(), 29);
     assert!(settings
         .iter()
         .filter(|n| n.group == Group::Native || n.key == "float_sep")
@@ -125,7 +125,7 @@ fn field_bounds_and_defaults_are_specific_to_the_document() {
     let ams = num("amsart(margin=80, paper=\"a4\", manuscript::get())");
     let grid = num("write_japanese(manuscript::get())");
     let js = num("jsbook(manuscript::get())");
-    assert_eq!((ams.len(), grid.len(), js.len()), (24, 18, 15));
+    assert_eq!((ams.len(), grid.len(), js.len()), (29, 23, 22));
     for (fields, club, display) in [
         (&ams, "10000", "50"),
         (&grid, "10000", "10000"),
@@ -153,10 +153,9 @@ fn field_bounds_and_defaults_are_specific_to_the_document() {
     ] {
         assert_eq!(gap.normalized(bad), Err(Problem::Points));
     }
-    assert_eq!(
-        field("caption_indent").normalized("72"),
-        Err(Problem::Measure)
-    );
+    let narrow = r#"amsart(margin=80, paper="a4", manuscript::get())"#;
+    assert!(update(narrow, &[("caption_indent", "72")]).is_none());
+    assert!(update(narrow, &[("caption_indent", "72"), ("margin", "70.5")]).is_some());
     assert_eq!(field("caption_indent").normalized("71").unwrap(), "71");
     assert_eq!(
         field("broken_penalty").normalized("-10000"),
@@ -166,4 +165,107 @@ fn field_bounds_and_defaults_are_specific_to_the_document() {
     assert_eq!(field("hyphen_limit").normalized("－１").unwrap(), "-1");
     assert_eq!(field("pretolerance").normalized("-1").unwrap(), "-1");
     assert_eq!(field("tolerance").normalized("-1"), Err(Problem::Integer));
+}
+
+#[test]
+fn leading_depends_on_the_new_size_and_on_clearing_an_explicit_value() {
+    let original = "amsart(size=10, leading=12.5, manuscript::get())";
+    assert!(update(original, &[("size", "12")]).is_none());
+    let valid = update(
+        original,
+        &[
+            ("size", "１２"),
+            ("leading", "１６．２５"),
+            ("indent", "8"),
+            ("margin", "22.5"),
+            ("emergency_stretch", "1.5"),
+        ],
+    )
+    .unwrap();
+    for pair in [
+        "size=12",
+        "leading=16.25",
+        "indent=8",
+        "margin=22.5",
+        "emergency_stretch=1.5",
+    ] {
+        assert!(valid.contains(pair), "{valid}");
+    }
+    let inherited = update(original, &[("size", "12"), ("leading", "")]).unwrap();
+    assert_eq!(inherited, "amsart(size=12, manuscript::get())");
+    let wide = "amsart(caption_indent=90, manuscript::get())";
+    assert!(update(wide, &[("margin", "80")]).is_none());
+    assert!(update(wide, &[("margin", "80"), ("caption_indent", "")]).is_some());
+}
+
+#[test]
+fn the_two_a4_templates_do_not_share_an_indent_unit() {
+    let native = "write_japanese(running=\"日英の組版\", manuscript::get())";
+    let grid = "article(manuscript::get())";
+    assert!(update(native, &[("em", "15")]).is_none());
+    assert!(update(native, &[("em", "12"), ("leading", "13")]).is_none());
+    assert!(update(native, &[("leading", "22"), ("lines", "39")]).is_none());
+    assert!(update(native, &[("chars", "14"), ("indent", "14")]).is_none());
+    let valid = update(
+        native,
+        &[
+            ("em", "11"),
+            ("chars", "35"),
+            ("lines", "34"),
+            ("leading", "19"),
+            ("indent", "2"),
+        ],
+    )
+    .unwrap();
+    assert!(valid.contains("running=\"日英の組版\""));
+    assert!(valid.contains("em=11"));
+    assert!(valid.contains("indent=2"));
+    assert!(update(grid, &[("chars", "14"), ("indent", "14")]).is_some());
+    assert!(update(grid, &[("chars", "14"), ("indent", "140")]).is_none());
+    assert!(update(grid, &[("chars", "60")]).is_none());
+    assert!(update(grid, &[("size", "9")]).is_none());
+}
+
+#[test]
+fn js_geometry_preserves_specific_margins_and_computed_lengths() {
+    let original = r#"jsarticle(stock="a6", parindent=(-1.0), manuscript::get())"#;
+    for bad in [
+        ("size", "13"),
+        ("columns", "3"),
+        ("stretch", "0.01"),
+        ("margin", "52.5"),
+        ("parskip", "240.1"),
+    ] {
+        assert!(update(original, &[bad]).is_none(), "{bad:?}");
+    }
+    let valid = update(
+        original,
+        &[
+            ("size", "11"),
+            ("columns", "2"),
+            ("stretch", "1.25"),
+            ("margin", "15"),
+            ("parskip", "4.5"),
+        ],
+    )
+    .unwrap();
+    assert!(valid.contains("parindent=(-1.0)"));
+    assert!(valid.contains("stretch=1.25"));
+    let automatic = update(&valid, &[("margin", "－１")]).unwrap();
+    assert!(!automatic.contains("margin="));
+    assert!(automatic.contains("parindent=(-1.0)"));
+    let computed = "amsart(margin=book.pad, caption_indent=98, manuscript::get())";
+    let result = update(computed, &[("broken_penalty", "0")]).unwrap();
+    assert!(result.contains("margin=book.pad, caption_indent=98,"));
+    assert!(result.contains("broken_penalty=0,"));
+    let individual = "jsbook(left=15, right=21, stretch=style.pitch, manuscript::get())";
+    let result = update(
+        individual,
+        &[("margin", "18"), ("stretch", "1.2"), ("parindent", "4.5")],
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        individual.replace("manuscript::get()", "parindent=4.5, manuscript::get()")
+    );
 }
