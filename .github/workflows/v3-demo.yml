@@ -24,20 +24,44 @@ env:
 jobs:
   fonts:
     runs-on: ubuntu-24.04
+    env:
+      FONT_PACKAGES: texlive-lang-japanese fonts-lmodern fonts-ipaexfont-gothic fonts-ipaexfont-mincho fonts-texgyre fonts-liberation texlive-base
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Extract preview fonts and redistribution licenses
+      - name: Resolve font packages against the current Ubuntu index
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-fonttools
-          mkdir -p packages/share
-          (cd packages && apt-get download texlive-lang-japanese fonts-lmodern fonts-ipaexfont-gothic fonts-ipaexfont-mincho fonts-texgyre fonts-liberation texlive-base)
+          mkdir -p packages/debs packages/share
+          apt-get --print-uris -o Acquire::ForceHash=SHA256 download $FONT_PACKAGES > packages/uris
+          awk '$4 ~ /^SHA256:/ {print substr($4,8) "  " $2}' packages/uris > packages/SHA256SUMS
+          test "$(wc -l < packages/SHA256SUMS)" -eq "$(wc -w <<< "$FONT_PACKAGES")"
           # Noble ships STIX 1. Use a pinned STIX Two package for script capitals.
-          curl -fsSL --retry 3 https://archive.ubuntu.com/ubuntu/pool/universe/f/fonts-stix/fonts-stix_2.13b171+ds-2_all.deb -o packages/stix.deb
-          echo '9e61ffc22b977d094168effebde46d33a7646847e4a85f009e4496e087fbeaed  packages/stix.deb' | sha256sum -c -
-          for archive in packages/*.deb; do dpkg-deb -x "$archive" packages/share; done
+          echo '9e61ffc22b977d094168effebde46d33a7646847e4a85f009e4496e087fbeaed  stix.deb' >> packages/SHA256SUMS
+      - uses: actions/cache@v4
+        with:
+          path: packages/debs
+          key: v3-ubuntu-fonts-${{ hashFiles('packages/SHA256SUMS') }}
+      - name: Extract preview fonts and redistribution licenses
+        run: |
+          cd packages/debs
+          if ! sha256sum --check --status ../SHA256SUMS >/dev/null 2>&1; then
+            # The runner's HTTP mirror may throttle large language packs.
+            # Use the paths selected by apt and verify the same digests.
+            while read -r uri archive rest; do
+              path=${uri#*/pool/}
+              path=${path%\'}
+              curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 \
+                "https://archive.ubuntu.com/ubuntu/pool/$path" -o "$archive" ||
+                apt-get download "${archive%%_*}"
+            done < ../uris
+            curl -fsSL --retry 3 https://archive.ubuntu.com/ubuntu/pool/universe/f/fonts-stix/fonts-stix_2.13b171+ds-2_all.deb -o stix.deb
+          fi
+          sha256sum --check ../SHA256SUMS
+          while read -r digest archive; do dpkg-deb -x "$archive" ../share; done < ../SHA256SUMS
+          cd ../..
           /usr/bin/python3 -B scripts/release/tex-fonts.py packages/share fonts
       - uses: actions/upload-artifact@v7
         with:
@@ -46,6 +70,9 @@ jobs:
           if-no-files-found: error
 
   build:
+    # The non-Windows builds consume this run's font archive.
+    # Compilation can finish before the Ubuntu mirror responds.
+    needs: fonts
     strategy:
       fail-fast: false
       matrix:
@@ -197,7 +224,7 @@ jobs:
           compression-level: 0
 
   windows-wsl:
-    if: ${{ !cancelled() && !inputs['intel-only'] }}
+    if: ${{ !cancelled() && needs.fonts.result == 'success' && !inputs['intel-only'] }}
     needs: [fonts, build]
     runs-on: windows-2025
     steps:
