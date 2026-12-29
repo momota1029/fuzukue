@@ -681,6 +681,15 @@ impl Document {
         }
         let loose = loose_fences(s);
         let nested_norm = self.layout.js.is_some() && s.contains(r"\|\|");
+        // An aligned inside an unnumbered display is one centred box.
+        // Keeping it distinct from align* also preserves the short skips
+        // and prevents a page break in the middle of that box.
+        let inner_display = depth == 0
+            && self.layout.ams.is_some()
+            && (self.text.ends_with(r"\[") || self.text.ends_with("$$"))
+            && s.trim_start().starts_with(r"\begin{aligned}")
+            && !s.contains(r"\label")
+            && !s.contains(r"\tag");
         let mut grid = Vec::new();
         let mut parens = 0usize;
         let mut square_ends = Vec::new();
@@ -1797,6 +1806,7 @@ impl Document {
                         "aligned" | "split" | "align" | "align*"
                             if cmd == "begin"
                                 && (nested
+                                    || inner_display && env == "aligned"
                                     || context != MathContext::Sequence
                                     || !grid.is_empty()) =>
                         {

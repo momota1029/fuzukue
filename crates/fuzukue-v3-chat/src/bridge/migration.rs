@@ -3787,6 +3787,24 @@ See \hyperref[eq:a]{\textsf{(\ref*{eq:a})}}.
     }
 
     #[test]
+    fn ams_inner_display_keeps_its_aligned_box_and_empty_left_cells() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[11pt]{amsart}
+\begin{document}
+\[\begin{aligned}
+  S_i(x) &= \int_X (x_i+y_i)\,d\mu_X\\
+         &= T_i(x).
+\end{aligned}\]
+\begin{align*}
+  x &= y\\
+  a &= b
+\end{align*}
+\end{document}",
+            &["aligned(", "& =T_i(x).", "x & =y \\", "a & =b"],
+        )
+    }
+
+    #[test]
     fn each_tagged_row_keeps_its_number_inside_a_display() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{amsart}
