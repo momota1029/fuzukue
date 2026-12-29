@@ -478,10 +478,12 @@ impl Server {
                 match r {
                     Request::Models => s.models(true),
                     Request::ModelPreferences => s.models(false),
-                    Request::SetModelPreferences { base, models } => {
-                        s.set_models(&base, models, false)
-                    }
-                    Request::SetModels { base, models } => s.set_models(&base, models, true),
+                    Request::SetModelPreferences {
+                        base,
+                        models,
+                        fast_mode,
+                    } => s.set_models(&base, models, false, fast_mode),
+                    Request::SetModels { base, models } => s.set_models(&base, models, true, None),
                     Request::WriteFile { path, base, bytes } => s.folders.write(&path, base, bytes),
                     Request::WritePdf { path, base, bytes } => {
                         s.folders.write_pdf(&path, base, bytes)

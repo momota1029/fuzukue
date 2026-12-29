@@ -113,6 +113,8 @@ pub(super) fn pdf_text(bytes: &[u8]) -> Result<String> {
 struct Workspace {
     additions: Option<std::path::PathBuf>,
     groups: usize,
+    speed_ready: Option<std::path::PathBuf>,
+    calls: u64,
     files: BTreeMap<String, String>,
     inbox: BTreeMap<String, InboxFile>,
     bridge: crate::Bridge,
@@ -146,6 +148,8 @@ impl Workspace {
         Self {
             additions: None,
             groups: 0,
+            speed_ready: None,
+            calls: 0,
             files,
             inbox: BTreeMap::new(),
             bridge: Default::default(),
@@ -184,6 +188,26 @@ impl Workspace {
             self.groups += 1;
         }
         Ok(())
+    }
+
+    // Wait only for this stream's decision, never for a model. If the CLI
+    // lacks notifications or the counter is out of sync, fail open once.
+    fn wait_for_speed(&mut self) {
+        let Some(path) = &self.speed_ready else {
+            return;
+        };
+        self.calls += 1;
+        let started = std::time::Instant::now();
+        while let Ok(meta) = path.symlink_metadata() {
+            if !meta.is_file() || meta.len() >= self.calls {
+                return;
+            }
+            if started.elapsed() >= std::time::Duration::from_millis(100) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.speed_ready = None;
     }
 
     fn call(&mut self, params: &Value) -> Result<Value> {
@@ -287,7 +311,9 @@ fn respond(workspace: &mut Workspace, request: Value) -> Option<Value> {
             out
         }
         Some("tools/call") => {
-            let (failed, text) = match workspace.call(&request["params"]) {
+            let result = workspace.call(&request["params"]);
+            workspace.wait_for_speed();
+            let (failed, text) = match result {
                 Ok(value) if value["type"] == "image" => {
                     return Some(
                         json!({"jsonrpc":"2.0","id":id,"result":{"content":[value],"isError":false}}),
@@ -352,6 +378,7 @@ pub fn serve_workspace() -> Result<()> {
     let snapshot: Snapshot = serde_json::from_slice(&data)?;
     let mut workspace = Workspace::new(snapshot.input);
     workspace.additions = snapshot.additions;
+    workspace.speed_ready = Some(std::path::Path::new(&path).with_file_name(crate::fast::READY));
     workspace.inbox = snapshot.inbox;
     workspace.bridge = snapshot.bridge;
     if snapshot.propose {

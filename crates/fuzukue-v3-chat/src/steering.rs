@@ -140,6 +140,10 @@ impl Delivery {
         });
     }
 
+    pub(crate) fn speed_error(self, message: &'static str) {
+        let _ = self.receipt.send(Err(message));
+    }
+
     pub(crate) fn rejected(self) {
         let _ = self
             .receipt

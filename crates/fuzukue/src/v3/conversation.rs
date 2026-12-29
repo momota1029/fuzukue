@@ -555,6 +555,22 @@ fn header(turn: &Turn, reply: SharedString) -> Div {
                     .child(super::models::model_label(model, &turn.effort, turn.fast)),
             )
         })
+        .when(
+            turn.fast_mode.is_some()
+                && !local
+                && !model.is_empty()
+                && !fuzukue_v3::AgentRun::external(agents::turn_model(turn)),
+            |row| {
+                let automatic = turn.fast_mode == Some(fuzukue_v3::FastMode::Auto);
+                let mut row = row;
+                if !turn.fast {
+                    row = row.child(div().text_color(rgb(MUTED)).child(tr!("v3-speed-normal")));
+                }
+                row.when(automatic, |r| {
+                    r.child(div().text_color(rgb(MUTED)).child(tr!("v3-speed-auto")))
+                })
+            },
+        )
         .when_some(agents::processors(turn), |row, models| {
             row.child(
                 div()

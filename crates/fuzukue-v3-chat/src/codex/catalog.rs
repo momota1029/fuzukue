@@ -218,6 +218,9 @@ pub(super) struct Rpc {
 }
 impl Rpc {
     pub(super) async fn start(cmd: &mut Command) -> Result<Self> {
+        Self::open(cmd, false).await
+    }
+    pub(super) async fn open(cmd: &mut Command, live_settings: bool) -> Result<Self> {
         let mut child = cmd.spawn().context("Could not start Codex")?;
         #[cfg(unix)]
         let _group = super::Group(
@@ -237,12 +240,11 @@ impl Rpc {
             #[cfg(windows)]
             _job,
         };
-        rpc.call(
-            1,
-            "initialize",
-            json!({"clientInfo":{"name":"fuzukue-v3","version":"3.0.0"}}),
-        )
-        .await?;
+        let mut hello = json!({"clientInfo":{"name":"fuzukue-v3","version":"3.0.0"}});
+        if live_settings {
+            hello["capabilities"] = json!({"experimentalApi":true});
+        }
+        rpc.call(1, "initialize", hello).await?;
         rpc.send(json!({"method":"initialized","params":{}}))
             .await?;
         Ok(rpc)
@@ -257,7 +259,7 @@ impl Rpc {
         self.send(json!({"id":id,"method":method,"params":params}))
             .await?;
         loop {
-            let mut message = self.read().await?;
+            let mut message = self.read(false).await?;
             if message["id"] == id {
                 if !message["error"].is_null() {
                     return Err(super::stream::failure(&message["error"]));
@@ -267,7 +269,7 @@ impl Rpc {
             }
         }
     }
-    pub(super) async fn read(&mut self) -> Result<Value> {
+    pub(super) async fn read(&mut self, live: bool) -> Result<Value> {
         const LIMIT: usize = 5 * 1024 * 1024;
         (&mut self.output)
             .take((LIMIT - self.partial.len()) as u64)
@@ -281,7 +283,9 @@ impl Rpc {
             .map_err(|_| anyhow::anyhow!("Invalid Codex frame"))?;
         self.partial.clear();
         ensure!(
-            message["id"].is_null() || message["method"].is_null(),
+            message["id"].is_null()
+                || message["method"].is_null()
+                || (live && message["method"] == "item/tool/call"),
             "Unexpected Codex request"
         );
         Ok(message)

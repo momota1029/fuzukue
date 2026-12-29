@@ -10,6 +10,8 @@ pub mod office;
 pub mod replica;
 pub mod router;
 pub mod skills;
+mod speed;
+pub use speed::FastMode;
 pub mod wire;
 pub mod yumark_images;
 use serde::{Deserialize, Serialize};
@@ -531,6 +533,8 @@ pub enum Request {
     ModelCatalog,
     ModelPreferences,
     SetModelPreferences {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast_mode: Option<FastMode>,
         base: String,
         models: Models,
     },
@@ -894,6 +898,8 @@ pub enum Reply {
     },
     Models {
         revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast_mode: Option<FastMode>,
         models: Models,
     },
     WorkspacePage {
@@ -1094,6 +1100,9 @@ pub struct Supplement {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    /// The effective policy for this turn. "fast" is the latest requested tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<FastMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_workers: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -73,6 +73,10 @@ impl Document {
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Conversation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<fuzukue_v3_chat::FastMode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast_once: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<fuzukue_v3::InboxItem>,
     pub turns: Vec<Turn>,
@@ -152,6 +156,7 @@ pub struct Store {
     pub drafts: HashMap<(String, String, String), String>,
     threads: Vec<Thread>,
     models: fuzukue_v3::Models,
+    fast_mode: Option<fuzukue_v3::FastMode>,
     _lock: File,
 }
 pub(crate) fn legal(name: &str) -> bool {
@@ -229,6 +234,16 @@ fn basic(models: &fuzukue_v3::Models) -> fuzukue_v3::Models {
     basic
 }
 
+// Keep the basic model list and the model objects on the wire compatible.
+// The mode participates in the revision and the same atomic tuning write.
+#[derive(Serialize, Deserialize)]
+struct Tuning {
+    #[serde(flatten)]
+    models: fuzukue_v3::Models,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fast_mode: Option<fuzukue_v3::FastMode>,
+}
+
 fn tuning(home: &Path, basic: &fuzukue_v3::Models) -> Result<PathBuf> {
     Ok(home.join(format!("reasoning-{}.json", key(basic)?)))
 }
@@ -253,6 +268,22 @@ impl Store {
         }
         Ok(())
     }
+    pub fn fast_mode(&self) -> fuzukue_v3::FastMode {
+        // Preserve existing explicit Fast checkboxes, including servers
+        // which opted into automatic switching before the UI was available.
+        self.fast_mode.unwrap_or_else(|| {
+            if self.home.join("fast-auto").is_file() {
+                fuzukue_v3::FastMode::Auto
+            } else {
+                fuzukue_v3::FastMode::On
+            }
+        })
+    }
+
+    fn model_revision(&self) -> Result<String> {
+        key(&(&self.models, self.fast_mode()))
+    }
+
     pub fn models(&self, legacy: bool) -> Result<Reply> {
         let models = if legacy {
             basic(&self.models)
@@ -260,7 +291,8 @@ impl Store {
             self.models.clone()
         };
         Ok(Reply::Models {
-            revision: key(&self.models)?,
+            revision: self.model_revision()?,
+            fast_mode: (!legacy).then(|| self.fast_mode()),
             models,
         })
     }
@@ -269,8 +301,9 @@ impl Store {
         base: &str,
         models: fuzukue_v3::Models,
         legacy: bool,
+        fast_mode: Option<fuzukue_v3::FastMode>,
     ) -> Result<Reply> {
-        if key(&self.models)? != base {
+        if self.model_revision()? != base {
             return Ok(Reply::Conflict);
         }
         models.validate_codex()?;
@@ -282,11 +315,18 @@ impl Store {
                 "推論の強さと Fast を扱えるクライアントで変更してください"
             );
         }
+        // Older clients omit the field. Saving their settings must not
+        // silently turn a server-wide speed limit back off.
+        let fast_mode = fast_mode.or(self.fast_mode);
         let extra = tuning(&self.home, &next)?;
         // Stage the tuning first. Switching the basic file commits both.
         // A tuning-only edit needs just one atomic replacement or removal.
-        if next != models {
-            replace(&extra, &serde_json::to_vec_pretty(&models)?)?;
+        if next != models || fast_mode.is_some() {
+            let tuned = Tuning {
+                models: models.clone(),
+                fast_mode,
+            };
+            replace(&extra, &serde_json::to_vec_pretty(&tuned)?)?;
         } else if extra.try_exists()? {
             fs::remove_file(&extra)?;
         }
@@ -295,11 +335,12 @@ impl Store {
                 &self.home.join("models.json"),
                 &serde_json::to_vec_pretty(&next)?,
             )?;
-            if self.models != previous {
+            if self.models != previous || self.fast_mode.is_some() {
                 let _ = fs::remove_file(tuning(&self.home, &previous)?);
             }
         }
         self.models = models;
+        self.fast_mode = fast_mode;
         self.models(legacy)
     }
     pub fn configured(
@@ -389,18 +430,22 @@ impl Store {
         };
         models.validate()?;
         let extra = tuning(&home, &models)?;
-        let models = if extra.try_exists()? {
-            let tuned: fuzukue_v3::Models = serde_json::from_slice(&fs::read(extra)?)?;
+        let (models, fast_mode) = if extra.try_exists()? {
+            let Tuning {
+                models: tuned,
+                fast_mode,
+            } = serde_json::from_slice(&fs::read(extra)?)?;
             tuned.validate()?;
             ensure!(
                 basic(&tuned) == models,
                 "Reasoning settings do not match model preferences"
             );
-            tuned
+            (tuned, fast_mode)
         } else {
-            models
+            (models, None)
         };
         Ok(Self {
+            fast_mode,
             folders: crate::folders::Folders::new(&root, &home),
             models,
             threads,

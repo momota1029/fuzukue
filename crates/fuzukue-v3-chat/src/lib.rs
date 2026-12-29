@@ -18,7 +18,9 @@ mod coordination;
 pub use coordination::Coordination;
 mod codex;
 mod demo;
+mod fast;
 pub use agents::{prepare, route, PendingMerge};
+pub use fuzukue_v3::FastMode;
 mod isolated;
 pub use isolated::{integrate_topic, topic_head};
 mod models;
@@ -50,6 +52,7 @@ const MAX_INPUT: usize = 384 * 1024;
 /// Clones share the process budget across concurrent conversations.
 #[derive(Clone)]
 pub struct Config {
+    speed: Option<fast::Policy>,
     coordination: Option<Coordination>,
     tools: Vec<String>,
     supervised: bool,
@@ -136,6 +139,7 @@ impl Config {
     }
     fn isolated(self) -> Self {
         Self {
+            speed: self.speed,
             coordination: self.coordination,
             tools: self.tools,
             supervised: self.supervised,
@@ -325,6 +329,7 @@ impl Config {
     /// Deterministic local example. Never invokes an external program.
     pub fn demo() -> Self {
         Self {
+            speed: None,
             coordination: None,
             tools: vec![],
             supervised: false,
@@ -559,6 +564,8 @@ async fn execute(
     tx: mpsc::Sender<Event>,
 ) -> Result<Output> {
     let planning = config.permission == fuzukue_v3::PermissionMode::Plan;
+    let short = config.speed.is_some() && config.light_input(&input);
+    config = config.short_call(short);
     if config.development.is_empty() && !planning {
         if input.references.is_none() {
             if let Some(output) = bridge::command::direct(&config, &input.message, &tx).await? {
@@ -589,7 +596,7 @@ async fn execute(
             let _ = tx
                 .send(Event::Tuning {
                     effort: model.effort.clone(),
-                    fast: model.fast,
+                    fast: config.fast(model.fast),
                 })
                 .await;
         }
@@ -704,7 +711,9 @@ async fn execute(
     }
     let mut workers = JoinSet::new();
     for (index, task) in plan.tasks.iter().cloned().enumerate() {
-        let config = config.clone();
+        let config = config
+            .clone()
+            .short_call(short && plan.tasks.len() == 1 && fast::short(&task));
         let input = Arc::clone(&input);
         let tx = tx.clone();
         if config.executable.is_none() {
@@ -746,6 +755,15 @@ async fn execute(
     }
 
     let _ = tx.send(Event::Synthesizing).await;
+    let config = config.short_call(false);
+    if config.speed.is_some() && config.models.default.fast {
+        let _ = tx
+            .send(Event::Tuning {
+                effort: config.models.default.effort.clone(),
+                fast: config.fast(true),
+            })
+            .await;
+    }
     let result: Synthesis = match config.executable.as_ref() {
         Some(path) => {
             codex::invoke(

@@ -1,7 +1,7 @@
 //! Edit a local draft of the server-wide model policy. Only Save writes it.
 //! A stale revision never replaces newer settings or erases the draft.
 use crate::appearance::rgb;
-use fuzukue_v3::{wire::Endpoint, ModelOption, ModelRule, Models, Reply, Request};
+use fuzukue_v3::{wire::Endpoint, FastMode, ModelOption, ModelRule, Models, Reply, Request};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -124,6 +124,8 @@ pub(super) struct Panel {
     rows: Vec<Row>,
     default_effort: String,
     default_fast: bool,
+    fast_mode: Option<FastMode>,
+    stored_mode: Option<FastMode>,
     pub(super) catalog: Vec<ModelOption>,
     legacy: bool,
     advanced: bool,
@@ -152,6 +154,8 @@ impl Panel {
             catalog: vec![],
             default_effort: String::new(),
             default_fast: false,
+            fast_mode: None,
+            stored_mode: None,
             legacy: false,
             advanced: false,
             querying: false,
@@ -226,7 +230,7 @@ impl Panel {
     }
 
     pub(super) fn unsaved(&self, cx: &App) -> bool {
-        self.busy() || self.stored != self.draft(cx)
+        self.busy() || self.stored != self.draft(cx) || self.fast_mode != self.stored_mode
     }
 
     fn busy(&self) -> bool {
@@ -263,7 +267,13 @@ impl Panel {
             .await;
             let _ = view.update_in(cx, |this, w, cx| {
                 this.status = match reply {
-                    Ok(Reply::Models { revision, models }) => {
+                    Ok(Reply::Models {
+                        revision,
+                        models,
+                        fast_mode,
+                    }) => {
+                        this.stored_mode = fast_mode;
+                        this.fast_mode = fast_mode;
                         if !save {
                             this.legacy = legacy;
                             this.default_effort.clone_from(&models.effort);
@@ -302,12 +312,18 @@ impl Panel {
             return;
         };
         let models = self.draft(cx);
-        if models != self.stored && models.validate_codex().is_ok() {
+        if (models != self.stored || self.fast_mode != self.stored_mode)
+            && models.validate_codex().is_ok()
+        {
             self.request(
                 if self.legacy {
                     Request::SetModels { base, models }
                 } else {
-                    Request::SetModelPreferences { base, models }
+                    Request::SetModelPreferences {
+                        base,
+                        models,
+                        fast_mode: self.fast_mode,
+                    }
                 },
                 w,
                 cx,
@@ -632,7 +648,7 @@ impl Render for Panel {
         let disabled =
             self.busy() || (self.revision.is_none() && !matches!(self.status, Status::Conflict));
         let draft = self.draft(cx);
-        let changed = self.stored != draft;
+        let changed = self.stored != draft || self.fast_mode != self.stored_mode;
         let invalid = draft.validate_codex().err();
         let (status, color) = match &self.status {
             Status::Loading => (tr!("v3-loading").to_owned(), MUTED),
@@ -685,6 +701,43 @@ impl Render for Panel {
                             })),
                     ),
             )
+            .when_some(self.fast_mode, |form, current| {
+                let mut modes = h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(div().font_semibold().child(tr!("v3-speed")));
+                for (mode, label) in [
+                    (FastMode::Auto, tr!("v3-speed-auto")),
+                    (FastMode::On, tr!("v3-speed-always")),
+                    (FastMode::Off, tr!("v3-speed-never")),
+                ] {
+                    modes = modes.child(
+                        Button::new(format!("models-speed-{mode:?}"))
+                            .label(label)
+                            .toggled(current == mode)
+                            .when(current == mode, |b| b.primary())
+                            .disabled(disabled || self.revision.is_none())
+                            .on_click(cx.listener(move |panel, _, w, cx| {
+                                if !panel.busy()
+                                    && panel.revision.is_some()
+                                    && !w.has_marked_text(cx)
+                                {
+                                    panel.fast_mode = Some(mode);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                form.child(
+                    v_flex().flex_none().gap_1().child(modes).child(
+                        div()
+                            .whitespace_normal()
+                            .text_size(px(13.))
+                            .text_color(rgb(MUTED))
+                            .child(tr!("v3-speed-help")),
+                    ),
+                )
+            })
             .when(
                 self.querying || (self.catalog.is_empty() && !self.demo),
                 |f| {

@@ -102,7 +102,7 @@ def mock(args, prompt, log):
             if arg.startswith("model_reasoning_effort="):
                 entry.append(json.loads(arg.split("=", 1)[1]))
         tiers = [a for a in args if a.startswith("service_tier=")]
-        if tiers:
+        if tiers and tiers != ['service_tier="default"']:
             assert tiers == ['service_tier="fast"']
             entry.append("fast")
         print(json.dumps(entry), file=stream)

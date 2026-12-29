@@ -221,6 +221,10 @@ def fixture(folder, api):
         '[mcp_servers.personal-tool]\ncommand="touch"\n'
         f'args=[{json.dumps(str(folder / "personal-tool"))}]\n'
         '[plugins."sample@local"]\nenabled=true\n'
+        # The desktop profile must still support live steering in restricted
+        # turns, without starting the personal server or notifier above.
+        '[shell_environment_policy.set]\n'
+        f'NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S = "{"ab" * 32}"\n'
     )
     url = f"http://127.0.0.1:{api.server_port}/v1"
     options = []

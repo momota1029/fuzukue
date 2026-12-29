@@ -71,11 +71,12 @@ impl Server {
                 serde_json::json!({"titles":titles,"items":parts,"guidance":team.guidance})
             );
             let _permit = self.jobs.try_acquire().context("依頼が集中しています")?;
+            let mode = self.store.lock().unwrap().fast_mode();
             let (response, input, output) = self.runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(38),
                     fuzukue_v3_chat::route(
-                        self.chat.clone(),
+                        self.chat.clone().with_fast_mode(mode),
                         fuzukue_v3_chat::Model::new(team.front, team.front_effort, team.front_fast),
                         prompt,
                     ),

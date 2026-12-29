@@ -346,17 +346,19 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     if options.no_subagents && !personal {
         command.arg("--no-subagents");
     }
+    if let Stage::Worker { index, .. } = stage {
+        if let (Some(tx), Some(_)) = (events, &config.speed) {
+            let mut worker = config.models.default.clone();
+            worker.fast = config.fast(worker.fast);
+            let _ = tx.send(super::Event::Reassigned(index, worker)).await;
+        }
+    }
     if matches!(stage, Stage::Select { .. }) {
         // This runs before every answer. A one-integer classification does
         // not need the reasoning effort chosen for the answer itself.
         set_model(&mut command, &config.models.default.id, "low", false)?;
     } else {
-        set_model(
-            &mut command,
-            &config.models.default.id,
-            &config.models.default.effort,
-            config.models.default.fast,
-        )?;
+        configure_model(&mut command, config)?;
     }
     for option in [
         "approval_policy=\"never\"",
@@ -454,7 +456,14 @@ pub(super) async fn invoke<T: DeserializeOwned>(
     let answer = async {
         match stream {
             Some((rpc, tx)) => {
-                stream::answer(rpc, std::str::from_utf8(&prompt)?, response, tx).await
+                stream::answer(
+                    rpc,
+                    std::str::from_utf8(&prompt)?,
+                    response,
+                    tx,
+                    workspace.as_ref(),
+                )
+                .await
             }
             None if json_output => {
                 exchange_events(&mut command, &prompt, drafts, false).await?;
@@ -617,6 +626,16 @@ impl Drop for Group {
     }
 }
 
+fn configure_model(command: &mut Command, config: &Config) -> Result<()> {
+    let model = &config.models.default;
+    let fast = config.fast(model.fast);
+    // Pin normal explicitly. A personal app-server may otherwise inherit Fast.
+    if config.speed.is_some() && !fast {
+        command.args(["-c", r#"service_tier="default""#]);
+    }
+    set_model(command, &model.id, &model.effort, fast)
+}
+
 fn set_model(command: &mut Command, model: &str, effort: &str, fast: bool) -> Result<()> {
     if fast {
         command.args(["-c", r#"service_tier="fast""#]);
@@ -775,13 +794,8 @@ pub(super) async fn develop(
             .arg("-c")
             .arg(format!("sandbox_workspace_write.network_access={network}"));
     }
-    set_model(
-        &mut command,
-        &config.models.default.id,
-        &config.models.default.effort,
-        config.models.default.fast,
-    )?;
-    let _workspace = if isolated {
+    configure_model(&mut command, config)?;
+    let workspace = if isolated {
         if options.no_subagents {
             command.arg("--no-subagents");
         }
@@ -852,8 +866,14 @@ pub(super) async fn develop(
     // These workers have no steering session or shared draft.
     if options.remote && !isolated {
         if let Some(session) = stream::connect(&command, dir.path(), config, Some(network)).await {
-            let output =
-                stream::answer(session, std::str::from_utf8(&prompt)?, Value::Null, tx).await?;
+            let output = stream::answer(
+                session,
+                std::str::from_utf8(&prompt)?,
+                Value::Null,
+                tx,
+                workspace.as_ref(),
+            )
+            .await?;
             let reply = String::from_utf8(output)?;
             ensure!(
                 !reply.trim().is_empty() && reply.len() <= 512 * 1024,

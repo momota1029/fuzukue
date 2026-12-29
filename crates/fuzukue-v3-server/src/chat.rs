@@ -1,7 +1,7 @@
 use super::{store::Store, Server};
 use anyhow::{ensure, Context, Result};
 use fuzukue_v3::{stamp, Phase, Reply, Turn, Worker};
-use fuzukue_v3_chat::{self as chat, Event, Input, Output};
+use fuzukue_v3_chat::{self as chat, Event, FastMode, Input, Output};
 #[cfg(test)]
 use std::collections::BTreeMap;
 
@@ -491,12 +491,48 @@ impl Server {
         ensure!(!doc.active(), "この対話では別の依頼を処理中です");
         ensure!(!conflict, "同じ範囲で別の作業を処理中です");
         let permit = permit.context("依頼が集中しています")?;
+        // Explicit commands are local and never invoke a model.
+        let enabled = !self.demo;
+        let default_mode = store.fast_mode();
+        let mut turn_mode = None;
+        let control = enabled && !queued && names.is_empty() && FastMode::control(&message);
+        let mut chat = chat;
+        let mut local_reply = String::new();
+        if control {
+            if let Some(mode) = FastMode::command(&message) {
+                doc.fast_mode = Some(mode);
+                doc.fast_once = false;
+            } else if FastMode::reset(&message) {
+                doc.fast_mode = None;
+                doc.fast_once = false;
+            } else if FastMode::once(&message) {
+                doc.fast_once = true;
+            }
+            let mode = doc.fast_mode.unwrap_or(default_mode).label();
+            let next = if doc.fast_once {
+                "次の依頼だけ Fast を優先。その後は元の設定に戻ります。"
+            } else {
+                ""
+            };
+            local_reply = format!("この対話の速度は「{mode}」。{next}モデル・担当ごとに Fast がオンのときだけ使えます。自動では短い質問や振り分けを Fast、重い作業や最終確認を通常にします。対応する対話では、AI が作業中にも工程に合わせて通常と Fast を切り替えます。\n\n/fast auto … 自動　/fast on … Fast 固定　/fast off … 通常固定　/fast once … 次の依頼だけ Fast　/fast default … サーバー設定に戻す\n作業中の補足での変更は、その依頼の残りだけに適用します。");
+        } else if enabled {
+            let mode = if queued {
+                default_mode
+            } else if std::mem::take(&mut doc.fast_once) {
+                FastMode::On
+            } else {
+                doc.fast_mode.unwrap_or(default_mode)
+            };
+            turn_mode = Some(mode);
+            chat = chat.with_fast_mode(mode);
+        }
         let mut remaining = 96 * 1024usize;
         let mut history = doc
             .turns
             .iter()
             .rev()
             .filter(|t| t.phase != Phase::Failed)
+            .filter(|t| !enabled || !t.attachments.is_empty() || !FastMode::control(&t.message))
             .take(10)
             .take_while(|t| {
                 let len = t.message.len()
@@ -511,7 +547,16 @@ impl Server {
                 remaining -= len;
                 true
             })
-            .map(|t| (t.user_message(), t.reply.clone()))
+            .map(|t| {
+                let mut message = t.message.clone();
+                for s in &t.supplements {
+                    if !enabled || !s.attachments.is_empty() || !FastMode::control(&s.message) {
+                        message.push_str("\n\n");
+                        message.push_str(&s.input());
+                    }
+                }
+                (message, t.reply.clone())
+            })
             .collect::<Vec<_>>();
         history.reverse();
         if let Some(launch) = launch {
@@ -533,7 +578,14 @@ impl Server {
             read_workers,
             agents: agents.clone(),
             permission: Some(permission),
-            cancellable: true,
+            fast_mode: turn_mode,
+            cancellable: !control,
+            phase: if control {
+                Phase::Done
+            } else {
+                Phase::Planning
+            },
+            reply: local_reply,
             skill_bases,
             notebook,
             attachments: names.clone(),
@@ -554,6 +606,9 @@ impl Server {
             }
         } else {
             store.commit(&file, document)?;
+        }
+        if control {
+            return Ok(Reply::Accepted);
         }
         let app_id = references
             .as_ref()
@@ -745,12 +800,18 @@ impl Server {
             if !finished {
                 return;
             }
-            if let Ok(doc) = store.doc(&file) {
+            if let Ok(mut doc) = store.doc(&file) {
                 drop(store);
                 if let Some(turn) = doc
-                    .room(&file, &room)
-                    .and_then(|r| r.turns.iter().find(|t| t.id == id))
+                    .room_mut(&room)
+                    .ok()
+                    .and_then(|r| r.turns.iter_mut().find(|t| t.id == id))
                 {
+                    // Filter only the detached copy used for retrieval. User
+                    // controls remain visible in the actual turn transcript.
+                    if enabled {
+                        turn.supplements.retain(|s| !s.attachments.is_empty() || !FastMode::control(&s.message));
+                    }
                     if let Err(e) = fuzukue_v3::memory::remember_in(&owner.home, &file, &room, turn)
                     {
                         eprintln!("memory: {e:#}");
@@ -799,6 +860,11 @@ fn progress(store: &mut Store, file: &str, app: &str, id: &str, event: Event) ->
         Event::Draft(_) => unreachable!(),
         Event::Steering(available) => t.steerable = available,
         Event::Supplement(mut delivery) => {
+            if delivery.uploads.is_empty() {
+                if let Some(mode) = FastMode::command(&delivery.note.message) {
+                    t.fast_mode = Some(mode);
+                }
+            }
             delivery.note.after = t.progress.len();
             t.supplements.push(delivery.note.clone());
             let result = store
