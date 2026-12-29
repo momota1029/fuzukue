@@ -171,9 +171,8 @@ impl Document {
                 .or_else(|| scene::coordinates::graph(units, source, text))
             {
                 graph.write(self, depth, scale)?;
-                self.notes.insert(
-                    "図のラベルと数式を編集可能な節点に変換。曲線と矢印の先端は近似".into(),
-                );
+                self.notes
+                    .insert("図の座標とラベルを編集できる図に変換。曲線と矢印の先端は近似".into());
                 return Ok(true);
             }
         }

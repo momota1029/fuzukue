@@ -3377,6 +3377,36 @@ Body.
     }
 
     #[test]
+    fn tikz_without_text_preserves_physical_units_inside_a_float() -> Result<()> {
+        let s = r"\documentclass[11pt]{amsart}
+\usepackage{tikz}
+\begin{document}
+\begin{figure}[htbp]\centering
+  \begin{tikzpicture}
+    \draw (0,0) -- (4,0);
+    \draw (0,0) -- (0,3);
+    \draw (0,3) -- (4,0);
+  \end{tikzpicture}
+  \caption{A triangle.}\label{fig:triangle}
+\end{figure}
+See \ref{fig:triangle}.
+\end{document}";
+        let doc = normalize::Document::parse(s, false)?;
+        let code = doc.markers.join("\n");
+        assert_eq!(code.matches(r"\segment(").count(), 3, "{code}");
+        assert!(!code.contains(r"\drawing("), "{code}");
+        verify_layout_fixture(
+            s,
+            &[
+                r"\sketch:",
+                r"\segment((0, 0), (4, 0))",
+                r"\segment((0, 3), (4, 0))",
+                r#"\figcaption(ref="fig_triangle")"#,
+            ],
+        )
+    }
+
+    #[test]
     fn a_picture_without_text_still_generates_vector_paths() -> Result<()> {
         let s = r"\documentclass{article}
 \begin{document}
@@ -3387,7 +3417,15 @@ Body.
 \qbezier(2,8)(20,29)(34,10)
 \end{picture}
 \end{document}";
-        verify_layout_fixture(s, &[r"\drawing(", "line(pt(", "circle(pt(", "polyline("])
+        verify_layout_fixture(
+            s,
+            &[
+                r#"\sketch(unit="mm", canvas=(40, 30))"#,
+                r"\segment(vector=true, (2, 10), (37, 10))",
+                r"\ring(",
+                r"\quadratic((2, 8), (20, 29), (34, 10))",
+            ],
+        )
     }
 
     #[test]

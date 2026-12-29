@@ -1543,6 +1543,40 @@ def moved_figures(root):
     request(root, "clean")
 
 
+def sketch_coordinates(root):
+    fixture(root)
+    main, draft = (root / p for p in (ENTRY, DRAFT))
+    source = r"""\documentclass[11pt]{amsart}
+\usepackage{tikz}
+\begin{document}
+\begin{figure}[htbp]\centering
+  \begin{tikzpicture}
+    \draw (0,0) -- (4,0); % Retain a comment after the base.
+    \draw (0,0) -- (0,3);
+    \draw (0,3) -- (4,0);
+  \end{tikzpicture}
+  \caption{A triangle.}\label{fig:sides}
+\end{figure}
+\end{document}
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    text = draft.read_text(encoding="utf-8")
+    assert r"\sketch:" in text and text.count(r"\segment(") == 3
+    # Only move one of two coincident endpoints. Keep the other line
+    # untouched and merge the coauthor's caption edit.
+    change(draft, "(4, 0)", "(6, 0)")
+    change(main, "A triangle.", "An open triangle.")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(b"(4,0)", b"(6,0)", 1).replace(b"A triangle.", b"An open triangle.")
+    assert main.read_bytes() == expected, main.read_bytes()
+    assert "An open triangle." in draft.read_text(encoding="utf-8")
+    change(main, "(0,3)", "(0,2.5)")
+    request(root, "applied", DRAFT, "sync")
+    assert draft.read_text(encoding="utf-8").count("(0, 2.5)") == 1
+    request(root, "clean", DRAFT)
+
+
 def picture(root):
     # In a long document the text on a pin is shorter than a matching
     # phrase. The caption deliberately repeats it.
@@ -3521,6 +3555,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

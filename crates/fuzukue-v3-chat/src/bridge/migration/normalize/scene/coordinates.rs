@@ -382,7 +382,9 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
             _ => return None,
         }
     }
-    (!p.graph.labels.is_empty() && !p.graph.paths.is_empty()).then_some(p.graph)
+    // A sketch reserves its own box even when none of its paths has a
+    // node. Keep the original units, stroke and colour in that case.
+    (!p.graph.paths.is_empty()).then_some(p.graph)
 }
 
 #[cfg(test)]

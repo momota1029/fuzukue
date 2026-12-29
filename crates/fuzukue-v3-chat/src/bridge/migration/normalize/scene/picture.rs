@@ -307,14 +307,14 @@ impl<'a> Picture<'a> {
                 }
             });
         }
-        (!labels.is_empty()).then_some(nodes::Graph {
+        Some(nodes::Graph {
             axes,
             labels,
             paths,
         })
     }
 
-    // Other classes and pictures without labels use the standard drawing
+    // Other classes and oversized pictures use the standard drawing
     // primitive. Validate every item before emitting any part of the picture.
     fn drawing(&self, src: &str, fg: Color) -> Option<String> {
         let (w, h) = (self.size.0 / CM, self.size.1 / CM);
@@ -389,9 +389,8 @@ impl Document {
         let src = &self.text[..self.preamble_end];
         if let Some(graph) = self.layout.dimensions().and_then(|js| pic.graph(js, src)) {
             graph.write(self, depth, 1.)?;
-            self.notes.insert(
-                "picture の座標と数式ラベルを編集できる図に変換。曲線と矢印の先端は近似".into(),
-            );
+            self.notes
+                .insert("picture の座標を編集できる図に変換。曲線と矢印の先端は近似".into());
         } else if let Some(draw) =
             pic.drawing(src, self.layout.theme.as_ref().map_or([0; 3], |t| t.fg))
         {
