@@ -1,6 +1,6 @@
 //! Direct, document-wide amsart settings. Read literal register assignments
 //! in source order, leaving dynamic TeX and local groups to the author.
-use super::super::super::registers::{caption_length, CAPTION_LENGTHS};
+use super::super::super::registers::{float_length, FLOAT_LENGTHS};
 use super::super::{
     group,
     jsclasses::{decimal, key_values, preamble_commands, Dimensions},
@@ -85,7 +85,8 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     let mut spread = None;
     let mut normal = Some(12.);
     let mut indent = normal;
-    let mut captions = CAPTION_LENGTHS.map(|key| Some(f64::from(key.points)));
+    let mut lengths =
+        FLOAT_LENGTHS.map(|key| key.elastic.is_none().then_some(f64::from(key.points)));
     let mut lmodern = false;
     let factor = |t: &str| group(t).and_then(|(value, _)| value.trim().parse::<f64>().ok());
     for (cmd, tail) in preamble_commands(s) {
@@ -108,7 +109,7 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
             _ if matches!(
                 cmd,
                 "normalparindent" | "parindent" | "setlength" | "addtolength"
-            ) || caption_length(cmd).is_some() =>
+            ) || float_length(cmd).is_some() =>
             {
                 let (name, raw) = if matches!(cmd, "setlength" | "addtolength") {
                     let Some((key, rest)) = group(tail) else {
@@ -131,11 +132,10 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
                     "normalparindent" => &mut normal,
                     "parindent" => &mut indent,
                     _ => {
-                        let Some(i) = CAPTION_LENGTHS.iter().position(|key| key.name == name)
-                        else {
+                        let Some(i) = FLOAT_LENGTHS.iter().position(|key| key.name == name) else {
                             continue;
                         };
-                        &mut captions[i]
+                        &mut lengths[i]
                     }
                 };
                 *slot = if cmd == "addtolength" {
@@ -157,10 +157,10 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     if let Some(n) = indent.filter(|v| (0.0..=120.).contains(v) && v.round() != 12.) {
         fields.push(format!("indent={}", n.round() as u32));
     }
-    for (key, length) in CAPTION_LENGTHS.into_iter().zip(captions) {
+    for (key, length) in FLOAT_LENGTHS.into_iter().zip(lengths) {
         if let Some(value) = length.filter(|v| (0.0..=120.0).contains(v)) {
             let pt = (value * 1000.).round() / 1000.;
-            if pt != f64::from(key.points)
+            if (key.elastic.is_some() || pt != f64::from(key.points))
                 && (key.name != "captionindent" || 2. * pt * 72. / 72.27 < units.measure)
             {
                 fields.push(format!("{}={}", key.argument, decimal(pt)));
@@ -279,6 +279,28 @@ mod tests {
         for reset in [r"\numexpr 3+4\relax", "75.5", "1x", "10001", "-10000"] {
             let out = writer(&format!(r"\clubpenalty=10\clubpenalty={reset}"));
             assert!(!out.contains("club_penalty"), "{out}");
+        }
+    }
+
+    #[test]
+    fn float_gaps_distinguish_rigid_lengths_from_the_class_skips() {
+        assert_eq!(
+            writer(
+                r"\intextsep=1pc
+                \setlength{\textfloatsep}{1.5em}
+                \floatsep=6pt \addtolength{\floatsep}{.5pt}
+                {\intextsep=8pt}"
+            ),
+            "amsart(in_text_sep=12, text_float_sep=15, float_sep=6.5, manuscript::get())"
+        );
+        for header in [
+            r"\intextsep=12pt plus 6pt minus 4pt",
+            r"\setlength{\textfloatsep}{15pt plus 8pt minus 5pt}",
+            r"\addtolength{\floatsep}{5pt}",
+            r"\intextsep=9pt\intextsep=0.5\baselineskip",
+            r"\floatsep=121pt \textfloatsep=-1pt",
+        ] {
+            assert_eq!(writer(header), writer(""), "{header}");
         }
     }
 

@@ -1,34 +1,56 @@
 //! The import and patch paths must agree on the TeX spelling, the
 //! document class default, and what counts as a literal assignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct CaptionLength {
+pub(super) struct FloatLength {
     pub name: &'static str,
     pub argument: &'static str,
     pub points: u8,
+    /// Class stretch and shrink, in points. An explicit assignment
+    /// of the same natural width removes both components.
+    pub elastic: Option<(u8, u8)>,
 }
 
-pub(super) const CAPTION_LENGTHS: [CaptionLength; 3] = [
-    CaptionLength {
+pub(super) const FLOAT_LENGTHS: [FloatLength; 6] = [
+    FloatLength {
         name: "captionindent",
         argument: "caption_indent",
         points: 36,
+        elastic: None,
     },
-    CaptionLength {
+    FloatLength {
         name: "abovecaptionskip",
         argument: "above_caption_skip",
         points: 12,
+        elastic: None,
     },
-    CaptionLength {
+    FloatLength {
         name: "belowcaptionskip",
         argument: "below_caption_skip",
         points: 12,
+        elastic: None,
+    },
+    FloatLength {
+        name: "intextsep",
+        argument: "in_text_sep",
+        points: 12,
+        elastic: Some((6, 4)),
+    },
+    FloatLength {
+        name: "textfloatsep",
+        argument: "text_float_sep",
+        points: 15,
+        elastic: Some((8, 5)),
+    },
+    FloatLength {
+        name: "floatsep",
+        argument: "float_sep",
+        points: 12,
+        elastic: Some((6, 4)),
     },
 ];
 
-pub(super) fn caption_length(name: &str) -> Option<CaptionLength> {
-    CAPTION_LENGTHS
-        .into_iter()
-        .find(|length| length.name == name)
+pub(super) fn float_length(name: &str) -> Option<FloatLength> {
+    FLOAT_LENGTHS.into_iter().find(|length| length.name == name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

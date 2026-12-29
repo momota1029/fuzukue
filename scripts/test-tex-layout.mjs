@@ -149,6 +149,23 @@ test("AMS captions use TeX points in a mixed paste and preserve independent page
     assert.throws(()=>layout.build("amsart",{...values,margin:"80",paper:"a4",caption_indent:"80"}));
 });
 
+test("AMS float gaps distinguish fixed, zero and inherited lengths",()=>{
+    const base=layout.initial("amsart");
+    const source='amsart(\r\n    in_text_sep=12, text_float_sep=8,\r\n    tags="right", float_sep=0, manuscript::get())\r\n\r\n...\r\nBody.';
+    const initial=layout.read(source);
+    assert.equal(layout.build("amsart",initial.values,initial).registers.length,3);
+    const reset=edit(source,{in_text_sep:"-1",text_float_sep:"-1",float_sep:"-1"});
+    assert.equal(reset,'amsart(\r\n    tags="right", manuscript::get())\r\n\r\n...\r\nBody.');
+    const {values}=layout.readRegisters("amsart",base,"\\intextsep=1pc \\textfloatsep 15pt \\floatsep=0pt");
+    const result=layout.build("amsart",values);
+    assert.deepEqual([...result.registers],["\\setlength{\\intextsep}{12pt}",
+        "\\setlength{\\textfloatsep}{15pt}","\\setlength{\\floatsep}{0pt}"]);
+    assert.deepEqual({...layout.read(result.call).values},{...values});
+    assert.throws(()=>layout.build("amsart",{...base,in_text_sep:"-0.1"}));
+    assert.throws(()=>layout.readRegisters("amsart",base,"\\intextsep=-1pt"));
+    assert.throws(()=>layout.readRegisters("jsarticle",layout.initial("jsarticle"),"\\floatsep=6pt"));
+});
+
 test("one invalid TeX command cancels the entire paste", () => {
     const base=layout.initial("amsart");
     for (const suffix of ["\\foo=1","\\brokenpenalty=10001","\\clubpenalty -10000",

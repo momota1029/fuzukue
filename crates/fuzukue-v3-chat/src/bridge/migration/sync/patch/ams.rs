@@ -2,7 +2,7 @@
 //! printer. The rest of the preamble must be identical in both printouts.
 //! The caller imports the patched project again before it can be written.
 use super::super::super::registers::{
-    caption_length, register, CaptionLength, Register, CAPTION_LENGTHS, REGISTERS,
+    float_length, register, FloatLength, Register, FLOAT_LENGTHS, REGISTERS,
 };
 use super::super::super::syntax::{command, document_commands, group, option};
 use super::{BTreeMap, Leaf, Patch};
@@ -12,7 +12,7 @@ use std::ops::Range;
 enum Key {
     Leading,
     Indent,
-    Caption(CaptionLength),
+    Length(FloatLength),
     Integer(Register),
     Bottom,
     Stretch,
@@ -25,7 +25,13 @@ impl Key {
         match self {
             Self::Leading => "1",
             Self::Indent => "12pt",
-            Self::Caption(length) => return format!("{}pt", length.points),
+            Self::Length(length) => {
+                let pts = length.points;
+                return match length.elastic {
+                    None => format!("{pts}pt"),
+                    Some((plus, minus)) => format!("{pts}pt plus {plus}pt minus {minus}pt"),
+                };
+            }
             Self::Integer(reg) => return reg.initial(ams).to_string(),
             Self::Bottom => r"\flushbottom",
             Self::Stretch => "0em",
@@ -45,7 +51,7 @@ impl Key {
             Self::Indent => format!(
                 r"\setlength{{\normalparindent}}{{{value}}}{newline}\setlength{{\parindent}}{{\normalparindent}}"
             ),
-            Self::Caption(length) => format!(r"\setlength{{\{}}}{{{value}}}", length.name),
+            Self::Length(length) => format!(r"\setlength{{\{}}}{{{value}}}", length.name),
             Self::Integer(reg) => format!(r"\{}={value}", reg.name),
             Self::Bottom | Self::Optical | Self::LatinModern => value.into(),
             Self::Stretch => format!(r"\setlength{{\emergencystretch}}{{{value}}}"),
@@ -81,11 +87,9 @@ fn literal(line: &str) -> Option<(Key, &str)> {
             match (cmd, name.trim()) {
                 ("setlength", r"\normalparindent" | r"\parindent") => (Key::Indent, v, "pt"),
                 ("setlength", r"\emergencystretch") => (Key::Stretch, v, "em"),
-                ("setlength", name) => (
-                    Key::Caption(caption_length(name.strip_prefix('\\')?)?),
-                    v,
-                    "",
-                ),
+                ("setlength", name) => {
+                    (Key::Length(float_length(name.strip_prefix('\\')?)?), v, "")
+                }
                 ("renewcommand", r"\baselinestretch") => (Key::Leading, v, ""),
                 _ => return None,
             }
@@ -95,14 +99,14 @@ fn literal(line: &str) -> Option<(Key, &str)> {
         _ => {
             let tail = rest.trim_start();
             (
-                Key::Caption(caption_length(cmd)?),
+                Key::Length(float_length(cmd)?),
                 tail.strip_prefix('=').unwrap_or(tail),
                 "",
             )
         }
     };
     let value = value.trim();
-    let number = if matches!(key, Key::Caption(_)) {
+    let number = if matches!(key, Key::Length(_)) {
         ["pt", "pc", "em", "ex", "mm", "cm", "bp", "in"]
             .into_iter()
             .find_map(|unit| value.strip_suffix(unit))?
@@ -312,8 +316,8 @@ fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
         } else {
             Some(cmd)
         };
-        if let Some(length) = target.and_then(caption_length) {
-            found.remove(&Key::Caption(length));
+        if let Some(length) = target.and_then(float_length) {
+            found.remove(&Key::Length(length));
         }
         match cmd {
             "begin" => return Some((at, found)),
@@ -334,7 +338,7 @@ fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
                     | "raggedbottom"
                     | "flushbottom"
             ) || register(cmd).is_some()
-                || caption_length(cmd).is_some() =>
+                || float_length(cmd).is_some() =>
             {
                 // Bound the line scan on generated single-line preambles.
                 let start = input.ceil_char_boundary(at.saturating_sub(512));
@@ -395,7 +399,7 @@ pub(super) fn project(
     let mut insert = String::new();
     for key in [Key::Leading, Key::Indent]
         .into_iter()
-        .chain(CAPTION_LENGTHS.into_iter().map(Key::Caption))
+        .chain(FLOAT_LENGTHS.into_iter().map(Key::Length))
         .chain(REGISTERS.iter().copied().map(Key::Integer))
         .chain([Key::Bottom, Key::Stretch, Key::LatinModern, Key::Optical])
     {
@@ -589,6 +593,18 @@ mod tests {
             apply(plain, "", both).unwrap().0,
             plain.replace("\\begin", &format!("{both}\\begin"))
         );
+    }
+
+    #[test]
+    fn float_gaps_restore_the_flexible_class_skips() {
+        let original = "\\documentclass{amsart}\n\\intextsep=1pc % caption\n\\setlength{\\textfloatsep}{7pt}\n\\begin{document}";
+        let before = "\\setlength{\\intextsep}{12pt}\n\\setlength{\\textfloatsep}{7pt}\n";
+        let after = "\\setlength{\\textfloatsep}{0pt}\n\\setlength{\\floatsep}{9.5pt}\n";
+        let wanted = original
+            .replace("1pc", "12pt plus 6pt minus 4pt")
+            .replace("7pt", "0pt")
+            .replace("\\begin", "\\setlength{\\floatsep}{9.5pt}\n\\begin");
+        assert_eq!(apply(original, before, after).unwrap().0, wanted);
     }
 
     #[test]

@@ -124,7 +124,7 @@ pub(in super::super) fn definitions_sheet(source: &str) -> Option<String> {
                     super::parameters::layout_assignment(cmd, args)?
                 }
                 _ if matches!(cmd, "parindent" | "normalparindent" | "emergencystretch")
-                    || super::super::registers::caption_length(cmd).is_some() =>
+                    || super::super::registers::float_length(cmd).is_some() =>
                 {
                     super::parameters::layout_assignment(cmd, args)?
                 }

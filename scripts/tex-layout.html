@@ -252,6 +252,11 @@ function fields(doc){
       ["above_caption_skip","図と説明文の間（pt）",12,"abovecaptionskip"],
       ["below_caption_skip","説明文と表の間（pt）",12,"belowcaptionskip"]
     ])out.push({group:"captions",key,label,start:String(start),min:0,max:120,length,decimal:true});
+    for(const [key,label,auto,length] of [
+      ["in_text_sep","本文中の図表の前後（pt）",12,"intextsep"],
+      ["text_float_sep","ページ上部の図表と本文の間（pt）",15,"textfloatsep"],
+      ["float_sep","ページ上部の図表どうしの間（pt）",12,"floatsep"]
+    ])out.push({group:"floats",key,label,auto,start:"-1",min:0,max:120,length,decimal:true});
   }else if(grid){
     number("paper","chars",japanese?"1行の字数（全角）":"行の幅（10 bp 単位）",42,1,japanese?595:59);
     number("paper","lines","1ページの行数",38,1,japanese?281:70);
@@ -298,6 +303,7 @@ function presets(doc){
   if(grid)all.push(["和文と欧文の書体を分ける",{lmodern:true,english:true}]);
   if(ams)all.push(["A4 で校正する",{paper:"a4",size:11,leading:16.25,indent:8,margin:28}],
                   ["図表の説明文を広く使う",{caption_indent:18.5,above_caption_skip:7.5,below_caption_skip:6}],
+                  ["図表の前後を詰める",{in_text_sep:8,text_float_sep:10,float_sep:6}],
                   ["行端と字幅を整える",{protrusion:true,expansion:true,emergency_stretch:1.5}]);
   if(js)all.push(["和文に英文が混じる原稿",{emergency_stretch:2,broken_penalty:250,hyphen_limit:2}],
                   ["二段組みの配布資料",{columns:2,margin:22}]);
@@ -306,6 +312,7 @@ function presets(doc){
 function validate(doc,values){
   for(const f of fields(doc)){
     const v=values[f.key], n=Number(v);
+    if(f.auto && n===-1)continue;
     if(f.options){
       if(!Object.hasOwn(f.options,v))return [f.key,f.label+"の選択肢を確認してください。"];
     }else if(!(f.decimal?/^-?\d+(?:\.\d{1,10})?$/:/^-?\d+$/).test(v)||!(n>=f.min && n<=f.max)){
@@ -441,6 +448,16 @@ function revise(input,changed){
   for(const item of input.parts){
     const begin=input.call.indexOf(item,offset),key=item.split("=")[0].trim();
     out+=input.call.slice(offset,begin);
+    if(pending.get(key)===null){
+      // Clearing a rigid length restores the class glue. Keep the
+      // spacing before the key for the next argument in the call.
+      offset=begin+item.length;
+      const comma=/^\s*,\s*/.exec(input.call.slice(offset));
+      if(!comma)throw Error(key+" の区切りを読み取れません。");
+      offset+=comma[0].length;
+      pending.delete(key);
+      continue;
+    }
     if(pending.has(key)){
       out+=item.match(/^[^=]+=\s*/)[0]+pending.get(key);
       pending.delete(key);
@@ -470,7 +487,7 @@ function build(doc,v,input=null){
   for(const f of fs){
     const key=f.key,s=v[key];
     const literal=f.options?(Object.hasOwn(f.options,"true")?s:JSON.stringify(s)):s;
-    if(input && input.values[key]!==s)changed.set(f.group==="balance"?"balance":key,literal);
+    if(input && input.values[key]!==s)changed.set(f.group==="balance"?"balance":key,f.auto && +s===-1?null:literal);
     if(f.options?s===f.start:+s===+f.start)continue;
     const item=key+"="+literal;
     if(f.reg)registers.push("\\"+f.reg+"="+s);
@@ -543,6 +560,7 @@ const M=Layout;
 const groups={
   paper:"用紙と本文",
   captions:"図表の説明文",
+  floats:"図表と本文の間隔",
   pages:"段落の切れ目とページ下端",
   tex:"TeX 式の行分割",
   balance:"Yumark 式の英文の行分割",
@@ -550,6 +568,7 @@ const groups={
 };
 const tips={
   captions:"1行の説明文は中央に置きます。複数行では左右に同じ幅の余白を取ります。図の下と表の上で、説明文との間隔を別々に調整できます。",
+  floats:"空欄では AMS の標準の余白を使います。数字を入れると、その長さに固定します。0 にすると余白を取り除きます。ページ上部への移動は TeX 式の改ページで有効です。",
   ams:"本文は 8〜12 pt。余白と行送りは 0 でクラスの初期値です。行送りを変える場合は本文サイズに 2 pt 以上を加えます。",
   grid:"A4 の中央に、指定した幅と行数の本文領域を置きます。行の幅は 10 bp 単位です。1 bp は 1/72 インチです。",
   js:"余白と字下げは −1 でクラスの初期値です。用紙や段数の変更後は実際の紙面を確認してください。",
@@ -573,13 +592,15 @@ function control(f){
   if(f.options){
     for(const [value,text] of Object.entries(f.options))opt(input,value,text);
   }else{
-    input.type="number";input.required=true;input.min=f.min;input.max=f.max;
+    input.type="number";input.required=!f.auto;input.min=f.min;input.max=f.max;
     input.step=f.decimal?"any":"1";
-    input.title="初期値 "+f.start+" ／ "+f.min+" 〜 "+f.max;
+    if(f.auto)input.placeholder="標準 "+f.auto+" pt";
+    input.title=(f.auto?"空欄で標準値":"初期値 "+f.start)+" ／ "+f.min+" 〜 "+f.max;
   }
-  input.id="s-"+f.key;input.value=v[f.key];
+  input.id="s-"+f.key;input.value=f.auto && +v[f.key]===-1?"":v[f.key];
   input.addEventListener("input",()=>{
-    v[f.key]=input.value;$("preset").value="custom";
+    v[f.key]=f.auto && !input.value && !input.validity.badInput?f.start:input.value;
+    $("preset").value="custom";
     refresh();
   });
   label.append(title,input,key);
@@ -662,7 +683,8 @@ function refresh(){
     const changed=f.options?v[f.key]!==f.start:+v[f.key]!==+f.start;
     el.parentElement.classList.toggle("modified",changed);
     el.setAttribute("aria-invalid",String(error?.[0]===f.key));
-    if(el.value!==v[f.key] && document.activeElement!==el)el.value=v[f.key];
+    const shown=f.auto && +v[f.key]===-1?"":v[f.key];
+    if(el.value!==shown && document.activeElement!==el)el.value=shown;
   }
   const isTeX=lines!=="Yumark 式";
   $("s-overfull").parentElement.hidden=!isTeX&&v.overfull==="auto";
@@ -749,7 +771,9 @@ $("regSource").oninput=()=>{
     const parsed=M.readRegisters(doc,v,$("regSource").value);
     for(const item of parsed.updates){
       const line=document.createElement("p");
-      line.textContent=item.key+"　"+item.before+(item.before===item.after?"（同じ）":" → "+item.after);
+      const f=M.fields(doc).find(f=>f.key===item.key);
+      const before=f.auto && +item.before===-1?"標準 "+f.auto+" pt":item.before;
+      line.textContent=item.key+"　"+before+(item.before===item.after?"（同じ）":" → "+item.after);
       $("regDiff").append(line);
     }
     pasted=parsed;

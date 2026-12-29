@@ -268,6 +268,9 @@ TeX 側で後から段落を更新しても選択は残ります。
 | `caption_indent=18.5` | 複数行になる図表の説明文の左右の字下げ | `\captionindent` |
 | `above_caption_skip=7.5` | 図とその下の説明文の間隔 | `\abovecaptionskip` |
 | `below_caption_skip=6` | 表の上の説明文と表本体の間隔 | `\belowcaptionskip` |
+| `in_text_sep=8` | 本文中の図表の前後の間隔 | `\intextsep` |
+| `text_float_sep=10` | ページ上部の図表と本文の間隔 | `\textfloatsep` |
+| `float_sep=4` | ページ上部に続けて置いた図表どうしの間隔 | `\floatsep` |
 | `emergency_stretch=2` | 行が収まらない場合に使う語間の伸びを em で指定 | `\emergencystretch` |
 | `ragged_bottom=true` | ページ下端をそろえるために縦の空きを広げない | `\raggedbottom` |
 | `hyphen_pages=true` | 分綴した語の途中でも改ページを許可 | `\brokenpenalty=0` |
@@ -315,6 +318,26 @@ amsart(page_breaks="yumark", caption_indent=18.5,
 TeX に戻すと標準から変更した寸法が `\setlength` になります。改ページ方式の選択は
 Yumark 側に残ります。同期で取り込むのはプリアンブルの文書全体に対する固定寸法です。
 マクロの引数、条件分岐の中の指定や、伸縮量を含む寸法は取り込みません。
+
+### 図表と本文の間隔を変える
+
+「図表と本文の間隔」で指定する値も 0〜120 TeX pt です。
+空欄は AMS の標準値に従います。0 を入力すると該当する間隔がなくなります。
+説明文と図や表の間隔は「図表の説明文」で別に設定できます。
+
+```text
+amsart(in_text_sep=8, text_float_sep=10, float_sep=4, manuscript::get())
+```
+
+たとえば `\intextsep=1pc` を読み込むと `in_text_sep=12` になります。
+標準の自然長と同じ 12 pt でも、この指定は伸縮しません。設定を消して同期すると、
+TeX の対応する寸法も標準の `12pt plus 6pt minus 4pt` に戻ります。
+
+AMS の TeX 式改ページでは、`\figure_block(place="t")` はページ上部への
+配置を優先します。`place="htbp"` では、収まらなかった図を次のページに
+送って、図の後の本文を前のページの残りに組めます。`place="H"` は原稿の順を
+保ちます。Yumark 式の改ページでは原稿の順に組み、TeX に書き戻すときは
+どちらでも配置指定を保持します。
 
 ### 段落がページをまたぐ位置を調整する
 

@@ -2012,6 +2012,8 @@ def caption_settings(root):
 \captionindent=2pc % retain unit until edited
 \setlength{\abovecaptionskip}{7.5pt} % keep
 \belowcaptionskip=0pt
+\intextsep=12pt % explicit even at the class value
+\textfloatsep=18pt
 \begin{document}
 The first paragraph.
 
@@ -2027,17 +2029,23 @@ The second paragraph.
     settings = "caption_indent=24, above_caption_skip=7.5, below_caption_skip=0, "
     body = yu.read_text(encoding="utf-8")
     assert settings in body and r'\figcaption(ref="fig_note")' in body, body
+    change(yu, "in_text_sep=12, text_float_sep=18, ", "text_float_sep=8.5, float_sep=6, ")
     change(yu, settings, 'page_breaks="yumark", caption_indent=18.5, above_caption_skip=6, ')
     request(root, "applied", yu.name, "sync")
     expected = (original.replace(b"2pc", b"18.5pt").replace(b"7.5pt", b"6pt")
-                .replace(b"=0pt", b"=12pt"))
+                .replace(b"=0pt", b"=12pt")
+                .replace(b"12pt % explicit", b"12pt plus 6pt minus 4pt % explicit")
+                .replace(b"18pt", b"8.5pt")
+                .replace(b"\\begin{document}", b"\\setlength{\\floatsep}{6pt}\r\n\\begin{document}"))
     assert tex.read_bytes() == expected, tex.read_bytes()
     change(tex, "The first", "The revised first")
     change(tex, "18.5pt", "24pt")
+    change(tex, "8.5pt", "15pt")
     request(root, "applied", tex.name, "sync")
     body = yu.read_text(encoding="utf-8")
     assert 'page_breaks="yumark"' in body and "The revised first" in body, body
     assert "caption_indent=24, above_caption_skip=6" in body and "below_caption_skip" not in body, body
+    assert "text_float_sep=15, float_sep=6" in body and "in_text_sep" not in body, body
     request(root, "clean", yu.name, "sync")
 
 

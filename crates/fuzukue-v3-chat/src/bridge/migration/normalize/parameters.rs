@@ -91,13 +91,13 @@ pub(super) fn layout_assignment<'a>(cmd: &str, tail: &'a str) -> Option<&'a str>
         "hbadness" | "vbadness" => t = number(t, false)?,
         _ if register(cmd).is_some() => t = number(t, false)?,
         name if matches!(name, "emergencystretch" | "parindent" | "normalparindent")
-            || super::super::registers::caption_length(name).is_some() =>
+            || super::super::registers::float_length(name).is_some() =>
         {
             let unit = number(t, true)?.trim_start();
             t = ["em", "ex", "pt", "pc", "mm", "cm", "bp", "in", "zw"]
                 .iter()
                 .find_map(|u| unit.strip_prefix(u))?;
-            if super::super::registers::caption_length(name).is_some()
+            if super::super::registers::float_length(name).is_some()
                 && ["plus", "minus"]
                     .iter()
                     .any(|unit| t.trim_start().starts_with(unit))
