@@ -128,6 +128,27 @@ test("pasted TeX changes only named registers, with the last value in effect", (
     const next=layout.readRegisters(old.doc,old.values,"\\brokenpenalty=10000");
     assert.equal(layout.build(old.doc,next.values,old).call,old.call.replace("true","false"));
 });
+test("AMS captions use TeX points in a mixed paste and preserve independent page settings", () => {
+    const old=layout.read('amsart(page_breaks="yumark", manuscript::get())');
+    const paste=String.raw`\captionindent=2pc\tolerance=600
+\setlength{\abovecaptionskip}{7.5pt}\belowcaptionskip 0pt
+\captionindent 1.5pc\relax`;
+    const {values,updates}=layout.readRegisters(old.doc,old.values,paste);
+    assert.equal(updates.length,4);
+    assert.equal(values.page_breaks,"yumark");
+    const result=layout.build(old.doc,values,old);
+    assert.deepEqual([...result.registers],["\\setlength{\\captionindent}{18pt}",
+        "\\setlength{\\abovecaptionskip}{7.5pt}","\\setlength{\\belowcaptionskip}{0pt}",
+        "\\tolerance=600"]);
+    assert.deepEqual({...layout.read(result.call).values},{...values});
+    assert.throws(()=>layout.readRegisters("article",layout.initial("article"),paste));
+    for(const bad of ["\\captionindent=10", "\\belowcaptionskip=1pt plus 1pt",
+        "\\setlength{\\abovecaptionskip}{\\dimexpr 2pt}", "\\captionindent=11pc",
+        "\\setlength{\\tolerance}{1pt}", "\\abovecaptionskip=2cm"])
+        assert.throws(()=>layout.readRegisters("amsart",old.values,bad));
+    assert.throws(()=>layout.build("amsart",{...values,margin:"80",paper:"a4",caption_indent:"80"}));
+});
+
 test("one invalid TeX command cancels the entire paste", () => {
     const base=layout.initial("amsart");
     for (const suffix of ["\\foo=1","\\brokenpenalty=10001","\\clubpenalty -10000",

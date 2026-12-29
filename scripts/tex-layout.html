@@ -151,7 +151,7 @@ textarea{display:block;width:100%;padding:10px 12px;font:14px/1.55 var(--mono);r
    <p id="status" role="status" class="note"></p>
    <p id="instruction" class="note"></p>
    <details class="export">
-    <summary>TeX に渡る改行・改ページの値</summary>
+    <summary>TeX に渡る改行・改ページと図表の設定</summary>
     <p class="note">再出力する LaTeX のレジスタのうち、クラスの初期値から変えたものを表示します。同期できる項目は元の原稿の書き方にもよります。</p>
     <pre id="regs" tabindex="0"></pre>
     <p id="local" class="note"></p>
@@ -172,7 +172,7 @@ textarea{display:block;width:100%;padding:10px 12px;font:14px/1.55 var(--mono);r
 </dialog>
 <dialog id="registers" aria-labelledby="regTitle">
  <h2 id="regTitle">TeX の設定を取り込む</h2>
- <p class="note">改行・改ページに使う整数指定を貼り付けます。同じ項目は最後の指定が有効です。ここにない設定は変えません。</p>
+ <p class="note">改行・改ページの整数指定を貼り付けます。AMS 論文では図表の説明文の寸法も指定できます。同じ項目は最後の指定が有効です。</p>
  <details class="export">
   <summary>使えるコマンド</summary>
   <p id="regNames" class="note"></p>
@@ -247,6 +247,11 @@ function fields(doc){
     real("paper","leading","行送り（pt）",0,0,96);
     number("paper","indent","字下げ（pt）",12,0,120);
     choice("paper","tags","式番号の位置","left",{left:"左",right:"右"});
+    for(const [key,label,start,length] of [
+      ["caption_indent","左右の字下げ（pt）",36,"captionindent"],
+      ["above_caption_skip","図と説明文の間（pt）",12,"abovecaptionskip"],
+      ["below_caption_skip","説明文と表の間（pt）",12,"belowcaptionskip"]
+    ])out.push({group:"captions",key,label,start:String(start),min:0,max:120,length,decimal:true});
   }else if(grid){
     number("paper","chars",japanese?"1行の字数（全角）":"行の幅（10 bp 単位）",42,1,japanese?595:59);
     number("paper","lines","1ページの行数",38,1,japanese?281:70);
@@ -292,6 +297,7 @@ function presets(doc){
   }
   if(grid)all.push(["和文と欧文の書体を分ける",{lmodern:true,english:true}]);
   if(ams)all.push(["A4 で校正する",{paper:"a4",size:11,leading:16.25,indent:8,margin:28}],
+                  ["図表の説明文を広く使う",{caption_indent:18.5,above_caption_skip:7.5,below_caption_skip:6}],
                   ["行端と字幅を整える",{protrusion:true,expansion:true,emergency_stretch:1.5}]);
   if(js)all.push(["和文に英文が混じる原稿",{emergency_stretch:2,broken_penalty:250,hyphen_limit:2}],
                   ["二段組みの配布資料",{columns:2,margin:22}]);
@@ -309,6 +315,12 @@ function validate(doc,values){
   const v=values;
   if(kind(doc)==="ams" && +v.leading!==0 && +v.leading<+v.size+2)
     return ["leading","行送りは 0（自動）か "+(+v.size+2)+" pt 以上にします。"];
+  if(kind(doc)==="ams"){
+    const column=+v.margin===0?360:((v.paper==="a4"?210:215.9)-2*v.margin)*72.27/25.4;
+    if(2*v.caption_indent>=column)return ["caption_indent","左右の字下げの合計を本文の幅より小さくします。"];
+    for(const f of fields(doc).filter(f=>f.length))if(+v[f.key]!==Math.round(v[f.key]*1000)/1000)
+      return [f.key,"図表の寸法は小数第3位まで指定できます。"];
+  }
   if(kind(doc)==="grid"){
     const japanese=doc==="write_japanese",em=japanese?+v.em:10;
     if(em*v.chars>595.276)return ["chars","本文の幅が A4 の横幅を超えています。"];
@@ -462,6 +474,7 @@ function build(doc,v,input=null){
     if(f.options?s===f.start:+s===+f.start)continue;
     const item=key+"="+literal;
     if(f.reg)registers.push("\\"+f.reg+"="+s);
+    if(f.length)registers.push("\\setlength{\\"+f.length+"}{"+s+"pt}");
     if(f.group==="balance"){native.push(item);continue}
     if(both && key==="expansion")continue;
     if(local.includes(key))personal.push(key);
@@ -480,29 +493,33 @@ function build(doc,v,input=null){
   return {call,registers,personal,english:v.english==="true",count:changes.length,differs:changed.size>0};
 }
 // Only literal register assignments are accepted. Reject a whole paste
-// before changing any field if it includes a macro, scope, unit or formula.
+// before changing any field if it includes a macro, scope or formula.
 function readRegisters(doc,base,source){
-  const regs=fields(doc).filter(f=>f.reg),values={...base},updates=new Map();
+  const regs=fields(doc).filter(f=>f.reg||f.length),values={...base},updates=new Map();
   const text=source.replace(/%[^\r\n]*/g,"");
   const token=/\\([a-zA-Z@]+)\s*=?\s*([+-]?\d+)(?![^\\\s])/y;
+  const direct=/\\([a-zA-Z@]+)\s*=?\s*([+]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(pt|pc)(?![^\\\s])/y;
+  const length=/\\setlength\s*\{\s*\\([a-zA-Z@]+)\s*\}\s*\{\s*([+]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(pt|pc)\s*\}/y;
   const skip=/\s*(?:\\relax(?![a-zA-Z@])\s*)*/y;
   let i=0;
   while(i<text.length){
     skip.lastIndex=i;skip.exec(text);i=skip.lastIndex;
     if(i===text.length)break;
-    token.lastIndex=i;
-    const item=token.exec(text);
+    length.lastIndex=direct.lastIndex=token.lastIndex=i;
+    const item=length.exec(text)||direct.exec(text)||token.exec(text);
     const fail=message=>{throw Error(text.slice(0,i).split(/\r\n?|\n/).length+" 行目　"+message)};
-    if(!item)fail("コマンド名と整数を直接指定します。");
-    const [,name,digits]=item,f=regs.find(r=>r.reg===name);
+    if(!item)fail("整数か、pt または pc を付けた図表の寸法を直接指定します。");
+    const [,name,digits,unit]=item,f=regs.find(r=>(unit?r.length:r.reg)===name);
     if(!f)fail("\\"+name+" はここでは読み込めません。");
-    const number=Number(digits);
+    const number=Number(digits.replace(",","."))*(unit==="pc"?12:1);
     if(number<f.min || number>f.max)fail("\\"+name+" の範囲は "+f.min+" から "+f.max+" です。");
-    values[f.key]=String(number);
+    values[f.key]=String(unit?Math.round(number*1000)/1000:number);
     updates.set(name,{name,key:f.key,before:base[f.key],after:values[f.key]});
-    i=token.lastIndex;
+    i+=item[0].length;
   }
-  if(!updates.size)throw Error("整数の設定を1件以上貼り付けます。");
+  if(!updates.size)throw Error("設定を1件以上貼り付けます。");
+  const problem=validate(doc,values);
+  if(problem)throw Error(problem[1]);
   return {values,updates:[...updates.values()]};
 }
 function manuscript(doc,result,input=null){
@@ -525,12 +542,14 @@ const opt=(select,key,title)=>select.add(new Option(title,key));
 const M=Layout;
 const groups={
   paper:"用紙と本文",
+  captions:"図表の説明文",
   pages:"段落の切れ目とページ下端",
   tex:"TeX 式の行分割",
   balance:"Yumark 式の英文の行分割",
   optical:"欧文の書体と行端"
 };
 const tips={
+  captions:"1行の説明文は中央に置きます。複数行では左右に同じ幅の余白を取ります。図の下と表の上で、説明文との間隔を別々に調整できます。",
   ams:"本文は 8〜12 pt。余白と行送りは 0 でクラスの初期値です。行送りを変える場合は本文サイズに 2 pt 以上を加えます。",
   grid:"A4 の中央に、指定した幅と行数の本文領域を置きます。行の幅は 10 bp 単位です。1 bp は 1/72 インチです。",
   js:"余白と字下げは −1 でクラスの初期値です。用紙や段数の変更後は実際の紙面を確認してください。",
@@ -713,7 +732,8 @@ $("save").onclick=()=>{
 };
 let pasted=null;
 $("fromTex").onclick=()=>{
-  $("regNames").textContent=M.fields(doc).filter(f=>f.reg).map(f=>"\\"+f.reg).join("  ");
+  $("regNames").textContent=M.fields(doc).filter(f=>f.reg||f.length).map(f=>"\\"+(f.reg||f.length)).join("  ")+
+    (doc==="amsart"?"　記入例　\\captionindent=2pc　\\setlength{\\abovecaptionskip}{7.5pt}":"");
   $("regError").textContent=$("regSource").value="";
   $("regDiff").replaceChildren();
   $("regApply").disabled=true;
