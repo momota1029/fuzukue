@@ -2714,6 +2714,38 @@ f\colon X\to Y
     request(root, "clean", yu.name, "sync")
 
 
+def url_settings(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = b"\r\n".join((
+        br"\documentclass{amsart}",
+        br"\RequirePackage{hyperref, xurl, amssymb} % keep this comment",
+        br"\begin{document}",
+        br"A \texttt{sec:auxiliary-claim}; B \nolinkurl{sec:auxiliary-claim}; end.",
+        br"\end{document}", b"",
+    ))
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    draft = yu.read_text(encoding="utf8")
+    assert r'A \typewriter("sec:auxiliary-claim");; B \code("sec:auxiliary-claim");; end.' in draft, draft
+    change(yu, "xurl=true, ", "")
+    request(root, "applied", yu.name, "sync")
+    without = original.replace(b", xurl,", b",")
+    assert tex.read_bytes() == without, tex.read_bytes()
+    request(root, "clean", tex.name, "sync")
+    change(yu, "amsart(", "amsart(xurl=true, ")
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == without.replace(
+        br"\begin{document}", b"\\usepackage{xurl}\r\n" + br"\begin{document}")
+    request(root, "clean", yu.name, "sync")
+    before = tex.read_bytes()
+    change(yu, r'\typewriter("sec:auxiliary-claim")', r'\typewriter("sec:replacement-claim")')
+    request(root, "applied", yu.name, "sync")
+    assert tex.read_bytes() == before.replace(
+        br"\texttt{sec:auxiliary-claim}", br"\texttt{sec:replacement-claim}")
+    request(root, "clean", tex.name, "sync")
+
+
 def brace_settings(root):
     root.mkdir()
     for use_package in (False, True):
@@ -3779,6 +3811,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

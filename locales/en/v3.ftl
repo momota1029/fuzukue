@@ -758,6 +758,7 @@ v3-compose-tags = Equation numbers
 v3-compose-tag-left = Left
 v3-compose-tag-right = Right
 v3-compose-braces = Use mathtools brace spacing
+v3-compose-xurl = Allow breaks between letters and digits in URLs (xurl)
 v3-compose-optical = Latin text spacing
 v3-compose-protrusion = Protrusion
 v3-compose-expansion = Expansion

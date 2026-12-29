@@ -521,6 +521,7 @@ An argument in prose.
 % v12: sec:prev
 \section[Short]{Second}\label{sec:new}
 Text % v2: lem:inline
+\label{sec:unrelated}
 \% v2: lem:escaped
 \begin{verbatim}
 % v2: lem:literal
@@ -545,7 +546,11 @@ See \ref{X-lem:old}, \ref{X-lem:old}, \ref{X-prop:old}, \ref{X-sec:live},
     let mut manifest = serde_json::json!({});
     doc.record_manifest(&mut manifest);
     let hints = &manifest["external_reference_hints"];
-    assert_eq!(hints.as_object().unwrap().len(), 3, "{hints}");
+    assert_eq!(hints.as_object().unwrap().len(), 4, "{hints}");
+    assert_eq!(
+        hints["X-lem:inline"],
+        serde_json::json!([{"path":"other/chapter.tex","line":10,"version":"v2"}])
+    );
     assert_eq!(
         hints["X-lem:old"],
         serde_json::json!([

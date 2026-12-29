@@ -1178,6 +1178,7 @@ PDF のしおり用の文字列を分けます。たとえば `$q=0$` のしお�
 たとえば接頭辞が `P-` のとき、未解決の `\ref{P-lem:old}` に対して
 `.yu.map.json` の `project.external_reference_hints["P-lem:old"]` に
 参照先のプロジェクト相対パス、コメントの行番号（1 始まり）、版を記録します。
+本文の行末にこのコメントを付けた場合は、その行の情報だけを記録します。
 すぐ後にラベルがあれば、接頭辞を付ける前の名前も `nearby_label` に記録します。
 旧版と新版で結果の範囲が違うこともあるため、番号は `??` のままです。
 参照先の内容を確かめてから、参照元の TeX のラベル名を直して同期してください。
@@ -1341,6 +1342,15 @@ AMS の `quote` と `quotation` は段落を含む引用のまま編集できま
 引用の先頭の `\small` は `\quote(size="small"):` に、`\ttfamily` だけで書いた
 ファイル名などは `\code("file_name.tex")` に移ります。
 引用の直後に空行を置かず本文が続く場合は `\noindent()` を補って字下げを保ちます。
+
+長い識別子は元の改行規則で書き分けます。
+`\texttt{sec:auxiliary-claim}` を取り込んだ `\typewriter("sec:auxiliary-claim")` は
+語の途中で区切りません。`\nolinkurl{sec:auxiliary-claim}` に対応する
+`\code("sec:auxiliary-claim")` はコロンの直後で改行できます。
+AMS 原稿で `\usepackage{xurl}` を使うと `amsart(xurl=true, manuscript::get())` になり、
+URL 内の英数字にも改行候補が増えます。文書設定の［数式・字間］からも切り替えられます。
+コマンドのすぐ後ろに本文のセミコロンを置くときは `\code("file");; next` と書きます。
+最初のセミコロンがコマンドを閉じ、2 個目が本文に残ります。
 
 AMS 原稿では `\small` や `\large` の大きさが文書の基準サイズに従います。
 たとえば 11pt の原稿の `\small[Example]` は 10pt で、TeX に書き出すと

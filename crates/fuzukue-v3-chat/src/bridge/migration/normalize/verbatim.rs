@@ -24,6 +24,7 @@ fn code(mut text: &str) -> Option<String> {
     // Decode literal escapes only. Empty groups also occur between the
     // two hyphens in exported TeX, to suppress ligatures.
     let mut value = String::with_capacity(text.len());
+    let mut allow_break = false;
     while !text.is_empty() {
         if let Some(rest) = text.strip_prefix("{}") {
             text = rest;
@@ -40,7 +41,10 @@ fn code(mut text: &str) -> Option<String> {
                         "textbar" => '|',
                         "textless" => '<',
                         "textgreater" => '>',
-                        "allowbreak" => continue,
+                        "allowbreak" => {
+                            allow_break = true;
+                            continue;
+                        }
                         _ => return None,
                     });
                 }
@@ -54,7 +58,21 @@ fn code(mut text: &str) -> Option<String> {
             text = &text[ch.len_utf8()..];
         }
     }
-    Some(format!(r#"\code("{}")"#, quoted(&value, false)))
+    // A normal \texttt argument must not become a URL in either output.
+    // Use the explicit face for words that can acquire identifier breaks.
+    // Explicitly breakable paths and short literals retain ordinary code.
+    let fixed = !allow_break
+        && value.split_ascii_whitespace().any(|word| {
+            word.is_ascii()
+                && (word.len() >= 32
+                    || word.len() >= 14
+                        && word.contains([':', '/', '.', '_', '-', '['])
+                        && word
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"./_:-[]+,".contains(&b)))
+        });
+    let name = if fixed { "typewriter" } else { "code" };
+    Some(format!(r#"\{name}("{}")"#, quoted(&value, false)))
 }
 
 // A size declaration inside \texttt still uses a typewriter face.
@@ -622,6 +640,21 @@ fn text_quotes_do_not_escape_as_markdown_or_change_literal_tokens() {
             r#"\code("``foo''")"#,
             r#"\url("https://a.org/x''y")"#,
             r#"\chars("https://a.org/a''b")"#,
+        ]
+    );
+}
+
+#[test]
+fn typewriter_labels_keep_their_breaks_without_changing_paths() {
+    let mut d = Document::default();
+    d.render(r"\texttt{sec:auxiliary-claim} \nolinkurl{sec:auxiliary-claim} \texttt{\small prior\_run/revision.tex} \texttt{prior\_run/\allowbreak{}revision.tex}", 0).unwrap();
+    assert_eq!(
+        d.markers,
+        [
+            r#"\typewriter("sec:auxiliary-claim")"#,
+            r#"\code("sec:auxiliary-claim")"#,
+            r#"\small[\typewriter("prior_run/revision.tex")]"#,
+            r#"\code("prior_run/revision.tex")"#,
         ]
     );
 }

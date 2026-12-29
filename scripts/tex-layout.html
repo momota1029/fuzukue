@@ -277,6 +277,7 @@ function fields(doc){
   if(ams){
     flag("optical","lmodern","Latin Modern の寸法");
     flag("optical","mathtools","数式の上下の波括弧に mathtools の空きを使う");
+    flag("optical","xurl","URL の英数字の間でも改行する（xurl）");
     flag("optical","protrusion","句読点のぶら下げ");
     flag("optical","expansion","字幅の微調整");
   }
@@ -496,7 +497,7 @@ function build(doc,v,input=null){
     const key=f.key,s=v[key];
     const literal=f.options?(Object.hasOwn(f.options,"true")?s:JSON.stringify(s)):s;
     if(input && input.values[key]!==s){
-      const reset=(f.auto && +s===-1)||(s==="auto" && f.start==="auto")||(key==="mathtools" && s==="false");
+      const reset=(f.auto && +s===-1)||(s==="auto" && f.start==="auto")||(["mathtools","xurl"].includes(key) && s==="false");
       changed.set(f.group==="balance"?"balance":key,reset?null:literal);
     }
     if(f.options?s===f.start:+s===+f.start)continue;

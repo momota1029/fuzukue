@@ -20,6 +20,7 @@ enum Key {
     Bottom,
     Stretch,
     LatinModern,
+    Xurl,
     Optical,
     TagSide,
     Equations,
@@ -41,7 +42,7 @@ impl Key {
             Self::Integer(reg) => return reg.initial(ams).to_string(),
             Self::Bottom => r"\flushbottom",
             Self::Stretch => "0em",
-            Self::LatinModern => "",
+            Self::LatinModern | Self::Xurl => "",
             Self::Optical => r"\usepackage[activate=false]{microtype}",
             Self::TagSide => "leqno",
             Self::Equations | Self::Braces => "",
@@ -64,6 +65,7 @@ impl Key {
             Self::Bottom
             | Self::Optical
             | Self::LatinModern
+            | Self::Xurl
             | Self::Equations
             | Self::TagSide
             | Self::Braces => value.into(),
@@ -78,6 +80,7 @@ fn literal(line: &str) -> Option<(Key, &str)> {
     let (cmd, rest) = command(line)?;
     let (key, value, suffix) = match cmd {
         "usepackage" if line == r"\usepackage{lmodern}" => return Some((Key::LatinModern, line)),
+        "usepackage" if line == r"\usepackage{xurl}" => return Some((Key::Xurl, line)),
         "usepackage" if optics(line).is_some() => return Some((Key::Optical, line)),
         "raggedbottom" | "flushbottom" if rest.is_empty() => return Some((Key::Bottom, line)),
         _ if register(cmd).is_some() => {
@@ -141,7 +144,7 @@ fn literal(line: &str) -> Option<(Key, &str)> {
 
 // Limit removal to a literal, unambiguous package in the entry file.
 // Preserve any other names, all options, trailing comments and newlines.
-fn remove_lmodern(input: &str) -> Option<Range<usize>> {
+fn remove_package(input: &str, target: &str) -> Option<Range<usize>> {
     let mut result = None;
     for (s, name, tail) in document_commands(input) {
         if name == "begin" {
@@ -154,11 +157,7 @@ fn remove_lmodern(input: &str) -> Option<Range<usize>> {
         let (names, after) = group(rest)?;
         let start = names.as_ptr().addr() - input.as_ptr().addr();
         let parts: Vec<_> = names.split(',').collect();
-        for (i, raw) in parts
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.trim() == "lmodern")
-        {
+        for (i, raw) in parts.iter().enumerate().filter(|(_, n)| n.trim() == target) {
             let declaration = &s[..s.len() - after.len()];
             if result.is_some()
                 || declaration.contains(['%', '\n', '\r'])
@@ -482,6 +481,7 @@ pub(super) fn project(
             Key::Bottom,
             Key::Stretch,
             Key::LatinModern,
+            Key::Xurl,
             Key::Optical,
             Key::TagSide,
             Key::Equations,
@@ -516,8 +516,13 @@ pub(super) fn project(
             edits.push(numbering::tag_side(input, entry, value)?);
         } else if key == Key::Equations && value.is_empty() {
             edits.push(numbering::remove_sections(input, entry)?);
-        } else if key == Key::LatinModern && value.is_empty() {
-            let range = remove_lmodern(input)?;
+        } else if matches!(key, Key::LatinModern | Key::Xurl) && value.is_empty() {
+            let package = if key == Key::LatinModern {
+                "lmodern"
+            } else {
+                "xurl"
+            };
+            let range = remove_package(input, package)?;
             edits.push(Patch {
                 path: entry.into(),
                 start: range.start,
@@ -708,6 +713,7 @@ mod tests {
             restored,
             edited.replace("\\begin", "\\usepackage{lmodern}\n\\begin")
         );
+        let remove_lmodern = |s: &str| remove_package(s, "lmodern");
         assert_eq!(remove_lmodern(r"\usepackage[lighttt]{lmodern}"), None);
         assert_eq!(
             remove_lmodern(r"\newcommand{\f}{\usepackage{lmodern}}"),

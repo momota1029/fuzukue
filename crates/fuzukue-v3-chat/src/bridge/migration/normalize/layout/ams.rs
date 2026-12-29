@@ -127,6 +127,7 @@ pub(super) fn settings(
         FLOAT_LENGTHS.map(|key| key.elastic.is_none().then_some(f64::from(key.points)));
     let mut lmodern = false;
     let mut mathtools = false;
+    let mut xurl = false;
     let factor = |t: &str| group(t).and_then(|(value, _)| value.trim().parse::<f64>().ok());
     for (cmd, tail) in preamble_commands(s) {
         match cmd {
@@ -138,6 +139,7 @@ pub(super) fn settings(
                     for name in names.split(',').map(str::trim) {
                         lmodern |= name == "lmodern";
                         mathtools |= name == "mathtools";
+                        xurl |= name == "xurl";
                     }
                 }
             }
@@ -225,6 +227,9 @@ pub(super) fn settings(
         && (braces(s) || (braces(body) && braces(&super::super::strip_comments(body))))
     {
         fields.push("mathtools=true".to_owned());
+    }
+    if xurl {
+        fields.push("xurl=true".to_owned());
     }
     if lmodern {
         fields.push("lmodern=true".to_owned());

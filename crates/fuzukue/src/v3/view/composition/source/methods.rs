@@ -23,7 +23,7 @@ pub(in super::super) struct Method {
 impl Method {
     pub fn group(&self) -> Group {
         match self.key {
-            "microtype" | "mathtools" | "tags" | "equations" => Group::Typography,
+            "microtype" | "mathtools" | "xurl" | "tags" | "equations" => Group::Typography,
             _ => Group::Methods,
         }
     }
@@ -123,6 +123,7 @@ impl Document<'_> {
             add("equations", EQUATIONS[0], EQUATIONS);
             add("tags", TAGS[0], TAGS);
             add("mathtools", "false", FLAG);
+            add("xurl", "false", FLAG);
             let value = self.optical();
             rows.push(Method {
                 key: "microtype",
@@ -171,6 +172,7 @@ mod tests {
         choose(&mut m, "tags", TAGS[1]);
         choose(&mut m, "equations", EQUATIONS[1]);
         choose(&mut m, "mathtools", "true");
+        choose(&mut m, "xurl", "true");
         let apply = |methods: &[Method]| {
             let mut result = input.to_owned();
             let edit = doc.advanced_edit(methods, []).unwrap();
@@ -183,6 +185,7 @@ mod tests {
         assert_eq!(result.args["equations"].raw, EQUATIONS[1]);
         assert_eq!(result.args["tags"].raw, TAGS[1]);
         assert_eq!(result.args["mathtools"].raw, "true");
+        assert_eq!(result.args["xurl"].raw, "true");
         assert!(!original.replace("\r\n", "").contains('\n'));
         assert!(original.ends_with("\r\n...\r\n$ f:X $"));
         choose(&mut m, "microtype", "expansion");

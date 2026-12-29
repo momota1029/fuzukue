@@ -758,6 +758,7 @@ v3-compose-tags = 式番号の位置
 v3-compose-tag-left = 左
 v3-compose-tag-right = 右
 v3-compose-braces = 波括弧の空きに mathtools を使う
+v3-compose-xurl = URL の英数字の間でも改行する（xurl）
 v3-compose-optical = 欧文の行端と字幅
 v3-compose-protrusion = ぶら下げ
 v3-compose-expansion = 字幅調整

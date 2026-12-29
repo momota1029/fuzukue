@@ -35,6 +35,10 @@ test("AMS annotation spacing can be changed independently of optical text option
     assert.equal(layout.read(next).values.mathtools, "true");
     assert.equal(edit(next, {mathtools:"false"}), original);
     assert.equal(layout.initial("article").mathtools, undefined);
+    const urls = edit(original, {xurl:"true"});
+    assert.equal(layout.read(urls).values.xurl, "true");
+    assert.equal(edit(urls, {xurl:"false"}), original);
+    assert.equal(layout.initial("article").xurl, undefined);
 });
 
 test("Japanese AMS spacing changes neither the manuscript body nor a JS article", () => {

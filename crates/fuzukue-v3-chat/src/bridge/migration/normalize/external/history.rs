@@ -103,16 +103,15 @@ impl Catalog {
             }
             line += source[last..pos].matches('\n').count();
             last = pos;
-            if !source[..pos]
+            // An annotation at the end of a sentence belongs to that
+            // sentence, never to the next theorem or section.
+            let standalone = source[..pos]
                 .rsplit('\n')
                 .next()
                 .unwrap_or("")
                 .trim()
-                .is_empty()
-            {
-                continue;
-            }
-            let label = nearby(s);
+                .is_empty();
+            let label = if standalone { nearby(s) } else { None };
             for field in text.split(';') {
                 if self.history.count >= MAX_HINTS {
                     break;

@@ -11,6 +11,7 @@ fn name(key: &'static str) -> &'static str {
         "equations" => tr!("v3-compose-equations"),
         "tags" => tr!("v3-compose-tags"),
         "mathtools" => tr!("v3-compose-braces"),
+        "xurl" => tr!("v3-compose-xurl"),
         "microtype" => tr!("v3-compose-optical"),
         "overfull" => tr!("v3-compose-overfull"),
         "ragged_bottom" => tr!("v3-compose-ragged"),

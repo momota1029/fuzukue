@@ -822,6 +822,7 @@ def exercise_advanced(path):
     click(957, 257)
     click(950, 303)
     click(949, 349)
+    click(949, 395)
     shot("advanced-type")
     apply_y = 614
 
@@ -861,7 +862,7 @@ def exercise_advanced(path):
     wait(lambda: "caption_indent=18.5" in path.read_text(), "apply all tabs", timeout=12)
     changed = path.read_text()
     for text in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
-                 'equations="section"', 'tags="right"', "mathtools=true", "microtype=true",
+                 'equations="section"', 'tags="right"', "mathtools=true", "microtype=true", "xurl=true",
                  'display_breaks="tex"', 'hyphen_patterns="ams"', 'japanese="uplatex"',
                  "balance=line_balance(line=35)", "above_caption_skip=6", "in_text_sep=0",
                  "size=12", "leading=16.25", "indent=8", "margin=28", "emergency_stretch=1.5"):
@@ -891,7 +892,7 @@ def exercise_advanced(path):
     for key_name in ("caption_indent=", "above_caption_skip=", "in_text_sep="):
         assert key_name not in cleared, cleared
     for keep in ('layout="yumark"', 'page_breaks="tex"', "broken_penalty=175",
-                 'equations="section"', 'tags="right"', "mathtools=true", "microtype=true",
+                 'equations="section"', 'tags="right"', "mathtools=true", "microtype=true", "xurl=true",
                  'display_breaks="tex"', 'hyphen_patterns="ams"', 'japanese="uplatex"',
                  "balance=line_balance(line=35)", "leading=16.25", "size=12", "indent=8"):
         assert keep in cleared, cleared
