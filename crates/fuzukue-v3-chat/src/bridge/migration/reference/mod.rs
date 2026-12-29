@@ -26,8 +26,9 @@ use std::collections::BTreeMap;
 // Version 10 accounts for line costs, optical equation tags, AMS
 // abstract paragraphs and the final depth at the end of an article.
 // Version 11 accounts for AMS float boundaries and caption lengths.
+// Version 12 includes roman text in the optical width of inline math.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 11;
+const LAYOUT_VERSION: u64 = 12;
 
 #[derive(Deserialize)]
 struct Layout {
@@ -185,14 +186,17 @@ impl Paragraph {
     }
 }
 
-pub(super) fn measure(source: &str, files: &fuzukue_v3::Files) -> Result<Value> {
+fn measurement_host() -> Result<Host> {
     let fonts = std::env::var("YUMARK_FONTS")?;
-    let mut host = Host::launch(
+    Ok(Host::launch(
         "FUZUKUE_YUMARK_CANVAS",
         &["--measure-layout", "main.yu", &fonts, ""],
     )?
-    .for_batch();
-    host.request(json!({"op":"build","changes":changes(source,files),"revision":1,"english":false}))
+    .for_batch())
+}
+
+fn measure(host: &mut Host, revision: u64, changes: Value) -> Result<Value> {
+    host.request(json!({"op":"build","changes":changes,"revision":revision,"english":false}))
 }
 
 fn changes(source: &str, files: &fuzukue_v3::Files) -> Value {
@@ -571,7 +575,10 @@ impl Project {
                 } else {
                     &draft.1
                 };
-                let raw = measure(source, &files)?;
+                // Each candidate owns one session. Keep the fonts and parsed
+                // modules for the verification pass, never across imports.
+                let mut host = measurement_host()?;
+                let raw = measure(&mut host, 1, changes(source, &files))?;
                 report["status"] = json!("mismatch");
                 let (guide, summary) = fit(&pdf, raw)?;
                 let mut converted = self.document_export_config(
@@ -592,8 +599,11 @@ impl Project {
                     previous.is_none() || converted.1 == draft.1,
                     "Refreshing a layout cannot edit the manuscript"
                 );
-                files.insert(fuzukue_v3::layout::REFERENCE_INPUT.into(), guide);
-                let check = measure(&converted.1, &files)?;
+                let mut delta = json!({(fuzukue_v3::layout::REFERENCE_INPUT): guide});
+                if source != &converted.1 {
+                    delta["main.yu"] = json!(fuzukue_v3::math::for_composer(&converted.1).text);
+                }
+                let check = measure(&mut host, 2, delta)?;
                 ensure!(check["guided"] == true, "Stale coordinates");
                 report["status"] = json!("applied");
                 report["layout_version"] = json!(LAYOUT_VERSION);

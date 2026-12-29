@@ -128,7 +128,21 @@ def first_sync_reference(root):
     draft = root / "topic.yu"
     sidecar = root / "topic.yu.map.json"
     before = snapshot(root)
-    plan = request(root, "ready", source.name)
+    # The initial measurement and validation of the guide share one
+    # canvas process. The resulting guide must still be accepted below.
+    if os.name == "posix":
+        canvas = root.with_name("count-measurements")
+        canvas.write_text("""#!/bin/sh
+if [ "$1" = "--measure-layout" ]; then echo start >> "$0.log"; fi
+exec "$REAL_CANVAS" "$@"
+""", encoding="utf-8")
+        canvas.chmod(0o700)
+        env = dict(os.environ, REAL_CANVAS=os.environ["FUZUKUE_YUMARK_CANVAS"],
+                   FUZUKUE_YUMARK_CANVAS=str(canvas))
+        plan = request(root, "ready", source.name, env=env)
+        assert canvas.with_suffix(".log").read_text() == "start\n"
+    else:
+        plan = request(root, "ready", source.name)
     assert snapshot(root) == before
     pdf.write_bytes(result.stdout + b"\n")
     apply(root, "error", plan, source.name)
@@ -139,13 +153,13 @@ def first_sync_reference(root):
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 11
+    assert saved["reference_pdf"]["layout_version"] >= 12
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 10
+    old["reference_pdf"]["layout_version"] = 11
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
