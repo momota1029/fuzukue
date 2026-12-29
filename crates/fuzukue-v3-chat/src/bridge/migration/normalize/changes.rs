@@ -54,40 +54,123 @@ impl<'a> Styles<'a> {
         Some(rest)
     }
 
-    fn preamble(&mut self, source: &str, generated: &'a str) {
-        for line in generated.lines() {
-            if let Some(("providecommand" | "renewcommand", tail)) = command(line.trim_start()) {
-                self.definition(source, tail);
+    // TeX stores the title and credits as tokens. latexdiff often puts
+    // the font declarations *after* them, just before \begin{document}.
+    // Read only top-level declarations in the marked preamble, never a
+    // quotation, a macro body or a listing in the manuscript.
+    fn preamble(source: &'a str) -> Self {
+        let mut styles = Self::default();
+        let Some((_, tail)) = source.split_once(BEGIN) else {
+            return styles;
+        };
+        let Some((generated, _)) = extension(tail) else {
+            return styles;
+        };
+        for (start, name, args) in super::document_commands(source) {
+            if matches!(name, "providecommand" | "renewcommand")
+                && generated
+                    .as_bytes()
+                    .as_ptr_range()
+                    .contains(&start.as_ptr())
+            {
+                styles.definition(source, args);
             }
         }
+        styles
     }
+}
+
+fn extension(tail: &str) -> Option<(&str, &str)> {
+    let (generated, after) = tail.split_once(END)?;
+    generated
+        .lines()
+        .all(|line| line.trim().is_empty() || line.contains("%DIF PREAMBLE"))
+        .then_some((generated, after))
 }
 
 impl Style<'_> {
     // Changes containing a display, comment or nested markers must still be
     // scanned token by token. Only collapse soft wraps in a single text span.
-    fn inline<'a>(self, tail: &'a str, out: &mut String) -> Option<&'a str> {
+    fn inline<'a>(self, tail: &'a str, out: &mut String, front: bool) -> Option<&'a str> {
         let (part, rest) = super::group(tail)?;
         if part.trim().is_empty()
             || part.contains('%')
-            || part.contains(r"\\") && !part.trim_start().starts_with(r"\shortstack")
             || part
                 .trim()
                 .lines()
                 .skip(1)
                 .any(|line| line.trim().is_empty())
-            || [r"\DIF", r"\begin", r"\end", r"\verb", r"\[", "$$", r"\par"]
+            || [r"\DIF", r"\begin", r"\end", r"\verb", "$$", r"\par"]
                 .iter()
                 .any(|s| part.contains(s))
         {
             return None;
+        }
+        let body = part.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        if has_break(&body) && !body.trim_start().starts_with(r"\shortstack") {
+            if !front || !super::inline_color_body(&body, true) {
+                return None;
+            }
+            out.push_str(&self.lines(&body)?);
+        } else {
+            if body.contains(r"\[") {
+                return None;
+            }
+            self.span(&body, out);
+        }
+        Some(rest)
+    }
+
+    // A title or credit can contain multiple lines. Keep the break (and its
+    // optional length) between the styled spans. An inline face cannot
+    // enclose a block in Yumark. Discard the entire attempt on ambiguity.
+    fn lines(self, mut body: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut s = body;
+        while let Some(i) = s.find(['\\', '{', '$']) {
+            s = &s[i..];
+            if s.starts_with('{') {
+                let (group, t) = super::group(s)?;
+                if has_break(group) {
+                    return None;
+                }
+                s = t;
+            } else if let Some((_, formula, _, t)) = super::math(s) {
+                if has_break(formula) {
+                    return None;
+                }
+                s = t;
+            } else {
+                let (cmd, tail) = command(s)?;
+                if matches!(cmd, "\\" | "newline" | "linebreak") {
+                    self.span(&body[..body.len() - s.len()], &mut out);
+                    let next = if cmd == "newline" {
+                        tail
+                    } else {
+                        super::option(tail).map_or(tail, |v| v.1)
+                    };
+                    out.push_str(&s[..s.len() - next.len()]);
+                    body = next;
+                    s = next;
+                    continue;
+                }
+                s = tail;
+            }
+        }
+        self.span(body, &mut out);
+        Some(out)
+    }
+
+    fn span(self, body: &str, out: &mut String) {
+        if body.trim().is_empty() {
+            out.push_str(body);
+            return;
         }
         let ink = match self.ink {
             [255, 0, 0] => "{red}".into(),
             [0, 0, 255] => "{blue}".into(),
             [r, g, b] => format!("[RGB]{{{r},{g},{b}}}"),
         };
-        let body = part.replace("\r\n", " ").replace(['\r', '\n'], " ");
         let before = if body.starts_with(char::is_whitespace) {
             " "
         } else {
@@ -108,8 +191,13 @@ impl Style<'_> {
         }
         out.push_str(after);
         out.push('}');
-        Some(rest)
     }
+}
+
+fn has_break(body: &str) -> bool {
+    [r"\\", r"\newline", r"\linebreak"]
+        .iter()
+        .any(|v| body.contains(v))
 }
 
 // A math diff can bisect a delimiter, exponent or alignment cell. Keeping
@@ -263,7 +351,8 @@ pub(super) fn read(source: &str) -> Option<String> {
         return None;
     }
     let mut out = String::with_capacity(source.len());
-    let mut styles = Styles::default();
+    let mut styles = Styles::preamble(source);
+    let mut front = true;
     let mut math_tail = source.len();
     let mut scopes = Vec::new();
     let mut s = source;
@@ -272,15 +361,9 @@ pub(super) fn read(source: &str) -> Option<String> {
         s = &s[at..];
         if let Some(t) = opaque(s) {
             if s.starts_with(BEGIN) {
-                if let Some((generated, after)) = t.split_once(END) {
-                    if generated
-                        .lines()
-                        .all(|line| line.trim().is_empty() || line.contains("%DIF PREAMBLE"))
-                    {
-                        styles.preamble(source, generated);
-                        s = after.split_once('\n').map_or("", |p| p.1);
-                        continue;
-                    }
+                if let Some((_, after)) = extension(t) {
+                    s = after.split_once('\n').map_or("", |p| p.1);
+                    continue;
                 }
             }
             if !s.starts_with("%DIF") {
@@ -325,6 +408,10 @@ pub(super) fn read(source: &str) -> Option<String> {
         let Some((name, tail)) = command(s) else {
             break;
         };
+        if front && name == "begin" && super::group(tail).is_some_and(|(env, _)| env == "document")
+        {
+            front = false;
+        }
         if let Some((heading, rest)) = removed_heading(name, tail) {
             out.push_str(&heading);
             s = rest;
@@ -340,7 +427,7 @@ pub(super) fn read(source: &str) -> Option<String> {
                 };
                 if let Some(rest) = style
                     .filter(|_| s.len() <= math_tail)
-                    .and_then(|st| st.inline(tail, &mut out))
+                    .and_then(|st| st.inline(tail, &mut out, front))
                 {
                     s = rest;
                     continue;
@@ -391,6 +478,60 @@ fn diff_controls_are_local_to_marked_manuscripts() {
         read(&t).unwrap(),
         r"\textcolor{red}{old}\textcolor{blue}{a}\verb|\DIFdel{x}|"
     );
+}
+
+#[test]
+fn delayed_title_and_credit_use_the_generated_styles() {
+    let source = format!(
+        r"%DIF LATEXDIFF DIFFERENCE FILE
+\documentclass{{amsart}}
+\title{{\DIFdel{{Old }}\DIFadd{{New }}title}}
+\thanks{{\DIFadd{{First\\[0.4ex]Next}}}}
+{BEGIN}
+\providecommand{{\DIFaddtex}}[1]{{{{\protect\color{{blue}} \sf #1}}}} %DIF PREAMBLE
+\providecommand{{\DIFdeltex}}[1]{{{{\protect\color{{red}} \scriptsize #1}}}} %DIF PREAMBLE
+{END}
+\begin{{document}}
+\DIFadd{{Body}}"
+    );
+    let output = read(&source).unwrap();
+    assert!(
+        output.contains(
+            r"\title{\textcolor{red}{{\scriptsize Old} }\textcolor{blue}{\textsf{New} }title}"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains(
+            r"\thanks{\textcolor{blue}{\textsf{First}}\\[0.4ex]\textcolor{blue}{\textsf{Next}}}"
+        ),
+        "{output}"
+    );
+    assert!(output.contains(r"\textcolor{blue}{\textsf{Body}}"));
+    for nested in [
+        r"First\\\textbf{A\\B}",
+        r"First\\\[x\]",
+        r"First\\[bad]Next",
+    ] {
+        let other = source.replace(r"First\\[0.4ex]Next", nested);
+        assert!(read(&other)
+            .unwrap()
+            .contains(&format!(r"\thanks{{\textcolor{{blue}}{{{nested}}}}}")));
+    }
+
+    // A diff shown as an example in the document cannot style its title.
+    for text in [
+        source.replace(BEGIN, &format!("\\begin{{document}}\n{BEGIN}")),
+        source
+            .replace(BEGIN, &format!("\\begin{{verbatim}}\n{BEGIN}"))
+            .replace(END, &format!("{END}\n\\end{{verbatim}}")),
+        source.replace(" %DIF PREAMBLE", ""),
+        source.replace(r"\scriptsize #1", r"\scriptsize \input{file}#1"),
+    ] {
+        assert!(read(&text)
+            .unwrap()
+            .contains(r"\title{\textcolor{red}{Old }"));
+    }
 }
 
 #[test]
