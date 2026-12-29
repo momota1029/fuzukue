@@ -704,9 +704,11 @@ impl Document {
             // Inline markers such as \citation("..."), \thinspace() or
             // the closing ] of \citations[...] precede literal punctuation.
             // A trailing ':' would otherwise open a new indented argument.
+            // A literal ';' immediately following the command would itself
+            // be consumed as its terminator. Keep that punctuation in prose.
             if !quoted
                 && !in_literal
-                && rest.trim_start_matches([' ', '\t']).starts_with(':')
+                && (rest.starts_with(';') || rest.trim_start_matches([' ', '\t']).starts_with(':'))
                 && (matches!(insert.as_str(), "]" | "}")
                     || insert.starts_with('\\') && insert.ends_with([')', ']', '}']))
             {

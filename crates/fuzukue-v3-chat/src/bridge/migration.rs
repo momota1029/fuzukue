@@ -1422,12 +1422,19 @@ With a note \cite[Theorem~2]{second}:
 \[y=2\]
 After a thin space\,:
 \[z=3\]
+Recorded in \texttt{review-log.md}; see \cite{first}; check \textbf{again}; done.
+Ordinary text; spaced \texttt{code} ; formula $x;y$; unchanged.
 \begin{thebibliography}{2}
 \bibitem{first} Example one.
 \bibitem{second} Example two.
 \end{thebibliography}
 \end{document}",
-            &[r#"\citation("first");:"#, r"\thinspace();:"],
+            &[
+                r#"\citation("first");:"#,
+                r"\thinspace();:",
+                r#"\code("review-log.md");; see \citation("first");; check \strong[again];; done."#,
+                r#"Ordinary text; spaced \code("code") ; formula"#,
+            ],
         )
     }
 
