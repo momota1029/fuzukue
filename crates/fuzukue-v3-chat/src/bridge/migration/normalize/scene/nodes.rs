@@ -382,14 +382,13 @@ impl Graph {
                 let t = if let Some(t) = t.trim_start().strip_prefix("node") {
                     let (opt, t) = option(t.trim_start()).unwrap_or(("", t));
                     let opt = expand(&format!("{defaults},{opt}"), &defs)?;
-                    let side = if has(&opt, "above") {
-                        "above"
-                    } else if has(&opt, "below") {
-                        "below"
-                    } else {
-                        "center"
-                    };
-                    if has(&opt, "left") || has(&opt, "right") || get(&opt, "pos").is_some() {
+                    let mut sides = SIDES.into_iter().filter(|s| has(&opt, s));
+                    let side = sides.next().unwrap_or("center");
+                    if sides.next().is_some()
+                        || side.contains(' ')
+                        || SIDES.iter().any(|s| get(&opt, s).is_some())
+                        || get(&opt, "pos").is_some()
+                    {
                         return None;
                     }
                     let (body, t) = group(t)?;

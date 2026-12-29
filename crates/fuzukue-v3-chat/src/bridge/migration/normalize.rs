@@ -1336,7 +1336,10 @@ impl Document {
     // A destination in vertical mode does not start a line. A later
     // \noindent still applies, including after several label aliases.
     fn before_text(&self) -> bool {
-        let tail = self.text.rsplit("\n\n").next().unwrap_or("").trim();
+        // \begin{document} and the preamble share the source buffer
+        // with the body. They cannot put its first line in horizontal mode.
+        let body = self.text.get(self.preamble_end..).unwrap_or(&self.text);
+        let tail = body.rsplit("\n\n").next().unwrap_or("").trim();
         tail.split_inclusive('\u{e001}').all(|part| {
             part.trim_start()
                 .strip_prefix('\u{e000}')

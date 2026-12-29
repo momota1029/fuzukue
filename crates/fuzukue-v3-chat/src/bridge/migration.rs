@@ -3377,6 +3377,47 @@ Body.
     }
 
     #[test]
+    fn first_noindent_depends_on_body_text_only() -> Result<()> {
+        for class in ["amsart", "jsarticle"] {
+            let source = format!(
+                "\\documentclass{{{class}}}\n\\begin{{document}}\n\\noindent First.\\noindent Still here.\n\nNext.\n\\end{{document}}"
+            );
+            let doc = normalize::Document::parse(&source, false)?;
+            assert_eq!(
+                doc.markers.iter().filter(|s| *s == r"\noindent()").count(),
+                1
+            );
+            verify_layout_fixture(&source, &["\\noindent()\n\nFirst.", "Still here."])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn connector_labels_stay_on_the_left_and_right_of_the_midpoint() -> Result<()> {
+        let s = r"\documentclass{amsart}
+\begin{document}
+\begin{tikzpicture}[>=stealth]
+  \node (A) at (0,1.5) {$a$};
+  \node (B) at (-1.5,0) {$b$};
+  \node (C) at (1.5,0) {$c$};
+  \draw[->] (B) -- node[left] {$0.1$} (A);
+  \draw[->] (C) -- node[right] {$0.2$} (A);
+\end{tikzpicture}
+\end{document}";
+        let doc = normalize::Document::parse(s, false)?;
+        let code = doc.markers.join("\n");
+        assert_eq!(code.matches(r"\connector(").count(), 2, "{code}");
+        assert!(!code.contains(r"\drawing("), "{code}");
+        verify_layout_fixture(
+            s,
+            &[
+                r#"\on_connector(side="left", 1)"#,
+                r#"\on_connector(side="right", 2)"#,
+            ],
+        )
+    }
+
+    #[test]
     fn tikz_without_text_preserves_physical_units_inside_a_float() -> Result<()> {
         let s = r"\documentclass[11pt]{amsart}
 \usepackage{tikz}
