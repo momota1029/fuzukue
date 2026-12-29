@@ -360,28 +360,11 @@ fn removed_heading<'a>(name: &str, tail: &'a str) -> Option<(String, &'a str)> {
     if counter != name || change.trim() != "-1" || !after.trim_start().starts_with("%DIFAUXCMD") {
         return None;
     }
-    let title = title.trim();
-    let removed = if let Some(rest) = title.strip_prefix(r"\DIFdel") {
-        let (body, end) = super::group(rest)?;
-        if !end.trim().is_empty() {
-            return None;
-        }
-        body
-    } else {
-        // A complex title is left as a whole commented TeX command.
-        let title = title
-            .strip_prefix("%DIFDELCMD < ")?
-            .trim_end_matches('%')
-            .trim();
-        let t = title.strip_prefix(r"\texorpdfstring")?;
-        let (body, t) = super::group(t)?;
-        let (_, end) = super::group(t)?;
-        if !end.trim().is_empty() {
-            return None;
-        }
-        body
-    };
-    if removed.is_empty() || removed.contains(r"\DIF") {
+    // Only an active \DIFdel prints the deleted title. A texorpdfstring
+    // in a %DIFDELCMD comment leaves an empty, still numbered heading.
+    let rest = title.trim().strip_prefix(r"\DIFdel")?;
+    let (removed, end) = super::group(rest)?;
+    if !end.trim().is_empty() || removed.is_empty() || removed.contains(r"\DIF") {
         return None;
     }
     Some((

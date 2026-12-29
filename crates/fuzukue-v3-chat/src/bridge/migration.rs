@@ -4167,6 +4167,55 @@ Left & Right\\[2pt]
     }
 
     #[test]
+    fn empty_numbered_headings_keep_their_labels_in_each_article_class() -> Result<()> {
+        let input = r"\documentclass{CLASS}
+\begin{document}
+\section{A}
+\subsection{}
+Text with a number.
+\section{}\label{sec:end}
+Final text.
+\end{document}";
+        for class in ["article", "amsart", "jsarticle"] {
+            verify_layout_fixture(
+                &input.replace("CLASS", class),
+                &[
+                    r"\subsection_title(numbered=true)[]",
+                    r#"\section_title(numbered=true, ref="sec_end")[]"#,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ams_commented_deletion_keeps_only_the_number_and_counter_update() -> Result<()> {
+        verify_layout_fixture(
+            r"%DIF LATEXDIFF DIFFERENCE FILE
+\documentclass{amsart}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+\section{Original}
+\subsection{%DIFDELCMD < \texorpdfstring{Old $f(x)$}{Old f}%%%
+}
+%DIFAUXCMD
+\addtocounter{subsection}{-1}%DIFAUXCMD
+Text before the next subsection.
+\subsection{Current}
+Text.
+\section{}\label{sec:last}
+Last section.
+\end{document}",
+            &[
+                r"\subsection_title(numbered=true)[]",
+                r#"\add_counter("subsection", -1)"#,
+                "## Current",
+                r#"\section_title(numbered=true, ref="sec_last")[]"#,
+            ],
+        )
+    }
+
+    #[test]
     fn a_deleted_section_resets_children_before_the_counter_is_restored() -> Result<()> {
         verify_layout_fixture(
             r"%DIF LATEXDIFF DIFFERENCE FILE
@@ -5047,6 +5096,56 @@ See \pageref{a}.
         assert_eq!(source.matches(r"\number_ref:sec_b").count(), 1);
         let mut composer = fuzukue_v3::layout::Composer::default();
         assert_eq!(composer.view("main.yu", &source, &files, 0, None)?.count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn ams_bibliography_preserves_repeated_author_names_and_math_titles() -> Result<()> {
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_none()
+            || std::env::var_os("YUMARK_FONTS").is_none()
+        {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let project = Project {
+            label: "bibliography credits".into(),
+            root: temp.path().canonicalize()?,
+            private: temp.path().join(".state"),
+            library: None,
+        };
+        std::fs::write(
+            project.root.join("works.bib"),
+            concat!(
+                "@misc{b, author={Green, A.}, title={The {$L_{p}$} norm}}\n",
+                "@misc{a, author={Green, A.}, title={An estimate}}\n"
+            ),
+        )?;
+        std::fs::write(
+            project.root.join("main.tex"),
+            r"\documentclass{amsart}
+\renewcommand{\bysame}{A.~Green}% repeat the name
+\begin{document}
+Compare \cite{b} with \cite{a}.
+\bibliographystyle{amsplain}
+\bibliography{works}
+\end{document}",
+        )?;
+        let (path, source, map) = project.document_draft("main.tex")?;
+        let files = project.verify_migration(&path, &source, &map)?;
+        assert!(
+            source.contains("\\bibtex(bysame=\"A.\u{a0}Green\", \"amsplain\", references)"),
+            "{source}"
+        );
+        let mut composer = fuzukue_v3::layout::Composer::default();
+        let tex = String::from_utf8(composer.export("main.yu", &source, &files, "tex")?)?;
+        assert!(tex.contains(r"\renewcommand{\bysame}{A.~Green}"), "{tex}");
+        assert!(
+            tex.contains(r"\bibitem{b} \bysame, \emph{The $ L_{p} $ norm}"),
+            "{tex}"
+        );
+        assert!(composer
+            .export("main.yu", &source, &files, "pdf")?
+            .starts_with(b"%PDF-"));
         Ok(())
     }
 

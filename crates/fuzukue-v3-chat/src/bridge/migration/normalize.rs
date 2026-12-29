@@ -4492,7 +4492,16 @@ impl Document {
                         "subsection" if self.chapters => "subsubsection",
                         _ => cmd,
                     };
-                    if strip_comments(name).trim().is_empty() {
+                    // A numbered heading can have a real counter and no
+                    // title. Use the empty phrase of a rich heading when
+                    // this class has one. Markdown syntax needs text.
+                    let empty = strip_comments(name).trim().is_empty();
+                    if empty
+                        && (star
+                            || self.layout.custom_head
+                            || self.layout.js.is_none()
+                                && (cmd != level || following_heading.is_some()))
+                    {
                         self.notes
                             .insert(format!("空の見出しを編集用の仮見出しに変換: \\{cmd}"));
                         self.text
@@ -4511,7 +4520,9 @@ impl Document {
                         .rsplit('\n')
                         .next()
                         .is_some_and(|line| !line.trim().is_empty());
-                    if role
+                    let name = if empty { "" } else { name };
+                    if empty
+                        || role
                         || star
                         || same_line
                         || following_heading.is_some()
@@ -4537,7 +4548,8 @@ impl Document {
                         };
                         let letters = self.heading_letters(name);
                         let name = letters.as_deref().unwrap_or(name);
-                        let rich = name.contains(['$', '\\', '{', '}', '[', ']', '%', '*', '\n'])
+                        let rich = empty
+                            || name.contains(['$', '\\', '{', '}', '[', ']', '%', '*', '\n'])
                             || name.contains("//");
                         // Let the document index allocate the unique label,
                         // then attach the title as an ordinary inline phrase.

@@ -276,7 +276,29 @@ impl Document {
         // and field citations still share a single, editable database.
         let named;
         let bibliography = if let Some(style) = self.bib_style {
-            named = format!(r#"\bibtex("{style}", "#);
+            named = if style == "amsplain"
+                && self.layout.ams.is_some()
+                && self.macros.contains_key("bysame")
+            {
+                // Some journals require an explicit name for repeated
+                // authors. Preserve the tie between initials and surname.
+                let (arity, body) = &self.macros["bysame"];
+                let label = body.trim();
+                if *arity == 0
+                    && !label.is_empty()
+                    && !label.contains(['\\', '{', '}', '$', '#', '&', '_', '^', '\t', '\r', '\n'])
+                {
+                    let label = serde_json::to_string(&label.replace('~', "\u{a0}"))?;
+                    format!(r#"\bibtex(bysame={label}, "{style}", "#)
+                } else {
+                    self.notes.insert(
+                        r"\bysame の再定義を解釈できないため、amsplain の標準の横線を使用".into(),
+                    );
+                    format!(r#"\bibtex("{style}", "#)
+                }
+            } else {
+                format!(r#"\bibtex("{style}", "#)
+            };
             named.as_str()
         } else if self.layout.js.as_ref().map_or_else(
             || self.layout.ams.is_some() || !old.chars().any(jsclasses::japanese),
