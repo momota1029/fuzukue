@@ -1,7 +1,9 @@
 //! Match only the AMS and jsclasses registers emitted by the structured
 //! printer. The rest of the preamble must be identical in both printouts.
 //! The caller imports the patched project again before it can be written.
-use super::super::super::registers::{register, Register, REGISTERS};
+use super::super::super::registers::{
+    caption_length, register, CaptionLength, Register, CAPTION_LENGTHS, REGISTERS,
+};
 use super::super::super::syntax::{command, document_commands, group, option};
 use super::{BTreeMap, Leaf, Patch};
 use std::ops::Range;
@@ -10,6 +12,7 @@ use std::ops::Range;
 enum Key {
     Leading,
     Indent,
+    Caption(CaptionLength),
     Integer(Register),
     Bottom,
     Stretch,
@@ -22,6 +25,7 @@ impl Key {
         match self {
             Self::Leading => "1",
             Self::Indent => "12pt",
+            Self::Caption(length) => return format!("{}pt", length.points),
             Self::Integer(reg) => return reg.initial(ams).to_string(),
             Self::Bottom => r"\flushbottom",
             Self::Stretch => "0em",
@@ -41,6 +45,7 @@ impl Key {
             Self::Indent => format!(
                 r"\setlength{{\normalparindent}}{{{value}}}{newline}\setlength{{\parindent}}{{\normalparindent}}"
             ),
+            Self::Caption(length) => format!(r"\setlength{{\{}}}{{{value}}}", length.name),
             Self::Integer(reg) => format!(r"\{}={value}", reg.name),
             Self::Bottom | Self::Optical | Self::LatinModern => value.into(),
             Self::Stretch => format!(r"\setlength{{\emergencystretch}}{{{value}}}"),
@@ -76,16 +81,35 @@ fn literal(line: &str) -> Option<(Key, &str)> {
             match (cmd, name.trim()) {
                 ("setlength", r"\normalparindent" | r"\parindent") => (Key::Indent, v, "pt"),
                 ("setlength", r"\emergencystretch") => (Key::Stretch, v, "em"),
+                ("setlength", name) => (
+                    Key::Caption(caption_length(name.strip_prefix('\\')?)?),
+                    v,
+                    "",
+                ),
                 ("renewcommand", r"\baselinestretch") => (Key::Leading, v, ""),
                 _ => return None,
             }
         }
         "parindent" | "normalparindent" => (Key::Indent, rest.trim_start_matches([' ', '=']), "pt"),
         "emergencystretch" => (Key::Stretch, rest.trim_start_matches([' ', '=']), "em"),
-        _ => return None,
+        _ => {
+            let tail = rest.trim_start();
+            (
+                Key::Caption(caption_length(cmd)?),
+                tail.strip_prefix('=').unwrap_or(tail),
+                "",
+            )
+        }
     };
     let value = value.trim();
-    let number = value.strip_suffix(suffix)?;
+    let number = if matches!(key, Key::Caption(_)) {
+        ["pt", "pc", "em", "ex", "mm", "cm", "bp", "in"]
+            .into_iter()
+            .find_map(|unit| value.strip_suffix(unit))?
+            .trim_end()
+    } else {
+        value.strip_suffix(suffix)?
+    };
     if let Key::Integer(reg) = key {
         return reg.value(number).map(|_| (key, value));
     }
@@ -279,8 +303,18 @@ fn integer_line(line: &str, base: usize) -> Option<Vec<(Key, Place)>> {
 
 fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
     let mut found = BTreeMap::new();
-    for (s, cmd, _) in document_commands(input) {
+    for (s, cmd, tail) in document_commands(input) {
         let at = s.as_ptr().addr() - input.as_ptr().addr();
+        // A later expression or addition invalidates the last editable
+        // literal. In this case append an override after the expression.
+        let target = if matches!(cmd, "setlength" | "addtolength") {
+            group(tail).and_then(|(name, _)| name.trim().strip_prefix('\\'))
+        } else {
+            Some(cmd)
+        };
+        if let Some(length) = target.and_then(caption_length) {
+            found.remove(&Key::Caption(length));
+        }
         match cmd {
             "begin" => return Some((at, found)),
             // These class commands replace both registers. A literal in
@@ -299,7 +333,8 @@ fn locations(input: &str) -> Option<(usize, BTreeMap<Key, Place>)> {
                     | "renewcommand"
                     | "raggedbottom"
                     | "flushbottom"
-            ) || register(cmd).is_some() =>
+            ) || register(cmd).is_some()
+                || caption_length(cmd).is_some() =>
             {
                 // Bound the line scan on generated single-line preambles.
                 let start = input.ceil_char_boundary(at.saturating_sub(512));
@@ -360,6 +395,7 @@ pub(super) fn project(
     let mut insert = String::new();
     for key in [Key::Leading, Key::Indent]
         .into_iter()
+        .chain(CAPTION_LENGTHS.into_iter().map(Key::Caption))
         .chain(REGISTERS.iter().copied().map(Key::Integer))
         .chain([Key::Bottom, Key::Stretch, Key::LatinModern, Key::Optical])
     {
@@ -553,6 +589,26 @@ mod tests {
             apply(plain, "", both).unwrap().0,
             plain.replace("\\begin", &format!("{both}\\begin"))
         );
+    }
+
+    #[test]
+    fn caption_lengths_replace_only_the_active_literal() {
+        let head = "\\documentclass{amsart}\n\\captionindent=2pc % keep\n";
+        let old = "\\setlength{\\captionindent}{24pt}\n";
+        let new = "\\setlength{\\captionindent}{20.5pt}\n";
+        let simple = format!("{head}\\begin{{document}}");
+        let edited = apply(&simple, old, new).unwrap().0;
+        assert_eq!(edited, simple.replace("2pc", "20.5pt"));
+        assert_eq!(
+            apply(&edited, new, "").unwrap().0,
+            simple.replace("2pc", "36pt")
+        );
+        let added = format!("{head}\\addtolength{{\\captionindent}}{{2pt}}\n\\begin{{document}}");
+        assert_eq!(
+            apply(&added, &old.replace("24pt", "26pt"), new).unwrap().0,
+            added.replace("\\begin", &format!("{new}\\begin"))
+        );
+        assert!(literal(r"\abovecaptionskip=3pt plus 2pt").is_none());
     }
 
     #[test]

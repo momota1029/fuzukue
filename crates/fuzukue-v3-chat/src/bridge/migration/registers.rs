@@ -1,6 +1,37 @@
 //! The import and patch paths must agree on the TeX spelling, the
 //! document class default, and what counts as a literal assignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct CaptionLength {
+    pub name: &'static str,
+    pub argument: &'static str,
+    pub points: u8,
+}
+
+pub(super) const CAPTION_LENGTHS: [CaptionLength; 3] = [
+    CaptionLength {
+        name: "captionindent",
+        argument: "caption_indent",
+        points: 36,
+    },
+    CaptionLength {
+        name: "abovecaptionskip",
+        argument: "above_caption_skip",
+        points: 12,
+    },
+    CaptionLength {
+        name: "belowcaptionskip",
+        argument: "below_caption_skip",
+        points: 12,
+    },
+];
+
+pub(super) fn caption_length(name: &str) -> Option<CaptionLength> {
+    CAPTION_LENGTHS
+        .into_iter()
+        .find(|length| length.name == name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Register {
     pub name: &'static str,
     pub argument: &'static str,

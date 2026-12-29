@@ -25,8 +25,9 @@ use std::collections::BTreeMap;
 // headings, bibliography labels and inline math spacing.
 // Version 10 accounts for line costs, optical equation tags, AMS
 // abstract paragraphs and the final depth at the end of an article.
+// Version 11 accounts for AMS float boundaries and caption lengths.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 10;
+const LAYOUT_VERSION: u64 = 11;
 
 #[derive(Deserialize)]
 struct Layout {

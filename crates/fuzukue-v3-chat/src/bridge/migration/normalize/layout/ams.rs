@@ -1,5 +1,6 @@
 //! Direct, document-wide amsart settings. Read literal register assignments
 //! in source order, leaving dynamic TeX and local groups to the author.
+use super::super::super::registers::{caption_length, CAPTION_LENGTHS};
 use super::super::{
     group,
     jsclasses::{decimal, key_values, preamble_commands, Dimensions},
@@ -84,6 +85,7 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     let mut spread = None;
     let mut normal = Some(12.);
     let mut indent = normal;
+    let mut captions = CAPTION_LENGTHS.map(|key| Some(f64::from(key.points)));
     let mut lmodern = false;
     let factor = |t: &str| group(t).and_then(|(value, _)| value.trim().parse::<f64>().ok());
     for (cmd, tail) in preamble_commands(s) {
@@ -103,7 +105,11 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
                     spread = factor(value);
                 }
             }
-            "normalparindent" | "parindent" | "setlength" | "addtolength" => {
+            _ if matches!(
+                cmd,
+                "normalparindent" | "parindent" | "setlength" | "addtolength"
+            ) || caption_length(cmd).is_some() =>
+            {
                 let (name, raw) = if matches!(cmd, "setlength" | "addtolength") {
                     let Some((key, rest)) = group(tail) else {
                         continue;
@@ -124,7 +130,13 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
                 let slot = match name {
                     "normalparindent" => &mut normal,
                     "parindent" => &mut indent,
-                    _ => continue,
+                    _ => {
+                        let Some(i) = CAPTION_LENGTHS.iter().position(|key| key.name == name)
+                        else {
+                            continue;
+                        };
+                        &mut captions[i]
+                    }
                 };
                 *slot = if cmd == "addtolength" {
                     slot.zip(value).map(|(a, b)| a + b)
@@ -144,6 +156,16 @@ pub(super) fn settings(s: &str, size: f64, units: &Dimensions, fields: &mut Vec<
     }
     if let Some(n) = indent.filter(|v| (0.0..=120.).contains(v) && v.round() != 12.) {
         fields.push(format!("indent={}", n.round() as u32));
+    }
+    for (key, length) in CAPTION_LENGTHS.into_iter().zip(captions) {
+        if let Some(value) = length.filter(|v| (0.0..=120.0).contains(v)) {
+            let pt = (value * 1000.).round() / 1000.;
+            if pt != f64::from(key.points)
+                && (key.name != "captionindent" || 2. * pt * 72. / 72.27 < units.measure)
+            {
+                fields.push(format!("{}={}", key.argument, decimal(pt)));
+            }
+        }
     }
     super::super::parameters::break_settings(s, true, fields);
     if ragged {
@@ -257,6 +279,27 @@ mod tests {
         for reset in [r"\numexpr 3+4\relax", "75.5", "1x", "10001", "-10000"] {
             let out = writer(&format!(r"\clubpenalty=10\clubpenalty={reset}"));
             assert!(!out.contains("club_penalty"), "{out}");
+        }
+    }
+
+    #[test]
+    fn captions_use_only_explicit_global_lengths_in_points() {
+        assert_eq!(writer(r"\captionindent=1pc
+            \addtolength{\captionindent}{6.5pt}
+            \setlength{\abovecaptionskip}{.75em}
+            \belowcaptionskip 0pt
+            \newcommand{\fake}{\captionindent=40pt}
+            {\abovecaptionskip=99pt}"),
+            "amsart(caption_indent=18.5, above_caption_skip=7.5, below_caption_skip=0, manuscript::get())");
+        for header in [
+            r"\captionindent=3pc\abovecaptionskip=12pt\belowcaptionskip=1pc",
+            r"\captionindent=9pt \setlength{\captionindent}{\linewidth}",
+            r"\captionindent=121pt \abovecaptionskip=-3pt",
+            r"\belowcaptionskip 9pt plus 2pt",
+            r"\usepackage[a4paper,margin=80mm]{geometry}\captionindent=80pt",
+        ] {
+            let output = writer(header);
+            assert!(!output.contains("caption"), "{header} -> {output}");
         }
     }
 

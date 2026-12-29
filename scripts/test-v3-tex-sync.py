@@ -139,13 +139,13 @@ def first_sync_reference(root):
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 10
+    assert saved["reference_pdf"]["layout_version"] >= 11
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 9
+    old["reference_pdf"]["layout_version"] = 10
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -1971,6 +1971,42 @@ The second paragraph.
     request(root, "clean", yu.name, "sync")
 
 
+def caption_settings(root):
+    root.mkdir(parents=True)
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = r"""\documentclass{amsart}
+\captionindent=2pc % retain unit until edited
+\setlength{\abovecaptionskip}{7.5pt} % keep
+\belowcaptionskip=0pt
+\begin{document}
+The first paragraph.
+
+\begin{figure}[htbp]
+\caption{A short caption.}\label{fig:note}
+\end{figure}
+
+The second paragraph.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    settings = "caption_indent=24, above_caption_skip=7.5, below_caption_skip=0, "
+    body = yu.read_text(encoding="utf-8")
+    assert settings in body and r'\figcaption(ref="fig_note")' in body, body
+    change(yu, settings, 'page_breaks="yumark", caption_indent=18.5, above_caption_skip=6, ')
+    request(root, "applied", yu.name, "sync")
+    expected = (original.replace(b"2pc", b"18.5pt").replace(b"7.5pt", b"6pt")
+                .replace(b"=0pt", b"=12pt"))
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    change(tex, "The first", "The revised first")
+    change(tex, "18.5pt", "24pt")
+    request(root, "applied", tex.name, "sync")
+    body = yu.read_text(encoding="utf-8")
+    assert 'page_breaks="yumark"' in body and "The revised first" in body, body
+    assert "caption_indent=24, above_caption_skip=6" in body and "below_caption_skip" not in body, body
+    request(root, "clean", yu.name, "sync")
+
+
 def multiline_credits(root):
     root.mkdir(parents=True)
     tex, yu = root / "main.tex", root / "main.yu"
@@ -3485,6 +3521,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, paired_layout_editor, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, late_inputs, moved_figures, picture, fragments, sibling_chapters, saved_positions, table_widths, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
