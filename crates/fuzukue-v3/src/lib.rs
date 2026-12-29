@@ -64,6 +64,9 @@ pub fn is_dialogue(key: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Thread {
+    /// Unix milliseconds of the last settled request, independent of archiving.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub completed_at: u64,
     /// Derived from live requests when listing threads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,

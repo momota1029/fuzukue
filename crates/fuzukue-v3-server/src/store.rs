@@ -411,6 +411,7 @@ impl Store {
             // The original standalone conversation keeps its history and proposals.
             vec![Thread {
                 running: false,
+                completed_at: 0,
                 key: DIALOGUE.to_owned(),
                 archived: false,
                 closed_at: 0,
@@ -465,6 +466,12 @@ impl Store {
             _lock: lock,
         })
     }
+    // The runner is removed before the final save or Git merge. Keep the
+    // indicator on until the authoritative transcript leaves its active phase.
+    pub fn thread_active(&self, file: &str) -> bool {
+        self.cache.get(file).is_some_and(Document::active)
+    }
+
     pub fn threads(&self) -> Vec<Thread> {
         self.threads.clone()
     }
@@ -632,6 +639,7 @@ impl Store {
         self.publish_thread(Thread {
             key,
             running: false,
+            completed_at: 0,
             archived: false,
             closed_at: 0,
             archive_at: 0,
@@ -908,6 +916,29 @@ impl Store {
                 }
             }
         }
+        // A rename, proposal decision or attachment update is not a new
+        // completion. Local commands may append an already settled turn.
+        if is_dialogue(file)
+            && !doc.active()
+            && self.cache.get(file).is_some_and(|old| {
+                old.active() || doc.previous.turns.len() > old.previous.turns.len()
+            })
+        {
+            if let Ok(thread) = self.thread(file) {
+                let mut thread = thread.clone();
+                let last = self
+                    .threads
+                    .iter()
+                    .map(|t| t.completed_at)
+                    .max()
+                    .unwrap_or(0);
+                thread.completed_at = now_ms().max(last.saturating_add(1));
+                if let Err(error) = self.publish_thread(thread) {
+                    // Never report a failed message after it was already saved.
+                    eprintln!("thread completion time: {error}");
+                }
+            }
+        }
         self.cache.insert(file.to_owned(), doc);
         Ok(())
     }
@@ -1154,6 +1185,46 @@ impl Store {
         }
         Ok(images)
     }
+}
+
+#[test]
+fn completion_order_survives_retries_and_unrelated_updates() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("history");
+    let mut store = Store::open(root.path(), &home)?;
+    let Reply::Thread { thread } = store.create_thread(false, false)? else {
+        unreachable!()
+    };
+    let mut last = 0;
+    for (i, key) in [DIALOGUE, thread.key.as_str(), DIALOGUE]
+        .into_iter()
+        .enumerate()
+    {
+        let mut doc = store.doc(key)?;
+        doc.previous.turns.push(Turn {
+            id: i.to_string(),
+            message: "test".into(),
+            phase: Phase::Planning,
+            ..Default::default()
+        });
+        store.commit(key, doc.clone())?;
+        assert!(store.thread_active(key));
+        doc.previous.turns.last_mut().unwrap().phase =
+            if i == 1 { Phase::Failed } else { Phase::Done };
+        store.commit(key, doc.clone())?;
+        assert!(!store.thread_active(key));
+        let completed = store.thread(key)?.completed_at;
+        assert!(completed > last);
+        last = completed;
+        store.commit(key, doc)?;
+        assert_eq!(store.thread(key)?.completed_at, completed);
+    }
+    store.rename_thread(DIALOGUE.into(), "test", "renamed")?;
+    drop(store);
+    let store = Store::open(root.path(), &home)?;
+    assert_eq!(store.thread(DIALOGUE)?.completed_at, last);
+    assert!(!store.thread_active(DIALOGUE));
+    Ok(())
 }
 
 #[test]

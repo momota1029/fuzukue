@@ -325,6 +325,11 @@ impl Desk {
             self.last_list = Instant::now() - Duration::from_secs(5);
             self.next_sync = Instant::now();
         }
+        let list_interval = if self.threads.iter().any(|t| t.running) {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(4)
+        };
         // Finish background writes on their original connection. While a
         // hidden server has active threads, refresh just its list for the rail.
         if !self.foreground
@@ -334,7 +339,7 @@ impl Desk {
             && !self.dirty(cx)
             && self.app_event.is_none()
             && self.app_dirty(cx).is_none()
-            && (self.last_list.elapsed() <= Duration::from_secs(4)
+            && (self.last_list.elapsed() <= list_interval
                 || !self
                     .threads
                     .iter()
@@ -468,7 +473,7 @@ impl Desk {
         let app = self.apps[self.active].key.clone();
         let known = self.known.clone();
         let list = self.unconfirmed.is_none()
-            && (self.file.is_empty() || self.last_list.elapsed() > Duration::from_secs(4));
+            && (self.file.is_empty() || self.last_list.elapsed() > list_interval);
         let op = if save {
             let source = text(&self.source, cx);
             self.unconfirmed = Some(source.clone());
@@ -963,7 +968,12 @@ impl Desk {
             self.chat.truncate(s.earlier);
             self.chat.extend(chat);
             if let Some(thread) = self.threads.iter_mut().find(|t| t.key == self.file) {
-                thread.running = self.chat.last().is_some_and(|turn| turn.phase.active());
+                let running = self.chat.last().is_some_and(|turn| turn.phase.active());
+                if thread.running && !running {
+                    // Fetch the server time promptly, even for very short turns.
+                    self.last_list = Instant::now() - Duration::from_secs(5);
+                }
+                thread.running = running;
             }
             self.confirm_supplement(w, cx);
             self.known.chat = s.known.chat;

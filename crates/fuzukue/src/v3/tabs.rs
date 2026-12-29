@@ -104,18 +104,38 @@ pub(super) struct TabEntry {
     pub key: String,
     pub title: String,
     pub running: bool,
+    pub completed_at: u64,
     pub closed_at: u64,
     // Some(0) means manual archiving, None means no pending action.
     pub archive_at: Option<u64>,
 }
 
 impl TabEntry {
+    // Sort the combined display only. Tab identity, keyboard navigation and
+    // the selected document keep their server and key. Stable ties preserve
+    // the existing order for older servers and undated manuscripts.
+    fn order(rows: &mut [Self], history: bool) {
+        use std::cmp::Reverse;
+        if history {
+            rows.sort_by_key(|row| (is_dialogue(&row.key), Reverse(row.closed_at)));
+        } else {
+            rows.sort_by_key(|row| {
+                (
+                    !row.running,
+                    row.archive_at.is_some(),
+                    Reverse(row.completed_at),
+                )
+            });
+        }
+    }
+
     fn new(server: usize, key: &str, title: String, thread: Option<&Thread>) -> Self {
         Self {
             server,
             key: key.to_owned(),
             title,
             running: thread.is_some_and(|t| t.running),
+            completed_at: thread.map_or(0, |t| t.completed_at),
             closed_at: thread.map_or(0, |t| t.closed_at),
             archive_at: thread
                 .filter(|t| t.closed_at != 0 && !t.archived)
@@ -545,12 +565,7 @@ impl Desk {
                 );
             }
         }
-        if history {
-            // Keep drafts first and preserve old server order for undated chats.
-            rows.sort_by_key(|row| (is_dialogue(&row.key), std::cmp::Reverse(row.closed_at)));
-        } else {
-            rows.sort_by_key(|row| row.archive_at.is_some());
-        }
+        TabEntry::order(&mut rows, history);
         rows
     }
     pub(super) fn edge_tab(&self, app: &str, first: bool) -> Option<&String> {
@@ -674,6 +689,36 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_across_servers_then_latest_completion_without_moving_history() {
+        let mut rows = [0, 100, 200, 20, 0, 300]
+            .into_iter()
+            .enumerate()
+            .map(|(server, time)| {
+                let mut row = TabEntry::new(server, DIALOGUE, "same title".into(), None);
+                row.completed_at = time;
+                row.running = matches!(server, 1 | 3);
+                row.closed_at = server as u64;
+                if server == 5 {
+                    row.archive_at = Some(1)
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let ids = |rows: &[TabEntry]| rows.iter().map(|r| r.server).collect::<Vec<_>>();
+        TabEntry::order(&mut rows, false);
+        assert_eq!(ids(&rows), [1, 3, 2, 0, 4, 5]);
+        rows[1].running = false;
+        rows[1].completed_at = 400;
+        TabEntry::order(&mut rows, false);
+        assert_eq!(ids(&rows), [1, 3, 2, 0, 4, 5]);
+        rows[2].running = true;
+        TabEntry::order(&mut rows, false);
+        assert_eq!(ids(&rows), [2, 1, 3, 0, 4, 5]);
+        TabEntry::order(&mut rows, true);
+        assert_eq!(ids(&rows), [5, 4, 3, 2, 1, 0]);
+    }
+
     #[test]
     fn pinning_an_office_survives_restart_without_creating_or_archiving_a_thread() -> Result<()> {
         let profile = tempfile::tempdir()?;

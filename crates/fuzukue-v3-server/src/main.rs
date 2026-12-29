@@ -517,8 +517,8 @@ impl Server {
                         {
                             let active = self.running.lock().unwrap();
                             for thread in &mut threads {
-                                thread.running =
-                                    active.keys().any(|(key, _, _)| key == &thread.key);
+                                thread.running = s.thread_active(&thread.key)
+                                    || active.keys().any(|(key, _, _)| key == &thread.key);
                             }
                         }
                         Ok(Reply::Files {

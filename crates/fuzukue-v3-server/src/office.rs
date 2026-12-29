@@ -491,6 +491,7 @@ impl Queue {
                     key: key.clone(),
                     title: String::new(),
                     running: false,
+                    completed_at: 0,
                     archived: false,
                     closed_at: 0,
                     archive_at: 0,

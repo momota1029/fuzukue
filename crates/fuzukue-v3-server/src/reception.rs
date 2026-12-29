@@ -439,6 +439,7 @@ fn transfer(store: &mut Store, action: Action) -> Result<String> {
         key: file.clone(),
         title: name,
         running: false,
+        completed_at: 0,
         archived: false,
         closed_at: 0,
         archive_at: 0,
