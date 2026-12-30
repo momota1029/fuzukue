@@ -548,6 +548,8 @@ fn negated_relation(t: &str) -> Option<(&'static str, &str)> {
 }
 
 struct Rule<'a> {
+    // A paragraph or explicit line break starts another display.
+    before: Option<&'static str>,
     left: Option<&'a str>,
     right: Option<&'a str>,
     premises: Vec<&'a str>,
@@ -558,47 +560,74 @@ struct Rule<'a> {
 // or material between rules must remain visible for review as one block.
 fn inferences(mut input: &str) -> Option<Vec<Rule<'_>>> {
     let mut rules = Vec::new();
+    let mut before = None;
     while !input.trim().is_empty() {
+        if input[..input.len() - input.trim_start().len()]
+            .matches('\n')
+            .count()
+            > 1
+        {
+            before = None;
+        }
         let (name, s) = command(input.trim_start())?;
         if matches!(name, "quad" | "qquad" | "and" | "\\" | "par") {
+            before = match (before, name) {
+                (None, _) | (_, "\\" | "par") => None,
+                (_, "quad") => Some(" quad "),
+                _ => Some(" wide "),
+            };
             input = s;
             continue;
         }
         if name != "inferrule" || rules.len() >= 128 {
             return None;
         }
-        let s = s.strip_prefix('*').unwrap_or(s);
-        let (opts, s) = option(s).unwrap_or(("", s));
-        let mut left = None;
-        let mut right = None;
-        for field in opts.split(',').map(str::trim).filter(|v| !v.is_empty()) {
-            let (side, value) = field.split_once('=').unwrap_or(("left", field));
-            let value = value.trim();
-            if value.len() > 100 || value.contains(['\\', '{', '}', '$', '"', '\n']) {
-                return None;
-            }
-            match side.trim() {
-                "Right" | "right" if right.is_none() => right = Some(value),
-                "Left" | "left" if left.is_none() => left = Some(value),
-                _ => return None,
-            }
-        }
-        let (top, s) = group(s)?;
-        let (bottom, s) = group(s)?;
-        let premises = alignment::rows(top)?;
-        let conclusions = alignment::rows(bottom)?;
-        if conclusions.is_empty() || premises.len() + conclusions.len() > 48 {
+        let (rule, s) = inference(s, before)?;
+        rules.push(rule);
+        before = Some(" ");
+        input = s;
+    }
+    (!rules.is_empty()).then_some(rules)
+}
+
+fn inference<'a>(s: &'a str, before: Option<&'static str>) -> Option<(Rule<'a>, &'a str)> {
+    let s = s.strip_prefix('*').unwrap_or(s);
+    let (opts, s) = option(s).unwrap_or(("", s));
+    let mut left = None;
+    let mut right = None;
+    for field in fields(opts, ',')?.into_iter().filter(|v| !v.is_empty()) {
+        let (side, value) = field.split_once('=').unwrap_or(("left", field));
+        let value = value.trim();
+        let value = match group(value) {
+            Some((v, "")) => v,
+            _ => value,
+        };
+        if value.len() > 100 || value.contains(['\\', '{', '}', '$', '"', '\n']) {
             return None;
         }
-        rules.push(Rule {
+        match side.trim() {
+            "Right" | "right" if right.is_none() => right = Some(value),
+            "Left" | "left" if left.is_none() => left = Some(value),
+            _ => return None,
+        }
+    }
+    let (top, s) = group(s)?;
+    let (bottom, s) = group(s)?;
+    let premises = alignment::rows(top)?;
+    let conclusions = alignment::rows(bottom)?;
+    if conclusions.is_empty() || premises.len() + conclusions.len() > 48 {
+        return None;
+    }
+    Some((
+        Rule {
+            before,
             left,
             right,
             premises,
             conclusions,
-        });
-        input = s;
-    }
-    (!rules.is_empty()).then_some(rules)
+        },
+        s,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -606,13 +635,16 @@ enum MathContext {
     Sequence,
     Argument,
     ArrayCell,
+    Rule,
 }
 
 impl Document {
-    fn rule_group(&mut self, lines: &[&str]) -> Result<()> {
-        if lines.len() > 1 {
-            self.atom("matrix(");
-        }
+    fn rule_group(&mut self, prefix: &str, lines: &[&str], depth: usize) -> Result<()> {
+        // Macros can introduce a comma at this level. A one-element
+        // premises(...) protects it from infer's argument separator
+        // without turning mathematical punctuation into quoted text.
+        let start = self.markers.len();
+        self.atom(prefix);
         if lines.is_empty() {
             self.atom(r#" "" "#);
         }
@@ -620,35 +652,46 @@ impl Document {
             if i > 0 {
                 self.atom("; ");
             }
-            self.formula_body(line.trim(), 1, MathContext::Argument)?;
+            self.formula_body(line.trim(), depth + 1, MathContext::Rule)?;
         }
-        if lines.len() > 1 {
+        if lines.len() > 1 || self.markers[start + 1..].iter().any(|x| x == ", ") {
+            self.markers[start].push_str("premises(");
             self.atom(")");
         }
         Ok(())
     }
+    fn write_rule(&mut self, rule: &Rule<'_>, depth: usize) -> Result<()> {
+        if let Some(name) = rule.left {
+            self.text.push_str(&format!(r"\text{{{name}}}\;"));
+        }
+        self.rule_group("infer(", &rule.premises, depth)?;
+        self.rule_group(", ", &rule.conclusions, depth)?;
+        if let Some(name) = rule.right {
+            self.atom(&format!(", \"{name}\""));
+        }
+        self.atom(")");
+        Ok(())
+    }
+
     pub(super) fn mathpar(&mut self, body: &str) -> Result<bool> {
         let clean = strip_comments(body);
         let Some(rules) = inferences(&clean) else {
             return Ok(false);
         };
-        for rule in rules {
-            self.paragraph();
-            self.text.push_str(r"\[");
-            if let Some(name) = rule.left {
-                self.text.push_str(&format!(r"\text{{{name}}}\;"));
+        for (i, rule) in rules.into_iter().enumerate() {
+            if let Some(gap) = rule.before {
+                self.atom(gap);
+            } else {
+                if i > 0 {
+                    self.text.push_str(r"\]");
+                }
+                self.paragraph();
+                self.text.push_str(r"\[");
             }
-            self.atom(" infer(");
-            self.rule_group(&rule.premises)?;
-            self.atom(", ");
-            self.rule_group(&rule.conclusions)?;
-            self.atom(") ");
-            if let Some(name) = rule.right {
-                self.text.push_str(&format!(r"\;\text{{{name}}}"));
-            }
-            self.text.push_str(r"\]");
-            self.paragraph();
+            self.write_rule(&rule, 0)?;
         }
+        self.text.push_str(r"\]");
+        self.paragraph();
         Ok(true)
     }
     pub(super) fn formula(&mut self, l: &str, body: &str, r: &str) -> Result<()> {
@@ -912,6 +955,37 @@ impl Document {
                 continue;
             }
             let nested = !fences.is_empty() || braces > 0 || parens > 0;
+            if let Some(rest) = s.strip_prefix("::=") {
+                // A grammar production uses three ordinary TeX
+                // relations. Do not replace the last two by \coloneqq.
+                self.text.push_str(":: =");
+                s = rest;
+                continue;
+            }
+            if context == MathContext::Rule {
+                if let Some(t) = s.strip_prefix(":=") {
+                    // In mathpartir's judgments these are two adjacent
+                    // relations. The single := atom means \coloneqq.
+                    self.text.push_str(": =");
+                    s = t;
+                    continue;
+                }
+                if !nested && grid.is_empty() && s.starts_with(',') {
+                    self.atom(", ");
+                    s = &s[1..];
+                    continue;
+                }
+                if !nested && grid.is_empty() && s.starts_with(';') {
+                    self.atom(r#" ";" "#);
+                    s = &s[1..];
+                    continue;
+                }
+                if s.starts_with(r"\{") {
+                    parens += 1;
+                } else if s.starts_with(r"\}") {
+                    parens = parens.saturating_sub(1);
+                }
+            }
             if let Some(rest) = s.strip_prefix("_(") {
                 // Parenthesized indices without the TeX argument braces
                 // are ambiguous. Retain the parentheses as printed symbols.
@@ -951,7 +1025,9 @@ impl Document {
                     continue;
                 }
                 if let Some(rest) = s.strip_prefix(';') {
-                    self.atom(r#" ";" "#);
+                    // A parenthesis group protects its own punctuation
+                    // from the enclosing grid's row separator.
+                    self.atom(if parens > 0 { "; " } else { r#" ";" "# });
                     s = rest;
                     continue;
                 }
@@ -1039,6 +1115,16 @@ impl Document {
             };
             let raw = &s[..s.len() - t.len()];
             s = t;
+            if cmd == "inferrule" {
+                if let Some((rule, tail)) = inference(t, None) {
+                    if self.text.ends_with(char::is_alphanumeric) || ends_word(&self.text) {
+                        self.text.push(' ');
+                    }
+                    self.write_rule(&rule, depth)?;
+                    s = tail;
+                    continue;
+                }
+            }
             if matches!(cmd, "lvert" | "rvert")
                 && self.text[..self.preamble_end].contains(&format!(r"\let\{cmd}=|"))
             {
@@ -2237,7 +2323,7 @@ impl Document {
                 "varsubsetneq" => self.text.push_str(r"\subsetneq "),
                 "varsupsetneq" => self.text.push_str(r"\supsetneq "),
                 "Pr" | "deg" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
-                "varnothing" => self.text.push_str(r"\emptyset "),
+                "varnothing" => self.atom(" emptyset.alt "),
                 "left" => {
                     if let Some((rows, tail)) = alignment::right_cases(t) {
                         self.atom(" rcases(");

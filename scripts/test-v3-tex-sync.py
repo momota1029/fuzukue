@@ -153,7 +153,7 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 21
+    assert saved["reference_pdf"]["layout_version"] >= 22
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
@@ -2067,6 +2067,45 @@ Duplicate & Another example
     unchanged = snapshot(root)
     error = request(root, "error", master, "sync")
     assert "列幅" in error["error"] and snapshot(root) == unchanged
+
+
+def inference_rules(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = br"""\documentclass[11pt]{article}
+\usepackage{amssymb,mathpartir}
+\begin{document}
+Compare $\emptyset$ with $\varnothing$. % keep this comment
+\begin{mathpar}
+\inferrule*[Right=Var]{P \\ Q}{R_{\varnothing}} \qquad
+\inferrule*[Right=Lam]{A}{B}
+\end{mathpar}
+An observation.
+\end{document}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text()
+    for value in ("emptyset", "emptyset.alt", "infer(premises(", '"Var") wide infer(', '"Lam")'):
+        assert value in text, text
+    assert tex.read_bytes() == source
+    change(yu, '"Var")', '"Lookup")')
+    change(yu, "P;", "X;")
+    change(yu, "emptyset.alt", "emptyset")
+    change(yu, "emptyset.alt", "emptyset")
+    change(tex, "An observation.", "Two observations.")
+    plan = request(root, "ready", yu.name)
+    remote = source.replace(b"An observation.", b"Two observations.")
+    assert tex.read_bytes() == remote
+    apply(root, "applied", plan, yu.name)
+    expected = remote.replace(br"Right=Var]{P", br"Right=Lookup]{X").replace(br"\varnothing", br"\emptyset")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    assert "Two observations." in yu.read_text()
+    request(root, "clean", tex.name)
+    change(tex, r"Right=Lam]{A}{B}", r"Right=Abs]{A}{\varnothing}")
+    request(root, "applied", tex.name, "sync")
+    assert '"Abs")' in yu.read_text() and "emptyset.alt" in yu.read_text()
+    request(root, "clean", yu.name)
 
 
 def spanning_cells(root):
@@ -4270,6 +4309,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

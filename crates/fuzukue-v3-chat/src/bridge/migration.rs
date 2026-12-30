@@ -3545,6 +3545,36 @@ After the list.
     }
 
     #[test]
+    fn mathpar_keeps_named_rules_and_their_premises_in_one_display() -> Result<()> {
+        let input = r"\documentclass[11pt]{article}
+\usepackage{mathpartir}
+\usepackage{amssymb}
+\begin{document}
+$\emptyset\ne\varnothing$
+\begin{mathpar}
+\inferrule*[Right=Var]{P \\ Q}{R_{\varnothing}}\qquad
+\inferrule*[Right=Lam]{A}{B}\\
+\inferrule*[Right={Pair, first}]{C,D \\ E}{F}
+\end{mathpar}
+\[X+\inferrule*[Right=Step]{I}{J}\]
+Inline $\inferrule{A}{B}$.
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "emptyset",
+                "emptyset.alt",
+                "infer(premises(",
+                "\"Var\") wide infer(",
+                "\"Lam\")",
+                "\"Pair, first\")",
+                "infer(I, J, \"Step\")",
+                "infer(A, B)",
+            ],
+        )
+    }
+
+    #[test]
     fn jsclasses_grouped_formulas_keep_the_lengths_between_rows() -> Result<()> {
         let input = r"\documentclass[11pt]{article}
 \usepackage[margin=25mm]{geometry}

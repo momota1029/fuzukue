@@ -43,8 +43,10 @@ use std::collections::BTreeMap;
 // the stretch and shrink of adjacent proofs and displays.
 // Version 21 accounts for spanning table headers, their repeated
 // rules, separate equation tags and named skips before headings.
+// Version 22 measures inference rules, the two empty sets, and the
+// size-dependent article list and alignment skips.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 21;
+const LAYOUT_VERSION: u64 = 22;
 
 #[derive(Deserialize)]
 struct Layout {

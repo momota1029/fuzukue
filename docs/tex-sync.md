@@ -1065,6 +1065,31 @@ TeX ではそれぞれ `\\[0.4em]` と `\\[-2pt]` に戻ります。単位を省
 `$ X bot Y $` の `bot` は `top` と対になる単独の記号です。以前の変換で `\bot` が
 `perp` になっていた場合は、該当箇所を `bot` に直すか、元の TeX から取り込み直します。
 
+空集合は `\emptyset` を `emptyset`、`\varnothing` を `emptyset.alt` と書き分けます。
+添字でも `R_(emptyset.alt)` のように書けます。両者は字形と幅が違うので、
+元の記号を残すと推論線の長さや改行にも反映されます。
+
+`mathpartir` の推論規則は、次のように一つの数式に並べられます。
+
+```tex
+\begin{mathpar}
+  \inferrule*[Right=Var]{P \\ Q}{R_{\varnothing}} \qquad
+  \inferrule*[Right=Lam]{A}{B}
+\end{mathpar}
+```
+
+```yu
+$$
+    infer(premises(P; Q), R_(emptyset.alt), "Var") wide infer(A, B, "Lam")
+$$
+```
+
+同じ行に入る前提は横に並べます。`infer(P, R)` は名前のない規則、
+`infer("", R, "Ax")` は前提も線もない公理です。規則名、前提、結論はそれぞれ編集できます。
+同期では TeX の該当箇所だけを更新します。独立した TeX に書き出した場合は
+`mathpartir` が必要です。独自の線や余白など、表せない指定を含むブロックは
+変換結果の要確認箇所に残ります。
+
 AMS の別行数式で式全体に色を付けると、式番号は本文の色を保ちます。
 たとえば、次の式で共同執筆者が TeX の `H1` を `H2` に変更し、手元で Yumark の `a=3` を `a=17` に直した場合、
 同期すると両方の変更が残ります。

@@ -47,7 +47,6 @@ impl Document {
             "tfrac",
             "binom",
             "brack",
-            "infer",
             "dbinom",
             "tbinom",
             "stackon",
