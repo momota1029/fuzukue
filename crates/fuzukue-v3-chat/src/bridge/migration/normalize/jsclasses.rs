@@ -946,7 +946,7 @@ impl Japanese {
             .filter(|o| matches!(*o, "onecolumn" | "twocolumn"))
             .next_back()
             == Some("twocolumn");
-        if ["slide", "tate"].into_iter().any(flag) || xe && columns {
+        if ["slide", "tate"].into_iter().any(flag) {
             return None;
         }
         let book = class == Class::Book;
@@ -1107,11 +1107,23 @@ impl Japanese {
         {
             return None;
         }
-        let (mut width, mut height) = options().filter_map(paper).next_back().unwrap_or(if xe {
-            (612., 792.)
-        } else {
-            (210. * MM, 297. * MM)
-        });
+        // article.cls names the ISO B5 sheet. jsclasses names JIS B5.
+        let class_paper = |opt| {
+            if xe && opt == "b5paper" {
+                stock(opt)
+            } else {
+                paper(opt)
+            }
+        };
+        let (mut width, mut height) =
+            options()
+                .filter_map(class_paper)
+                .next_back()
+                .unwrap_or(if xe {
+                    (612., 792.)
+                } else {
+                    (210. * MM, 297. * MM)
+                });
         if flag("landscape") || geom.contains(&"landscape") {
             std::mem::swap(&mut width, &mut height);
         }
@@ -1165,15 +1177,19 @@ impl Japanese {
         if xe {
             foot = 30. * PT;
             sep = 25. * PT;
-            measure = (width - 144.).min(
-                PT * match design {
-                    11 => 360.,
-                    12 => 390.,
-                    _ => 345.,
-                },
-            );
+            // size10/11/12.clo cap the full text block at two measures
+            // for two columns, then truncate in TeX points. Side margins
+            // are signed lengths relative to the one-inch origin.
+            let single = match design {
+                11 => 360.,
+                12 => 390.,
+                _ => 345.,
+            };
+            let limit = if columns { 2. * single } else { single };
+            measure = ((width - 144.) / PT).floor().min(limit) * PT;
             depth = ((height - 252.) / cv).floor() * cv + topskip;
             left = (width - measure) * if flag("twoside") { 0.4 } else { 0.5 };
+            left = 72. + ((left - 72.) / PT).trunc() * PT;
             let space = height - 144. - 12. * PT - sep - foot - depth;
             top = 72. + (space / (2. * PT)).floor() * PT + 12. * PT + sep;
         }
@@ -1517,12 +1533,13 @@ impl Japanese {
         param(&mut args, "headsep", sep / pt, default_sep / pt);
         param(&mut args, "footskip", foot / pt, default_foot / pt);
         if columns {
-            let gutter = set(r"\columnsep", 2. * zw);
+            let default_gap = if xe { 10. * PT } else { 2. * zw };
+            let gutter = set(r"\columnsep", default_gap);
             if measure - gutter < 12. * zw {
                 return None;
             }
             args.push("columns=2".into());
-            param(&mut args, "gutter", gutter / pt, 2. * zw / pt);
+            param(&mut args, "gutter", gutter / pt, default_gap / pt);
             param(
                 &mut args,
                 "column_rule",
@@ -2155,6 +2172,51 @@ fn standard_article_uses_authors_sheet_without_js_magnification() {
     .unwrap();
     assert!((us.measure - (612. - 2. * 0.8 * 72.)).abs() < 0.01);
     assert!((us.leading - 12. * PT).abs() < 0.01);
+}
+
+#[test]
+fn standard_article_preserves_the_class_measure_in_both_column_modes() {
+    for (opts, width, expected) in [
+        ("a5paper", 276., r#"article(stock="a5", manuscript::get())"#),
+        (
+            "b5paper",
+            345.,
+            r#"article(stock="iso-b5", manuscript::get())"#,
+        ),
+        ("twocolumn", 469., "article(columns=2, manuscript::get())"),
+        ("twocolumn,onecolumn", 345., "article(manuscript::get())"),
+        (
+            "a4paper,twocolumn,twoside",
+            452.,
+            r#"article(stock="a4", twoside=true, columns=2, manuscript::get())"#,
+        ),
+    ] {
+        let source = format!(r"\documentclass[{opts}]{{article}}");
+        let doc = Japanese::read(&source, "Signal.").unwrap();
+        assert!((doc.measure - width * PT).abs() < 0.001, "{opts}");
+        assert_eq!(doc.writer(&serde_json::Value::Null), expected);
+    }
+    let doc = Japanese::read(
+        r"\documentclass[twocolumn,11pt]{article}
+\usepackage{fontspec}
+\usepackage[margin=25mm]{geometry}
+\setlength{\columnsep}{22pt}
+\setlength{\columnseprule}{.4pt}",
+        "Signal.",
+    )
+    .unwrap();
+    assert!((doc.measure - (612. - 50. * MM)).abs() < 0.001);
+    let writer = doc.writer(&serde_json::Value::Null);
+    assert!(writer.starts_with("xearticle("), "{writer}");
+    for option in [
+        "size=11",
+        "margin=25",
+        "columns=2",
+        "gutter=22",
+        "column_rule=0.4",
+    ] {
+        assert!(writer.contains(option), "{writer}");
+    }
 }
 
 #[test]
