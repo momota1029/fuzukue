@@ -24,7 +24,12 @@ pub(in super::super) fn optical(
     // microtype stops at load time on (u)pTeX. A DVI driver can be
     // selected even for an all-English article without Japanese metrics.
     let program = program(preamble);
-    if japanese.is_some() || matches!(program.as_deref(), Some("latex" | "ptex" | "uptex")) {
+    if japanese.is_some()
+        || matches!(
+            program.as_deref(),
+            Some("latex" | "ptex" | "uptex" | "platex" | "uplatex")
+        )
+    {
         return None;
     }
     let dvi = |keys: &str| {
@@ -94,6 +99,12 @@ pub(in super::super) fn optical(
     }
     if program.is_none() && dvi_driver && !s.contains("fontspec") && !s.contains("xeCJK") {
         return None;
+    }
+    // microtype-xetex.def enables protrusion but ignores expansion.
+    // Apply this limit after package options and \microtypesetup: a
+    // later activate=true still cannot enable expansion on XeTeX.
+    if matches!(program.as_deref(), Some("xelatex" | "xetex")) {
+        width = false;
     }
     match (loaded, margin, width) {
         (true, true, true) => Some("microtype=true"),
@@ -380,6 +391,45 @@ mod tests {
             r"\newif\ifptex\ifptex\else\usepackage{microtype}\fi",
         ] {
             assert_eq!(writer(source), "amsart(manuscript::get())");
+        }
+    }
+
+    #[test]
+    fn apply_only_the_optical_features_of_the_declared_engine() {
+        let import = |name: &str, packages: &str| {
+            let preamble =
+                format!("% !TeX TS-program = {name}\n\\documentclass{{amsart}}\n{packages}");
+            super::super::ams_writer(&preamble, "").unwrap().0
+        };
+        for engine in ["XeLaTeX", "xetex"] {
+            for declaration in [
+                r"\usepackage{microtype}",
+                r"\usepackage{lipsum,microtype}\microtypesetup{expansion=true}",
+                r"\PassOptionsToPackage{activate=true}{microtype}\RequirePackage{microtype}",
+            ] {
+                assert_eq!(
+                    import(engine, declaration),
+                    "amsart(protrusion=true, manuscript::get())"
+                );
+            }
+            assert_eq!(
+                import(engine, r"\usepackage[protrusion=false]{microtype}"),
+                "amsart(manuscript::get())"
+            );
+        }
+        // Ordinary article has no Japanese class hint to pass to optical.
+        for engine in ["latex", "ptex", "platex", "uptex", "uplatex"] {
+            let preamble = format!("% !TeX program = {engine}\n");
+            assert_eq!(
+                super::optical(r"\usepackage{microtype}", &preamble, "", None),
+                None
+            );
+        }
+        for engine in ["pdflatex", "lualatex"] {
+            assert_eq!(
+                import(engine, r"\usepackage{microtype}"),
+                "amsart(microtype=true, manuscript::get())"
+            );
         }
     }
 

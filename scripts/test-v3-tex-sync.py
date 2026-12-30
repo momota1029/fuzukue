@@ -3328,6 +3328,35 @@ def japanese_citation(root):
     request(root, "clean", tex.name, "sync")
 
 
+def engine_optics(root):
+    # A standard article using Type 1 fonts can be built with multiple
+    # engines. Keep its original package options and switch the engine.
+    for cls in ("article", "amsart"):
+        doc = root / cls
+        doc.mkdir(parents=True)
+        tex, yu = doc / "main.tex", doc / "main.yu"
+        original = b"\r\n".join((
+            b"% !TeX program = xelatex", b"\\documentclass{" + cls.encode() + b"}",
+            br"\usepackage[T1]{fontenc}", br"\usepackage{lmodern,microtype} % as written",
+            br"\begin{document}", br"\section{First}", b"One line.", br"\end{document}", b"",
+        ))
+        tex.write_bytes(original)
+        request(doc, "applied", tex.name, "sync")
+        draft = yu.read_text(encoding="utf8")
+        assert "protrusion=true" in draft and "microtype=" not in draft and "expansion=" not in draft, draft
+        change(yu, "One line.", "Two lines.")
+        request(doc, "applied", yu.name, "sync")
+        expected = original.replace(b"One line.", b"Two lines.")
+        assert tex.read_bytes() == expected
+        revised = expected.replace(b"xelatex", b"pdflatex")
+        tex.write_bytes(revised)
+        request(doc, "applied", tex.name, "sync")
+        draft = yu.read_text(encoding="utf8")
+        assert "microtype=true" in draft and "protrusion=" not in draft and "Two lines." in draft, draft
+        assert tex.read_bytes() == revised
+        request(doc, "clean", yu.name, "sync")
+
+
 def optical_settings(root):
     for folder, package in (
         ("simple", br"\usepackage{microtype}"),
@@ -4685,6 +4714,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, nested_chapters, chapter_insertions, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, appendix_headings, article_class_grid, article_text_metrics, text_metrics, engine_optics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)
