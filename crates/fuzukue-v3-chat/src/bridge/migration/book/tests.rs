@@ -11,6 +11,34 @@ fn root(tmp: &tempfile::TempDir) -> Project {
 }
 
 #[test]
+fn engine_selection_preserves_exact_file_spans_and_ignores_hidden_inputs() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = root(&tmp);
+    let src = r"% !TeX program = uplatex
+\RequirePackage{iftex}
+\ifTUTeX
+  \ifXeTeX \input{missing} \else \input{also-missing} \fi
+\else
+  \documentclass{jsarticle}
+\fi
+\begin{document}
+\ifpTeX \ifupTeX 本文。\else 他。\fi \else 組版。\fi
+\ifLuaTeX \input{not-used} \fi
+\verb|\ifXeTeX example\fi|
+% \ifXeTeX comment \fi
+\end{document}
+";
+    fs::write(project.root.join("main.tex"), src)?;
+    let book = Book::read(&project, "main.tex")?;
+    assert!(book.tex.contains("本文。"));
+    assert!(!book.tex.contains("他。") && !book.tex.contains("組版。"));
+    assert!(book.tex.contains(r"\verb|\ifXeTeX example\fi|"));
+    let visible: String = book.leaves.iter().map(|l| &src[l.start..l.end]).collect();
+    assert_eq!(visible, book.tex);
+    Ok(())
+}
+
+#[test]
 fn embedded_bibliography_is_data_and_never_writes_a_database() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let project = root(&tmp);

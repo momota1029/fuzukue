@@ -115,6 +115,7 @@ fn input_extension(name: &str) -> &'static str {
 #[derive(Default)]
 pub(super) struct Book {
     pub tex: String,
+    engine: super::engine::Tests,
     // Only populated by an editor preview. A migration, a diff or any
     // revalidation for a write always uses the actual files.
     buffers: BTreeMap<String, String>,
@@ -1023,6 +1024,9 @@ impl Book {
         let source = self
             .file(project, path, false)
             .with_context(|| format!("{path} を読み込めません"))?;
+        if self.stack.is_empty() {
+            self.engine = super::engine::Tests::read(&source);
+        }
         if !external_from.is_empty()
             && path
                 .rsplit('.')
@@ -1055,7 +1059,30 @@ impl Book {
         }
         let mut depth = 0usize;
         let mut start = rest;
+        let mut arms = Vec::<(usize, &str)>::new();
         while !rest.is_empty() {
+            if let Some(&(end, after)) = arms.last() {
+                if rest.len() == end {
+                    self.copy_part(path, &origin, start, rest.len());
+                    rest = after;
+                    start = rest;
+                    arms.pop();
+                    continue;
+                }
+            }
+            if depth == 0 && rest.starts_with(r"\if") && arms.len() < 64 {
+                if let Some((live, end, after)) = self.engine.select(rest) {
+                    self.copy_part(path, &origin, start, rest.len());
+                    if live.len() > end {
+                        arms.push((end, after));
+                        rest = live;
+                    } else {
+                        rest = after;
+                    }
+                    start = rest;
+                    continue;
+                }
+            }
             if depth == 0 && external_from.is_empty() && rest.starts_with(r"\begin") {
                 if let Some(after) = self.embedded_database(rest) {
                     // Only the enclosing TeX file is a real input. Split the source
@@ -1072,6 +1099,12 @@ impl Book {
                 continue;
             }
             if let Some((cmd, tail)) = command(rest) {
+                if depth == 0 {
+                    if let Some(after) = self.engine.operand(cmd, tail) {
+                        rest = after;
+                        continue;
+                    }
+                }
                 if depth == 0 && !external_from.is_empty() {
                     // Only the other manuscript's numbering matters. Never
                     // chase another xr edge or merge its BibTeX catalogue.

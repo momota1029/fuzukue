@@ -1,5 +1,6 @@
 //! Direct, document-wide amsart settings. Read literal register assignments
 //! in source order, leaving dynamic TeX and local groups to the author.
+use super::super::super::engine::program;
 use super::super::super::registers::{float_length, FLOAT_LENGTHS};
 use super::super::{
     group,
@@ -234,21 +235,6 @@ pub(super) fn settings(
     if lmodern {
         fields.push("lmodern=true".to_owned());
     }
-}
-
-fn program(preamble: &str) -> Option<String> {
-    for line in preamble.lines().take(20) {
-        let Some(line) = line.trim_start().strip_prefix('%') else {
-            continue;
-        };
-        let Some((key, value)) = line.trim().split_once('=') else {
-            continue;
-        };
-        if key.trim().eq_ignore_ascii_case("!TeX program") {
-            return Some(value.trim().to_ascii_lowercase());
-        }
-    }
-    None
 }
 
 // Keep an explicit editor directive, including a choice of a different

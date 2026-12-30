@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 16
+    assert saved["reference_pdf"]["layout_version"] >= 17
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 15
+    old["reference_pdf"]["layout_version"] = 16
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -2487,6 +2487,83 @@ The difference is nonempty.
     request(folder, "clean", part.name, "sync")
 
 
+def engine_directive(root):
+    root.mkdir(exist_ok=True, parents=True)
+    tex, yu = root / "main.tex", root / "main.yu"
+    child = root / "local.tex"
+    original = r"""% !TeX program = uplatex
+\RequirePackage{iftex}
+\ifXeTeX
+  \documentclass[11pt]{article}
+  \input{private-xe-settings}
+  \title{Only XeTeX}
+\else
+  \documentclass[uplatex,dvipdfmx,nomag,11pt]{jsarticle}
+  \title{Active title} % Active title
+\fi
+\begin{document}
+\maketitle
+\ifpTeX
+\input{local}
+\else
+\input{other-system}
+\fi
+\section{Afterwards}
+Shared paragraph.
+\end{document}
+""".replace("\n", "\r\n").encode()
+    leaf = r"""% !TeX program = xelatex
+\ifupTeX
+\section{Selected}
+Active paragraph.
+\else
+\section{Inactive}
+Active paragraph.
+\fi
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    child.write_bytes(leaf)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text(encoding="utf8")
+    assert "jsarticle(" in text and "Active title" in text and "Only XeTeX" not in text, text
+    assert "Selected" in text and "Inactive" not in text and text.count("Active paragraph.") == 1, text
+    change(yu, "Active title", "Edited title")
+    change(yu, "Active paragraph.", "Edited paragraph.")
+    change(tex, "Shared paragraph.", "Revised paragraph.")
+    request(root, "applied", yu.name, "sync")
+    expected = original.replace(b"Active title}", b"Edited title}").replace(b"Shared paragraph.", b"Revised paragraph.")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    assert child.read_bytes() == leaf.replace(b"Active paragraph.", b"Edited paragraph.", 1), child.read_bytes()
+    request(root, "clean", tex.name, "sync")
+
+
+def named_references(root):
+    root.mkdir(exist_ok=True, parents=True)
+    tex, yu = root / "notes.tex", root / "notes.yu"
+    original = r"""\documentclass{jsarticle}
+\begin{document}
+文献\cite{left,right}。
+\begin{thebibliography}{Kirszbraun}
+\bibitem[CG-R]{named} A. Author, First title. % CG-R
+\bibitem{left} B. Author, Second title.
+\bibitem[Kirszbraun]{long} C. Writer, Third title.
+\bibitem{right} D. Writer, Fourth title.
+\end{thebibliography}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text(encoding="utf8")
+    assert r'\bibitem("left", "1")' in text and r'\bibitem("right", "2")' in text, text
+    change(yu, "Third title", "Updated title")
+    change(tex, "CG-R]{named}", "CG-CH]{named}")
+    request(root, "applied", tex.name, "sync")
+    expected = original.replace(b"CG-R]{named}", b"CG-CH]{named}").replace(b"Third title", b"Updated title")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    assert r'\bibitem("named", "CG-CH")' in yu.read_text(encoding="utf8")
+    request(root, "clean", yu.name, "sync")
+
+
 def manual_references(root):
     root.mkdir(exist_ok=True, parents=True)
     tex, yu = root / "source.tex", root / "source.yu"
@@ -4004,6 +4081,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

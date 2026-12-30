@@ -33,8 +33,10 @@ use std::collections::BTreeMap;
 // skips and TeX's optical spacing for three-dot math symbols.
 // Version 16 distinguishes split from aligned, measures explicit item
 // labels and preserves the closing space before jsclasses headings.
+// Version 17 keeps the natural width of names in a bibliography and
+// of tabular boxes, and separates deep displays from section titles.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 16;
+const LAYOUT_VERSION: u64 = 17;
 
 #[derive(Deserialize)]
 struct Layout {

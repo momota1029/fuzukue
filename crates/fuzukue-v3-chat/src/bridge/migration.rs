@@ -1,6 +1,7 @@
 //! Drafts preserve the source revision of a whole document or a selected section.
 //! Only the project host reads files. The converter sees relative names, not filesystem handles.
 mod book;
+mod engine;
 mod media;
 mod normalize;
 mod reference;
@@ -3236,6 +3237,30 @@ After the list.
                 r"\paren_ref:eq_x",
                 r#"\citation("second")"#,
                 r#"\bibitem("first", "1")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_manual_bibliography_labels_do_not_step_the_counter() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\begin{document}
+文献\cite{one,two}。
+\begin{thebibliography}{Kirszbraun}
+\bibitem[CG-R]{cg} First.
+\bibitem{one} Second.
+\bibitem[Kirszbraun]{k} Third.
+\bibitem{two} Fourth.
+\end{thebibliography}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\reference_section(widest="Kirszbraun", "参考文献")"#,
+                r#"\bibitem("cg", "CG-R")"#,
+                r#"\bibitem("one", "1")"#,
+                r#"\bibitem("k", "Kirszbraun")"#,
+                r#"\bibitem("two", "2")"#,
             ],
         )
     }

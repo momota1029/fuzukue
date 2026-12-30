@@ -94,6 +94,7 @@ impl Items {
     pub(super) fn read(body: &str) -> Self {
         let mut items = BTreeMap::new();
         let mut active = false;
+        let mut number = 0;
         let mut s = body;
         while !s.is_empty() {
             if let Some(t) = opaque(s) {
@@ -106,6 +107,7 @@ impl Items {
                     && group(t).is_some_and(|p| p.0 == "thebibliography")
                 {
                     active = cmd == "begin";
+                    number = 0;
                 }
                 if active && cmd == "bibitem" {
                     let Some((key, rest)) = group(skip_option(t)) else {
@@ -115,7 +117,15 @@ impl Items {
                         return Self::default();
                     }
                     let i = items.len() + 1;
-                    let value = option(t).map_or_else(|| i.to_string(), |p| p.0.to_owned());
+                    // \@lbibitem passes a label directly to \item. Only
+                    // an unlabelled \bibitem steps the list counter. The
+                    // source ordinal still disambiguates generated IDs.
+                    let value = if let Some((label, _)) = option(t) {
+                        label.to_owned()
+                    } else {
+                        number += 1;
+                        number.to_string()
+                    };
                     if !plain_label(&value) {
                         return Self::default();
                     }
