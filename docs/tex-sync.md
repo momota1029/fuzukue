@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.27](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.27) を
+[Fuzukue v3.0.0-preview.28](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.28) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -13,14 +13,28 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.27](https://github.com/momota1029/yuami/releases/tag/v0.2.0-preview.26) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.28](https://github.com/momota1029/yuami/releases/tag/v0.2.0-preview.27) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yuami/tree/v0.2.0-preview.26/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yuami/tree/v0.2.0-preview.27/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
 `extension.toml` のあるフォルダーを選びます。LaTeX 言語拡張と `yulang-lsp` の preview.15 以降も必要です。
 すでに PATH 上にある版が優先される場合は、`lsp.yulang.binary.path` に新版の実行ファイルを指定します。
+
+### 1 ページの和文原稿で同期を試す
+
+次の見本は別々の空のフォルダーに `main.tex` として保存します。最初に TeX を同期し、
+同じフォルダーの `main.yu` と対応表を使います。TeX 側を組むには upLaTeX と dvipdfmx を使います。
+
+| 見本 | 同期後の操作 | もう一度同期した結果 |
+|---|---|---|
+| [列の幅と文字の指定](../examples/tex-sync-tables/main.tex) | `.yu` の `spread=80` を `spread=90` に変更 | 末尾の表の幅だけが本文幅の 9 割になります。 |
+| [付録と補題の番号](../examples/tex-sync-appendix/main.tex) | TeX で節名「計算」を「評価」に、Yumark で「同じ数列」を「同じベクトル」に変更 | 両方の原稿に 2 か所の修正が入り、TeX の付録マクロとコメントは残ります。 |
+
+付録の見本では、Fuzukue で対応表を使って TeX を書き出すと `app:calc` と `lem:bound` が残ります。
+Yuami の CLI で `.yu` だけから TeX を作ると `sec_app_calc` と `lem_bound` になります。
+どちらも参照番号は A と A.1 です。共著者の原稿を更新するときは、元の TeX と対応表を残して同期します。
 
 ## Mac で元のフォルダーを変えずに試す
 
@@ -60,6 +74,17 @@ preview.26 では、章を個別に同期するとき、別の章が共通の定
 `two.tex` で同期すると隣に `two.yu` ができます。すでに `main.yu` があり、
 `two.yu` がない場合は、本文を取り込んでいる `main.yu` と同期します。
 保存時の自動取り込みでは、まだ対応のない章に新しい原稿を作りません。
+
+たとえば `main.tex` が `appendix.tex` を読み、さらに `appendix.tex` が
+`\input{index}` で索引を読み込む場合を考えます。preview.28 で索引を編集するときは、
+親の `main.yu` か索引の `index.yu` を開いて同期します。ほかの版にも反映するには、
+変更された `index.tex` を読み込む各原稿で同期します。
+
+preview.28 より後の開発版では、中間の `appendix.yu` で索引の本文を編集しても、
+対応する `index.tex` に書き戻せます。対象は、親原稿でこの章と索引を一度ずつ読み込み、
+索引が章の中に収まる場合です。別の章でも同じ索引を読み込む場合は、
+索引そのものを開いて編集します。共通の定義や参照番号を探すために読み込んだ
+前後の章は、本文の同期先に含めません。
 
 分割した章を開くときに特定の版を使うには、章の先頭に次のコメントを置きます。
 たとえば `parts/intro.tex` と `editions/draft.tex` が同じ作業フォルダ内にある場合です。
@@ -154,7 +179,7 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 
 | エディター | 操作 |
 | --- | --- |
-| VS Code 拡張 0.3.27 | 右クリックかコマンドパレットで［TeX ↔ Yumark の対応箇所へ移動］ |
+| VS Code 拡張 0.3.28 | 右クリックかコマンドパレットで［TeX ↔ Yumark の対応箇所へ移動］ |
 | Neovim | `:YumarkJump`。キーに割り当てるときは `<Plug>(YumarkJump)` |
 | Zed など | 対応版の `yulang-lsp` と `window/showDocument` を使い、カーソル位置のコードアクションから［対応箇所へ移動］ |
 
@@ -222,7 +247,7 @@ preview.27 以降では、［執筆］で原稿を開き、［文書設定］を
 
 #### 欧文の article を取り込む
 
-preview.27 より後の開発版では、LaTeX の `article` の用紙と行送りを
+preview.28 以降では、LaTeX の `article` の用紙と行送りを
 `std::mark::js` で扱います。文書設定の［Latin Modern］で欧文と数式の書体を選べます。
 
 | 元の TeX | Yumark の呼び出し例 |
@@ -237,6 +262,27 @@ preview.27 より後の開発版では、LaTeX の `article` の用紙と行送�
 日本語の最後の一文字を消しても、引き続き XeLaTeX で組めます。
 pdfLaTeX で組む欧文原稿は `std::mark::js` の `article` を使います。
 Yumark からの直接プレビューにはどちらのエンジンも必要ありません。
+
+preview.27 で同期した欧文原稿は、更新後の最初の同期で `.yu` の文書設定と対応表が変わる場合があります。
+たとえば標準の `article` では、`use std::mark::article::*` が `use std::mark::js::*` に変わります。
+変更前のファイルは `Fuzukue-backups` に残ります。
+
+元の PDF と改行位置を照合するときは、同じエンジンとフォントで組みます。
+たとえば `microtype` を使った欧文原稿では、pdfLaTeX で文字幅を少し縮めて
+1 行に収めた見出しが、XeLaTeX では単語の途中で分かれて 2 行になることがあります。
+既存の TeX と同期する場合は、元のプリアンブルとビルド手順をそのまま使えます。
+
+**preview.28 より後の開発版の二段組**
+
+`\documentclass[a4paper,11pt,twocolumn]{article}` を同期すると、
+`article(stock="a4", size=11, columns=2, manuscript::get())` に対応します。
+標準の段間は 10 TeX ポイントです。たとえば `\setlength{\columnsep}{14pt}` を
+使うと `gutter=14` が加わります。`article` の `b5paper` は ISO B5、
+和文の `jsarticle` の `b5paper` は JIS B5 です。
+
+余白や本文幅を指定しなければ、再出力する LaTeX でも `article` クラスの設定を使います。
+タイトルが 2 段にまたがる場合も、左右の本文はそれぞれの段幅で組まれます。
+番号付きの見出しが折り返すと、2 行目は見出しの文字にそろいます。
 
 標準の欧文は Computer Modern の寸法を使い、再出力する LaTeX でもその書体を保ちます。
 プレビューと直接生成する PDF は、同梱の Latin Modern の字形を使います。
@@ -495,7 +541,7 @@ amsart(layout="yumark", page_breaks="tex", display_breaks="tex",
 | `expansion=true` | 字幅のみを調整 | `\usepackage[protrusion=false]{microtype}` |
 
 書体の選択と行端・字幅の調整は独立しています。たとえば `\usepackage{lmodern,microtype}`
-を取り込むと `lmodern=true, microtype=true` になります。
+を pdfLaTeX 用に取り込むと `lmodern=true, microtype=true` になります。
 欧文の `article(...)` でも `amsart(...)` と同じ三つの指定で、行端・字幅の調整を選べます。
 たとえば 12pt の原稿でも、`lmodern=true` なら総和記号や大きな括弧には 10pt 固定の
 拡張フォントの寸法を使います。添字や数式軸は本文のサイズに従います。記号の輪郭には
@@ -506,6 +552,18 @@ TeX 式の行分割で字幅の調整を有効にしたときは、最大 ±2% �
 同期するとき、ほかのパッケージとの併記や追加オプションがある場合は宣言を残し、
 プリアンブルの `\microtypesetup` で調整します。オフに戻してもパッケージは読み込んだままにします。
 文中の局所的な切り替えや独自のフォント設定は取り込みません。
+
+**XeLaTeX と改行をそろえる場合**
+
+XeLaTeX は `microtype` の字幅調整を行いません。preview.28 では、行端を調整する
+原稿の `microtype=true` を `protrusion=true` に変えて同期できます。
+元の TeX では `\microtypesetup{protrusion=true,expansion=false}` が有効になります。
+
+preview.28 より後の開発版では、`article` や `amsart` の先頭に
+`% !TeX program = xelatex` と書いておくと、`\usepackage{microtype}` から
+`protrusion=true` を取り込みます。行端も無効にしていれば、どちらも有効にしません。
+エンジン指定のない通常の `article` は従来どおりです。この指定は `fontspec` を追加しません。
+独立した TeX として書き出した場合も、元と比べる際は同じエンジンを選んでください。
 
 自動分綴や複合語のハイフンの直後では、標準でページを分けません。明示した改ページは残ります。
 `broken_penalty` は −9999 から 10000 までの整数で、`hyphen_pages` より優先します。
@@ -826,6 +884,16 @@ Yumark の先頭にある `my Meas = '$cal(M)^(+)$` を `my Meas = '$bb(G)^(+)$`
 定義名と引数の形を保ったまま、英字、数字、演算子名や書体を置き換える場合が対象です。
 別のファイルに同名の宣言がある場合や、置換位置が複数ある場合は同期を止めます。
 この場合は TeX 側の定義を編集して同期します。引数や数式の構造を変える場合も同じです。
+
+次の例では、`\times_1` の `1` は添字、`#1` は引数です。
+
+```tex
+\newcommand{\Gm}[1]{\Gamma^{\times_1\infty}_{#1}}
+```
+
+preview.28 では、TeX 側で `\times_2` と書き換えて同期します。preview.28 より後の開発版では、
+Yumark の `my Gm arg = '$Gamma^(times_1 infinity)_(\arg;)$` で `times_2` に変えても同期できます。
+元の `#1` と本文の呼び出しは変わりません。添字の候補が複数残るときは同期を止めます。
 
 ### 目次の名前だけを変える
 
@@ -1310,8 +1378,8 @@ preview.25 では、AMS 数式の寸法や日本語の見出しが変わった�
 
 preview.26 は座標の版を 4 と記録します。preview.27 では、改行、改ページ、AMS の見出しや
 図表の配置、和文と文中数式の字幅の変更に合わせて `reference_pdf.layout_version` を 14 に更新します。
-preview.27 より後の開発版では、和文の見出し、上下の空き、文献番号の幅と数式中の
-三点リーダーの間隔に合わせて版を 15 に更新しました。
+preview.28 は版 27 を記録します。preview.27 からの変更は次のとおりです。
+版 15 では、和文の見出し、上下の空き、文献番号の幅と数式中の三点リーダーの間隔を調整しました。
 版 16 では `split` と `aligned` の上下の空き、AMS 記号の間隔、リストのラベルと直後の見出しの位置、
 図表の配置と文献登録だけの段落を反映します。
 版 17 では名前付きの文献ラベル、複数行の数式に続く見出し、幅の広い表の配置を更新します。
@@ -1322,6 +1390,11 @@ preview.27 より後の開発版では、和文の見出し、上下の空き、
 段落の伸び、表の中の空きと図の横のキャプションを反映します。
 版 24 は列ごとの文字サイズ、節記号の書体、長い表の行間、XeTeX の欧文の文末と段落見出しを反映します。
 版 25 は LuaTeX の等幅文字列のハイフンと、未取得のコードのパスの折り返しを扱います。
+版 26 は `tabular*` の列間、段落や図表の空き、文中数式の字幅を反映します。
+版 27 は付録の見出し、和文の強調、リスト後の段落、ノルムの縦棒と添字の間隔を反映します。
+
+preview.28 より後の開発版では、版 28 が欧文 `article` の余白と二段組、
+節番号の幅、折り返した見出しの字下げを反映します。
 座標の版が古いか記録がないときは、前回と同じ参照 PDF がある場合に同期で再計測します。
 一度更新した後は、変更のない原稿を同期しても再計測しません。
 
@@ -1582,7 +1655,7 @@ AMS の `quote` と `quotation` は段落を含む引用のまま編集できま
 
 長い識別子は元の改行規則で書き分けます。たとえば AMS 原稿で
 `\texttt{sec:auxiliary-claim}` を取り込んだ `\typewriter("sec:auxiliary-claim")` は
-語の途中で区切りません。preview.27 より後の開発版では `\verb|spaceMap_preserves_distance|`
+語の途中で区切りません。preview.28 以降では `\verb|spaceMap_preserves_distance|`
 のような長い識別子にも `\typewriter` を使います。`\nolinkurl{sec:auxiliary-claim}` に対応する
 `\code("sec:auxiliary-claim")` はコロンの直後で改行できます。
 AMS 原稿で `\usepackage{xurl}` を使うと `amsart(xurl=true, manuscript::get())` になり、
@@ -1632,6 +1705,10 @@ TeX の書き出しには `lstlisting` を使います。言語名や装飾の�
 
 通常の `tabular` は、現在のページの残りに入らず次のページに収まるとき、表全体を送ります。
 `longtable` と 1 ページを超える表は、同じ行のセルをまとめて行間で改ページします。
+preview.28 より後の開発版では、段落幅を指定した列で `\\[5pt]` のように行の深さを
+増やすと、再出力する TeX に `array` を読み込みます。すでに複数行にわたるセルの末尾に
+同じ空きが重なるのを防ぎます。欧文の `article` で `longtable` の前後に入る空きは、
+文字サイズを 11pt や 12pt にしても、文書クラスの `\bigskipamount` に従います。
 
 `\small\resizebox{\textwidth}{!}{...}` の中にある表は、たとえば 10pt の AMS 原稿では
 `\table(width=100, size=9)[l,r,r]:` として取り込みます。幅は本文幅に対する百分率です。

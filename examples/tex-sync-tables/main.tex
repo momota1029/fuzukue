@@ -1,0 +1,45 @@
+\documentclass[uplatex,dvipdfmx,10pt,a4paper]{jsarticle}
+\usepackage[margin=19mm]{geometry}
+\usepackage{longtable,array,xcolor}
+\definecolor{memo}{RGB}{20,90,200}
+\newcolumntype{B}{>{\raggedright\arraybackslash}p{0.60\linewidth}}
+\newcolumntype{M}{>{\raggedright\arraybackslash\leavevmode\color{memo}\small}p{0.35\linewidth}}
+\pagestyle{empty}
+
+\begin{document}
+\section*{\S4では}
+\S4では節記号と数字を続ける。和文の§4と比べると、数字の位置が変わる。
+
+\begin{longtable}{BM}
+\hline
+問題 & 右の列の注記 \\
+\hline
+次の式を考える。 & この列は青い小さな文字。 \\
+$A\perp B$ と $A^{\bot}$ & 関係記号と添字を区別。 \\
+\multicolumn{2}{l}{補足。列を結合した行には右列の色を付けない。} \\
+新しい行 & 同じ列の設定を引き継ぐ。 \\
+\hline
+\end{longtable}
+
+\subsection*{列間を広げて本文幅にそろえる}
+\noindent\begin{tabular*}{\linewidth}{@{}l@{\extracolsep{\fill}}ll@{}}
+\hline
+条件 & 標本列の扱い & 不変量 \\
+\hline
+順序を保つ & 座標を区別 & 平均値 \\
+順序を忘れる & 座標を交換 & 分布 \\
+\hline
+\end{tabular*}
+
+\subsection*{文字の大きさを保って本文幅の8割にする}
+\begin{center}
+\begin{tabular*}{.8\linewidth}{@{\extracolsep{\fill}}lll@{}}
+\hline
+条件 & 標本列の扱い & 不変量 \\
+\hline
+順序を保つ & 座標を区別 & 平均値 \\
+順序を忘れる & 座標を交換 & 分布 \\
+\hline
+\end{tabular*}
+\end{center}
+\end{document}

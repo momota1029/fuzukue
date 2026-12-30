@@ -6,11 +6,11 @@ fuzukue は、論文やスライドの執筆と研究のためのデスクトッ
 
 ## v3 を試す
 
-**[Windows x64 版をダウンロード（Fuzukue-Setup.exe）](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/SHA256SUMS)
+**[Windows x64 版をダウンロード（Fuzukue-Setup.exe）](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.28/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.28/SHA256SUMS)
 
 ファイルを開いて［インストール］を押すと、スタートメニューに追加されます。管理者権限や追加のダウンロードは不要です。ターミナルで使う場合だけ PATH への追加を選べます。インストーラーは未署名のため、Windows の警告が出ることがあります。
 
-[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.27)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
+[Windows・WSL・Mac 用のプレリリース](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.28)を[コマンドで導入](docs/experiments/fuzukue-v3.md#プレリリースを試す)できます。見本の論文とスライド、執筆・読解・本・研究の4アプリと対話、ローカルサーバー、書体を同梱しています。
 
 ［対話］の［＋］から[使い方・操作と開発メニュー](docs/experiments/fuzukue-v3.md#対話から使い方を調べて開発を始める)を開けます。「Yulang の使い方」と入力すると、コピーして試せる関数とテストの例が表示されます。
 
@@ -26,7 +26,15 @@ Windows の preview.6 以前と Mac・WSL の preview.4 以前からは、一度
 
 [連立式の作例](examples/tex-sync-equations/main.tex)を一度同期し、証明中の `\eqref{eq:sum}` にカーソルを置くと、VS Code や Neovim から [Yumark の対応箇所](docs/tex-sync.md#同じ文字や数式をもう一方の原稿で開く)に移動できます。独立した原稿を共著者に渡すときは、［執筆］で保存した後に[［TeX一式］](docs/tex-sync.md#共著者に原稿と図をまとめて渡す)を押します。ZIP に `main.tex` と原稿で使った図が入ります。
 
-preview.27 の［執筆］では、[［文書設定］](docs/tex-sync.md#執筆中に文書設定を変える)から
+preview.28 では、[表の見本](examples/tex-sync-tables/main.tex)を同期し、隣にできた `.yu` で
+`spread=80` を `spread=90` に変えて同期すると、元の TeX の表が本文幅の9割に広がります。
+文字や罫線の太さは変わりません。[付録の見本](examples/tex-sync-appendix/main.tex)では、
+見出しを「付録A」、参照を「A」、補題を「A.1」に分けています。
+
+preview.28 より後の開発版では、欧文 `article` の二段組を `columns=2` として取り込み、
+LaTeX に戻すときも `twocolumn` を使います。[用紙と段間の指定](docs/tex-sync.md#欧文の-article-を取り込む)も参照できます。
+
+［執筆］では、[［文書設定］](docs/tex-sync.md#執筆中に文書設定を変える)から
 行分割、改ページ、英文の分綴を原稿ごとに変え、紙面で確かめられます。
 [文書設定を組み立てる](scripts/tex-layout.html)を保存し、ブラウザーで開くと、
 行分割と改ページを個別に選び、TeX の指定を貼り付けて、既存の原稿の設定を編集できます。

@@ -1,0 +1,40 @@
+\documentclass[uplatex,dvipdfmx,10pt,a4paper]{jsarticle}
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage[dvipdfmx,hidelinks]{hyperref}
+\newtheorem{lemma}{補題}[section]
+\newcommand{\nK}[1]{\|#1\|_{K,E}}
+\makeatletter
+\let\savedApp=\appendix
+\renewcommand{\appendix}{\savedApp
+  \gdef\thesection{\@Alph\c@section}%
+  \gdef\@seccntformat##1{\expandafter\ifx\csname ##1\endcsname\section 付録\fi\csname the##1\endcsname\quad}}
+\makeatother
+\pagestyle{empty}
+\begin{document}
+\section{ベクトルの長さ}\label{sec:body}
+付録\ref{app:calc}の補題\ref{lem:bound}を使う。もう一つの見方を付録\ref{app:norm}に記す。 % 共著者のメモを残す
+
+\emph{同じ数列}を異なるノルムで測ると、どれだけ長さが変わるだろうか。
+\appendix
+\section{計算}\label{app:calc}
+\begin{lemma}\label{lem:bound}
+実数を成分とするベクトル $x$ に対し、$\|x\|_2\leq\|x\|_1$ が成り立つ。
+\end{lemma}
+\begin{proof}
+各項が非負なので、
+\[
+\|x\|_1^2=\left(\sum_i |x_i|\right)^2\geq\sum_i |x_i|^2=\|x\|_2^2.
+\]
+両辺の平方根を取る。
+\end{proof}
+
+\section{三角不等式}\label{app:norm}
+\begin{lemma}\label{lem:sum}
+ノルム $\nK{\cdot}$ と有限個のベクトル $U_{n,a}$ に対して
+\[
+\nK{\sum_a U_{n,a}}\leq\sum_a\|U_{n,a}\|_{K,E}.
+\]
+\end{lemma}
+補題\ref{lem:sum}は三角不等式を繰り返せば得られる。
+\end{document}

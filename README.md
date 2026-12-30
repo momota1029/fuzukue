@@ -6,11 +6,11 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/SHA256SUMS)
+**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.28/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.28/SHA256SUMS)
 
 Open the file and select **Install**. The offline installer adds Fuzukue to your Start menu without administrator access. Adding the terminal command to your PATH is optional. Windows may warn you because the installer is unsigned.
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.27) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.28) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
 In **Chat**, open **+ → Help and controls** or **+ → Development**. Type `/help en yulang` for a function and a test you can copy, or `/open yulang` to draft a development task.
 
@@ -31,7 +31,17 @@ untouched. To edit either version, sync once and keep the adjacent `.yu` and
 `.yu.map.json`. The desktop follows incoming changes to paired manuscripts.
 Use **Sync TeX** to send your edits back to the original chapters.
 
-In preview.27, open **Writing → Layout** to change how a manuscript
+Try the [table example](examples/tex-sync-tables/main.tex) in preview.28.
+Sync it and change `spread=80` to `spread=90` in the adjacent Yumark file.
+Sync again to update the LaTeX table width. The text and rules keep their size.
+
+In development builds after preview.28, a standard two-column `article` keeps
+`twocolumn` on export. The corresponding Yumark setting is `columns=2`.
+See [paper sizes and column gaps](docs/tex-sync.md#欧文の-article-を取り込む).
+The [appendix example](examples/tex-sync-appendix/main.tex) shows how a heading
+can read 付録A while a reference prints A and a lemma is numbered A.1.
+
+Open **Writing → Layout** to change how a manuscript
 breaks lines, pages and hyphenated words. The preview updates with each edit.
 Download the [offline layout editor](scripts/tex-layout.html) and open it
 in a browser to choose line and page breaks separately, paste TeX penalties,
