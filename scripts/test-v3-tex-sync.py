@@ -3779,11 +3779,15 @@ Another $\Meas$ and $\Lipplus$ and $\nK{y}$.
     # The standalone example sheet has no ordinary prose at all.
     sheet = root / "sheet"
     sheet.mkdir()
-    (sheet / "preamble.tex").write_bytes(definitions)
+    macro = b"\\newcommand{\\Gm}[1]{\\Gamma^{\\times_1\\infty}_{#1}}\r\n"
+    (sheet / "preamble.tex").write_bytes(definitions + macro)
     request(sheet, "applied", "preamble.tex", "sync")
     change(sheet / "preamble.yu", "0.93", "0.95")
+    change(sheet / "preamble.yu", "times_1", "times_2")
     request(sheet, "applied", "preamble.yu", "sync")
-    assert (sheet / "preamble.tex").read_bytes() == definitions.replace(b"0.93", b"0.95")
+    assert (sheet / "preamble.tex").read_bytes() == (
+        definitions.replace(b"0.93", b"0.95") + macro.replace(b"times_1", b"times_2")
+    )
     request(sheet, "clean", "preamble.tex")
 
     change(draft, "cal(N)", "bb(G)")
