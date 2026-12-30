@@ -201,7 +201,26 @@ pub(super) fn edits(
         );
         let parts = tokens(body, true)?;
         for &(from, to) in &edit.atoms {
-            let mut candidates = parts.iter().filter(|t| t.value == from);
+            // \times_1 and #1 contain the same digit. A parameter reference
+            // is not an editable literal. Keep escaped or doubled hashes
+            // ambiguous and require a unique remaining source location.
+            let parameter =
+                matches!(from.as_bytes(), [n @ b'1'..=b'9'] if (n - b'0') as usize <= arity);
+            let mut candidates = parts.iter().enumerate().filter_map(|(i, t)| {
+                if t.value != from {
+                    return None;
+                }
+                if parameter && i > 0 {
+                    let prev = parts[i - 1];
+                    if prev.value == "#"
+                        && prev.end() == t.offset
+                        && !body[..prev.offset].ends_with('#')
+                    {
+                        return None;
+                    }
+                }
+                Some(t)
+            });
             let at = candidates
                 .next()
                 .with_context(|| format!(r"\{name}: {UNSUPPORTED}"))?
@@ -296,6 +315,43 @@ mod tests {
     use super::super::{source_tokens, transfer};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn literal_subscript_is_distinct_from_a_parameter_number() -> Result<()> {
+        let before = r"my Gm arg = '$Gamma^(times_1 infinity)_(\arg;)$";
+        let after = before.replace("times_1", "times_2");
+        let map = json!({"math":{"definitions":[{
+            "yu_start":0,"yu_end":before.len(),"name":"Gm","arity":1
+        }]}});
+        let path = "macros.tex";
+        let try_body = |body: &str| -> Result<Vec<Patch>> {
+            let text = format!("% 前置き\r\n\\newcommand{{\\Gm}}[1]{{{body}}}\r\n");
+            let leaves = [Leaf {
+                path: path.into(),
+                start: 0,
+                end: text.len(),
+            }];
+            let files = BTreeMap::from([(path.to_owned(), text)]);
+            let (raw, _) = source_tokens(&files, &leaves)?;
+            edits(before, &after, &map, &files, &leaves, &raw)
+        };
+        let prefix = "% 前置き\r\n\\newcommand{\\Gm}[1]{\\Gamma^{\\times_";
+        assert_eq!(
+            try_body(r"\Gamma^{\times_1\infty}_{#1}")?,
+            [Patch {
+                path: path.into(),
+                start: prefix.len(),
+                end: prefix.len() + 1,
+                text: "2".into(),
+            }]
+        );
+        // A parameter alone cannot be edited. Neither can a pair of real
+        // literals or the number following an escaped hash be disambiguated.
+        assert!(try_body(r"\Gamma_{#1}").is_err());
+        assert!(try_body(r"\Gamma^{\times_1\infty}_{#1,1}").is_err());
+        assert!(try_body(r"\Gamma^{\times_1\infty}_{#1,\#1}").is_err());
+        Ok(())
+    }
 
     #[test]
     fn alphabet_changes_use_the_declaration_in_the_right_leaf() -> Result<()> {
