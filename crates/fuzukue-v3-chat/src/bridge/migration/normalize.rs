@@ -256,13 +256,13 @@ fn inline_color_body(mut body: &str, breaks: bool) -> bool {
         };
         match cmd {
             "begin" | "par" | "parbox" | "paragraph" | "parskip" | "parindent" | "[" => {
-                return false
+                return false;
             }
             "\\" if !breaks
                 || (tail.trim_start().starts_with(['*', '[']) && spaced_break(tail).is_none())
                 || !jsclasses::continues_text(tail) =>
             {
-                return false
+                return false;
             }
             _ => body = tail,
         }
@@ -2239,7 +2239,7 @@ impl Document {
                                         a.trim_start().starts_with(r"\hrule")
                                     }) =>
                             {
-                                break
+                                break;
                             }
                             "color" => {
                                 part = theme::color_argument(&self.text[..self.preamble_end], t)
@@ -5954,7 +5954,9 @@ impl Document {
                             .layout
                             .screen
                             .image_box(option(t).map_or("", |p| p.0), ruled);
-                        let image=format!("\\place(x={x},y={y},width={width},height={height},wrap=false){{\n\n\\image(\"{name}\")\n\n}}");
+                        let image = format!(
+                            "\\place(x={x},y={y},width={width},height={height},wrap=false){{\n\n\\image(\"{name}\")\n\n}}"
+                        );
                         self.paragraph();
                         self.emit(image);
                         self.paragraph();
