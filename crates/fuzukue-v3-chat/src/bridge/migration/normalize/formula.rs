@@ -333,23 +333,35 @@ fn a_style_owns_closed_inner_fences_arrows_and_matrices() {
 
 // Find the closing side of this particular \left. Nested absolute values
 // and scalable fences often appear inside a split display.
-fn invisible_right(mut s: &str) -> bool {
+fn matching_right(input: &str) -> Option<(&str, &str)> {
+    let mut s = input;
     let mut depth = 0usize;
     while let Some(i) = s.find('\\') {
-        let Some((name, t)) = command(&s[i..]) else {
-            return false;
-        };
+        let (name, t) = command(&s[i..])?;
         if name == "left" {
             depth += 1;
         } else if name == "right" {
             if depth == 0 {
-                return t.trim_start().starts_with('.');
+                return Some((&input[..input.len() - s.len() + i], t.trim_start()));
             }
             depth -= 1;
         }
         s = t;
     }
-    false
+    None
+}
+
+fn evaluation(input: &str) -> Option<(&str, &str)> {
+    let (body, right) = matching_right(input.trim_start().strip_prefix('.')?)?;
+    let tail = if let Some(tail) = right.strip_prefix('|') {
+        tail
+    } else {
+        let ("rvert" | "vert", tail) = command(right)? else {
+            return None;
+        };
+        tail
+    };
+    (!body.trim().is_empty()).then_some((body, tail))
 }
 
 /// TeX's explicitly sized delimiters are independent atoms. In particular,
@@ -882,6 +894,15 @@ impl Document {
     pub(super) fn math_cell(&mut self, s: &str, depth: usize) -> Result<()> {
         self.formula_body(s, depth, MathContext::ArrayCell)
     }
+    fn evaluation_bar(&mut self, body: &str, depth: usize) -> Result<()> {
+        if self.text.ends_with(char::is_alphanumeric) || ends_word(&self.text) {
+            self.text.push(' ');
+        }
+        self.atom("lr(");
+        self.math_text(body.trim(), depth + 1)?;
+        self.atom(" |)");
+        Ok(())
+    }
     fn formula_body(&mut self, s: &str, depth: usize, context: MathContext) -> Result<()> {
         let argument = context == MathContext::Argument;
         ensure!(depth < 48, "数式の入れ子が深すぎます");
@@ -1173,8 +1194,12 @@ impl Document {
             }
             if self.evaluations.contains(cmd) {
                 if let Some((v, tail)) = group(skip_option(t)) {
-                    self.math_text(v, depth + 1)?;
-                    self.atom("|");
+                    if option(t).is_none_or(|(size, _)| size.trim() == r"\right") {
+                        self.evaluation_bar(v, depth)?;
+                    } else {
+                        self.math_text(v, depth + 1)?;
+                        self.atom("|");
+                    }
                     s = tail;
                     continue;
                 }
@@ -1644,7 +1669,7 @@ impl Document {
                 }
                 "left"
                     if (t.starts_with(['[', '(']) || t.starts_with(r"\{"))
-                        && invisible_right(t) =>
+                        && matching_right(t).is_some_and(|(_, right)| right.starts_with('.')) =>
                 {
                     let brace = t.starts_with(r"\{");
                     self.atom(if brace {
@@ -2324,6 +2349,11 @@ impl Document {
                 "varsupsetneq" => self.text.push_str(r"\supsetneq "),
                 "Pr" | "deg" => self.text.push_str(&format!("\\operatorname{{{cmd}}}")),
                 "left" => {
+                    if let Some((body, tail)) = evaluation(t) {
+                        self.evaluation_bar(body, depth)?;
+                        s = tail;
+                        continue;
+                    }
                     if let Some((rows, tail)) = alignment::right_cases(t) {
                         self.atom(" rcases(");
                         for (i, row) in rows.iter().enumerate() {

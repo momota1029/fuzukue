@@ -5457,6 +5457,28 @@ Normal again.
         verify_layout_fixture(input, &[r#"\tag("2.3")"#, "説明", "続き", "boxed(cal(X)"])
     }
     #[test]
+    fn evaluation_bar_keeps_the_fraction_and_excludes_the_preceding_sum() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\newcommand{\eval}[2][\right]{\relax\ifx#1\right\relax\left.\fi#2#1\rvert}
+\begin{document}
+\[a+\left.\frac{d}{dt}f(t)\right|_{t=0}\]
+\[\left.\left|x\right|+y\right\rvert_0^T\]
+\[x|_0+\left|z\right|\]
+\[\eval{\frac{a}{b}}_0^1\]
+\[\left.\left.y\right|_a\right\vert_b^c\]
+\end{document}",
+            &[
+                "lr(frac(d,d t)f(t) |)_(t=0)",
+                "lr(abs(x)+y |)_0^T",
+                "x|_0+abs(z)",
+                "lr(frac(a,b) |)_0^1",
+                "lr(lr(y |)_a |)_b^c",
+            ],
+        )
+    }
+    #[test]
     fn right_braced_conditions_preserve_rows_and_alignment() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass{jsarticle}
