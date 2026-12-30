@@ -116,7 +116,7 @@ impl Document<'_> {
             add("ragged_bottom", "false", FLAG);
             add("japanese", AUTO, JAPANESE);
         }
-        if self.kind != Kind::Japanese {
+        if self.kind != Kind::Japanese || self.latin_article() {
             add("lmodern", "false", FLAG);
         }
         if self.kind == Kind::Ams {

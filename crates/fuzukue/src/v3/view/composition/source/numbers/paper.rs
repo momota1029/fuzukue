@@ -23,7 +23,7 @@ impl Document<'_> {
                 japanese: self.call.starts_with("write_japanese"),
             },
             Kind::Japanese => {
-                let default = if self.call.starts_with("xearticle") {
+                let default = if self.call.starts_with("xearticle") || self.latin_article() {
                     r#""letter""#
                 } else {
                     r#""a4""#
@@ -107,7 +107,11 @@ impl Document<'_> {
                 add("indent", 10, 0, 590, "bp");
             }
             Frame::Js { .. } => {
-                add("size", 10, 8, 43, "pt");
+                if self.call.starts_with("xearticle") || self.latin_article() {
+                    add("size", 10, 10, 12, "pt");
+                } else {
+                    add("size", 10, 8, 43, "pt");
+                }
                 add("columns", 1, 1, 2, "");
                 add("margin", -1, 0, 80, "mm");
                 add("stretch", 1, 0, 6, "×");

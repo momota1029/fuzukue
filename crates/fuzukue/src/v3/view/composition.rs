@@ -154,10 +154,12 @@ impl Desk {
                         &algorithms,
                         cx,
                     ));
+            } else if doc.latin_article() {
+                first = first.child(label(tr!("v3-compose-article")));
             } else {
                 first = first.child(label(tr!("v3-compose-js")));
             }
-            if doc.kind == Kind::Grid {
+            if doc.kind == Kind::Grid || doc.latin_article() {
                 for (key, name) in [
                     ("english", tr!("v3-compose-dictionary")),
                     ("lmodern", "Latin Modern"),

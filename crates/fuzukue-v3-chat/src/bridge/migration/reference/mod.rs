@@ -39,8 +39,10 @@ use std::collections::BTreeMap;
 // and includes the half-sized skips of amsthm remarks.
 // Version 19 uses the article class's local size-dependent baselines
 // and measures the actual heading on a localized table of contents.
+// Version 20 keeps per-row formula gaps, article font metrics and
+// the stretch and shrink of adjacent proofs and displays.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 19;
+const LAYOUT_VERSION: u64 = 20;
 
 #[derive(Deserialize)]
 struct Layout {

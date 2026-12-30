@@ -777,6 +777,7 @@ v3-compose-dictionary = English hyphenation
 v3-compose-edit = Edit in source
 v3-compose-code = From code
 v3-compose-js = Japanese line and page rules
+v3-compose-article = Standard article line and page breaks
 v3-compose-unsupported = Edit this template in the manuscript preamble.
 v3-compose-advanced = Advanced layout settings
 v3-compose-more = Advanced…

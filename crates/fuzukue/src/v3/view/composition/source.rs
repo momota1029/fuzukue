@@ -7,26 +7,16 @@ mod numbers;
 pub(super) use methods::{engine, Method};
 pub(super) use numbers::{Frame, Group, Number, Problem};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Kind {
-    Ams,
-    Grid,
-    Japanese,
-}
+pub(super) use fuzukue_v3::layout::document::Kind;
+use fuzukue_v3::layout::document::{parts, Call};
 
-struct Argument<'a> {
-    start: usize,
-    value: usize,
-    raw: &'a str,
-}
+pub(super) struct Document<'a>(Call<'a>);
 
-pub(super) struct Document<'a> {
-    pub kind: Kind,
-    pub arguments: usize,
-    head: &'a str,
-    call: &'a str,
-    args: BTreeMap<&'a str, Argument<'a>>,
-    last: usize,
+impl<'a> std::ops::Deref for Document<'a> {
+    type Target = Call<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 pub(super) struct Edit {
@@ -49,109 +39,9 @@ impl Edit {
     }
 }
 
-fn class(line: &str) -> Option<Kind> {
-    let (name, _) = line.split_once('(')?;
-    match name.trim_end() {
-        "amsart" => Some(Kind::Ams),
-        "article" | "write_japanese" => Some(Kind::Grid),
-        "jsarticle" | "jsbook" | "jsreport" | "ltjsarticle" | "ltjsbook" | "ltjsreport"
-        | "bxjsarticle" | "bxjsbook" | "bxjsreport" | "xearticle" => Some(Kind::Japanese),
-        _ => None,
-    }
-}
-
-fn parts(text: &str) -> Option<Vec<&str>> {
-    let mut out = Vec::new();
-    let mut stack = Vec::new();
-    let mut start = 0;
-    let mut quoted = false;
-    let mut escape = false;
-    for (i, ch) in text.char_indices() {
-        if escape {
-            escape = false;
-        } else if quoted {
-            escape = ch == '\\';
-            quoted = ch != '"';
-        } else {
-            match ch {
-                '"' => quoted = true,
-                '-' if text[i..].starts_with("--") => return None,
-                '/' if text[i..].starts_with("//") || text[i..].starts_with("/*") => return None,
-                '(' => stack.push(')'),
-                '[' => stack.push(']'),
-                '{' => stack.push('}'),
-                ')' | ']' | '}' if stack.pop()? != ch => return None,
-                ',' if stack.is_empty() => {
-                    out.push(text[start..i].trim());
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-    }
-    if !quoted && stack.is_empty() {
-        let tail = text[start..].trim();
-        if !tail.is_empty() {
-            out.push(tail)
-        }
-        Some(out)
-    } else {
-        None
-    }
-}
-
 impl<'a> Document<'a> {
     pub fn read(head: &'a str) -> Option<Self> {
-        let offset = |s: &str| s.as_ptr() as usize - head.as_ptr() as usize;
-        let mut calls = head
-            .trim_start_matches('\u{feff}')
-            .lines()
-            .filter_map(|s| class(s).map(|kind| (offset(s), kind)));
-        let (start, kind) = calls.next()?;
-        if calls.next().is_some() {
-            return None;
-        }
-        let call = head[start..].trim_end();
-        let inner = call.strip_suffix(')')?.split_once('(')?.1;
-        let mut parts = parts(inner)?;
-        let last = parts.pop()?;
-        if !last
-            .strip_prefix("manuscript::get(")?
-            .strip_suffix(')')?
-            .trim()
-            .is_empty()
-        {
-            return None;
-        }
-        let mut args = BTreeMap::new();
-        for part in parts {
-            let (key, value) = part.split_once('=')?;
-            let key = key.trim_end();
-            let raw = value.trim_start();
-            if key.is_empty()
-                || !key.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric())
-                || raw.is_empty()
-                || raw.starts_with('=')
-            {
-                return None;
-            }
-            let arg = Argument {
-                start: offset(part),
-                value: offset(raw),
-                raw,
-            };
-            if args.insert(key, arg).is_some() {
-                return None;
-            }
-        }
-        Some(Self {
-            kind,
-            arguments: offset(inner),
-            head,
-            call,
-            args,
-            last: offset(last),
-        })
+        Call::read(head).map(Self)
     }
 
     fn literal(&self, key: &str, default: &'static str) -> &'a str {
@@ -171,7 +61,7 @@ impl<'a> Document<'a> {
             "line_breaks" | "page_breaks" if self.kind != Kind::Japanese => (r#""auto""#, |s| {
                 matches!(s, r#""tex""# | r#""yumark""# | r#""auto""#)
             }),
-            "lmodern" if self.kind != Kind::Japanese => {
+            "lmodern" if self.kind != Kind::Japanese || self.latin_article() => {
                 ("false", |s| matches!(s, "true" | "false"))
             }
             "english" if self.kind == Kind::Grid => ("false", |s| matches!(s, "true" | "false")),
@@ -281,6 +171,30 @@ mod tests {
         next.replace_range(edit.bytes, &edit.text);
         assert_eq!(Document::read(&next).unwrap().setting(key), Some(new));
         next
+    }
+
+    #[test]
+    fn article_import_selects_the_frame_and_font_controls() {
+        let base = "\u{feff}use std::mark::js::*\r\narticle(size=11, margin=25, manuscript::get())";
+        let standard = Document::read(base).unwrap();
+        assert!(standard.latin_article());
+        assert!(matches!(standard.frame(),Frame::Js {short_mm} if short_mm == 215.9));
+        assert_eq!(standard.setting("line_breaks"), None);
+        assert_eq!(standard.setting("lmodern"), Some("false"));
+        assert!(standard.methods().iter().any(|m| m.key == "lmodern"));
+        assert_eq!(
+            change(base, "lmodern", "true"),
+            base.replace("manuscript", "lmodern=true, manuscript")
+        );
+        assert!(Document::read(&base.replace("js::*", "js::{*, article}"))
+            .unwrap()
+            .latin_article());
+        let grid = base.replace("js::*", "article::*");
+        assert_eq!(Document::read(&grid).unwrap().kind, Kind::Grid);
+        assert!(Document::read(
+            &base.replace("article(size", "use std::mark::article::*\narticle(size")
+        )
+        .is_none());
     }
 
     #[test]

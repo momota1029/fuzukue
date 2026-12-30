@@ -2072,12 +2072,28 @@ impl Document {
                 "\\" => {
                     s = ams::after_break(t);
                     if !s.trim().is_empty() && !s.trim_start().starts_with(r"\end{") {
-                        self.atom(match grid.last() {
+                        let sep = match grid.last() {
                             Some(&"cases") => ", ",
                             Some(_) => "; ",
                             None if nested => " wide ",
                             None => " \\ ",
-                        });
+                        };
+                        self.atom(sep);
+                        // Keep an interval at the start of the next row.
+                        // Read only lengths accepted by the array importer.
+                        if s.len() < t.len()
+                            && matches!(
+                                grid.last().copied(),
+                                Some("cases" | "split" | "aligned" | "gathered")
+                            )
+                        {
+                            if let Some(length) = option(t)
+                                .and_then(|(gap, _)| alignment::array_gap(gap))
+                                .filter(|n| !n.is_empty())
+                            {
+                                self.atom(&format!("rowgap({length}){sep}"));
+                            }
+                        }
                     }
                 }
                 "boxed" if arg(t).is_some() => {

@@ -2937,7 +2937,12 @@ Second
 \rule{20mm}{1bp}
 \end{document}";
         let doc = normalize::Document::parse(input, false)?;
-        assert!(doc.markers.iter().any(|m| m.contains("drawing(21000,70,")));
+        // Half of article.cls's 345 TeX point line, in hundredths of a bp.
+        assert!(
+            doc.markers.iter().any(|m| m.contains("drawing(17186,70,")),
+            "{:?}",
+            doc.markers
+        );
         verify_layout_fixture(input, &["ink(0,0,255)", "drawing(5669,100,"])
     }
 
@@ -3499,6 +3504,36 @@ After the list.
                 "split(\n        x+y;",
                 "& =w",
                 r#") \label("eq_two") \tag("QM")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_grouped_formulas_keep_the_lengths_between_rows() -> Result<()> {
+        let input = r"\documentclass[11pt]{article}
+\usepackage[margin=25mm]{geometry}
+\setlength{\emergencystretch}{1.5em}
+\usepackage{amsmath}
+\begin{document}
+\[f(x)=\begin{cases}a&x>0\\[.4em]b&x\le 0\end{cases}\]
+\begin{equation}\label{eq:one}
+\begin{split}x&=a\\[-2pt]&=b\end{split}
+\end{equation}
+\[\begin{aligned}u&=c\\[-1mm]&=d\end{aligned}\]
+\[\begin{gathered}i,j\\[0.5em]m,n\end{gathered}\]
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "emergency_stretch=1.5",
+                "cases(",
+                "rowgap(0.4em),",
+                "split(",
+                "rowgap(-2);",
+                "aligned(",
+                "rowgap(-1mm);",
+                "gathered(",
+                "rowgap(0.5em);",
             ],
         )
     }
@@ -5022,7 +5057,7 @@ See \eqref{eq:one}.
                 "multline(Delta (x,y) Big(bar),\n      x-y,\n      Big(bar) +z)",
                 "multline(x,\n      matrix(\n          a, b;\n          c, d\n      ))",
                 "gathered(\n        x,y;\n        y,z\n    )",
-                "aligned(\n        & x,y;\n        & z,w\n    )",
+                "aligned(\n        & x,y;\n        rowgap(2);\n        & z,w\n    )",
                 "f(x,y)",
                 "Big(bar)",
             ],

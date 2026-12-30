@@ -1,6 +1,8 @@
 //! Three-way merge against the last synchronized source. Never put conflict
 //! markers into a manuscript. Both choices retain the uncontested edits.
 
+mod document;
+
 use similar::{
     algorithms::{diff_slices_deadline, Capture, Replace},
     Algorithm, DiffOp, DiffTag,
@@ -156,6 +158,9 @@ pub fn chunks(base: &str, local: &str, remote: &str) -> Vec<Merge> {
 /// of another. For example short -> long and short -> tiny must expose
 /// the two complete choices, even though short and tiny share a t.
 pub fn manuscript_chunks(base: &str, local: &str, remote: &str) -> Vec<Merge> {
+    if let Some(parts) = document::chunks(base, local, remote) {
+        return parts;
+    }
     merge_parts(base, local, remote, true)
 }
 

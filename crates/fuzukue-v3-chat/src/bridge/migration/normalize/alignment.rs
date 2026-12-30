@@ -414,7 +414,7 @@ impl<'a> ArrayColumns<'a> {
     }
 }
 
-fn array_gap(s: &str) -> Option<String> {
+pub(super) fn array_gap(s: &str) -> Option<String> {
     let s = s.trim();
     for (unit, limit) in [("pt", 100.), ("mm", 35.), ("em", 10.)] {
         if let Some(amount) = s.strip_suffix(unit) {

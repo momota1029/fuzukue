@@ -867,19 +867,11 @@ impl Japanese {
         let name = group(rest)?.0.trim();
         let lua = name.starts_with("ltjs");
         let bx = name.starts_with("bxjs");
-        // The standard article layout uses the same point sizes, text
-        // frame and front matter with and without xeCJK. Use its exact
-        // frame when the author supplies paper geometry. Keep plain
-        // manuscripts without a layout declaration on the simple writer.
+        // Both article templates use size10/11/12.clo and article.cls.
+        // The Latin font bank is independent of page size and labels.
         let xe = name == "article";
-        let standard = xe
-            && !s
-                .split(r"\usepackage")
-                .skip(1)
-                .filter_map(|t| group(skip_option(t)))
-                .any(|(v, _)| v.split(',').any(|x| x.trim() == "xeCJK"));
         let class = match name {
-            "article" if xe => Class::Article,
+            "article" => Class::Article,
             "jsarticle" | "ltjsarticle" | "bxjsarticle" => Class::Article,
             "jsreport" | "ltjsreport" | "bxjsreport" => Class::Report,
             "jsbook" | "ltjsbook" | "bxjsbook" => Class::Book,
@@ -1011,8 +1003,43 @@ impl Japanese {
             }
             layout_at = at;
         }
-        if standard
+        let mut lmodern = false;
+        let mut xurl = false;
+        let mut cjk = false;
+        let mut fontspec = false;
+        if !bx {
+            for (cmd, tail) in preamble_commands(s) {
+                match cmd {
+                    "usepackage" | "RequirePackage" => {
+                        if let Some((names, _)) = group(skip_option(tail)) {
+                            for package in names.split(',').map(str::trim) {
+                                match package {
+                                    "lmodern" => lmodern = true,
+                                    "xurl" => xurl = true,
+                                    "xeCJK" => cjk = true,
+                                    "fontspec" | "unicode-math" | "luatexja-fontspec" => {
+                                        fontspec = true
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    "setmainfont" | "setmathfont" | "setsansfont" | "setmonofont" => {
+                        fontspec = true
+                    }
+                    "setCJKmainfont" | "setCJKsansfont" | "setCJKmonofont" => cjk = true,
+                    _ => {}
+                }
+            }
+        }
+        let standard = xe && !cjk;
+        let latin = standard && !fontspec;
+        // The lecture template owns the manuscript grid for its custom
+        // heading and rule. Do not replace it with default article margins.
+        if latin
             && geom.is_empty()
+            && s.contains(r"\newcommand{\parthead}")
             && !options().any(|v| paper(v).is_some() || matches!(v, "10pt" | "11pt" | "12pt"))
         {
             return None;
@@ -1234,7 +1261,7 @@ impl Japanese {
         let cover = flag("titlepage") || (class != Class::Article && !flag("notitlepage"));
         // Public class arguments follow the author's choices. The standard
         // library derives the baseline grid and the default text frame.
-        let writer = if xe {
+        let writer = if xe && !latin {
             "xearticle".to_owned()
         } else if report && book {
             name.replace("book", "report")
@@ -1344,6 +1371,8 @@ impl Japanese {
         param(&mut args, "stretch", stretch, 1.);
         if !xe && !bx {
             super::parameters::break_settings(s, false, &mut args);
+        }
+        if !bx {
             if let Some(extra) = emergency_stretch(s, &units) {
                 param(&mut args, "emergency_stretch", extra, -1.);
             }
@@ -1359,21 +1388,9 @@ impl Japanese {
         {
             args.push("fixed=true".into());
         }
-        let mut lmodern = false;
-        let mut xurl = false;
-        if !xe && !bx {
-            for (cmd, tail) in preamble_commands(s) {
-                if matches!(cmd, "usepackage" | "RequirePackage") {
-                    if let Some((names, _)) = group(skip_option(tail)) {
-                        for package in names.split(',').map(str::trim) {
-                            lmodern |= package == "lmodern";
-                            xurl |= package == "xurl";
-                        }
-                    }
-                }
-            }
-        }
-        if (bx && (lua_engine || flag("xelatex"))) || (!lua && lmodern) {
+        if latin && lmodern {
+            args.push("lmodern=true".into());
+        } else if (bx && (lua_engine || flag("xelatex"))) || (!xe && !lua && lmodern) {
             args.push("modern=true".into());
         }
         if xurl {
@@ -1392,7 +1409,7 @@ impl Japanese {
         {
             args.push("ipaex=true".into());
         }
-        if standard || flag("english") {
+        if !latin && (standard || flag("english")) {
             args.push("english=true".into());
         }
         let twoside = (book && !flag("oneside") && !flag("vartwoside")) || flag("twoside");
@@ -1950,6 +1967,43 @@ fn class_header_overrides_do_not_request_geometry() {
     for key in ["margin=", "top=", "headsep="] {
         assert!(!writer.contains(key), "{writer}");
     }
+}
+
+#[test]
+fn jsclasses_article_chooses_fonts_from_active_declarations_only() {
+    let writer = |setup: &str| {
+        let source = format!(r"\documentclass{{article}}{setup}");
+        Japanese::read(&source, "Text.")
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    let cm = "article(manuscript::get())";
+    assert_eq!(writer(""), cm);
+    assert_eq!(writer(r"\usepackage[T1]{fontenc}"), cm);
+    assert_eq!(
+        writer(r"\newcommand{\unused}{\usepackage{lmodern,fontspec,xeCJK}}"),
+        cm
+    );
+    assert_eq!(
+        writer(r"\usepackage{amsmath, lmodern}"),
+        "article(lmodern=true, manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\RequirePackage{lmodern, xurl}"),
+        "article(lmodern=true, xurl=true, manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\RequirePackage[no-math]{fontspec}\usepackage{lmodern}"),
+        "xearticle(english=true, manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\usepackage[AutoFakeBold]{xeCJK}"),
+        "xearticle(manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\setmainfont{Latin Modern Roman}"),
+        "xearticle(english=true, manuscript::get())"
+    );
 }
 
 #[test]

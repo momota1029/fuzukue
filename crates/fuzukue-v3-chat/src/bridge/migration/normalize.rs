@@ -2140,7 +2140,9 @@ impl Document {
                     s = t;
                     continue;
                 }
-                if self.layout.js.is_some()
+                // Keep explicit math-mode links in standard article.
+                // Japanese classes use text links for CJK bearings.
+                if self.layout.js.as_ref().is_some_and(|js| !js.xe)
                     && matches!(l, "$" | r"\(")
                     && command(inner.trim()).is_some_and(|(name, rest)| {
                         matches!(name, "cref" | "Cref" | "ref" | "eqref")
@@ -2639,9 +2641,15 @@ impl Document {
                         self.emit(r"\headline: ");
                         self.render(content, depth + 1)?;
                         self.paragraph();
-                    } else if let Some(n) =
-                        size.filter(|_| block_size && (!js_size || point_size.is_some()))
-                    {
+                    } else if let Some(n) = size.filter(|_| {
+                        // A display that fills its size group has no body
+                        // leading to restore. Keep the class size scoped to it.
+                        block_size
+                            && (!js_size
+                                || point_size.is_some()
+                                || self.layout.js.as_ref().is_some_and(|js| js.xe)
+                                    && matches!(displays, Some((true, true))))
+                    }) {
                         self.paragraph();
                         self.emit(format!("{}{{", size_command(n)));
                         self.paragraph();

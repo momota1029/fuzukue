@@ -190,6 +190,7 @@ textarea{display:block;width:100%;padding:10px 12px;font:14px/1.55 var(--mono);r
 const Layout = (() => {
 const classes = {
   amsart:"AMS 論文", article:"Yumark 一般文書", write_japanese:"和文原稿 · Fuzukue",
+  "article.cls":"欧文論文 · article",
   jsarticle:"和文論文", jsbook:"和文書籍", jsreport:"和文レポート",
   ltjsarticle:"和文論文 · Lua", ltjsbook:"和文書籍 · Lua", ltjsreport:"和文レポート · Lua",
   bxjsarticle:"和文論文 · BX", bxjsbook:"和文書籍 · BX", bxjsreport:"和文レポート · BX",
@@ -211,6 +212,8 @@ const costs = [
 const nativeKeys = ["line","hyphen","consecutive"];
 const algorithms = {tex:"TeX 式", yumark:"Yumark 式"};
 function kind(doc){return doc==="amsart"?"ams":(doc==="article"||doc==="write_japanese")?"grid":"js"}
+function writer(doc){return doc==="article.cls"?"article":doc}
+function standard(doc){return doc==="article.cls"||doc==="xearticle"}
 function fields(doc){
   const ams=kind(doc)==="ams", js=kind(doc)==="js", grid=kind(doc)==="grid";
   const out=[];
@@ -238,13 +241,13 @@ function fields(doc){
   if(ams)choice("paper","paper","用紙","letter",{letter:"レター",a4:"A4"});
   if(js){
     const names=["a3","a4","a5","a6","b4","b5","b6","iso-b4","iso-b5","iso-b6","letter","legal"];
-    choice("paper","stock","用紙",doc==="xearticle"?"letter":"a4",Object.fromEntries(names.map(s=>[s,s.toUpperCase()])));
+    choice("paper","stock","用紙",standard(doc)?"letter":"a4",Object.fromEntries(names.map(s=>[s,s.toUpperCase()])));
     flag("paper","landscape","横置き");
     number("paper","columns","段数",1,1,2);
   }
   const japanese=doc==="write_japanese";
   if(japanese)number("paper","em","全角1字の幅（bp）",10,1,255);
-  else number("paper","size",grid?"本文の文字サイズ（bp）":"本文の文字サイズ（pt）",10,grid?10:8,js?43:12);
+  else number("paper","size",grid?"本文の文字サイズ（bp）":"本文の文字サイズ（pt）",10,grid||standard(doc)?10:8,js&&!standard(doc)?43:12);
   if(ams){
     real("paper","margin","一律の余白（mm）",0,0,80);
     real("paper","leading","行送り（pt）",0,0,96);
@@ -273,7 +276,8 @@ function fields(doc){
     real("paper","parskip","段落間の空き（pt）",0,0,240);
     real("paper","parindent","字下げ（pt）",-1,-1,240);
   }
-  if(!js)choice("paper","equations","数式の番号",ams?"document":"section",{document:"文書の通し番号",section:"節ごと"});
+  if(!js||standard(doc))choice("paper","equations","数式の番号",ams?"document":"section",{document:"文書の通し番号",section:"節ごと"});
+  if(doc==="article.cls")flag("paper","lmodern","欧文に Latin Modern を使用");
   if(ams){
     flag("optical","lmodern","Latin Modern の寸法");
     flag("optical","mathtools","数式の上下の波括弧に mathtools の空きを使う");
@@ -292,6 +296,7 @@ function fields(doc){
 }
 function initial(doc){return Object.fromEntries(fields(doc).map(f=>[f.key,f.start]))}
 function effective(doc,values){
+  if(doc==="article.cls")return {lines:"article",pages:"article"};
   if(kind(doc)==="js")return {lines:"和文の禁則",pages:"和文クラス"};
   const resolve=k=>algorithms[values[k]==="auto"?values.layout:values[k]];
   return {lines:resolve("line_breaks"),pages:resolve("page_breaks")};
@@ -314,7 +319,9 @@ function presets(doc){
                   ["図表の説明文を広く使う",{caption_indent:18.5,above_caption_skip:7.5,below_caption_skip:6}],
                   ["図表の前後を詰める",{in_text_sep:8,text_float_sep:10,float_sep:6}],
                   ["行端と字幅を整える",{protrusion:true,expansion:true,emergency_stretch:1.5}]);
-  if(js)all.push(["和文に英文が混じる原稿",{emergency_stretch:2,broken_penalty:250,hyphen_limit:2}],
+  if(doc==="article.cls")all.push(["A4 で校正する",{stock:"a4",margin:25,size:11}],
+                  ["Latin Modern を使用",{lmodern:true}]);
+  else if(js)all.push(["和文に英文が混じる原稿",{emergency_stretch:2,broken_penalty:250,hyphen_limit:2}],
                   ["二段組みの配布資料",{columns:2,margin:22}]);
   return all;
 }
@@ -384,13 +391,23 @@ function splitCall(text){
   if(last)items.push(last);
   return items;
 }
-function read(source,name=""){
+function read(source,name="",selected=""){
   if(source.includes("\0"))throw Error("UTF-8 のテキスト原稿を選んでください。");
   const sep=/^\.\.\.[ \t]*\r?$/m.exec(source);
   const head=source.slice(0,sep?.index??source.length).trimEnd();
   const match=Array.from(head.matchAll(/^(\uFEFF?)([a-z_]+)[ \t]*\(/gm)).filter(m=>Object.hasOwn(classes,m[2]));
   if(match.length!==1 || !head.endsWith(")"))throw Error("原稿の先頭から文書設定を1つ読み取れません。amsart(…) などの呼び出しだけを貼り付けてください。");
-  const [found]=match, doc=found[2], start=found.index+found[1].length;
+  const [found]=match, start=found.index+found[1].length;
+  let doc=found[2];
+  if(doc==="article"){
+    // The simple character grid and article.cls have the same call name.
+    const modules=new Set();
+    for(const [,module,names] of head.slice(0,start).matchAll(/^\uFEFF?[ \t]*use std::mark::(js|article)::(\*|article|\{[^{}\r\n]*\})[ \t]*\r?$/gm)){
+      if(names.replace(/[{}]/g,"").split(",").some(s=>["*","article"].includes(s.trim())))modules.add(module);
+    }
+    if(modules.size>1)throw Error("article の読み込み元を1つに絞ります。");
+    if(modules.has("js")||(!sep&&!name&&selected==="article.cls"))doc="article.cls";
+  }
   if(!sep && (name || head.slice(0,start).trim()))throw Error("原稿には本文の区切り「...」が必要です。");
   const call=head.slice(start), left=call.indexOf("(");
   if(call.length>65536)throw Error("文書設定の呼び出しが長すぎます。必要な引数に絞ってください。");
@@ -515,10 +532,10 @@ function build(doc,v,input=null){
   }
   if(changed.has("balance"))changed.set("balance",native.length?"line_balance("+native.join(", ")+")":"line_balance {}");
   options.push(...changes.map(([,text])=>text),"manuscript::get()");
-  const one=doc+"("+options.join(", ")+")";
+  const one=writer(doc)+"("+options.join(", ")+")";
   const nl=input?.source?.includes("\r\n")?"\r\n":"\n";
   const call=input?revise(input,changed):one.length<=78?one:
-    doc+"("+nl+"    "+options.join(","+nl+"    ")+nl+")";
+    writer(doc)+"("+nl+"    "+options.join(","+nl+"    ")+nl+")";
   return {call,registers,personal,english:v.english==="true",japanese:v.japanese,count:changes.length,differs:changed.size>0};
 }
 // Only literal register assignments are accepted. Reject a whole paste
@@ -559,11 +576,11 @@ function manuscript(doc,result,input=null){
     "\\title: 実数の区間について\n\n\\author: A. Writer\n\n# はじめに\n\n実数直線上の区間 $ I $ は連結である。":
     part==="ams"?"\\title: Notes on intervals\n\n\\author: A. Writer\n\n# Introduction\n\nEvery interval on the real line is connected.":
     doc==="write_japanese"?"# はじめに\n\nこの段落から本文を書き始めます。\n\nEvery interval on the real line is connected.":
-    part==="grid" && result.english?"# Introduction\n\nEvery interval on the real line is connected.":
+    doc==="article.cls" || part==="grid" && result.english?"# Introduction\n\nEvery interval on the real line is connected.":
     "# はじめに\n\nこの段落から本文を書き始めます。";
   return "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::"+module+"::*\n"+jlreq+"use std::mark::print::*\n\n"+result.call+"\n\n...\n\n"+start+"\n";
 }
-return {classes,kind,fields,initial,effective,presets,validate,read,readRegisters,build,manuscript};
+return {classes,writer,kind,fields,initial,effective,presets,validate,read,readRegisters,build,manuscript};
 })();
 </script>
 <script>
@@ -705,7 +722,7 @@ function refresh(){
   $("tex").previousElementSibling.textContent=tips.tex+(kind==="js"?" 最終試行の伸びは −1 でクラスに従います。":"")+
     (!isTeX?" 英文を Yumark 式で分ける場合も再出力する TeX に使います。":"");
   set("instruction",loaded?.source?"本文と設定の前後をそのまま残し、文書設定だけを編集します。":
-    "原稿の先頭で、既存の "+doc+"(…) を置き換えます。ひな形には必要な use 行と短い本文も入ります。");
+    "原稿の先頭で、既存の "+M.writer(doc)+"(…) を置き換えます。ひな形には必要な use 行と短い本文も入ります。");
   $("copy").disabled=$("save").disabled=!!error;
   set("message",error?.[1]||"");
   if(error){
@@ -817,7 +834,7 @@ $("apply").onclick=async()=>{
     const file=$("file").files[0];
     const text=file?new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer()):$("existing").value;
     if(!$("open").open)return;
-    const input=M.read(text,file?.name);
+    const input=M.read(text,file?.name,doc);
     if(!loaded)saved.set(doc,v);
     loaded=input;doc=input.doc;v={...input.values};
     populate();$("open").close();

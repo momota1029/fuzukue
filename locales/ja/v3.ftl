@@ -777,6 +777,7 @@ v3-compose-dictionary = 英文の分綴
 v3-compose-edit = 設定の行へ
 v3-compose-code = 式で指定
 v3-compose-js = 和文クラスの禁則と改ページを使用
+v3-compose-article = article クラスの行分割と改ページを使用
 v3-compose-unsupported = このひな形の設定は原稿の先頭で編集できます。
 v3-compose-advanced = 文書の詳細設定
 v3-compose-more = 詳細設定…

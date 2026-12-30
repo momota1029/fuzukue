@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 19
+    assert saved["reference_pdf"]["layout_version"] >= 20
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 18
+    old["reference_pdf"]["layout_version"] = 19
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -626,6 +626,48 @@ Next $A^\perp$ and $\bot\perp\top$.
     change(main, r"\bot\perp\top", r"\top\perp\bot")
     request(root, "applied", DRAFT, "sync")
     assert "top perp bot" in draft.read_text(), draft.read_text()
+    request(root, "clean", DRAFT, "sync")
+
+
+def formula_row_gaps(root):
+    fixture(root)
+    main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
+    source = r"""\documentclass[11pt]{article}
+\usepackage{amsmath}
+\begin{document}
+First paragraph.
+\[
+   f(x)=\begin{cases}
+       a & x > 0 \\[.4em]
+       b & x \le 0
+   \end{cases}
+\]
+\begin{equation}\label{eq:one}
+   \begin{split}
+       x &= a \\[-2pt]
+         &= b
+   \end{split}
+\end{equation}
+See \eqref{eq:one}. % coauthor
+\[\begin{aligned}u&=v\\[-1mm]&=w\end{aligned}\]
+\[\begin{gathered}g\\[0.5em]h\end{gathered}\]
+\end{document}
+""".replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    raw = draft.read_bytes()
+    formulas = json.loads(mapping.read_bytes())["math"]["formulas"]
+    assert len(formulas) == 4, raw
+    for part, option in zip(formulas, (b"0.4em", b"-2", b"-1mm", b"0.5em")):
+        assert b"rowgap(" + option + b")" in raw[part["yu_start"]:part["yu_end"]], raw
+    change(draft, "rowgap(-2)", "rowgap(-3)")
+    change(main, "First paragraph", "New paragraph")
+    request(root, "applied", DRAFT, "sync")
+    expected = source.replace(b"[-2pt]", b"[-3pt]").replace(b"First paragraph", b"New paragraph")
+    assert main.read_bytes() == expected, main.read_bytes()
+    change(main, "[.4em]", "[.6em]")
+    request(root, "applied", action="sync")
+    assert b"rowgap(0.6em)" in draft.read_bytes() and b"rowgap(-3)" in draft.read_bytes()
     request(root, "clean", DRAFT, "sync")
 
 
@@ -3036,6 +3078,36 @@ def brace_settings(root):
             request(sub, "clean", yu.name, "sync")
 
 
+def article_text_metrics(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    original = b"\r\n".join((
+        br"\documentclass[11pt]{article}",
+        br"\usepackage[T1]{fontenc} % chosen by the author",
+        br"\usepackage{amsmath, lmodern, microtype} % other packages",
+        br"\setlength{\emergencystretch}{2em} % keep the unit",
+        br"\begin{document}",
+        b"Two intervals.", br"\end{document}", b"",
+    ))
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    src = yu.read_text(encoding="utf8")
+    assert "use std::mark::js::*" in src and "\narticle(" in src, src
+    assert "lmodern=true" in src and "emergency_stretch=2" in src, src
+    change(yu, "lmodern=true", "lmodern=false")
+    change(yu, "emergency_stretch=2", "emergency_stretch=3")
+    change(tex, "Two intervals", "Three intervals")
+    request(root, "applied", yu.name, "sync")
+    edited = original.replace(b"lmodern, ", b"").replace(b"2em", b"3em").replace(b"Two", b"Three")
+    assert tex.read_bytes() == edited, tex.read_bytes()
+    assert "Three intervals" in yu.read_text(encoding="utf8")
+    request(root, "clean", tex.name, "sync")
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    assert yu.read_text(encoding="utf8") == src
+    request(root, "clean", yu.name, "sync")
+
+
 def text_metrics(root):
     root.mkdir()
     tex, yu = root / "main.tex", root / "main.yu"
@@ -4152,6 +4224,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -267,6 +267,7 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
         .strip_suffix('}')?;
     let ams = match class {
         "amsart" => true,
+        "article" => false,
         "jsarticle" | "jsbook" | "jsreport" | "ltjsarticle" | "ltjsbook" | "ltjsreport" => false,
         _ => return None,
     };
@@ -316,9 +317,11 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
                 continue;
             }
         }
-        if let Some((key, value)) =
-            literal(line).filter(|(k, _)| ams || k.integer() || *k == Key::Stretch)
-        {
+        if let Some((key, value)) = literal(line).filter(|(k, _)| {
+            ams || k.integer()
+                || *k == Key::Stretch
+                || class == "article" && matches!(k, Key::LatinModern | Key::Xurl)
+        }) {
             if fields.insert(key, value).is_some() {
                 return None;
             }
@@ -337,9 +340,11 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
 // to add or delete the author's encoding declarations in the source.
 fn same_font_preamble(left: &[&str], right: &[&str]) -> bool {
     let without_encoding = |line: &&str| {
+        // The generated article has an empty line in the font slot
+        // when no package is needed. The source preamble stays intact.
         !matches!(
             *line,
-            r"\usepackage[T1]{fontenc}" | r"\usepackage[utf8]{inputenc}"
+            "" | r"\usepackage[T1]{fontenc}" | r"\usepackage[utf8]{inputenc}"
         )
     };
     left.iter()
@@ -640,6 +645,28 @@ mod tests {
     }
 
     #[test]
+    fn article_keeps_source_encoding_and_combined_packages() {
+        let path = "paper.tex";
+        let source = "\\documentclass{article}\r\n\\usepackage[T1]{fontenc}\r\n\\usepackage{amsmath, lmodern, microtype} % fonts\r\n\\begin{document}";
+        let leaf = Leaf {
+            path: path.into(),
+            start: 0,
+            end: source.len(),
+        };
+        let files = BTreeMap::from([(path.to_owned(), source.to_owned())]);
+        let old = "\\documentclass[10pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\begin{document}\nOld";
+        let new = "\\documentclass[10pt]{article}\n\n\\begin{document}\nNew";
+        let (body, edits) = project(old, new, &files, std::slice::from_ref(&leaf), path).unwrap();
+        assert_eq!(body, old.replace("Old", "New"));
+        assert_eq!(edits.len(), 1);
+        let mut updated = source.to_owned();
+        updated.replace_range(edits[0].start..edits[0].end, &edits[0].text);
+        assert_eq!(updated, source.replace("lmodern, ", ""));
+        let unrelated = new.replace("\n\n", "\n\\usepackage{fontspec}\n");
+        assert!(project(old, &unrelated, &files, &[leaf], path).is_none());
+    }
+
+    #[test]
     fn changing_the_text_face_does_not_drop_the_authors_encoding() {
         let doc = "\\documentclass{amsart}\r\n\\usepackage[T1]{fontenc} % keep\r\n\\usepackage{lmodern, microtype} % fonts\r\n\\begin{document}";
         let old = "\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\usepackage{microtype}\n";
@@ -840,7 +867,9 @@ mod tests {
                 (Key::Stretch, "2em")
             ])
         );
-        assert!(printed(&input.replace("jsarticle", "article")).is_none());
+        let article = input.replace("[uplatex]{jsarticle}", "{article}");
+        assert_eq!(printed(&article).unwrap().1, settings);
+        assert!(printed(&input.replace("jsarticle", "book")).is_none());
         assert!(literal(r"\brokenpenalty=5.5").is_none());
     }
 

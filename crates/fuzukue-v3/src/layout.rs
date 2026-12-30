@@ -1,3 +1,4 @@
+pub mod document;
 mod labels;
 pub mod registers;
 use crate::{Files, PreviewSite, View};

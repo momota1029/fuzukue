@@ -115,7 +115,12 @@ impl Panel {
             }
         }
         if !self.methods.iter().any(|m| m.key == "layout") {
-            parts.push(tr!("v3-compose-js").to_owned());
+            let class = if self.methods.iter().any(|m| m.key == "lmodern") {
+                tr!("v3-compose-article")
+            } else {
+                tr!("v3-compose-js")
+            };
+            parts.push(class.to_owned());
         }
         if parts.is_empty() {
             return tr!("v3-compose-code").to_owned();

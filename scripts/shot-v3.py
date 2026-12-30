@@ -902,6 +902,26 @@ def exercise_advanced(path):
     print("v3 UI: layout, pages, displays, hyphenation patterns, line costs, figure gaps, type and margins, single undo passed")
 
 
+def exercise_article(path):
+    original = path.read_text()
+
+    def text_visible():
+        pixels = paper_pixels("396x228+410+209")[::3]
+        return pixels.count(255) > len(pixels) * .77 and sum(p < 128 for p in pixels) > 80
+
+    wait(text_visible, "first article paragraph", timeout=50)
+    shot("article-start", delay=1)
+    click(535, 63)
+    shot("article-panel")
+    click(504, 107)
+    expected = original.replace("manuscript::get()", "lmodern=true, manuscript::get()")
+    wait(lambda: path.read_text() == expected, "switch article to Latin Modern")
+    shot("article-lmodern", delay=1)
+    click(504, 107)
+    wait(lambda: path.read_text() == expected.replace("lmodern=true", "lmodern=false"),
+         "restore Computer Modern without editing the manuscript")
+
+
 def exercise_composition(path):
     before = path.read_text()
     body = before.split("...", 1)[1]
@@ -5306,8 +5326,28 @@ with tempfile.TemporaryDirectory() as tmp:
     pages = os.environ.get("V3_SHOT_PAGES") in ("1", "select", "indent", "jump", "slides")
     locate = os.environ.get("V3_SHOT_PAGES") == "locate"
     advanced = os.environ.get("V3_SHOT_PAGES") == "advanced"
-    composition = advanced or os.environ.get("V3_SHOT_PAGES") == "settings"
-    if advanced:
+    article = os.environ.get("V3_SHOT_PAGES") == "article"
+    composition = advanced or article or os.environ.get("V3_SHOT_PAGES") == "settings"
+    if article:
+        (root / PAPER).write_text(r'''use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::*
+use std::mark::js::*
+use std::mark::print::*
+
+article(size=11, margin=25, manuscript::get())
+
+...
+
+# Length of an interval
+
+Let $ a < b $ be real numbers. The length of the closed interval with endpoints $ a $ and $ b $ is the integral of the constant function over this interval.
+
+$$ integral_a^b 1 d x = b - a $$
+
+The endpoints have measure zero. The same formula holds for an open interval.
+''')
+    elif advanced:
         (root / PAPER).write_text(advanced_sample())
     elif composition:
         grid = (ROOT / "crates/fuzukue/src/v3/document.yu").read_text()
@@ -6475,6 +6515,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 exercise_attachments(api, d)
             elif advanced:
                 exercise_advanced(root / PAPER)
+            elif article:
+                exercise_article(root / PAPER)
             elif composition:
                 exercise_composition(root / PAPER)
             elif os.environ.get("V3_SHOT_TEX_ZIP"):

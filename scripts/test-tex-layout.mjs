@@ -56,7 +56,8 @@ test("Japanese AMS spacing changes neither the manuscript body nor a JS article"
 test("every preset reads back with the same parameters and no redundant defaults", () => {
     for (const doc of Object.keys(layout.classes)) {
         const start = layout.initial(doc);
-        assert.equal(layout.build(doc, start).call, doc + "(manuscript::get())");
+        const name = doc === "article.cls" ? "article" : doc;
+        assert.equal(layout.build(doc, start).call, name + "(manuscript::get())");
         for (const [label, example] of layout.presets(doc)) {
             const values = {...start};
             for (const [key, value] of Object.entries(example)) values[key] = String(value);
@@ -68,6 +69,21 @@ test("every preset reads back with the same parameters and no redundant defaults
             assert.equal(edit(text, {}), text);
         }
     }
+});
+
+test("the article import distinguishes the standard class from the existing grid", () => {
+    const text = "\uFEFFuse std::mark::js::*\r\narticle(size=11, margin=23, manuscript::get())\r\n...\r\nText.";
+    const doc = layout.read(text);
+    assert.equal(doc.doc, "article.cls");
+    assert.equal(doc.values.stock, "letter");
+    assert.equal(doc.values.lmodern, "false");
+    assert.equal(doc.values.chars, undefined);
+    assert.equal(edit(text,{lmodern:"true"}),text.replace("manuscript", "lmodern=true, manuscript"));
+    assert.equal(layout.read(text.replace("js::*", "js::{*, article}")).doc, "article.cls");
+    assert.equal(layout.read(text.replace("js::*", "article::*")).doc, "article");
+    assert.throws(()=>layout.read(text.replace("js::*", "js::*\nuse std::mark::article::*")));
+    assert.ok(layout.validate(doc.doc, {...doc.values,size:"14"}));
+    assert.ok(layout.validate("xearticle", {...layout.initial("xearticle"), size:"9"}));
 });
 
 test("class-specific page penalties and local line choices stay distinct", () => {
@@ -161,7 +177,7 @@ test("pasted TeX changes only named registers, with the last value in effect", (
         assert.equal(values.tolerance,"600");
         assert.equal(base.tolerance,"200");
         const call=layout.build(doc,values).call;
-        assert.deepEqual(layout.read(call).values,values);
+        assert.deepEqual(layout.read(call,"",doc).values,values);
     }
     const old=layout.read('amsart(layout="yumark", hyphen_pages=true, hyphen_limit=2, manuscript::get())');
     const next=layout.readRegisters(old.doc,old.values,"\\brokenpenalty=10000");
