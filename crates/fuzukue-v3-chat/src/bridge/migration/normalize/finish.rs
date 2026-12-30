@@ -195,14 +195,20 @@ impl Document {
                 .iter()
                 .any(|s| s.starts_with(r"\table(") || s.starts_with(r"\table["))
         {
+            let mut names = vec!["*", "table", "row", "cells", "cell"];
+            for (marker, name) in [
+                (r"\aligned_cell(", "aligned_cell"),
+                (r"\multicolumn(", "multicolumn"),
+            ] {
+                if self.markers.iter().any(|s| s.starts_with(marker)) {
+                    names.push(name);
+                }
+            }
+            names.push("shortstack");
             changes.push(Change {
                 start: 0,
                 end: 0,
-                insert: if self.markers.iter().any(|s| s.starts_with(r"\aligned_cell(")) {
-                    "use std::mark::tabular::{*, table, row, cells, cell, aligned_cell, shortstack}\n"
-                } else {
-                    "use std::mark::tabular::{*, table, row, cells, cell, shortstack}\n"
-                }.into(),
+                insert: format!("use std::mark::tabular::{{{}}}\n", names.join(", ")),
             });
         }
         if self.markers.iter().any(|s| s.starts_with(r"\sketch")) {
@@ -627,6 +633,7 @@ impl Document {
                 r"\backmatter(",
                 r"\cell(",
                 r"\aligned_cell(",
+                r"\multicolumn(",
                 r"\shortstack(",
                 r"\vspace(",
                 r"\vskip(",

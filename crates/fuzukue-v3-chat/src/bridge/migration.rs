@@ -2379,13 +2379,25 @@ Height & symmetric & directed \\
         let clever = input.replace(r"表\ref", r"\cref");
         let with_prefix = normalize::Document::parse(&clever, false)?;
         assert_eq!(with_prefix.text, doc.text);
-        // A spanning cell still falls back to individual paragraphs.
-        // Preserve the caption and its link in that case too.
-        let wide = input.replace("長さ & メートル", r"\multicolumn{2}{c}{単位の説明}");
-        let paragraphs = normalize::Document::parse(&wide, false)?;
-        assert_eq!(paragraphs.text.matches("測定値").count(), 1);
-        assert!(paragraphs.text.contains("単位の説明"));
-        assert_eq!(paragraphs.text.matches(r"\label{tab:one}").count(), 1);
+        let wide = input.replace(
+            "長さ & メートル",
+            r"\multicolumn{2}{|l|}{\emph{単位の説明}}\\\hline 長さ & メートル",
+        );
+        let joined = normalize::Document::parse(&wide, false)?;
+        assert_eq!(joined.text.matches("測定値").count(), 1);
+        assert!(joined.text.contains("単位の説明"));
+        assert_eq!(joined.text.matches(r"\label{tab:one}").count(), 1);
+        verify_layout_fixture(
+            &wide,
+            &[
+                r"\longcaption(",
+                r#"long="c", repeat=1"#,
+                r#"\multicolumn(2, "left")"#,
+                r"\number_ref:tab_one",
+                "単位の説明",
+                "メートル",
+            ],
+        )?;
         verify_layout_fixture(
             input,
             &[
@@ -2394,6 +2406,30 @@ Height & symmetric & directed \\
                 r"\table(",
                 r"\number_ref:tab_one",
                 "メートル",
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_multicolumn_keeps_later_cells_in_their_actual_columns() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{array}
+\begin{document}
+\begin{tabular}{|l|c|p{5cm}|}
+\hline
+\multicolumn{2}{|c|}{見出し} & \raggedleft 説明\tabularnewline\hline
+例 & \multicolumn{2}{r|}{右寄せ}\\\hline
+一 & 二 & \raggedleft 三\tabularnewline\hline
+\end{tabular}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r#"\multicolumn(2, "center")"#,
+                r#"\multicolumn(2, "right")"#,
+                "見出し",
+                "右寄せ",
+                "三",
             ],
         )
     }

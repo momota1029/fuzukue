@@ -41,8 +41,10 @@ use std::collections::BTreeMap;
 // and measures the actual heading on a localized table of contents.
 // Version 20 keeps per-row formula gaps, article font metrics and
 // the stretch and shrink of adjacent proofs and displays.
+// Version 21 accounts for spanning table headers, their repeated
+// rules, separate equation tags and named skips before headings.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 20;
+const LAYOUT_VERSION: u64 = 21;
 
 #[derive(Deserialize)]
 struct Layout {

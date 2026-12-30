@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 20
+    assert saved["reference_pdf"]["layout_version"] >= 21
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 19
+    old["reference_pdf"]["layout_version"] = 20
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -2067,6 +2067,52 @@ Duplicate & Another example
     unchanged = snapshot(root)
     error = request(root, "error", master, "sync")
     assert "列幅" in error["error"] and snapshot(root) == unchanged
+
+
+def spanning_cells(root):
+    root.mkdir()
+    tex = root / "main.tex"
+    yu = root / "main.yu"
+    original = br"""\documentclass{amsart}
+\usepackage{array}
+\begin{document}
+\begin{tabular}{|l|p{38mm}|p{34mm}|}
+\hline
+Head & Type & Result \\
+\hline
+\multicolumn{2}{|l|}{\emph{Groups}} & \raggedleft Status \tabularnewline
+\hline
+One & \multicolumn{2}{ r|}{First} \\
+\hline
+Two & old & data \\
+\hline
+\end{tabular}
+\end{document}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    text = yu.read_text()
+    assert r'\multicolumn(2, "left")' in text and r'\multicolumn(2, "right")' in text, text
+    assert r'\aligned_cell("right")' in text, text
+    change(yu, 'multicolumn(2, "left")', 'multicolumn(2, "center")')
+    change(yu, 'multicolumn(2, "right")', 'multicolumn(2, "left")')
+    change(yu, 'aligned_cell("right")', 'aligned_cell("center")')
+    change(yu, "Groups", "Families")
+    change(tex, "old", "new")
+    plan = request(root, "ready", yu.name)
+    remote = original.replace(b"old", b"new")
+    assert tex.read_bytes() == remote
+    apply(root, "applied", plan, yu.name)
+    expected = remote.replace(br"{|l|}{\emph{Groups}}", br"{|c|}{\emph{Families}}")
+    expected = expected.replace(br"{ r|}{First}", br"{ l|}{First}")
+    expected = expected.replace(br"\raggedleft Status", br"\centering Status")
+    assert tex.read_bytes() == expected, tex.read_text()
+    assert "new" in yu.read_text()
+    request(root, "clean", tex.name)
+    change(tex, r"{|c|}{\emph{Families}}", r"{|r|}{\emph{Families}}")
+    request(root, "applied", tex.name, "sync")
+    assert r'\multicolumn(2, "right")' in yu.read_text()
+    request(root, "clean", yu.name)
 
 
 def table_alignment(root):
@@ -4224,6 +4270,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

@@ -91,6 +91,8 @@ struct Line {
 }
 
 struct TableCell {
+    // Index in the preamble, not in the list of cells in this row.
+    column: usize,
     qr: Option<String>,
     text: String,
     marker: Option<String>,
@@ -199,31 +201,45 @@ impl TableCell {
         Some(())
     }
 
-    fn parse(doc: &Document, text: &str, bold: bool, natural: bool) -> Option<(usize, Self)> {
+    fn parse(
+        doc: &Document,
+        text: &str,
+        column: usize,
+        bold: bool,
+        natural: bool,
+    ) -> Option<(usize, Self)> {
         let mut cell = Self {
+            column,
             qr: None,
             text: text.to_owned(),
             marker: None,
             align: None,
             size: None,
         };
-        if !doc.slides {
-            cell.stack(doc, text, natural)?;
-        }
         if doc.slides && text.contains(r"\qrcode") {
             cell.qr = Some(qr::table_cell(text)?);
             return Some((1, cell));
         }
-        if doc.slides && text.contains(r"\multicolumn") {
+        if text.contains(r"\multicolumn") {
             let (n, tail) = group(text.strip_prefix(r"\multicolumn")?)?;
             let (spec, tail) = group(tail)?;
             let (body, tail) = group(tail)?;
             let count = n.trim().parse().ok().filter(|s| (1..=24).contains(s))?;
-            let align = side(spec)?;
-            if !tail.trim().is_empty() || body.trim().is_empty() || body.contains(r"\shortstack") {
+            let spec = spec.trim();
+            let spec = spec.strip_prefix('|').unwrap_or(spec).trim();
+            let align = side(spec.strip_suffix('|').unwrap_or(spec))?;
+            if !tail.trim().is_empty()
+                || (doc.slides && body.trim().is_empty())
+                || body.contains(r"\shortstack")
+                || body.contains(r"\multicolumn")
+            {
                 return None;
             }
             cell.marker = Some(format!(r#"\multicolumn({count}, "{align}")"#));
+            if !doc.slides {
+                cell.text = body.trim().to_owned();
+                return Some((count, cell));
+            }
             // A declaration inside a spanning cell ends with its
             // argument, even when this is the very last table row.
             // Keep it below the cell marker just like a short stack.
@@ -236,6 +252,9 @@ impl TableCell {
                 cell.text = body.to_owned();
             }
             return Some((count, cell));
+        }
+        if !doc.slides {
+            cell.stack(doc, text, natural)?;
         }
         if doc.slides && text.contains(r"\shortstack") {
             let mut s = text;
@@ -602,7 +621,6 @@ impl Table {
         if body.contains('│')
             || (body.contains(r"\qrcode")
                 && (!doc.slides || doc.qr.count + body.matches(r"\qrcode").count() > 48))
-            || (!doc.slides && body.contains(r"\multicolumn"))
             || [
                 r"\multirow",
                 r"\cline",
@@ -884,19 +902,20 @@ impl Table {
                 if column >= count || raw.contains("\n\n") {
                     return None;
                 }
-                let (prefix, raw) = if !doc.slides && !raw.is_empty() {
-                    let (prefix, body) = cell_alignment(raw);
-                    let prior = alignments[column].get_or_insert(prefix);
-                    if *prior != prefix {
-                        *prior = "";
-                    }
-                    (prefix, body)
-                } else {
-                    ("", raw)
-                };
+                let (prefix, raw) =
+                    if !doc.slides && !raw.is_empty() && !raw.starts_with(r"\multicolumn") {
+                        let (prefix, body) = cell_alignment(raw);
+                        let prior = alignments[column].get_or_insert(prefix);
+                        if *prior != prefix {
+                            *prior = "";
+                        }
+                        (prefix, body)
+                    } else {
+                        ("", raw)
+                    };
                 let natural = matches!(names[column].trim_matches('|'), "l" | "c" | "r");
                 let (span, mut cell) =
-                    TableCell::parse(doc, raw, bold & (1 << column) != 0, natural)?;
+                    TableCell::parse(doc, raw, column, bold & (1 << column) != 0, natural)?;
                 if !natural && cell.marker.is_none() && !prefix.is_empty() {
                     cell.align = side(prefix.trim_end_matches(':'));
                 }
@@ -942,10 +961,12 @@ impl Table {
                     let start = usize::from(spec.starts_with('|'));
                     let end = start + col.find(':').map_or(0, |i| i + 1);
                     spec.replace_range(start..end, prefix);
-                    // The column already expresses the alignment. All
-                    // non-slide rows have exactly one cell per column.
+                    // A spanning heading may cover this column or
+                    // precede its entry, shifting its index in the row.
                     for row in &mut rows {
-                        row.cells[column].align = None;
+                        if let Some(cell) = row.cells.iter_mut().find(|c| c.column == column) {
+                            cell.align = None;
+                        }
                     }
                 }
             }
