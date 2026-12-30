@@ -5,7 +5,7 @@
 
 ## 準備
 
-[Fuzukue v3.0.0-preview.26](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.26) を
+[Fuzukue v3.0.0-preview.27](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.27) を
 エディターが動く側にインストールします。VS Code の WSL ウィンドウでは WSL 側に入れます。
 手動配置した場合は、同梱の `fuzukue-v3-server` の絶対パスを `FUZUKUE_SYNC_SERVER` に設定します。
 Windows では `.exe` まで含めます。組版エンジンとフォントは配布時の配置で使います。
@@ -13,9 +13,9 @@ Windows では `.exe` まで含めます。組版エンジンとフォントは�
 
 | 使う場所 | TeX から紙面を見る | 両方の原稿を編集する |
 | --- | --- | --- |
-| [VS Code 0.3.25](https://github.com/momota1029/yuami/releases/tag/v0.2.0-preview.24) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
+| [VS Code 0.3.27](https://github.com/momota1029/yuami/releases/tag/v0.2.0-preview.26) | `Yumark: Open Live Preview` | エディター上部またはステータスバーの［同期］。コマンドパレットの［TeX ↔ Yumark の同期差分を確認］で適用前の差分も見られます。 |
 | [Zed 拡張 0.0.17](https://github.com/momota1029/yulang-zed/releases/tag/v0.0.17) | ［PDF プレビュー］ | ［同期］。`"code_lens": "on"` で原稿の先頭に表示します。コードアクションからも選べます。 |
-| [Neovim 0.11 以降](https://github.com/momota1029/yuami/tree/v0.2.0-preview.24/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
+| [Neovim 0.11 以降](https://github.com/momota1029/yuami/tree/v0.2.0-preview.26/apps/neovim) | `:YumarkPreview` | `:YumarkSyncPreview` で差分確認、`:YumarkSync` で同期します。 |
 | Fuzukue | 取り込んだ `.yu` を［執筆］で開きます。 | 最初は［対話］に `/tex papers/talk.tex` と入力します。次回からは［執筆］の［TeX 同期］を使います。 |
 
 Zed の開発版は Rust を用意し、ZIP を展開したあと［Install Dev Extension］から
@@ -154,7 +154,7 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 
 | エディター | 操作 |
 | --- | --- |
-| VS Code 拡張 0.3.25 | 右クリックかコマンドパレットで［TeX ↔ Yumark の対応箇所へ移動］ |
+| VS Code 拡張 0.3.27 | 右クリックかコマンドパレットで［TeX ↔ Yumark の対応箇所へ移動］ |
 | Neovim | `:YumarkJump`。キーに割り当てるときは `<Plug>(YumarkJump)` |
 | Zed など | 対応版の `yulang-lsp` と `window/showDocument` を使い、カーソル位置のコードアクションから［対応箇所へ移動］ |
 
@@ -191,7 +191,7 @@ Neovim の `follow`、Zed の `lsp.yulang.initialization_options.manuscriptFollo
 
 ### 執筆中に文書設定を変える
 
-preview.26 より後の開発版では、［執筆］で原稿を開き、［文書設定］を押します。
+preview.27 以降では、［執筆］で原稿を開き、［文書設定］を押します。
 設定は原稿の先頭に書き込まれ、プレビューも更新されます。本文とその選択範囲は残ります。
 1回の変更ごとに通常の編集と同じ操作で取り消せます。
 
@@ -349,7 +349,7 @@ write_japanese(
 ### ブラウザーで文書設定を編集する
 
 [文書設定を組み立てる](../scripts/tex-layout.html) を保存し、ブラウザーで開きます。
-この HTML ファイルだけでオフラインで使えます。設定の一部には preview.26 より後の開発版が必要です。
+この HTML ファイルはオフラインで使えます。設定をすべて反映するには preview.27 以降を使います。
 
 1. 新規なら文書クラスを選びます。既存の原稿では「今の設定を読み込む」で
    UTF-8 の `.yu` を開きます。文書設定の呼び出しだけを貼り付けることもできます。
@@ -369,7 +369,7 @@ write_japanese(
 
 ### AMS の体裁を保ちながら組み方を選ぶ
 
-次の文書設定は preview.26 より後の開発版用です。原稿の先頭にある
+次の文書設定は preview.27 以降で利用可能です。原稿の先頭にある
 `amsart(..., manuscript::get())` で、変更したい項目だけを指定します。
 既存の `size` や `tags` などは残します。共著者の TeX にも反映する設定と、
 自分の Yumark で使う処理の選択を同じ場所に書けます。
@@ -1057,7 +1057,7 @@ $$
 
 ### 定義と補題で定理の番号を共有する
 
-開発版では、`aliascnt` で共有した番号と `cleveref` が使う参照名を別々に引き継ぎます。
+preview.27 では、`aliascnt` で共有した番号と `cleveref` が使う参照名を別々に引き継ぎます。
 たとえば次の宣言では、定義と補題も定理の番号を一つ進めます。
 
 ```tex
@@ -1078,7 +1078,7 @@ Yumark では定義を `my definition = newtheorem(style="definition", alias="de
 
 ### 文頭と文中で参照名を使い分ける
 
-開発版では、本文で参照する表に `\crefname{table}{tab.}{tabs.}` と
+preview.27 では、本文で参照する表に `\crefname{table}{tab.}{tabs.}` と
 `\Crefname{table}{Table}{Tables}` を指定すると、次の設定を引き継ぎます。
 
 ```yu
@@ -1122,9 +1122,9 @@ preview.25 では、AMS 数式の寸法や日本語の見出しが変わった�
 前回と同じ PDF で座標を取り直せた場合、位置の更新は `*.yu.map.json` だけに入ります。
 この更新のために、`*.yu` を消したり、TeX から取り込み直したりする必要はありません。
 
-preview.26 は座標の版を 4 と記録します。その後の開発版では、改行、改ページ、AMS の見出しや
-図表の配置、和文と文中数式の字幅の変更に合わせて `reference_pdf.layout_version` を 13 に更新します。
-版が 12 以下、または版の記録がないときは、前回と同じ参照 PDF がある場合に同期で再計測します。
+preview.26 は座標の版を 4 と記録します。preview.27 では、改行、改ページ、AMS の見出しや
+図表の配置、和文と文中数式の字幅の変更に合わせて `reference_pdf.layout_version` を 14 に更新します。
+版が 13 以下、または版の記録がないときは、前回と同じ参照 PDF がある場合に同期で再計測します。
 一度更新した後は、変更のない原稿を同期しても再計測しません。
 
 PDF が移動した場合や、同名の別の版に置き換わった場合は、元の記録を残します。

@@ -6,11 +6,11 @@ Fuzukue is a native desktop for writing and research. Edit Yumark articles and s
 
 ## Try v3
 
-**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/SHA256SUMS)
+**[Download Fuzukue for Windows x64 (Fuzukue-Setup.exe)](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/Fuzukue-Setup.exe)** · [SHA-256](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/SHA256SUMS)
 
 Open the file and select **Install**. The offline installer adds Fuzukue to your Start menu without administrator access. Adding the terminal command to your PATH is optional. Windows may warn you because the installer is unsigned.
 
-[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.26) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
+[Download the v3 preview for Windows, WSL or Mac](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.27) or follow the [installation guide](docs/experiments/fuzukue-v3.md#プレリリースを試す). The sample article, slides, four apps, Chat, local server and fonts are included. Set `FUZUKUE_V3_LANGUAGE=en` for English controls.
 
 In **Chat**, open **+ → Help and controls** or **+ → Development**. Type `/help en yulang` for a function and a test you can copy, or `/open yulang` to draft a development task.
 
@@ -20,7 +20,7 @@ With preview.6 or later on both ends, you can [register remote workspaces](docs/
 
 Use the offline demo to edit a sample or export a PDF. To use Codex, sign in to the Codex CLI on the server. Charges may apply. Codex can read registered desktop workspaces and selected materials during a conversation.
 
-In the current development build, select a project and send `/tex papers/talk.tex`. The desktop saves `papers/talk.yu` and its source map next to the original even if some formulas need work. Ask for edits in the same chat. For a preview use `/tex --review papers/talk.tex`. The menu above the composer controls review, editing and command execution per conversation. [Project workflow](docs/experiments/project-dialogue.md)
+In **Chat**, select a project and send `/tex papers/talk.tex`. The desktop saves `papers/talk.yu` and its source map next to the original even if some formulas need work. Ask for edits in the same chat. For a preview use `/tex --review papers/talk.tex`. The menu above the composer controls review, editing and command execution per conversation. [Project workflow](docs/experiments/project-dialogue.md)
 
 ## Write with LaTeX collaborators
 
@@ -31,12 +31,12 @@ untouched. To edit either version, sync once and keep the adjacent `.yu` and
 `.yu.map.json`. The desktop follows incoming changes to paired manuscripts.
 Use **Sync TeX** to send your edits back to the original chapters.
 
-In development builds, open **Writing → Layout** to change how a manuscript
+In preview.27, open **Writing → Layout** to change how a manuscript
 breaks lines, pages and hyphenated words. The preview updates with each edit.
 Download the [offline layout editor](scripts/tex-layout.html) and open it
 in a browser to choose line and page breaks separately, paste TeX penalties,
 or adjust the settings of an existing Yumark manuscript. The editor saves
-a new copy. Some settings require a development build after preview.26.
+a new copy.
 
 [Try the equation example](examples/tex-sync-equations/main.tex). Sync it once,
 then put the cursor in `\eqref{eq:sum}` and [jump to the corresponding formula](docs/tex-sync.md#同じ文字や数式をもう一方の原稿で開く)

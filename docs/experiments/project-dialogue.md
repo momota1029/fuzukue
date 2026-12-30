@@ -457,7 +457,7 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 サーバーに起動スクリプトを同梱した。macOS 15 以降、Python 3.9 以降が必要。
 アプリはアドホック署名で Apple の公証はない。
 
-1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
+1. [Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/fuzukue-cards-macos-arm64.tar.gz) または [Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/fuzukue-cards-macos-x86_64.tar.gz) を取得する。
    `.tar.gz` を展開し、原稿や Git の管理外に `Fuzukue Card Editor` を置く。
 2. `カードを編集.command` を開く。初回は原稿を含むフォルダを選ぶ。
    複数の原稿を扱う場合は `writing` の親フォルダを選ぶ。コピー元に書き込みは行わない。
@@ -474,10 +474,10 @@ preview.9 以降で、同じ版のクライアントとサーバーを使う。
 
 **WSL や、別の作業先を使う場合。** 普段使うアプリの設定と分けて試すには、[起動スクリプト](../../scripts/open-v3-card-copy.py) と
 Python 3.9 以降を使用する。追加の Python パッケージは不要。
-[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.26) から
-[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/fuzukue-v3-macos-arm64.tar.gz)、
-[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/fuzukue-v3-macos-x86_64.tar.gz)、
-[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.26/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
+[プレビューの配布ページ](https://github.com/momota1029/fuzukue/releases/tag/v3.0.0-preview.27) から
+[Apple Silicon 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/fuzukue-v3-macos-arm64.tar.gz)、
+[Intel 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/fuzukue-v3-macos-x86_64.tar.gz)、
+[WSL 用](https://github.com/momota1029/fuzukue/releases/download/v3.0.0-preview.27/fuzukue-v3-wsl-x64.tar.gz) のうち対象の環境だけを取得し、展開する。
 Mac の例では既存のアプリと別のフォルダに置く。
 スクリプトを保存した場所から、パスを実際の環境に合わせて実行する。
 
@@ -642,7 +642,7 @@ Codex が `project_cards` と `project_read` で対象を確認し、`project_ed
 冒頭の `second_version` で表示する側を選べる。
 
 原稿から指定された `.agents/skills/<名前>/assets/` のスタイルを参照できる。
-開発版では、同じ作業場を開き直したときも、ここに置いた `.sty`、`.cls`、`.def` の変更に同期が追従する。
+preview.27 では、同じ作業場を開き直したときも、ここに置いた `.sty`、`.cls`、`.def` の変更に同期が追従する。
 スキルのファイルは参照専用で、原稿の同期から定義を書き換えることはできない。
 図とコードは原稿内で指定した `literature/reference/` なども対象になる。
 作業場直下の `reference/`、別に設定した資料庫、シンボリックリンクはたどらない。
@@ -1242,7 +1242,7 @@ TeX の `\medmuskip` の範囲で詰めてから改行や縮小を判断する�
 行内の `(0 <= j <= J)` では不等号の両側の空きも行の均等割り付けに使う。
 分数や行列、さらに括弧を含む複雑な組は一体で扱うため、TeX と改行位置が異なる場合がある。
 
-開発版の和文クラスでは、同じ `\newtheoremstyle` を使う複数の定理から
+preview.27 の和文クラスでは、同じ `\newtheoremstyle` を使う複数の定理から
 書式の定義を一つ生成する。次の例では章ごとに定理と補題の番号をまとめて数える。
 見出しを変更する場合も、書式と番号の範囲はそのまま残せる。
 
@@ -1282,7 +1282,7 @@ jsbook の `\frontmatter` と `\mainmatter` ではページ番号をそれぞれ
 `\contents_entry("chapter", "参考文献")` という独立した行になる。
 直後に文献一覧があるとクラスが自動で載せる行と合わせて2行になる。手動分が不要ならこの行を取り除く。
 
-開発版では `\part` をローマ数字の部として扱う。jsbook と jsreport は独立した部扉を、
+preview.27 では `\part` をローマ数字の部として扱う。jsbook と jsreport は独立した部扉を、
 jsarticle は本文中の部見出しを作る。部から部へ進んでも章番号は続く。
 `\part*` に相当する番号なしの見出しは `\part_title[補遺]` と書く。
 表紙より前に `\frontmatter()` を置くと、TeX でも `\maketitle` より先に実行する。
