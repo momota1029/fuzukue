@@ -1059,7 +1059,7 @@ Next.\footnote{Last with $\alpha+\beta$.} Done.
     draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
                 path="sub/inline-notes.tex")
     source = draft["source"]
-    for part in [r"Start.\footnote[First with \textit[emphasis] and $ x_i^2 $.]",
+    for part in [r"Start.\footnote[First with \emph[emphasis] and $ x_i^2 $.]",
                  r"Manual.\footnote(number=7)[A website", r"\number_ref:sec_notes;",
                  r'\link("https://example.net/")[the paper]']:
         assert part in source, source
@@ -1078,7 +1078,7 @@ Next.\footnote{Last with $\alpha+\beta$.} Done.
         assert "After." in pages[0].split("First")[0] and "First" in pages[0], pages
         assert "Next.*3Done." in pages[1] and "Last" in pages[1] and "Last" not in pages[0], pages
     tex = v3["export"](api, file, known, "tex")
-    for part in [r"Start.\footnote{First with \textit{emphasis} and $ x_{i}^{2} $.}",
+    for part in [r"Start.\footnote{First with \emph{emphasis} and $ x_{i}^{2} $.}",
                  r"Manual.\footnote[7]{A website \url{https://example.org/item?id=2}.}",
                  r"After.\footnote{Cite Section \ref{sec:notes} and \href{https://example.net/}{the paper}.}"]:
         assert part in tex, tex
@@ -1762,12 +1762,30 @@ def check_unresolved_references(api, root):
     for ref in (r"\ref{thm:limit}", r"\eqref{eq:bound}", r"\pageref{thm:limit}",
                 r"\ref{sec:intro}", r"\pageref{sec:intro}"):
         assert ref in latex, ref
-    # jsclasses sets its own section font. Keep names as T1 characters
-    # and let the class format the original structural commands.
+    # These accents compose in OT1. Keep Computer Modern and let jsclasses
+    # format the section instead of switching the entire paper to Latin Modern.
     assert latex.startswith("% !TeX program = uplatex\n") and "]{jsarticle}" in latex
-    assert r"\usepackage[T1]{fontenc}" in latex and r"\usepackage{lmodern}" in latex
+    assert "{fontenc}" not in latex and "{lmodern}" not in latex, latex
+    assert "Erdős と Świat" in latex and "Théodore Müller" in latex, latex
     assert r"\section{García と Łukasz}\label{sec:intro}" in latex
     assert r"\renewcommand{\section}" not in latex
+    # An explicit Latin Modern request still needs the T1 metrics on export.
+    modern = root / "modern.tex"
+    modern.write_text(r"""\documentclass{amsart}
+\usepackage{lmodern}
+\begin{document}
+Th\'eodore M{\"u}ller
+\end{document}
+""", encoding="utf8")
+    draft = api("preview_migration", "migration_draft", file=THREAD, project=PROJECT,
+                path=modern.name)
+    assert "lmodern=true" in draft["source"], draft["source"]
+    file = "modern-preview.yu"
+    api("create", "saved", file=file, source=draft["source"])
+    known = api("sync", "snapshot", file=file)["known"]
+    latex = v3["export"](api, file, known, "tex")
+    assert r"\usepackage[T1]{fontenc}" in latex and r"\usepackage{lmodern}" in latex, latex
+    assert "Théodore Müller" in latex
     # The generic article path uses only two Japanese fonts by default.
     article = root / "names.tex"
     article.write_text(MISSING_REFS.replace("jsarticle", "article"))

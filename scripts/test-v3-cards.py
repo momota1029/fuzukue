@@ -490,13 +490,13 @@ def manuscript(server):
             assert 'newtheorem("補題", "theorem", "section")' in text
             assert r"\lemma(" in blocks[2]
             assert r'\tag("A.1")' in blocks[3]
-            assert all(r"\textit[Step " + str(i) + ".]" in blocks[3] for i in (1, 2))
+            assert all(r"\emph[Step " + str(i) + ".]" in blocks[3] for i in (1, 2))
             assert "Step 1 と" in blocks[3] and "$ f(1) $" in blocks[3]
             api("save_migration", "saved", source=text, map=mapped, folder="", **save)
             assert (other / "structure.yu").read_text() == text
             assert r"\align" in text
             tex = exported_card(api, PROJECT, extra, r"\begin{align}", r"\bigl[", r"\bigr]",
-                                r"\appendix", r"\tag{A.1}", r"\eqref{", r"\textit{Step 2.}")
+                                r"\appendix", r"\tag{A.1}", r"\eqref{", r"\emph{Step 2.}")
             if tex is not None:
                 # The sibling map restores the author's key. A page anchor
                 # has one destination and two callers in different cards.
