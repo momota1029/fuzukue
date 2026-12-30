@@ -131,15 +131,20 @@ jobs:
             if [[ $RUNNER_OS == Windows ]]; then
               flags=(--config ../scripts/yulang-windows.toml)
             fi
-            # Produce the same checked standard library that Yuami embeds
-            # in its native release. Each OS needs its own compiler image.
-            # Build the app, language server and canvas with identical core features.
+            # Keep Yuami's checked headers in the live preview on every OS.
+            # The Windows archive also contains WSL. Six copies of the image
+            # would exceed the 192 MiB update limit in installed clients.
             args=(--locked --release --target-dir ../target "${flags[@]}" -p yu-core --features yu-core/pdf,yu-core/syntax)
+            tools=(-p yumark-app -p yulang-lsp --bin yumark-app --bin yulang-lsp)
             headers="$RUNNER_TEMP/fuzukue.headers"
             if [[ $RUNNER_OS == Windows ]]; then headers=$(cygpath -m "$headers"); fi
+            unset YUAMI_STANDARD_HEADERS
             cargo run "${args[@]}" --example standard_headers -- "$headers"
-            YUAMI_STANDARD_HEADERS="$headers" cargo build "${args[@]}" -p yumark-app -p yulang-lsp \
-              --example yumark_canvas --bin yumark-app --bin yulang-lsp
+            if [[ $RUNNER_OS != macOS ]]; then
+              cargo build "${args[@]}" "${tools[@]}"
+              tools=()
+            fi
+            YUAMI_STANDARD_HEADERS="$headers" cargo build "${args[@]}" "${tools[@]}" --example yumark_canvas
             python=python3
             canvas=../target/release/examples/yumark_canvas
             if [[ $RUNNER_OS == Windows ]]; then python=python; canvas="$canvas.exe"; fi
@@ -277,7 +282,9 @@ jobs:
           }
           .\scripts\fuzukue-v3.ps1 Package @options
           $zip = "$PWD/fuzukue-v3-windows-wsl-x64.zip"
-          Compress-Archive -Path Fuzukue-v3 -DestinationPath $zip
+          # Keep the standard ZIP/Deflate format read by Windows PowerShell.
+          & "$env:ProgramFiles\7-Zip\7z.exe" a -tzip -mm=Deflate -mx=9 -mmt=4 -bd -bso0 $zip Fuzukue-v3
+          if ($LASTEXITCODE) { throw 'Could not compress the Windows and WSL archive' }
           Expand-Archive -LiteralPath $zip -DestinationPath "$PWD/check"
           $env:LOCALAPPDATA = "$env:RUNNER_TEMP\preview"
           $install = "$env:LOCALAPPDATA\Programs\Fuzukue-v3"

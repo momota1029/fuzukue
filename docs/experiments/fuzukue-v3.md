@@ -1168,6 +1168,11 @@ Yulang のコミットを `YULANG_REV`、fuzukue-apps の配布用スキルを `
 Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
 `preview-*` の成果物に入る。Mac はアーカイブを展開した後にも署名を確認する。
+通常の更新と開発版への更新では、導入済みのクライアントが受け取れるアーカイブの上限は 192 MiB。
+`prepare-v3.py` は Windows、WSL、Mac 各版のサイズを調べ、上限を超えると更新用の一覧を作らずに停止する。
+Windows と WSL にはそれぞれ、ライブプレビューの `yumark_canvas` に検査済みの標準ライブラリの情報を埋め込む。
+アプリ実行用の `yumark-app` と言語サーバーは従来どおり起動後に処理する。Windows での圧縮には
+7-Zip の Deflate を使い、展開は Windows 標準の PowerShell で行う。
 Windows は展開後に一時ディレクトリでインストールと更新を試し、標準ショートカットの
 起動先とアイコン、`Start.exe` とビルドしたクライアントの SHA-256 の一致、旧クライアントが
 残っていないことを検査する。Windows の `windows_update` テストでは起動元と画面の終了を再現し、

@@ -250,6 +250,14 @@ def package_linux(windows, linux):
                     dest.addfile(entry, data)
 
 
+def check_update_size(path):
+    # Released clients check this limit for both GitHub releases and
+    # verified-desktop. Raising it in the new client cannot help them update.
+    size = path.stat().st_size
+    if not 0 < size <= 192 * 1024 * 1024:
+        raise ValueError(f"{path.name}: {size} bytes outside the desktop updater's 1 byte to 192 MiB range")
+
+
 def prepare(source, output, tag, *, defer_intel=False, cards=False, windows_setup=False):
     if not re.fullmatch(r"v3\.0\.0-preview\.[1-9][0-9]*", tag):
         raise ValueError("Expected a v3.0.0-preview.N tag")
@@ -259,6 +267,7 @@ def prepare(source, output, tag, *, defer_intel=False, cards=False, windows_setu
         del archives["INTEL"]
     for key, name in archives.items():
         if key != "WSL":
+            check_update_size(source / name)
             shutil.copyfile(source / name, output / name)
         if key in ("ARM64", "INTEL"):
             check_mac(output / name)
@@ -267,6 +276,7 @@ def prepare(source, output, tag, *, defer_intel=False, cards=False, windows_setu
                 shutil.copyfile(source / kit, output / kit)
                 check_cards(output / kit, output / name)
     package_linux(output / ARCHIVES["WINDOWS"], output / ARCHIVES["WSL"])
+    check_update_size(output / ARCHIVES["WSL"])
     hashes = {key: checksum(output / name) for key, name in archives.items()}
     if windows_setup:
         check_windows_setup(source / WINDOWS_SETUP, output / ARCHIVES["WINDOWS"], hashes["WINDOWS"])

@@ -159,6 +159,27 @@ class Preview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "card launcher"):
             check(self.input / name, desktop)
 
+    def test_update_size_includes_the_limit_used_by_existing_clients(self):
+        limit = 192 * 1024 * 1024
+        path = self.input / "desktop.zip"
+        with path.open("wb") as archive:
+            archive.truncate(limit)
+        BUILD["check_update_size"](path)
+        for size in (0, limit + 1):
+            with path.open("wb") as archive:
+                archive.truncate(size)
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "desktop.zip"):
+                BUILD["check_update_size"](path)
+
+    def test_oversized_windows_bundle_cannot_publish_an_update_manifest(self):
+        windows = self.input / ARCHIVES["WINDOWS"]
+        output = self.out.with_name("too-large")
+        with windows.open("ab") as bundle:
+            bundle.truncate(192 * 1024 * 1024 + 1)
+        with self.assertRaisesRegex(ValueError, "192 MiB"):
+            BUILD["prepare"](self.input, output, TAG)
+        self.assertFalse((output / "SHA256SUMS").exists())
+
     def test_windows_requires_one_gui_entry(self):
         windows = self.input / ARCHIVES["WINDOWS"]
         linux = self.input / ARCHIVES["WSL"]
