@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 15
+    assert saved["reference_pdf"]["layout_version"] >= 16
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 14
+    old["reference_pdf"]["layout_version"] = 15
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -600,6 +600,75 @@ Compare \eqref{eq:red} and \eqref{eq:blue}. % Keep this.
     change(yu, "b=4", "b=22")
     request(root, "applied", DRAFT, "sync")
     assert main.read_bytes() == expected.replace(b"b=4", b"b=22"), main.read_bytes()
+    request(root, "clean", DRAFT, "sync")
+
+
+def perpendicular_symbols(root):
+    fixture(root)
+    main, draft = (root / p for p in (ENTRY, DRAFT))
+    source = br"""\documentclass{amsart}
+\begin{document}
+Compare $X\perp Y$ with $X\bot Y$. % author
+Next $A^\perp$ and $\bot\perp\top$.
+\end{document}
+""".replace(b"\n", b"\r\n")
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    yu = draft.read_text()
+    for spelling in ("X perp Y", "X bot Y", "A^perp", "bot perp top"):
+        assert spelling in yu, yu
+    assert main.read_bytes() == source
+    change(draft, "X perp Y", "X bot Y")
+    change(main, "Next", "Finally")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(br"X\perp Y", br"X\bot Y").replace(b"Next", b"Finally")
+    assert main.read_bytes() == source, main.read_bytes()
+    change(main, r"\bot\perp\top", r"\top\perp\bot")
+    request(root, "applied", DRAFT, "sync")
+    assert "top perp bot" in draft.read_text(), draft.read_text()
+    request(root, "clean", DRAFT, "sync")
+
+
+def split_equations(root):
+    fixture(root)
+    main, draft, mapping = (root / p for p in (ENTRY, DRAFT, MAP))
+    source = r"""\documentclass[uplatex]{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+First line.
+\begin{equation}\label{eq:pair}
+    \begin{split}
+        x&= k + 1 \\
+        &= z - 2
+    \end{split}
+\end{equation}
+See \eqref{eq:pair}. % coauthor
+\[\begin{aligned}y&=v\\&=w\end{aligned}\tag{QM}\]
+\end{document}
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    original = draft.read_bytes()
+    assert main.read_bytes() == source
+    assert b"$$:eq_pair\n    split(\n        x & =k+1;\n        & =z-2\n    )\n$$" in original, original
+    assert b'    aligned(\n        y & =v;\n        & =w\n    ) \\tag("QM")' in original, original
+    data = json.loads(mapping.read_bytes())["math"]["formulas"]
+    assert len(data) == 2
+    for formula, name in zip(data, (b"split(", b"aligned(")):
+        assert name in original[formula["yu_start"]:formula["yu_end"]]
+    change(draft, "z-2", "q-2")
+    change(main, "First line.", "Opening line.")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"z - 2", b"q - 2").replace(b"First line.", b"Opening line.")
+    assert main.read_bytes() == source, main.read_bytes()
+    change(draft, "split(", "aligned(")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"{split}", b"{aligned}")
+    assert main.read_bytes() == source, main.read_bytes()
+    change(main, "k + 1", "r + 5")
+    request(root, "applied", DRAFT, "sync")
+    assert b"x & =r+5;" in draft.read_bytes()
+    assert main.read_bytes() == source.replace(b"k + 1", b"r + 5")
     request(root, "clean", DRAFT, "sync")
 
 
@@ -2933,6 +3002,43 @@ def js_theorem_list(root):
     request(root, "clean", yu.name, "sync")
 
 
+def item_terms(root):
+    fixture(root)
+    main, draft = (root / p for p in (ENTRY, DRAFT))
+    source = r"""\documentclass[uplatex]{jsarticle}
+\usepackage{enumitem}
+\begin{document}
+\begin{enumerate}[start=3]
+    \item First.
+    \item[\textbf{Q.}] Question?
+        \par\noindent\textbf{A.} Answer. % keep the answer with its question
+    \item Second.
+\end{enumerate}
+\end{document}
+""".replace("    ", "\t").replace("\n", "\r\n").encode()
+    main.write_bytes(source)
+    request(root, "applied", action="sync")
+    initial = draft.read_text(encoding="utf8")
+    for s in ("3. First.", r"- \term[\strong[Q.]] Question?", "Answer.", "4. Second."):
+        assert s in initial, initial
+    assert main.read_bytes() == source
+    change(draft, "Q.", "Test.")
+    change(main, "Second.", "Last.")
+    request(root, "applied", DRAFT, "sync")
+    source = source.replace(b"Q.", b"Test.").replace(b"Second.", b"Last.")
+    assert main.read_bytes() == source, main.read_bytes()
+    assert "4. Last." in draft.read_text(encoding="utf8")
+    change(draft, "Answer.", "Solution.")
+    request(root, "applied", DRAFT, "sync")
+    assert main.read_bytes() == source.replace(b"Answer.", b"Solution.")
+    change(main, "Test.", "Exercise.")
+    request(root, "applied", DRAFT, "sync")
+    updated = draft.read_text(encoding="utf8")
+    assert r"- \term[\strong[Exercise.]] Question?" in updated, updated
+    assert "4. Last." in updated
+    request(root, "clean", DRAFT, "sync")
+
+
 def list_settings(root):
     # One list overrides the shared preamble and an unrelated item also
     # changes. The other list and both comments keep their original bytes.
@@ -3898,6 +4004,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

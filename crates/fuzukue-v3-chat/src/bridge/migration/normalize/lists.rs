@@ -181,7 +181,8 @@ impl Defaults {
 /// next item. An inner enumerate must not advance the enclosing counter.
 pub(super) struct Sequence<'a> {
     ordered: bool,
-    terms: Option<Vec<Option<&'a str>>>,
+    description: bool,
+    terms: Vec<Option<&'a str>>,
     options: Vec<String>,
     start: u32,
     series: Option<Series>,
@@ -212,14 +213,6 @@ fn upright(label: &str) -> &str {
         .and_then(group)
         .filter(|(_, rest)| rest.trim().is_empty())
         .map_or(label, |(s, _)| s.trim())
-}
-
-// A series of \item[\textbf{...}] entries has terms and no automatic
-// markers. A description's label is already bold. Only remove a single
-// complete wrapper, never mixed styling within a label.
-fn bold_term(label: &str) -> Option<&str> {
-    let (inner, rest) = group(label.strip_prefix(r"\textbf")?)?;
-    (!inner.trim().is_empty() && rest.trim().is_empty()).then_some(inner)
 }
 
 // A one-level item command can own several paragraphs. Expand the whole
@@ -292,54 +285,6 @@ fn marker(label: &str) -> Option<&'static str> {
         r"\Alph*." => "A.",
         _ => return None,
     })
-}
-
-// An optional \item label can be arbitrary prose. Infer a counter only
-// when every item agrees, including the delimiters and letter case.
-fn explicit_style(labels: &[Option<&str>]) -> Option<&'static str> {
-    let style = match upright(labels.first().copied()??) {
-        "(a)" => "(a)",
-        "(A)" => "(A)",
-        "a." => "a.",
-        "A." => "A.",
-        "(i)" => "(i)",
-        "(I)" => "(I)",
-        "(1)" => "(1)",
-        "1." => "1.",
-        "1)" => "1)",
-        _ => return None,
-    };
-    for (i, label) in labels.iter().enumerate() {
-        let n = i + 1;
-        let wanted = match style {
-            "(i)" | "(I)" if n < 40 => {
-                let s = format!(
-                    "({}{})",
-                    "x".repeat(n / 10),
-                    ["", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"][n % 10]
-                );
-                if style == "(I)" {
-                    s.to_ascii_uppercase()
-                } else {
-                    s
-                }
-            }
-            "(a)" | "(A)" | "a." | "A." if n <= 26 => {
-                let c = char::from(if style.contains('A') { b'A' } else { b'a' } + i as u8);
-                if style.ends_with('.') {
-                    format!("{c}.")
-                } else {
-                    format!("({c})")
-                }
-            }
-            "(1)" | "1." | "1)" => style.replace('1', &n.to_string()),
-            _ => return None,
-        };
-        if upright((*label)?) != wanted {
-            return None;
-        }
-    }
-    Some(style)
 }
 
 impl<'a> Sequence<'a> {
@@ -455,46 +400,21 @@ impl<'a> Sequence<'a> {
             }
         }
         values.push(body[last?..].trim());
-        let mut description = kind == "description";
-        if !description && start == 1 && explicit.iter().all(|v| v.and_then(bold_term).is_some()) {
-            // Keep the enumerate history even though this particular
-            // block never consumes a number.
-            description = true;
-            options.retain(|s| !s.starts_with("label=") && s != "upright=true");
-            for term in &mut explicit {
-                *term = term.and_then(bold_term);
-            }
-        } else if !description && explicit.iter().any(Option::is_some) {
-            if !ordered || start != 1 {
-                return None;
-            }
-            let label = explicit_style(&explicit)?;
-            options.retain(|s| !s.starts_with("label=") && s != "upright=true");
-            if doc.layout.js.is_some() {
-                let mut labels = explicit.iter().flatten().map(|s| upright(s) != *s);
-                let first = labels.next()?;
-                if labels.any(|upright| upright != first) {
-                    return None;
-                }
-                if first {
-                    options.insert(0, "upright=true".into());
-                }
-            }
-            options.insert(0, format!(r#"label="{label}""#));
-            bound = 100_000;
-        }
+        // Optional labels are literal, even when they resemble the
+        // counter's regular pattern. Only ordinary items step the counter.
+        let automatic = explicit.iter().filter(|v| v.is_none()).count();
         if start == 0
-            || start as usize + values.len() - 1 > bound
+            || start as usize + automatic.saturating_sub(1) > bound
             || values.iter().any(|v| v.is_empty())
         {
             return None;
         }
-        // \item[custom] does not step the enumerate counter.
-        history.next = start + explicit.iter().filter(|v| v.is_none()).count() as u32;
+        history.next = start + automatic as u32;
         Some((
             Self {
                 ordered,
-                terms: description.then_some(explicit),
+                description: kind == "description",
+                terms: explicit,
                 options,
                 start,
                 series,
@@ -507,7 +427,7 @@ impl<'a> Sequence<'a> {
 
     pub fn write(self, doc: &mut Document, depth: usize) -> Result<()> {
         let native = doc.layout.js.is_some() || doc.layout.ams.is_some();
-        let name = if self.terms.is_some() {
+        let name = if self.description {
             if native {
                 "description"
             } else {
@@ -530,28 +450,39 @@ impl<'a> Sequence<'a> {
         doc.list_boundaries.insert(doc.markers.len());
         doc.emit(format!("\\{name}{opts}{{"));
         doc.list_depth += 1;
-        for (i, body) in self.values.iter().enumerate() {
+        let mut next = self.start;
+        for (body, term) in self.values.iter().zip(self.terms) {
             doc.paragraph();
             doc.list_boundaries.insert(doc.markers.len());
-            if self.ordered && self.terms.is_none() {
-                doc.emit(format!("{}. ", self.start + i as u32));
+            if self.ordered && term.is_none() {
+                doc.emit(format!("{next}. "));
+                next += 1;
             } else {
                 doc.emit("- ");
             }
-            if let Some(term) = self
-                .terms
-                .as_ref()
-                .and_then(|v| v[i])
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(term) = term.filter(|s| !self.description || !s.is_empty()) {
                 let term = group(term)
                     .filter(|(_, t)| t.trim().is_empty())
                     .map_or(term, |p| p.0);
                 doc.emit(r"\term[");
-                if term.contains(['[', ']']) && !term.contains(['\\', '$', '{', '}']) {
-                    doc.emit(format!(r#"\chars("{}")"#, verbatim::quoted(term, false)));
+                let text = upright(term);
+                if text != term {
+                    doc.emit(r"\textnormal[");
+                }
+                if text
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '(' | ')' | '.' | ':' | '-'))
+                {
+                    // Parentheses and dots inside a term cannot start
+                    // another list or a command argument.
+                    doc.emit(text);
+                } else if text.contains(['[', ']']) && !text.contains(['\\', '$', '{', '}']) {
+                    doc.emit(format!(r#"\chars("{}")"#, verbatim::quoted(text, false)));
                 } else {
-                    doc.render_title(term, depth + 1)?;
+                    doc.render_title(text, depth + 1)?;
+                }
+                if text != term {
+                    doc.emit("]");
                 }
                 doc.emit("] ");
             }
@@ -586,8 +517,9 @@ fn grouped_item_macros_keep_the_counter_and_the_whole_answer() {
     assert_eq!(tail, "Tail");
     let (list, rest) = Sequence::read(&doc, "enumerate", &expanded).unwrap();
     assert_eq!(rest, "");
-    assert_eq!(list.options, ["spacing=0.6", "margin=2.2"]);
-    assert_eq!(list.terms.unwrap(), [Some("Q."), Some("Q.")]);
+    assert_eq!(list.options, ["spacing=0.6", r#"label="1.""#, "margin=2.2"]);
+    assert!(!list.description);
+    assert_eq!(list.terms, [Some(r"\textbf{Q.}"), Some(r"\textbf{Q.}")]);
     assert_eq!(list.history.next, 1);
     assert_eq!(
         list.values[1],
@@ -682,7 +614,6 @@ fn js_list_labels_keep_explicit_upright_independent_of_the_body() -> Result<()> 
     for (spec, expected) in [
         (r"[label=(\alph*)]\item 一\item 二", false),
         (r"[label=\textup{(\alph*)}]\item 一\item 二", true),
-        (r"\item[\textup{(a)}] 一\item[\textup{(b)}] 二", true),
     ] {
         let src = format!(r"{spec}\end{{enumerate}}");
         let (list, _) = Sequence::read(&doc, "enumerate", &src).unwrap();
@@ -705,15 +636,30 @@ fn outer_counter_ignores_nested_lists_and_literal_item_tokens() {
         r"[start=0]\item One\end{enumerate}",
         r"[label=(\alph*),start=26]\item A\item B\end{enumerate}",
         r"[label=(\roman*),label=(\alph*)]\item A\end{enumerate}",
-        r"\item[other] A\end{enumerate}",
-        r"\item[(a)] A\item[(c)] C\end{enumerate}",
-        r"\item[(i)] A\item x\end{enumerate}",
         r"\item \begin{enumerate}\item B\end{enumerate}",
     ] {
         assert!(
             Sequence::read(&Document::default(), "enumerate", bad).is_none(),
             "{bad}"
         );
+    }
+}
+
+#[test]
+fn explicit_labels_preserve_style_and_do_not_consume_numbers() {
+    for (body, automatic) in [
+        (r"\item[other] A", 0),
+        (r"\item[(a)] A\item[(c)] C", 0),
+        (r"\item[\textup{(a)}] A\item[\textup{(b)}] B", 0),
+        (r"\item[(i)] A\item x", 1),
+        (r"\item[] No marker.\item Y\item[Q.] X", 1),
+    ] {
+        let source = format!(r"[label=(\alph*),start=26]{body}\end{{enumerate}}");
+        let (list, rest) = Sequence::read(&Document::default(), "enumerate", &source).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(list.history.next, 26 + automatic);
+        assert_eq!(list.options, [r#"label="(a)""#, "start=26"]);
+        assert!(list.terms[0].is_some());
     }
 }
 
@@ -736,11 +682,9 @@ fn enumitem_scopes_merge_and_labelled_items_stay_together() {
     )
     .unwrap();
     assert_eq!(rest, "tail");
-    assert_eq!(
-        list.options,
-        [r#"label="(a)""#, "spacing=0.25", "margin=3", "around=0.4"]
-    );
+    assert_eq!(list.options, ["spacing=0.25", "margin=3", "around=0.4"]);
     assert_eq!(list.values, [r"One \[x\] Two.", "Three."]);
+    assert_eq!(list.terms, [Some("(a)"), Some(r"\textup{(b)}")]);
     doc.list_depth = 1;
     let (list, _) = Sequence::read(&doc, "enumerate", r"\item Text\end{enumerate}").unwrap();
     assert!(list.options.contains(&r#"label="(i)""#.to_string()));

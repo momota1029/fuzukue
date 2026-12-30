@@ -861,13 +861,15 @@ impl Document {
         // moved to its front or a tag follows the box. Keep aligned as a
         // single box with short skips and no internal page break. A tag
         // inside a row is handled separately by nested_alignment.
-        let inner_display = depth == 0
+        let display = depth == 0
+            && (self.text.ends_with(r"\[")
+                || self.text.ends_with("$$")
+                || self.text.ends_with(r"\begin{equation}"));
+        let split = display && s.contains("split") && alignment::split_equation(s);
+        let inner_display = display
             && (self.layout.ams.is_some()
                 || self.layout.js.is_some()
                 || self.layout.document_equations)
-            && (self.text.ends_with(r"\[")
-                || self.text.ends_with("$$")
-                || self.text.ends_with(r"\begin{equation}"))
             && s.contains(r"\begin{aligned}");
         let mut grid = Vec::new();
         let mut parens = 0usize;
@@ -937,7 +939,7 @@ impl Document {
             if s.starts_with(')') {
                 parens = parens.saturating_sub(1);
             }
-            if matches!(grid.last(), Some(&"gathered" | &"aligned"))
+            if matches!(grid.last(), Some(&"gathered" | &"aligned" | &"split"))
                 || grid.is_empty() && context == MathContext::ArrayCell
             {
                 // Commas delimit neither rows nor cells in aligned and
@@ -1016,7 +1018,7 @@ impl Document {
             if s.starts_with('&') {
                 self.atom(match grid.last() {
                     None if nested => " quad ",
-                    Some(&"cases" | &"aligned") | None => " & ",
+                    Some(&"cases" | &"aligned" | &"split") | None => " & ",
                     Some(_) => ", ",
                 });
                 s = &s[1..];
@@ -1937,11 +1939,14 @@ impl Document {
                             if cmd == "begin"
                                 && (nested
                                     || inner_display && env == "aligned"
+                                    || display && env == "split"
                                     || context != MathContext::Sequence
                                     || !grid.is_empty()) =>
                         {
-                            Some(alignment::nested_alignment(next, env).unwrap_or(""))
+                            let own = split && env == "split" && grid.is_empty();
+                            Some(alignment::nested_alignment(next, env, own).unwrap_or(""))
                         }
+                        "split" if cmd == "end" && grid.last() == Some(&"split") => Some("split"),
                         "aligned" | "split" | "align" | "align*"
                             if cmd == "end" && grid.last() == Some(&"aligned") =>
                         {

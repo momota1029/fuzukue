@@ -16,8 +16,8 @@ fn separator(prefix: &str) -> Option<u8> {
     }
     match &prefix[before.len()..] {
         "cases" | "multline" | "gather" => Some(b','),
-        "rcases" | "aligned" | "gathered" | "stack" | "array" | "matrix" | "mat" | "bmat"
-        | "Bmat" | "vmat" | "Vmat" => Some(b';'),
+        "rcases" | "aligned" | "split" | "gathered" | "stack" | "array" | "matrix" | "mat"
+        | "bmat" | "Bmat" | "vmat" | "Vmat" => Some(b';'),
         _ => None,
     }
 }

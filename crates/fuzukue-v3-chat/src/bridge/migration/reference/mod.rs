@@ -31,8 +31,10 @@ use std::collections::BTreeMap;
 // order when a table or figure moves ahead of a paragraph's last lines.
 // Version 15 includes jsclasses headings, bibliography widths, vertical
 // skips and TeX's optical spacing for three-dot math symbols.
+// Version 16 distinguishes split from aligned, measures explicit item
+// labels and preserves the closing space before jsclasses headings.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 15;
+const LAYOUT_VERSION: u64 = 16;
 
 #[derive(Deserialize)]
 struct Layout {

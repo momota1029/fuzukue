@@ -2798,8 +2798,9 @@ Use \colorbox{warm}{$\partial_t u$} and \textcolor[RGB]{0,0,255}{$a\parallel b$}
             input,
             &[
                 r#"\appendix(short=true, "ja")"#,
-                r#"\enumerate(label="(i)", spacing=0.25, margin=2, around=0.4):"#,
-                "2. 結論を得る。",
+                r#"\enumerate(spacing=0.25, margin=2, around=0.4):"#,
+                r"- \term[(i)]",
+                r"- \term[(ii)] 結論を得る。",
             ],
         )
     }
@@ -3254,10 +3255,42 @@ After the list.
         verify_layout_fixture(
             input,
             &[
-                r"\description(spacing=0.6, margin=2.2)",
-                r"- \term[Q.] 最初の質問",
-                r"- \term[Q.] 二つ目の質問",
+                r#"\enumerate(spacing=0.6, label="1.", margin=2.2)"#,
+                r"- \term[\strong[Q.]] 最初の質問",
+                r"- \term[\strong[Q.]] 二つ目の質問",
                 "二つ目の答え",
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_mix_explicit_labels_with_regular_items_and_preserve_answers() -> Result<()> {
+        let source = r"\documentclass{jsarticle}
+\usepackage{enumitem}
+\begin{document}
+\begin{enumerate}[series=quiz]
+\item First.
+\item[\textbf{Q.}] Question?
+\par\noindent\textbf{A.} Answer.
+\item Second.
+\end{enumerate}
+\begin{itemize}
+\item[Case $x$] Case one.
+\item Other case.
+\end{itemize}
+\begin{enumerate}[resume=quiz]\item Third.\end{enumerate}
+\end{document}";
+        verify_layout_fixture(
+            source,
+            &[
+                "1. First.",
+                r"- \term[\strong[Q.]] Question?",
+                "Answer.",
+                "2. Second.",
+                r"- \term[Case $ x $] Case one.",
+                "- Other case.",
+                r"\enumerate(start=3)",
+                "3. Third.",
             ],
         )
     }
@@ -3281,6 +3314,31 @@ After the list.
                 "aligned(\n        x & =1;",
                 "aligned(\n        u & =3;",
                 r#") \label("eq_one") \tag("A")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_keep_split_separate_from_aligned_with_one_tag_per_display() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\begin{document}
+\begin{equation}\label{eq:one}
+\begin{split}x&=a\\&=b\end{split}
+\end{equation}
+\[\begin{aligned}u&=c\\&=d\end{aligned}\]
+\[\begin{split}x+y\\&=w\end{split}\tag{QM}\label{eq:two}\]
+式\eqref{eq:one}，\eqref{eq:two}。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "split(\n        x & =a;",
+                "& =b",
+                "aligned(\n        u & =c;",
+                "split(\n        x+y;",
+                "& =w",
+                r#") \label("eq_two") \tag("QM")"#,
             ],
         )
     }

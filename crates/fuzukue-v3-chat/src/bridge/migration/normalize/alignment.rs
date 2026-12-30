@@ -73,10 +73,44 @@ pub(super) fn tagged_rows(body: &str) -> Option<&str> {
         .then_some(inner)
 }
 
+// amsmath accepts split as the body of one display. In a surrounding
+// expression it falls back to an aligned box. Only numbering commands
+// can accompany the body without changing that distinction.
+pub(super) fn split_equation(mut s: &str) -> bool {
+    let mut found = false;
+    while !s.trim_start().is_empty() {
+        let Some((cmd, rest)) = command(s.trim_start()) else {
+            return false;
+        };
+        match cmd {
+            "begin" if !found => {
+                let Some(("split", inner)) = group(rest) else {
+                    return false;
+                };
+                let Some((_, tail)) = environments::parts(inner, "split") else {
+                    return false;
+                };
+                found = true;
+                s = tail;
+            }
+            "label" | "tag" => {
+                let rest = rest.trim_start();
+                let Some((_, tail)) = group(rest.strip_prefix('*').unwrap_or(rest)) else {
+                    return false;
+                };
+                s = tail;
+            }
+            "notag" | "nonumber" => s = rest,
+            _ => return false,
+        }
+    }
+    found
+}
+
 // Within a box, argument, delimiter or matrix, the row breaks belong
 // to the inner formula. Preserve a leading & even when some (or all)
 // of the left-hand cells are empty.
-pub(super) fn nested_alignment(s: &str, env: &str) -> Option<&'static str> {
+pub(super) fn nested_alignment(s: &str, env: &str, split: bool) -> Option<&'static str> {
     let (body, _) = super::environments::parts(s, env)?;
     let body = super::option(body)
         .filter(|(pos, _)| matches!(pos.trim(), "t" | "c" | "b"))
@@ -84,14 +118,40 @@ pub(super) fn nested_alignment(s: &str, env: &str) -> Option<&'static str> {
     let rows = rows(body)?;
     for &row in &rows {
         let cells = columns(row)?;
-        let [_, right] = cells.as_slice() else {
-            return None;
-        };
-        if right.is_empty() || super::numbering::tag(row).is_some() {
+        if super::numbering::tag(row).is_some() {
             return None;
         }
+        match cells.as_slice() {
+            [_, right] if !right.is_empty() => {}
+            [left] if split && !left.is_empty() => {}
+            _ => return None,
+        }
     }
-    (!rows.is_empty()).then_some("aligned")
+    (!rows.is_empty()).then_some(if split { "split" } else { "aligned" })
+}
+
+#[test]
+fn split_owns_one_equation_and_allows_a_left_only_row() {
+    let body = r"\begin{split}x+y\\&=z\end{split}";
+    assert!(split_equation(&format!(r"\label{{eq:a}}{body}\tag*{{T}}")));
+    for extra in [
+        format!("{body}+z"),
+        format!("u+{body}"),
+        format!("{body}{body}"),
+    ] {
+        assert!(!split_equation(&extra));
+    }
+    for (inner, want) in [
+        (r"x+y\\&=z", Some("split")),
+        (r"x&=a&=b", None),
+        (r"a&", None),
+        (r"x&=a\tag{A}\\y&=b", None),
+    ] {
+        assert_eq!(
+            nested_alignment(&format!(r"{inner}\end{{split}}"), "split", true),
+            want
+        );
+    }
 }
 
 pub(super) fn rows(s: &str) -> Option<Vec<&str>> {
