@@ -32,11 +32,32 @@ pub(super) fn get<'a>(opts: &'a str, key: &str) -> Option<&'a str> {
         .find(|(k, _)| k.trim() == key)
         .map(|(_, v)| v.trim())
 }
+// The standard TikZ styles are assignments to line width, so a later
+// style also overrides an explicit width earlier in the option list.
+pub(super) fn stroke_width(key: &str) -> Option<&str> {
+    Some(match key {
+        "ultra thin" => "0.1pt",
+        "very thin" => "0.2pt",
+        "thin" => "0.4pt",
+        "semithick" => "0.6pt",
+        "thick" => "0.8pt",
+        "very thick" => "1.2pt",
+        "ultra thick" => "1.6pt",
+        _ => {
+            let (name, value) = key.split_once('=')?;
+            (name.trim() == "line width").then(|| value.trim())?
+        }
+    })
+}
 pub(super) fn style(js: &Dimensions, src: &str, opts: &str, draw: bool) -> Option<Pen> {
     let mut ink = [0; 3];
+    let mut width = "0.4pt";
     for name in loops::fields(opts, ',')? {
         if let Some(c) = theme::color(src, name) {
             ink = c;
+        }
+        if let Some(n) = stroke_width(name) {
+            width = n;
         }
     }
     let outline = get(opts, "draw");
@@ -49,14 +70,8 @@ pub(super) fn style(js: &Dimensions, src: &str, opts: &str, draw: bool) -> Optio
     };
     let pen = if outline == Some("none") || !draw && !has(opts, "draw") && outline.is_none() {
         0
-    } else if let Some(n) = get(opts, "line width") {
-        js.space(n)?
-    } else if has(opts, "thick") {
-        js.space("0.8pt")?
-    } else if has(opts, "very thick") {
-        js.space("1.2pt")?
     } else {
-        js.space("0.4pt")?
+        js.space(width)?
     };
     let radius = if let Some(n) = get(opts, "rounded corners") {
         js.space(n)?

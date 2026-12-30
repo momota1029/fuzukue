@@ -320,7 +320,7 @@ fn printed(head: &str) -> Option<(Vec<&str>, BTreeMap<Key, &str>)> {
         if let Some((key, value)) = literal(line).filter(|(k, _)| {
             ams || k.integer()
                 || *k == Key::Stretch
-                || class == "article" && matches!(k, Key::LatinModern | Key::Xurl)
+                || class == "article" && matches!(k, Key::LatinModern | Key::Xurl | Key::Optical)
         }) {
             if fields.insert(key, value).is_some() {
                 return None;

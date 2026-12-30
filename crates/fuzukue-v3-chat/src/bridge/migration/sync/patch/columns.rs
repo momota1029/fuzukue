@@ -1,4 +1,4 @@
-//! Project literal column widths back to the author's p{...}.
+//! Project literal column widths and a tabular* measure back to the source.
 //! Keep the original unit, hooks, rules and surrounding spaces.
 //! The entire document is re-imported before any write.
 use super::super::super::{
@@ -25,17 +25,27 @@ fn lines(source: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn spec(line: &str) -> Option<&str> {
+fn spec(line: &str) -> Option<(&str, Option<&str>)> {
     let line = line.strip_prefix(r"\table")?.trim_start();
     if !line.starts_with(['(', '[']) {
         return None;
     }
-    let (_, args) = line.split_once('[')?;
+    let (options, args) = line.split_once('[')?;
+    let spread = options
+        .trim()
+        .trim_matches(['(', ')'])
+        .split(',')
+        .find_map(|v| {
+            let (key, value) = v.split_once('=')?;
+            (key.trim() == "spread").then(|| value.trim())
+        });
     let (args, end) = args.split_once(']')?;
-    end.trim_start().starts_with([':', '{']).then_some(args)
+    end.trim_start()
+        .starts_with([':', '{'])
+        .then_some((args, spread))
 }
 
-fn specs(source: &str) -> impl Iterator<Item = &str> {
+fn specs(source: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
     lines(source).filter_map(spec)
 }
 
@@ -58,7 +68,8 @@ fn dimension(column: &str) -> Option<(&str, &str)> {
 
 struct Edit<'a> {
     table: usize,
-    column: usize,
+    // The spread value belongs to the whole alignment.
+    column: Option<usize>,
     old: &'a str,
     new: &'a str,
     unit: &'a str,
@@ -70,8 +81,25 @@ fn changes<'a>(before: &'a str, after: &'a str) -> Option<Vec<Edit<'a>>> {
     }
     let mut after = specs(after);
     let mut edits = Vec::new();
-    for (table, prior) in specs(before).enumerate() {
-        let next = after.next()?;
+    for (table, (prior, spread)) in specs(before).enumerate() {
+        let (next, target) = after.next()?;
+        if spread != target {
+            let (old, new) = (spread?, target?);
+            if ![old, new]
+                .iter()
+                .all(|v| v.parse::<u8>().is_ok_and(|p| (1..=100).contains(&p)))
+                || edits.len() >= 128
+            {
+                return None;
+            }
+            edits.push(Edit {
+                table,
+                column: None,
+                old,
+                new,
+                unit: "%",
+            });
+        }
         if prior == next {
             continue;
         }
@@ -89,7 +117,7 @@ fn changes<'a>(before: &'a str, after: &'a str) -> Option<Vec<Edit<'a>>> {
             if number(old)? != number(new)? {
                 edits.push(Edit {
                     table,
-                    column,
+                    column: Some(column),
                     old,
                     new,
                     unit,
@@ -106,12 +134,15 @@ fn changes<'a>(before: &'a str, after: &'a str) -> Option<Vec<Edit<'a>>> {
 pub(in super::super) fn changed(before: &str, after: &str) -> bool {
     // Even a change we cannot project (e.g. switching units or editing an
     // opaque column type) must not disappear into a flattened printout.
-    specs(before).zip(specs(after)).any(|(a, b)| {
-        a != b
-            && a.split(',')
-                .chain(b.split(','))
-                .any(|c| dimension(c).is_some())
-    })
+    specs(before)
+        .zip(specs(after))
+        .any(|((a, spread), (b, target))| {
+            spread != target
+                || a != b
+                    && a.split(',')
+                        .chain(b.split(','))
+                        .any(|c| dimension(c).is_some())
+        })
 }
 
 // Only count top-level declarations. A 'p' can occur anywhere inside
@@ -146,6 +177,7 @@ fn fixed(spec: &str, column: usize) -> Option<&str> {
 struct Table<'a> {
     path: &'a str,
     env: &'a str,
+    spread: Option<&'a str>,
     args: &'a str,
     tail: &'a str,
 }
@@ -182,7 +214,13 @@ fn tables<'a>(files: &'a BTreeMap<String, String>, leaves: &'a [Leaf]) -> Option
                 continue;
             }
             let (name, t) = group(s)?;
+            let mut spread = None;
             s = match name {
+                "tabular*" => {
+                    let (width, rest) = group(t)?;
+                    spread = Some(width.trim());
+                    rest
+                }
                 "tabularx" => group(t)?.1,
                 "tabular" | "longtable" => t,
                 _ => continue,
@@ -191,6 +229,7 @@ fn tables<'a>(files: &'a BTreeMap<String, String>, leaves: &'a [Leaf]) -> Option
             result.push(Table {
                 path: &leaf.path,
                 env: name,
+                spread,
                 args,
                 tail: t,
             });
@@ -221,6 +260,9 @@ fn replace<'a>(width: &'a str, edit: &Edit<'_>) -> Option<(&'a str, String)> {
         return None;
     }
     let target = number(edit.new)?;
+    if edit.column.is_none() && target == 100. {
+        return Some((raw, String::new()));
+    }
     // Physical lengths are normalized to 0.001 bp. Prefer a short decimal
     // such as 3.5cm to an expansion of that rounded value.
     for places in 0..=8 {
@@ -251,7 +293,11 @@ pub(super) fn project(
     for edit in edits.into_iter().rev() {
         let table = tables.get(edit.table)?;
         let path = table.path;
-        let (raw, text) = replace(fixed(table.args, edit.column)?, &edit)?;
+        let source = match edit.column {
+            Some(column) => fixed(table.args, column)?,
+            None => table.spread?,
+        };
+        let (raw, text) = replace(source, &edit)?;
         let start = raw.as_ptr().addr() - files[path].as_ptr().addr();
         patches.push(Patch {
             path: path.into(),
@@ -284,6 +330,21 @@ mod tests {
             result.replace_range(e.start..e.end, &e.text);
         }
         Some(result)
+    }
+
+    #[test]
+    fn spread_and_column_widths_are_independent_edits() {
+        let tex = r"\begin{tabular*}{\linewidth}[t]{@{}l@{\extracolsep{\fill}}p{.3\textwidth}l@{}}";
+        let before = r"\table(spread=100, padding=6)[l,30%,l]:";
+        let after = r"\table(spread=80, padding=6)[l,25%,l]:";
+        let expected = tex
+            .replace(r"\linewidth", r"0.8\linewidth")
+            .replace(".3", ".25");
+        assert_eq!(edit(tex, before, after).as_ref(), Some(&expected));
+        assert_eq!(edit(&expected, after, before).as_deref(), Some(tex));
+        assert!(edit(tex, after, before).is_none());
+        assert!(edit(tex, before, &before.replace("100", "102")).is_none());
+        assert!(edit(tex, before, &before.replace("spread", "width")).is_none());
     }
 
     #[test]

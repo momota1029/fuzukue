@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 25
+    assert saved["reference_pdf"]["layout_version"] >= 26
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 24
+    old["reference_pdf"]["layout_version"] = 25
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -2193,6 +2193,84 @@ See \S4. Keep §6. % sign
     request(root, "clean", tex.name, "sync")
 
 
+def spread_table(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = br"""\documentclass[uplatex,dvipdfmx]{jsarticle}
+\begin{document}
+\begin{center}
+\begin{tabular*}{\linewidth}{@{}l@{\extracolsep{\fill}}ll@{}}
+\hline
+First & Second & Third \\ % preserve
+Here & There & Elsewhere \\
+\hline
+\end{tabular*}
+\end{center}
+\end{document}
+""".replace(b"\n", b"\r\n")
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    assert r"\table(spread=100, padding=6)[l,l,l]" in yu.read_text(), yu.read_text()
+    change(yu, "spread=100", "spread=80")
+    change(tex, "Second", "Edited")
+    request(root, "applied", yu.name, "sync")
+    expected = source.replace(br"\linewidth", br"0.8\linewidth").replace(b"Second", b"Edited")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    assert "Edited" in yu.read_text() and "spread=80" in yu.read_text()
+    request(root, "clean", tex.name, "sync")
+    change(tex, r"0.8\linewidth", r".95\linewidth")
+    change(yu, "Elsewhere", "Last")
+    request(root, "applied", tex.name, "sync")
+    updated = expected.replace(b"0.8", b".95").replace(b"Elsewhere", b"Last")
+    assert tex.read_bytes() == updated, tex.read_bytes()
+    assert "spread=95" in yu.read_text() and "Last" in yu.read_text()
+    request(root, "clean", yu.name, "sync")
+
+
+def table_overhang(root):
+    root.mkdir()
+    tex, yu = root / "main.tex", root / "main.yu"
+    source = r"""\documentclass[uplatex,dvipdfmx,10pt,a4paper]{jsarticle}
+\usepackage[margin=25mm]{geometry}
+\usepackage{longtable,array,xcolor}
+\definecolor{memo}{RGB}{20,90,200}
+\newcolumntype{B}{>{\raggedright\arraybackslash}p{0.60\linewidth}}
+\newcolumntype{M}{>{\raggedright\arraybackslash\leavevmode\color{memo}\small}p{0.35\linewidth}}
+\begin{document}
+\section*{\S4では}
+\S4では節記号と数字が続く。和文の§4も残す。
+\begin{longtable}{BM}
+\hline
+問題 & 右の列の注記 \\ % first
+\hline
+$A\perp B$ と $A^{\bot}$ & 関係記号と添字 \\
+\multicolumn{2}{l}{補足} \\
+\hline
+\end{longtable}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(source)
+    request(root, "applied", tex.name, "sync")
+    style = r'\column_style(2, size=9, color="#145AC8")'
+    text = yu.read_text()
+    assert style in text and "│" not in text
+    assert text.count(r"\section_sign;4では") == 2 and "和文の§4" in text
+    assert r'\multicolumn(2, "left")' in text
+    assert "A perp B" in text and "A^(bot)" in text
+    assert not json.loads((root / "main.yu.map.json").read_text())["project"]["pending"]
+    change(yu, "右の列の注記", "編集後の注記")
+    change(tex, "関係記号と添字", "関係記号と上付き")
+    request(root, "applied", yu.name, "sync")
+    expected = source.replace("右の列の注記".encode(), "編集後の注記".encode()).replace(
+        "関係記号と添字".encode(), "関係記号と上付き".encode())
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    change(tex, r"\hline" + "\r\n" + r"\end{longtable}",
+           "追加行 & 新しい注記 " + r"\\" + "\r\n" + r"\hline" + "\r\n" + r"\end{longtable}")
+    request(root, "applied", tex.name, "sync")
+    assert "追加行 & 新しい注記" in yu.read_text() and yu.read_text().count(style) == 1
+    request(root, "clean", yu.name, "sync")
+
+
 def column_styles(root):
     root.mkdir()
     tex, yu = root / "main.tex", root / "main.yu"
@@ -3191,12 +3269,14 @@ def optical_settings(root):
         ("simple", br"\usepackage{microtype}"),
         ("combined", br"\usepackage{lmodern,microtype}"),
         ("other", br"\usepackage[final]{microtype}"),
+        ("article", br"\usepackage{lmodern,microtype}"),
     ):
         doc = root / folder
         doc.mkdir(parents=True)
         tex, yu = doc / "paper.tex", doc / "paper.yu"
+        document = br"\documentclass{article}" if folder == "article" else br"\documentclass{amsart}"
         original = b"\r\n".join((
-            br"\documentclass{amsart}", br"\usepackage[T1]{fontenc}",
+            document, br"\usepackage[T1]{fontenc}",
             package + b" % keep options", br"\begin{document}",
             br"\section{A theorem}", b"A family of maps.", br"\end{document}", b"",
         ))
@@ -4467,6 +4547,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, long_listing_path, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, inference_rules, empty_set_indices, section_signs, column_styles, table_overhang, spread_table, macro_table_rows, spanning_cells, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, article_text_metrics, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, contents_name, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, formula_row_gaps, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

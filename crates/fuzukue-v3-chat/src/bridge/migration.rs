@@ -4707,6 +4707,160 @@ See \S 4 and \textsection{}5. Keep §6.
     }
 
     #[test]
+    fn article_title_breaks_measure_the_font_before_the_break() -> Result<()> {
+        for (options, package, gap) in [
+            ("10pt", "", 9.474),
+            ("11pt", r"\usepackage{lmodern}", 9.474),
+            ("12pt", "", 11.371),
+            ("10pt", r"\usepackage{xeCJK}", 10.329),
+            ("12pt", r"\usepackage{fontspec}", 12.398),
+        ] {
+            let input = r"\documentclass[SIZE]{article}
+PACKAGE
+\title{\textbf{Main}\\[.6em]\large Subtitle}
+\author{A. Writer}\date{}
+\begin{document}
+\maketitle
+Body.
+\end{document}"
+                .replace("SIZE", options)
+                .replace("PACKAGE", package);
+            let doc = normalize::Document::parse(&input, false)?;
+            let expected = format!(r"\vskip({gap})");
+            assert!(
+                doc.markers.contains(&expected),
+                "{options} {package}: {:?}",
+                doc.markers
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn article_display_paragraphs_distinguish_a_blank_line_from_a_continuation() -> Result<()> {
+        for package in ["", r"\usepackage{xeCJK}"] {
+            let input = r"\documentclass{article}
+PACKAGE
+\usepackage{amsmath}
+\setlength{\parskip}{3.5pt}
+\begin{document}
+Before
+\[a=b\]
+\[c=d\]
+
+New paragraph.
+
+\begin{equation*} e=f \end{equation*}
+Continued.
+\end{document}"
+                .replace("PACKAGE", package);
+            let doc = normalize::Document::parse(&input, false)?;
+            assert_eq!(
+                doc.markers
+                    .iter()
+                    .filter(|s| *s == r"\new_paragraph()")
+                    .count(),
+                2,
+                "{:?}",
+                doc.markers
+            );
+            verify_layout_fixture(
+                &input,
+                &[
+                    "\\new_paragraph()\n\nNew paragraph.",
+                    "New paragraph.\n\n\\new_paragraph()",
+                    "Continued.",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn article_spread_keeps_the_title_size_and_stretches_the_gaps_only() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype}
+\title{A short title\\\large First continuation\\ Second continuation}
+\author{A. Writer}
+\date{Autumn}
+\begin{document}
+\maketitle
+\begin{center}
+\begin{tabular*}{.8\textwidth}{@{\extracolsep{\fill}}lcr@{}}
+Left & Middle & Right \\ A & B & C
+\end{tabular*}
+\end{center}
+\end{document}",
+            &[
+                "article(",
+                "lmodern=true",
+                "microtype=true",
+                r"\title: A short title",
+                r"\subtitle: First continuation",
+                r"\subtitle: Second continuation",
+                r"\table(spread=80)[l,c,r]",
+                r"\row[Left & Middle & Right]",
+            ],
+        )
+    }
+
+    #[test]
+    fn table_padding_keeps_the_outer_edges_and_reports_unequal_gaps() -> Result<()> {
+        let doc = normalize::Document::parse(
+            r"\documentclass[uplatex,dvipdfmx]{jsarticle}
+\begin{document}
+\begin{center}\begin{tabular}{c@{\qquad}c@{\qquad}c}
+A&B&C\\D&E&F
+\end{tabular}\end{center}
+\begin{tabular}{l@{}l}One&Two\end{tabular}
+\begin{tabular}{l@{\quad}l@{\qquad}l}X&Y&Z\\1&2&3\end{tabular}
+\end{document}",
+            false,
+        )?;
+        assert!(doc
+            .markers
+            .iter()
+            .any(|m| m == r"\table(padding=10, left=6, right=6)[c,c,c]{"));
+        assert!(doc
+            .markers
+            .iter()
+            .any(|m| m.ends_with(r"padding=0, left=6, right=6)[l,l]{")));
+        assert!(doc.text.contains("X　│　Y　│　Z"));
+        assert_eq!(
+            doc.pending,
+            [r"\begin{tabular}{l@{\quad}l@{\qquad}l}X&Y&Z\\1&2&3\end{tabular}"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn table_padding_can_go_past_the_text_measure_without_losing_columns() -> Result<()> {
+        verify_layout_fixture(
+            r"\documentclass[uplatex,dvipdfmx,a4paper]{jsarticle}
+\usepackage[margin=25mm]{geometry}
+\usepackage{longtable,array,xcolor}
+\begin{document}
+\section*{\S4では}
+\begin{longtable}{p{.6\linewidth}>{\small\color[RGB]{20,90,200}}p{.35\linewidth}}
+問題 & 注記 \\
+\multicolumn{2}{l}{補足} \\
+次の行 & 続き \\
+\end{longtable}
+\end{document}",
+            &[
+                r"\section_title[\section_sign;4では]",
+                r#"\table(centered=false, long="c")[60%,35%]"#,
+                r##"\column_style(2, size=9, color="#145AC8")"##,
+                r"\row[問題 & 注記]",
+                r#"\multicolumn(2, "left")"#,
+                r"\row[次の行 & 続き]",
+            ],
+        )
+    }
+
+    #[test]
     fn column_styles_follow_named_columns_and_nested_preamble_declarations() -> Result<()> {
         verify_layout_fixture(
             r"\documentclass[uplatex,dvipdfmx,11pt,a4paper,landscape]{jsarticle}

@@ -4,6 +4,7 @@ use super::{finish::Change, group, jsclasses::Dimensions, option};
 use serde_json::Value;
 
 mod ams;
+pub(super) use ams::optical;
 
 #[derive(Clone, Copy)]
 struct ArticleGrid {

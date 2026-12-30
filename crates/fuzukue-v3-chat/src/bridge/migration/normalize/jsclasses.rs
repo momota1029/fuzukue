@@ -830,6 +830,50 @@ impl Dimensions {
     }
 }
 impl Japanese {
+    // In \title{...\\[.6em]...} LaTeX reads the optional skip at the
+    // previous line's font size, before a possible \large on the next
+    // line. size10/11/12.clo select different optical designs. The TFM
+    // quad of cmr17 (also used for 20.74 and 24.88 pt) is not one em
+    // of the corresponding OpenType face.
+    pub(super) fn title_gap(&self, length: &str, size: u8) -> Option<i32> {
+        if !self.xe {
+            return self.front_space(length, size);
+        }
+        let length = length.trim();
+        let (value, ex) = if let Some(n) = length.strip_suffix("em") {
+            (number(n)?, false)
+        } else if let Some(n) = length.strip_suffix("ex") {
+            (number(n)?, true)
+        } else {
+            return self.space(length);
+        };
+        let (pt, quad) = match (self.design, size) {
+            (10, 6) => (5., 6.80556),
+            (_, 6) => (6., 7.33325),
+            (10, 7) => (7., 7.97224),
+            (_, 7) | (10, 8) => (8., 8.50012),
+            (11, 8) | (10, 9) => (9., 9.2499),
+            (12, 8) | (11, 9) | (10, 10) => (10., 10.),
+            (12, 9) | (11, 10) => (10.95, 10.95),
+            (12, 10) | (10 | 11, 12) => (12., 11.74988),
+            (12, 12) | (10 | 11, 14) => (14.4, 14.09984),
+            (12, 14) | (10 | 11, 17) => (17.28, 15.84985),
+            (12, 17) | (10 | 11, 20) => (20.74, 19.0235),
+            (12, 20) | (_, 22) => (24.88, 22.82086),
+            _ => return None,
+        };
+        let unit = match (self.writer.as_str(), ex) {
+            ("xearticle", false) => pt,
+            ("xearticle", true) => pt * 0.431,
+            (_, false) => quad,
+            (_, true) => pt * 0.43055556,
+        };
+        let skip = value * unit * PT;
+        (-72.0..=288.)
+            .contains(&skip)
+            .then(|| (skip * 1000.).round() as i32)
+    }
+
     // Standard size10/11/12.clo. \linespread takes effect on the next
     // font selection. Keep a local switch inside its original group.
     pub(super) fn spread<'a>(
@@ -1398,6 +1442,11 @@ impl Japanese {
             args.push("lmodern=true".into());
         } else if (bx && (lua_engine || flag("xelatex"))) || (!xe && !lua && lmodern) {
             args.push("modern=true".into());
+        }
+        if latin {
+            if let Some(mode) = super::layout::optical(s, preamble, opts, None) {
+                args.push(mode.into());
+            }
         }
         if xurl {
             args.push("xurl=true".into());
@@ -2022,6 +2071,27 @@ fn jsclasses_article_chooses_fonts_from_active_declarations_only() {
     assert_eq!(
         writer(r"\RequirePackage{lmodern, xurl}"),
         "article(lmodern=true, xurl=true, manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\usepackage{lmodern,microtype}"),
+        "article(lmodern=true, microtype=true, manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\usepackage[expansion=false]{microtype}"),
+        "article(protrusion=true, manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\usepackage{microtype}\microtypesetup{protrusion=false}"),
+        "article(expansion=true, manuscript::get())"
+    );
+    assert_eq!(
+        writer(r"\usepackage{microtype}\usepackage[dvipdfmx]{graphicx}"),
+        cm
+    );
+    assert_eq!(writer(r"\newcommand{\unused}{\usepackage{microtype}}"), cm);
+    assert_eq!(
+        writer(r"\usepackage{xeCJK,microtype}"),
+        "xearticle(manuscript::get())"
     );
     assert_eq!(
         writer(r"\RequirePackage[no-math]{fontspec}\usepackage{lmodern}"),

@@ -611,7 +611,9 @@ impl Table {
         let previous = std::mem::replace(&mut doc.body_face.0, size);
         let result = match cmd {
             "begin" => group(t)
-                .filter(|(kind, _)| matches!(*kind, "tabular" | "tabularx" | "longtable"))
+                .filter(|(kind, _)| {
+                    matches!(*kind, "tabular" | "tabular*" | "tabularx" | "longtable")
+                })
                 .and_then(|(kind, rest)| Self::read(doc, rest, kind)),
             "resizebox" => Self::resized(doc, t),
             _ => None,
@@ -687,7 +689,7 @@ impl Table {
                 s = tail;
             }
             let (inner, tail) = group(s.strip_prefix(r"\begin")?)?;
-            if !matches!(inner, "tabular" | "tabularx") {
+            if !matches!(inner, "tabular" | "tabularx" | "tabular*") {
                 return None;
             }
             s = tail;
@@ -695,7 +697,29 @@ impl Table {
         } else {
             kind
         };
-        if kind == "tabularx" {
+        let mut spread = None;
+        if kind == "tabular*" {
+            if doc.slides || target.is_some() {
+                return None;
+            }
+            let (width, rest) = group(s)?;
+            let w = width.trim();
+            let factor = w
+                .strip_suffix(r"\linewidth")
+                .or_else(|| w.strip_suffix(r"\textwidth"))?
+                .trim();
+            let value = if factor.is_empty() {
+                100.
+            } else {
+                100. * factor.parse::<f64>().ok()?
+            };
+            let percent = value.round();
+            if !(1.0..=100.).contains(&percent) || (value - percent).abs() > 1e-6 {
+                return None;
+            }
+            spread = Some(percent as u8);
+            s = rest;
+        } else if kind == "tabularx" {
             let (width, rest) = group(s)?;
             if !matches!(width.trim(), r"\linewidth" | r"\textwidth") {
                 return None;
@@ -749,12 +773,7 @@ impl Table {
         let stroke = length(format.rule.as_deref().unwrap_or("0.4pt"))?;
         let stretch = format.stretch.unwrap_or(1000);
         let cols = expand_columns(doc, cols)?;
-        let cols = cols.trim();
-        let (start, cols) = cols.strip_prefix("@{}").map_or((pad, cols), |s| (0, s));
-        let (end, mut cols) = cols
-            .trim_end()
-            .strip_suffix("@{}")
-            .map_or((pad, cols), |s| (0, s));
+        let mut cols = cols.trim();
         let mut names = vec![];
         let mut columns = vec![];
         let mut column = ColumnStyle::default();
@@ -762,6 +781,10 @@ impl Table {
         let mut align = "";
         let mut bars = 0u32;
         let mut fixed = 0i64;
+        // @ replaces *both* half-gaps at a boundary. Keep the original
+        // outside pads unless the preamble explicitly removed them.
+        let mut separators = BTreeMap::new();
+        let mut fill_at = None;
         while !cols.trim_start().is_empty() {
             let c = cols.trim_start().chars().next()?;
             cols = &cols.trim_start()[c.len_utf8()..];
@@ -789,6 +812,39 @@ impl Table {
                     continue;
                 }
                 '|' if bars & (1 << names.len()) == 0 => bars |= 1 << names.len(),
+                '@' => {
+                    let (space, t) = group(cols)?;
+                    let glue = space.split_ascii_whitespace().collect::<String>();
+                    let gap = match space.trim() {
+                        _ if spread.is_some()
+                            && matches!(
+                                glue.as_str(),
+                                r"\extracolsep{\fill}" | r"\extracolsep\fill"
+                            ) =>
+                        {
+                            if names.len() > 1 || fill_at.replace(names.len()).is_some() {
+                                return None;
+                            }
+                            0
+                        }
+                        "" => 0,
+                        _ if doc.slides => return None,
+                        r"\quad" => length("1em")?,
+                        r"\qquad" => length("2em")?,
+                        other => {
+                            let (arg, tail) = group(other.strip_prefix(r"\hspace")?)?;
+                            if !tail.trim().is_empty() {
+                                return None;
+                            }
+                            length(arg.trim())?
+                        }
+                    };
+                    if separators.insert(names.len(), gap).is_some() {
+                        return None;
+                    }
+                    cols = t;
+                    continue;
+                }
                 'l' | 'r' | 'c' if target.is_none() || !doc.slides => names.push(c.to_string()),
                 'X' if kind == "tabularx" => names.push(if doc.slides {
                     "X".into()
@@ -860,6 +916,30 @@ impl Table {
         if count == 0 {
             return None;
         }
+        let start = separators.remove(&0).unwrap_or(pad);
+        let end = separators.remove(&count).unwrap_or(pad);
+        let gap = |i| separators.get(&i).copied().unwrap_or(2 * pad);
+        // \extracolsep applies at and after its boundary. When it starts
+        // at the left edge all gaps expand equally. After the first
+        // column it replaces just the first fixed gap.
+        let from = if fill_at == Some(1) { 2 } else { 1 };
+        let first = gap(from);
+        if (doc.slides && !separators.is_empty()) || (from + 1..count).any(|i| gap(i) != first) {
+            // A single padding value cannot express non-uniform gaps.
+            return None;
+        }
+        let pad = if spread.is_some() {
+            if count < 2 || fill_at.is_none() || bars & 2 != 0 {
+                return None;
+            }
+            if from == 1 || count == 2 {
+                0
+            } else {
+                (first + 1) / 2
+            }
+        } else {
+            (first + 1) / 2
+        };
         let width = fixed
             + i64::from(start + end + (count as i32 - 1) * 2 * pad)
             + if format.array {
@@ -868,6 +948,9 @@ impl Table {
                 0
             };
         let mut options = vec![];
+        if let Some(percent) = spread {
+            options.push(format!("spread={percent}"));
+        }
         let natural = names.iter().any(|c| matches!(c.as_str(), "l" | "r" | "c"));
         let scale = if let Some(target) = target.filter(|_| natural) {
             // l/c/r depend on the actual glyphs. Let the typesetter measure
@@ -894,7 +977,13 @@ impl Table {
             } else {
                 measure
             };
-            if width as f64 > available * 1000. + 1. {
+            // A paper tabular or longtable can exceed the text measure
+            // by a few points of padding. Leave the decision to the same
+            // placement pass that handles wide natural columns. An X
+            // column, on the other hand, needs room for its content.
+            if (doc.slides || names.iter().any(|col| col.ends_with('X')))
+                && width as f64 > available * 1000. + 1.
+            {
                 return None;
             }
             1_000_000
@@ -919,14 +1008,21 @@ impl Table {
                 pt
             })
         };
-        if pad != length(default_padding)? {
+        if pad
+            != if spread.is_some() {
+                0
+            } else {
+                length(default_padding)?
+            }
+        {
             options.push(format!("padding={}", length_arg(pad)));
         }
-        if start != pad {
-            options.push("left=0".to_owned());
+        let outside = if spread.is_some() { 0 } else { pad };
+        if start != outside {
+            options.push(format!("left={}", length_arg(start)));
         }
-        if end != pad {
-            options.push("right=0".to_owned());
+        if end != outside {
+            options.push(format!("right={}", length_arg(end)));
         }
         if stroke != length("0.4pt")? {
             options.push(format!("stroke={}", length_arg(stroke)));

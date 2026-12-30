@@ -51,8 +51,10 @@ use std::collections::BTreeMap;
 // section sign font and the glue surrounding longtable rows.
 // Version 25 takes LuaTeX's discretionary breaks in typewriter
 // labels and the wrapping of missing listing paths into account.
+// Version 26 measures tabular* glue without magnifying the type,
+// article title lines and optical adjustments in the body.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 25;
+const LAYOUT_VERSION: u64 = 26;
 
 #[derive(Deserialize)]
 struct Layout {

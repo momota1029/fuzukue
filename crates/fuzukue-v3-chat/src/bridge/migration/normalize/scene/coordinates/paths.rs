@@ -6,6 +6,7 @@ use super::*;
 #[derive(Default)]
 struct Brush {
     pen: Pen,
+    text: Option<[u8; 3]>,
     arrow: i32,
     reverse: bool,
     shorten: [i32; 2],
@@ -71,8 +72,8 @@ impl Plot<'_> {
         let mut decorate = false;
         for part in fields(opts, ',')? {
             match part {
-                "" | "line cap=round" | "line join=round" | "draw" | "thick" | "very thick"
-                | "rounded corners" => (),
+                "" | "line cap=round" | "line join=round" | "draw" | "rounded corners" => (),
+                s if nodes::stroke_width(s).is_some() => (),
                 "dashed" => b.pattern = "dashed",
                 "densely dashed" => b.pattern = "dense",
                 "loosely dashed" => b.pattern = "loose",
@@ -119,20 +120,20 @@ impl Plot<'_> {
                     }
                     b.brace = Some((h, raise));
                 }
-                _ if [
-                    "draw=",
-                    "fill=",
-                    "line width=",
-                    "rounded corners=",
-                    "color=",
-                ]
-                .iter()
-                .any(|k| part.starts_with(k))
-                    || theme::color(self.src, part).is_some() =>
+                _ if ["draw=", "fill=", "rounded corners="]
+                    .iter()
+                    .any(|k| part.starts_with(k)) =>
                 {
                     ()
                 }
-                _ => return None,
+                // A named path colour is inherited by attached nodes.
+                // Explicit draw= and fill= only affect the path itself.
+                _ => {
+                    b.text = Some(theme::color(
+                        self.src,
+                        part.strip_prefix("color=").unwrap_or(part),
+                    )?)
+                }
             }
         }
         if decorate != b.brace.is_some() || decorate && (b.arrow > 0 || !b.pattern.is_empty()) {
@@ -283,7 +284,13 @@ impl Plot<'_> {
             let (opts, body, "") = annotation(tail)? else {
                 return None;
             };
-            self.label(center, &nodes::expand(opts, &self.styles)?, body, 0.)?;
+            self.label(
+                center,
+                &nodes::expand(opts, &self.styles)?,
+                body,
+                0.,
+                b.text,
+            )?;
         }
         Some(())
     }
@@ -429,7 +436,7 @@ impl Plot<'_> {
                             return None;
                         }
                         let (point, angle) = param(p, q, curve, t);
-                        self.label(point, &opts, body, angle)?;
+                        self.label(point, &opts, body, angle, b.text)?;
                     }
                 }
                 (At(p), Anchor(i, side)) | (Anchor(i, side), At(p)) => {

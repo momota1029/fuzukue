@@ -124,13 +124,21 @@ impl Plot<'_> {
         }
         valid(p)
     }
-    fn label(&mut self, mut p: Point, opts: &str, body: &str, angle: f64) -> Option<()> {
+    fn label(
+        &mut self,
+        mut p: Point,
+        opts: &str,
+        body: &str,
+        angle: f64,
+        path_color: Option<[u8; 3]>,
+    ) -> Option<()> {
         let opts = format!("{},{}", self.defaults, opts);
         let mut dir = "center";
         for part in fields(&opts, ',')? {
             match part {
                 "" | "draw" | "midway" | "sloped" | "rounded corners" | "align=center"
-                | "dashed" | "thick" | "very thick" => (),
+                | "dashed" => (),
+                s if !s.contains('=') && nodes::stroke_width(s).is_some() => (),
                 s if side(s).is_some() => dir = side(s)?,
                 s if theme::color(self.src, s).is_some() => (),
                 _ => {
@@ -169,9 +177,9 @@ impl Plot<'_> {
             0.
         };
         let at = Position::Pin(self.shift(p, &opts)?, dir, deg);
-        self.graph
-            .labels
-            .push(nodes::label(self.js, self.src, at, &opts, body.trim())?);
+        let mut label = nodes::label(self.js, self.src, at, &opts, body.trim())?;
+        label.color = label.color.or(path_color);
+        self.graph.labels.push(label);
         Some(())
     }
     fn push(&mut self, path: String) -> Option<()> {
@@ -218,7 +226,7 @@ impl Plot<'_> {
             }
         }
         if !body.trim().is_empty() {
-            return self.label(p, &opts, body, 0.);
+            return self.label(p, &opts, body, 0., None);
         }
         let mut appearance = vec![];
         let mut label = None;
@@ -282,6 +290,7 @@ impl Plot<'_> {
                 &format!("{},{}", place.trim(), extra),
                 unwrap(txt),
                 0.,
+                None,
             )?;
         }
         Some(())
@@ -392,6 +401,36 @@ pub(in super::super) fn graph(js: &Dimensions, src: &str, input: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::super::super::{Document, Result};
+
+    #[test]
+    fn named_strokes_and_colored_fraction_labels_stay_in_the_sketch() -> Result<()> {
+        let doc = Document::parse(
+            r"\documentclass[uplatex,dvipdfmx,nomag*,11pt]{jsarticle}
+\definecolor{ink}{RGB}{18,52,81}
+\definecolor{blueink}{RGB}{34,92,143}
+\begin{document}
+\begin{tikzpicture}[x=1.06cm,y=.83cm]
+\foreach \u/\lab in {0/Q,7/D}{
+  \draw[ink,thin] (\u-2.45,0)--(\u+2.45,0);
+  \foreach \i in {-2,...,2} \draw[ink] (\u+\i,.065)--(\u+\i,-.065) node[below,text=red,font=\small] {$\i$};
+  \node[ink] at (\u-2.83,.36) {$\lab$};
+}
+\foreach \i in {-1,1}{\fill[blueink] (\i,0) circle (3.8pt) node[above=3pt] {$\frac12$};}
+\draw[thick,line width=1pt,semithick] (0,1)--(7,1);
+\draw[ultra thick,line width = 1.5pt] (0,2)--(7,2);
+\end{tikzpicture}
+\end{document}",
+            false,
+        )?;
+        let code = doc.markers.join("\n");
+        assert!(code.contains(r"\sketch("), "{code}");
+        assert_eq!(code.matches(r"\textcolor(34,92,143)").count(), 2, "{code}");
+        assert_eq!(code.matches(r"\textcolor(255,0,0)").count(), 10);
+        assert!(code.contains("width=0.6"), "{code}");
+        assert!(code.contains("width=1.5"), "{code}");
+        assert!(!code.contains("text_at("));
+        Ok(())
+    }
 
     #[test]
     fn braced_coordinates_with_closed_strokes_keep_their_units_and_labels() -> Result<()> {

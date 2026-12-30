@@ -12,7 +12,7 @@ use super::super::{
 // Only explicit, document-wide microtype settings are imported. Keep
 // \PassOptionsToPackage pending until the package is actually loaded.
 // TeX's default setup in PDF mode enables both features.
-pub(super) fn optical(
+pub(in super::super) fn optical(
     s: &str,
     preamble: &str,
     options: &str,

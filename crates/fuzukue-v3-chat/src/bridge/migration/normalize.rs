@@ -1766,7 +1766,13 @@ impl Document {
                     self.paragraph();
                     continue;
                 }
-                let js = self.layout.js.as_ref().is_some_and(|j| !j.xe);
+                // The title of article.cls is one paragraph too: a size
+                // declaration can apply to subsequent lines after \\.
+                let js = self
+                    .layout
+                    .js
+                    .as_ref()
+                    .is_some_and(|j| !j.xe || field == "title");
                 let mut base = if field == "title" { 17 } else { 12 };
                 let mut lines = value.as_str();
                 let mut first = true;
@@ -1820,6 +1826,10 @@ impl Document {
                             });
                             content = text.to_owned();
                             wrap = false;
+                        } else if subtitle && (size, lead) == (12, 12) {
+                            subtitle_field = Some("subtitle");
+                            content = line.trim_start().to_owned();
+                            wrap = false;
                         } else if subtitle && (size, lead) == (12, 17) {
                             self.paragraph();
                             self.emit("\\subtitle{\n\n");
@@ -1864,13 +1874,16 @@ impl Document {
                         break;
                     };
                     if let Some((length, rest)) = option(tail) {
-                        if let Some(mp) = self
-                            .layout
-                            .js
-                            .as_ref()
-                            .filter(|j| !j.xe)
-                            .and_then(|j| j.front_space(length, base))
-                        {
+                        let gap = self.layout.js.as_ref().and_then(|j| {
+                            if field == "title" {
+                                j.title_gap(length, base)
+                            } else if !j.xe {
+                                j.front_space(length, base)
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(mp) = gap {
                             self.paragraph();
                             self.emit(jsclasses::space_call(mp));
                             self.paragraph();
@@ -2154,7 +2167,7 @@ impl Document {
                     continue;
                 }
                 let track_paragraph = !matches!(l, "$" | r"\(" | r"\begin{math}")
-                    && (self.layout.js.as_ref().is_some_and(|js| !js.xe)
+                    && (self.layout.js.is_some()
                         || self.layout.flowing
                         || self.slides && self.layout.screen.classic
                         || self.slides
@@ -2698,7 +2711,7 @@ impl Document {
                         self.set_body_face((n, previous.1));
                         // A size group hides the surrounding paragraph boundaries
                         // from the recursive scanner. Restore both display skips.
-                        let js = self.layout.js.as_ref().is_some_and(|js| !js.xe);
+                        let js = self.layout.js.is_some();
                         if js
                             && matches!(displays, Some((true, _)))
                             && after_paragraph(&input[..input.len() - s.len()])
@@ -3535,7 +3548,8 @@ impl Document {
                     }
                     if open
                         && ((self.layout.js.is_some() || self.captions.live) && kind == "longtable"
-                            || !self.slides && matches!(kind, "center" | "tabular" | "tabularx")
+                            || !self.slides
+                                && matches!(kind, "center" | "tabular" | "tabular*" | "tabularx")
                             || self.slides
                                 && (self.layout.screen.classic || self.layout.theme.is_some())
                                 && !self.layout.theme.as_ref().is_some_and(|t| t.talk)
@@ -3951,6 +3965,7 @@ impl Document {
                             };
                             let (_, body) =
                                 group(skip_option(dims)).context("Missing table columns")?;
+                            let preamble = &tail[..tail.len() - body.len()];
                             let (body, tail) =
                                 environments::parts(body, kind).context("Unclosed tabular")?;
                             if self.slides
@@ -3972,14 +3987,23 @@ impl Document {
                                 s = tail;
                                 continue;
                             }
-                            self.notes.insert("表の各行を段落に変換".into());
                             let table = tables::prepare(self, body, kind);
                             if let Some(row) = table.caption {
                                 tables::write_caption(self, &row, depth)?;
                             }
+                            let mut flattened = false;
                             for row in table_rows(&table.text) {
                                 if self.qr_row(&row).is_some() {
                                     continue;
+                                }
+                                // Keep the readable rows, but expose the loss of structure
+                                // once in the review count, with the original table to repair.
+                                if !flattened {
+                                    self.notes.insert("表の各行を段落に変換".into());
+                                    self.pending.push(format!(
+                                        r"\begin{{{kind}}}{preamble}{body}\end{{{kind}}}"
+                                    ));
+                                    flattened = true;
                                 }
                                 self.paragraph();
                                 if self.slides {
@@ -5827,9 +5851,7 @@ impl Document {
                         self.paragraph();
                     }
                 }
-                "smallskip" | "medskip" | "bigskip"
-                    if self.layout.js.is_some() && !self.layout.custom_head =>
-                {
+                "smallskip" | "medskip" | "bigskip" if self.layout.js.is_some() => {
                     self.paragraph();
                     self.emit(format!("\\{cmd}()"));
                     self.paragraph();
