@@ -2231,6 +2231,30 @@ impl Document {
                     .or_else(|| environments::color_group(s, &self.text[..self.preamble_end]))
                 {
                     let mut part = inside.trim();
+                    // BibTeX styles often put a declaration and a wrapped
+                    // book title in the same group. End the face at the
+                    // brace, before the comma and publication details.
+                    if self.layout.js.is_some() || self.layout.ams.is_some() {
+                        if let Some((switch @ ("em" | "it" | "itshape"), body)) = command(part) {
+                            let body = body.trim();
+                            if !self.macros.contains_key(switch)
+                                && !body.is_empty()
+                                && !body.contains("\n\n")
+                                && !body.contains(r"\\")
+                                && !self.breaks_phrase(body)
+                            {
+                                self.emit(if switch == "em" {
+                                    r"\emph["
+                                } else {
+                                    r"\textit["
+                                });
+                                self.render(body, depth + 1)?;
+                                self.emit("]");
+                                s = tail;
+                                continue;
+                            }
+                        }
+                    }
                     // Footnotes and source lines can switch a local command
                     // before declaring a colour and size. Keep the binding
                     // local and parse the remaining declarations together.

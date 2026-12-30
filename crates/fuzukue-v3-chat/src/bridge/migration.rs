@@ -3242,6 +3242,81 @@ After the list.
     }
 
     #[test]
+    fn jsclasses_bibtex_titles_keep_their_scoped_face_across_source_lines() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\begin{document}
+本文。
+\begin{thebibliography}{9}
+\bibitem{one} A.~Writer.
+\newblock {\em Metric {Measure}
+  Geometry}, volume~1.
+\bibitem{two} B.~Author.
+\newblock {\itshape Journal}, 2026.
+\end{thebibliography}
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\emph[Metric Measure Geometry], volume",
+                r"\textit[Journal], 2026.",
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_keep_manual_reference_spacing_relative_to_the_local_pitch() -> Result<()> {
+        for (bookmark, spacing, expected) in [
+            (
+                "",
+                r"\setlength{\itemsep}{-0.2\baselineskip}",
+                r#"\reference_section(widest="9", itemsep_lines=-0.2, "参考文献")"#,
+            ),
+            (
+                "",
+                r"\raggedright\itemsep = -.2 \baselineskip\relax",
+                r#"\reference_section(widest="9", align="left", itemsep_lines=-0.2, "参考文献")"#,
+            ),
+            (
+                "",
+                r"\itemsep 2pt\centering",
+                r#"\reference_section(widest="9", align="center", itemsep=2.0, "参考文献")"#,
+            ),
+            (
+                r"\phantomsection\label{sec:bib}\pdfbookmark[1]{参考文献}{nav}",
+                r"\itemsep=.25\baselineskip",
+                r"\bibliography_section(itemsep_lines=0.25)",
+            ),
+            (
+                r"\phantomsection\label{sec:bib}\pdfbookmark[1]{参考文献}{nav}",
+                r"\setlength{\itemsep}{1.5pt}",
+                r"\bibliography_section(itemsep=1.5)",
+            ),
+        ] {
+            let input = format!(
+                r"\documentclass{{jsarticle}}
+\begin{{document}}
+文献\cite{{one,two}}。
+{bookmark}
+\begin{{thebibliography}}{{9}}
+{spacing}
+\bibitem{{one}} First.
+\bibitem{{two}} Second.
+\end{{thebibliography}}
+\end{{document}}"
+            );
+            verify_layout_fixture(
+                &input,
+                &[
+                    expected,
+                    r#"\bibitem("one", "1")"#,
+                    r#"\bibitem("two", "2")"#,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn jsclasses_manual_bibliography_labels_do_not_step_the_counter() -> Result<()> {
         let input = r"\documentclass{jsarticle}
 \begin{document}

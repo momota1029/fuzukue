@@ -153,13 +153,13 @@ exec "$REAL_CANVAS" "$@"
     assert saved["reference_pdf"]["status"] == "applied"
     assert saved["reference_pdf"]["path"] == "output/topic.pdf"
     assert saved["layout_guide"] and saved["layout_guide"] not in draft.read_text(encoding="utf8")
-    assert saved["reference_pdf"]["layout_version"] >= 17
+    assert saved["reference_pdf"]["layout_version"] >= 18
 
     # An older engine can have a different line digest for exactly the
     # same manuscript. Refresh only the guide in the shared map. Never
     # silently select another PDF, even a byte-identical one nearer the TeX.
     old = json.loads(sidecar.read_bytes())
-    old["reference_pdf"]["layout_version"] = 16
+    old["reference_pdf"]["layout_version"] = 17
     old["layout_guide"] = "g1." + "0" * 32 + old["layout_guide"][35:]
     sidecar.write_bytes(json.dumps(old, ensure_ascii=False).encode())
     (root / "topic.pdf").write_bytes(result.stdout)
@@ -2537,6 +2537,33 @@ Active paragraph.
     request(root, "clean", tex.name, "sync")
 
 
+def reference_spacing(root):
+    root.mkdir(exist_ok=True, parents=True)
+    tex, yu = root / "notes.tex", root / "notes.yu"
+    original = r"""\documentclass{jsarticle}
+\begin{document}
+文献\cite{one,two}。
+\begin{thebibliography}{9}
+  \itemsep = -.2\baselineskip % follow the type size
+\bibitem{one} B. Author, First title.
+\bibitem{two} C. Writer, Second title.
+\end{thebibliography}
+\end{document}
+""".replace("\n", "\r\n").encode()
+    tex.write_bytes(original)
+    request(root, "applied", tex.name, "sync")
+    change(yu, "itemsep_lines=-0.2", "itemsep_lines=-0.15")
+    change(tex, "Second title", "Updated title")
+    request(root, "applied", yu.name, "sync")
+    expected = original.replace(b"-.2", b"-.15").replace(b"Second title", b"Updated title")
+    assert tex.read_bytes() == expected, tex.read_bytes()
+    assert "Updated title" in yu.read_text(encoding="utf8")
+    change(tex, r"-.15\baselineskip", "1.5pt")
+    request(root, "applied", tex.name, "sync")
+    assert "itemsep=1.5" in yu.read_text(encoding="utf8")
+    request(root, "clean", yu.name, "sync")
+
+
 def named_references(root):
     root.mkdir(exist_ok=True, parents=True)
     tex, yu = root / "notes.tex", root / "notes.yu"
@@ -4081,6 +4108,6 @@ def desktop(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="fuzukue sync ") as tmp:
-        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
+        for case in (preview, included_targets, first_sync_reference, relative_paths, external_labels, late_inputs, moved_figures, picture, sketch_coordinates, fragments, sibling_chapters, saved_positions, table_widths, table_alignment, hooks, switched_slides, outline, ams_settings, caption_settings, paired_layout_editor, js_theorem_list, list_settings, item_terms, point_list_settings, equation_settings, url_settings, brace_settings, text_metrics, optical_settings, japanese_citation, short_authors, ams_quotes, js_settings, paragraph_settings, line_settings, manual_references, engine_directive, reference_spacing, named_references, theorem_aliases, multiline_credits, hooked_credits, revised_credits, citation_notes, macro_definitions, style_definitions, inline_notes, page_titles, article_summary, lecture_index, typed_references, formula_references, formula_captions, equation_branches, link_colors, book_parts, listed_heading, excerpt_counters, bookmarked_heading, short_contents, example, split_roundtrip, editor_root, chapter_page_retry, indented_roundtrip, display_continuation, equation_rows, split_equations, perpendicular_symbols, mathematical_tags, sans_expressions, colored_equation_sync, paragraph_counters, cases_and_matrices, floating_captions, table_literals, quotation_marks, accent_commands, commands, conflicting, follow, ownership, auxiliary, skill_styles, self_contained_bib, plot_changes, plot_coordinates, example_plot, disconnect, desktop):
             case(Path(tmp).resolve() / case.__name__)
             print(case.__name__, "OK", flush=True)

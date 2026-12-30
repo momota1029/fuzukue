@@ -35,16 +35,86 @@ pub(super) fn opening<'a>(
     } else {
         String::new()
     };
-    let (align, entries) = match command(body.trim_start()) {
-        Some(("raggedright", rest)) => ("align=\"left\", ", rest),
-        Some(("raggedleft", rest)) => ("align=\"right\", ", rest),
-        Some(("centering", rest)) => ("align=\"center\", ", rest),
-        _ => ("", body),
-    };
+    let mut entries = body;
+    let mut align = "";
+    let mut gap = String::new();
+    loop {
+        if js && gap.is_empty() {
+            if let Some((option, rest)) = item_gap(entries) {
+                gap = format!("{option}, ");
+                entries = rest;
+                continue;
+            }
+        }
+        if !align.is_empty() {
+            break;
+        }
+        (align, entries) = match command(entries.trim_start()) {
+            Some(("raggedright", rest)) => ("align=\"left\", ", rest),
+            Some(("raggedleft", rest)) => ("align=\"right\", ", rest),
+            Some(("centering", rest)) => ("align=\"center\", ", rest),
+            _ => break,
+        };
+    }
     (
-        format!(r#"\{name}({size}{width}{align}"{title}"){{"#),
+        format!(r#"\{name}({size}{width}{align}{gap}"{title}"){{"#),
         entries,
     )
+}
+
+// A baselineskip is relative to the font in this list. Keep its factor
+// instead of converting it to points using the document's initial size.
+fn item_gap(body: &str) -> Option<(String, &str)> {
+    let (amount, tail) = match command(body.trim_start())? {
+        ("setlength", rest) => {
+            let (key, rest) = super::arg(rest)?;
+            if key.trim() != r"\itemsep" {
+                return None;
+            }
+            let (amount, tail) = group(rest)?;
+            (amount.trim(), Some(tail))
+        }
+        ("itemsep", rest) => {
+            let rest = rest.trim_start();
+            (rest.strip_prefix('=').unwrap_or(rest).trim_start(), None)
+        }
+        _ => return None,
+    };
+    let end = amount
+        .find(|c: char| !c.is_ascii_digit() && !matches!(c, '+' | '-' | '.'))
+        .unwrap_or(amount.len());
+    let (number, unit) = amount.split_at(end);
+    let unit = unit.trim_start();
+    let (key, rest) = if let Some(rest) = unit.strip_prefix(r"\baselineskip") {
+        ("itemsep_lines", rest)
+    } else {
+        ("itemsep", unit.strip_prefix("pt")?)
+    };
+    let rest = if let Some(tail) = tail {
+        if !rest.trim().is_empty() {
+            return None;
+        }
+        tail
+    } else {
+        if rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '@')
+            || rest.trim_start().starts_with("plus")
+            || rest.trim_start().starts_with("minus")
+        {
+            return None;
+        }
+        match command(rest.trim_start()) {
+            Some(("relax", tail)) => tail,
+            _ => rest,
+        }
+    };
+    let n = match (key, number) {
+        ("itemsep_lines", "" | "+") => 1.0,
+        ("itemsep_lines", "-") => -1.0,
+        _ => number.parse::<f64>().ok()?,
+    };
+    (-72.0..=72.0)
+        .contains(&n)
+        .then(|| (format!("{key}={}", super::theme::native::number(n)), rest))
 }
 
 fn plain_label(value: &str) -> bool {
@@ -64,22 +134,8 @@ pub(super) fn labelled(body: &str, compact: bool) -> (String, &str) {
         options.push("compact=true".to_owned());
     }
     let mut entries = body;
-    let gap = || {
-        let ("setlength", rest) = command(body.trim_start())? else {
-            return None;
-        };
-        let (key, rest) = super::arg(rest)?;
-        let (amount, rest) = group(rest)?;
-        let pt = amount
-            .trim()
-            .strip_suffix("pt")?
-            .trim()
-            .parse::<f64>()
-            .ok()?;
-        (key.trim() == r"\itemsep" && (0.0..=72.).contains(&pt)).then_some((pt, rest))
-    };
-    if let Some((pt, rest)) = gap() {
-        options.push(format!("itemsep={}", super::theme::native::number(pt)));
+    if let Some((gap, rest)) = item_gap(body) {
+        options.push(gap);
         entries = rest;
     }
     let args = if options.is_empty() {

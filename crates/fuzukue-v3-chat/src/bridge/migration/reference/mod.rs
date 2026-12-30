@@ -35,8 +35,10 @@ use std::collections::BTreeMap;
 // labels and preserves the closing space before jsclasses headings.
 // Version 17 keeps the natural width of names in a bibliography and
 // of tabular boxes, and separates deep displays from section titles.
+// Version 18 measures bibliography gaps against the local baseline,
+// and includes the half-sized skips of amsthm remarks.
 // Only re-fit against the exact original PDF.
-const LAYOUT_VERSION: u64 = 17;
+const LAYOUT_VERSION: u64 = 18;
 
 #[derive(Deserialize)]
 struct Layout {

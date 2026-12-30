@@ -659,6 +659,21 @@ amsart(hyphen_limit=2, manuscript::get())
 `\bibitem("paper", "CG-R")` となり、指定ラベルを左に、自動番号を右に寄せます。
 名前の付いた文献の次も、自動番号は飛びません。
 
+和文の参考文献で `\setlength{\itemsep}{-0.2\baselineskip}` や
+`\itemsep=-.2\baselineskip` を冒頭に置くと、次のように行送りの比率を残します。
+
+```text
+\reference_section(widest="9", itemsep_lines=-0.2, "参考文献"):
+    \bibitem("book", "1")A. Writer. \emph[Book Title], 2026.
+
+    \bibitem("paper", "2")B. Author. Article Title, 2026.
+```
+
+`itemsep_lines` を負にすると文献の間が詰まり、正にすると広がります。
+同じ文献内の折り返しには影響しません。一定の量だけ空ける場合は `itemsep=1.5`
+のようにポイントで指定します。見出しにしおりを付けた `\bibliography_section`
+でも同じ指定が使えます。
+
 ### 共著者の略名だけを編集する
 
 AMS 論文で複数の `\author` がある場合、略名も著者ごとに残ります。
