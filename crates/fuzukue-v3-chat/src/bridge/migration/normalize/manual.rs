@@ -27,7 +27,7 @@ pub(super) fn opening<'a>(
     let size = if js && compact { "compact=true, " } else { "" };
     // This argument reserves label space even if the author has not
     // entered all the references yet. Do not evaluate TeX in the sample.
-    let width = if !js && plain_label(sample) {
+    let width = if plain_label(sample) {
         format!(
             r#"widest="{}", "#,
             super::verbatim::quoted(&label(sample), false)

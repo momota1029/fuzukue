@@ -3134,7 +3134,7 @@ Body\footnote{A \textit{citation} about $\ell^1$.}
     fn ordered_bibliographies_have_an_explicit_scope() -> Result<()> {
         for (class, list) in [
             ("amsart", r#"\reference_list(widest="99", "#),
-            ("jsarticle", r"\reference_section("),
+            ("jsarticle", r#"\reference_section(widest="99", "#),
         ] {
             let input = r"\documentclass{CLASS}
 \begin{document}
@@ -3235,6 +3235,75 @@ After the list.
                 r"\paren_ref:eq_x",
                 r#"\citation("second")"#,
                 r#"\bibitem("first", "1")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_item_commands_keep_question_and_answer_in_one_list() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{enumitem}
+\newcommand{\qa}[2]{\item[\textbf{Q.}] #1\par\noindent\textbf{A.}\ #2}
+\begin{document}
+\begin{enumerate}[leftmargin=2.2em,label=\arabic*.,itemsep=6pt]
+\qa{最初の質問}{最初の答え}
+\qa{二つ目の質問}{二つ目の答え}
+\end{enumerate}
+結び。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                r"\description(spacing=0.6, margin=2.2)",
+                r"- \term[Q.] 最初の質問",
+                r"- \term[Q.] 二つ目の質問",
+                "二つ目の答え",
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_keep_one_author_and_one_equation_across_lines() -> Result<()> {
+        let input = r"\documentclass{jsarticle}
+\usepackage{amsmath}
+\title{幾何学}
+\author{著者\\大学\\\texttt{a@example.org}}\date{}
+\begin{document}
+\maketitle
+\[\begin{aligned}x&=1\\y&=2\end{aligned}\]
+\[\begin{aligned}u&=3\\v&=4\end{aligned}\tag{A}\label{eq:one}\]
+式\eqref{eq:one}。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "\\author:\n    著者\n\n    大学",
+                "aligned(\n        x & =1;",
+                "aligned(\n        u & =3;",
+                r#") \label("eq_one") \tag("A")"#,
+            ],
+        )
+    }
+
+    #[test]
+    fn jsclasses_keep_named_subtitle_sizes_in_selected_title_lines() -> Result<()> {
+        let input = r"\documentclass[11pt]{jsarticle}
+\newif\ifnotes\notestrue
+\newif\ifextras\extrastrue
+\title{幾何学\\{\large 定義と例}\\[0.5em]
+\ifnotes\ifextras{\normalsize 講義と補足}\else{\normalsize 講義}\fi\else{\normalsize 配布用}\fi
+\\{\small 第三版}}
+\author{}\date{}
+\begin{document}
+\maketitle
+本文。
+\end{document}";
+        verify_layout_fixture(
+            input,
+            &[
+                "\\subtitle(grouped=true):\n    定義と例",
+                "\\subtitle(grouped=true):\n    \\normalsize[講義と補足]",
+                "\\subtitle(grouped=true):\n    \\small[第三版]",
             ],
         )
     }
@@ -4814,7 +4883,7 @@ See \eqref{eq:one} and \eqref{eq:two}.
 \end{document}",
             &[
                 "$$:eq_one\n    multline(a+b+c,\n      =d+e,\n      +f)\n$$",
-                "$$:eq_two\n    x & =y+1 \\\n    & =z\n$$",
+                "$$:eq_two\n    aligned(\n        x & =y+1;\n        & =z\n    )\n$$",
                 "\\align:\n    $$\n        x & =a\n    $$\n\n    $$\n        & =b\n    $$\n\nSee",
                 r"\paren_ref:eq_one;",
                 r"\paren_ref:eq_two;",
@@ -4861,7 +4930,7 @@ See \eqref{last}.
 See \eqref{last}.
 \end{document}",
             &[
-                "$$:\n    x & =y \\\n    z & =w \\numbered\n$$",
+                "$$\n    aligned(\n        x & =y;\n        z & =w\n    ) \\numbered\n$$",
                 "$$:\n    multline(a+b,\n      =c \\numbered)\n$$",
                 "$$:eq_last\n    r=s\n$$",
                 r"\paren_ref:eq_last;",
@@ -4915,7 +4984,7 @@ x &= 1 \\
             input,
             &[
                 r#"equations="document""#,
-                "$$:eq_a",
+                "$$:eq_a\n    aligned(\n        x & =1;\n        & =2-1\n    )\n$$",
                 r#"\tag("K")"#,
                 "$$:eq_b",
             ],

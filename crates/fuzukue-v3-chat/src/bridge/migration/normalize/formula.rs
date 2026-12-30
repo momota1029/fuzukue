@@ -857,15 +857,18 @@ impl Document {
         }
         let loose = loose_fences(s);
         let nested_norm = self.layout.js.is_some() && s.contains(r"\|\|");
-        // An aligned inside an unnumbered display is one centred box.
-        // Keeping it distinct from align* also preserves the short skips
-        // and prevents a page break in the middle of that box.
+        // The enclosing display owns the number, even when a label was
+        // moved to its front or a tag follows the box. Keep aligned as a
+        // single box with short skips and no internal page break. A tag
+        // inside a row is handled separately by nested_alignment.
         let inner_display = depth == 0
-            && self.layout.ams.is_some()
-            && (self.text.ends_with(r"\[") || self.text.ends_with("$$"))
-            && s.trim_start().starts_with(r"\begin{aligned}")
-            && !s.contains(r"\label")
-            && !s.contains(r"\tag");
+            && (self.layout.ams.is_some()
+                || self.layout.js.is_some()
+                || self.layout.document_equations)
+            && (self.text.ends_with(r"\[")
+                || self.text.ends_with("$$")
+                || self.text.ends_with(r"\begin{equation}"))
+            && s.contains(r"\begin{aligned}");
         let mut grid = Vec::new();
         let mut parens = 0usize;
         let mut square_ends = Vec::new();

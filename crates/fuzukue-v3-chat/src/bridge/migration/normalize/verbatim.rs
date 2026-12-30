@@ -20,6 +20,20 @@ pub(super) fn quoted(line: &str, visible: bool) -> String {
     text
 }
 
+// Neither \verb nor ordinary \texttt gives a qualified name URL
+// breakpoints. Keep \nolinkurl, \path and explicit \allowbreak separate.
+fn fixed_identifier(text: &str) -> bool {
+    text.split_ascii_whitespace().any(|word| {
+        word.is_ascii()
+            && (word.len() >= 32
+                || word.len() >= 14
+                    && word.contains([':', '/', '.', '_', '-', '['])
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"./_:-[]+,".contains(&b)))
+    })
+}
+
 fn code(mut text: &str) -> Option<String> {
     // Decode literal escapes only. Empty groups also occur between the
     // two hyphens in exported TeX, to suppress ligatures.
@@ -61,16 +75,7 @@ fn code(mut text: &str) -> Option<String> {
     // A normal \texttt argument must not become a URL in either output.
     // Use the explicit face for words that can acquire identifier breaks.
     // Explicitly breakable paths and short literals retain ordinary code.
-    let fixed = !allow_break
-        && value.split_ascii_whitespace().any(|word| {
-            word.is_ascii()
-                && (word.len() >= 32
-                    || word.len() >= 14
-                        && word.contains([':', '/', '.', '_', '-', '['])
-                        && word
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"./_:-[]+,".contains(&b)))
-        });
+    let fixed = !allow_break && fixed_identifier(&value);
     let name = if fixed { "typewriter" } else { "code" };
     Some(format!(r#"\{name}("{}")"#, quoted(&value, false)))
 }
@@ -183,7 +188,12 @@ impl Document {
             if c.is_whitespace() || text.contains(['\r', '\n']) {
                 return Ok(false);
             }
-            self.emit(format!("\\code(\"{}\")", quoted(text, raw != t)));
+            let name = if fixed_identifier(text) {
+                "typewriter"
+            } else {
+                "code"
+            };
+            self.emit(format!("\\{name}(\"{}\")", quoted(text, raw != t)));
             return Ok(true);
         }
         if cmd != "begin" {
@@ -655,6 +665,24 @@ fn typewriter_labels_keep_their_breaks_without_changing_paths() {
             r#"\code("sec:auxiliary-claim")"#,
             r#"\small[\typewriter("prior_run/revision.tex")]"#,
             r#"\code("prior_run/revision.tex")"#,
+        ]
+    );
+}
+
+#[test]
+fn verbatim_identifiers_do_not_inherit_url_breaks() {
+    let mut d = Document::default();
+    d.render(
+        r"\verb|spaceMap_preserves_distance| \nolinkurl{spaceMap_preserves_distance} \verb!a--b!",
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        d.markers,
+        [
+            r#"\typewriter("spaceMap_preserves_distance")"#,
+            r#"\code("spaceMap_preserves_distance")"#,
+            r#"\code("a--b")"#,
         ]
     );
 }

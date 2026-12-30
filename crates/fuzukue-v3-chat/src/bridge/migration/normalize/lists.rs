@@ -214,6 +214,70 @@ fn upright(label: &str) -> &str {
         .map_or(label, |(s, _)| s.trim())
 }
 
+// A series of \item[\textbf{...}] entries has terms and no automatic
+// markers. A description's label is already bold. Only remove a single
+// complete wrapper, never mixed styling within a label.
+fn bold_term(label: &str) -> Option<&str> {
+    let (inner, rest) = group(label.strip_prefix(r"\textbf")?)?;
+    (!inner.trim().is_empty() && rest.trim().is_empty()).then_some(inner)
+}
+
+// A one-level item command can own several paragraphs. Expand the whole
+// list before scanning item boundaries so the answer remains inside its
+// item and later commands do not each open a new list. Accept only a
+// sequence of complete calls, with bounded expansion.
+pub(super) fn macro_items<'a>(
+    doc: &Document,
+    kind: &str,
+    tail: &'a str,
+) -> Option<(String, &'a str)> {
+    let (_, content) = option(tail).unwrap_or(("", tail));
+    let first = content.trim_start();
+    if !first.starts_with('%') && !doc.macros.contains_key(command(first)?.0) {
+        return None;
+    }
+    let (mut body, after) = environments::parts(content, kind)?;
+    let mut out = tail[..tail.len() - content.len()].to_owned();
+    let mut count = 0;
+    loop {
+        body = body.trim_start();
+        if body.starts_with('%') {
+            body = body.split_once('\n').map_or("", |p| p.1);
+            continue;
+        }
+        if body.is_empty() {
+            break;
+        }
+        let (name, mut args) = command(body)?;
+        let (arity, template) = doc.macros.get(name)?;
+        if *arity > 9
+            || doc.defaults.contains_key(name)
+            || command(template.trim_start())?.0 != "item"
+        {
+            return None;
+        }
+        let mut values = Vec::new();
+        for _ in 0..*arity {
+            let (value, rest) = group(args)?;
+            values.push(value);
+            args = rest;
+        }
+        let item = environments::substitute(template, &values)?;
+        if out.len() + item.len() > 8 * 1024 * 1024 || count >= 4096 {
+            return None;
+        }
+        out.push('\n');
+        out.push_str(&item);
+        count += 1;
+        body = args;
+    }
+    if count == 0 {
+        return None;
+    }
+    out.push_str(&format!("\n\\end{{{kind}}}"));
+    Some((out, after))
+}
+
 fn marker(label: &str) -> Option<&'static str> {
     let label = upright(label);
     Some(match label {
@@ -391,8 +455,16 @@ impl<'a> Sequence<'a> {
             }
         }
         values.push(body[last?..].trim());
-        let description = kind == "description";
-        if !description && explicit.iter().any(Option::is_some) {
+        let mut description = kind == "description";
+        if !description && start == 1 && explicit.iter().all(|v| v.and_then(bold_term).is_some()) {
+            // Keep the enumerate history even though this particular
+            // block never consumes a number.
+            description = true;
+            options.retain(|s| !s.starts_with("label=") && s != "upright=true");
+            for term in &mut explicit {
+                *term = term.and_then(bold_term);
+            }
+        } else if !description && explicit.iter().any(Option::is_some) {
             if !ordered || start != 1 {
                 return None;
             }
@@ -461,7 +533,7 @@ impl<'a> Sequence<'a> {
         for (i, body) in self.values.iter().enumerate() {
             doc.paragraph();
             doc.list_boundaries.insert(doc.markers.len());
-            if self.ordered {
+            if self.ordered && self.terms.is_none() {
                 doc.emit(format!("{}. ", self.start + i as u32));
             } else {
                 doc.emit("- ");
@@ -493,6 +565,39 @@ impl<'a> Sequence<'a> {
         doc.list_defaults
             .finish(doc.list_depth + 1, self.ordered, self.series, self.history);
         Ok(())
+    }
+}
+
+#[test]
+fn grouped_item_macros_keep_the_counter_and_the_whole_answer() {
+    let mut doc = Document::default();
+    doc.macros.insert(
+        "pair".into(),
+        (
+            2,
+            r"\item[\textbf{Q.}] #1\par\noindent\textbf{A.}\ #2".into(),
+        ),
+    );
+    let s = r"[leftmargin=2.2em,label=\arabic*.,itemsep=6pt]
+\pair{First}{With $x$}
+% \pair{ignore}{me}
+\pair{Second}{\emph{Answer}}\end{enumerate}Tail";
+    let (expanded, tail) = macro_items(&doc, "enumerate", s).unwrap();
+    assert_eq!(tail, "Tail");
+    let (list, rest) = Sequence::read(&doc, "enumerate", &expanded).unwrap();
+    assert_eq!(rest, "");
+    assert_eq!(list.options, ["spacing=0.6", "margin=2.2"]);
+    assert_eq!(list.terms.unwrap(), [Some("Q."), Some("Q.")]);
+    assert_eq!(list.history.next, 1);
+    assert_eq!(
+        list.values[1],
+        r"Second\par\noindent\textbf{A.}\ \emph{Answer}"
+    );
+    for bad in [
+        r"\pair{One}\end{enumerate}",
+        r"\pair{One}{Two}\unknown\end{enumerate}",
+    ] {
+        assert!(macro_items(&doc, "enumerate", bad).is_none());
     }
 }
 

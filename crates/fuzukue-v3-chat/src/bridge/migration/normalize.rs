@@ -605,6 +605,42 @@ fn standard_skip(s: &str) -> Option<(&'static str, &str)> {
     Some((pt, rest))
 }
 
+// A whole subtitle may have a notes/handout variant. Only unwrap a switch
+// if there is no following material to which a size could still apply.
+fn subtitle_declaration<'a>(
+    mut line: &'a str,
+    base: u8,
+    switches: &BTreeMap<String, bool>,
+) -> Option<(bool, &'a str)> {
+    for _ in 0..16 {
+        line = line.trim();
+        let inner = group(line).filter(|(_, rest)| rest.is_empty());
+        let text = inner.map_or(line, |(v, _)| v.trim());
+        let (cmd, rest) = command(text)?;
+        if let Some(size) = font(cmd) {
+            if size > 22 || rest.trim().is_empty() || inner.is_some() && base != 17 {
+                return None;
+            }
+            // A subtitle already defaults to \large. Keep other explicit
+            // declarations in the text, including their original group.
+            return Some((
+                inner.is_some(),
+                if size == 12 { rest.trim_start() } else { line },
+            ));
+        }
+        if inner.is_some() {
+            return None;
+        }
+        let enabled = *switches.get(cmd.strip_prefix("if")?)?;
+        let (yes, no, tail) = branch(rest, switches)?;
+        if !tail.trim().is_empty() {
+            return None;
+        }
+        line = if enabled { yes } else { no };
+    }
+    None
+}
+
 fn front_size(mut s: &str, base: u8, switches: &BTreeMap<String, bool>) -> (u8, u8) {
     let mut grouped = false;
     for _ in 0..16 {
@@ -1698,12 +1734,16 @@ impl Document {
                 } else {
                     value
                 };
-                if self.captions.live
-                    && value.contains(r"\\")
-                    && (field == "title" && value.contains(r"\vspace")
-                        || matches!(field, "title" | "author") && self.layout.ams.is_some())
+                if value.contains(r"\\")
+                    && (self.captions.live
+                        && (field == "title" && value.contains(r"\vspace")
+                            || matches!(field, "title" | "author") && self.layout.ams.is_some())
+                        || field == "author"
+                            && self.layout.js.is_some()
+                            && credits::authors(&value).is_none()
+                            && !value.contains(r"\\["))
                 {
-                    // In amsart each declaration owns all of its lines.
+                    // In amsart and jsclasses a declaration owns its lines.
                     // A second line can be an affiliation, not a coauthor.
                     // Cover sheets may also group a degree and bilingual title.
                     self.paragraph();
@@ -1767,17 +1807,12 @@ impl Document {
                         if split {
                             content = author_separators(line);
                         }
-                        let large = if subtitle {
-                            let line = line.trim();
-                            let inner = group(line).filter(|(_, rest)| rest.is_empty());
-                            let text = inner.map_or(line, |(v, _)| v.trim());
-                            command(text)
-                                .filter(|(cmd, rest)| *cmd == "large" && !rest.trim().is_empty())
-                                .map(|(_, rest)| (inner.is_some(), rest.trim_start()))
+                        let declaration = if subtitle {
+                            subtitle_declaration(line, base, &self.switches)
                         } else {
                             None
                         };
-                        if let Some((grouped, text)) = large {
+                        if let Some((grouped, text)) = declaration {
                             subtitle_field = Some(if grouped {
                                 "subtitle(grouped=true)"
                             } else {
@@ -3420,6 +3455,14 @@ impl Document {
                             s = after;
                             continue;
                         }
+                        if let Some((items, after)) = lists::macro_items(self, kind, tail) {
+                            if let Some((list, "")) = lists::Sequence::read(self, kind, &items) {
+                                list.write(self, depth)?;
+                                self.after_list_block(after);
+                                s = after;
+                                continue;
+                            }
+                        }
                         if let Some((items, after)) = (kind != "description")
                             .then(|| lists::Items::read(self, kind, tail))
                             .flatten()
@@ -3927,7 +3970,7 @@ impl Document {
                                         self.layout.js.is_some(),
                                         compact,
                                         self.captions.live,
-                                        if self.layout.ams.is_some() {
+                                        if self.layout.ams.is_some() || self.layout.js.is_some() {
                                             sample
                                         } else {
                                             ""

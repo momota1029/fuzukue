@@ -1348,8 +1348,25 @@ impl Japanese {
         {
             args.push("fixed=true".into());
         }
-        if bx && (lua_engine || flag("xelatex")) {
+        let mut lmodern = false;
+        let mut xurl = false;
+        if !xe && !bx {
+            for (cmd, tail) in preamble_commands(s) {
+                if matches!(cmd, "usepackage" | "RequirePackage") {
+                    if let Some((names, _)) = group(skip_option(tail)) {
+                        for package in names.split(',').map(str::trim) {
+                            lmodern |= package == "lmodern";
+                            xurl |= package == "xurl";
+                        }
+                    }
+                }
+            }
+        }
+        if (bx && (lua_engine || flag("xelatex"))) || (!lua && lmodern) {
             args.push("modern=true".into());
+        }
+        if xurl {
+            args.push("xurl=true".into());
         }
         if bx && flag("xelatex") {
             args.push("bx_xe=true".into());
@@ -1810,6 +1827,30 @@ fn caption_package_distinguishes_the_class_and_local_overrides() {
     assert_eq!(
         caption_package(r"\usepackage{subcaption}\captionsetup[figure]{font=small}"),
         Some(CaptionStyle::Custom)
+    );
+}
+
+#[test]
+fn js_latin_fonts_and_url_breaks_follow_loaded_packages() {
+    let writer = |packages: &str| {
+        Japanese::read(&format!(r"\documentclass{{jsarticle}}{packages}"), "Café")
+            .unwrap()
+            .writer(&serde_json::Value::Null)
+    };
+    let plain = writer(r"\newcommand{\setup}{\usepackage{lmodern,xurl}}");
+    assert!(
+        !plain.contains("modern=") && !plain.contains("xurl="),
+        "{plain}"
+    );
+    let both = writer(r"\RequirePackage{amsmath, lmodern}\usepackage[hyphens]{xurl}");
+    assert!(
+        both.contains("modern=true") && both.contains("xurl=true"),
+        "{both}"
+    );
+    let one = writer(r"\usepackage{url, lmodern}");
+    assert!(
+        one.contains("modern=true") && !one.contains("xurl="),
+        "{one}"
     );
 }
 
